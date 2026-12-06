@@ -895,3 +895,56 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
   link.start(self.read_token_k)
   Some(link)
 }
+
+/// The workspace's Hub link as its own row shows it (`client/core-ts/src/station/hub-wire.ts` `hubStatus`): where it
+/// is, whether it is up or on its way back, how many of the workspace's stations it reaches and its own figures while
+/// up; none where the workspace is not routed to a Hub (none, or safe mode keeping it on its mesh: `hub_routes`).
+pub fn HubClientPool::hub_status(self : HubClientPool, workspace : String) -> Option[base_codec::Json] {
+  let url = match self.routes.get(workspace) {
+    Some(value) => value
+    None => return None
+  }
+  let known = self.links.get(url)
+  let link = match known {
+    Some(l) => if l.closed { None } else { Some(l) }
+    None => None
+  }
+  let online = match link {
+    Some(l) => l.welcomed && l.pending_rosters == 0
+    None => false
+  }
+  // (no link yet: the connectors' probe dials it; one closed: its probe's retry, if any, brings it back)
+  let reconnecting = if online {
+    false
+  } else {
+    match known {
+      None => true
+      Some(l) => !l.closed || self.probes.get(url).is_some()
+    }
+  }
+  let mut routed = 0
+  let host = match known {
+    Some(l) => {
+      if online {
+        for key in l.life.keys() {
+          if key.starts_with(workspace + "/") && l.life[key].status is Online {
+            routed += 1
+          }
+        }
+      }
+      l.host
+    }
+    None => mesh::url_host(url).unwrap_or("")
+  }
+  let net = match link {
+    Some(l) => if online { l.net_fields(base_codec::json_null(), None) } else { base_codec::json_null() }
+    None => base_codec::json_null()
+  }
+  Some(base_codec::json_obj([
+    ("host", base_codec::json_str(host)),
+    ("online", base_codec::json_bool(online)),
+    ("reconnecting", base_codec::json_bool(reconnecting)),
+    ("routedStations", base_codec::json_num(routed.to_double())),
+    ("net", net),
+  ]))
+}

@@ -32,13 +32,14 @@ pub enum RefreshCause {
 /// members) and its transcript, detail and sessions (none once the workspace is not readable), its stations' machines and ways (said while its stations are confirmed), its connects (`views.ts` `#connects`: its
 /// stations and members), and a chat's page (the chats its agent opened named by their stations, `views.ts` `#openedEntries`' `#stationsOr`);
 /// a connect's page and its choice of a session, an account's page, the stations it could add, its machines' use and
-/// where a station's things may move (`#connectOf`, `#profileOf`, `joinable`, `resources`, `#moveShown`).
+/// where a station's things may move (`#connectOf`, `#profileOf`, `joinable`, `resources`, `#moveShown`), and its Hub's
+/// own row (`cc_topics_hub.pion`: none once safe mode keeps it off the Hub).
 fn workspace_view_topics() -> Array[String] {
   [
     "workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
     "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "rigs", "devices",
     "machineLogins", "machineLogin", "chatFeedback", "screenCard", "terminalCard", "preset", "shareIn", "connects",
-    "connect", "connectCandidates", "profile", "joinable", "resources", "stationMove", "agentRates",
+    "connect", "connectCandidates", "profile", "joinable", "resources", "stationMove", "agentRates", "hub",
   ]
 }
 

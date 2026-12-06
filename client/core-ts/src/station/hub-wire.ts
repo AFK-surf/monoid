@@ -13,7 +13,7 @@ import type { Mesh } from "../mesh.ts";
 import { StationAddr } from "./addr.ts";
 import { BULK, BULK_LANE, WAKE, wireHeaders } from "./requests.ts";
 import { HubTransfer, type HubInbound } from "./hub-stream.ts";
-import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
+import type { HubStatus, LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -186,6 +186,8 @@ export type HubStationWireEnv = {
   mesh?: () => Effect.Effect<Mesh, CoreError>;
   meshNow?: () => Mesh | null;
   connectorsChanged?: (workspace: string, available: boolean) => void;
+  /// Told as a Hub link's roster or connection moves (its own row on the stations list, `hubStatus`, shows it at once).
+  hubChanged?: () => void;
   /// Returns the Hub config for `workspace`, or null if this workspace does not use a Hub.
   hubFor: (workspace: string) => WorkspaceHubConfig | null;
   /// All workspaces sharing `url` (sent in `hello.workspaces` so 1 Hub WS serves all of them).
@@ -278,6 +280,19 @@ class SharedHubLink {
 
   connectorsAvailable(workspace: string): boolean {
     return this.connected() && this.#connectors && this.#workspaces.includes(workspace);
+  }
+
+  /// Not connected now but on its way back: a handshake under way or a retry waiting its turn.
+  reconnecting(): boolean {
+    return !this.connected() && (this.#ready !== null || this.#retry !== null || this.#fiber !== null);
+  }
+
+  /// How many of `workspace`'s stations the Hub says are online now (none while the Hub itself is not).
+  onlineStationCount(workspace: string): number {
+    if (!this.connected()) return 0;
+    let count = 0;
+    for (const life of this.#life.get(workspace)?.values() ?? []) if (life.status === "online") count++;
+    return count;
   }
 
   probe(): Effect.Effect<void, CoreError> {
@@ -800,6 +815,23 @@ export class HubStationWire implements StationWire {
     return this.#onlineLink(station) !== undefined;
   }
 
+  /// The workspace's Hub as its own row shows it; null where it has none (or safe mode keeps it off the Hub).
+  hubStatus(workspace: string): HubStatus | null {
+    const cfg = this.#env.hubFor(workspace);
+    const url = cfg === null ? null : normalizeHubUrl(cfg.url);
+    if (url === null || !this.hubConfigured(workspace)) return null;
+    const link = this.#links.get(url);
+    const online = link?.connected() === true;
+    return {
+      host: link?.host ?? new URL(url).host,
+      online,
+      // No link yet: the connectors' discovery (hub-connectors.ts) is dialing it.
+      reconnecting: !online && (link === undefined || link.reconnecting()),
+      routedStations: link === undefined ? 0 : link.onlineStationCount(workspace),
+      net: online && link !== undefined ? link.net() : null,
+    };
+  }
+
   /// Bootstrap readers can wait for the roster using the same Hub connection as station sync.
   hubOnline(station: StationAddr): Effect.Effect<boolean> {
     return Effect.suspend(() => {
@@ -899,7 +931,10 @@ export class HubStationWire implements StationWire {
           ...(token !== undefined ? { token } : {}),
           ...(cfg.account !== undefined ? { account: cfg.account } : {}),
           ...(cfg.readOnly !== undefined ? { readOnly: cfg.readOnly } : {}),
-        }, () => self.syncOnDemand());
+        }, () => {
+          self.syncOnDemand();
+          self.#env.hubChanged?.();
+        });
         self.#links.set(normalized, link);
       } else {
         link.updateConfig(workspaces, {

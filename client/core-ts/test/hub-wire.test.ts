@@ -619,6 +619,14 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     const reply = yield* wire.request(ST, head("/chats?shared=1"), EMPTY_HUB_BODY);
     assert.equal(reply.via, "hub");
     assert.equal(demand, true);
+    // The workspace's Hub on its own row: up, reaching the one station, its own figures.
+    const status = wire.hubStatus(ST.workspace);
+    assert.equal(status?.host, "127.0.0.1");
+    assert.equal(status?.online, true);
+    assert.equal(status?.reconnecting, false);
+    assert.equal(status?.routedStations, 1);
+    assert.equal(status?.net?.path, "hub");
+    assert.equal(status?.net?.relay, "127.0.0.1");
     // Before P2P connects, net() reports Hub alone without p2p.
     const hubOnly = wire.net(ST);
     assert.ok(hubOnly);
@@ -665,12 +673,15 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     wire.syncOnDemand();
     assert.equal(demand, false);
     assert.equal(wire.hubRouted(ST), false);
+    assert.equal(wire.hubStatus(ST.workspace), null, "safe mode keeps the workspace off the Hub: no Hub row");
     locked = false;
     wire.syncOnDemand();
     assert.equal(demand, true);
     f.hub.cut(ST.station);
     yield* Effect.promise(() => settle(f.hub));
     assert.equal(demand, false, "offline roster entry cancels on-demand mode");
+    assert.equal(wire.hubStatus(ST.workspace)?.online, true);
+    assert.equal(wire.hubStatus(ST.workspace)?.routedStations, 0, "a station the roster says is offline is not counted");
 
     const direct = yield* wire.request(ST, head("/events?since=8"), EMPTY_HUB_BODY);
     assert.equal(direct.via, "iroh");
@@ -689,6 +700,11 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     assert.equal(demand, false);
     const disconnected = yield* wire.request(ST, head("/events?since=9"), EMPTY_HUB_BODY);
     assert.equal(disconnected.via, "iroh", "a failed WebSocket dial falls back like remote EOF");
+    const down = wire.hubStatus(ST.workspace);
+    assert.equal(down?.online, false);
+    assert.equal(down?.reconnecting, true, "the fallback stream keeps a retry of the Hub going");
+    assert.equal(down?.net, null);
+    assert.equal(down?.routedStations, 0);
     assert.ok(disconnected.preferred);
     const ready = yield* Effect.forkScoped(disconnected.preferred);
     assert.equal(ready.pollUnsafe(), undefined);

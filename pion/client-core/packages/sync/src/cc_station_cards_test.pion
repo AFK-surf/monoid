@@ -346,3 +346,33 @@ test "memory kept: only the latest opened job logs stay in memory and restart re
   scd_must(scd_sub(cold, 3, "jobLog", request).contains("fresh"), "fresh output")
   scd_must(rdc_asked(remote, "GET /jobs/j40/log?lines=300") == 1, "only once per run")
 }
+
+fn scd_hub_sub(core : ClientCore, id : Int) -> String {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"hub\",\"scope\":\"" + OPS_WS + "\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+}
+
+test "hub: the workspace's Hub on its own row, null with no Hub, its figures as present.net says them" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let none = scd_hub_sub(core, 1)
+  scd_must(none.contains("\"value\":null"), "no Hub pool: no Hub row: " + none)
+  scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_some(), "sampled while shown")
+  core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":true,\"reconnecting\":false,\"routedStations\":3,\"net\":{\"path\":\"hub\",\"relay\":\"hub.example.com\",\"rttMs\":120.0,\"rxBytes\":4096,\"txBytes\":1024,\"samples\":[{\"at\":1,\"rttMs\":120.0,\"rxBps\":2048,\"txBps\":0}]}}"))
+  let v = scd_hub_sub(core, 2)
+  scd_must(v.contains("\"host\":\"hub.example.com\"") && v.contains("\"online\":true") && v.contains("\"routedStations\":3") &&
+    v.contains("\"connectorsAvailable\":false") && v.contains("\"connectsCount\":0"), "the row: " + v)
+  scd_must(v.contains("\"rtt\":{\"text\":\"120 ms\",\"level\":\"ok\"}") && v.contains("\"path\":\"Hub hub.example.com\"") && v.contains("\"down\":\"2.0 KB/s\""), "its figures: " + v)
+  core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":false,\"reconnecting\":true,\"routedStations\":0,\"net\":null}"))
+  let down = scd_hub_sub(core, 3)
+  scd_must(down.contains("\"online\":false") && down.contains("\"reconnecting\":true") && !down.contains("\"rtt\""), "on its way back: " + down)
+  // (let go of once nothing shows it)
+  let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
+  let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
+  let _ = core.handle_wire("{\"id\":3,\"unsubscribe\":true}")
+  core.way_samplers_again()
+  scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_none(), "not sampled once nothing shows it")
+}

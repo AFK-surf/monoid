@@ -33,7 +33,7 @@ import { card } from "../src/views/brief.ts";
 import * as present from "../src/present.ts";
 import { t } from "../src/i18n.ts";
 import { JSON_IDLE_MS, SOCKET_OPEN_MS } from "../src/station/requests.ts";
-import { HostWire, concat, encodeFrame, readAll, takeFrames, type LinkNet } from "../src/station/wire.ts";
+import { HostWire, concat, encodeFrame, readAll, takeFrames, type HubStatus, type LinkNet } from "../src/station/wire.ts";
 import { NET_EVERY_MS } from "../src/station/topics.ts";
 import { apply as applyOps, type Op } from "../src/delta.ts";
 import { jsonResponse, type FakeHost } from "../src/testing.ts";
@@ -2595,6 +2595,66 @@ test("the_stations_list_goes_out_again_as_the_way_to_a_station_changes_not_with_
   await read();
   assert.equal(readings, before);
   core.close();
+});
+
+test("hub_view_samples_the_hub_link_only_while_shown_and_is_null_without_one", async () => {
+  const hubNet = (rxBytes: number): LinkNet => ({ path: "hub", relay: "hub.example.com", rttMs: 120, measured: null, today: null, rxBytes, txBytes: 100, packets: null });
+  let status: HubStatus | null = { host: "hub.example.com", online: true, reconnecting: false, routedStations: 2, net: hubNet(1000) };
+  let calls = 0;
+  const { host, core } = await started(base(), 0, (h) =>
+    Object.assign(new HostWire(h), { hubStatus: () => ((calls += 1), status) }),
+  );
+  const ui = core.connect();
+  const values = new Map<number, J>();
+  const read = async (ms = NET_EVERY_MS) => {
+    await host.time.pass(ms, 100);
+    for (const [, m] of host.takeEmitted()) {
+      const id = (m as { id: number }).id;
+      if ("value" in m) values.set(id, m.value);
+      else if ("delta" in m) values.set(id, applyOps(values.get(id), m.delta as Op[]));
+    }
+  };
+  try {
+    assert.equal(calls, 0, "nothing samples the Hub link while no row shows it");
+    subscribe(core, ui, 1, { topic: "hub", scope: "ws" });
+    await read(200);
+    const first = values.get(1);
+    assert.equal(first.host, "hub.example.com");
+    assert.equal(first.online, true);
+    assert.equal(first.reconnecting, false);
+    assert.equal(first.routedStations, 2);
+    assert.equal(first.connectorsAvailable, false);
+    assert.equal(first.connectsCount, 0);
+    assert.equal(first.net.rtt.text, "120 ms");
+    assert.equal(first.net.path, "Hub hub.example.com");
+
+    // Its bytes a second, as a station's card says them, from one sample to the next.
+    status = { ...status!, net: hubNet(1000 + 2 * 4096) };
+    await read();
+    assert.match(values.get(1).net.down, /KB\/s$/);
+    assert.ok(values.get(1).net.rttHistory.length >= 1);
+
+    // Down and coming back: no figures, the row says it is reconnecting.
+    status = { ...status!, online: false, reconnecting: true, routedStations: 0, net: null };
+    await read();
+    assert.equal(values.get(1).online, false);
+    assert.equal(values.get(1).reconnecting, true);
+    assert.equal(values.get(1).net ?? null, null);
+
+    // No Hub (or safe mode keeping the workspace off it): no row.
+    status = null;
+    await read();
+    assert.equal(values.get(1), null);
+
+    core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
+    await host.time.pass(2 * EVICT_AFTER_MS + 500, 500);
+    const after = calls;
+    await read();
+    await read();
+    assert.equal(calls, after, "the Hub link stops being sampled once its row is gone");
+  } finally {
+    core.close();
+  }
 });
 
 test("stations_list_uses_lightweight_wire_way_when_stationNet_is_not_open", async () => {

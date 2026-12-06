@@ -43,6 +43,13 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
     } else {
       Some(settings::Route::StationsOverview)
     }
+    // (the Hub's page while the workspace has a Hub: once it has none (taken off, or safe mode keeping it off the Hub)
+    // the first, not a page saying it is gone)
+    Option::Some(.Hub) =>
+    match settings::hub_of(sfbase::settings_core(src, w), w.id).value {
+      Some(mbt_compat::MbtJson::Object(_)) | Option::None => Some(settings::Route::Hub)
+      _ => Option::None
+    }
     Option::Some(.Station(a)) => {
       let mut has_station = false
       for s in stations_listed(src, w) {
@@ -137,7 +144,7 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
           _ => return Option::None
         }
         let address = match sfbase::place_pick.get(sfbase::place_key(ws, place)) {
-          Option::Some(.StationsOverview) => return Option::None
+          Option::Some(.StationsOverview) | Option::Some(.Hub) => return Option::None
           Option::Some(.Station(a)) => if listed.contains(a) { Option::Some(a) } else { Option::None }
           _ => mbt_compat::arr_get(listed, 0)
         }
@@ -218,6 +225,7 @@ fn has_profile_route(list : Array[mbt_compat::MbtJson], target : settings::Route
 #derive(Eq)
 enum StationsShown {
   Overview
+  Hub
   Picked(String)
   Reading
   First
@@ -233,6 +241,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       Some(w) =>
       match place_route(src, w, "stations") {
         Some(.StationsOverview) => StationsShown::Overview
+        Some(.Hub) => StationsShown::Hub
         Some(.Station(a)) => Picked(a)
         _ => if sfbase::station_rows(src, w.id).value is Some(_) { StationsShown::First } else { StationsShown::Reading }
       }
@@ -248,6 +257,10 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
         sfbase::place_pick.put(sfbase::place_key(ws, "stations"), settings::Route::Station(address))
         sfbase::show_chosen()
       }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
+      StationsShown::Hub => sfpages::hub_page_node(p, core, here, on_back=core.pop, frame=frame, said?=said, width=width, open_station=fn(address) {
+        sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Station(address))
+        sfbase::show_chosen()
+      })
       StationsShown::Picked(a) => {
         // Release any ahead-read handed over by show_answered after the frame draws
         // (idempotent with station_part_read's own shown_read).
@@ -257,7 +270,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       .Reading => sfpages::stations_reading_node(p, core, src, here, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::First => stations_first_node(p, core, here, frame, width, said?=said, tips?=tips)
     }
-  }, at_once=true, keeps_max=4, keep_if=fn(at) { at is StationsShown::Overview || at is .Picked(_) }, pin=fn(at) { at == StationsShown::Overview }, on_take=fn(_, at) {
+  }, at_once=true, keeps_max=4, keep_if=fn(at) { at is StationsShown::Overview || at is StationsShown::Hub || at is .Picked(_) }, pin=fn(at) { at == StationsShown::Overview }, on_take=fn(_, at) {
     { let __mbt_ms_4 = at; match __mbt_ms_4 {
       StationsShown::Picked(a) => ui::after_drawn_frame(fn() { sfbase::shown_read(sfpages::station_shown_at(a)) })
       _ => ()
