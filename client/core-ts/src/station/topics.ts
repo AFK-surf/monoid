@@ -315,6 +315,10 @@ export class StationTopics implements Owner {
 
   idle(topic: Topic): void {
     if (topic.topic === "stationSearch") this.#sync.searchPaused(topic);
+    if (topic.topic === "archivedRows") {
+      const station = this.#stationOf(topic);
+      if (station !== null) this.#sync.archivedHidden(station);
+    }
     if (topic.topic === "chatPeek") {
       const station = this.#stationOf(topic);
       if (station !== null) this.#sync.link(station)?.errors.delete(topicKey(topic));
@@ -335,6 +339,7 @@ export class StationTopics implements Owner {
     if (topic.topic === "live") this.#core.data.opened("transcript", station, topic.key as string, false);
     if (topic.topic === "stationSearch") this.#sync.searchHidden(topic);
     if (topic.topic === "stationUsage") this.#sync.usageHidden(station);
+    if (topic.topic === "archivedRows") this.#sync.archivedHidden(station);
     if (topic.topic === "net" || topic.topic === "way") this.#unsampleNet(station, topic.topic);
     if (topic.topic === "chatPeek") this.#sync.link(station)?.errors.delete(key);
     this.#core.scheduler.prioritize(key, null);

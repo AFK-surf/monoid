@@ -561,6 +561,8 @@ jobs:
             --shard 1/1 \
             --fps 60,120 \
             --include-file chat_body_keyed_wbtest_test.pion \
+            --include-file screen_keys_hold_wbtest_test.pion \
+            --include-file screen_keyboard_fit_wbtest_test.pion \
             --chunk-size 4 --jobs 4
           echo "Phase sfpages motion (60+120fps): $(( $(date +%s) - T0 ))s"
 

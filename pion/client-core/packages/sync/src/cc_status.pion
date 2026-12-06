@@ -383,6 +383,35 @@ fn ClientCore::status_look_again(self : ClientCore, now : Int64) -> Unit {
   })
 }
 
+/// Whether still.fail cloud is currently unreachable (`status.ts` `cloudDown`: an account's `/v1/events` socket is down).
+pub fn ClientCore::cloud_down(self : ClientCore) -> Bool {
+  self.status_downs.length() > 0
+}
+
+/// Record that an account's `/v1/events` socket failed to open or dropped and will retry at `retry_at_ms` (`status.ts` `socketDown`).
+pub fn ClientCore::status_socket_down(self : ClientCore, message : String, retry_at_ms : Int64) -> Unit {
+  let was = self.cloud_down()
+  let now = self.choose_now()
+  let since = if self.status_downs.length() > 0 { self.status_downs[0].since_ms } else { now }
+  let tries = if self.status_downs.length() > 0 { self.status_downs[0].tries + 1 } else { 1 }
+  self.status_downs.clear()
+  self.status_downs.push(views::StatusDownSocket::{ since_ms: since, retry_at_ms, message, tries })
+  self.status_changed()
+  if !was {
+    self.recause_station_links()
+  }
+}
+
+/// Record that the account's `/v1/events` socket opened or is no longer wanted (`status.ts` `socketUp`).
+pub fn ClientCore::status_socket_up(self : ClientCore) -> Unit {
+  if self.status_downs.length() == 0 {
+    return
+  }
+  self.status_downs.clear()
+  self.status_changed()
+  self.recause_station_links()
+}
+
 /// The account's waits let go with it: none counted any more, what ends of them changes nothing.
 fn ClientCore::status_reset(self : ClientCore) -> Unit {
   let s = self.status

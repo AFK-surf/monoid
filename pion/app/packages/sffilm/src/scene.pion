@@ -1,12 +1,14 @@
 // Pure-Pion port of `apps/mbui/src/sffilmscene/scene.mbt`.
 // Builds the exact same application fixture `sfbase::Source` for Metal/Linux offscreen stills and 60fps films.
 
+import "film"
 import "mbt_compat"
 import "sf"
 import "sfapp"
 import "sfbase"
 import "sffixture"
 import "sfkept"
+import "sfpages"
 import "signals"
 import "ui"
 
@@ -68,6 +70,16 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
           sfapp::fixture_app(base_mode)
         }
         sffixture::fix_pace_said(arg("MBUI_FIX_PACE"), arg("MBUI_FIX_CORE"))
+        // (a picture of a screen of the film's own: MBUI_SCREEN_JPEG, its size MBUI_SCREEN_SIZE as WxH)
+        if arg("MBUI_SCREEN_JPEG") != "" {
+          match film::read_file_bytes(arg("MBUI_SCREEN_JPEG")) {
+            Some(bs) => {
+              let (sw, sh) = parse_win(arg("MBUI_SCREEN_SIZE"))
+              sfpages::screen_fix_frame_given(bs, sw.to_int(), sh.to_int())
+            }
+            None => ()
+          }
+        }
         if arg("MBUI_WINDOW") != "" {
           let w = arg("MBUI_WINDOW")
           sfbase::lone_page.v = sfbase::window_page(w)

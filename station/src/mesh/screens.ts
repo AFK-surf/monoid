@@ -27,7 +27,7 @@ import { liveClock } from "../ops/fibers.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { type Platform, platform } from "../platform/index.ts";
-import { type AccessShown, type ScreenHub, ScreenRefused, accessShown, addressShown } from "../screens/hub.ts";
+import { type AccessShown, type ScreenHub, ScreenRefused, type Watcher, accessShown, addressShown } from "../screens/hub.ts";
 import { type Clip, type ClipType, type Codec, type Frame, type FrameConfig, type LoginFill, type PasskeyAnswer, type Region, type ScreenCursor, type ScreenInput, type ScreenMic, type ScreenSource, type ScreenView, type ViewFit, CLIP_PNG_MAX, CURSOR_IMAGES_MOST, GAMEPAD_BUTTONS, GAMEPADS_MOST, PRIVACY_CODE, clipFits, gamepadReleased, MIC_PCM_MAX, privacyOf, regionOf } from "../screens/source.ts";
 import { type Viewer, readOnly } from "./credential.ts";
 import type { Connection } from "./endpoint.ts";
@@ -114,11 +114,19 @@ export function parseScale(v: any): number | null {
   return v !== null && typeof v === "object" && v.t === "scale" && Number.isInteger(v.percent) && v.percent >= 100 && v.percent <= 500 ? v.percent : null;
 }
 
-/// What a client's input frame asks of the display's resolution (`{t: "resolution", width, height}`): the size, or null
-/// when it is not that.
-export function parseResolution(v: any): { width: number; height: number } | null {
-  const n = (x: unknown) => Number.isInteger(x) && (x as number) >= 640 && (x as number) <= 16384;
-  return v !== null && typeof v === "object" && v.t === "resolution" && n(v.width) && n(v.height) ? { width: v.width, height: v.height } : null;
+/// What a client's input frame asks of the display's resolution (`{t: "resolution", width, height, hz?}`): the size
+/// (an upright phone's too, 390×844) and the rate (60 or 120) where asked, or null when it is not that.
+export function parseResolution(v: any): { width: number; height: number; hz?: 60 | 120 } | null {
+  const n = (x: unknown) => Number.isInteger(x) && (x as number) >= 360 && (x as number) <= 16384;
+  if (v === null || typeof v !== "object" || v.t !== "resolution" || !n(v.width) || !n(v.height)) return null;
+  if (v.hz !== undefined && v.hz !== 60 && v.hz !== 120) return null;
+  return { width: v.width, height: v.height, ...(v.hz !== undefined ? { hz: v.hz as 60 | 120 } : {}) };
+}
+
+/// What a client's input frame asks of the privacy curtain (`{t: "curtain", on}`): up or not, or null when it is not
+/// that.
+export function parseCurtain(v: any): boolean | null {
+  return v !== null && typeof v === "object" && v.t === "curtain" && typeof v.on === "boolean" ? v.on : null;
 }
 
 /// What a client's input frame asks of the device's media volume (`{t: "volume"}` to read it again, `{t: "volume",
@@ -535,6 +543,9 @@ class ViewSession {
   #unpoint: () => void = () => {};
   #unturn: () => void = () => {};
   #unwindows: () => void = () => {};
+  /// Hearing the curtain go by itself; and this view as the hub knows it (`#letGo`).
+  #uncurtain: () => void = () => {};
+  #watcher: Watcher | null = null;
   #title: string;
   #site: string | undefined;
   #address: string | undefined;
@@ -696,6 +707,7 @@ class ViewSession {
     this.#unpoint();
     this.#unturn();
     this.#unwindows();
+    this.#curtainDown();
     this.view.close();
     this.#leave();
     this.#unwatch();
@@ -711,10 +723,19 @@ class ViewSession {
       .finally(() => this.#done());
   }
 
+  /// The curtain this view holds taken away, the screen locked first (it ends, or only watches now), and no more heard
+  /// of.
+  #curtainDown() {
+    this.#uncurtain();
+    this.#uncurtain = () => {};
+    this.source.dropCurtain?.(this);
+  }
+
   /// Another member made it only look (`by`: took it): what is a driver's alone goes, the pictures go on.
   #watchOnly(by?: string) {
     if (this.#closed || !this.control) return;
     this.control = false;
+    this.#curtainDown();
     this.#unclip();
     this.#unlock();
     this.#micOn = false;
@@ -736,7 +757,7 @@ class ViewSession {
     this.#pads.clear();
     for (const e of held) this.#then(() => this.view.input(e));
     // (an app's hold on the pointer is a driver's: said gone, to a view that was told it)
-    void this.#state({ control: false, login: null, passkey: null, ...(this.view.watchPointerLock ? { pointerLock: false } : {}), ...(this.view.watchMic ? { mic: null } : {}), ...(this.view.watchGamepad ? { gamepad: null } : {}), ...(by !== undefined ? { takenBy: by } : {}) });
+    void this.#state({ control: false, login: null, passkey: null, ...(this.view.watchPointerLock ? { pointerLock: false } : {}), ...(this.view.watchMic ? { mic: null } : {}), ...(this.view.watchGamepad ? { gamepad: null } : {}), ...(this.source.curtain ? { curtain: null } : {}), ...(by !== undefined ? { takenBy: by } : {}) });
   }
 
   async run(): Promise<void> {
@@ -754,7 +775,7 @@ class ViewSession {
       ...(this.access ? { access: this.access } : {}),
       ...(video ? { video } : {}),
     });
-    if (!this.peek) this.#leave = this.hub.join(this.id, { name: this.name, device: this.device, ...(this.self ? { self: this.self } : {}), ...(this.client ? { client: this.client } : {}), ...(this.app ? { app: this.app } : {}), control: this.control, ...(this.#takenToken !== undefined ? { takenToken: this.#takenToken } : {}), tell: (people) => void this.#state(people), end: (by) => this.#stop(tr(this.#lang, "station.screen.endedBy", { by })), watchOnly: (by) => this.#watchOnly(by) });
+    if (!this.peek) this.#leave = this.hub.join(this.id, (this.#watcher = { name: this.name, device: this.device, ...(this.self ? { self: this.self } : {}), ...(this.client ? { client: this.client } : {}), ...(this.app ? { app: this.app } : {}), control: this.control, ...(this.#takenToken !== undefined ? { takenToken: this.#takenToken } : {}), tell: (people) => void this.#state(people), end: (by) => this.#stop(tr(this.#lang, "station.screen.endedBy", { by })), watchOnly: (by) => this.#watchOnly(by) }));
     const unwatch = this.hub.watch(() => {
       if (this.hub.get(this.id) !== this.source) return this.#stop("gone");
       const title = this.source.title();
@@ -871,6 +892,21 @@ class ViewSession {
       void this.source.resolution().then((resolution) => {
         if (resolution !== null && !this.#closed) void this.#state({ resolution });
       });
+    }
+    // Its privacy curtain (the Mac's, where its helper has one), and its going by itself, to a person who drives it.
+    if (this.control && this.source.curtain) {
+      void this.source.curtain().then((curtain) => {
+        if (curtain !== null && !this.#closed && this.control) void this.#state({ curtain });
+      });
+      if (this.source.watchCurtain) {
+        this.#uncurtain = this.source.watchCurtain((curtain) => {
+          if (curtain.on || this.#closed || !this.control) return;
+          void this.#state({ curtain });
+          // The Mac's own person ended it (Esc twice, the screen locked): this view drives no more, held from driving
+          // again by itself, so the session they ended does not go on.
+          if (curtain.reason === "escape" && this.#watcher !== null) this.hub.letGo(this.id, this.#watcher);
+        });
+      }
     }
     void this.stream.stopped().then(
       () => this.#stop(null),
@@ -1171,9 +1207,36 @@ class ViewSession {
               const source = this.source;
               if (source.setResolution) {
                 this.#then(() =>
-                  source.setResolution!(size.width, size.height).then(
+                  source.setResolution!(size.width, size.height, size.hz).then(
                     (resolution) => void this.#state({ resolution }),
                     (error) => log.info("screens", "the display's resolution was not set", { screen: this.id, ...size, error: (error as Error).message }),
+                  ),
+                );
+              }
+              break;
+            }
+            const curtain = parseCurtain(raw);
+            if (curtain !== null) {
+              // Only a person's view that drives it (above: never one that only watches; an agent's never comes here).
+              const source = this.source;
+              if (source.setCurtain) {
+                this.#then(() =>
+                  // (asked while it drove, done only while it still does)
+                  !this.control || this.#closed
+                    ? Promise.resolve()
+                    : source.setCurtain!(curtain, this).then(
+                    (said) => {
+                      // (put up as this view drove: taken away as it stops driving, whatever came between)
+                      if (!this.control || this.#closed) {
+                        if (said.on) source.dropCurtain?.(this);
+                        return;
+                      }
+                      void this.#state({ curtain: said });
+                    },
+                    (error) => {
+                      log.info("screens", "the curtain was not set", { screen: this.id, on: curtain, error: (error as Error).message });
+                      if (!this.#closed && this.control && source.curtain) void source.curtain().then((now) => void (now !== null && this.#state({ curtain: now })));
+                    },
                   ),
                 );
               }

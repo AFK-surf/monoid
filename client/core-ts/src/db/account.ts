@@ -837,6 +837,7 @@ export class AccountDb {
   // ── chats & moved chats ──
 
   setChats(station: string, archived: boolean, rows: J[], confirmed: number | null, places?: readonly number[]): void { this.#chats.setChats(station, archived, rows, confirmed, places); }
+  mergeArchivedPage(station: string, pageRows: J[], opts: { seen: ReadonlySet<string>; prevOrd: number | null; upperBound: number | null; lowerBound: number | null; clearBefore: boolean; done: boolean; confirmed: number | null }): number | null { return this.#chats.mergeArchivedPage(station, pageRows, opts); }
   putChat(station: string, row: J, place?: number): void { this.#chats.putChat(station, row, place); }
   dropChat(station: string, id: string): void { this.#chats.dropChat(station, id); }
   sharedMeta(station: string): SharedMeta | null { return this.#chats.sharedMeta(station); }

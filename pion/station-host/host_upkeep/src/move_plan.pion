@@ -127,7 +127,7 @@ fn chat_needs_batch(db : sql_db::Db, ws : String, keys : Array[String]) -> Resul
   Ok(out)
 }
 
-fn chat_items(db : sql_db::Db, home : String, ws : String, to : String, moving : String, failed : (String,String), stopped_map : Map[String,base_codec::Json], chats_by_profile : Map[String,Array[String]], accounts : (String) -> String, failed_err : (String) -> String) -> Result[Array[base_codec::Json],String] {
+fn chat_items(db : sql_db::Db, home : String, ws : String, to : String, moving : String, failed : (String,String), stopped_map : Map[String,base_codec::Json], chats_by_profile : Map[String,Array[String]], accounts : (String) -> String, failed_err : (String) -> String, sizes : Option[MoveSizes] = None) -> Result[Array[base_codec::Json],String] {
   let out : Array[base_codec::Json] = []
   let (failed_key,_) = failed
   let mut after = ""
@@ -141,6 +141,10 @@ fn chat_items(db : sql_db::Db, home : String, ws : String, to : String, moving :
       }
     }
     let page_needs = chat_needs_batch(db,ws,page_keys)?
+    match sizes {
+      Some(sz) => { let _ = seen_live_chat_page(db,rows,sz)? }
+      None => ()
+    }
     for r in rows {
       let key = match sql_db::row_val(r,"key") { Str(k) => k; _ => continue }
       after = key
@@ -350,7 +354,7 @@ fn setting_items(data : String, lang : Words, cfg : base_codec::Json, peer_setti
   out
 }
 
-fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json], peer_settings_err : String) -> Result[MoveSnapshot,String] {
+fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json], peer_settings_err : String, sizes : Option[MoveSizes] = None) -> Result[MoveSnapshot,String] {
   let moving_key = match moving { Obj(_) => jstr(moving,"id"); _ => "" }
   let item = jstr(jget(last,"failed"),"item")
   let failed = if item.starts_with("chats ") { (item.slice(6,item.length()),jstr(jget(last,"failed"),"error")) } else { ("","") }
@@ -373,7 +377,7 @@ fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here 
     match profile_in(profiles,pid) { Some(p) => account_item_of(p,pid,here); None => "own:" + pid + "@" + here }
   }
   let (_,failed_why_here) = failed_here
-  let chats = chat_items(db,home,ws,to,moving_key,failed_here,stopped_map,chats_by_profile,accounts,fn(k : String) -> String { failed_out(w,data,k,to).unwrap_or(failed_why_here) })?
+  let chats = chat_items(db,home,ws,to,moving_key,failed_here,stopped_map,chats_by_profile,accounts,fn(k : String) -> String { failed_out(w,data,k,to).unwrap_or(failed_why_here) },sizes=sizes)?
   for p in whole_accounts(w,data,here,home,ws,to,used)? { let (id,_,_) = p; if !used.contains(id) { used.push(id) } }
   let mapped = if to != "" { mapped_of(w,data,ws,to).unwrap_or(Map::new()) } else { Map::new() }
   for pid in mapped.keys() { if !used.contains(pid) { used.push(pid) } }
@@ -401,8 +405,8 @@ fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here 
 }
 
 // GET /move's page for `ws` toward `to` (routes.ts `moveView`), its items paged by `read`.
-pub fn move_page(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, read : MoveRead, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "") -> Result[upkeep_move_page::MovePage,String] {
-  let plan = build_snapshot(w,data,db,lang,here,home,read.to,ws,moving,last,name,peer_settings,peer_settings_err)?
+pub fn move_page(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, read : MoveRead, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "", sizes : Option[MoveSizes] = None) -> Result[upkeep_move_page::MovePage,String] {
+  let plan = build_snapshot(w,data,db,lang,here,home,read.to,ws,moving,last,name,peer_settings,peer_settings_err,sizes=sizes)?
   Ok(move_view(ws,read,plan))
 }
 
@@ -465,14 +469,29 @@ fn group_reasons(pairs : Array[(String,String)]) -> Array[base_codec::Json] {
 }
 
 // Full Node-aligned `summaryOf(plan, stopped)` + `say` (station/src/tools/move.ts:340-370) over the full snapshot.
-pub fn move_summary(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, to_name : String, status : Bool, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "") -> Result[base_codec::Json,String] {
-  let plan = build_snapshot(w,data,db,lang,here,home,to,ws,moving,last,name,peer_settings,peer_settings_err)?
+pub fn move_summary(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, to_name : String, status : Bool, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "", sizes : Option[MoveSizes] = None, there_disk : Option[(Double, Option[Double])] = None) -> Result[base_codec::Json,String] {
+  let plan = build_snapshot(w,data,db,lang,here,home,to,ws,moving,last,name,peer_settings,peer_settings_err,sizes=sizes)?
   let mod_list : Array[(String, Array[base_codec::Json])] = []
-  for m in plan.modules { mod_list.push((m.id, m.items)) }
-  Ok(summarize_move_modules(mod_list, plan.stopped, to, to_name, status, moving, last))
+  let going_chats : Array[String] = []
+  for m in plan.modules {
+    mod_list.push((m.id, m.items))
+    if m.id == "chats" {
+      for x in m.items {
+        if jstr(x, "state") != "there" {
+          let cid = jstr(x, "id")
+          if cid != "" { going_chats.push(cid) }
+        }
+      }
+    }
+  }
+  let room = match sizes {
+    Some(sz) => Some(move_room_summary(sz, going_chats, there_disk))
+    None => None
+  }
+  Ok(summarize_move_modules(mod_list, plan.stopped, to, to_name, status, moving, last, room=room))
 }
 
-pub fn summarize_move_modules(mod_list : Array[(String, Array[base_codec::Json])], stopped : Array[base_codec::Json], to : String, to_name : String, status : Bool, moving : base_codec::Json, last : base_codec::Json) -> base_codec::Json {
+pub fn summarize_move_modules(mod_list : Array[(String, Array[base_codec::Json])], stopped : Array[base_codec::Json], to : String, to_name : String, status : Bool, moving : base_codec::Json, last : base_codec::Json, room : Option[base_codec::Json] = None) -> base_codec::Json {
   let modules : Array[(String,base_codec::Json)] = []
   let mut total_items = 0
   let mut sum_here = 0
@@ -543,7 +562,7 @@ pub fn summarize_move_modules(mod_list : Array[(String, Array[base_codec::Json])
   if !status && cannot_g.length() > 0 { parts.push("Cannot move: " + cannot_g.length().to_string() + " reason(s).") }
   if !status && would_stop_g.length() > 0 { parts.push(would_stop_g.length().to_string() + " items would stop what needs them here if moved alone.") }
   if total_items > 0 { parts.push("plan with module (and after, limit) lists a module's items; with item, one.") }
-  let summary = base_codec::json_obj([
+  let sum_fields : Array[(String,base_codec::Json)] = [
     ("items",base_codec::json_int(total_items)),
     ("modules",base_codec::json_obj(modules)),
     ("cannot",base_codec::json_arr(cannot_g)),
@@ -552,6 +571,14 @@ pub fn summarize_move_modules(mod_list : Array[(String, Array[base_codec::Json])
     ("stopped",base_codec::json_arr(stopped_g)),
     ("moving",moving),
     ("last",bound_last(last)),
-  ])
+  ]
+  match room {
+    Some(r) => {
+      sum_fields.push(("room",r))
+      parts.push(move_room_words(r))
+    }
+    None => ()
+  }
+  let summary = base_codec::json_obj(sum_fields)
   base_codec::json_obj([("summary",summary),("say",base_codec::json_str(parts.join(" ")))])
 }

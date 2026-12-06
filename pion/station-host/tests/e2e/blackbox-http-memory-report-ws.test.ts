@@ -182,7 +182,7 @@ test("blackbox HTTP: feedback-notice (POST /threads/:id/report on stable, payloa
     const tid = created.json.thread.id as number;
     const key = created.json.key as string;
 
-    const db = new DatabaseSync(join(s.a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
     db.exec("PRAGMA busy_timeout = 5000;");
     db.prepare("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, detail) VALUES ('t1', ?, 'message', 1000, 2000, 'failed', 'other: workspace routing discovery timed out')").run(key);
     const nextN = () => (db.prepare("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM entries WHERE thread = ?").get(tid) as { n: number }).n;

@@ -289,6 +289,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.station_presets_forget(Some(ws))
       // (the screens and terminals kept of its stations: off the disk, as `clearProtectedMemory` takes them)
       self.station_memory_forget_kept(Some(ws))
+      self.drop_read_recovery_workspace(ws)
     }
     _ => ()
   }

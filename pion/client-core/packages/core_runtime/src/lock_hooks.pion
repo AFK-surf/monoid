@@ -32,6 +32,10 @@ fn runtime_release_out(sess : RuntimeSession) -> Unit {
 
 /// The account's `/v1/events` socket opened (`cloudSync.onOpen`).
 fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
+  if sess.stopped {
+    return
+  }
+  sess.core.cloud_events_opened()
   // (what changed in still.fail read again, a release missed while it was closed too: `cloudSync.onOpen`)
   sess.core.changelog_cloud_opened()
   // (the team's replies on the workspaces' bug reports: what changed while it was closed, `cloudSync.onOpen`)

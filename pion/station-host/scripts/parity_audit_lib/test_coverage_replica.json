@@ -18,13 +18,17 @@
       {
         "file": "pion/station/packages/builders_replica/src/builders_replica_test.pion",
         "test": "a chat's entry: kind falls back to message, cut from its text or its length, files bounded"
+      },
+      {
+        "file": "pion/station/packages/builders_replica/src/replica_chat_pure_parity_test.pion",
+        "test": "phase3 replica-chat-bounded: chat_stdout_bytes accounts for U+2028/U+2029 escaping (+3 bytes each)"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "full serialized stdout fitting --bytes budget and oversized head.name bounded for both present and absent chats (replica-chat-bounded.test.ts:114,173)"
     ],
-    "notes": "Bounded replica-chat reading, byte/entry clamping, and per-chat isolation are covered directly in builders_replica_test.pion; CLI stdout --bytes budget and oversized head.name bounding remain partial."
+    "notes": "Bounded replica-chat reading, byte/entry clamping, per-chat isolation, and chat_stdout_bytes U+2028/U+2029 escaping are covered in builders_replica_test.pion and replica_chat_pure_parity_test.pion; CLI stdout --bytes budget and oversized head.name bounding remain partial."
   },
   {
     "ts_file": "station/test/replica-chat-builder.test.ts",
@@ -116,13 +120,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/copies_phase3_parity_test.pion",
         "test": "phase3 replica-handoff: newest_kept selects newest whole copy over stale/incomplete and flags newer unknown format v:2"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_memory_phase3_parity_test.pion",
+        "test": "phase3 replica-handoff: ChatReads LRU 4-entry eviction, cache hit, incomplete gen skip, and busy cap"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "multi-station handoff selecting newest keeper copy over lower-ranked stale keeper across multiple keepers"
     ],
-    "notes": "Phase 3 incremental parity test covers newest_kept selecting newest whole generation and flagging newer unknown format v:2 via newest_kept/ChatReads::read_here; multi-station multi-keeper selection remains."
+    "notes": "Phase 3 parity tests cover newest_kept selecting newest whole generation over stale/incomplete copies, flagging newer unknown format v:2, and ChatReads LRU 4-entry eviction, cache hit, and busy queue cap; multi-station multi-keeper selection remains."
   },
   {
     "ts_file": "station/test/replica-heap-bounded.test.ts",
@@ -150,15 +158,19 @@
       {
         "file": "pion/station-host/host_upkeep/src/copies_phase3_parity_test.pion",
         "test": "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable path"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_memory_phase3_parity_test.pion",
+        "test": "phase3 replica-low-disk: disk_low_now recovery clears pause and notifies peers via CopiesHandle"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "startup diskTier probe pausing before periodic tick (replica-low-disk.test.ts:204)",
       "live serve_replica refusing incoming replica.put under low disk while keeping existing copies (replica-low-disk.test.ts:115)",
-      "sender switching keeper immediately upon Refused and disk recovery clearing pause and catching up peers (replica-low-disk.test.ts:226)"
+      "sender switching keeper immediately upon Refused and multi-station catch-up after recovery (replica-low-disk.test.ts:226)"
     ],
-    "notes": "Phase 3 incremental parity test covers deterministic disk_low_now fail-closed hysteresis on unreadable paths; live serve_replica refusal, startup probe ordering, keeper failover on Refused, and disk recovery catch-up remain."
+    "notes": "Phase 3 parity tests cover disk_low_now fail-closed hysteresis on unreadable paths and disk recovery clearing disk_low and queueing peer hello notifications on CopiesHandle; live serve_replica refusal, startup probe ordering, and multi-station keeper failover remain."
   },
   {
     "ts_file": "station/test/replica-manifest.test.ts",
@@ -239,13 +251,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/copies_phase3_parity_test.pion",
         "test": "phase3 replica-pace: S3Client PUT sends exact Content-Length, non-chunked full body, and Pace burst waits"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_memory_phase3_parity_test.pion",
+        "test": "phase3 replica-pace: exact Pace burst wait count, LEDBAT backoff/recovery, and s3_request_timeout_ms"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "real HTTP S3 PUT over wire and exact Pace burst wait counts (replica-pace.test.ts:137-165)"
+      "real HTTP S3 PUT over wire paced by Pace (production gap: host_upkeep/src/copies_s3_http.pion:12-39 and station_replica/src/s3.pion do not wire Pace into S3 PUT streaming; replica-pace.test.ts:137-165)"
     ],
-    "notes": "Phase 3 incremental parity test covers S3Client Content-Length/non-chunked PUT headers via mock transport and non-zero Pace wait; real HTTP wire S3 PUT and exact burst wait count assertions remain."
+    "notes": "Phase 3 parity tests cover S3Client Content-Length/non-chunked PUT headers, exact Pace burst wait count (3 waits for 6 slices), LEDBAT backoff/recovery, and s3_request_timeout_ms; wiring Pace into real HTTP S3 PUT remains a production gap."
   },
   {
     "ts_file": "station/test/replica-path-escape-security.test.ts",

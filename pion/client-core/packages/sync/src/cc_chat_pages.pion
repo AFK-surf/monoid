@@ -293,7 +293,7 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
 
 /// A thread's summary after letters told of it (`thread-after.ts` `threadAfterLetters`): how many it has and how far
 /// its log goes; itself where none is told, none where a letter has no number or one is missing before them.
-fn thread_after_letters(held : base_codec::Json, letters : Array[base_codec::Json]) -> Option[base_codec::Json] {
+pub fn thread_after_letters(held : base_codec::Json, letters : Array[base_codec::Json]) -> Option[base_codec::Json] {
   if !present::cj_is_obj(held) {
     return None
   }
@@ -365,7 +365,7 @@ fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_c
 /// The chat's own page as its `chat` topic has it (its title, agents and outbox), none until it is said.
 fn ClientCore::page_chat_view(self : ClientCore, id : Int64, st : String, th : Int) -> Option[base_codec::Json] {
   let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))] }
-  match self.answer_chat_topic(id, t, self.own_topic_host()) {
+  match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false) {
     Some(protocol::CoreEvent::Value(_, v, _)) => Some(v)
     _ => None
   }
@@ -515,7 +515,7 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
     _ => {
       // (by its session alone: its page as the `chat` topic says it, `SESSION_FOLLOWS_KEY`)
       let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(topic_text(topic, "station"))), ("session", base_codec::json_str(topic_text(topic, "session")))] }
-      match self.answer_chat_topic(id, t, self.own_topic_host()) {
+      match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false) {
         Some(protocol::CoreEvent::Value(_, v, _)) => {
           let agents = present::cj_arr(v, "agents")
           let drawn = present::page_drawn(present::cj_arr(v, "messages"), agents, fn(_ : String) -> base_codec::Json { base_codec::json_null() })

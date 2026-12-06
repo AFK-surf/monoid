@@ -4268,6 +4268,35 @@ fn tls_tcp_write_flushes_8k_over_4k_duplex_without_tcp_end() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn ws_duplex_reports_the_error_from_an_in_flight_write() {
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    let (client_io, mut peer) = tokio::io::duplex(512);
+    let socket = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+    let (id, task) = inner.spawn_ws_stream(socket, true, false, crate::net::DEFAULT_WS_BOUNDS, true, None);
+
+    let send = inner.run("ws.send", json!({ "id": id }), Some(vec![0xb5; 4096]));
+    tokio::pin!(send);
+    tokio::select! {
+        biased;
+        _ = &mut send => panic!("ws.send reported completion before the frame was written"),
+        byte = peer.read_u8() => assert_eq!(byte.unwrap(), 0x82),
+    }
+    drop(peer);
+
+    let write_error = send.await.err().expect("the in-flight write failed");
+    let read_error = inner.run("ws.next", json!({ "id": id }), None).await.err().expect("the socket ended with the write failure");
+    assert_eq!(write_error, read_error);
+    task.await.unwrap();
+    inner.run("ws.close", json!({ "id": id }), None).await.unwrap();
+    tokio::task::spawn_blocking(move || drop(shell)).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn ws_close_during_stalled_in_flight_write_exits_at_2s_and_resumed_peer_receives_all() {
     use futures::StreamExt;
     use tokio_tungstenite::WebSocketStream;
@@ -4281,7 +4310,7 @@ async fn ws_close_during_stalled_in_flight_write_exits_at_2s_and_resumed_peer_re
     {
         let (client_io, _stalled_server_io) = tokio::io::duplex(512);
         let client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
-        let (wid, task) = inner.spawn_ws_stream(client_ws, false, false, crate::net::DEFAULT_WS_BOUNDS, None);
+        let (wid, task) = inner.spawn_ws_stream(client_ws, false, false, crate::net::DEFAULT_WS_BOUNDS, false, None);
 
         // Grab a clone of outgoing_bytes & outgoing before ws.close removes the handle so we can verify
         // both in-flight transition and immediate post-close rejection on the channel.
@@ -4307,7 +4336,7 @@ async fn ws_close_during_stalled_in_flight_write_exits_at_2s_and_resumed_peer_re
         tokio::task::yield_now().await;
         assert!(outgoing_tx.is_closed(), "outgoing_rx must be closed immediately on ws.close");
         assert!(
-            matches!(outgoing_tx.try_send(crate::net::WsFrame::Text("late".into())), Err(tokio::sync::mpsc::error::TrySendError::Closed(_))),
+            matches!(outgoing_tx.try_send(crate::net::WsFrame::Text("late".into()).into()), Err(tokio::sync::mpsc::error::TrySendError::Closed(_))),
             "subsequent sends must fail immediately as closed"
         );
 
@@ -4333,7 +4362,7 @@ async fn ws_close_during_stalled_in_flight_write_exits_at_2s_and_resumed_peer_re
         let (client_io, server_io) = tokio::io::duplex(512);
         let client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
         let mut server_ws = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
-        let (wid, task) = inner.spawn_ws_stream(client_ws, false, false, crate::net::DEFAULT_WS_BOUNDS, None);
+        let (wid, task) = inner.spawn_ws_stream(client_ws, false, false, crate::net::DEFAULT_WS_BOUNDS, false, None);
 
         let outgoing_bytes = match inner.handle(wid).unwrap() {
             Handle::Ws { outgoing_bytes, .. } => outgoing_bytes,
