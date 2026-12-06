@@ -149,6 +149,7 @@ fn thread_told(box : Option[host_runtime::Mailbox[Request]], thread : Int64, ent
       }
       let said = base_codec::json_obj(fields)
       let to = base_codec::json_obj([("sees", base_codec::json_obj([("thread", base_codec::json_int64(thread))]))])
+      if entries.length() > 0 { enqueue_legacy_said() }
       if b.try_send(Request::Told("thread", base_codec::json_stringify(said), base_codec::json_stringify(to), "")) { wake() }
     }
     None => ()
