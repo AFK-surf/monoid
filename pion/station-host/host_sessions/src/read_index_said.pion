@@ -251,6 +251,9 @@ fn ReadIndexBuilder::prepare_said(
         return Err("read cancelled")
       }
       if deadline_ms > 0L && clock_monotonic_us() / 1000L >= deadline_ms {
+        // Promote timed-out keys to background drain before pruning this waiter so large-history
+        // scans preserve progress across 4s WaitPool retries instead of resetting to zero.
+        self.enqueue_keys(keys)
         host_runtime::cancel(cancel)
         for k in keys { self.prune_cancelled_key(k) }
         return Err(readops_core::SAID_PENDING + "timed out")

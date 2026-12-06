@@ -427,6 +427,8 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
         }
         None => ()
       }
+      // Production WaitPool post-prepare reads pass `cancel=None`; this handover-gated fallback
+      // runs only for cancellable reads on standalone/`:memory:` DBs without an active ReadIndexBuilder.
       if !legacy_edits_handover_ready() {
         return Err(refused)
       }

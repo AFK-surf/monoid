@@ -454,10 +454,12 @@ test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> WaitPool Me
   }
   defer_pool.stop()
 
-  // 1b) Bounded `prepare_said` wait (P1-B Mutation ② + P2-b):
+  // 1b) Bounded `prepare_said` wait (P1-B Mutation ② + P2-b + R4 P1 background promotion):
   //     While handover gate is closed, `prepare_said(..., max_wait_ms=30L)` MUST block until deadline,
-  //     return Err(SAID_PENDING + "timed out"), and prune pending keys so no guard is written.
-  //     (Mutating `prepare_said` to `return Ok(())` after cancel/stop checks fails RED here!)
+  //     promote keys to background (`enqueue_keys`), return Err(SAID_PENDING + "timed out"), and write
+  //     no guard while gated. After `release_active_read_index_handover`, draining WITHOUT registering
+  //     any new waiter MUST still converge `t0`/`t1` to `said_other_known == 1` (deleting `self.enqueue_keys(keys)`
+  //     in `prepare_said` fails RED here!).
   let bounded_tok = host_runtime::CancelToken::new()
   match b1.prepare_said(deferred_tids, bounded_tok, max_wait_ms=30L) {
     Err(m) => debug_assert(m.contains(readops_core::SAID_PENDING), "bounded prepare_said timed out with SAID_PENDING: " + m)
@@ -478,10 +480,6 @@ test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> WaitPool Me
   let gated_exec = gated_job.execute(1000L, max_wait_ms=30L)
   debug_assert(gated_exec.status == 503 && gated_exec.body.contains(readops_core::SAID_PENDING), "gated MemberSaidReadJob times out boundedly with 503")
 
-  // Register both deferred threads (simulating concurrent WaitPool MemberSaidReadJob waiters).
-  let ch_t0 = b1.register_waiter(said_key(tids1[0]), host_runtime::CancelToken::new())
-  let ch_t1 = b1.register_waiter(said_key(tids1[1]), host_runtime::CancelToken::new())
-
   // Handover gate blocks all writes before `release_active_read_index_handover`.
   let wdb1 = match sql_db::Db::attach(p1) { Ok(d) => d; Err(e) => panic("attach wdb1: " + e.message) }
   let scans1 : Map[Int64, builders_requested::SaidScan] = Map::new()
@@ -491,7 +489,8 @@ test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> WaitPool Me
   )
   debug_assert(su_count(db1, "SELECT COUNT(*) AS n FROM said_state_guard", []) == 0L, "guard empty before handover")
 
-  // Release handover via the exact production helper called by `actor.pion` on `Serving`.
+  // Release handover via the exact production helper called by `actor.pion` on `Serving`, and drain
+  // WITHOUT registering any new waiter: keys promoted on timeout MUST converge strictly round-robin `[t0, t1, t0, t1]`.
   release_active_read_index_handover(dir + "/./stillfail.db")
   debug_assert(b1.handover_open.load() == 1, "release_active_read_index_handover opens gate")
 
@@ -513,13 +512,11 @@ test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> WaitPool Me
     }
   }
   wdb1.close()
-  debug_assert(steps1 >= 4 && steps1 < 32, "ReadIndexBuilder converged in bounded steps: " + steps1.to_string())
+  debug_assert(steps1 >= 4 && steps1 < 32, "ReadIndexBuilder converged promoted timeout keys in bounded steps: " + steps1.to_string())
   debug_assert(
     picked_order.length() >= 4 && picked_order[0] == tids1[0] && picked_order[1] == tids1[1] && picked_order[2] == tids1[0] && picked_order[3] == tids1[1],
     "even-length said_queue strictly alternates [t0, t1, t0, t1]",
   )
-  match ch_t0.recv_timeout(100L) { Ok(Some(Ok(_))) => (); _ => panic("t0 waiter did not complete") }
-  match ch_t1.recv_timeout(100L) { Ok(Some(Ok(_))) => (); _ => panic("t1 waiter did not complete") }
 
   // Verify cancelled `MemberSaidReadJob::execute` returns exact 503 read cancelled.
   let job_canc = MemberSaidReadJob::{
