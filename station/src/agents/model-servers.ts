@@ -264,8 +264,8 @@ export function splash(machine: Machine = {}, app: string = SPLASH_APP, host: { 
 
   const installedModels = async (): Promise<string[]> => {
     const raw = m.env.SPLASH_DATA_DIR?.trim();
-    const dataDir = raw && (raw.startsWith("/") || raw === "~" || raw.startsWith("~/")) ? expandHome(raw, m.home) : support;
-    const modelsDir = join(dataDir, "models");
+    const splashDir = raw && (raw.startsWith("/") || raw === "~" || raw.startsWith("~/")) ? expandHome(raw, m.home) : support;
+    const modelsDir = join(splashDir, "models");
     const out: string[] = [];
     for (const owner of (await m.readdir(modelsDir)).sort()) {
       if (owner.startsWith(".")) continue;
