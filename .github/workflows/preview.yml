@@ -428,7 +428,7 @@ jobs:
   # GitHub's xcode-27 image has Xcode 27.1 beside its default 27.0 (2026-10-23); the SDK is checked, not trusted.
   ios:
     needs: [what, ios-shell]
-    if: github.repository_owner == 'AFK-surf' && needs.what.outputs.ios == 'yes' && needs.ios-shell.outputs.have == 'yes'
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.ios-shell.result == 'success' && needs.what.outputs.ios == 'yes' && needs.ios-shell.outputs.have == 'yes' }}
     runs-on: xcode-27
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
     env:
