@@ -246,11 +246,11 @@ test "b6b1b2 lock-state-invariants: after no trusted device answers, restarting 
   core.stop()
 }
 
-fn b6b1b2_member_lock_view(w : AdWorld, sub : String, role : String) -> CloudWorkspace {
+fn b6b1b2_member_lock_view(w : AdWorld, sub : String, role : String, readmitted_role : String = "member") -> CloudWorkspace {
   let shown = mt_make_ws(LW_WS, "Workshop", role, [w.st1.id], sub=sub)
   let members = [
     CloudMember::{ sub: w.alice.sub, email: "owner@example.com", role: "owner" },
-    CloudMember::{ sub: "u-alice", email: "alice@example.com", role: "member" },
+    CloudMember::{ sub: "u-alice", email: "alice@example.com", role: readmitted_role },
   ]
   let rows : Array[base_codec::Json] = []
   for member in members {
@@ -264,12 +264,32 @@ fn b6b1b2_member_lock_view(w : AdWorld, sub : String, role : String) -> CloudWor
   }
 }
 
-test "b6b1b2 lock-state-invariants: the owner can readmit a member who restarted their trusted devices" {
-  let w = ad_setup("b6b1b2-readmit-restarted-member", root_alice=true, mine_role="member")
+// lock-left-out.test.ts:659 and :720. The owner can remove the old binding on either side of the restart.
+fn b6b2b_readmit_restarted_member(removed_first : Bool, root_lost : Bool = false) -> Unit {
+  let name = "b6b2b-readmit-restarted-member-" + removed_first.to_string() + "-" + root_lost.to_string()
+  let role = if root_lost { "owner" } else { "member" }
+  let w = ad_setup(name, root_alice=!root_lost, other_owner=root_lost, mine_role=role)
   let rt = w.rt
   let member = w.core
-  let member_view = b6b1b2_member_lock_view(w, "u-alice", "member")
-  let _ = member.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "Workshop", "member")]), req_seq=1L)
+  let phone_base = lw_seed(7014)
+  let phone_sign = lw_seed(7015)
+  let phone_key = lw_seed(7016)
+  let phone_id = lw_pub_hex(phone_base)
+  let old_log = member.personal_pinned()
+  let seq = old_log.length()
+  old_log.push(lw_entry(w.me_seed, "person:u-alice", seq, Some(lw_hash(old_log[seq - 1])), 1000.0, "device",
+    form::Json::Obj([("key", lw_s(ed25519_key_id(phone_key))), ("id", lw_s(phone_id)),
+      ("sign_key", lw_s(ed25519_key_id(phone_sign))), ("label", lw_s("still.fail Android · Pixel 9"))])))
+  w.st1.bring_log(old_log)
+  w.cloud.person_chain = old_log
+  pl_pin(member, old_log)
+  let relay = "https://ws-relay.example"
+  let view = b6b1b2_member_lock_view(w, "u-alice", role, readmitted_role=role)
+  let member_view = CloudWorkspace::{
+    id: view.id, name: view.name, rev: view.rev, members: view.members, stations: view.stations,
+    raw: with_field(view.raw, "relays", Some(base_codec::json_arr([base_codec::json_str(relay)]))),
+  }
+  let _ = member.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "Workshop", role)]), req_seq=1L)
   let _ = member.commit_cloud_workspace(member_view, req_seq=2L)
   let base = lw_pub_hex(lw_seed(7011))
   let sign = lw_seed(7012)
@@ -288,27 +308,8 @@ test "b6b1b2 lock-state-invariants: the owner can readmit a member who restarted
   b6b1b2_stream_hello(live, 1)
   rt.advance(LOCK_OTHERS_MS)
   b6b1b2_cloud_must(member.personal_standing() == "outside" && member.person_lock_root() == w.me_root, "the member must start outside their old root")
-  member.set_pair_host(PairHost::new(
-    fn(_, _) -> Unit { panic("the member must first ask their other trusted device") },
-    fn(_, _, reply) -> Unit { reply(Err("offline")) },
-  ))
   let params = pt_ws_param(LW_WS)
-  b6b1b2_assert_law_c(member, 890, false, false, false)
-  b6b1b2_cloud_must(lw_ok(Some(hf_call_done(rt, member, 892, "lock.pair", params))), "asking the original trusted device must start")
-  for _ in 0..<PAIR_DIAL_TRIES { rt.advance(PAIR_DIAL_MS + PAIR_REDIAL_MS) }
-  let before = base_codec::json_get(b6b1b2_view(member, 893, "lock"), "me").unwrap_or(base_codec::json_null())
-  b6b1b2_cloud_must(proto_str(before, "restartText").is_some(), "restarting must be offered after the unanswered attempts")
-  let member_cloud = CrowdCloud::{ chain: w.st1.chain.copy(), person_chain: [], cas_posts: 0, fail_personal: false }
-  member_cloud.wire(member)
-  let reset = hf_call_done(rt, member, 894, "lock.restartOwn", params)
-  let root = member.person_lock_root()
-  b6b1b2_cloud_must(lw_ok(Some(reset)) && root != w.me_root && member.personal_standing() == "member", "the member must begin their own new root")
-  let _ = member.commit_cloud_workspace(member_view, req_seq=50L, captured_cred_epoch=member.membership.cred_epoch_of(LW_WS))
-  b6b1b2_assert_law_c(member, 895, false, false, false)
-  let rebound = base_codec::json_get(b6b1b2_view(member, 897, "lock"), "me").unwrap_or(base_codec::json_null())
-  b6b1b2_cloud_must(proto_str(rebound, "reboundText").is_some(), "the old binding must offer re-admission by an owner")
-
-  let admin = ClientCore::new(LW_WS, LW_WS + "/" + w.st1.id, rt, mv_db(rt, "b6b1b2-readmitting-owner"), w.st1.transport(), fn() -> Unit {})
+  let admin = ClientCore::new(LW_WS, LW_WS + "/" + w.st1.id, rt, mv_db(rt, name + "-owner"), w.st1.transport(), fn() -> Unit {})
   let owner = w.alice
   let _ = admin.set_db_account_sub(owner.sub)
   admin.set_viewer("owner@example.com", sub=owner.sub, role="owner")
@@ -321,7 +322,7 @@ test "b6b1b2 lock-state-invariants: the owner can readmit a member who restarted
   admin.set_on_person_lock_pinned(fn(_, _, done) -> Unit { done(true) })
   let _ = admin.load_person_lock_json(lw_codec(owner.log), owner.sub)
   let _ = admin.commit_cloud_me(mt_make_me(owner.sub, "owner@example.com", [(LW_WS, "Workshop", "owner")]), req_seq=1L)
-  let admin_view = b6b1b2_member_lock_view(w, owner.sub, "owner")
+  let admin_view = b6b1b2_member_lock_view(w, owner.sub, "owner", readmitted_role=role)
   let _ = admin.commit_cloud_workspace(admin_view, req_seq=2L)
   let admin_cloud = CrowdCloud::{ chain: w.st1.chain.copy(), person_chain: owner.log.copy(), cas_posts: 0, fail_personal: false }
   admin_cloud.wire(admin)
@@ -331,13 +332,69 @@ test "b6b1b2 lock-state-invariants: the owner can readmit a member who restarted
   })
   let _ = hf_call_done(rt, admin, 898, "lock.state", params)
   rt.advance(LOCK_TAKEN_MS)
-  let drop = hf_call_done(rt, admin, 899, "workspace.removeMember",
-    "{\"workspace\":\"" + LW_WS + "\",\"account\":\"" + owner.sub + "\",\"member\":\"u-alice\"}")
-  b6b1b2_cloud_must(lw_ok(Some(drop)), "the owner must remove the old binding: " + base_codec::json_stringify(drop))
-  b6b1b2_cloud_must(!w.st1.state4(1000.0).lock.persons.contains("u-alice"), "the station must apply the owner's removal")
-  let _ = hf_call_done(rt, member, 909, "lock.state", params)
-  rt.advance(LOCK_TAKEN_MS)
-  let _ = member.commit_cloud_workspace(member_view, req_seq=60L, captured_cred_epoch=member.membership.cred_epoch_of(LW_WS))
+  let remove_old_binding = fn() -> Unit {
+    let drop = hf_call_done(rt, admin, 899, "workspace.removeMember",
+      "{\"workspace\":\"" + LW_WS + "\",\"account\":\"" + owner.sub + "\",\"member\":\"u-alice\"}")
+    b6b1b2_cloud_must(lw_ok(Some(drop)), "the owner must remove the old binding: " + base_codec::json_stringify(drop))
+    b6b1b2_cloud_must(!w.st1.state4(1000.0).lock.persons.contains("u-alice"), "the station must apply the owner's removal")
+    let _ = hf_call_done(rt, member, 909, "lock.state", params)
+    rt.advance(LOCK_TAKEN_MS)
+    let _ = member.commit_cloud_workspace(member_view, req_seq=member.membership.next_cloud_seq(), captured_cred_epoch=member.membership.cred_epoch_of(LW_WS))
+  }
+  if removed_first { remove_old_binding() }
+  let tried : Array[String] = []
+  member.set_pair_host(PairHost::new(
+    fn(_, _) -> Unit { panic("the member must first ask their other trusted devices") },
+    fn(id, workspaces, reply) -> Unit {
+      tried.push(id)
+      b6b1b2_cloud_must(member.pair_relays(extra=workspaces).contains(relay), "each dial uses the workspace relay")
+      reply(Err("offline"))
+    },
+  ))
+  b6b1b2_assert_law_c(member, 890, false, false, false)
+  b6b1b2_cloud_must(lw_ok(Some(hf_call_done(rt, member, 892, "lock.pair", params))), "asking the original trusted device must start")
+  for _ in 0..<PAIR_DIAL_TRIES { rt.advance(PAIR_DIAL_MS + PAIR_REDIAL_MS) }
+  let before = base_codec::json_get(b6b1b2_view(member, 893, "lock"), "me").unwrap_or(base_codec::json_null())
+  b6b1b2_cloud_must(tried.length() == 2 * PAIR_DIAL_TRIES && tried.contains(w.me_id) && tried.contains(phone_id),
+    "only the two unavailable trusted devices are dialed: " + tried.join(", "))
+  b6b1b2_cloud_must(pt_pair_state(member, LW_WS) == "none" &&
+    proto_str(before, "restartText") == Some(i18n::tr(member.lang, "android-misc.personal.restart")) &&
+    proto_str(before, "restartNoteText").is_some(), "restarting is offered after the unanswered attempts")
+  let listed = vj_arr(base_codec::json_get(base_codec::json_get(before, "pair").unwrap_or(base_codec::json_null()), "approvers"))
+  let mut phone = false
+  let mut computer = false
+  for row in listed {
+    if pair_jstr(row, "id") == Some(phone_id) && pair_jstr(row, "kind") == Some("phone") && pair_jstr(row, "nameText") == Some("Pixel 9") { phone = true }
+    if pair_jstr(row, "id") == Some(w.me_id) && pair_jstr(row, "kind") == Some("computer") { computer = true }
+  }
+  b6b1b2_cloud_must(listed.length() == 2 && phone && computer, "Security lists the computer and phone by their names: " + base_codec::json_stringify(before))
+  let member_cloud = CrowdCloud::{ chain: w.st1.chain.copy(), person_chain: [], cas_posts: 0, fail_personal: false }
+  member_cloud.wire(member)
+  let reset = hf_call_done(rt, member, 894, "lock.restartOwn", params)
+  let root = member.person_lock_root()
+  b6b1b2_cloud_must(lw_ok(Some(reset)) && root != w.me_root && member.personal_standing() == "member", "the member must begin their own new root")
+  let _ = member.commit_cloud_workspace(member_view, req_seq=50L, captured_cred_epoch=member.membership.cred_epoch_of(LW_WS))
+  b6b1b2_assert_law_c(member, 895, false, false, false)
+  let rebound = base_codec::json_get(b6b1b2_view(member, 897, "lock"), "me").unwrap_or(base_codec::json_null())
+  if !removed_first {
+    let advice = if root_lost {
+      i18n::tr_branded(member.lang, "core-misc.lock.reboundOwner", member.cloud_origin)
+    } else {
+      i18n::tr(member.lang, "core-misc.lock.reboundMember")
+    }
+    b6b1b2_cloud_must(proto_str(rebound, "reboundText") == Some(advice) &&
+      base_codec::json_get(rebound, "pair").is_none() && pair_jstr(rebound, "restartText").is_none() &&
+      !pair_jtrue(rebound, "confirmed") && pair_jtrue(rebound, "waiting"), "the old binding must offer re-admission by an admin")
+    let retry = hf_call_done(rt, member, 896, "lock.pair", params)
+    b6b1b2_cloud_must(pt_err(Some(retry)) == "lock_rebound", "the old binding blocks further pairing")
+  }
+
+  if !removed_first { remove_old_binding() }
+  if root_lost {
+    // The other owner's invitation keeps the original owner's role after the old binding is removed.
+    admin.note(LW_WS, owner.sub, "u-alice", role)
+  }
+  b6b1b2_cloud_must(pair_jstr(b6b1_me(member), "reboundText").is_none(), "the removed binding no longer prevents admission")
   b6b1b2_assert_law_c(member, 900, false, false, false)
   let visits : Array[String] = []
   member.set_pair_host(PairHost::new(
@@ -369,14 +426,36 @@ test "b6b1b2 lock-state-invariants: the owner can readmit a member who restarted
   let pairing = hf_call_done(rt, member, 902, "lock.pair", params)
   b6b1b2_cloud_must(lw_ok(Some(pairing)), "the removed member must be able to request approval: " + base_codec::json_stringify(pairing))
   pt_settle(rt)
-  b6b1b2_cloud_must(visits.contains(owner.app_id), "the member must ask the owner")
+  b6b1b2_cloud_must(visits.contains(owner.app_id), "the first request after removal and restart reaches the owner")
   let code = pt_code(admin)
   let approved = hf_call_done(rt, member, 903, "lock.pairCode", pt_code_param(LW_WS, code))
   b6b1b2_cloud_must(lw_ok(Some(approved)), "the owner must bind the member's new root: " + base_codec::json_stringify(approved))
   b6b1b2_cloud_must(b6b1b2_mesh_retry(member).approved, "completing the moved pair must record its approval for admission retries")
   let _ = member.commit_cloud_workspace(member_view, req_seq=70L, captured_cred_epoch=member.membership.cred_epoch_of(LW_WS))
   b6b1b2_assert_law_c(member, 904, true, true, false)
-  b6b1b2_cloud_must(w.st1.state4(1000.0).lock.persons.get("u-alice") == Some(root), "the station must bind the new personal root")
+  let admitted = w.st1.state4(1000.0).lock
+  let admitted_role = match admitted.members.get("u-alice") { Some(m) => m.role; None => "" }
+  b6b1b2_cloud_must(admitted.persons.get("u-alice") == Some(root) && w.st1.logs.contains(w.me_root) &&
+    w.st1.logs.contains(root) && admitted_role == role, "the station holds both signed roots and binds the replacement under the invited role")
+  let after_approval = w.st1.asked.length()
+  rt.advance(60000)
+  pt_settle(rt)
+  for i in after_approval..<w.st1.asked.length() {
+    let (method, path, _) = w.st1.asked[i]
+    b6b1b2_cloud_must(method != "POST" || path != "/lock/person", "the personal log is not posted again while idle")
+  }
+  b6b1b2_cloud_must(member.personal_standing() == "member" && !member.personal_signer_unsaid() &&
+    pair_jtrue(pt_topic(member, "lock", LW_WS), "signs"), "the admitted app keeps signing on the new lock")
   admin.stop()
   member.stop()
+}
+
+test "b6b1b2 lock-state-invariants: the owner can readmit a member who restarted their trusted devices" {
+  b6b2b_readmit_restarted_member(false)
+  b6b2b_readmit_restarted_member(true)
+}
+
+// lock-left-out.test.ts:606. The departed device originally held the moved workspace's root.
+test "b6b2b left out: the former root owner is admitted with a restarted personal lock" {
+  b6b2b_readmit_restarted_member(false, root_lost=true)
 }

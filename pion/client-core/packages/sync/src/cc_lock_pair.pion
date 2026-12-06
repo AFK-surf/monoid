@@ -26,6 +26,7 @@ import "i18n"
 import "lock"
 import "mesh"
 import "protocol"
+import "views"
 
 /// How long a code waits to be typed, on the trusted device (wrong codes do not put it off).
 pub let PAIR_WAIT_MS : Int = 300000
@@ -780,7 +781,13 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::J
     Some(a) => a
     None => []
   }
-  let st = self.held_lock_state(ws)
+  let st = self.held_effective_lock(ws)
+  let personal_labels : Map[String, String] = Map::new()
+  if ws.starts_with("person:") {
+    for device in self.personal_dialled() {
+      personal_labels.set(device.id, device.label)
+    }
+  }
   let showing : Array[base_codec::Json] = []
   let rest : Array[base_codec::Json] = []
   for i in 0..<ids.length() {
@@ -789,20 +796,28 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::J
       Some(m) => self.pair_covers_workspace(m.workspaces, ws)
       None => false
     }
-    let (kind, label) = match st {
-      Some(s) => match s.devices.get(id) {
-        Some(d) => (d.kind, d.label)
-        None => ("app", "")
+    let (kind, label, older) = match st {
+      Some(s) => match moved_device_for(s.state, y.sub, id) {
+        Some(d) => (d.kind, d.label, d.endpoints.is_some())
+        None => match s.state.devices.get(id) {
+          Some(d) => (d.kind, d.label, d.endpoints.is_some())
+          None => ("app", personal_labels.get(id).unwrap_or(""), false)
+        }
       }
-      None => ("app", "")
+      None => ("app", personal_labels.get(id).unwrap_or(""), false)
     }
-    let row = base_codec::json_obj([
+    let (_, app, name, phone) = views::lock_device_display(kind, label, older, self.lang, self.cloud_origin)
+    let fields = [
       ("id", base_codec::json_str(id)),
       ("showing", base_codec::json_bool(shows)),
-      ("kind", base_codec::json_str("computer")),
-      ("nameText", base_codec::json_str(self.lock_device_text(kind, label, false))),
+      ("kind", base_codec::json_str(if phone { "phone" } else { "computer" })),
+      ("nameText", base_codec::json_str(name)),
       ("lastSeen", base_codec::json_null()),
-    ])
+    ]
+    if app.length() > 0 {
+      fields.push(("appText", base_codec::json_str(app)))
+    }
+    let row = base_codec::json_obj(fields)
     if shows {
       showing.push(row)
     } else {

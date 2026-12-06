@@ -124,6 +124,23 @@ fn device_line(parts : Array[String]) -> String {
   line
 }
 
+/// The app group, app name, machine name and phone flag shared by device and approval rows.
+pub fn lock_device_display(kind : String, label : String, older : Bool, lang : String, origin : String) -> (String, String, String, Bool) {
+  let no_name = if older { i18n::tr(lang, "web-pages.security.olderClient") } else if kind == "web" {
+    i18n::tr(lang, "web-pages.security.webDevice")
+  } else {
+    i18n::tr(lang, "web-pages.security.appDevice")
+  }
+  match lock_device_label(label) {
+    Some(parts) => {
+      let brand = if parts.brand == "still.fail mbui" { i18n::product_of(origin).name } else { parts.brand }
+      let machine = if parts.machine.length() > 0 { parts.machine } else { i18n::tr(lang, "web-pages.security.unnamed") }
+      (parts.app + " " + brand, brand + device_app_words(lang, parts.app), machine, parts.app == "android" || parts.app == "ios")
+    }
+    None => ("", "", if label.length() > 0 { label } else { no_name }, false)
+  }
+}
+
 fn lock_device_row(
   d : lock::Device, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, seen : LockDeviceSeen, knows_seen : Bool,
 ) -> LockDeviceRow {
@@ -132,19 +149,7 @@ fn lock_device_row(
   let mine = d.id == inp.device_id && d.sub == inp.viewer_sub
   let trusted = d.sign_key.is_some()
   let manager = inp.viewer_role == "owner" || inp.viewer_role == "admin"
-  let no_name = if older { i18n::tr(lang, "web-pages.security.olderClient") } else if d.kind == "web" {
-    i18n::tr(lang, "web-pages.security.webDevice")
-  } else {
-    i18n::tr(lang, "web-pages.security.appDevice")
-  }
-  let (group, app, name, phone) = match lock_device_label(label) {
-    Some(parts) => {
-      let brand = if parts.brand == "still.fail mbui" { i18n::product_of(origin).name } else { parts.brand }
-      let machine = if parts.machine.length() > 0 { parts.machine } else { i18n::tr(lang, "web-pages.security.unnamed") }
-      (parts.app + " " + brand, brand + device_app_words(lang, parts.app), machine, parts.app == "android" || parts.app == "ios")
-    }
-    None => ("", "", if label.length() > 0 { label } else { no_name }, false)
-  }
+  let (group, app, name, phone) = lock_device_display(d.kind, label, older, lang, origin)
   let used = if mine {
     Some(i18n::tr(lang, "web-pages.security.thisDevice"))
   } else {

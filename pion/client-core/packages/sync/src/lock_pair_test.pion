@@ -475,6 +475,9 @@ test "pair: the whole of it, lock.pair → lockPrompts' code → lock.pairCode �
   pt_must(pt_pairing(w.trusted).length() == 0, "nothing shown before it asks")
   let waiting = pt_topic(w.fresh, "lock", PT_WS)
   pt_must(pt_js(pt_or_null(base_codec::json_get(waiting, "me")), "waiting") == "true", "the new device waits")
+  // The native clock is integer milliseconds. Both views preserve that precision away from a second boundary.
+  w.rt.advance(439)
+  let asked_at = w.rt.now()
   pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
   pt_settle(w.rt)
   pt_must(pt_ok(pt_answer(w.fresh, 1)), "lock.pair answered")
@@ -483,7 +486,7 @@ test "pair: the whole of it, lock.pair → lockPrompts' code → lock.pairCode �
   pt_must(!w.dials.contains(lw_pub_hex(w.k.b_base)), "bob's Mac never dialled for alice's device")
   // The trusted device shows the code, the new device is told one is shown.
   let code = pt_code(w.trusted)
-  pt_must(code.length() == 6, "six digits: " + code)
+  pt_must(code.length() == 6 && pair::typed_code(code) == Some(code), "six digits: " + code)
   let prompt = pt_pairing(w.trusted)[0]
   pt_must(pt_js(prompt, "device") == "\"" + lw_pub_hex(w.k.n_base) + "\"", "the prompt names the new device")
   let own_code = pt_pair_field(w.fresh, PT_WS, "thisDeviceCode")
@@ -495,6 +498,15 @@ test "pair: the whole of it, lock.pair → lockPrompts' code → lock.pairCode �
   }
   pt_must(pt_js(prompt, "willSign") == "true", "an app that will sign")
   pt_must(pt_pair_state(w.fresh, PT_WS) == "code", "me.pair code: " + pt_pair_state(w.fresh, PT_WS))
+  let pair_view = base_codec::json_get(pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me")), "pair")
+  for frame in [prompt, pt_or_null(pair_view)] {
+    let (until, wire) = match base_codec::json_get(frame, "until") {
+      Some(base_codec::Json::Num(n, raw)) => (n.to_int64(), raw)
+      _ => panic("no numeric pairing deadline")
+    }
+    pt_must(wire == until.to_string() && until >= asked_at + PAIR_WAIT_MS.to_int64() &&
+      until <= w.rt.now() + PAIR_WAIT_MS.to_int64(), "both pages show their deadline as native integer milliseconds: " + wire)
+  }
   pt_must(pt_pair_field(w.fresh, PT_WS, "devices") == "1", "one device shows a code")
   // The code typed: proved, signed in by the trusted device, committed to the cloud first.
   pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code))

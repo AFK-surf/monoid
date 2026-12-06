@@ -347,3 +347,62 @@ test "b6b2b left out: a personal approval refusal is actionable on the original 
     core.stop()
   }
 }
+
+// A station's positive read clears its own stale app flag even on the same off state.
+test "b6b2b left out: admission clears one station's stale web guidance on the same off head" {
+  let rt = effect::Runtime::new()
+  let station = MhStation::new(rt)
+  let (core, fixture, _) = mh_said(rt, "b6b2b-off-web-app-hint", [mv_st()], station)
+  core.device_kind = "web"
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(636)), None)
+  let (log, off) = b6b1_r2_signed_off(fixture)
+  station.routes.set("GET /lock?after=1", (200, rd_level(fixture)))
+  b6b1_station_given(station, log, off)
+  let read = fn() -> Unit {
+    let settled = [false]
+    core.read_lock_k(LW_WS, fn(_) -> Unit { settled[0] = true })
+    pt_settle(rt)
+    lw_must(settled[0], "the station read completes promptly")
+  }
+  read()
+  lw_must(mv_on(core) == "off" && !pair_jtrue(b6b1_me(core), "waiting"), "the browser holds the signed off state")
+  b6b1_refusal(core, mv_st(), b6b1_left(Some(false)))
+  b6b1_refusal(core, mv_st2(), b6b1_left(None))
+  lw_must(pair_jstr(b6b1_me(core), "needsAppText").is_some(), "only the first station's explicit hint asks for an app")
+  let head = lw_hash(core.lock_kept_entries()[1])
+  read()
+  lw_must(mv_on(core) == "off" && lw_hash(core.lock_kept_entries()[1]) == head &&
+    core.lock_left_approvers(LW_WS).is_some() && pair_jstr(b6b1_me(core), "needsAppText").is_none(),
+    "on the same head the admitting station's app hint clears while the offline station's refusal stands")
+  core.stop()
+}
+
+// lock-left-out.test.ts:896. The first read includes both the moved chain and its signed off statement.
+test "b6b2b left out: the first read of an off moved workspace also leaves its vault unlocked" {
+  let (rt, core, station, fixture, _) = r5_given_world("b6b2b-off-first-read")
+  core.set_viewer("new@example.com", sub="u-new", role="member")
+  core.membership.set_role(LW_WS, "member")
+  let _ = core.set_db_account_sub("u-new")
+  match core.commit_cloud_workspace(mt_make_ws(LW_WS, "Core", "member", [mv_st()]), req_seq=core.membership.next_cloud_seq()) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = core.set_device_identity(pm_peer(), None)
+  let (log, off) = b6b1_r2_signed_off(fixture)
+  b6b1_station_given(station, log, off)
+  station.routes.set("POST /lock/given", (200, base_codec::json_stringify(base_codec::json_obj([
+    ("bodies", base_codec::json_arr([form_to_codec(fixture.open), form_to_codec(off)])),
+    ("chains", base_codec::json_arr([mv_log_json(fixture.root, log)])),
+  ]))))
+  lw_must(core.lock_kept_entries().length() == 0, "the new device starts without a workspace lock")
+  hc_read(rt, core)
+  let page = pt_topic(core, "lock", LW_WS)
+  let me = base_codec::json_get(page, "me").unwrap_or(base_codec::json_null())
+  let vault = pt_topic(core, "vaults", LW_WS)
+  lw_must(station.count("GET /lock?after=-1") == 1 && mv_on(core) == "off" &&
+    base_codec::json_get(page, "locked") is Some(base_codec::Json::Bool(false)) && !pair_jtrue(me, "waiting"),
+    "the first signed read shows the workspace off: " + base_codec::json_stringify(page))
+  lw_must(base_codec::json_get(vault, "locked") is Some(base_codec::Json::Bool(false)) &&
+    pair_jstr(vault, "stateText").is_none(), "the vault is unlocked without a syncing message: " + base_codec::json_stringify(vault))
+  core.stop()
+}

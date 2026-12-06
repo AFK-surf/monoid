@@ -349,6 +349,13 @@ fn b6b2b_carried_projection(station_ready : Bool, lose_reply : Bool = false) -> 
   f_station.routes.remove("GET /lock?after=1")
   lw_must(ends.length() == 1, "dialed carried peer once")
   let (n_end, t_end) = ends[0]
+  // lock-left-out.test.ts:554. Only the existing app begins the lock.
+  let hello = b6b1_json_line(n_end.sent[0])
+  let personal = base_codec::json_get(hello, "personal").unwrap_or(base_codec::json_null())
+  lw_must(pair_jstr(personal, "key") == Some(ed25519_key_id(f_pseed)) &&
+    base_codec::json_get(hello, "log").is_none() && fresh.personal_root().is_none() &&
+    fresh.personal_standing() == "none" && f_host.asked.length() == 0,
+    "the new app only sends its personal key and starts no lock")
   lw_must(pt_any_sent(n_end, "\"personal\":{\"subs\":[\"u-bob\"]"), "hello carries personal request alongside workspace credential: " + n_end.sent.join(" | "))
   lw_must(pt_any_sent(t_end, "\"workspaces\":[\"person:u-bob\"]"), "carried peer replies with person:u-bob code: " + t_end.sent.join(" | "))
   lw_must(pt_pair_state(fresh, LW_WS) == "code", "carried-unbound code reply kept in code state: " + pt_pair_state(fresh, LW_WS))
@@ -492,14 +499,56 @@ fn b6b2b_moved_newcomer(name : String, refusal_kind : String = "current") -> (Ad
     match fresh.apply_lock_chain(chain, lw_hash(chain[0])) { Ok(_) => (); Err(e) => panic(e) }
   }
   b6b1_refusal(fresh, mv_st(), left)
+  if refusal_kind == "reopened twice" {
+    let confirm_membership = fn() -> Unit {
+      match fresh.commit_cloud_workspace(mt_make_ws(LW_WS, "Core", "member", [mv_st()]), req_seq=fresh.membership.next_cloud_seq()) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+      pt_settle(rt)
+    }
+    fresh.personal_loaded_k(fresh.personal_fence(), fn() -> Unit {})
+    pt_settle(rt)
+    let log = w.core.personal_pinned()
+    let mut prev = mv_ftext(form::json_field(Some(log[log.length() - 1]), "body"), "h")
+    for round in 0..<2 {
+      b6b1_refusal(fresh, mv_st2(), left)
+      let off = ad_say(log, w.me_seed, "u-alice", LW_WS, "off", [], prev, 819 + round * 2)
+      w.st1.bring_log(log)
+      w.st1.bodies.set(mv_body_hash(off), off)
+      caught_up[0] = true
+      hc_read(rt, fresh)
+      confirm_membership()
+      let vault = b6b1_work_sub(fresh, 992 + round * 2, "vaults")
+      lw_must(mv_on(fresh) == "off" && fresh.lock_left_approvers(LW_WS).is_none() &&
+        !pair_jtrue(b6b1_me(fresh), "waiting") && vault.contains("\"locked\":false") &&
+        !vault.contains("\"stateText\""), "both refusals clear and the vault shows off: " + mv_on(fresh) + " / " + vault)
+      let open = ad_say(log, w.me_seed, "u-alice", LW_WS, "open", [
+        ("origins", form::Json::Arr([lw_s("https://stillfail.test")])), ("rp_id", lw_s("stillfail.test")),
+        ("cloud_keys", pt_cloud_keys(w.pk)), ("email", lw_s("alice@example.com")),
+      ], Some(mv_body_hash(off)), 820 + round * 2)
+      prev = Some(mv_body_hash(open))
+      w.st1.bring_log(log)
+      w.st1.bodies.set(mv_body_hash(open), open)
+      caught_up[0] = false
+      b6b1_refusal(fresh, mv_st(), left)
+      confirm_membership()
+      let locked = b6b1_work_sub(fresh, 993 + round * 2, "vaults")
+      lw_must(locked.contains("\"locked\":true") && locked.contains("\"canSign\":false"),
+        "upon reopen the vault is locked and cannot sign: " + locked)
+    }
+    w.cloud.person_chain = log
+    pl_pin(w.core, log)
+    hc_read(rt, w.core)
+  }
   let before = b6b1_me(fresh)
   lw_must(!pair_jtrue(before, "confirmed") && pair_jtrue(before, "waiting"), "a newcomer is left out and can ask for approval")
   (w, newcomer, fresh, caught_up)
 }
 
-// lock-left-out.test.ts:235, :261 and :453. A real owner signs an admission once the station has the root.
+// lock-left-out.test.ts:235, :261, :453 and :800. A real owner signs after the station has an open root.
 test "b6b2b left out: a new app joins the moved workspace after the station takes its admission" {
-  for mode in ["current", "late approval", "waiting for root"] {
+  for mode in ["current", "late approval", "waiting for root", "reopened twice"] {
     let station_late = mode == "late approval"
     let (w, newcomer, fresh, caught_up) = b6b2b_moved_newcomer("b6b2b-moved-newcomer-" + mode, refusal_kind=mode)
     let rt = w.rt

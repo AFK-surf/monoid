@@ -1,5 +1,6 @@
 import "base_codec"
 import "form"
+import "i18n"
 import "lock"
 
 // lock-pair.test.ts:942 and :1272. A binding is signed once both named stations accept that entry kind.
@@ -178,19 +179,28 @@ test "b6b2b bind person: the prompt names the workspace and its remove action cl
   let personal = lw_seed(401)
   let phone = lw_pub_hex(lw_seed(29))
   let phone_seed = lw_seed(923)
+  let new_phone = lw_pub_hex(lw_seed(927))
+  let new_seed = lw_seed(928)
+  let new_sign = lw_seed(929)
   let origin = pp_genesis(personal, keys.a1_base, keys.a1_sign)
   let added = pr_device(personal, "u-alice", 1, lw_hash(origin), phone_seed, 29)
-  let log = [origin, added]
+  let second = lw_entry(personal, "person:u-alice", 2, Some(lw_hash(added)), 2.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(new_seed))), ("id", lw_s(new_phone)), ("label", lw_s("New phone")),
+    ("sign_key", lw_s(ed25519_key_id(new_sign))),
+  ]))
+  let log = [origin, added, second]
   let genesis = lw_genesis(keys, LW_WS)
   let binding = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "person",
     form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(origin)))]))
-  let chain = [genesis, binding]
+  let new_on_workspace = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(binding)), 2.0, "device",
+    b6b2b_ws_device(new_phone, "u-alice", new_sign, "New phone", None))
+  let chain = [genesis, binding, new_on_workspace]
   match w.core.apply_lock_chain(chain, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
   w.h.id = Some(ed25519_key_id(personal))
   pl_pin(w.core, log)
   for station in [w.s1, w.s2] {
     station.routes.set("GET /lock/person", (200, pr_chains([log])))
-    station.routes.set("GET /lock?after=1", (200, rd_chain_answer(chain)))
+    station.routes.set("GET /lock?after=2", (200, rd_chain_answer(chain)))
     station.routes.set("GET /vault/vaults", (200, "{\"vaults\":[]}"))
     station.routes.set("POST /lock", (200, "{}"))
   }
@@ -213,40 +223,122 @@ test "b6b2b bind person: the prompt names the workspace and its remove action cl
     "the prompt shows the workspace name")
   app.close()
   pt_settle(w.rt)
-  pt_call(w.core, 923, "lock.removeDevice", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + phone + "\"}")
-  let mut removed_personal = false
-  let mut removed_workspace = false
-  for _ in 0..<80 {
-    pt_settle(w.rt)
-    for _ in 0..<8 {
-      if w.cloud.waiting() == 0 {
-        break
-      }
-      let (_, method, path, words) = w.cloud.asked[w.cloud.next]
-      if method == "POST" {
-        let count = lw_posted_entries(words)
-        if count.length() == 1 && form_str(count[0], "kind") == Some("device.remove") {
-          if path == PERSONAL_LOCK_PATH {
-            log.push(count[0])
-            removed_personal = true
-            for station in [w.s1, w.s2] {
-              station.routes.set("GET /lock/person", (200, pr_chains([log])))
-            }
-          } else if path == workspace_lock_path(LW_WS) {
-            chain.push(count[0])
-            removed_workspace = true
-            for station in [w.s1, w.s2] {
-              station.routes.set("GET /lock?after=2", (200, rd_chain_answer(chain)))
+  for i in 0..<2 {
+    let device = if i == 0 { new_phone } else { phone }
+    let call_id = 923 + i
+    pt_call(w.core, call_id, "lock.removeDevice", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + device + "\"}")
+    let mut removed_personal = false
+    let mut removed_workspace = false
+    for _ in 0..<80 {
+      pt_settle(w.rt)
+      for _ in 0..<8 {
+        if w.cloud.waiting() == 0 {
+          break
+        }
+        let (_, method, path, words) = w.cloud.asked[w.cloud.next]
+        if method == "POST" {
+          let count = lw_posted_entries(words)
+          if count.length() == 1 && form_str(count[0], "kind") == Some("device.remove") {
+            if path == PERSONAL_LOCK_PATH {
+              log.push(count[0])
+              removed_personal = true
+              for station in [w.s1, w.s2] {
+                station.routes.set("GET /lock/person", (200, pr_chains([log])))
+              }
+            } else if path == workspace_lock_path(LW_WS) {
+              chain.push(count[0])
+              removed_workspace = true
+              for station in [w.s1, w.s2] {
+                station.routes.set("GET /lock?after=" + (chain.length() - 1).to_string(), (200, rd_chain_answer(chain)))
+              }
             }
           }
+          w.cloud.reply(200, base_codec::json_obj([]))
+        } else {
+          w.cloud.reply(200, lw_chain_json(if path == PERSONAL_LOCK_PATH { log } else { chain }))
         }
-        w.cloud.reply(200, base_codec::json_obj([]))
-      } else {
-        w.cloud.reply(200, lw_chain_json(if path == PERSONAL_LOCK_PATH { log } else { chain }))
       }
     }
+    lw_must(pt_ok(pt_answer(w.core, call_id)) && removed_personal && removed_workspace, "the public removal commits both signed removals")
+    lw_must(!w.core.personal_live_base_ids("u-alice").contains(device) && b6b2b_bound_device_signer(w.core, LW_WS, device).is_none(),
+      "the removed phone is absent from both verified logs")
   }
-  lw_must(pt_ok(pt_answer(w.core, 923)) && removed_personal && removed_workspace, "the public removal commits both signed removals")
-  lw_must(!w.core.personal_live_base_ids("u-alice").contains(phone) && b6b2b_bound_device_signer(w.core, LW_WS, phone).is_none(),
-    "the removed phone is absent from both verified logs")
+  let current = match lock::fold(w.core.lock_kept_entries(), None, native_lock_crypto()) {
+    Ok(s) => s
+    Err(_) => panic("the workspace keeps a verified removal history")
+  }
+  lw_must(current.devices.contains(keys.web_id) && current.devices.contains(lw_pub_hex(keys.a1_base)),
+    "both removals leave this app and the browser admitted")
+  let removed = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), w.rt, mv_db(w.rt, "b6b2b-bound-removed-phone"), w.s1.transport(), fn() -> Unit {})
+  let _ = removed.set_db_account_sub("u-alice")
+  removed.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  let _ = removed.set_device_identity(phone, Some(ed25519_key_id(keys.a2_sign)))
+  let host = PlHost::new(phone_seed)
+  host.id = Some(ed25519_key_id(phone_seed))
+  removed.set_personal_host(host.host())
+  match removed.commit_cloud_workspace(mt_make_ws(LW_WS, "W", "owner", [mv_st()]), req_seq=1L) { Ok(_) => (); Err(e) => panic(e) }
+  match removed.apply_lock_chain(chain, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
+  pl_pin(removed, log)
+  pt_settle(w.rt)
+  lw_must(removed.personal_standing() == "outside", "the removed phone still holds the personal root and sees its signature removed")
+  let carry = mesh_lock_carry_for_core(removed, workspace=LW_WS, station=LW_WS + "/" + mv_st())
+  let (name, code, own) = match carry.refusal_context { Some(context) => context(); None => panic("the station has no refusal context") }
+  let message = link_failure_words(lock_link_unconfirmed(name, code, own), removed.lang)
+  lw_must(own && message == i18n::tr(removed.lang, "core-misc.lock.offOwnLock", [("name", "W")]) &&
+    pair_jtrue(b6b1_me(removed), "ownLock") && !pair_jtrue(b6b1_me(removed), "confirmed"),
+    "an unmoved, bound workspace directs a removed device to request approval from its own trusted devices")
+  removed.stop()
+}
+// lock-pair.test.ts:977. Binding cannot silently strand a trusted app, and a browser needs no personal key.
+test "b6b2b bind person: a live app must be on the personal lock before binding" {
+  let w = ol_world("b6b2b-live-app-before-bind", false)
+  let keys = lw_keys()
+  let device = lw_pub_hex(lw_seed(29))
+  let own_seed = lw_seed(401)
+  let genesis = lw_genesis(keys, LW_WS)
+  let workspace = [genesis]
+  let first = pp_genesis(own_seed, keys.a1_base, keys.a1_sign)
+  let root = lw_hash(first)
+  let log = [first]
+  match w.core.apply_lock_chain(workspace, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
+  w.h.id = Some(ed25519_key_id(own_seed))
+  pl_pin(w.core, log)
+  let probe = "GET /lock?after=999999999"
+  for endpoint in [w.s1, w.s2] {
+    endpoint.routes.set(probe, (200, "{\"head\":null,\"takes\":[\"person\"]}"))
+    endpoint.routes.set("GET /lock?after=0", (200, rd_chain_answer(workspace)))
+    endpoint.routes.set("GET /lock/person", (200, pr_chains([log])))
+    endpoint.routes.set("POST /lock", (200, "{}"))
+  }
+  w.core.bind_person(LW_WS)
+  w.core.keep_to_person(LW_WS)
+  pt_settle(w.rt)
+  lw_must(w.s1.count(probe) == 0 && w.cloud.asked.length() == 0 && w.core.lock_kept_entries().length() == 1 &&
+    b6b2b_bound_device_signer(w.core, LW_WS, device) == Some(ed25519_key_id(keys.a2_sign)),
+    "the live workspace app absent from the personal lock prevents both binding and removal")
+
+  let phone = lw_entry(own_seed, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(871)))), ("id", lw_s(device)),
+    ("label", lw_s("Phone")), ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+  ]))
+  log.push(phone)
+  pl_pin(w.core, log)
+  for endpoint in [w.s1, w.s2] {
+    endpoint.routes.set("GET /lock/person", (200, pr_chains([log])))
+  }
+  w.core.bind_person(LW_WS)
+  pt_settle(w.rt)
+  lw_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "POST", "the already trusted app's approval permits one binding")
+  let signed = lw_posted_entries(w.cloud.asked[0].3)
+  lw_must(signed.length() == 1 && form_str(signed[0], "kind") == Some("person"), "the only workspace change is the binding")
+  workspace.push(signed[0])
+  w.cloud.reply(200, base_codec::json_obj([]))
+  pt_settle(w.rt)
+  let state = match lock::fold(w.core.lock_kept_entries(), Some(1.0), native_lock_crypto()) {
+    Ok(s) => s
+    Err(_) => panic("the bound chain must verify")
+  }
+  lw_must(state.persons.get("u-alice") == Some(root) && state.devices.contains(device) && state.devices.contains(keys.web_id),
+    "the binding retains the live app and the browser")
+  lw_must(w.h.asked.length() == 0, "binding does not prompt the workspace's owner")
 }
