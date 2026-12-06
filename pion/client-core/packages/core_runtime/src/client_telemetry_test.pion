@@ -624,3 +624,26 @@ test "client telemetry Comma wake and refresh leave tracing disabled" {
   (refresh.end_fn)()
   ct_must(rig.sess.core.take_client_spans().length() == 0, "Comma wake and refresh do not accumulate spans")
 }
+
+test "client telemetry keeps another account's Cloud span outside the mounted batch" {
+  let h = Harness::new()
+  let _ = rls_b_docs(h)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  send(h, sess, "{\"id\":97,\"call\":\"loginSession.revoke\",\"params\":{\"account\":\"u-b\",\"id\":\"alternate\"}}")
+  rgn_settle(h, sess)
+  let request = ct_take(h, rls_sessions_url() + "/alternate")
+  let traceparent = call_header(request, "traceparent")
+  ct_must(call_header(request, "authorization") == "Bearer acc-ref-b" && traceparent.length() == 55 && traceparent.ends_with("-00"),
+    "the background account's request propagates only unsampled context")
+  h.reply(request, 503, "{}")
+  rgn_settle(h, sess)
+  send(h, sess, "{\"id\":98,\"call\":\"client.wake\",\"params\":{\"away\":1}}")
+  ct_pass(h, sess, 3000)
+  let upload = ct_take(h, CT_EXPORT)
+  let body = bytes_to_str(upload.bytes.unwrap_or(Bytes::new(0)))
+  ct_must(call_header(upload, "authorization") == "Bearer acc-ref-a" && !body.contains(traceparent.slice(36, 52)),
+    "the background account's HTTP span is absent from the mounted export")
+}
