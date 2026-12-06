@@ -76,6 +76,7 @@ struct LockReadPart {
   forks : Map[String, Bool]
   replayed : Map[String, Bool]
   replay_of : Map[String, (String, Int)]
+  mut approved_root : Option[String]
   // (the stations whose last ask came to nothing: their head held says nothing of now, `unreachable`)
   unreachable : Map[String, Bool]
   mut ends : Int
@@ -125,7 +126,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0 }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), approved_root: None, unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0 }
       self.lock_writes.reads.set(ws, p)
       p
     }

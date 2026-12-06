@@ -316,12 +316,20 @@ pub fn carry_bytes_limit() -> Int {
   12 * 1024
 }
 
+struct MeshLockRetry {
+  root : String
+  live : Bool
+  moved : Bool
+  approved : Bool
+}
+
 /// Dynamic lock carry payload fetched fresh on each handshake (`client/core-ts/src/sync/cloud.ts:624-631`).
 pub struct MeshLockCarry {
   pub entries : Array[base_codec::Json]
   pub person : Option[base_codec::Json]
   // Absent when the caller has no view of the lock or the downgrade admission driver owns the retry policy.
-  ordinary_lock : Option[(String, Bool)]
+  ordinary_lock : Option[MeshLockRetry]
+  cloud_origin : String
   refusal_context : Option[() -> (String, String)]
 }
 
@@ -329,7 +337,7 @@ pub fn MeshLockCarry::new(
   entries : Array[base_codec::Json] = [],
   person : Option[base_codec::Json] = None,
 ) -> MeshLockCarry {
-  MeshLockCarry::{ entries: entries, person: person, ordinary_lock: None, refusal_context: None }
+  MeshLockCarry::{ entries: entries, person: person, ordinary_lock: None, cloud_origin: "", refusal_context: None }
 }
 
 /// Storage key for a person's own lock chain (`client/core-ts/src/personal-lock.ts:41` `keptAs(sub)`).
@@ -364,7 +372,7 @@ fn ClientCore::mesh_recent_lock_entries(self : ClientCore, ws : String, held : L
     }
     i -= 1
   }
-  if start < 0 || self.mesh_lock_retry_policy(ws, held).1 == false {
+  if start < 0 || !self.mesh_lock_retry_policy(ws, held).live {
     return []
   }
   let entries : Array[base_codec::Json] = []
@@ -386,10 +394,10 @@ fn mesh_entry_time(entry : form::Json) -> Double {
 }
 
 /// A local, verified workspace lock names a live approval for this device, even if a station's personal log is behind.
-fn ClientCore::mesh_lock_retry_policy(self : ClientCore, ws : String, held : LockWas) -> (String, Bool) {
+fn ClientCore::mesh_lock_retry_policy(self : ClientCore, ws : String, held : LockWas) -> MeshLockRetry {
   let root = match held.head {
     Some(h) => h.genesis
-    None => return ("", false)
+    None => return MeshLockRetry::{ root: "", live: false, moved: false, approved: false }
   }
   let sub = self.membership.effective_sub()
   let live = match self.held_effective_lock(ws) {
@@ -402,7 +410,11 @@ fn ClientCore::mesh_lock_retry_policy(self : ClientCore, ws : String, held : Loc
     }
     _ => false
   }
-  (root, live)
+  let approved = match self.lock_writes.reads.get(ws) {
+    Some(reads) => held.moved && reads.approved_root == Some(root)
+    None => false
+  }
+  MeshLockRetry::{ root, live, moved: held.moved, approved }
 }
 
 /// Build a fresh lock carry for the station hello; its person's own chain is independent of the workspace's approval.
@@ -438,7 +450,7 @@ pub fn mesh_lock_carry_for_core(
   } else {
     None
   }
-  MeshLockCarry::{ entries: entries, person: person_opt, ordinary_lock: ordinary, refusal_context: context }
+  MeshLockCarry::{ entries: entries, person: person_opt, ordinary_lock: ordinary, cloud_origin: core.cloud_origin, refusal_context: context }
 }
 
 /// The device's claim for an endpoint (`client/core-ts/src/lock.ts` `LockClaim`): its base key and that key's

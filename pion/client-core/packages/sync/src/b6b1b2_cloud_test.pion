@@ -304,6 +304,12 @@ test "b6b1b2 cloud-lock-coordination: a paused open with no station acknowledgem
   let _ = rt.run_ready()
   cloud.reply(200, lo_keys_answer())
   let genesis = lo_genesis_of(cloud, 1)
+  let signed = cloud.asked[1]
+  cloud.reply(429, base_codec::json_obj([("error", base_codec::json_str("rate_limited"))]))
+  rt.advance(9999)
+  b6b1b2_cloud_must(cloud.asked.length() == 2 && station.count("POST /lock ") == 0, "genesis must wait for Cloud's 429 backoff")
+  rt.advance(1)
+  b6b1b2_cloud_must(cloud.asked.length() == 3 && cloud.asked[2] == signed, "a foreground open must retry the same signed genesis")
   cloud.reply(200, base_codec::json_obj([]))
   b6b1b2_cloud_must(station.count("POST /lock ") == 1, "the committed genesis did not reach the station")
   rt.advance(360000)

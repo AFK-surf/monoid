@@ -271,7 +271,9 @@ test "b6b1b2 lock-signs-again: a station read replays a displaced act once even 
       form_str(replayed[0], "prev") == Some(lw_hash(fork)), "the new act must follow the winning station head")
     a.take_lock(winning)
     a.down = false
+    b6b1b2_cloud_must(mv_pref(core, "lockAsked").contains(lw_hash(original)), "the original signed action must be marked as asked")
     cloud.reply(200, base_codec::json_obj([]))
+    b6b1b2_cloud_must(mv_pref(core, "lockAsked").contains(lw_hash(replayed[0])), "the re-signed action must persist its asked mark")
     rt.advance(LOCK_ASKED_MS)
     b6b1b2_cloud_must(a.chain.length() == 4 && s.chain.length() == 4 &&
       lw_hash(a.chain[3]) == lw_hash(replayed[0]) && lw_hash(s.chain[3]) == lw_hash(replayed[0]), "both stations must accept the re-signed act")
@@ -283,4 +285,44 @@ test "b6b1b2 lock-signs-again: a station read replays a displaced act once even 
       b6b1b2_flag(b6b1b2_view(core, 811, "lock"), "locked"), "the next read must stay on the same head without a third signature")
     core.stop()
   }
+}
+
+test "b6b1b2 R2: an earlier local act already on the winning line does not block its successor" {
+  let w = b6b1b2_cloud_world("b6b1b2-r2-earlier-hash", 0)
+  let root = w.chain[0]
+  let station = lw_pub_hex(lw_seed(85))
+  let body = form::Json::Obj([("key", lw_s(station)), ("name", lw_s("Workshop"))])
+  let earlier = lw_entry(w.keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "station", body)
+  let lost = lw_entry(w.keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 2.0, "station.remove", body)
+  match w.core.apply_lock_chain([root, earlier], lw_hash(root)) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  // The queued earlier entry has already returned to the active chain by the time the replay turn reads it.
+  w.core.replay_displaced_lock_acts(LW_WS, lw_hash(root), [earlier, lost])
+  let _ = w.rt.run_ready()
+  b6b1b2_cloud_must(w.cloud.asked.length() == 1, "the successor must replay past the exact earlier hash")
+  let _ = b6b1b2_expect_cas(w, 0, "station.remove", lw_hash(earlier))
+  w.core.stop()
+}
+
+test "b6b1b2 R2: a failed first browser approval is distinct from a renewal" {
+  let w = b6b1b2_cloud_world("b6b1b2-r2-first-browser", 0)
+  let first = lw_pub_hex(lw_seed(87))
+  let root = lw_hash(w.chain[0])
+  for item in [(first, "approve"), (w.keys.web_id, "renew")] {
+    let entry = lw_entry(w.keys.a1_sign, LW_WS, 1, Some(root), 3.0, "device", form::Json::Obj([
+      ("id", lw_s(item.0)), ("sub", lw_s("u-alice")), ("kind", lw_s("web")),
+      ("label", lw_s("Chrome")), ("exp", form::Json::Num(500000.0)),
+    ]))
+    let hash = lw_hash(entry)
+    w.core.note_asked_lock_entry(LW_WS, hash)
+    w.core.show_failed_lock_replay(LW_WS, hash, entry, None)
+    match w.core.lock_pending_read_pair_checked(LW_WS) {
+      Ok((items, _)) =>
+      b6b1b2_cloud_must(items[items.length() - 1].act == Some(item.1), "a browser approval requires an existing device to be a renewal")
+      Err(_) => panic("failed row was not persisted")
+    }
+  }
+  w.core.stop()
 }

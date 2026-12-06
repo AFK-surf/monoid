@@ -366,6 +366,7 @@ test "b6b1b2 lock-state-invariants: the owner can readmit a member who restarted
   let code = pt_code(admin)
   let approved = hf_call_done(rt, member, 903, "lock.pairCode", pt_code_param(LW_WS, code))
   b6b1b2_cloud_must(lw_ok(Some(approved)), "the owner must bind the member's new root: " + base_codec::json_stringify(approved))
+  b6b1b2_cloud_must(b6b1b2_mesh_retry(member).approved, "completing the moved pair must record its approval for admission retries")
   let _ = member.commit_cloud_workspace(member_view, req_seq=70L, captured_cred_epoch=member.membership.cred_epoch_of(LW_WS))
   b6b1b2_assert_law_c(member, 904, true, true, false)
   b6b1b2_cloud_must(w.st1.state4(1000.0).lock.persons.get("u-alice") == Some(root), "the station must bind the new personal root")

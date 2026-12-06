@@ -74,6 +74,7 @@ struct LockDeviceRow {
   app : String
   group : String
   mine : Bool
+  renew_soon : Bool
   at : Double
   row : base_codec::Json
 }
@@ -215,7 +216,7 @@ fn lock_device_row(
     ("metaText", base_codec::json_str(device_line(meta))), ("noteText", base_codec::json_str(details)),
   ]
   for field in optional { fields.push(field) }
-  LockDeviceRow::{ app, group, mine, at: seen.at.unwrap_or(-1.0), row: base_codec::json_obj(fields) }
+  LockDeviceRow::{ app, group, mine, renew_soon, at: seen.at.unwrap_or(-1.0), row: base_codec::json_obj(fields) }
 }
 
 fn device_by_use(rows : Array[LockDeviceRow]) -> Array[LockDeviceRow] {
@@ -244,22 +245,29 @@ fn device_by_use(rows : Array[LockDeviceRow]) -> Array[LockDeviceRow] {
   merged
 }
 
-fn lock_device_groups(rows : Array[LockDeviceRow], lang : String) -> Array[base_codec::Json] {
-  let groups : Array[(String, Array[base_codec::Json])] = []
+fn lock_device_groups(rows : Array[LockDeviceRow], lang : String, renew : Array[base_codec::Json], mine : Bool) -> Array[base_codec::Json] {
+  let groups : Array[(String, Array[LockDeviceRow])] = []
   let by_group : Map[String, Int] = Map::new()
   for d in device_by_use(rows) {
     match by_group.get(d.group) {
-      Some(i) => groups[i].1.push(d.row)
+      Some(i) => groups[i].1.push(d)
       None => {
         let name = if d.app.length() > 0 { d.app } else { i18n::tr(lang, "web-pages.security.otherApps") }
         by_group.set(d.group, groups.length())
-        groups.push((name, [d.row]))
+        groups.push((name, [d]))
       }
     }
   }
   let out : Array[base_codec::Json] = []
   for group in groups {
-    let (name, devices) = group
+    let (name, group_rows) = group
+    let devices : Array[base_codec::Json] = []
+    for d in group_rows {
+      devices.push(d.row)
+      if mine && d.renew_soon {
+        renew.push(d.row)
+      }
+    }
     out.push(base_codec::json_obj([("appText", base_codec::json_str(name)), ("devices", base_codec::json_arr(devices))]))
   }
   out
@@ -267,7 +275,7 @@ fn lock_device_groups(rows : Array[LockDeviceRow], lang : String) -> Array[base_
 
 fn lock_members_view(
   st : lock::LockState, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, metadata : Option[Array[base_codec::Json]],
-) -> Array[base_codec::Json] {
+) -> (Array[base_codec::Json], Array[base_codec::Json]) {
   let seen : Map[String, LockDeviceSeen] = Map::new()
   for row in metadata.unwrap_or([]) {
     let sub = seen_device_text(row, "sub")
@@ -294,6 +302,7 @@ fn lock_members_view(
     }
   }
   let out : Array[base_codec::Json] = []
+  let renew : Array[base_codec::Json] = []
   for m in st.members.values() {
     if m.sub.starts_with("pending:") { continue }
     let rows : Array[LockDeviceRow] = []
@@ -311,12 +320,13 @@ fn lock_members_view(
     if rest > 0 { counts.push(i18n::tr(lang, "web-pages.security.memberDevices", [("n", rest.to_string())])) }
     if web > 0 { counts.push(i18n::tr(lang, "web-pages.security.memberWebDevices", [("n", web.to_string())])) }
     let summary = if counts.length() > 0 { counts.join(" · ") } else { i18n::tr(lang, "web-pages.security.memberNoDevices") }
+    let groups = lock_device_groups(rows, lang, renew, m.sub == inp.viewer_sub)
     out.push(base_codec::json_obj([
       ("sub", base_codec::json_str(m.sub)), ("email", base_codec::json_str(m.email)), ("name", base_codec::json_str(m.email)),
       ("role", base_codec::json_str(m.role)), ("you", base_codec::json_bool(m.sub == inp.viewer_sub)),
       ("nameText", base_codec::json_str(m.email)), ("roleText", base_codec::json_str(role_text(m.role, lang))),
-      ("groups", base_codec::json_arr(lock_device_groups(rows, lang))), ("devicesText", base_codec::json_str(summary)),
+      ("groups", base_codec::json_arr(groups)), ("devicesText", base_codec::json_str(summary)),
     ]))
   }
-  out
+  (out, renew)
 }

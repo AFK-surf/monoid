@@ -394,17 +394,19 @@ fn DeviceIdentity::make_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> 
   self.seal_signer_k(drawn, id, k)
 }
 
-fn DeviceIdentity::seal_signer_k(self : DeviceIdentity, seed : Bytes, id : String, k : (SignerRead) -> Unit) -> Unit {
+fn DeviceIdentity::seal_signer_k(self : DeviceIdentity, seed : Bytes, id : String, k : (SignerRead) -> Unit, preserve_signer : Bool = false) -> Unit {
+  let failed = fn(why : String) -> Unit {
+    wipe(seed)
+    let unreadable = SignerRead::Unreadable(why)
+    k(if preserve_signer { unreadable } else { self.settle(None, unreadable) })
+  }
   self.keep.set_sealed(SIGNER_KEY, seed, fn(s : Result[Unit, String]) -> Unit {
     if self.closed {
       k(closed_read([seed]))
       return
     }
     match s {
-      Err(e) => {
-        wipe(seed)
-        k(self.settle(None, SignerRead::Unreadable("lock-signer not kept: " + e)))
-      }
+      Err(e) => failed("lock-signer not kept: " + e)
       Ok(_) =>
       // read back the same before it is taken: what signs is what the next run reads
       self.keep.get_sealed(SIGNER_KEY, fn(g : Result[Option[Bytes], String]) -> Unit {
@@ -423,17 +425,15 @@ fn DeviceIdentity::seal_signer_k(self : DeviceIdentity, seed : Bytes, id : Strin
             if same {
               k(self.settle(Some(seed), SignerRead::Kept(id)))
             } else {
-              wipe(seed)
-              k(self.settle(None, SignerRead::Unreadable("lock-signer did not read back as it was kept")))
+              failed("lock-signer did not read back as it was kept")
             }
           }
           None => {
-            wipe(seed)
             let why = match g {
               Err(e) => "lock-signer not read back: " + e
               _ => "lock-signer did not read back as it was kept"
             }
-            k(self.settle(None, SignerRead::Unreadable(why)))
+            failed(why)
           }
         }
       })
@@ -450,7 +450,11 @@ fn DeviceIdentity::recover_signer_k(
   k : (Bool) -> Unit,
 ) -> Unit {
   self.run(fn(done : () -> Unit) -> Unit {
-    if self.closed || !may() {
+    let can_replace = match self.signer {
+      SignerRead::Kept(_) | SignerRead::NoneKept => self.plain_cleaned
+      SignerRead::Unreadable(_) => false
+    }
+    if self.closed || !can_replace || !may() {
       done()
       k(false)
       return
@@ -470,10 +474,14 @@ fn DeviceIdentity::recover_signer_k(
         Err(_) => ()
       }
       match found {
-        Some(seed) if !self.closed && may() => self.seal_signer_k(self.hold(seed), id, fn(_ : SignerRead) -> Unit {
+        Some(seed) if !self.closed && may() => self.seal_signer_k(self.hold(seed), id, fn(read_back : SignerRead) -> Unit {
+          let wrote = match read_back {
+            SignerRead::Kept(got) => got == id
+            _ => false
+          }
+          k(wrote)
           done()
-          k(true)
-        })
+        }, preserve_signer=true)
         _ => {
           match found {
             Some(seed) => wipe(seed)

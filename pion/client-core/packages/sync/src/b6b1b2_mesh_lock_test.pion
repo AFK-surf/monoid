@@ -74,6 +74,13 @@ fn b6b1b2_attach_mesh(h : R4MeshHarness, core : ClientCore, address : String = D
   transport
 }
 
+fn b6b1b2_mesh_retry(core : ClientCore) -> MeshLockRetry {
+  match mesh_lock_carry_for_core(core, workspace=core.workspace).ordinary_lock {
+    Some(retry) => retry
+    None => panic("missing ordinary lock retry policy")
+  }
+}
+
 fn b6b1b2_run_admission_retries(personal : Bool) -> Unit {
   let (h, core) = b6b1b2_fixture_mesh("b6b1b2-retry-admission-" + personal.to_string())
   let keys = lw_keys()
@@ -83,8 +90,8 @@ fn b6b1b2_run_admission_retries(personal : Bool) -> Unit {
     Ok(_) => ()
     Err(e) => panic(e)
   }
-  let snapshot = mesh_lock_carry_for_core(core, workspace=DA_WS1)
-  b6b1b2_cloud_must(snapshot.ordinary_lock == Some((lw_hash(root), true)),
+  let snapshot = b6b1b2_mesh_retry(core)
+  b6b1b2_cloud_must(snapshot.root == lw_hash(root) && snapshot.live && !snapshot.moved && !snapshot.approved,
     "expected an ordinary verified approval, subject " + core.membership.effective_sub() +
     ", pending epoch " + core.membership.required_cred_epoch_of(DA_WS1).unwrap_or(0L).to_string())
   let transport = b6b1b2_attach_mesh(h, core)
@@ -108,7 +115,8 @@ fn b6b1b2_run_admission_retries(personal : Bool) -> Unit {
       ])),
     ]))
     b6b1b2_cloud_must(core.load_person_lock_json(lw_codec([person]), "sub-alice"), "the verified personal root must be held")
-    b6b1b2_cloud_must(mesh_lock_carry_for_core(core, workspace=DA_WS1).ordinary_lock == snapshot.ordinary_lock,
+    let after = b6b1b2_mesh_retry(core)
+    b6b1b2_cloud_must(after.root == snapshot.root && after.live && !after.moved && !after.approved,
       "the workspace approval must remain the same")
   } else {
     let new = lw_entry(keys.a1_sign, DA_WS1, 1, Some(lw_hash(root)), 1.0, "device",
@@ -167,6 +175,7 @@ test "b6b1b2 lock-prompts: the station link tells unapproved and expired devices
 
 test "b6b1b2 lock-prompts: a station refusing with another root stays parked and is shown unprotected" {
   let (h, core) = b6b1b2_fixture_mesh("b6b1b2-different-lock")
+  core.set_cloud_origin("https://monoid.zone")
   let id = "22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111"
   let address = DA_WS1 + "/" + id
   let keys = lw_keys()
@@ -190,7 +199,7 @@ test "b6b1b2 lock-prompts: a station refusing with another root stays parked and
   let events = match core.station_events(address) { Some(e) => e; None => panic("missing station stream") }
   let link = match events.link_said() { Some(l) => l; None => panic("missing station link state") }
   let words = link.message("en").unwrap_or("")
-  b6b1b2_cloud_must(words.contains("Fixture studio") && words.contains("stillfail lock reset"), "a different root must explain the station reset: " + words)
+  b6b1b2_cloud_must(words.contains("Fixture studio") && words.contains("monoid lock reset"), "a different root must explain the station reset: " + words)
   let after = core.safe_mode_view_for(DA_WS1)
   let mut listed = false
   for row in after.stations_json {
@@ -202,5 +211,61 @@ test "b6b1b2 lock-prompts: a station refusing with another root stays parked and
   }
   b6b1b2_cloud_must(listed && after.protected_stations == 0, "the station must remain listed without counting as protected")
   b6b1b2_cloud_must(core.pinned_lock_root() == Some(lw_hash(genesis)), "the station never replaces the workspace root")
+  core.stop()
+}
+
+fn b6b1b2_moved_mesh(approved : Bool) -> (R4MeshHarness, ClientCore, MeshStationTransport, String) {
+  let (h, core) = b6b1b2_fixture_mesh("b6b1b2-r2-moved-admit-" + approved.to_string())
+  let keys = lw_keys()
+  let root = b6b1b2_mesh_genesis(keys)
+  let person = lw_person_genesis(keys.a1_sign, "sub-alice")
+  let moved = lw_entry(keys.a1_sign, DA_WS1, 1, Some(lw_hash(root)), 1.0, "moved",
+    form::Json::Obj([("root", lw_s(lw_hash(person)))]))
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(99)), None)
+  match core.apply_lock_chain([root, moved], lw_hash(root)) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  // Pair installation is exercised through the actual PAKE in the readmission test.
+  if approved {
+    core.lock_read_part(DA_WS1).approved_root = Some(lw_hash(root))
+  }
+  let policy = b6b1b2_mesh_retry(core)
+  b6b1b2_cloud_must(policy.moved && !policy.live && policy.approved == approved, "fixture must hold a moved lock without live local standing")
+  h.reject_extra_json[0] = "\"lock\":" + base_codec::json_stringify(lock_head_json(1, lw_hash(moved), lw_hash(root))) +
+  ",\"left\":{\"first\":false,\"approvers\":[]}"
+  let transport = b6b1b2_attach_mesh(h, core)
+  core.start()
+  let _ = h.rt.run_ready()
+  (h, core, transport, lw_hash(moved))
+}
+
+test "b6b1b2 R2: a same-root moved refusal can reconnect after an owner's out-of-band approval" {
+  let (h, core, transport, head) = b6b1b2_moved_mesh(false)
+  b6b1b2_cloud_must(h.dial_count[0] == 1 && !transport.is_admission_blocked_by_lock(), "the same-root moved refusal must leave normal reconnect running")
+  h.reject_code[0] = ""
+  let events = match core.station_events(DA_ST1) {
+    Some(ev) => ev
+    None => panic("missing station stream")
+  }
+  events.note_wake(h.rt, 1, true)
+  let _ = h.rt.run_ready()
+  b6b1b2_cloud_must(h.dial_count[0] == 2 && transport.active_link.is_some(), "a wake must reconnect after the owner approves on their own log")
+  b6b1b2_cloud_must(lw_hash(core.lock_was(DA_WS1).entries[1]) == head, "no workspace advance is needed to reconnect")
+  core.stop()
+}
+
+test "b6b1b2 R2: a fresh moved pair gets five fast retries while station placement catches up" {
+  let (h, core, transport, _) = b6b1b2_moved_mesh(true)
+  for retry in 1..<6 {
+    h.rt.advance(3000 * retry - 1)
+    b6b1b2_cloud_must(h.dial_count[0] == retry, "the moved pair must wait for the fast retry deadline")
+    h.rt.advance(1)
+    b6b1b2_cloud_must(h.dial_count[0] == retry + 1, "the approved moved pair must retry at the fast deadline")
+  }
+  b6b1b2_cloud_must(!transport.is_admission_blocked_by_lock(), "exhausting the moved pair's fast attempts must leave regular reconnect running")
+  h.reject_code[0] = ""
+  h.rt.advance(60000)
+  b6b1b2_cloud_must(h.dial_count[0] > 6 && transport.active_link.is_some(), "regular reconnect must finish the approved pair after propagation")
   core.stop()
 }

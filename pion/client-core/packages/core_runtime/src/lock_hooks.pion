@@ -13,12 +13,12 @@ fn wire_lock_signer_recovery(
   past : (String, (Result[Array[Bytes], String]) -> Unit) -> Unit,
   changed : () -> Unit,
 ) -> Unit {
-  core.set_lock_signer_recovery(fn(id : String, may : () -> Bool, replied : () -> Unit) -> Unit {
+  core.set_lock_signer_recovery(fn(id : String, may : () -> Bool, replied : (Bool) -> Unit) -> Unit {
     identity.recover_signer_k(id, may, past, fn(wrote : Bool) -> Unit {
       if wrote {
         changed()
       }
-      replied()
+      replied(wrote)
     })
   })
 }

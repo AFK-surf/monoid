@@ -438,9 +438,9 @@ fn MeshStationTransport::note_ordinary_lock_refusal(self : MeshStationTransport,
     None => None
   }
   match (self.last_admission, policy) {
-    (Some(adm), Some((root, live))) if adm.lock_unconfirmed => {
+    (Some(adm), Some(policy)) if adm.lock_unconfirmed => {
       let different_lock_at = match adopt_refusal_head(adm.raw) {
-        Some(h) if root.length() > 0 && h.genesis != root => {
+        Some(h) if policy.root.length() > 0 && h.genesis != policy.root => {
           let id = adm.station_id.unwrap_or(self.config.peer_id)
           let short = if id.length() > 8 { id.slice(0, 8) } else { id }
           let name = adm.station_name.unwrap_or("")
@@ -448,13 +448,20 @@ fn MeshStationTransport::note_ordinary_lock_refusal(self : MeshStationTransport,
         }
         _ => None
       }
-      let retry_at = if live && different_lock_at.is_none() && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
+      let approved_left = policy.approved && base_codec::json_get(adm.raw, "left").is_some()
+      let retry_at = if (policy.live || approved_left) && different_lock_at.is_none() && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
         self.ordinary_lock_tries += 1
         Some(self.sh.rt.now() + 3000L * self.ordinary_lock_tries.to_int64())
       } else {
         None
       }
-      self.ordinary_lock_refusal = Some(OrdinaryLockRefusal::{ error: e, retry_at, different_lock_at })
+      // A moved lock's roster can advance on another member's log without any push this device can read.
+      // Let the event stream use its normal reconnect backoff once fast catch-up is exhausted.
+      self.ordinary_lock_refusal = if policy.moved && different_lock_at.is_none() && retry_at.is_none() {
+        None
+      } else {
+        Some(OrdinaryLockRefusal::{ error: e, retry_at, different_lock_at })
+      }
     }
     _ => ()
   }
@@ -498,8 +505,13 @@ fn MeshStationTransport::events_dial_k(self : MeshStationTransport, k : (effect:
   self.connect_k(fn(result : effect::Exit[mesh::Link]) -> Unit {
     match result {
       effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.retry_at.is_some() => self.events_link_k(k)
-      effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.different_lock_at is Some(name) =>
-      k(effect::Exit::Failed(lock_link_other(name)))
+      effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.different_lock_at is Some(name) => {
+        let origin = match self.config.get_lock_carry {
+          Some(carry) => (carry()).cloud_origin
+          None => ""
+        }
+        k(effect::Exit::Failed(lock_link_other(name, origin)))
+      }
       effect::Exit::Failed(err) if effect_error_text(err).starts_with("lock_unconfirmed:") => {
         let context = match self.config.get_lock_carry {
           Some(carry) => (carry()).refusal_context

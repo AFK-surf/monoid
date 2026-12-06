@@ -95,10 +95,10 @@ fn ClientCore::replay_lock_act_in_turn_k(
   let (original, tries) = batch.part.replay_of.get(hash).unwrap_or((hash, 0))
   let before = fn(e : form::Json) -> Bool {
     let h = lock_entry_hash(e, c)
-    match batch.part.replay_of.get(h) {
+    batch.earlier.contains(h) || (match batch.part.replay_of.get(h) {
       Some((of, _)) => batch.earlier.contains(of)
       None => false
-    }
+    })
   }
   let next = fn() -> Unit {
     batch.earlier.set(original, true)
@@ -194,7 +194,12 @@ fn ClientCore::show_failed_lock_replay(self : ClientCore, ws : String, original 
   let role = form_str(body, "role").unwrap_or("")
   let act = match form_str(entry, "kind").unwrap_or("") {
     "device.remove" => Some("removeDevice")
-    "device" => Some(if form::json_field(Some(body), "exp").is_some() { "renew" } else { "approve" })
+    "device" => {
+      let id = form_str(body, "id").unwrap_or("")
+      let renew = form::json_field(Some(body), "exp").is_some() &&
+      (self.held_lock_state(ws) is Some(st) && st.devices.contains(id))
+      Some(if renew { "renew" } else { "approve" })
+    }
     "member" => Some(if self.held_lock_state(ws) is Some(s) && s.members.contains(form_str(body, "sub").unwrap_or("")) { "setRole" } else { "addMember" })
     "member.remove" => Some("removeMember")
     "station" => Some("protectStation")

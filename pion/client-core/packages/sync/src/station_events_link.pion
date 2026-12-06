@@ -85,8 +85,9 @@ fn lock_link_unconfirmed(name : String, code : String) -> effect::EffectError {
 
 let LINK_OTHER_LOCK : String = "lock_other_local:"
 
-fn lock_link_other(name : String) -> effect::EffectError {
-  effect::EffectError::Custom(LINK_OTHER_LOCK + name)
+fn lock_link_other(name : String, origin : String) -> effect::EffectError {
+  let context = base_codec::json_obj([("name", base_codec::json_str(name)), ("origin", base_codec::json_str(origin))])
+  effect::EffectError::Custom(LINK_OTHER_LOCK + base_codec::json_stringify(context))
 }
 
 /// Whether a stream's failure is a station's refusal for its lock (`link.ts` `lockRefusal`).
@@ -208,7 +209,14 @@ pub fn link_failure_words(e : effect::EffectError, lang : String) -> String {
     return after("events stream status 426: ")
   }
   if text.starts_with(LINK_OTHER_LOCK) {
-    return i18n::tr_branded(lang, "core-misc.lock.otherLock", "", [("name", after(LINK_OTHER_LOCK))])
+    match base_codec::json_parse(after(LINK_OTHER_LOCK)) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let name = proto_str(j, "name").unwrap_or("")
+        let origin = proto_str(j, "origin").unwrap_or("")
+        return i18n::tr_branded(lang, "core-misc.lock.otherLock", origin, [("name", name)])
+      }
+      _ => ()
+    }
   }
   if text.starts_with(LINK_UNCONFIRMED) {
     match base_codec::json_parse(after(LINK_UNCONFIRMED)) {

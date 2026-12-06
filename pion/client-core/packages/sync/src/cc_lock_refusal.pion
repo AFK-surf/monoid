@@ -395,7 +395,7 @@ fn ClientCore::project_lock_with_refusals(
   }
   let metadata = if self.can_read_workspace(ws) {
     match self.lock_was(ws).seen {
-      Some(base_codec::Json::Arr(devices)) if devices.length() > 0 => Some(devices)
+      Some(base_codec::Json::Arr(devices)) => Some(devices)
       _ => None
     }
   } else {
@@ -436,15 +436,19 @@ fn ClientCore::recover_held_lock_signer(self : ClientCore, ws : String, effectiv
     _ => return
   }
   let epoch = self.account_epoch
-  let gen = self.auth.workspace_auth_gen(ws)
   let may = fn() -> Bool {
     self.account_epoch == epoch && self.viewer_sub == sub && self.device_id == device &&
-    self.can_read_workspace(ws) && self.auth.workspace_auth_gen(ws) == gen && self.device_sign_key != Some(key) &&
+    self.can_read_workspace(ws) && self.device_sign_key != Some(key) &&
     held_app_signer(self.held_effective_lock(ws), sub, device) == Some(key)
   }
   self.lock_writes.recovered_signers.set(key, true)
   let _ = self.rt.fork_quiet_named("lock-signer-recovery", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    recover(key, may, fn() -> Unit { k(effect::Exit::Succeeded(())) })
+    recover(key, may, fn(wrote : Bool) -> Unit {
+      if !wrote && self.account_epoch == epoch {
+        self.lock_writes.recovered_signers.remove(key)
+      }
+      k(effect::Exit::Succeeded(()))
+    })
   })
 }
 

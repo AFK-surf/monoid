@@ -344,6 +344,55 @@ fn ClientCore::take_observed_lock_conflict(
   }
 }
 
+/// Retry a foreground Cloud lock request with its original body, authorization and deadline.
+fn ClientCore::cloud_lock_rate_limited_k(
+  self : ClientCore,
+  fence : LockFence,
+  method : String,
+  path : String,
+  body : Option[base_codec::Json],
+  deadline : Int64,
+  k : (CloudLockStep) -> Unit,
+  extra_may_send : () -> Bool = fn() -> Bool { true },
+) -> Unit {
+  let remaining = fn() -> Int { (deadline - self.rt.now()).to_int() }
+  let interrupted = CloudLockStep::Refused(protocol::CoreError::{ code: "keep_interrupted", message: "" }, 0, base_codec::json_null())
+  let may = fn() -> Bool { remaining() > 0 && self.fence_broken(fence).is_none() && extra_may_send() }
+  let send = fn(tries : Int, again : (Int) -> Unit) -> Unit {
+    match self.fence_broken(fence) {
+      Some(e) => {
+        k(CloudLockStep::Refused(e, 0, base_codec::json_null()))
+        return
+      }
+      None => ()
+    }
+    if !extra_may_send() {
+      k(interrupted)
+      return
+    }
+    let rem = remaining()
+    if rem <= 0 {
+      k(CloudLockStep::Refused(self.cloud_silent(), 0, base_codec::json_null()))
+      return
+    }
+    // A POST may need a read to confirm what committed. Limit a single GET to the normal read budget.
+    let budget = if method == "POST" && rem > LOCK_ASKED_MS + 1000 { rem - LOCK_ASKED_MS }
+    else if method == "GET" && rem > LOCK_ASKED_MS { LOCK_ASKED_MS }
+    else { rem }
+    self.cloud_lock_req_k(fence.sub, method, path, body, budget, may, fn(step : CloudLockStep) -> Unit {
+      match step {
+        CloudLockStep::Refused(_, _, _) if !extra_may_send() => k(interrupted)
+        CloudLockStep::Refused(err, 429, _) if fence.by_hand && err.code == "rate_limited" && tries < LOCK_LIMITED_TRIES && remaining() > 1000 => {
+          // timer: backoff after a 429, within the original Cloud request deadline.
+          self.rt.after_with(lock_limited_wait(remaining()), fn() -> Unit { again(tries + 1) }, true, "workspace-lock:limited")
+        }
+        _ => k(step)
+      }
+    })
+  }
+  loop_int(send, 0)
+}
+
 /// Commit `adding` (the entries after the held chain, in `chain`, `chain` ending with them) of `ws` to the cloud's
 /// CAS first, as account `sub`, within one `CLOUD_WRITE_MS` (`Lock.#commitToCloud`, `seq > 0`):
 /// - refused for a conflict, the chain the cloud answers (else read) is checked; where the cloud is behind on this
@@ -390,39 +439,7 @@ fn ClientCore::commit_workspace_lock_k(
       arr.push(form_to_codec(entry))
     }
     let body = base_codec::json_obj([("entries", base_codec::json_arr(arr)), ("cas", base_codec::json_bool(true))])
-    let send = fn(tries : Int, again : (Int) -> Unit) -> Unit {
-      match stale() {
-        Some(e) => {
-          pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
-          return
-        }
-        None => ()
-      }
-      let interrupted = CloudLockStep::Refused(protocol::CoreError::{ code: "keep_interrupted", message: "" }, 0, base_codec::json_null())
-      if !extra_may_send() {
-        pk(interrupted)
-        return
-      }
-      let rem = remaining()
-      if rem <= 0 {
-        pk(CloudLockStep::Refused(self.cloud_silent(), 0, base_codec::json_null()))
-        return
-      }
-      // Leave time to read back a write whose response was lost.
-      let budget = if rem > LOCK_ASKED_MS + 1000 { rem - LOCK_ASKED_MS } else { rem }
-      self.cloud_lock_req_k(sub, "POST", path, Some(body), budget, fn() -> Bool { self.rt.now() < deadline && stale().is_none() && extra_may_send() }, fn(step : CloudLockStep) -> Unit {
-        match step {
-          CloudLockStep::Refused(_, _, _) if !extra_may_send() => pk(interrupted)
-          CloudLockStep::Refused(err, 429, _) if fence.by_hand && err.code == "rate_limited" && tries < LOCK_LIMITED_TRIES && remaining() > 1000 => {
-            let wait = lock_limited_wait(remaining())
-            // timer: backoff after a 429, within the original Cloud CAS deadline
-            self.rt.after_with(wait, fn() -> Unit { again(tries + 1) }, true, "workspace-lock:limited")
-          }
-          _ => pk(step)
-        }
-      })
-    }
-    loop_int(send, 0)
+    self.cloud_lock_rate_limited_k(fence, "POST", path, Some(body), deadline, pk, extra_may_send=extra_may_send)
   }
   let read_cloud = fn(rk : (Option[Array[form::Json]]) -> Unit) -> Unit {
     if stale().is_some() {

@@ -217,3 +217,37 @@ test "b6b1b2 lock-prompts: an unmoved lock has no upgrade prompt for browser-onl
     core.stop()
   }
 }
+
+test "b6b1b2 R2: an empty station contact list is known and only the viewer's due browser counts" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let root = lw_genesis(keys, LW_WS)
+  let own = lw_pub_hex(lw_seed(211))
+  let other = lw_pub_hex(lw_seed(212))
+  let soon = form::Json::Num(86401.0)
+  let web = fn(id : String, sub : String, exp : form::Json) -> form::Json {
+    form::Json::Obj([("id", lw_s(id)), ("sub", lw_s(sub)), ("label", lw_s("Chrome")),
+      ("kind", lw_s("web")), ("exp", exp)])
+  }
+  let approval = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "device", web(own, "u-alice", soon))
+  let peer = lw_entry(keys.a2_sign, LW_WS, 2, Some(lw_hash(approval)), 1.0, "device", web(other, "u-bob", soon))
+  let station = B6b1b2ReadStation::new(rd_chain_answer([root, approval, peer]))
+  station.devices_reply = Some("{\"devices\":[]}")
+  let core = b6b1b2_read_core(rt, "b6b1b2-r2-empty-seen", station)
+  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+  b6b1b2_stream_hello(station.stream.streams[0], 1)
+  let _ = rt.run_ready()
+  let _ = b6b1b2_view(core, 10, "lock")
+  let _ = rt.run_ready()
+  let view = b6b1b2_view(core, 11, "lock")
+  b6b1b2_cloud_must(station.reads.contains("/lock/devices") &&
+    base_codec::json_stringify(view).contains("超过一个月未使用"), "an explicitly empty contact list must show a month without use")
+  let renew = match base_codec::json_get(view, "renew") {
+    Some(base_codec::Json::Arr(rows)) => rows
+    _ => panic("missing renewal rows")
+  }
+  b6b1b2_cloud_must(renew.length() == 1 && cj_string(renew[0], "id") == Some(own) &&
+    json_number(view, "attention") == Some(1.0),
+    "only the viewer's due web approval must be in renew and attention")
+  core.stop()
+}

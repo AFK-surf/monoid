@@ -952,6 +952,7 @@ pub struct SafeModeView {
   pub root_text : Option[String]
   pub on_again_text : Option[String]
   pub members_json : Array[base_codec::Json]
+  pub renew_json : Array[base_codec::Json]
   pub stations_json : Array[base_codec::Json]
 }
 
@@ -1051,6 +1052,7 @@ pub fn project_safe_mode(
       root_text: None,
       on_again_text: None,
       members_json: [],
+      renew_json: [],
       stations_json: [],
     }
   }
@@ -1098,6 +1100,7 @@ pub fn project_safe_mode(
         root_text: None,
         on_again_text: None,
         members_json: [],
+        renew_json: [],
         stations_json: [],
       }
     }
@@ -1319,7 +1322,7 @@ pub fn project_safe_mode(
         }
       }
 
-      let members_json = lock_members_view(st, inp, signs, now_secs, lang, cloud_origin, metadata)
+      let (members_json, renew_json) = lock_members_view(st, inp, signs, now_secs, lang, cloud_origin, metadata)
 
       SafeModeView::{
         available: inp.available,
@@ -1354,6 +1357,7 @@ pub fn project_safe_mode(
         root_text: root_text,
         on_again_text: on_again_text,
         members_json: if waiting_for_settings { [] } else { members_json },
+        renew_json: if waiting_for_settings { [] } else { renew_json },
         stations_json: if waiting_for_settings { [] } else { stations_json },
       }
     }
@@ -1396,8 +1400,8 @@ pub fn SafeModeView::to_json(self : SafeModeView) -> base_codec::Json {
     ("members", base_codec::json_arr(self.members_json)),
     ("stations", base_codec::json_arr(self.stations_json)),
     ("protected", base_codec::json_int(self.protected_stations)),
-    ("renew", base_codec::json_arr([])),
-    ("attention", base_codec::json_int(self.pending_rows.length())),
+    ("renew", base_codec::json_arr(self.renew_json)),
+    ("attention", base_codec::json_int(self.renew_json.length())),
     ("pending", base_codec::json_arr(self.pending_rows)),
   ]
   push_opt_str(out, "pendingText", self.pending_text)

@@ -1186,6 +1186,9 @@ fn ClientCore::pair_conclude_k(
               }
               for ws in affected {
                 if self.moved_held(ws).is_some() {
+                  if self.pair_current(y) {
+                    self.lock_read_part(ws).approved_root = self.held_genesis_of(ws)
+                  }
                   self.wake_paused_stations_on_lock_change(ws)
                 }
               }
