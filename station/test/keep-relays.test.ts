@@ -3,6 +3,7 @@
 // turned on, taken off by the first check that finds still.fail's answering. The relays' pings are this test's fetch.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -19,6 +20,7 @@ import { settle, testClock } from "./hub-fakes.ts";
 
 const OURS = "https://relay.still.example/";
 const THEIRS = "https://relay.workspace.example";
+const REAL_FETCH = globalThis.fetch;
 
 /// keepRelays run on an endpoint that says what it is asked; `answering` whether still.fail's relays answer a ping.
 /// `bound`: what the endpoint was bound with; `off`: the ways the workspace turned off as the cloud kept them.
@@ -950,12 +952,88 @@ test("relay_entries let pingOnce corroborate a relay whose raw URL hangs, aborti
   assert.deepEqual(recovered, [], "corroborating through B via relay_entries prevents false recovery");
 });
 
-test("concurrent RTT ranking uses relay_entries when raw relay URL fails and reports canonical relay URL", async (t) => {
-  const ENTRY_B = "https://entry-b.still.example";
+test("sequential fallback keeps earlier connected relay in probe pool even when its HTTP ping fails", async (t) => {
+  const status: Status = [
+    { url: B, connected: true, access: "https://entry-b.still.example/" },
+    { url: A, connected: false, access: A },
+  ];
+  const now = {
+    probe: { ok: true } as Probed,
+    status,
+    up: true,
+    pinged: [OURS],
+    through: { [A]: FAILED, [B]: { ok: true } } as Record<string, Probed>,
+  };
+  // B comes BEFORE OURS: sequential fallback tries B first (HTTP ping fails), finds OURS with rest=[],
+  // yet probeTick must retain connected B in its pool so B clears A's failure and prevents false recovery.
+  const w = watching(t, now, [B, OURS]);
+  await settle(10);
+  await w.tick(8);
+  assert.ok(w.through.length > 0 && w.through.includes(B), `expected connected relay B to be probed, got ${JSON.stringify(w.through)}`);
+  assert.deepEqual(w.recovered, [], "connected relay B skipped during sequential HTTP fallback still prevents false recovery");
+});
+
+test("concurrent RTT ranking uses relay_entries over real HTTP fetch without aborting the winning response body", async (t) => {
+  let loserSignalAborted = false;
+  let winnerSignalAborted = false;
+  let hangSocketClosed = false;
+  let hangClosedResolve!: () => void;
+  const hangClosed = new Promise<void>((resolve) => {
+    hangClosedResolve = resolve;
+  });
+  const pendingRes: ServerResponse[] = [];
+  const server = createServer((req, res) => {
+    if (req.url === "/hang/ping") {
+      pendingRes.push(res);
+      res.on("close", () => {
+        if (!res.writableEnded) {
+          hangSocketClosed = true;
+          hangClosedResolve();
+        }
+      });
+      return;
+    }
+    if (req.url === "/entry/ping") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("pong");
+      return;
+    }
+    res.writeHead(503);
+    res.end("down");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    for (const r of pendingRes) r.destroy();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const addr = server.address();
+  assert.ok(addr !== null && typeof addr === "object");
+  const base = `http://127.0.0.1:${addr.port}`;
+  const downRelay = `${base}/down`;
+  const rawRelay = `${base}/hang`;
+  const entryRelay = `${base}/entry`;
+
+  // Thin passthrough spy over real undici fetch (saved at module load, immune to earlier multi-watch mocks).
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = ((url: string | URL | Request, init?: RequestInit) => {
+    const s = String(url);
+    const sig = init?.signal;
+    if (s === `${rawRelay}/ping` && sig) {
+      if (sig.aborted) loserSignalAborted = true;
+      else sig.addEventListener("abort", () => { loserSignalAborted = true; }, { once: true });
+    } else if (s === `${entryRelay}/ping` && sig) {
+      if (sig.aborted) winnerSignalAborted = true;
+      else sig.addEventListener("abort", () => { winnerSignalAborted = true; }, { once: true });
+    }
+    return REAL_FETCH(url, init);
+  }) as typeof fetch;
+  t.after(() => void (globalThis.fetch = prevFetch));
+
   const publicCalls: boolean[] = [];
   const net = new Net();
   const endpoint = {
-    home: () => OURS,
+    home: () => downRelay,
     insertRelay: async () => {},
     removeRelay: async () => {},
     publicRelays: async (on: boolean) => {
@@ -968,24 +1046,24 @@ test("concurrent RTT ranking uses relay_entries when raw relay URL fails and rep
   const cloud = {
     data: mkdtempSync(join(tmpdir(), "keep-relays-entry-rank-")),
     state: null,
-    relays: () => [OURS, B],
-    relayEntries: () => [{ entry: ENTRY_B, relay: B }],
+    relays: () => [downRelay, rawRelay],
+    relayEntries: () => [{ entry: entryRelay, relay: rawRelay }],
     memberships: () => [{ workspace: "w" }],
     waysSaid: () => ({ relays: [], off: [] }),
   };
-  const fetched = globalThis.fetch;
-  globalThis.fetch = (async (url: string | URL | Request) => {
-    const s = String(url);
-    if (s.startsWith(`${ENTRY_B}/ping`)) return new Response("pong");
-    throw new Error("raw IP unreachable");
-  }) as typeof fetch;
-  t.after(() => void (globalThis.fetch = fetched));
   const clock = testClock();
   const plane = { state: cloud, changes: Stream.never } as never;
   const fiber = Effect.runFork(keepRelays(endpoint, net).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)));
   t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
 
-  await settle(15);
+  const deadline = Date.now() + 5_000;
+  while ((net.seen()?.ping === undefined || publicCalls.length === 0) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  await Promise.race([hangClosed, new Promise((r) => setTimeout(r, 2_000))]);
+  assert.equal(winnerSignalAborted, false, "winning entry request signal must stay un-aborted while body is read");
+  assert.equal(loserSignalAborted, true, "losing hanging raw-IP request signal was aborted");
+  assert.equal(hangSocketClosed, true, "server observed losing hanging request aborted before response ended");
   assert.deepEqual(publicCalls, [false], "relay reachable through its forwarding entry keeps public relays off");
-  assert.equal(net.seen()?.ping?.relay, B, "RTT ranking reports canonical relay URL, not forwarding entry URL");
+  assert.equal(net.seen()?.ping?.relay, rawRelay, "RTT ranking reports canonical relay URL after reading real response body");
 });

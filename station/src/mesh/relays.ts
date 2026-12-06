@@ -168,17 +168,19 @@ async function fetchFirstPing(urls: readonly string[], timeoutMs: number): Promi
       return null;
     }
   }
-  const ac = new AbortController();
-  const signal = AbortSignal.any([ac.signal, AbortSignal.timeout(timeoutMs)]);
+  const controllers = urls.map(() => new AbortController());
+  const timeout = AbortSignal.timeout(timeoutMs);
   return new Promise((resolve) => {
     let pending = urls.length;
     let settled = false;
-    for (const u of urls) {
+    for (let i = 0; i < urls.length; i++) {
+      const u = urls[i]!;
+      const signal = AbortSignal.any([controllers[i]!.signal, timeout]);
       void fetch(`${bare(u)}/ping`, { signal }).then(
         (r) => {
           if (!settled && r.ok) {
             settled = true;
-            ac.abort();
+            for (let j = 0; j < controllers.length; j++) if (j !== i) controllers[j]!.abort();
             resolve({ url: u, response: r });
             return;
           }
@@ -426,7 +428,8 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
         let candIdx = 0;
         let exhausted = false;
         const connected = new Set(status.filter((s) => s.connected).map((s) => bare(s.url)));
-        const pool = [...new Map([reachable, ...rest].map((u) => [bare(u), u])).values()];
+        const connectedRelays = ours.filter((u) => connected.has(bare(u)));
+        const pool = [...new Map([reachable, ...connectedRelays, ...rest].map((u) => [bare(u), u])).values()];
         const rank = (u: string) => (streakFailed.has(bare(u)) ? 2 : connected.has(bare(u)) ? 0 : 1);
         const candidates = [0, 1, 2].flatMap((r) => pool.filter((u) => rank(u) === r));
         const failedRelays: string[] = [];
