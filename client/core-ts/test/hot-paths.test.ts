@@ -14,10 +14,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { merge } from "../src/entries.ts";
 import { KEPT } from "../src/db/kept.ts";
-import { holdLanguage, t as words } from "../src/i18n.ts";
+import { current as currentLang, holdLanguage, setCurrent as setLanguage, t as words } from "../src/i18n.ts";
 import { spent, spentClock } from "../src/spent.ts";
 import { work } from "../src/work.ts";
-import { link, overview, rows, setup, ui, workspace } from "./views-rig.ts";
+import { link, overview, rows, sessions, setup, threads, ui, workspace } from "./views-rig.ts";
 
 holdLanguage();
 // deno-lint-ignore no-explicit-any
@@ -317,4 +317,174 @@ test("untracked_list_row_key_reuses_same_overviewPart_without_rescanning_slackUs
   }
   assert.equal(filters, 0, "repeated untracked maker.key on same overviewPart must not re-filter slackUsers");
   wPrefs.drop();
+});
+
+test("chat_opened_memoized_across_parent_streaming_and_row_updates", async () => {
+  const t = setup();
+  const u = ui();
+  const st = "ws/a";
+  const st2 = "ws/b";
+  const now = t.host.nowMs();
+  t.set(workspace(), workspaceOf(["a", "b"], t.nowS()));
+  t.set(overview(st), {});
+  t.set(overview(st2), {});
+  t.set({ topic: "prefs" }, { lang: "zh" });
+
+  // Parent chat opened 60 sub-chats: 20 listed + 40 archived.
+  const openedList = Array.from({ length: 60 }, (_, i) => ({
+    station: "a",
+    session: `sub-${i}`,
+    title: `子会话 ${i}`,
+    led: i % 3 === 0,
+  }));
+  const subRows = Array.from({ length: 20 }, (_, i) => ({
+    id: `sub-${i}`,
+    session: `sub-${i}`,
+    thread: 100 + i,
+    title: `运行中子会话 ${i}`,
+    agents: [agent(`sub-${i}`, i === 0)],
+    last: null,
+    unread: false,
+    mine: false,
+    lastActiveAt: Math.trunc(now - i * 1_000),
+    connect: null,
+    origin: null,
+  }));
+  const archivedSubs = Array.from({ length: 40 }, (_, i) => ({
+    id: `sub-${20 + i}`,
+    session: `sub-${20 + i}`,
+    thread: 200 + i,
+    title: `归档子会话 ${20 + i}`,
+    agents: [agent(`sub-${20 + i}`, false)],
+    last: null,
+    unread: false,
+    mine: false,
+    lastActiveAt: Math.trunc(now - (20 + i) * 1_000),
+    archivedAt: Math.trunc(now - i * 1_000),
+    connect: null,
+    origin: null,
+  }));
+  const parentRow = (extra: Record<string, unknown> = {}): J => ({
+    id: "parent-0",
+    session: "parent-0",
+    thread: 7,
+    title: "主控会话",
+    agents: [agent("parent-0", true)],
+    last: { seq: 1, text: "初始消息" },
+    unread: false,
+    mine: true,
+    lastActiveAt: Math.trunc(now),
+    connect: null,
+    origin: null,
+    opened: openedList.map((o) => ({ ...o })),
+    ...extra,
+  });
+
+  const msgEntry = (seq: number, text: string, at: number): J => ({
+    seq,
+    thread: 7,
+    ts: `9.${String(seq).padStart(6, "0")}`,
+    kind: "message",
+    authorKind: "agent",
+    author: "parent-0",
+    authorName: null,
+    text,
+    attachments: [],
+    quotes: [],
+    declared: null,
+    createdAt: Math.trunc(at),
+    editedAt: null,
+  });
+  const parentThread: J = {
+    id: 7,
+    surface: "ember",
+    channel: "EMBER",
+    channelName: null,
+    threadTs: "7.0",
+    title: "主控会话",
+    home: "parent-0",
+    createdAt: Math.trunc(now) - 10,
+    creator: null,
+    sessions: [{ key: "parent-0", thread: 7, surface: "ember", role: "primary", addedAt: Math.trunc(now) - 10 }],
+    last: 1,
+    lastMessage: msgEntry(1, "第一句", now),
+    read: 0,
+    unread: 0,
+    people: [],
+    firstText: null,
+  };
+  let namedManyCalls = 0;
+  const origNamedMany = t.data.chatNamedMany.bind(t.data);
+  t.data.chatNamedMany = ((targets: J, opts?: J) => {
+    namedManyCalls++;
+    return origNamedMany(targets, opts);
+  }) as typeof t.data.chatNamedMany;
+
+  const CHAT = { topic: "chat", station: st, thread: 7, session: null };
+  t.set(sessions(st), [agent("parent-0", true)]);
+  t.set(rows(st), [parentRow(), ...subRows]);
+  t.set({ topic: "archivedRows", station: st }, archivedSubs);
+  t.set(threads(st), [parentThread]);
+  t.subscribe(1, CHAT);
+  t.set({ topic: "thread", station: st, thread: 7 }, {
+    first: 1,
+    last: 1,
+    entries: [msgEntry(1, "第一句", now)],
+    thread: parentThread,
+  });
+  await t.read(u, 1);
+  const firstView = value(t, CHAT);
+  assert.ok(firstView, "chat view must hydrate");
+  assert.equal(firstView.opened.length, 60);
+  const initCalls = namedManyCalls;
+  assert.ok(initCalls >= 1, "initial open runs chatNamedMany");
+
+  // 1) Parent chat streams 10 new messages AND updates parent row (`last`/`lastActiveAt`) with structurally identical `opened`:
+  //    `#opened` must do 0 SQLite/chatNamedMany work and keep the exact same `opened` array reference.
+  let fakeNow = 1000;
+  spentClock(() => (fakeNow += 5));
+  const spentBefore = spent["chat.opened"] ?? 0;
+  try {
+    const streamed: J[] = [msgEntry(1, "第一句", now)];
+    for (let k = 2; k <= 11; k++) {
+      streamed.push(msgEntry(k, `流式消息 ${k}`, now + k * 100));
+      t.set({ topic: "thread", station: st, thread: 7 }, { first: 1, last: k, entries: [...streamed], thread: { ...parentThread, last: k, lastMessage: streamed[streamed.length - 1] } });
+      t.set(rows(st), [parentRow({ last: { seq: k, text: `流式消息 ${k}` }, lastActiveAt: Math.trunc(now + k * 100) }), ...subRows]);
+      await t.read(u, 1);
+    }
+    const afterStream = value(t, CHAT);
+    assert.equal(namedManyCalls, initCalls, "streaming parent messages and parent row metadata must not re-run chatNamedMany");
+    assert.equal(spent["chat.opened"] ?? 0, spentBefore, "cached #opened hit must not record recomputation time");
+    assert.equal(afterStream.opened, firstView.opened, "unchanged opened list preserves exact array reference");
+  } finally {
+    spentClock(() => 0);
+  }
+
+  // 2) Mutating a sub-chat's title MUST invalidate and recompute `#opened`.
+  subRows[0] = { ...subRows[0], title: "改名后的子会话 0" };
+  t.set(rows(st), [parentRow({ last: { seq: 11, text: "流式消息 11" } }), ...subRows]);
+  await t.read(u, 1);
+  const afterRename = value(t, CHAT);
+  assert.equal(namedManyCalls, initCalls + 1, "sub-chat title change must recompute #opened once");
+  assert.equal(afterRename.opened.find((x: J) => x.session === "sub-0")?.title, "改名后的子会话 0");
+
+  // 3) Moving a sub-chat to another station (`putMoved`) MUST invalidate and follow `chatNow`.
+  t.data.putMoved(st, "sub-1", { station: st2, thread: 101, there: 501, at: Math.trunc(now) });
+  await t.read(u, 1);
+  const afterMove = value(t, CHAT);
+  assert.equal(namedManyCalls, initCalls + 2, "sub-chat move must recompute #opened once");
+  assert.equal(afterMove.opened.find((x: J) => x.session === "sub-1")?.station, st2);
+
+  // 4) Language change MUST invalidate `#opened` so localized archived notes update.
+  const prevLang = currentLang();
+  setLanguage("en");
+  try {
+    t.store.invalidate(CHAT);
+    await t.read(u, 1);
+    const afterLang = value(t, CHAT);
+    assert.equal(namedManyCalls, initCalls + 3, "language change must recompute #opened once");
+    assert.equal(afterLang.opened.find((x: J) => x.session === "sub-20")?.note, words("core-views.search.archived"));
+  } finally {
+    setLanguage(prevLang);
+  }
 });
