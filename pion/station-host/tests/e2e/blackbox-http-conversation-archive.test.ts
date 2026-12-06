@@ -80,6 +80,10 @@ test("blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sess
     assert.equal((await ask(joinedOwner, "DELETE", `/sessions/${ek}/archive`)).status, 404);
     assert.equal((await ask(joinedOwner, "DELETE", `/sessions/${ek}`)).status, 404);
 
+    // Unknown thread/session -> 404.
+    assert.equal((await ask(homeOwner, "POST", "/threads/999999/archive", {})).status, 404);
+    assert.equal((await ask(homeOwner, "DELETE", "/sessions/chat%3Ano-such")).status, 404);
+
     // 3. Archive & unarchive thread, then archive & unarchive session, verifying archivedAt transitions.
     assert.equal((await ask(homeOwner, "POST", `/threads/${tid}/archive`, {})).status, 200);
     assert.equal((await ask(homeOwner, "DELETE", `/threads/${tid}/archive`)).status, 200);
@@ -89,10 +93,6 @@ test("blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sess
     const unarchivedS1 = await ask(homeOwner, "DELETE", `/sessions/${ek}/archive`);
     assert.equal(unarchivedS1.status, 200, unarchivedS1.text);
     assert.equal(unarchivedS1.json?.archivedAt, null);
-
-    // Unknown thread/session -> 404.
-    assert.equal((await ask(homeOwner, "POST", "/threads/999999/archive", {})).status, 404);
-    assert.equal((await ask(homeOwner, "DELETE", "/sessions/chat%3Ano-such")).status, 404);
 
     // 4. Delete an active (unarchived) session immediately after unarchive succeeds 200 (no spurious 409 from warm restore),
     // and subsequent GET/DELETE return 404.
