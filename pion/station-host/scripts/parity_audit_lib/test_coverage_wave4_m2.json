@@ -53,13 +53,26 @@
     },
     {
       "ts_file": "station/test/cloud-state.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
+          "test": "parity(cloud-state): cloud.json round-trips Hub settings and drops invalid Hub settings"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
+          "test": "parity(cloud-state): unreadable cloud.json fails without leaking secret contents"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
+          "test": "parity(cloud-state): workspace_emoji and workspace_icon persist for home and joined workspaces and clear when omitted"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "cloud.json Hub settings round-trip/drop invalid, unreadable cloud.json error without leaking contents, EMFILE watch error handling, workspace lookup isolation, and workspace_emoji/workspace_icon persistence"
+        "OS EMFILE fs.watch error handling ending the watch without crashing the station"
       ],
-      "notes": "Full cloud.json state reload, Hub settings, EMFILE watch resilience, and workspace emoji/icon persistence tests not yet ported."
+      "notes": "cloud.json Hub settings round-trip/invalid drop, unreadable cloud.json no-leak error, home/joined membership isolation, workspace_emoji/workspace_icon persistence & clearing, and unchanged reload dedup verified in station_cloud/src/cloud_state_parity_test.pion."
     },
     {
       "ts_file": "station/test/cloud-transport.test.ts",
@@ -256,13 +269,20 @@
     },
     {
       "ts_file": "station/test/connect-known-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Store.recentConnectPeople bounded 200-thread author lookup, cross-connect limit ordering, tie/edit/empty-chat parity, and EXPLAIN QUERY PLAN on RECENT_CONNECT_THREADS"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/connect_known_bounded_test.pion",
+          "test": "parity(connect-known-bounded): recent_connect_people returns latest 200 threads across all connects before filtering"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/connect_known_bounded_test.pion",
+          "test": "parity(connect-known-bounded): EXPLAIN QUERY PLAN on RECENT_CONNECT_THREADS_SQL seeks entries by (thread, n) without SCAN e"
+        }
       ],
-      "notes": "Store.recentConnectPeople / RECENT_CONNECT_THREADS not yet ported to Pion station_store."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "readops_core::recent_connect_people and RECENT_CONNECT_THREADS_SQL verified for 250-thread 200-row cap, cross-connect limit ordering before connect filter, author extraction, and EXPLAIN QUERY PLAN seeking entries by (thread, n) with zero SCAN e."
     },
     {
       "ts_file": "station/test/connect-refusal.test.ts",

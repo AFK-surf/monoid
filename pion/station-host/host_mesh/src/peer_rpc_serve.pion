@@ -125,7 +125,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       q.body = None
       if q.read_call_id != 0L { return true }
       if q.source_err != "" { self.end_exchange(q, Err(q.source_err)) }
-      else { self.end_unreached(q, "the other station's connection was gone: the request got no answer from it") }
+      else { self.end_unreached(q, "the other station's connection was gone: the request got no answer from it", stopped=(d.error != "" && q.deadline > now)) }
       return true
     }
     match q.stage {
@@ -153,7 +153,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     if d.error != "" || q.deadline <= now {
       self.remove_active(q)
       if q.source_err != "" { self.end_exchange(q, Err(q.source_err)) }
-      else { self.end_unreached(q, "the other station's connection was gone: the request got no answer from it") }
+      else { self.end_unreached(q, "the other station's connection was gone: the request got no answer from it", stopped=(d.error != "" && q.deadline > now)) }
       return true
     }
     match q.came(d.bytes, now) { Err(e) => { self.remove_active(q); self.end_exchange(q, Err(e)); return true }; Ok(_) => () }
@@ -162,7 +162,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       if q.frame.eof {
         self.remove_active(q)
         if q.source_err != "" { self.end_exchange(q, Err(q.source_err)) }
-        else { self.end_unreached(q, "the other station answered nothing") }
+        else { self.end_unreached(q, "the other station answered nothing", stopped=true) }
         return true
       }
       self.exchange_read(q)
@@ -243,7 +243,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
       let complete=q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
       if !complete {
-        if q.frame.eof { self.end_unreached(q,"the other station answered nothing"); return true }
+        if q.frame.eof { self.end_unreached(q,"the other station answered nothing", stopped=true); return true }
         self.exchange(q,Read,mesh_door::direct_istream_read(q.stream))
         return true
       }
