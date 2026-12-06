@@ -1,17 +1,19 @@
 import "base_codec"
 
 // The host sampler publishes one complete snapshot. The mutex protects only an immutable string copy.
-// `scheduling`: config.json's checked `scheduling` (host_sessions `station_scheduling_of`), null where none is set.
-pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Json, disk_low : Bool, accepts : Bool, sandboxes : base_codec::Json, pressure : String, connector_models : base_codec::Json = base_codec::json_null(), scheduling : base_codec::Json = base_codec::json_null()) -> Unit {
+// `scheduling`: config.json's checked `scheduling` (host_sessions `station_scheduling_of`), null where none is set, as
+// read when `scheduling_generation` was `read_at`: one said since (`set_host_scheduling`) is newer and kept.
+pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Json, disk_low : Bool, accepts : Bool, sandboxes : base_codec::Json, pressure : String, connector_models : base_codec::Json = base_codec::json_null(), scheduling : base_codec::Json = base_codec::json_null(), read_at : Int = -1) -> Unit {
+  let old = self.host_description.lock()
+  let prior = decoded(old)
+  let scheduling = if read_at >= 0 && read_at != self.scheduling_generation.load() { base_codec::json_get(prior,"scheduling").unwrap_or(base_codec::json_null()) } else { scheduling }
   let raw = base_codec::json_stringify(base_codec::json_obj([
     ("load",load), ("diskLow",base_codec::json_bool(disk_low)),
     ("acceptAutoChats",base_codec::json_bool(accepts)), ("sandboxes",sandboxes), ("pressure",base_codec::json_str(pressure)),
     ("connectorModels",connector_models), ("scheduling",scheduling),
   ]))
-  let old = self.host_description.lock()
   self.host_description.set(raw)
   self.host_description.unlock()
-  let prior = decoded(old)
   if (base_codec::json_get(prior,"diskLow") is Some(Bool(true))) != disk_low ||
   (base_codec::json_get(prior,"acceptAutoChats") is Some(Bool(true))) != accepts ||
   base_codec::json_stringify(base_codec::json_get(prior,"connectorModels").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(connector_models) ||
@@ -36,9 +38,13 @@ pub fn PlaneInbox::set_host_scheduling(self : PlaneInbox, scheduling : base_code
     }
     _ => false
   }
+  let _ = self.scheduling_generation.fetch_add(1)
   self.host_description.unlock()
   if changed { let _ = self.description_generation.fetch_add(1) }
 }
+
+// What `scheduling_generation` is now: read before config.json, given back to `set_host_description`.
+pub fn PlaneInbox::scheduling_read_at(self : PlaneInbox) -> Int { self.scheduling_generation.load() }
 
 pub fn PlaneInbox::host_scheduling(self : PlaneInbox) -> base_codec::Json {
   base_codec::json_get(self.host_snapshot(),"scheduling").unwrap_or(base_codec::json_null())
@@ -106,6 +112,11 @@ fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,ba
     }
     None => ()
   }
+  // (how short of memory the sampler finds the machine, once it knows)
+  match base_codec::json_get(snapshot,"pressure") {
+    Some(Str(p)) if p != "unknown" => base_codec::json_obj_set(fields,"pressure",base_codec::json_str(p))
+    _ => ()
+  }
   // (said only where config.json sets it: a station without one describes itself as before)
   match base_codec::json_get(snapshot,"scheduling") {
     Some(Obj(sched)) => base_codec::json_obj_set(fields,"scheduling",base_codec::json_obj(sched))
@@ -116,7 +127,7 @@ fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,ba
 pub fn described_station(row : base_codec::Json, answer : base_codec::Json) -> base_codec::Json {
   match row {
     Obj(fields) => {
-      for key in ["protocol","version","os","arch","tasks","sessions","messages","reads","files","chats","acceptAutoChats","sync","smallTasks","fileChunkBytes","maxFileBytes","diskLow","load","sandboxes","rescueId","rescueBindSig","rescueDirectAddrs","rescueDirectExpiryMs","scheduling"] {
+      for key in ["protocol","version","os","arch","tasks","sessions","messages","reads","files","chats","acceptAutoChats","sync","smallTasks","fileChunkBytes","maxFileBytes","diskLow","load","sandboxes","rescueId","rescueBindSig","rescueDirectAddrs","rescueDirectExpiryMs","scheduling","pressure"] {
         match base_codec::json_get(answer,key) { Some(v) => base_codec::json_obj_set(fields,key,v); None => () }
       }
       row

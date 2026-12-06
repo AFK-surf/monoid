@@ -153,6 +153,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       (Some(free),Some(total)) => disk_low = station_ops::next_disk_low_paused(disk_low,station_ops::disk_tier(free,total))
       _ => ()
     }
+    let read_at = plane.scheduling_read_at()
     let cfg = disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null())
     let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     let pressure = if sample.os == "linux" {
@@ -173,12 +174,14 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       let statuses = match db { Some(d) => statuses_kept(d); None => Map::new() }
       connector_models(cfg, cloud, statuses)
     } else { base_codec::json_null() }
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling)
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at)
     gpus = host_upkeep::probe_host_gpus(w,stop)
     match info { Obj(fields) => base_codec::json_obj_set(fields,"gpus",gpus); _ => () }
-    // (read again after the probe, which takes its time: a PUT /scheduling/station meanwhile is never said over)
+    // (read again after the probe, which takes its time; one said meanwhile by PUT /scheduling/station is never said over,
+    // `read_at`)
+    let read_at = plane.scheduling_read_at()
     let scheduling = station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling)
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at)
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
   }

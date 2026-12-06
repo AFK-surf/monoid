@@ -213,7 +213,9 @@ test "explain and simulate: the policy given, kept or the default, over the worl
   sched_must(sched_eval_refused(policy, base_codec::json_obj([("requests", base_codec::json_arr(over))]), true) is Some(_), "101 refused")
   sched_must(sched_eval_refused(policy, base_codec::json_obj([("requests", base_codec::json_arr([]))]), true) is Some(_), "none refused")
   sched_must(sched_eval_refused(policy, base_codec::json_obj([("requests", base_codec::json_arr([req]))]), true) is None, "one taken")
-  sched_must(sched_eval_refused(sched_j("{\"version\":9}"), body, false) is Some(_), "an invalid policy refused")
+  sched_must(sched_eval_refused(sched_j("[]"), body, false) is Some(_), "a policy that is no object refused at once")
+  let invalid = sched_answer(false, sched_j("{\"version\":9}"), world, body, now)
+  sched_must(invalid.status == 400 && prop(sched_of(invalid), "errors") is Arr(_), "an invalid policy refused with sched_core's errors, on the pool")
   sched_must(sched_eval_refused(policy, base_codec::json_obj([("request", req), ("world", base_codec::json_arr([]))]), false) is Some(_), "a world that is no object refused")
   sched_must(sched_eval_refused(policy, base_codec::json_obj([]), false) is Some(_), "no request refused")
   // (none given: the kept one, else the default)
@@ -419,7 +421,7 @@ test "the live world: a task-only station or rig takes tasks, never a chat; prof
   sched_must(field(prop(t[0], "usage"), "memPressure") == "critical" && field(prop(t[1], "usage"), "memPressure") == "ok" && field(prop(t[2], "usage"), "memPressure") == "warn", "memory pressure")
   let a = values(prop(live, "accounts"))
   let share_of = fn(i : Int) -> String { base_codec::json_stringify(prop(a[i], "shareScope")) }
-  sched_must(share_of(0) == "\"host\"" && share_of(1) == "\"all\"" && share_of(2) == "{\"stations\":[\"node-b\"]}" && share_of(3) == "{\"auto\":true,\"stations\":[\"node-c\"]}" && share_of(4) == "\"auto\"", "share scopes: " + base_codec::json_stringify(base_codec::json_arr(a)))
+  sched_must(share_of(0) == "\"host\"" && share_of(1) == "\"all\"" && share_of(2) == "{\"stations\":[\"node-b\"]}" && share_of(3) == "{\"stations\":[\"node-a\",\"node-c\"]}" && share_of(4) == "\"auto\"", "share scopes: " + base_codec::json_stringify(base_codec::json_arr(a)))
   sched_must(base_codec::json_stringify(prop(a[2], "labels")) == "{\"tier\":\"gold\"}", "labels said")
   let now = base_codec::json_int64(1796600000000L)
   let chat = sched_of(sched_answer(false, default_policy(), live, sched_j("{\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"stationId\":\"node-a\"}}"), now))
@@ -427,4 +429,42 @@ test "the live world: a task-only station or rig takes tasks, never a chat; prof
   sched_must(field(prop(prop(chat, "decision"), "selected"), "targetId") != "prover-box-1" && refused.contains("prover-box-1") && refused.contains("TARGET_KIND"), "a chat never on a task-only station: " + base_codec::json_stringify(chat))
   let task = sched_of(sched_answer(false, default_policy(), live, sched_j("{\"request\":{\"kind\":\"compute_task\",\"require\":{\"cpus\":16}}}"), now))
   sched_must(field(prop(prop(task, "decision"), "selected"), "targetId") == "prover-box-1", "a task runs there: " + base_codec::json_stringify(task))
+}
+
+test "sched.policy: a station from before is let be, with no backoff, until it asks itself" {
+  let sync = SchedSync::new()
+  let key = sched_key("w1", "node-b")
+  let one = sched_kept(SCHED_T_POLICY)
+  sync.sent(key)
+  sync.failed(key, 1000L, why="unsupported peer request")
+  sched_must(sync.delay(1000L) == -1L && !sync.wants(key, one) && sync.due(10000000L).length() == 0, "no timer, not asked again")
+  sync.heard(key, one, one)
+  sched_must(sync.unsupported.get(key).is_none() && !sync.wants(key, one), "it asked: shown, asked again as things change")
+  sched_must(sched_unsupported("unknown peer method sched.policy") && sched_unsupported("Unknown method") && !sched_unsupported("peer transport busy") && !sched_unsupported("sched.policy: not a full station of this workspace"), "what says a station from before")
+  sync.sent(key)
+  sync.failed(key, 1000L, why="peer transport busy")
+  sched_must(sync.delay(1000L) == 1000L, "a passing failure waits out the backoff")
+}
+
+test "the live world: the whitelist said by name; the sampler's memory pressure first" {
+  let rows = [
+    sched_j("{\"id\":\"node-a\",\"acceptAutoChats\":true,\"pressure\":\"critical\",\"load\":{\"cpus\":8,\"memory\":{\"totalBytes\":100,\"availableBytes\":80}}}"),
+    sched_j("{\"id\":\"node-b\",\"acceptAutoChats\":false,\"pressure\":\"high\",\"load\":{\"cpus\":8,\"memory\":{\"totalBytes\":1000,\"availableBytes\":45}}}"),
+    sched_j("{\"id\":\"node-c\",\"load\":{\"cpus\":8,\"memory\":{\"totalBytes\":1000,\"availableBytes\":45}}}"),
+  ]
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"lent-out\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"s1\",\"allowAuto\":true}}]}")
+  let live = sched_world_of(rows, cfg, "node-h", "w1", Some("w1"))
+  let t = values(prop(live, "targets"))
+  sched_must(field(prop(t[0], "usage"), "memPressure") == "critical" && field(prop(t[1], "usage"), "memPressure") == "warn" && field(prop(t[2], "usage"), "memPressure") == "critical", "the sampler's word first, else what is free: " + base_codec::json_stringify(live))
+  let a = values(prop(live, "accounts"))
+  sched_must(base_codec::json_stringify(prop(a[0], "shareScope")) == "{\"stations\":[\"node-a\"]}", "the whitelist by name: " + base_codec::json_stringify(prop(a[0], "shareScope")))
+  let now = base_codec::json_int64(1796600000000L)
+  let req = sched_j("{\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}}")
+  let calm = sched_j("{\"version\":1,\"rules\":[{\"id\":\"any\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"all\",\"pool\":\"everyone\"}]}],\"pools\":[{\"name\":\"everyone\",\"expr\":\"target.kind == \\\"station\\\"\"}]}")
+  let chosen = sched_of(sched_answer(false, calm, live, req, now))
+  sched_must(field(prop(prop(chosen, "decision"), "selected"), "targetId") == "node-a", "on the whitelist: borrowed there " + base_codec::json_stringify(chosen))
+  // (a pool the policy calls `auto` holding a station not on the whitelist does not lend it the account)
+  let named_auto = sched_j("{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"t\",\"pool\":\"auto\"}]}],\"pools\":[{\"name\":\"auto\",\"members\":[\"node-b\"]}]}")
+  let refused = sched_of(sched_answer(false, named_auto, live, req, now))
+  sched_must(prop(prop(prop(refused, "decision"), "selected"), "targetId") is Null && base_codec::json_stringify(prop(prop(refused, "trace"), "filteredOut")).contains("SHARE_SCOPE_DENIED"), "off the whitelist: refused " + base_codec::json_stringify(refused))
 }

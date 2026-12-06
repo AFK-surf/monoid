@@ -46,9 +46,10 @@ fn newer_scheduling_policy(local : SchedPolicy, remote : SchedPolicy) -> SchedPo
   if sched_core::str_cmp(remote.hash,local.hash) > 0 { remote } else { local }
 }
 
-// The most a normalized policy may be, well below a peer request's head (host_mesh peer_rpc.pion `MAX_HEAD`, 1 MiB),
-// which `sched.policy` carries it in.
-let SCHED_POLICY_CANONICAL_MOST : Int = 524288
+// The most a normalized policy may be: `sched.policy` carries it in a peer request's head (host_mesh peer_rpc.pion
+// `MAX_HEAD`, 1 MiB) or, through the hub, in one ask or reply frame (station_mesh hub.pion, 256 KiB), with room left for
+// the frame's own fields.
+let SCHED_POLICY_CANONICAL_MOST : Int = 196608
 
 // A policy as sched_core takes it: Ok with its normalized JSON (every object's keys in order, so a policy that differs
 // only in the order of its keys is the same one) and that JSON's SHA-256, or sched_core's errors.

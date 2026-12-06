@@ -187,10 +187,10 @@ fn sched_eval_policy(db : sql_db::Db, ws : String, body : base_codec::Json) -> R
   }
 }
 
-// What is wrong with an evaluation before anything is asked: the policy sched_core refuses, or requests not given as
-// the route takes them.
+// What is wrong with an evaluation's shape before anything is asked (the policy itself is checked on the pool, by
+// `sched_answer`).
 fn sched_eval_refused(policy : base_codec::Json, body : base_codec::Json, simulate : Bool) -> Option[host_http::Reply] {
-  match canonical_policy(policy) { Err(errors) => return Some(sched_refused(400,errors)); Ok(_) => () }
+  match policy { Obj(_) => (); _ => return Some(said(400,"policy is an object")) }
   match prop(body,"world") { Null | Obj(_) => (); _ => return Some(said(400,"world is an object")) }
   if simulate {
     match prop(body,"requests") {
@@ -210,6 +210,7 @@ fn sched_decide(given : Array[(String,form::Json)], request : base_codec::Json) 
 }
 
 fn sched_answer(simulate : Bool, policy : base_codec::Json, world : base_codec::Json, body : base_codec::Json, now_ms : base_codec::Json) -> host_http::Reply {
+  match canonical_policy(policy) { Err(errors) => return sched_refused(400,errors); Ok(_) => () }
   let given : Array[(String,form::Json)] = [
     ("policy",station_rules_bridge::base_to_form(policy)),("world",station_rules_bridge::base_to_form(world)),("nowMs",station_rules_bridge::base_to_form(now_ms)),
   ]
