@@ -3296,6 +3296,9 @@ jobs:
               pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"
             "$RUNNER_TEMP/core_secure_android_test"
             node --test pion/client-core/test/schema-chat-tag.test.mjs
+            # All three suites use the same executable but each starts its own process.
+            export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
+            "$PIONC" build --release -o "$PION_PARITY_BIN" pion/client-core/packages/parity_cli
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall)
             node --test pion/client-core/test/core-perf-gate.test.mjs pion/client-core/test/parity-b6d2-budgets.test.mjs pion/client-core/test/parity-b6e3-views.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
