@@ -421,6 +421,7 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
           triple_let_go(me)
         }
       })
+      b.owns(fn() { triple_let_go(me) }) |> ignore
     }
     let go = fn() {
       let (x, y, w, h) = b.placed_window_now()

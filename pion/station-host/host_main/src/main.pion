@@ -549,8 +549,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           let control_fd = control.fd
           let shown = if i == 0 { control.shown_mcp } else if i == 1 { control.shown_admin } else { -1 }
           spawn(s, fn() -> Unit {
+            let waiting_tracker = WaitingTracker::new()
             let report = fn() -> String {
-              station_status(w,db,data,ver,procs=status_procs.snapshot())
+              local_status_report(w, db, data, ver, status_procs, waiting_tracker)
             }
             let routes = host_http::Routes::new()
             if i == 0 {

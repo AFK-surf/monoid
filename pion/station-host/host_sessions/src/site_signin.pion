@@ -340,7 +340,16 @@ fn signin_saved_thread(db : sql_db::Db, row : base_codec::Json) -> Result[Map[St
   }
 }
 
-fn site_signin_change_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, args : base_codec::Json, now : Int64, words : host_upkeep::Words) -> Result[String,String] {
+fn site_signin_change_with(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  row : base_codec::Json,
+  args : base_codec::Json,
+  now : Int64,
+  words : host_upkeep::Words,
+  cancel : Option[host_runtime::CancelToken] = None,
+  prepare_hook : Option[(Int64) -> Result[Unit, String]] = None,
+) -> Result[String,String] {
   let site = field(row,"site")
   let id = field(row,"id")
   let status = field(row,"status")
@@ -363,12 +372,51 @@ fn site_signin_change_with(db : sql_db::Db, owner : TurnOwner, row : base_codec:
     signin_record_state(db,now,row,"person",why="agent",said=tail_utf8_bytes(what.trim(),500),box=Some(owner.box))?
     return Ok("The card now gives "+field(row,"owner")+" tab "+field(row,"tab")+"'s screen, saying what is left. "+UNDECIDED)
   }
-  if status != "left" && !signin_open_card(db,row).unwrap_or(false) {
-    if prop(args,"reask") is Bool(true) {
-      let target = signin_saved_thread(db,row)?
-      site_signin_post_with(db,owner,row,target,true,now,words)?
+  let is_cancelled = fn() -> Bool {
+    match cancel {
+      Some(tok) => host_runtime::cancelled(tok)
+      None => false
     }
-    else { return Ok("The sign-in to "+site+" ("+id+") is "+status+", but its card is no longer pending. If it is still needed, call sign_in with site and reask: true.") }
+  }
+  let prep_thread = fn(tid : Int64) -> Result[Unit, String] {
+    match prepare_hook {
+      Some(f) => f(tid)
+      None => prepare_card_posts_for_thread(db, tid)
+    }
+  }
+  if status != "left" {
+    let open = match signin_open_card(db, row) {
+      Ok(v) => v
+      Err(_) => {
+        if prop(args,"reask") is Bool(true) {
+          let tid = station_common::json_int64_field(row,"thread").unwrap_or(0L)
+          if tid > 0L { prep_thread(tid)? }
+          if is_cancelled() { return Err("cancelled") }
+          if !signin_live_session(db, field(row,"session")) { return Err("This chat is archived or gone.") }
+          signin_open_card(db, row).unwrap_or(false)
+        } else {
+          false
+        }
+      }
+    }
+    if !open {
+      if prop(args,"reask") is Bool(true) {
+        if is_cancelled() { return Err("cancelled") }
+        let target = signin_saved_thread(db,row)?
+        let tid = match row_id(target,"id") { Ok(v) => v; Err(e) => return Err(e.message) }
+        match readops_core::pending_card_number(db, base_codec::json_int64(tid)) {
+          Err(_) => {
+            prep_thread(tid)?
+            if is_cancelled() { return Err("cancelled") }
+            if !signin_live_session(db, field(row,"session")) { return Err("This chat is archived or gone.") }
+          }
+          _ => ()
+        }
+        if is_cancelled() { return Err("cancelled") }
+        site_signin_post_with(db,owner,row,target,true,now,words)?
+      }
+      else { return Ok("The sign-in to "+site+" ("+id+") is "+status+", but its card is no longer pending. If it is still needed, call sign_in with site and reask: true.") }
+    }
   }
   Ok(signin_waiting(row))
 }

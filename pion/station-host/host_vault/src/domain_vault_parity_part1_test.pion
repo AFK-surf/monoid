@@ -227,7 +227,7 @@ test "domain(vault-uses-index): shutdown cancellation (499) while waiting for pr
   let job2 = Read::{ query: UsesQuery::{ workspace: "slow", vault: "v", email: "a@x.com", limit: 10 }, cancel: host_runtime::CancelToken::new(), result: ReplyTo::Direct(ch2) }
   match try_read_page_now(db, job2, stop2) {
     TryReadOutcome::Ready(r) => debug_assert(r.status == 499, "cancelled stop -> 499")
-    TryReadOutcome::NeedsBackfill => panic("must return 499 on cancelled stop")
+    TryReadOutcome::NeedsBackfill | TryReadOutcome::NeedsLatestThread(_) => panic("must return 499 on cancelled stop")
   }
   db.close()
 }
