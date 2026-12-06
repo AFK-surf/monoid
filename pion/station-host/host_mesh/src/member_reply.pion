@@ -73,7 +73,11 @@ fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, 
 fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   for conn in self.members.doors.keys() {
     let door = match self.members.doors.get(conn) { Some(d) => d; None => continue }
-    let actions = door.state.poll_deadlines(clock_now_ms_host(), fn() -> mesh_door::StreamGuardVerdict { self.member_gone(door, secs) })
+    let actions = door.state.poll_deadlines(
+      clock_now_ms_host(),
+      fn() -> mesh_door::StreamGuardVerdict { self.member_gone(door, secs) },
+      control_flushing=door.writing || door.queue.length() > 0,
+    )
     if actions.length() > 0 { self.member_actions(door, actions) }
   }
   for token in self.members.asked.keys() {

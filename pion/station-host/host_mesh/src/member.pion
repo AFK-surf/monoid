@@ -24,6 +24,10 @@ let MEMBERS_BUFFERED : Int = 67108864
 // At most this many trailing bytes drained and discarded after an early rejection (413 / floor) before resetting.
 let MEMBER_DISCARD_MAX : Int64 = 134217728L
 let ASKED_MS : Int64 = 120000L
+// Post-flush grace and fail-open cap for refused/ending control streams so slow admit verification
+// or concurrent load never cuts off the refusal line before the client reads it.
+let REFUSED_CLOSE_GRACE_MS : Int64 = 500L
+let REFUSED_CLOSE_CAP_MS : Int64 = 2000L
 
 // Who a member's request is from, as the credential and the lock let them in (credential.ts `Viewer`).
 pub struct Viewer {
@@ -638,6 +642,9 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
       }
       let open = d.bytes.is_some() && d.error == "" && !door.state.is_closed()
       self.member_actions(door,actions)
+      if door.state.is_pending_close() {
+        door.state.rearm_pending_close(clock_now_ms_host(),REFUSED_CLOSE_GRACE_MS,REFUSED_CLOSE_CAP_MS)
+      }
       if open && self.members.doors.contains(door.conn) { self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(door.control)) }
       if self.members.recheck {
         self.members.recheck = false
@@ -645,7 +652,13 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
         self.members_changed(secs)
       }
     }
-    CredentialWrite => { door.writing = false; self.member_flush(door) }
+    CredentialWrite => {
+      door.writing = false
+      self.member_flush(door)
+      if !door.writing && door.queue.length() == 0 && door.state.is_pending_close() {
+        door.state.rearm_pending_close(clock_now_ms_host(),REFUSED_CLOSE_GRACE_MS,REFUSED_CLOSE_CAP_MS)
+      }
+    }
     NextAsk => {
       // The device closed its connection.
       if d.error != "" || handle < 0L { self.member_close(door,0,"served"); return true }

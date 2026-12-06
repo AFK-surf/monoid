@@ -75,6 +75,7 @@ pub struct DoorConn {
   mut opened_emitted : Bool
   mut ended_emitted : Bool
   mut next_expiry_ms : Option[Int64]
+  mut pending_close_cap_ms : Int64
   control : mesh_wire::LineStreamReader
   mut streams : Map[Int64, Bool]
 }
@@ -93,6 +94,7 @@ pub fn DoorConn::new(
     opened_emitted: false,
     ended_emitted: false,
     next_expiry_ms: None,
+    pending_close_cap_ms: 0.to_int64(),
     control: mesh_wire::LineStreamReader::new(max_line=max_head),
     streams: Map::new(),
   }
@@ -116,6 +118,43 @@ pub fn DoorConn::is_closed(self : DoorConn) -> Bool {
   match self.phase {
     DoorPhase::Closed => true
     _ => false
+  }
+}
+
+pub fn DoorConn::is_pending_close(self : DoorConn) -> Bool {
+  match self.phase {
+    DoorPhase::RefusedPendingClose(_, _, _, _) | DoorPhase::EndingPendingClose(_, _, _, _) => true
+    _ => false
+  }
+}
+
+/// Re-arm the delayed close deadline of a refused or ending connection (e.g. after a slow admit
+/// callback or once the control stream refusal write + finish have flushed), bounded by a
+/// fail-open cap so a peer that never reads its control stream cannot pin the connection.
+pub fn DoorConn::rearm_pending_close(
+  self : DoorConn,
+  now_ms : Int64,
+  grace_ms : Int64,
+  cap_ms : Int64,
+) -> Unit {
+  if !self.is_pending_close() {
+    return
+  }
+  if self.pending_close_cap_ms == 0.to_int64() {
+    self.pending_close_cap_ms = now_ms + cap_ms
+  }
+  let target = now_ms + grace_ms
+  let clamped = if self.pending_close_cap_ms > 0.to_int64() && target > self.pending_close_cap_ms {
+    self.pending_close_cap_ms
+  } else {
+    target
+  }
+  match self.phase {
+    DoorPhase::RefusedPendingClose(_, code, reason, error) =>
+    self.phase = DoorPhase::RefusedPendingClose(clamped, code, reason, error)
+    DoorPhase::EndingPendingClose(_, code, reason, message) =>
+    self.phase = DoorPhase::EndingPendingClose(clamped, code, reason, message)
+    _ => ()
   }
 }
 
@@ -297,22 +336,37 @@ pub fn DoorConn::finish_request_stream(self : DoorConn, stream_id : Int64) -> Un
 }
 
 /// Check refusal/ending delayed-close deadlines and credential expiry against `now_ms`.
+/// When `control_flushing` is true (a refusal/ending write or finish is still in flight),
+/// holds off closing until flush completes or `pending_close_cap_ms` (fail-open cap) elapses.
 pub fn DoorConn::poll_deadlines(
   self : DoorConn,
   now_ms : Int64,
   gone_check : () -> StreamGuardVerdict,
+  control_flushing : Bool = false,
 ) -> Array[DoorAction] {
   let actions : Array[DoorAction] = []
   match self.phase {
     DoorPhase::RefusedPendingClose(deadline, code, reason, _) => {
-      if now_ms >= deadline {
+      let due = if control_flushing {
+        let cap = if self.pending_close_cap_ms > 0.to_int64() { self.pending_close_cap_ms } else { deadline }
+        now_ms >= cap
+      } else {
+        now_ms >= deadline
+      }
+      if due {
         self.phase = DoorPhase::Closed
         self.streams = Map::new()
         actions.push(DoorAction::CloseConn(code, reason))
       }
     }
     DoorPhase::EndingPendingClose(deadline, code, reason, _) => {
-      if now_ms >= deadline {
+      let due = if control_flushing {
+        let cap = if self.pending_close_cap_ms > 0.to_int64() { self.pending_close_cap_ms } else { deadline }
+        now_ms >= cap
+      } else {
+        now_ms >= deadline
+      }
+      if due {
         self.phase = DoorPhase::Closed
         self.streams = Map::new()
         self.emit_ended_once(actions)

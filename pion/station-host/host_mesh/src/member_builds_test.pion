@@ -180,3 +180,46 @@ test "parity(device-builds): moved workspace floor 426 enforcement and GET /lock
   )
   debug_assert(base_codec::json_get(lp_devs, "dev-stranger") is None, "stranger device excluded from /lock/person builds")
 }
+
+test "device-builds retries DB sync when stillfail.db is initially unavailable and preserves original since across restart" {
+  let dir = mb_tmp_dir("retry-since")
+  let db_path = dir + "/stillfail.db"
+  let _ = station_sys::unlink(db_path)
+  let store = station_cloud::CloudStore::open(dir, disk_fs())
+  let b = DeviceBuilds::new()
+  let t0 = 1800001000L
+
+  // First saw before stillfail.db exists: records in memory with since=t0, does NOT latch loaded=true.
+  b.saw(store, "dev-early", Some(9250L), t0)
+  debug_assert(!b.loaded, "loaded stays false when stillfail.db is not yet available")
+  debug_assert(b.since == t0, "in-memory since anchored at first observation")
+
+  // Now stillfail.db appears (e.g. sessions actor finished creating it): next call syncs since=t0 + rows.
+  mb_init_db(dir)
+  b.saw(store, "dev-second", Some(9260L), t0 + 10L)
+  debug_assert(b.loaded, "loaded becomes true once DB sync succeeds")
+  debug_assert(b.since == t0, "original since preserved after DB appears")
+
+  // Restart with a fresh DeviceBuilds instance: reads persisted since=t0 (never t0 + 30L)
+  // AND preserves both dev-early (recorded before DB appeared) and dev-second.
+  let b2 = DeviceBuilds::new()
+  let allowed : Map[String, Bool] = Map::new()
+  allowed.set("dev-early", true)
+  allowed.set("dev-second", true)
+  let view = b2.of_ids(store, allowed, t0 + 30L)
+  debug_assert(b2.since == t0, "persisted since survives restart")
+  debug_assert(
+    match form::json_field(Some(view), "since") { Some(form::Json::Num(v)) => v.to_int64() == t0; _ => false },
+    "view.since equals original t0 after restart",
+  )
+  let devs = form::json_field(Some(view), "devices")
+  debug_assert(
+    match form::json_field(form::json_field(devs, "dev-early"), "build") { Some(form::Json::Num(v)) => v.to_int() == 9250; _ => false },
+    "dev-early flushed once DB appeared",
+  )
+  debug_assert(
+    match form::json_field(form::json_field(devs, "dev-second"), "build") { Some(form::Json::Num(v)) => v.to_int() == 9260; _ => false },
+    "dev-second persisted",
+  )
+  let _ = station_sys::unlink(db_path)
+}

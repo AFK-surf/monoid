@@ -188,6 +188,53 @@ test "door phase predicates track AwaitingHello, Open, RefusedPendingClose, and 
   let _ = d2.feed_control("{}\n".to_bytes(), 100.to_int64(), refuse, renew)
   assert(!d2.is_awaiting_hello())
   assert(!d2.is_open())
+  assert(d2.is_pending_close())
   assert(test_is_refused_or_ending(d2))
   assert(!d2.is_closed())
+}
+
+test "refused door holds close while control flushes, grants post-flush grace, and enforces fail-open cap" {
+  let allow = fn() -> StreamGuardVerdict { StreamGuardVerdict::Allow }
+  let refuse = fn(_h : base_codec::Json) -> AdmitResult {
+    AdmitResult::Refused(
+      Refusal::{
+        line: base_codec::json_obj([("code", base_codec::json_str("lock_unconfirmed"))]),
+        code: 1,
+        reason: "lock_unconfirmed",
+        error: "denied",
+      },
+    )
+  }
+  let renew = fn(_l : base_codec::Json) -> RenewOutcome { RenewOutcome::SoftError("n/a") }
+
+  // 1) Slow admit (350ms) + in-flight control flush: rearm after admit and after flush grants full grace.
+  let d = DoorConn::new(11.to_int64())
+  let _ = d.feed_control("{}\n".to_bytes(), 1000.to_int64(), refuse, renew)
+  d.rearm_pending_close(1350.to_int64(), 500.to_int64(), 2000.to_int64())
+  // Still flushing past 1850ms -> held open while below cap (3350ms).
+  assert(d.poll_deadlines(1900.to_int64(), allow, control_flushing=true).length() == 0)
+  assert(d.is_pending_close())
+  // Control write + finish completed at t=2000ms -> post-flush grace until 2500ms.
+  d.rearm_pending_close(2000.to_int64(), 500.to_int64(), 2000.to_int64())
+  assert(d.poll_deadlines(2499.to_int64(), allow, control_flushing=false).length() == 0)
+  let closed = d.poll_deadlines(2500.to_int64(), allow, control_flushing=false)
+  assert(closed.length() == 1)
+  match closed[0] {
+    DoorAction::CloseConn(1, "lock_unconfirmed") => ()
+    _ => panic("expected CloseConn(1, lock_unconfirmed)")
+  }
+  assert(d.is_closed())
+
+  // 2) Stalled control flush (peer never reads): fail-open cap closes at cap_ms.
+  let d2 = DoorConn::new(12.to_int64())
+  let _ = d2.feed_control("{}\n".to_bytes(), 1000.to_int64(), refuse, renew)
+  d2.rearm_pending_close(1000.to_int64(), 500.to_int64(), 2000.to_int64())
+  assert(d2.poll_deadlines(2999.to_int64(), allow, control_flushing=true).length() == 0)
+  let capped = d2.poll_deadlines(3000.to_int64(), allow, control_flushing=true)
+  assert(capped.length() == 1)
+  match capped[0] {
+    DoorAction::CloseConn(1, "lock_unconfirmed") => ()
+    _ => panic("expected fail-open CloseConn at cap")
+  }
+  assert(d2.is_closed())
 }

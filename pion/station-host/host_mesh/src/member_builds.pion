@@ -33,69 +33,133 @@ fn db_path_of(store : station_cloud::CloudStore) -> String {
   store.data + store.sep + "stillfail.db"
 }
 
+let BUILDS_DB_WAIT_MS : Int = 5000
+
 fn open_builds_db(store : station_cloud::CloudStore) -> Option[sql_db::Db] {
   let path = db_path_of(store)
   if !(store.fs.exists)(path) { return None }
-  match sql_db::Db::create(path) {
+  match sql_db::Db::create(path, wait_ms=BUILDS_DB_WAIT_MS) {
     Ok(db) => {
-      let _ = db.exec(
+      match db.exec(
         "CREATE TABLE IF NOT EXISTS device_builds (id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL); " +
         "CREATE TABLE IF NOT EXISTS device_builds_since (one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL);",
-      )
-      Some(db)
+      ) {
+        Ok(_) => Some(db)
+        Err(_) => { db.close(); None }
+      }
     }
     Err(_) => None
   }
 }
 
 fn DeviceBuilds::ensure_loaded(self : DeviceBuilds, store : station_cloud::CloudStore, now_s : Int64) -> Unit {
+  if self.since == 0L { self.since = now_s }
   if self.loaded { return }
-  self.loaded = true
-  self.since = now_s
   let db = match open_builds_db(store) {
     Some(d) => d
     None => return
   }
+  let mut since_ok = false
   match db.all("SELECT at FROM device_builds_since WHERE one = 1", []) {
     Ok(rows) if rows.length() > 0 => match rows[0].get("at") {
-      Some(base_codec::Json::Num(n, _)) => self.since = n.to_int64()
+      Some(base_codec::Json::Num(n, _)) => { self.since = n.to_int64(); since_ok = true }
       _ => ()
     }
-    _ => {
-      let _ = db.tx(fn(tx) {
-        tx.run("INSERT OR IGNORE INTO device_builds_since (one, at) VALUES (1, ?1)", [base_codec::json_int64(now_s)])
+    Ok(_) => {
+      let inserted = db.tx(fn(tx) {
+        tx.run("INSERT OR IGNORE INTO device_builds_since (one, at) VALUES (1, ?1)", [base_codec::json_int64(self.since)])
       })
-    }
-  }
-  match db.all("SELECT id, build, at FROM device_builds", []) {
-    Ok(rows) => {
-      for r in rows {
-        let id = match r.get("id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-        if id.length() > 0 {
-          let b = match r.get("build") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
-          let at = match r.get("at") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
-          self.rows.set(id, (b, at))
+      if inserted.is_ok() {
+        match db.all("SELECT at FROM device_builds_since WHERE one = 1", []) {
+          Ok(rows) if rows.length() > 0 => match rows[0].get("at") {
+            Some(base_codec::Json::Num(n, _)) => { self.since = n.to_int64(); since_ok = true }
+            _ => ()
+          }
+          _ => ()
         }
       }
     }
     Err(_) => ()
   }
+  let mut rows_ok = false
+  let mut flush_rows : Array[(String, Int64, Int64)] = []
+  match db.all("SELECT id, build, at FROM device_builds", []) {
+    Ok(rows) => {
+      rows_ok = true
+      let db_rows : Map[String, (Int64, Int64)] = Map::new()
+      for r in rows {
+        let id = match r.get("id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if id.length() > 0 {
+          let b = match r.get("build") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+          let at = match r.get("at") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+          db_rows.set(id, (b, at))
+          match self.rows.get(id) {
+            Some((mb, mat)) => {
+              let nb = if b > mb { b } else { mb }
+              let nat = if at > mat { at } else { mat }
+              self.rows.set(id, (nb, nat))
+              if nb > b || nat > at { flush_rows.push((id, nb, nat)) }
+            }
+            None => self.rows.set(id, (b, at))
+          }
+        }
+      }
+      for id in self.rows.keys() {
+        if !db_rows.contains(id) {
+          match self.rows.get(id) {
+            Some((mb, mat)) => flush_rows.push((id, mb, mat))
+            None => ()
+          }
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  if since_ok && rows_ok && flush_rows.length() > 0 {
+    let flushed = db.tx(fn(tx) {
+      for row in flush_rows {
+        match tx.run(
+          "INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET build = max(build, excluded.build), at = max(at, excluded.at)",
+          [base_codec::json_str(row.0), base_codec::json_int64(row.1), base_codec::json_int64(row.2)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      Ok(())
+    })
+    if flushed.is_err() { rows_ok = false }
+  }
   db.close()
+  if since_ok && rows_ok { self.loaded = true }
 }
 
-fn DeviceBuilds::save_row(self : DeviceBuilds, store : station_cloud::CloudStore, dev_id : String, b : Int64, at : Int64) -> Unit {
-  let _ = self
+fn DeviceBuilds::save_row(
+  self : DeviceBuilds,
+  store : station_cloud::CloudStore,
+  dev_id : String,
+  b : Int64,
+  at : Int64,
+) -> Bool {
   match open_builds_db(store) {
     Some(db) => {
-      let _ = db.tx(fn(tx) {
+      let since = self.since
+      let saved = db.tx(fn(tx) {
+        if since > 0L {
+          match tx.run("INSERT OR IGNORE INTO device_builds_since (one, at) VALUES (1, ?1)", [base_codec::json_int64(since)]) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
         tx.run(
-          "INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET build = excluded.build, at = excluded.at",
+          "INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET build = max(build, excluded.build), at = max(at, excluded.at)",
           [base_codec::json_str(dev_id), base_codec::json_int64(b), base_codec::json_int64(at)],
         )
       })
       db.close()
+      saved.is_ok()
     }
-    None => ()
+    None => false
   }
 }
 
@@ -110,7 +174,9 @@ fn DeviceBuilds::saw(self : DeviceBuilds, store : station_cloud::CloudStore, dev
     None => (b, now_s)
   }
   self.rows.set(dev_id, (next_b, next_at))
-  self.save_row(store, dev_id, next_b, next_at)
+  if !self.save_row(store, dev_id, next_b, next_at) {
+    self.loaded = false
+  }
 }
 
 // Authenticated device id: admitted lock device id (`serve.ts:760` `lockId: device.id`),
