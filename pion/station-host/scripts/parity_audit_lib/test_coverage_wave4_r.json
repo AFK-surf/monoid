@@ -37,11 +37,16 @@
     },
     {
       "ts_file": "station/test/state-question-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/state_question_parity_test.pion", "test": "parity(state-question-reader): missing entries_cards or entries_options triggers 503 and resolves after card_posts_step"},
+        {"file": "pion/station-host/host_sessions/src/state_question_parity_test.pion", "test": "parity(state-question-reader): visibility, blank-edit, person-reply, superseded/withdrawn card, and proposal rules"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["Named card question preparation when legacy_edits/card_posts indexes are absent and visibility/pending-card rules through Readers"],
-      "notes": "Requires Readers + legacy-edits/card-posts builder orchestration."
+      "missing_assertions": [
+        "station/test/state-question-reader.test.ts:123,151,175,200,245,353,491 Post-read pre-enqueue reply race, cross-turn invalidation, busy-writer recheck, and shared-preparation single-caller cancellation"
+      ],
+      "notes": "Missing entries_cards/entries_options 503 recovery via card_posts_step, visibility, blank-edit, person-reply, superseded/withdrawn card, and proposal rules verified; async post-read reply race, cross-turn invalidation, busy-writer recheck, and shared-preparation cancellation (lines 123,151,175,200,245,353,491) remain partial."
     },
     {
       "ts_file": "station/test/stats-reads.test.ts",
