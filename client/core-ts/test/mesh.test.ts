@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { createSocket } from "node:dgram";
 import { suite, test as register, type TestOptions } from "node:test";
-import { Deferred, Effect, Fiber, Queue } from "effect";
+import { Deferred, Effect, Fiber, Queue, Scope } from "effect";
 import type { Credential } from "../src/cloud.ts";
 import type { Inner } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
@@ -149,6 +149,139 @@ function wireOf(s: Sim, mesh: Mesh) {
 }
 
 const network = (host: FakeHost) => new Wake(host.nowMs(), 0, true, false);
+
+sim("an on-demand link holds a bulk body through EOF and reopens a released link", async (s) => {
+  const relay = s.relay("https://192.0.2.1/");
+  const station = await s.stationOn(relay, []);
+  const ttl = 110;
+  const mesh = await s.run(Mesh.make({
+    ...env(s), iroh: s.net.iroh({ relayControls: true }),
+    hotRelays: HOT_RELAYS, idleHotRelays: IDLE_HOT_RELAYS, onDemandIdleFgMs: ttl,
+  }, [relay]));
+  const addr = `ws/${station.id()}`;
+  const wire = wireOf(s, mesh);
+  mesh.addAddr(station.addr());
+  mesh.setOnDemand(addr, true);
+
+  const scope = s.runner.child();
+  try {
+    const link = await s.run(mesh.link(addr, grants("ok", { n: 0 })));
+    const req = { method: "GET", path: "/admin/api/part?length=524288", headers: [[BULK, "1"]] as [string, string][] };
+    const body = await s.run(Effect.provideService(wire.request(StationAddr.parse(addr), req, new Uint8Array()), Scope.Scope, scope.scope));
+    const first = await s.run(body.body.take);
+    assert.ok(first?.length);
+    assert.equal(mesh.endpoint().relayStatus().length, 1);
+    await s.time.pass(ttl * 2);
+    assert.equal(mesh.current(addr), link, "the bulk reply body keeps its lease after the head");
+    assert.equal(mesh.busy(addr), true);
+    const rest = await s.run(readAll(body.body));
+    assert.equal(first.length + rest.length, 524288);
+    assert.equal(mesh.busy(addr), false, "EOF releases the lease while the caller's scope is still open");
+
+    const health = s.runner.fork(mesh.healthChange(addr, true));
+    const replaced = s.runner.fork(mesh.replaced(addr, link));
+    await s.time.pass(ttl + 1);
+    assert.equal(mesh.isStandby(addr), true);
+    assert.equal(mesh.net(addr), null);
+    assert.equal(mesh.ways(addr).length, 0);
+    await s.until(() => mesh.endpoint().relayStatus().length === 0, 1000);
+    await s.until(() => station.conns.every((conn) => conn.closeReason() !== null), 1000);
+    assert.equal(health.pollUnsafe(), undefined, "release leaves health observers waiting");
+    assert.equal(replaced.pollUnsafe(), undefined, "release leaves replacement observers waiting");
+
+    const dialled = station.conns.length;
+    const pings = station.grants.length;
+    s.wakes.wake(network(s.host));
+    await s.time.pass(IDLE_TICK_MS + TICK_MS);
+    assert.equal(station.conns.length, dialled, "a released address is absent on network wake");
+    assert.equal(station.grants.length, pings, "a released address no longer has steered wires");
+
+    const got = await request(s, link, head("/after-release"));
+    assert.equal(got.status, 200, "a caller already holding the old link can still send");
+    got.cancel();
+    assert.notEqual(mesh.current(addr), link);
+    assert.equal(mesh.isStandby(addr), false);
+    assert.equal(replaced.pollUnsafe(), undefined);
+  } finally {
+    s.runner.close(scope);
+    await s.run(mesh.close());
+    await station.close();
+  }
+});
+
+sim("a duplex keeps its lease after response EOF until the outbound half closes", async (s) => {
+  const station = await s.station();
+  const ttl = 100;
+  const mesh = await s.run(Mesh.make({ ...env(s), onDemandIdleFgMs: ttl }, []));
+  const addr = `ws/${station.id()}`;
+  try {
+    mesh.addAddr(station.addr());
+    mesh.setOnDemand(addr, true);
+    const link = await s.run(mesh.link(addr, grants("ok", { n: 0 })));
+    const [reply, send] = await s.run(link.duplex(head("/screen"), { screen: {} }));
+    assert.ok((await s.run(readAll(reply.body))).length > 0);
+    await s.time.pass(ttl * 2);
+    assert.equal(mesh.current(addr), link);
+    assert.equal(mesh.busy(addr), true);
+    send.finish();
+    await s.until(() => !mesh.busy(addr), 1000);
+    await s.time.pass(ttl);
+    assert.equal(mesh.isStandby(addr), true);
+  } finally {
+    await close(s, station, mesh);
+  }
+});
+
+sim("interrupted holds restore idle reclamation and Hub fallback cancels its deadline", async (s) => {
+  const station = await s.station();
+  const ttl = 1000;
+  const bg = 200;
+  const mesh = await s.run(Mesh.make({ ...env(s), onDemandIdleFgMs: ttl, onDemandIdleBgMs: bg }, []));
+  const addr = `ws/${station.id()}`;
+  mesh.addAddr(station.addr());
+  mesh.setOnDemand(addr, true);
+
+  const began = Deferred.makeUnsafe<void>();
+  const held = s.runner.fork(Effect.scoped(Effect.andThen(mesh.hold(addr, "detail-view"),
+    Effect.andThen(Deferred.succeed(began, undefined), Effect.never))));
+  await s.run(Deferred.await(began));
+  const link = await s.run(mesh.link(addr, grants("ok", { n: 0 })));
+  await s.time.pass(ttl * 2);
+  assert.equal(mesh.current(addr), link);
+  await s.run(Fiber.interrupt(held));
+  assert.equal(mesh.busy(addr), false);
+
+  await s.time.pass(ttl - bg);
+  mesh.setOnDemand(addr, false);
+  await s.time.pass(ttl * 2);
+  assert.equal(mesh.current(addr), link, "fallback must not be reclaimed");
+  mesh.setOnDemand(addr, true);
+  await s.time.pass(bg / 2);
+  mesh.setBackground(true);
+  // Returning to foreground before the background deadline restores the foreground TTL from the original idleStart.
+  await s.time.pass(bg / 4);
+  mesh.setBackground(false);
+  await s.time.pass(bg);
+  assert.equal(mesh.current(addr), link, "returning to foreground extends idle deadline back to foreground TTL");
+  // Entering background after already exceeding bg TTL reclaims immediately.
+  mesh.setBackground(true);
+  await s.time.pass(1);
+  assert.equal(mesh.isStandby(addr), true, "background shortens the current idle deadline from original idle start");
+  await s.run(mesh.close());
+  await station.close();
+});
+
+sim("a request queued at the same time as release redials instead of opening the closed stream", async (s) => {
+  const { mesh, station } = await setup(s);
+  const addr = `ws/${station.id()}`;
+  const old = await s.run(mesh.link(addr, grants("ok", { n: 0 })));
+  mesh.setOnDemand(addr, true);
+  const [, reply] = await s.run(Effect.all([mesh.release(addr), old.request(head("/again"), new Uint8Array())], { concurrency: "unbounded" }));
+  assert.equal(reply.status, 200);
+  assert.ok((await s.run(readAll(reply.body))).length > 0);
+  await s.run(mesh.close());
+  await station.close();
+});
 
 // A handshake alone is not an opened link: getting its credential, opening the control stream and writing the
 // credential must all end. None may leave every later caller joining the same opening forever.
@@ -5209,8 +5342,10 @@ sim("sidebar_host_and_way_topics_do_not_keep_idle_station_active", async (s) => 
     { topic: "host", station: addr },
     { topic: "way", station: addr },
   ];
+  let onDemand = false;
   const inner = {
-    host: Object.assign(Object.create(s.host), { appKeys: true }),
+    meshNow: () => ({ isOnDemand: () => onDemand }),
+    host: Object.assign(Object.create(s.host), { appKeys: false }),
     runner: s.runner,
     tracer: new Tracer(s.host, s.runner, 1, TRACES),
     wakes: s.wakes,
@@ -5235,6 +5370,12 @@ sim("sidebar_host_and_way_topics_do_not_keep_idle_station_active", async (s) => 
   topics.pop();
   topics.push({ topic: "net", station: addr });
   assert.equal(e.idle!(addr), false, "network diagnostics panel must keep station active");
+
+  onDemand = true;
+  topics.push({ topic: "live", station: addr });
+  assert.equal(e.idle!(addr), true, "Hub-only chat and live focus leave the Web mesh idle");
+  assert.equal(e.idleHotRelays, IDLE_HOT_RELAYS);
+  assert.equal(meshEnv(inner, s.iroh, () => true).idle!(addr), false, "iroh traffic keeps it active");
 });
 
 sim("dialAll_retry_respects_setWays_and_isolates_dead_relay_cache_across_retries_and_network_wakes", async (s) => {

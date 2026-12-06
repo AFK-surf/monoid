@@ -577,7 +577,10 @@ fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> U
 // Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.
 fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Reply]]) -> Bool {
   match taken {
-    Some(Some(r)) => { ask.answer(r.status,"application/json",r.body); true }
+    Some(Some(raw)) => {
+      ask.answer_projected(raw.status, "application/json", raw.body, once_compat_project)
+      true
+    }
     Some(None) => true
     None => false
   }

@@ -13,12 +13,13 @@ import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import type { Iroh } from "../iroh.ts";
 import { claimBy } from "../lock.ts";
-import { BULK_SLOW_BPS, HOT_RELAYS, IDLE_HOT_RELAYS, type CredentialSource, type Link, Mesh, type MeshEnv, type Presented, type Reply, relayHost, SPEED_MIN_BYTES, SPEED_SLOW_MIN_MS } from "../mesh.ts";
+import { BULK_SLOW_BPS, HOT_RELAYS, IDLE_HOT_RELAYS, type CredentialSource, type Link, Mesh, type MeshEnv, type Presented, type Reply, readDeviceId, relayHost, SPEED_MIN_BYTES, SPEED_SLOW_MIN_MS } from "../mesh.ts";
 import { PAIR_ALPN } from "../pair.ts";
 import * as prefs from "../prefs.ts";
 import { RELAY, type Place, type Status } from "../status.ts";
 import { route } from "../route.ts";
 import { utf8 } from "../util.ts";
+import { ofAddress } from "../workspace.ts";
 import type { StationAddr } from "./addr.ts";
 import { BATCH_LINES, BULK, BULK_LANE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS } from "./requests.ts";
 import { HubStationWire } from "./hub-wire.ts";
@@ -658,8 +659,9 @@ function takes(inner: Inner): Pick<MeshEnv, "takes" | "incoming"> {
 }
 
 /// Whether `addr` has no visible UI focus, no active station-scoped topic subscription, and no recent foreground wire traffic.
-function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: string) => boolean): boolean {
+export function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: string) => boolean, onDemand = false): boolean {
   if (wireActive?.(addr)) return false;
+  if (onDemand) return true;
   if (inner.attention?.attend.focusedStations().has(addr)) return false;
   if (typeof inner.store?.liveTopics === "function") {
     for (const t of inner.store.liveTopics()) {
@@ -686,7 +688,12 @@ export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) =>
     dht: () => prefs.dhtOn(inner.data),
     ...takes(inner),
     hotRelays: HOT_RELAYS,
-    ...(inner.host.appKeys ? { idleHotRelays: IDLE_HOT_RELAYS, idle: (addr) => isStationIdle(inner, addr, wireActive) } : {}),
+    idleHotRelays: IDLE_HOT_RELAYS,
+    away: (addr) => {
+      const inView = inner.attention?.attend.currentWorkspaces?.();
+      return inView != null && inView.size > 0 && !inView.has(ofAddress(addr));
+    },
+    idle: (addr) => isStationIdle(inner, addr, wireActive, inner.meshNow?.()?.isOnDemand?.(addr)),
     refusal: refusedForLock,
   };
 }
@@ -711,6 +718,8 @@ export function meshWire(inner: Inner): StationWire {
           );
           if (made._tag === "Success") {
             up = made.success;
+            up.setBackground(inner.attention?.attend.shown() === false);
+            hub.syncOnDemand();
             // This run's `/v1/me` may have come while it came up on the relays kept from the last.
             const told = inner.cloudSync.relays;
             if (told !== null) up.retune(told, inner.cloudSync.entriesNow(), inner.cloudSync.entryTargetsNow());
@@ -722,6 +731,7 @@ export function meshWire(inner: Inner): StationWire {
     });
   inner.mesh = get;
   inner.meshNow = () => up;
+  inner.deviceId = () => readDeviceId(inner.host, up);
   inner.cloudSync.onRelays = (relays, entries, targets) => up?.retune(relays, entries, targets);
   wire = new MeshWire({
     mesh: get,
@@ -733,7 +743,9 @@ export function meshWire(inner: Inner): StationWire {
     lockRefused: (workspace, station, theirs, told) => hooks.lockRefused?.(inner, workspace, station, theirs, told) ?? null,
     lockWaiting: (workspace, station) => hooks.lockWaiting?.(inner, workspace, station) ?? null,
   });
-  return new HubStationWire(wire, {
+  const hub = new HubStationWire(wire, {
+    mesh: get,
+    meshNow: () => up,
     host: inner.host,
     runner: inner.runner,
     connectorsChanged: (workspace, available) => inner.hubConnectors?.changed(workspace, available),
@@ -755,7 +767,13 @@ export function meshWire(inner: Inner): StationWire {
       ),
     lockActive: (workspace) => {
       const h = inner.data.record("lock", workspace) as { entries?: { kind?: string }[] } | undefined;
-      return Array.isArray(h?.entries) && h.entries.length > 0 && h.entries[h.entries.length - 1]?.kind !== "disable";
+      const workspaceView = inner.data.shared({ topic: "workspace", workspace }) as { locked?: boolean } | undefined;
+      return workspaceView?.locked === true || (Array.isArray(h?.entries) && h.entries.length > 0 && h.entries[h.entries.length - 1]?.kind !== "disable");
     },
   });
+  inner.data.onChange((topic) => {
+    if (topic.topic === "workspace" || topic.topic === "lock" || topic.topic === "*") hub.syncOnDemand();
+  });
+  inner.store.authGen.onBoundary(() => hub.syncOnDemand());
+  return hub;
 }

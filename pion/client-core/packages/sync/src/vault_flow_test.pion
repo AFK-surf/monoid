@@ -1112,3 +1112,20 @@ test "vault: a chat's vault card answered as this device can, nothing else of th
   let browse = base_codec::json_stringify(core.with_vault_cards(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"browse\":{}}"), vt_addr()))
   vt_must(browse.contains("\"browseItems\":0"), "nothing to browse: " + browse)
 }
+
+/// What the device keeps of its pre-registrations sent (`vault-prereg-sent-*`), every account's together.
+fn vt_prereg_sent(h : VtHost) -> Map[String, (String, Int64)] {
+  let out : Map[String, (String, Int64)] = Map::new()
+  for key in h.storage.keys() {
+    if key.starts_with("vault-prereg-sent-") {
+      let got = prereg_sent_of(h.storage.get(key))
+      for addr in got.keys() {
+        match got.get(addr) {
+          Some(v) => out.set(addr, v)
+          None => ()
+        }
+      }
+    }
+  }
+  out
+}

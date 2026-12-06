@@ -309,6 +309,8 @@ fn Mesh::open_in_k(
                                     accepting: Accepting::new(),
                                     opened_at: began,
                                     endpoint: endpoint,
+                                    streams: 0,
+                                    streamed: self.streamed,
                                   }
                                   rk(effect::Exit::Succeeded(link))
                                 }

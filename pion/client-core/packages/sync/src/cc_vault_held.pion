@@ -751,9 +751,8 @@ fn ClientCore::vault_box_next(self : ClientCore) -> Unit {
         host.storage_set(VAULT_BOX_PUB, pub_key.to_bytes(), fn(w : Result[Unit, String]) -> Unit {
           match w {
             Ok(_) => {
-              if dead.is_some() {
-                self.vault.prereg.sent.clear()
-              }
+              // (a box key made anew is another tuple: what was sent with the dead one stands for it no more,
+              // `prereg_fresh`)
               done(Ok(pub_key))
             }
             Err(e) => done(Err(vault_err("vault_refused", e)))

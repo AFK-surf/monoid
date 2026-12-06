@@ -28,6 +28,8 @@ struct EventClient {
   host : Bool
   logs : Array[EventJob]
   logins : Map[String,String]
+  overview_patch : Bool
+  compat : RuntimeCompat
 }
 
 struct LocalEventClient {
@@ -146,9 +148,12 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_
     headers.push(("stillfail-follows","running"))
     if spare { headers.push(("stillfail-spared","1")) }
   }
+  let compat = runtime_compat_from_headers(ask.headers)
+  let overview_patch = query_param(ask.path, "overviewPatch") == Some("1")
   let client = EventClient::{
     ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, live,
     host: query_param(ask.path, "host") == Some("1"), logs: self.job_follows(ask), logins: login_follows(ask),
+    overview_patch, compat,
   }
   let opening = StringBuilder::new()
   opening.write_string(first)
@@ -157,7 +162,7 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_
       opening.write_string("event: live\ndata: " + self.live_now[key].message(key,events_now()) + "\n\n")
     }
   }
-  if !ask.stream(200,headers,opening.to_string()) { return }
+  if !ask.stream(200,headers,project_sse_piece(compat, opening.to_string())) { return }
   if !client.noping && !self.wants_ping() { self.next_ping = events_now() + PING_MS }
   self.clients.set(ask.token(),client)
   self.listened = events_now()
@@ -359,7 +364,22 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
     match made[key] {
-      Some(payload) => match self.told_overviews.get(key) { Some(before) if before == payload => (); _ => { let _ = c.ask.more("event: overview\ndata: " + payload + "\n\n",false) } }
+      Some(payload) => match self.told_overviews.get(key) {
+        Some(before) if before == payload => ()
+        Some(before) if c.overview_patch => {
+          match compute_overview_patch(before, payload) {
+            Some(patch_json) => {
+              let frame = project_sse_piece(c.compat, "event: overview-patch\ndata: " + patch_json + "\n\n")
+              let _ = c.ask.more(frame, false)
+            }
+            None => ()
+          }
+        }
+        _ => {
+          let frame = project_sse_piece(c.compat, "event: overview\ndata: " + payload + "\n\n")
+          let _ = c.ask.more(frame, false)
+        }
+      }
       None => ()
     }
   }
@@ -382,12 +402,22 @@ fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
 fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Json, to : base_codec::Json, of : Option[String]) -> Unit {
   self.notify_status()
   let logged = self.log.append(name,base_codec::json_stringify(data),to,events_now(),of)
-  let members : Array[Int64] = []
+  let same_members : Array[Int64] = []
   for token in self.clients.keys() {
     let c = self.clients[token]
-    if self.reaches(c.ask.viewer,c.lang,to) { members.push(token) }
+    if !self.reaches(c.ask.viewer,c.lang,to) { continue }
+    if c.compat.full {
+      same_members.push(token)
+    } else {
+      let piece = project_sse_piece(c.compat, logged.text)
+      if piece == logged.text {
+        same_members.push(token)
+      } else {
+        let _ = c.ask.more(piece, false)
+      }
+    }
   }
-  self.to_members(members, logged.text)
+  self.to_members(same_members, logged.text)
   if self.local_clients.length() > 0 {
     let viewer = self.local_viewer()
     let reached : Array[Int64] = []

@@ -436,6 +436,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_lock {
       emit_topic_refresh(sess, "lock")
       emit_topic_refresh(sess, "vaults")
+      // (this device may have come to approve others: its pairing endpoint up then)
+      keep_pair_mesh(sess)
       sess.core.adb_lock_changed()
       // (whether a workspace is in security mode, and where this device stands on its person's own lock: `rigs.ts`
       // `touched`, the rigs' `locked`, `vouched` and `personal`)

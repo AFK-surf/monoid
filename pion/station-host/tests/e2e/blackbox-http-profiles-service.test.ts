@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { RUNTIME_KINDS } from "../../../../station/src/agents/runtime.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
@@ -47,16 +48,30 @@ test("blackbox HTTP: service profiles preserve runtime:null in /overview and dis
     const viewer = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "viewer", { sub: "u-view", email: "viewer@example.com" }));
     assert.ok(owner.helloReply.ok && viewer.helloReply.ok);
 
-    const ask = async (c: typeof owner, method: string, path: string, body?: unknown) => {
+    const ask = async (c: typeof owner, method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}) => {
       const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
-      const r = await adminRaw(c.conn, method, path, { "content-type": "application/json", "stillfail-lang": "en", ...(bytes ? { "content-length": String(bytes.length) } : {}) }, bytes);
+      const r = await adminRaw(
+        c.conn,
+        method,
+        path,
+        {
+          "content-type": "application/json",
+          "stillfail-lang": "en",
+          "stillfail-runtimes": RUNTIME_KINDS.join(","),
+          "stillfail-profile-services": "1",
+          ...extraHeaders,
+          ...(bytes ? { "content-length": String(bytes.length) } : {}),
+        },
+        bytes,
+      );
       const text = r.body.toString("utf8");
       let json: any = null;
       try { json = JSON.parse(text); } catch {}
       return { status: r.status, text, json };
     };
 
-    // 1. GET /overview preserves runtime: null and service: "colab" (never fabricates runtime: "claude").
+    // 1. GET /overview preserves runtime: null and service: "colab" for modern clients (never fabricates runtime: "claude"),
+    //    and omits service profiles for legacy clients lacking stillfail-profile-services: 1 (station/test/profiles-service.test.ts).
     const ov = await ask(owner, "GET", "/overview");
     assert.equal(ov.status, 200, ov.text);
     const svc = (ov.json.profiles as any[]).find((x) => x.id === "colab-svc");
@@ -68,6 +83,11 @@ test("blackbox HTTP: service profiles preserve runtime:null in /overview and dis
     assert.equal(svc.access?.service, "colab");
     assert.equal(cc.runtime, "claude");
     assert.equal(cc.service, null);
+    const legacyOv = await adminRaw(owner.conn, "GET", "/overview", { "content-type": "application/json", "stillfail-lang": "en", "stillfail-runtimes": RUNTIME_KINDS.join(",") });
+    assert.equal(legacyOv.status, 200);
+    const legacyProfiles = JSON.parse(legacyOv.body.toString("utf8")).profiles as any[];
+    assert.equal(legacyProfiles.find((x) => x.id === "colab-svc"), undefined, "legacy client without stillfail-profile-services omits service profile");
+    assert.ok(legacyProfiles.find((x) => x.id === "cc"), "legacy client still receives claude profile");
 
     // 2. Read-only viewer refused 403 on check/quota (positive controls follow immediately).
     assert.equal((await ask(viewer, "POST", "/profiles/colab-svc/check", {})).status, 403);

@@ -1,0 +1,37 @@
+// Cross-runtime invariant parity test for `station/test/runtime-io-main-thread.test.ts`
+// against production `MemberEvents::hand_over` and `open_member_events`.
+// (Node-only `syncCalls`/`syncBuiltinESMExports` probes and remaining cross-runtime cases are
+// honestly recorded in `test_coverage_autoarchive_drive_runner_station.json` as `partial`.)
+
+import "base_codec"
+import "host_http"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn ri_tmp(tag : String) -> String {
+  let suffix = station_sys::random_hex(6).unwrap_or("000001")
+  let dir = station_sys::tmpdir() + "/sf-runtime-io-" + tag + "-" + suffix
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+test "parity(runtime-io-main-thread): events handover file is written by hand_over, taken up, and unlinked" {
+  let dir = ri_tmp("events")
+  let _ = station_sys::mkdir_p(dir + "/run")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let before = open_member_events(dir, db, None)
+  let _ = before.log.append("thread", "{\"id\":1}", base_codec::json_obj([]), events_now(), None)
+  before.listened = events_now()
+  before.hand_over()
+  let file = dir + "/run/events.json"
+  debug_assert(station_sys::read_file_strict(file).is_ok(), "handover file exists after hand_over")
+  let next = open_member_events(dir, db, Some(host_shim::pid().to_int64()))
+  debug_assert(next.log.run == before.log.run, "next process adopted previous event log run")
+  debug_assert(station_sys::read_file_strict(file).is_err(), "handover events.json unlinked after takeUp")
+  db.close()
+  let _ = station_sys::rmdir(dir + "/run")
+  let _ = station_sys::rmdir(dir)
+}

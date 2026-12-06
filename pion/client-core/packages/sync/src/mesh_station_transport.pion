@@ -139,6 +139,9 @@ pub struct MeshStationTransport {
   /// The station's own relays and the ways turned off for it as they are now (`set_ways`): what it is dialled with.
   mut theirs : Option[Array[String]]
   mut off : Option[Array[String]]
+  /// Reached another way meanwhile (a Hub, `HubWrappedStation::sync_on_demand`): its link kept only while used, let go
+  /// of idle by the mesh (`mesh::Mesh::set_on_demand`), told the mesh as it comes up too.
+  mut on_demand : Bool
 }
 
 let DOWNGRADE_LOCK_BEHIND_TRIES : Int = 4
@@ -173,6 +176,7 @@ pub fn MeshStationTransport::new(
     closed: false,
     theirs: config.theirs,
     off: config.off,
+    on_demand: false,
   }
 }
 
@@ -258,8 +262,8 @@ pub fn MeshStationTransport::way(self : MeshStationTransport) -> Option[(Option[
   if self.closed {
     return None
   }
-  match self.active_link {
-    Some(link) => if link.usable() { Some(link.way()) } else { None }
+  match self.live_link() {
+    Some(link) => Some(link.way())
     None => None
   }
 }
@@ -270,8 +274,8 @@ pub fn MeshStationTransport::net(self : MeshStationTransport) -> Option[base_cod
   if self.closed {
     return None
   }
-  let link = match self.active_link {
-    Some(l) => if l.usable() { l } else { return None }
+  let link = match self.live_link() {
+    Some(l) => l
     None => return None
   }
   let n = link.net()
@@ -298,6 +302,67 @@ pub fn MeshStationTransport::net(self : MeshStationTransport) -> Option[base_cod
     ),
     ("today", today),
   ]))
+}
+
+/// The link held while it is usable and its station does not stand by, else none, let go of at once (one the mesh
+/// let go of idle is never read again: the next request dials anew, `connect_k`).
+fn MeshStationTransport::live_link(self : MeshStationTransport) -> Option[mesh::Link] {
+  match self.active_link {
+    Some(l) =>
+    if l.usable() && !self.standby() {
+      Some(l)
+    } else {
+      self.active_link = None
+      self.active_transport = None
+      self.live_link_admitted_epoch = 0L
+      None
+    }
+    None => None
+  }
+}
+
+/// Whether the station is reached another way meanwhile (`on_demand`): told the mesh at once where it is up.
+pub fn MeshStationTransport::set_on_demand(self : MeshStationTransport, on_demand : Bool) -> Unit {
+  if self.closed || self.on_demand == on_demand {
+    return
+  }
+  self.on_demand = on_demand
+  match self.mesh_inst {
+    Some(m) => self.tell_on_demand(m)
+    None => ()
+  }
+}
+
+fn MeshStationTransport::tell_on_demand(self : MeshStationTransport, m : mesh::Mesh) -> Unit {
+  m.set_on_demand(self.config.peer_id, self.on_demand, link_scope=self.config.link_scope)
+}
+
+/// Whether its link was let go of idle while it is reached another way, and not dialled again since: it stands by.
+pub fn MeshStationTransport::standby(self : MeshStationTransport) -> Bool {
+  if self.closed {
+    return false
+  }
+  match self.mesh_inst {
+    Some(m) => m.stands_by(self.config.peer_id, link_scope=self.config.link_scope)
+    None => false
+  }
+}
+
+/// `body` run with the station's link held (`mesh::Mesh::with_hold_k`): never let go of idle while it runs, however it
+/// ends; with no mesh yet, `body` alone (nothing to let go of).
+pub fn MeshStationTransport::with_hold_k(
+  self : MeshStationTransport,
+  reason : String,
+  body : ((effect::Exit[Unit]) -> Unit) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  self.ensure_mesh_k(fn(ex : effect::Exit[mesh::Mesh]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(m) => m.with_hold_k(self.config.peer_id, reason, body, k, link_scope=self.config.link_scope)
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(_) => body(k)
+    }
+  })
 }
 
 /// Open a P2P (iroh) link in the background when none is usable yet (e.g. a Hub-routed station opened in detail).
@@ -796,6 +861,7 @@ fn MeshStationTransport::ensure_mesh_k(
             k(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
           } else {
             self.mesh_inst = Some(m)
+            self.tell_on_demand(m)
             k(effect::Exit::Succeeded(m))
           }
           other => k(other)
@@ -833,6 +899,7 @@ fn MeshStationTransport::ensure_mesh_k(
             return
           }
           self.mesh_inst = Some(m)
+          self.tell_on_demand(m)
           k(effect::Exit::Succeeded(m))
         }
       }

@@ -3,9 +3,9 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "partial": 9,
     "ported_new": 14,
-    "deferred_gap": 2
+    "partial": 10,
+    "deferred_gap": 1
   },
   "entries": [
     {
@@ -130,13 +130,18 @@
     },
     {
       "ts_file": "station/test/slack-subscription.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/slack_subscription_parity_test.pion",
+          "test": "parity(slack-subscription): with_stop_event adds agent_session_stopped and agent_view while preserving custom events and display name"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Turn racing an app upgrade retrying its status once agent feature is enabled, and app not modified after connect is handed to another owner"
+        "lines 44-75, 77-107: async Slack app manifest upgrade triggered on reconcile/working turn, agents.sessions.setStatus not_authorized retry after upgrade in host_connects/src/net_api_slack_ops.pion, and mid-export createdBy ownership-handoff guard"
       ],
-      "notes": "Async Slack app upgrade race and ownership-handoff guard are not yet tested in Pion."
+      "notes": "Manifest transform with_stop_event is wired in connects_calls.pion and tested; async reconcile/working-turn upgrade, setStatus retry in host_connects, and mid-export ownership-handoff guard remain partial."
     },
     {
       "ts_file": "station/test/slack.test.ts",

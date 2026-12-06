@@ -230,6 +230,8 @@ test "runtime station mesh: an app's one endpoint homed on its workspaces' relay
   answer_workspace(h, IT_WS1, [])
   // the workspace's view naming a relay of its own, no station yet
   h.workspaces.set(IT_WS1, "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"stations\":[],\"relays\":[\"https://team.example.org\"]}")
+  // (an app that approves others: its workspace's lock names it)
+  pr_approver(sess)
   keep_pair_mesh(sess)
   let _ = h.rt.run_ready()
   pr_answer_store_and_binds(h)

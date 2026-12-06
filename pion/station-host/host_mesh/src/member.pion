@@ -70,7 +70,25 @@ pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers :
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 
 pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
-  self.told(status,content_type,body)
+  self.told(status, content_type, body)
+}
+
+/// Answer with a canonical unprojected response body: projects for this caller and each concurrent
+/// waiter via `project`, while caching the unprojected canonical body in `OnceBook`.
+pub fn MemberAsk::answer_projected(
+  self : MemberAsk,
+  status : Int,
+  content_type : String,
+  body : String,
+  project : (String, String, String, Int, String, String) -> (Int, String, String),
+) -> Unit {
+  let (ps, pk, pb) = project_once_reply(Some(project), self.path, self.headers, self.body, status, content_type, body)
+  let message = PlaneMessage::Told(self.token, ps, pk, pb)
+  let _ = self.inbox.input.send(move message)
+  match self.once {
+    Some((slot, book)) => book.answered(slot, status, content_type, body, self.inbox, project=Some(project))
+    None => ()
+  }
 }
 
 // An answer with headers of its own (a drive read's `stillfail-total`, its type and disposition), as given.
@@ -82,9 +100,12 @@ pub fn MemberAsk::answer_headers(self : MemberAsk, status : Int, headers : Array
 
 // Told the door, a keyed write settled with the same `kind` (`told_headers`) its waiters and a retry are given.
 fn MemberAsk::told(self : MemberAsk, status : Int, kind : String, body : String) -> Unit {
-  let message = PlaneMessage::Told(self.token,status,kind,body)
+  let message = PlaneMessage::Told(self.token, status, kind, body)
   let _ = self.inbox.input.send(move message)
-  match self.once { Some((slot,book)) => book.answered(slot,status,kind,body,self.inbox); None => () }
+  match self.once {
+    Some((slot, book)) => book.answered(slot, status, kind, body, self.inbox)
+    None => ()
+  }
 }
 
 // An answer's `kind` as its headers: the JSON object of them an answer with headers of its own gave, else its type.

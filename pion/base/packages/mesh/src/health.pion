@@ -56,6 +56,10 @@ pub fn Mesh::standing(self : Mesh, peer : String, link_scope : String = "") -> B
 }
 
 pub fn Mesh::healthy(self : Mesh, peer : String, link_scope : String = "") -> Bool {
+  // (a place let go of while idle stands by healthy: dialled again as it is asked for, `lease.pion`)
+  if self.stands_by(peer, link_scope=link_scope) {
+    return true
+  }
   let ws = self.ways(Place::{ link_scope: link_scope, peer: peer })
   for i in 0..<ws.length() {
     if ws[i].missed < dead_pings {

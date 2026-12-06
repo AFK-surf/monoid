@@ -266,6 +266,24 @@ fn ClientCore::lock_read_stands(self : ClientCore, f : LockReadFence) -> Bool {
   self.can_read_workspace(f.ws) && self.membership.workspace_purge_gen_of(f.ws) == f.purge_gen
 }
 
+/// Whether a station's stream opening should read this workspace's lock (`views/lock.ts` `readAt`):
+/// on Hub-routed stations, only where a lock is held here or the cloud's workspace view says one exists
+/// (never dialing iroh on an unlocked Hub-routed workspace just because `/events` opened).
+fn ClientCore::workspace_lock_read_wanted(self : ClientCore, ws : String, station : String) -> Bool {
+  if self.lock_was(ws).head.is_some() {
+    return true
+  }
+  match self.lock_view_cloud_says(ws) {
+    Some(h) => if h.length() > 0 { return true }
+    None => ()
+  }
+  let hub_carried = match self.station_way_path(station) {
+    Some(path) => path == "hub"
+    None => self.hub_routes().contains(ws)
+  }
+  !hub_carried
+}
+
 /// The lock read of `stations` (`readLockOf`): where a lock is held and on, read of them at once; else (none held, or
 /// the one held turned off) every station of the workspace is read, since which lock to take is chosen among all their
 /// answers, one such read at a time, those asking meanwhile told as it ends.

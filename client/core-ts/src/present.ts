@@ -1591,6 +1591,9 @@ export function net(raw: J, relayName: (host: string) => string | null): J {
   const p2pRaw = r.p2p;
   const p2p = isObject(p2pRaw)
     ? (() => {
+        if (p2pRaw.standby === true || p2pRaw.path === "standby") {
+          return { path: t("core-views.present.net.standby"), via: "standby", rtt: null, loss: null, standby: true };
+        }
         const p2pReached = reached(p2pRaw, relayName);
         const p2pSent = typeof p2pRaw.sent === "number" ? p2pRaw.sent : 0;
         const p2pLost = typeof p2pRaw.lost === "number" ? p2pRaw.lost : 0;

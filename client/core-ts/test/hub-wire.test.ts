@@ -16,7 +16,7 @@ import type { Revocation } from "../../../station/src/mesh/credential.ts";
 import { HubStreamBridge } from "../../../station/src/mesh/hub-stream-bridge.ts";
 import { given, testClock } from "../../../station/test/hub-fakes.ts";
 import { MockHub, manualTimers, settle } from "../../../station/test/mock-hub.ts";
-import { CoreError } from "../src/error.ts";
+import { CoreError, HostError } from "../src/error.ts";
 import type { Host, WsFrame } from "../src/host.ts";
 import { Runner } from "../src/runtime.ts";
 import { SseParser } from "../src/sse.ts";
@@ -154,7 +154,7 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
   };
 
   return {
-    hub, counts, station, events, makeWire, issue, time, attach,
+    hub, counts, station, events, makeWire, issue, time, attach, timers,
     clientFrame(frame: HubStreamFrame) { assert.ok(sendClient); sendClient(encodeHubStream(frame)); },
     remoteEof() { assert.ok(endClient); endClient(); },
     locked() { locked = true; for (const fn of listeners) fn(); },
@@ -555,6 +555,18 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
   let p2pNet: import("../src/mesh.ts").LinkNet | null = null;
   let warmStarts = 0;
   let measureStarts = 0;
+  let demand = false;
+  let standby = false;
+  let locked = false;
+  let hubDown = false;
+  let disconnectHub = () => {};
+  const mesh = {
+    isStandby: () => standby,
+    setOnDemand: (address: string, on: boolean) => {
+      assert.equal(address, ST.toString());
+      demand = on;
+    },
+  } as unknown as import("../src/mesh.ts").Mesh;
   const releaseWarm = Deferred.makeUnsafe<void>();
   const inner: StationWire = {
     request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }),
@@ -573,13 +585,15 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
       };
     }),
   };
-  const runner = new Runner();
+  const runner = new Runner(f.time.clock);
   let mono = 100;
   const host = {
     nowMs: Date.now,
     monotonicMs: () => (mono += 15),
     websocketDuplex: () => Effect.gen(function* () {
+      if (hubDown) return yield* Effect.fail(new HostError("connection refused"));
       const inbox = yield* Queue.unbounded<WsFrame | null>();
+      disconnectHub = () => { Queue.offerUnsafe(inbox, null); };
       const socket = yield* Effect.acquireRelease(
         Effect.sync(() => f.hub.dial(URL, {
           open() {},
@@ -595,8 +609,8 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     }),
   } as unknown as Host;
   const wire = new HubStationWire(inner, {
-    host, runner, hubFor: () => ({ url: URL, fallback: false }), pqKey: makeClientHubPqKey(new Uint8Array(32)),
-    credential: () => f.issue(),
+    host, runner, hubFor: () => ({ url: URL, fallback: true }), pqKey: makeClientHubPqKey(new Uint8Array(32)),
+    credential: () => f.issue(), meshNow: () => mesh, lockActive: () => locked,
   });
   t.after(() => { wire.closeAll(); runner.shutdown(); });
 
@@ -604,6 +618,7 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     // Open the Hub link via a normal request.
     const reply = yield* wire.request(ST, head("/chats?shared=1"), EMPTY_HUB_BODY);
     assert.equal(reply.via, "hub");
+    assert.equal(demand, true);
     // Before P2P connects, net() reports Hub alone without p2p.
     const hubOnly = wire.net(ST);
     assert.ok(hubOnly);
@@ -637,5 +652,50 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     yield* wire.measure(ST);
     assert.equal(warmStarts, 2);
     assert.equal(measureStarts, 2);
+
+    p2pNet = null;
+    standby = true;
+    const idle = wire.net(ST);
+    assert.ok(idle && idle.rttMs !== null);
+    assert.equal(idle.p2p?.standby, true);
+    assert.equal(idle.p2p.rttMs, null);
+    assert.equal(wire.standing(ST), true);
+
+    locked = true;
+    wire.syncOnDemand();
+    assert.equal(demand, false);
+    assert.equal(wire.hubRouted(ST), false);
+    locked = false;
+    wire.syncOnDemand();
+    assert.equal(demand, true);
+    f.hub.cut(ST.station);
+    yield* Effect.promise(() => settle(f.hub));
+    assert.equal(demand, false, "offline roster entry cancels on-demand mode");
+
+    const direct = yield* wire.request(ST, head("/events?since=8"), EMPTY_HUB_BODY);
+    assert.equal(direct.via, "iroh");
+    assert.ok(direct.preferred);
+    const recover = yield* Effect.forkScoped(direct.preferred);
+    assert.equal(recover.pollUnsafe(), undefined);
+    assert.ok(f.timers.fire());
+    yield* Effect.promise(() => settle(f.hub));
+    assert.ok(recover.pollUnsafe(), "the roster wakes the fallback stream for cursor handover");
+    assert.equal(demand, true);
+    assert.equal(wire.standing(ST), true);
+
+    disconnectHub();
+    hubDown = true;
+    yield* Effect.promise(() => settle(f.hub));
+    assert.equal(demand, false);
+    const disconnected = yield* wire.request(ST, head("/events?since=9"), EMPTY_HUB_BODY);
+    assert.equal(disconnected.via, "iroh", "a failed WebSocket dial falls back like remote EOF");
+    assert.ok(disconnected.preferred);
+    const ready = yield* Effect.forkScoped(disconnected.preferred);
+    assert.equal(ready.pollUnsafe(), undefined);
+    hubDown = false;
+    yield* Effect.promise(() => f.time.adjust(1000));
+    yield* Effect.promise(() => settle(f.hub));
+    assert.ok(ready.pollUnsafe(), "the fallback stream resumes on the shared WebSocket retry");
+    assert.equal(demand, true);
   })));
 });
