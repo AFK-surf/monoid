@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.session.openedForPerson" => Some(LangEntries::{ zh: CatalogEntry::Plain("已为你创建对话：{chat}"), zh_tw: CatalogEntry::Plain("已為你建立對話：{chat}"), en: CatalogEntry::Plain("Opened a chat for you: {chat}"), ja: CatalogEntry::Plain("あなた向けにチャットを作成しました: {chat}"), ko: CatalogEntry::Plain("대화를 열어 드렸습니다: {chat}") })
     "station.session.openedForYou" => Some(LangEntries::{ zh: CatalogEntry::Plain("{from} 为你开的 chat："), zh_tw: CatalogEntry::Plain("{from} 為你開的 chat："), en: CatalogEntry::Plain("Opened for you by {from}:"), ja: CatalogEntry::Plain("{from} があなた向けに開始したチャット:"), ko: CatalogEntry::Plain("{from}에서 열어 준 대화:") })
     "station.session.openerNotTold" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法将本轮结果告知创建此对话的 agent：{error}"), zh_tw: CatalogEntry::Plain("無法將本輪結果告知建立此對話的 agent：{error}"), en: CatalogEntry::Plain("Couldn't tell the agent that opened this chat how this turn ended: {error}"), ja: CatalogEntry::Plain("このチャットを作成した agent にこのターンの結果を通知できませんでした: {error}"), ko: CatalogEntry::Plain("이 대화를 연 agent에게 이번 차례의 종료 결과를 알리지 못했습니다: {error}") })
     "station.session.to" => Some(LangEntries::{ zh: CatalogEntry::Plain("发给 {to}："), zh_tw: CatalogEntry::Plain("傳給 {to}："), en: CatalogEntry::Plain("To {to}:"), ja: CatalogEntry::Plain("{to} 宛て:"), ko: CatalogEntry::Plain("{to}(으)로:") })

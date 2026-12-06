@@ -53,6 +53,9 @@ struct ChooseState {
   /// How many times a station's models were made (`choose_models_of` not answered of `models_made`).
   mut models_runs : Int
   mut touched : Bool
+  mut record_reads : Option[Map[String, Bool]]
+  records_by_topic : Map[String, Map[String, Bool]]
+  mut record_refreshes : Map[String, String]
   /// What the host keeps as `device/choice`, whole (other parts of it are other readers').
   mut device : base_codec::Json
   /// Whether `device/choice` is there but could not be read (`data.device.isUnloaded("choice")`): nothing is written
@@ -97,6 +100,9 @@ fn ChooseState::new() -> ChooseState {
     models_made: Map::new(),
     models_runs: 0,
     touched: false,
+    record_reads: None,
+    records_by_topic: Map::new(),
+    record_refreshes: Map::new(),
     device: base_codec::json_obj([]),
     me_seq: 0L,
     device_unread: false,
@@ -283,6 +289,7 @@ pub fn ClientCore::set_on_device_choice_saved(self : ClientCore, f : (base_codec
 pub fn ClientCore::set_choose_host(self : ClientCore, online : (String) -> Bool, now : () -> Int64) -> Unit {
   self.choose.online = Some(online)
   self.choose.wall_now.read = Some(now)
+  self.router.invalidate_first_reads(fn(t) { t.name == "newChat" || t.name == "pick" })
 }
 
 /// Whether `newChat` or `pick` should be answered again (what is chosen changed), taken.
@@ -292,8 +299,29 @@ pub fn ClientCore::take_choose_touched(self : ClientCore) -> Bool {
   t
 }
 
+/// Topics that actually read a changed choice, independent of their other inputs.
+pub fn ClientCore::take_choice_record_refreshes(self : ClientCore) -> Map[String, String] {
+  let changed = self.choose.record_refreshes
+  self.choose.record_refreshes = Map::new()
+  changed
+}
+
+fn ClientCore::choose_record_changed(self : ClientCore, key : String) -> Unit {
+  self.router.invalidate_first_reads(fn(topic) {
+    let topic_key = protocol::topic_key(topic)
+    match self.choose.records_by_topic.get(topic_key) {
+      Some(reads) if reads.contains(key) => {
+        self.choose.record_refreshes.set(topic_key, topic.name)
+        true
+      }
+      _ => false
+    }
+  })
+}
+
 /// `Choose`'s `#changed`.
 fn ClientCore::choose_changed(self : ClientCore) -> Unit {
+  self.router.invalidate_first_reads(fn(t) { t.name == "newChat" || t.name == "pick" })
   self.choose.touched = true
 }
 
@@ -348,7 +376,15 @@ fn ClientCore::choose_ws_held(self : ClientCore, ws : String) -> Bool {
 }
 
 /// `#record`: a `choice` record (`None` where none is kept, or its workspace is not the account's to read).
+fn ClientCore::observe_choice_record(self : ClientCore, key : String) -> Unit {
+  match self.choose.record_reads {
+    Some(reads) => reads.set(key, true)
+    None => ()
+  }
+}
+
 fn ClientCore::choose_record(self : ClientCore, key : String) -> Option[base_codec::Json] {
+  self.observe_choice_record(key)
   match choose_record_at(key) {
     None => present::cj_get(self.choose.device, key)
     Some((ws, name)) => {
@@ -379,6 +415,7 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
         return
       }
       self.choose.device = next
+      self.choose_record_changed(key)
       // (one on the disk that could not be read is never written over with what this run holds alone: written, over
       // what it holds, once it is read, `#dirty`)
       if self.choose.device_unread {
@@ -396,9 +433,22 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
       if !self.choose_ws_held(ws) {
         return
       }
-      let _ = match value {
+      let same = match (store::get_workspace_pref(self.db, ws, name), value) {
+        (sql::SqlResult::Ok(Some(raw)), Some(next)) => match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(old) => present::cj_eq(old, next)
+          _ => false
+        }
+        (sql::SqlResult::Ok(None), None) => true
+        _ => false
+      }
+      if same { return }
+      let written = match value {
         Some(v) => store::put_workspace_pref(self.db, ws, name, base_codec::json_stringify(v))
         None => store::delete_workspace_pref(self.db, ws, name)
+      }
+      match written {
+        sql::SqlResult::Ok(_) => self.choose_record_changed(key)
+        _ => ()
       }
     }
   }

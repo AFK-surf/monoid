@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3277
+pub let CATALOG_COUNT : Int = 3278
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1104,6 +1104,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.archive.manual" => Some(LangEntries::{ zh: CatalogEntry::Plain("手动归档"), zh_tw: CatalogEntry::Plain("手動封存"), en: CatalogEntry::Plain("Archived manually"), ja: CatalogEntry::Plain("手動アーカイブ"), ko: CatalogEntry::Plain("수동 보관됨") })
     "core-views.archive.no_match" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有匹配的归档对话"), zh_tw: CatalogEntry::Plain("沒有符合的封存對話"), en: CatalogEntry::Plain("No matching archived chats"), ja: CatalogEntry::Plain("一致するアーカイブ済みチャットはありません"), ko: CatalogEntry::Plain("일치하는 보관된 대화가 없습니다") })
     "core-views.archive.none_online" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有在线的 station"), zh_tw: CatalogEntry::Plain("沒有線上的 station"), en: CatalogEntry::Plain("No stations online"), ja: CatalogEntry::Plain("オンラインの station がありません"), ko: CatalogEntry::Plain("온라인 상태인 station이 없습니다") })
+    "core-views.archive.reading" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在读取"), zh_tw: CatalogEntry::Plain("正在讀取"), en: CatalogEntry::Plain("Loading"), ja: CatalogEntry::Plain("読み込み中"), ko: CatalogEntry::Plain("불러오는 중") })
     "core-views.attention.disk" => Some(LangEntries::{ zh: CatalogEntry::Plain("磁盘剩 {size}"), zh_tw: CatalogEntry::Plain("磁碟剩 {size}"), en: CatalogEntry::Plain("{size} disk free"), ja: CatalogEntry::Plain("ディスク空き容量 {size}"), ko: CatalogEntry::Plain("디스크 여유 {size}") })
     "core-views.attention.key_refused" => Some(LangEntries::{ zh: CatalogEntry::Plain("「{name}」的 key 被拒绝"), zh_tw: CatalogEntry::Plain("「{name}」的 key 被拒絕"), en: CatalogEntry::Plain("“{name}” key refused"), ja: CatalogEntry::Plain("「{name}」のキーが拒否されました"), ko: CatalogEntry::Plain("'{name}' 키 거부됨") })
     "core-views.attention.login" => Some(LangEntries::{ zh: CatalogEntry::Plain("「{name}」需要重新登录"), zh_tw: CatalogEntry::Plain("「{name}」需要重新登入"), en: CatalogEntry::Plain("“{name}” needs sign-in"), ja: CatalogEntry::Plain("「{name}」の再サインインが必要です"), ko: CatalogEntry::Plain("'{name}' 다시 로그인 필요") })
@@ -1429,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.policy.changedBy" => Some(LangEntries::{ zh: CatalogEntry::Plain("由 {who} 修改"), zh_tw: CatalogEntry::Plain("由 {who} 修改"), en: CatalogEntry::Plain("Changed by {who}"), ja: CatalogEntry::Plain("{who} が変更"), ko: CatalogEntry::Plain("변경: {who}") })
     "core-views.policy.checked" => Some(LangEntries::{ zh: CatalogEntry::Plain("最近 {days} 天检查了 {n} 个 chat"), zh_tw: CatalogEntry::Plain("最近 {days} 天檢查了 {n} 個 chat"), en: CatalogEntry::Plain("{n} chats checked in the last {days} days"), ja: CatalogEntry::Plain("過去 {days} 日間で {n} 件のチャットを確認"), ko: CatalogEntry::Plain("최근 {days}일간 대화 {n}개 확인함") })
     "core-views.policy.failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个检查失败"), zh_tw: CatalogEntry::Plain("{n} 個檢查失敗"), en: CatalogEntry::Plain("{n} failed"), ja: CatalogEntry::Plain("{n} 件の確認に失敗"), ko: CatalogEntry::Plain("{n}개 확인 실패") })
-    "core-views.policy.someone" => Some(LangEntries::{ zh: CatalogEntry::Plain("有人"), zh_tw: CatalogEntry::Plain("有人"), en: CatalogEntry::Plain("someone"), ja: CatalogEntry::Plain("誰か"), ko: CatalogEntry::Plain("누군가") })
     _ => catalog_entries_2(key)
   }
 }

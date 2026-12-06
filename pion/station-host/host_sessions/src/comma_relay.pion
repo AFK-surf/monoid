@@ -294,35 +294,44 @@ fn comma_relayed_cmd(w : World, plane : Option[host_mesh::PlaneInbox], stop : ho
       })
     }
     DownloadFile(ws, task, session, seq, msg_id_opt, index, expected_size, dest_path, reply) => {
-      let got : Array[Bytes] = []
-      let mut have = 0L
-      let mut failed : Option[String] = None
-      while have < expected_size {
-        let pf : Array[(String, base_codec::Json)] = [
-          ("task", base_codec::json_str(task)), ("session", base_codec::json_str(session)), ("seq", base_codec::json_num(seq.to_double())),
-          ("index", base_codec::json_int(index)), ("offset", base_codec::json_num(have.to_double())),
-        ]
-        match msg_id_opt { Some(id) => pf.push(("id", base_codec::json_str(id))); None => () }
-        match back(ws, "task.file", base_codec::json_obj(pf)) {
-          Err(e) => { failed = Some(e); break }
-          Ok(part) => {
-            if field(part, "missing") != "" { failed = Some(field(part, "missing")); break }
-            let data = match base_codec::base64_decode(field(part, "data")) { Some(b) => b; None => { failed = Some("invalid base64 in task.file"); break } }
-            if relay_count(part, "offset") != Some(have) || data.length() == 0 || have + data.length().to_int64() > expected_size {
-              failed = Some("Comma gave a wrong part of file at " + have.to_string())
-              break
-            }
-            got.push(data)
-            have = have + data.length().to_int64()
-          }
-        }
-      }
-      let _ = reply.send(match failed {
-        Some(e) => Err(e)
-        None => if station_sys::write_file_atomic(dest_path, station_common::bytes_concat_all(got)) { Ok(()) } else { Err("cannot write downloaded comma file") }
-      })
+      let _ = reply.send(comma_relayed_download_file(back, ws, task, session, seq, msg_id_opt, index, expected_size, dest_path))
     }
     Ask(_, _, _, _, reply) => { let _ = reply.send(Err("a relayed connect asks Comma through its own station")) }
     PushMetadata | Disconnect(_) | Notify(_, _) => ()
   }
+}
+
+fn comma_relayed_download_file(
+  back : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
+  ws : String,
+  task : String,
+  session : String,
+  seq : Int64,
+  msg_id_opt : Option[String],
+  index : Int,
+  expected_size : Int64,
+  dest_path : String,
+) -> Result[Unit, String] {
+  let got : Array[Bytes] = []
+  let mut have = 0L
+  while have < expected_size {
+    let pf : Array[(String, base_codec::Json)] = [
+      ("task", base_codec::json_str(task)), ("session", base_codec::json_str(session)), ("seq", base_codec::json_num(seq.to_double())),
+      ("index", base_codec::json_int(index)), ("offset", base_codec::json_num(have.to_double())),
+    ]
+    match msg_id_opt { Some(id) => pf.push(("id", base_codec::json_str(id))); None => () }
+    match back(ws, "task.file", base_codec::json_obj(pf)) {
+      Err(e) => return Err(e)
+      Ok(part) => {
+        if field(part, "missing") != "" { return Err(field(part, "missing")) }
+        let data = match base_codec::base64_decode(field(part, "data")) { Some(b) => b; None => return Err("invalid base64 in task.file") }
+        if relay_count(part, "offset") != Some(have) || data.length() == 0 || have + data.length().to_int64() > expected_size {
+          return Err("Comma gave a wrong part of file at " + have.to_string())
+        }
+        got.push(data)
+        have = have + data.length().to_int64()
+      }
+    }
+  }
+  if station_sys::write_file_atomic(dest_path, station_common::bytes_concat_all(got)) { Ok(()) } else { Err("cannot write downloaded comma file") }
 }

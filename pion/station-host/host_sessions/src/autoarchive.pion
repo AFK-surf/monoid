@@ -119,9 +119,8 @@ fn session_has_up_job_for_archive(db : sql_db::Db, jobs : station_jobs::JobManag
       Ok(false) | Err(_) => return true
     }
   }
-  match db.first("SELECT 1 FROM jobs WHERE session_key = ?1 AND (state = 'running' OR (state = 'exited' AND port IS NOT NULL)) LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(_)) => true
-    Ok(None) => false
+  match station_store::up_job_ids(db, key) {
+    Ok(ids) => ids.length() > 0
     Err(_) => true
   }
 }

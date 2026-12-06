@@ -39,13 +39,32 @@
     },
     {
       "ts_file": "station/test/parts.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "dynamic StationParts route/overview/tool registration, viewerMay gating, and in-memory carry/takeUp across handover"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
+          "test": "parity(parts): read-only viewer writes only what own_mark and posted reads allow; member writes allowed"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
+          "test": "parity(parts): subsystem tools appear as subsystems are enabled and hidden tools stay excluded"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
+          "test": "parity(parts): overview fields each appear once without duplicate keys"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
+          "test": "parity(parts): in-memory state carries over to next process via handover file and settles cleanly"
+        }
       ],
-      "notes": "Pion host wires business subsystems statically in process rather than via a dynamic StationParts registry."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/mcp.pion: gated feedback_send/feedback_reply inside mcp_indirect_decl by remoting.feedback so disabled conditional tools cannot leak schemas via station_tool"
+      ],
+      "missing_assertions": [
+        "station/test/parts.test.ts:21-43,69-79 (dynamic HTTP route 503/404/200 dispatch & overview duplicate-key refusal on live Admin router)"
+      ],
+      "notes": "Verified read-only viewer gating (own_mark/reads_posted), subsystem tool visibility, conditional feedback_send/feedback_reply gating (including mcp_indirect_decl fix), unique overview fields, and handover carry/takeUp/settle; live HTTP 503/404/200 router dispatch remains partial."
     },
     {
       "ts_file": "station/test/passwords.test.ts",
@@ -107,14 +126,18 @@
         {
           "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
           "test": "a session told a notice it has not taken has input pending: its wait is not given over it"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(pending-existence): 2000 pending messages stops after 1 row, never reads body columns, and merges multi-session pending order"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "SQLite authorizer proving message/letter body columns are not read",
-        "multi-session pending enumeration merge order and workspace-rejoin index-setup resumption"
+        "station/test/pending-existence.test.ts:64-88,104-107 (Store.sessionsWithPending production API & bounded single-session visit count)",
+        "station/test/pending-existence.test.ts:111-253 (Hub backIn/leftWorkspace/takeUp/goOn workspace-rejoin orchestration)"
       ],
-      "notes": "Verified production HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN and join semantics (orphan/edit exclusion, letter inclusion)."
+      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows via sqlite3_stmt_status, zero body-column reads, join semantics, and sorted unique multi-session pending enumeration."
     },
     {
       "ts_file": "station/test/pending-handed-bounded.test.ts",
@@ -123,29 +146,34 @@
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(pending-handed-bounded): production SQL uses partial pending indexes without SCAN or TEMP B-TREE and obeys ordering"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(pending-handed-bounded): 40 vs 4000 backlog vm_steps invariance and combined message+letter timestamp merge ordering"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "40 vs 4000 row SQLite UDF visit-count invariance",
-        "combined message+letter timestamp merge ordering in Store.pendingHanded"
+        "station/test/pending-handed-bounded.test.ts:122-134 (calling a single production pending_handed entry point asserting full merged list, limit=3, and limit=0)"
       ],
-      "notes": "Verified production PENDING_HANDED_MESSAGES_SQL and PENDING_HANDED_LETTERS_SQL EXPLAIN QUERY PLAN (deliveries_pending/letter_deliveries_pending seek, no SCAN, no TEMP B-TREE), orphan/delivered exclusion, and limit."
+      "notes": "Verified production PENDING_HANDED_MESSAGES_SQL and PENDING_HANDED_LETTERS_SQL EXPLAIN QUERY PLAN (no SCAN, no TEMP B-TREE), 40 vs 4000 row sqlite3_stmt_status vm_steps invariance with 0 fullscan steps, orphan/delivered exclusion, and limit=0 on both queries; unified production pending_handed merged entry with limit=3 remains partial."
     },
     {
       "ts_file": "station/test/people-at-unused.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(people-at-unused): fresh store omits unused station-wide indexes while reopen preserves existing ones"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(people-at-unused): reopening older store never rebuilds unused indexes while existing stores preserve them"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "DatabaseSync.prototype.exec UDF visit-count instrumentation proving 0 rows scanned on reopen"
-      ],
-      "notes": "Verified fresh station_store::init_schema omits entries_people_at and closed_cards_at while reopening an existing DB preserves both indexes."
+      "missing_assertions": [],
+      "notes": "Verified fresh store omits entries_people_at and closed_cards_at, reopening 40 vs 400 row stores emits 0 CREATE INDEX queries for either index via Db::set_query_observer, and existing stores keep both usable by concurrent connections via INDEXED BY."
     },
     {
       "ts_file": "station/test/permissions.test.ts",
@@ -443,13 +471,17 @@
         {
           "file": "pion/station-host/host_sessions/src/decisions_test.pion",
           "test": "dec_query_recent_and_summary filters workspace inside SQL before LIMIT 30"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(policy-checks-bounded): 100 vs 1000 chats caps each option at 20 chats and keeps payload size bounded (< 400B delta)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "100 vs 1000 chat payload-size invariance and 20-chat-per-option cap over automatic_decisions_view"
+        "station/test/policy-checks-bounded.test.ts:26-27 (exact deepEqual comparison between reader policyChecksRead and main-thread policyChecks)"
       ],
-      "notes": "Verified workspace-scoped latest decision summary and EXPLAIN QUERY PLAN; 100-vs-1000 serialized size bound remains partial."
+      "notes": "Verified workspace-scoped latest decision summary, EXPLAIN QUERY PLAN, 20-chat-per-option cap, and < 400 byte payload size delta across 100 vs 1000 chats on real readops_core::policy_checks_json_str; reader-vs-main-thread deepEqual check remains partial."
     },
     {
       "ts_file": "station/test/policy-decisions-bounded.test.ts",
@@ -458,13 +490,18 @@
         {
           "file": "pion/station-host/host_sessions/src/decisions_test.pion",
           "test": "dec_gather_undecided_page paginates past 200 sessions and propagates SQL errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(policy-decisions-bounded): 100 vs 1000 unrelated checks stays O(1) via decision_checks_session, mode before global scan, and 64-bit id isolation"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "decision_checks bounded backfill/index scan visit-count invariants"
+        "station/test/policy-decisions-bounded.test.ts:119 (fallback grouping branch selection assertion across 7 boundary scenarios)",
+        "station/test/policy-decisions-bounded.test.ts:140-208 (workspace moves/deletes matching whole-station view and dropped-index preparation recovery)"
       ],
-      "notes": "Cursor pagination past 200 sessions verified in decisions_test.pion; SQLite UDF visit-count bounds remain partial."
+      "notes": "Verified 100 vs 1000 unrelated-check vm_steps and fullscan invariance on LATEST_DECISIONS_SCOPED_SQL, sessions_by_connect/decision_checks_session EXPLAIN QUERY PLAN, 64-bit decision ID isolation, and all 7 boundary scenarios; fallback branch selection and dropped-index recovery remain partial."
     }
   ]
 }

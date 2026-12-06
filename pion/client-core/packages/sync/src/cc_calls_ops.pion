@@ -367,6 +367,9 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
       }
       _ => ()
     }
+    if req.method != "GET" && req.effect.changes_archive() && ev is protocol::CoreEvent::Ok(_, _, _) {
+      self.archive_changed(canon)
+    }
     self.reply_later(ev)
     // (a file of the memory written, or refused for a version that moved on: the memory read again, `afterWrite`)
     if call_name == "memory.put" {

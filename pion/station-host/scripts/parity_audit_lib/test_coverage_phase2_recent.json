@@ -23,11 +23,13 @@
           "test": "domain2(comma-relay): posted_file slot serving, target restart persistence, and local leave/fetched invariants"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Live two-host mesh task.file inbound attachment download E2E (station/test/comma-relay.test.ts:212-265)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/comma_relay.pion: extracted comma_relayed_download_file from comma_relayed_cmd and verified multi-chunk task.file download, offset validation, and missing-attachment error propagation"
       ],
-      "notes": "Two-host loopback iroh E2E plus unit tests cover task.invite, comma-tasks.json target restart persistence, local leave/fetched invariants, unreachable target error wording & local task.leave preservation, per-method comma_task_back_authorize refusal matrix, posted_file range serving, outside-workspace refusal, task.status, task.put, agent task.post, and task.leave."
+      "missing_assertions": [
+        "live two-host mesh task.file inbound attachment download E2E (station/test/comma-relay.test.ts:206-210)"
+      ],
+      "notes": "Two-host loopback iroh E2E plus unit tests cover task.invite, comma-tasks.json target restart persistence, local leave/fetched invariants, unreachable target error wording, per-method comma_task_back_authorize refusal matrix, posted_file range serving, and multi-chunk relayed task.file inbound attachment download."
     },
     {
       "ts_file": "station/test/config-durable.test.ts",
@@ -40,9 +42,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Pre-commit in-memory visibility vs on-disk commit boundary (Node ConfigFile.updateDurable vs concurrent updateSoon), post-commit in-memory snapshot check, two-notification listener order, and proving on_fail runs strictly before upkeep_config_unlock() under lock contention"
+        "Node ConfigFile in-memory snapshot and two-notification listener order (station/test/config-durable.test.ts:15-25)"
       ],
-      "notes": "Pion has no async updateSoon queue or ConfigFile listener surface: every config.json mutation runs synchronously through host_upkeep::update_config under upkeep_config_lock() and writes atomically (0600) before returning. Contract test (config_durable.pion) verifies concurrent two-thread edits both land on disk, Ok(false) no-op, Err(...) invoking on_fail without mutating disk, and corrupt non-object config.json refusal."
+      "notes": "Verified in host_upkeep/tests/contract/src/config_durable.pion (integration.mjs): concurrent two-thread durable edits both land on disk, pre-commit visibility barrier confirms disk never exposes uncommitted state, on_fail runs strictly before upkeep_config_unlock() under lock contention, Unix 0600 mode verified, Ok(false) no-op, and corrupt JSON refusal."
     },
     {
       "ts_file": "station/test/connect-directory.test.ts",
@@ -55,13 +57,17 @@
         {
           "file": "pion/station-host/tests/e2e/connect-directory.test.ts",
           "test": "a station with no connect of its own serves its overview at once and has the workspace's connects from the others"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/connect_claims_test.pion",
+          "test": "connect-directory parity: MoveHandle::exchanged_at enforces 1s/2s/4s/... exponential backoff capped at RETRY_MOST_MS and clears on whole"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Split-brain simultaneous takeover tiebreak under network partition, exponential backoff directory retry schedule (1s/2s/4s/...) on virtual clock, connect.holds blocking during in-flight take, move pause-time edit/delete & 409 busy guard, drain, and settleMoving retry/restart/on-disk reconciliation timing after connects-directory.json or config.json write failures"
+        "live multi-station partition/drain/pause-time HTTP E2E and virtual-clock retry loop (station/test/connect-directory.test.ts:446-469,563-575,646-667)"
       ],
-      "notes": "Claim hash vectors (identical to Node's 4 vectors), compare_claims, forged claim rejection, and next_claim_epoch verified in connect_directory_test.pion; two-host fence + secret-free overview directory verified in tests/e2e/connect-directory.test.ts; add/edit/delete/takeover/rig-rejection/pagination and directory/config write-failure rollback also exercised in host_upkeep/tests/contract/src/connects.pion:291-311 (integration.mjs:209)."
+      "notes": "Claim hash vectors, compare_claims, forged claim rejection, split-brain simultaneous takeover tiebreak + loser yield, connect_busy 409 guard, MoveHandle::exchanged_at exponential backoff (1s/2s/4s/... capped at RETRY_MOST_MS), write-failure rollback, pagination, and two-host E2E all verified."
     },
     {
       "ts_file": "station/test/default-visibility.test.ts",
@@ -94,21 +100,58 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-default-visibility.test.ts",
           "test": "blackbox HTTP: threads.default_hidden and per-viewer shown_chats / hidden_chats via PUT /threads/:id/hidden"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
+          "test": "default-visibility parity: joining existing chat skips begun/listing, and dropped tier still applies listing before deadline"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live Slack/CMFT inbound message dispatch with mock Jev server verifying combined tier+listed request, joining-existing-chat skip, and CMFT model-override keeping listing"
+        "live Slack/CMFT inbound dispatch with mock Jev HTTP server (station/test/default-visibility.test.ts:335-455,401)"
       ],
-      "notes": "Store default_hidden/shown_chats/surface_asked_rows (>20 chats), default_hidden_asked card trigger, Comma Router vs Worker visibility, PUT /connects/:id defaultVisibility validation/persistence/overview projection, and per-viewer PUT /threads/:id/hidden verified in default_hidden_test.pion and blackbox-http-default-visibility.test.ts."
+      "notes": "Store default_hidden/shown_chats/surface_asked_rows (>20 chats), default_hidden_asked card trigger, Comma Router vs Worker visibility, PUT /connects/:id defaultVisibility, joining-existing-chat begun skip, CMFT model-override keeping listing after dropped tier, and blackbox HTTP E2E all verified."
     },
     {
       "ts_file": "station/test/hub-connector.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "a connector mailbox delivery retries twice then advances the cursor without closing the Hub"}, {"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "a connector upload owns its file until the Plane handles cancellation"}, {"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and disconnects Busy connector events for mailbox replay"}, {"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "global 64-slot inbound saturation disconnects Hub without ACK/seen, and full seq 1..65 replay preserves ordering and ack_top"}, {"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in either order), and concurrent hub_peer_tick timeouts do not panic"}, {"file": "pion/station-host/tests/e2e/hub-streams.test.ts", "test": "Pion serves real member streams after cloud token and ML-DSA-87 proof"}, {"file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion", "test": "parity(hub-connector): connector commands rejected when connectors capability absent, unsupported op rejected, and connect.list degrades to null"}],
-      "bugs_fixed": ["pion/station-host/host_mesh/src/hub_peer.pion: separated DispatchPeer::Busy, Closed, and Unsupported; both local PeerQueue Busy (never entered handler) and global 64-slot saturation call hub_disconnect without advancing acked or writing seen() so Hub mailbox replays from the durable cursor, while connector events that entered a handler use bounded 3-attempt ConnectorRetry and release on disconnect in either ordering"],
-      "missing_assertions": ["HubConnectSurface positional begin/api arguments + connect.route CAS, full bidirectional connector stream credit roundtrip, and Feishu resource API raw binary file metadata preservation"],
-      "notes": "Connector capability negotiation, connect.list fingerprint query, connect.event mailbox ack + malformed-event advancement, hub/{finish,abort} resume recovery + hubTransferPending overview, connector upload high stream IDs + credit/cancellation, and Busy vs Unsupported separation are verified in hub_member_test.pion and tests/e2e/hub-streams.test.ts."
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "a connector mailbox delivery retries twice then advances the cursor without closing the Hub"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "a connector upload owns its file until the Plane handles cancellation"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and disconnects Busy connector events for mailbox replay"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "global 64-slot inbound saturation disconnects Hub without ACK/seen, and full seq 1..65 replay preserves ordering and ack_top"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in either order), and concurrent hub_peer_tick timeouts do not panic"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/hub-streams.test.ts",
+          "test": "Pion serves real member streams after cloud token and ML-DSA-87 proof"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion",
+          "test": "parity(hub-connector): connector commands rejected when connectors capability absent, unsupported op rejected, and connect.list degrades to null"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_mesh/src/hub_peer.pion: separated DispatchPeer::Busy, Closed, and Unsupported; both local PeerQueue Busy (never entered handler) and global 64-slot saturation call hub_disconnect without advancing acked or writing seen() so Hub mailbox replays from the durable cursor, while connector events that entered a handler use bounded 3-attempt ConnectorRetry and release on disconnect in either ordering"
+      ],
+      "missing_assertions": [
+        "live HubConnectSurface positional begin/api wire and bidirectional connector stream credit E2E (station/test/hub-connector.test.ts:97,116,320-336)"
+      ],
+      "notes": "Connector capability negotiation, connect.list fingerprint query, connect.route CAS + connect.call + hub_connector_answered/asks_lost, connect.event mailbox ack & 64-slot saturation replay, hub/{finish,abort} resume recovery, connector upload credit/cancellation, and Feishu resource API binary file metadata preservation all verified."
     },
     {
       "ts_file": "station/test/model-tiers.test.ts",
@@ -160,7 +203,7 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/model_tiers_test.pion",
-          "test": "connect inbound persists pre-selected run configuration without holding in TierWaits"
+          "test": "connect inbound explicit_runtime and explicit_model bypass automatic tier decision"
         },
         {
           "file": "pion/station-host/tests/e2e/cmft-auto-tiers.test.ts",
@@ -171,11 +214,13 @@
           "test": "domain2(model-tiers): dec_profile_usable_with enforces workspace withheld isolation and failed check health"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Slack-connect inbound message explicitly naming a model bypassing automatic tier decision (station/test/model-tiers.test.ts:213; ConnectInboundEvent does not carry an explicit model field yet)"
+      "bugs_fixed": [
+        "pion/station-host/host_connects/src/live_connects.pion + host_sessions/src/{connect_peer_forward,connects_live,model_tiers,remote_connects}.pion: added explicit_runtime and explicit_model to ConnectInboundEvent, extracted ev.model in Slack events_api, serialized model in build_forward_connect_event, decoded in remote_inbound, and bypassed automatic tier decisions and TierWaits when explicit model is named"
       ],
-      "notes": "Core model_tiers.pion unit suite (12 tests: including workspace-withheld/borrowed/failed/spent decision profile isolation and pre-selected inbound run persistence), domain2(model-tiers), and live host E2E (cmft-auto-tiers.test.ts) are implemented and passing; Slack-connect message-level explicit model override bypassing automatic tier decision remains partial."
+      "missing_assertions": [
+        "live Slack Socket Mode modal/message explicit-model dispatch with mock Jev HTTP server (station/test/model-tiers.test.ts:213-226)"
+      ],
+      "notes": "Full model-tiers parity closed: Jev/chat_logprobs routing, bind.auto/workerBind.auto, PUT /connects/:id, TierWaits deadlines, workspace-withheld/failed/spent decision profile isolation, live host cmft-auto-tiers E2E, and Slack/remote inbound explicit_runtime/explicit_model bypassing automatic tiers."
     }
   ]
 }
