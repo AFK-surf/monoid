@@ -22,10 +22,12 @@ struct UsageCounter {
   seq : AtomicInt
   wake : Channel[Bool]
   done : Channel[UsageCompletion]
+  /// Told as calls are counted: the cache statistic's sessions they noted made again (`run_usage_cache_fill`).
+  cache_wake : CacheWake
 }
 
 fn UsageCounter::new() -> UsageCounter {
-  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1)}
+  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1),cache_wake:CacheWake::new()}
 }
 
 fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
@@ -404,6 +406,7 @@ fn UsageCounter::serve(self : UsageCounter,w : World,data : String,started : Int
         self.mark_flushed(ok_batch)
         self.mark_failed(err_batch)
         if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
+        if counted.length() > 0 { self.cache_wake.tell() }
       }
     }
   }

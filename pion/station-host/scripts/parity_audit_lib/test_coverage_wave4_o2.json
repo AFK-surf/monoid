@@ -32,6 +32,10 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_test.pion",
           "test": "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-host-resources.test.ts",
+          "test": "blackbox HTTP: GET /host live sample, GET /workspaces & POST /workspaces/join RBAC, and POST /resources/processes/:pid/end"
         }
       ],
       "bugs_fixed": [],
@@ -477,13 +481,18 @@
     },
     {
       "ts_file": "station/test/overview-decisions-dedup.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-decisions-scope.test.ts",
+          "test": "blackbox HTTP: automatic-decisions policy validation, workspace scoping (including deleted sessions on home), and concurrent overview isolation"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "in-flight policy check deduplication across concurrent managers, member vs manager & workspace isolation, failure propagation, invalidation on decision change, and process memory measurement dedup"
+        "Deterministic in-flight policy check coalescing call-count assertion across concurrent managers, failure propagation, and 5s process groupMemory dedup"
       ],
-      "notes": "Requires concurrent overview request coalescing harness on host_sessions::overview_admin."
+      "notes": "Real concurrent GET /overview isolation across home owner/admin, member/viewer (policy omitted), and joined workspace admin plus policy-update cache invalidation verified on stillfail-station-pion in blackbox-http-decisions-scope.test.ts."
     },
     {
       "ts_file": "station/test/packed-builder.test.ts",

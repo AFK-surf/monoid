@@ -50,6 +50,7 @@ export const SHAPES: Record<string, Shape> = {
 export const TOPIC_SHAPES: Record<string, Ty> = {
   chats: "ChatsView",
   chatRow: { opt: "ChatItem" },
+  chatWatch: "ChatWatch",
   chatSearch: "ChatSearchView",
   search: "SearchView",
   chat: "ChatView",
@@ -93,6 +94,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   longJobs: "LongJobsView",
   profiles: "ProfilesView",
   profilesOverview: "ProfilesOverviewView",
+  modelCache: "ModelCacheView",
   profile: { opt: "WorkspaceProfile" },
   usage: "UsageView",
   usageWorkload: "UsageWorkloadView",

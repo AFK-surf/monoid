@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_usage"
 import "crypto"
 import "host_connects"
 import "host_http"
@@ -359,34 +360,112 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
   text_result(base_codec::json_stringify(base_codec::json_obj(fields)), false)
 }
 
+/// A model's price (input, output, cache read) of the data directory's catalog, else the built-in list
+/// (`catalog_price4_in`).
 fn catalog_price_for_data(data : String, model : String) -> Option[(Double, Double, Double)] {
-  // 1. Check data/model-catalog.json first.
-  if data != "" {
-    match station_sys::read_file_strict(data + "/model-catalog.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-        Ok(doc) => match base_codec::json_get(doc, "models") {
-          Some(models) => match base_codec::json_get(models, model) {
-            Some(entry) => match base_codec::json_get(entry, "cost") {
-              Some(cost) => {
-                let inp = match base_codec::json_get(cost, "input") { Some(Num(v, _)) => Some(v); _ => None }
-                let outp = match base_codec::json_get(cost, "output") { Some(Num(v, _)) => Some(v); _ => None }
-                let cr = match base_codec::json_get(cost, "cacheRead") { Some(Num(v, _)) => Some(v); _ => None }
-                match (inp, outp) {
-                  (Some(i), Some(o)) => return Some((i, o, cr.unwrap_or(i)))
-                  _ => ()
-                }
-              }
-              None => ()
-            }
-            None => ()
-          }
-          None => ()
-        }
-        Err(_) => ()
-      }
-      Err(_) => ()
+  match catalog_price4_in(catalog_models_in(data), model) {
+    Some((i, o, cr, _)) => Some((i, o, cr))
+    None => None
+  }
+}
+
+/// What `catalog_price_for` gives: input, output, cache read and a five-minute cache write (usage.ts `Price`).
+fn catalog_price_for(w : World, data : String, model : String) -> Option[(Double, Double, Double)] {
+  let _ = w
+  catalog_price_for_data(data, model)
+}
+
+/// usage.ts `price` with `cacheWrite`: the catalog's five-minute cache write where it says one, else 1.25× input.
+fn catalog_price4_for(w : World, data : String, model : String) -> Option[(Double, Double, Double, Double)] {
+  catalog_price4_in(catalog_models_of(w, data), model)
+}
+
+/// `model-catalog.json`'s `models` read once (none where it is not there or does not read), for one request's prices
+/// (`catalog_price4_in`), never read again a row.
+fn catalog_models_of(w : World, data : String) -> Option[base_codec::Json] {
+  let _ = w
+  catalog_models_in(data)
+}
+
+fn catalog_models_in(data : String) -> Option[base_codec::Json] {
+  if data == "" {
+    return None
+  }
+  match station_sys::read_file_strict(data + "/model-catalog.json") {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+      Ok(doc) => base_codec::json_get(doc, "models")
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
+/// `catalog_price4_for` of a catalog read once (`catalog_models_of`): the catalog's price of the model's key (model-key.ts
+/// `key`) less its context in brackets, else of that less an Antigravity tier (catalog.ts `facts`); else the built-in
+/// list's of its key, of it less an Antigravity tier, the context kept (usage.ts `price`).
+fn catalog_price4_in(models : Option[base_codec::Json], model : String) -> Option[(Double, Double, Double, Double)] {
+  let name = builders_usage::model_key(model)
+  let mut at = -1
+  for i in 0..<name.length() {
+    if name.code_unit_at(i) == 91 {
+      at = i
+      break
     }
   }
+  let bare = if at >= 0 { name.slice(0, at) } else { name }
+  let ctx = if at >= 0 { name.slice(at, name.length()) } else { "" }
+  let agy = builders_usage::split_agy_tier(bare)
+  // 1. The catalog's own word (catalog.ts `facts`): the entry of its key less its context, else, where it has none,
+  // of its key less an Antigravity tier; an entry with no cost says no price (the built-in list's then), never another's.
+  match models {
+    Some(ms) => {
+      let entry = match base_codec::json_get(ms, bare) {
+        Some(_) => Some(bare)
+        None => agy
+      }
+      match entry {
+        Some(n) => match catalog_cost_of(ms, n) {
+          Some(p) => return Some(p)
+          None => ()
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  // 2. The built-in list's (usage.ts `PRICES`): the key, else less an Antigravity tier, the context kept.
+  match builtin_price4(name) {
+    Some(p) => return Some(p)
+    None => ()
+  }
+  match agy {
+    Some(base) => builtin_price4(base + ctx)
+    None => None
+  }
+}
+
+/// A catalog's price of one name (input, output, cache read, a five-minute cache write), where it says input and output.
+fn catalog_cost_of(ms : base_codec::Json, n : String) -> Option[(Double, Double, Double, Double)] {
+  match base_codec::json_get(ms, n) {
+    Some(entry) => match base_codec::json_get(entry, "cost") {
+      Some(cost) => {
+        let inp = match base_codec::json_get(cost, "input") { Some(Num(v, _)) => Some(v); _ => None }
+        let outp = match base_codec::json_get(cost, "output") { Some(Num(v, _)) => Some(v); _ => None }
+        let cr = match base_codec::json_get(cost, "cacheRead") { Some(Num(v, _)) => Some(v); _ => None }
+        let cw = match base_codec::json_get(cost, "cacheWrite") { Some(Num(v, _)) if v >= 0.0 => Some(v); _ => None }
+        match (inp, outp) {
+          (Some(i), Some(o)) => Some((i, o, cr.unwrap_or(i), cw.unwrap_or(i * 1.25)))
+          _ => None
+        }
+      }
+      None => None
+    }
+    None => None
+  }
+}
+
+/// The built-in list's price of a model's key (usage.ts `PRICES`: the key itself, or it with a context in brackets).
+fn builtin_price4(model : String) -> Option[(Double, Double, Double, Double)] {
   // 2. Fallback to built-in default price table.
   let built_in : Array[(String, Double, Double, Double)] = [
     ("gpt-6-astra", 10.0, 50.0, 1.0),
@@ -414,15 +493,10 @@ fn catalog_price_for_data(data : String, model : String) -> Option[(Double, Doub
   ]
   for row in built_in {
     if model == row.0 || model.starts_with(row.0 + "[") {
-      return Some((row.1, row.2, row.3))
+      return Some((row.1, row.2, row.3, row.1 * 1.25))
     }
   }
   None
-}
-
-fn catalog_price_for(w : World, data : String, model : String) -> Option[(Double, Double, Double)] {
-  let _ = w
-  catalog_price_for_data(data, model)
 }
 
 fn catalog_entry_sees_images(entry : base_codec::Json) -> Bool {
@@ -473,10 +547,10 @@ fn catalog_sees_images_for(data : String, model : String) -> Option[Bool] {
 }
 
 fn compute_row_cost(w : World, data : String, model : String, inp : Double, cr : Double, cw : Double, cwl : Double, outp : Double) -> Option[Double] {
-  match catalog_price_for(w, data, model) {
+  match catalog_price4_for(w, data, model) {
     None => None
-    Some((pi, po, pcr)) => {
-      let c = (inp * pi + outp * po + cr * pcr + cw * pi * 1.25 + cwl * pi * 2.0) / 1000000.0
+    Some((pi, po, pcr, pcw)) => {
+      let c = (inp * pi + outp * po + cr * pcr + cw * pcw + cwl * pi * 2.0) / 1000000.0
       Some(c)
     }
   }

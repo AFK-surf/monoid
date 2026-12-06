@@ -368,7 +368,7 @@ fn dec_scope_sql(sight : Option[OverviewScope], param_start : Int) -> (String, A
 fn dec_query_recent_and_summary(db : sql_db::Db, sight : Option[OverviewScope], since : Int64) -> (Array[base_codec::Json], Map[String, Array[base_codec::Json]], Int, Int) {
   let (ws_where, ws_params) = dec_scope_sql(sight, 1)
   let raw_recent = match db.all(
-    "SELECT d.id, d.session, d.created_at, d.result FROM decision_checks d JOIN sessions s ON s.key = d.session WHERE " +
+    "SELECT d.id, d.session, d.created_at, d.result FROM decision_checks d LEFT JOIN sessions s ON s.key = d.session WHERE " +
     ws_where + " ORDER BY d.id DESC LIMIT 30",
     ws_params,
   ) { Ok(rs) => rs; Err(_) => [] }
@@ -378,7 +378,7 @@ fn dec_query_recent_and_summary(db : sql_db::Db, sight : Option[OverviewScope], 
   let sum_params : Array[base_codec::Json] = [sql_db::int64_to_json(since)]
   for p in sum_ws_params { sum_params.push(p) }
   match db.all(
-    "SELECT d.session, d.created_at, d.result FROM decision_checks d JOIN sessions s ON s.key = d.session WHERE d.created_at >= ?1 AND " +
+    "SELECT d.session, d.created_at, d.result FROM decision_checks d LEFT JOIN sessions s ON s.key = d.session WHERE d.created_at >= ?1 AND " +
     sum_where + " ORDER BY d.id DESC",
     sum_params,
   ) {

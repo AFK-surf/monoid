@@ -489,6 +489,83 @@ fn remote_runs_backfill_loop(
   }
 }
 
+/// What wakes the cache statistic's steps (`run_usage_cache_fill`): told as calls are counted, once till it is taken.
+pub struct CacheWake {
+  ch : Channel[Bool]
+  told : AtomicInt
+}
+
+pub fn CacheWake::new() -> CacheWake {
+  CacheWake::{ ch: Channel::new(1), told: AtomicInt::new(0) }
+}
+
+pub fn CacheWake::tell(self : CacheWake) -> Unit {
+  if self.told.fetch_add(1) == 0 {
+    let _ = self.ch.send(true)
+  }
+}
+
+/// The cache statistic's sessions made again a step at a time (station_store `usage_cache_step`, usage/module.ts
+/// `fillUsageCache`): as the station starts until done; then as the usage counter counts calls (`wake`, a burst let
+/// settle), and at the latest each hour, to let go of what grew past 9 days (usage-cache.ts `CACHE_PRUNE_EVERY_MS`).
+/// Nothing is looked at while nothing is written: a read makes the sessions still noted itself. Ends as `wake` closes.
+pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::CancelToken, wake : CacheWake) -> Unit {
+  let mut failures = 0
+  // (a store that will not open, or a step that fails otherwise than busy, said and tried again, backing off to an
+  // hour: never given up while the station runs, or quarters past 9 days would be kept, usage/module.ts `fillUsageCache`)
+  let backoff = fn(n : Int) -> Int {
+    let mut ms = 1000
+    for _ in 1..<n {
+      ms = ms * 2
+      if ms >= 3600000 { return 3600000 }
+    }
+    ms
+  }
+  while !host_runtime::cancelled(token) {
+    let db = match sql_db::Db::attach(db_path) {
+      Ok(d) => d
+      Err(e) => {
+        failures = failures + 1
+        io_eprintln(w, "usage cache: the store did not open; trying again: " + e.message)
+        // timer: a retry after a failure, backing off to an hour
+        sleep_watch_ms(w, token, backoff(failures))
+        continue
+      }
+    }
+    let mut open = true
+    while open && !host_runtime::cancelled(token) {
+      match station_store::usage_cache_step(db, clock_now_ms(w), limit=256) {
+        Ok(true) => {
+          failures = 0
+          // timer: what grew past 9 days let go of again in an hour (usage-cache.ts CACHE_PRUNE_EVERY_MS) unless calls
+          // counted wake it sooner
+          match wake.ch.recv_timeout(3600000L) {
+            Ok(Some(_)) => {
+              // timer: burst debouncing, the calls counted together made once (usage-cache.ts CACHE_WAKE_AFTER_MS)
+              sleep_watch_ms(w, token, 10000)
+              wake.told.store(0)
+            }
+            Ok(None) => open = false
+            Err(_) => ()
+          }
+        }
+        // timer: a background backfill's pause between batches, foreground writes first (store/backfill.ts)
+        Ok(false) => sleep_watch_ms(w, token, 50)
+        Err(e) => {
+          failures = failures + 1
+          if !sql_db::is_busy(e) && failures % 5 == 0 {
+            io_eprintln(w, "usage cache: a step failed; trying again: " + e.message)
+          }
+          // timer: a retry after a failure, backing off to an hour
+          sleep_watch_ms(w, token, if sql_db::is_busy(e) { 1000 } else { backoff(failures) })
+        }
+      }
+    }
+    db.close()
+    if !open { return }
+  }
+}
+
 /// Cancellable, resumable background backfill of legacy `remote_runs` rows into `remote_run_lookup`.
 /// Keeps startup `read_indexes` O(1) while converging old v13 stores in bounded 32-row transactions.
 pub fn run_remote_runs_backfill(w : World, db_path : String, token : host_runtime::CancelToken) -> Unit {

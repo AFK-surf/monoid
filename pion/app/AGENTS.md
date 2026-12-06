@@ -50,7 +50,7 @@ Every channel ships it: the betas (`pipeline.yml`'s `android`, `mbui-web`, `desk
 
 ## Pinned Baselines
 
-- `AFK-surf/invar`: `main` rev `2aadb3f9fe6de5daf81a34da260d5fb0abb0abdf` (`signals`, `view`, `ui`, `figure`, `host`, `film`, ... — single repo-wide pin shared with `pion/ui/pion.toml`, zero package conflict with `effect-v0.1.0`).
+- `AFK-surf/invar`: `main` rev `b1251f48ba0616ed129887a30d6ea29f173accb3` (`signals`, `view`, `ui`, `figure`, `host`, `film`, ... — single repo-wide pin shared with `pion/ui/pion.toml`, zero package conflict with `effect-v0.1.0`).
 - `AFK-surf/pion-packages`: official release tags (`crypto-v0.4.1`, `markdown-v0.3.0`, `regex-v0.1.0`, `mermaid-v0.3.0`, `texmath-v0.2.1`, and `v0.1.0` for `base64`, `effect`, `flate`, `url`, `time`, `http1`, `json5`).
 - `packages/app_state` stays aligned with `pion/client-core` (`sync::ClientCore` / `store::MdStore`) compile and test contracts across `60 / 120 / 24 / 7` FPS (`Tester::set_frame_period`).
 
@@ -64,6 +64,7 @@ Every channel ships it: the betas (`pipeline.yml`'s `android`, `mbui-web`, `desk
 - A package that only `*_test.pion` files import (upstream `import { ... } for "test" | "wbtest"`, fixtures such as `sfkept`, `sfscreens` and the `*_assets_native` registrations) goes in `[dev-dependencies]`, never `[dependencies]`: production builds link every declared dependency's initializers, so a test-only package there would ship.
 - Under `STILLFAIL_CORE=ts` (`-DSTILLFAIL_CORE_TS`), Pion stays in single-threaded mode (`pion_mt_flag == 0`) for inline RC and slab fast paths: Pion code and Pion runtime calls may only run on the host app thread or on threads spawned via Pion `spawn` (which automatically calls `pion_enter_mt()`); non-Pion C/worker threads must only communicate via pure-C `mb_post` and never invoke Pion callbacks directly.
 - Never use `debug_assert(` in `pion/app/` or `pion/ui/` (CI runs `pionc test --release` which strips `debug_assert`; enforced by `pion/app/scripts/check-hygiene.sh`. Upstream `invar` dev-mode `debug_assert` checks are exercised by `AFK-surf/invar`'s own CI).
+- Android watched-chat live notifications (`dev.mbui.LiveWatch` / `LiveWatchService`, `packages/sfbase/src/live_watch.pion`) subscribe exclusively to the core's `chatWatch {station, session}` topic (marked `unseen: true` in `client/core-ts/src/topic-policy.ts` so updates are never withheld when `client.focus {visible: false}` pauses normal UI topics in `store.ts`), and sync localized texts only via `sfbase::live_watch_sync_texts()` after `sf::set_words(sfbase::fill)` (never during package init).
 - Verify with:
   - `sh pion/app/scripts/check-hygiene.sh`
   - `sh pion/app/scripts/check-invar-pin.sh`

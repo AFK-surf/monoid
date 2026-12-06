@@ -23,7 +23,7 @@ fn md_db(name : String) -> sql_db::Db {
   let path = "/tmp/stillfail-mesh-dir-" + name + "-" + host_shim::pid().to_string() + ".db"
   let _ = station_sys::unlink(path)
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  match db.exec(station_store::core_schema_ddl()) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => (); Err(e) => panic(e.message) }
   db
 }
 

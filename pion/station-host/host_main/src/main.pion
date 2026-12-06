@@ -239,6 +239,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let exporter = ExporterHandle::new(true)
   let admin_events = boxes[1]
   let session_events = boxes[0]
+  let status_events = boxes[2]
   let upkeep = actors.upkeep
   let vault = actors.vault
   let devices = actors.devices
@@ -264,6 +265,14 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       spawn(owners, fn() -> Unit {
         let watched = move browser
         while member_authority.wait() { watched.grants_changed() }
+      })
+    }
+    let status_roster = host_mesh::RosterLatch::new()
+    if plane.watch_rosters_latch(status_roster) {
+      spawn(owners, fn() -> Unit {
+        while status_roster.wait() {
+          let _ = status_events.try_send(host_http::Publication::{ name: "status", data: "{}" })
+        }
       })
     }
     let workload = host_sessions::WorkloadSampler::new()
@@ -328,7 +337,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     let launcher_control_fd = control.fd
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -438,6 +447,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     } else { failed.store(1) }
     plane.input.close()
     member_authority.close()
+    status_roster.close()
     rig_bridge_ch.close()
     share.stop()
     managed_mcp.stop()

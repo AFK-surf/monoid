@@ -140,6 +140,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   project: viewKept(16),
   tags: viewKept(8),
   chatRow: viewKept(32),
+  chatWatch: { retention: "live", unseen: true },
   stations: LASTING,
   station: viewKept(16),
   stationPart: {
@@ -160,6 +161,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   profiles: LASTING,
   profile: viewKept(16),
   profilesOverview: { retention: "swr", keep: 4, showKept: true, lazyWhenIdle: true, topicPolicy: true },
+  modelCache: { retention: "swr", keep: 4, showKept: true, lazyWhenIdle: true, topicPolicy: true },
   connects: LASTING,
   connect: viewKept(16),
   connectCandidates: viewKept(8),

@@ -56,6 +56,45 @@
       "notes": "Claim hash vectors (identical to Node's 4 vectors), compare_claims, forged claim rejection, and next_claim_epoch verified in connect_directory_test.pion; two-host fence + secret-free overview directory verified in tests/e2e/connect-directory.test.ts; add/edit/delete/takeover/rig-rejection/pagination and directory/config write-failure rollback also exercised in host_upkeep/tests/contract/src/connects.pion:291-311 (integration.mjs:209)."
     },
     {
+      "ts_file": "station/test/default-visibility.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
+          "test": "a connect's new conversation kept out of the lists, a viewer's own showing theirs alone, a card or an ask showing it for all"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
+          "test": "a connect's visibility as Node reads it: a Comma Router's always shown"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
+          "test": "PUT /connects/:id takes show, hide and auto as Node does, auto only with a verified decision model"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
+          "test": "a turn asking a person shows every chat of its session, past the latest twenty"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
+          "test": "a new session's listing as model_tiers.pion takes it: by its deadline whatever became of its tier, of the model first by priority"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-default-visibility.test.ts",
+          "test": "blackbox HTTP: PUT /connects/:id defaultVisibility validation, config persistence, and GET /overview projection"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-default-visibility.test.ts",
+          "test": "blackbox HTTP: threads.default_hidden and per-viewer shown_chats / hidden_chats via PUT /threads/:id/hidden"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Live Slack/CMFT inbound message dispatch with mock Jev server verifying combined tier+listed request, joining-existing-chat skip, and CMFT model-override keeping listing"
+      ],
+      "notes": "Store default_hidden/shown_chats/surface_asked_rows (>20 chats), default_hidden_asked card trigger, Comma Router vs Worker visibility, PUT /connects/:id defaultVisibility validation/persistence/overview projection, and per-viewer PUT /threads/:id/hidden verified in default_hidden_test.pion and blackbox-http-default-visibility.test.ts."
+    },
+    {
       "ts_file": "station/test/hub-connector.test.ts",
       "status": "partial",
       "pion_tests": [
