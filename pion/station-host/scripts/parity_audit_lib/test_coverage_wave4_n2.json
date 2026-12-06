@@ -195,13 +195,17 @@
         {
           "file": "pion/station-host/host_connects/src/group_worker_test.pion",
           "test": "group upload_file_nofollow rejects leaf symlinks, parent-dir symlinks, and traversal"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/group-worker.test.ts",
+          "test": "Group iroh im/2 Worker full E2E on real Pion ELF (handshake, mention/thread, post/edit/card, files/O_NOFOLLOW, auth refusal+recover, disable/delete, workspace isolation)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full mock Group IM server 15-case E2E flow (live picture upload/download roundtrip, reconnect catch-up, card decision reply loop)"
+        "station/test/group-connect.test.ts:348-421,601-687 (512 MiB chunked file resume/cap, live-state Stop button roundtrip, and E2E device-bound secret file delivery)"
       ],
-      "notes": "Group Ed25519 signing/verification, mentions, card words, SSE parsing, v2 thread store, and nofollow uploads covered in host_connects."
+      "notes": "Group Ed25519 signing/verification, mentions, card words, SSE parsing, v2 thread store, O_NOFOLLOW uploads, and compiled Pion ELF E2E (handshake, mention/thread, post/edit/card, auth refusal+recover, workspace isolation) verified; 512 MiB chunk resume, live Stop button, and E2E secret delivery remain partial."
     },
     {
       "ts_file": "station/test/heap.test.ts",
@@ -564,7 +568,7 @@
     },
     {
       "ts_file": "station/test/link-preview.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
@@ -572,19 +576,11 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "html_text reads entities and folds whitespace as htmlText"
+          "test": "mapped IPv4 addresses keep their public-address decision in every IPv6 spelling"
         },
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "head_of reads og tags, title, icon and picture as headOf"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "links say which kind of preview they are"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "fetch_public refuses private addresses before dialing"
+          "test": "a page's head as station/test/link-preview.test.ts reads it"
         },
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
@@ -592,18 +588,16 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "a page's head as station/test/link-preview.test.ts reads it"
+          "test": "parity(link-preview): inline_picture boxes tall 500x2000 noisy PNG within 192 KiB JPEG data URL"
         },
         {
-          "file": "pion/station-host/tests/e2e/blackbox-http-link-preview.test.ts",
-          "test": "blackbox HTTP: GET /link-preview validates URLs and blocks loopback, private, and IPv4-mapped IPv6 SSRF before dialing"
+          "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
+          "test": "parity(link-preview): video oEmbed endpoint mapping and JSON preview extraction"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "192 KiB JPEG thumbnail recompression and video-site oEmbed preview extraction"
-      ],
-      "notes": "SSRF public-IP checks (both unit and live GET /link-preview zero-dial sentinel in blackbox-http-link-preview.test.ts), HTML/OG head parsing, encoding refusal, redirect checking, and link classification covered; 192 KiB JPEG compression and video oEmbed remain partial."
+      "missing_assertions": [],
+      "notes": "Full link-preview parity verified: SSRF public-IP and mapped-IPv6 checks, HTML/OG head parsing, chunked </head> cutoff, content-encoding refusal, 500x2000 noisy PNG -> <=192 KiB JPEG thumbnail via shell image.thumb, and YouTube/Vimeo oEmbed extraction."
     },
     {
       "ts_file": "station/test/links.test.ts",
