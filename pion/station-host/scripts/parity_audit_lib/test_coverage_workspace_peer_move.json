@@ -488,22 +488,11 @@
     },
     {
       "ts_file": "station/test/move-kept.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_replica/src/move_parity_test.pion",
-          "test": "move-kept parity: KeptLog set/remove/replay/truncation/compaction and LentLog tracking"
-        },
-        {
-          "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
-          "test": "move_kept KeptLog::from_jsonl LentLog and HandoffCache"
-        }
-      ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Concurrent Promise.all KeptSet/KeptMap disk flush serialization and Windows EPERM/EBUSY/EACCES [20, 40, 80, 160] ms rename retry backoff"
-      ],
-      "notes": "KeptLog set/remove/replay/truncated-tail tolerance/compaction and LentLog/HandoffCache covered in station_replica."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-main/packages/station_replica/src/move_parity_test.pion", "test": "move-kept parity: KeptLog set/remove/replay/truncation/compaction and LentLog tracking"}, {"file": "pion/station-main/packages/station_replica/src/station_replica_test.pion", "test": "move_kept KeptLog::from_jsonl LentLog and HandoffCache"}, {"file": "pion/station-main/packages/station_replica/src/domain_move_drive_replica_part1_test.pion", "test": "parity(move-kept): replace_file_with_retry retries EPERM/EBUSY/EACCES, preserves file on ENOSPC/exhaustion, and cleans up temp"}, {"file": "pion/station-main/packages/station_replica/src/domain_move_drive_replica_part1_test.pion", "test": "parity(move-kept): KeptLog persists final state across interleaved adds/sets and deletes and compacts cleanly"}, {"file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part1_test.pion", "test": "parity(move-kept): shared_save writes atomically and fails immediately without retry on non-transient rename error"}],
+      "bugs_fixed": ["Added station_replica::replace_file_with_retry ([20,40,80,160] ms EPERM/EBUSY/EACCES backoff, immediate non-transient failure, temp cleanup) and wired it into host_upkeep/src/lent_log.pion shared_save using upkeep_rename_status + sleep_ms"],
+      "missing_assertions": [],
+      "notes": "Verified KeptLog interleaved adds/sets/deletes + compaction, replace_file_with_retry transient EPERM/EBUSY/EACCES backoff, exhausted EPERM, non-retryable ENOSPC/ENOENT immediate failure, and real shared_save atomic write + non-transient failure."
     },
     {
       "ts_file": "station/test/move-plan-bounded.test.ts",
@@ -531,27 +520,10 @@
     {
       "ts_file": "station/test/move-reads-bounded.test.ts",
       "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/move_reads_parity_test.pion",
-          "test": "move-reads-bounded parity: chat_page limit<=2 across seeded tables and strict EXPLAIN QUERY PLAN on production SQL"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/move_test.pion",
-          "test": "GET /moved pages every chat shown there and none gone but not shown"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/move_test.pion",
-          "test": "GET /moved finds the first visible chat after 500 rows of another workspace"
-        }
-      ],
-      "bugs_fixed": [
-        "pion/station-host/host_upkeep/src/move_lend.pion: move_uses_answer now executes production constant station_store::LIVE_ON_PROFILE_SQL directly instead of an inline duplicate SQL string"
-      ],
-      "missing_assertions": [
-        "sessionsOfWs home (NULL + home + handed:home) merged-key pagination across page boundaries, sessionsOfConnect indexed lookup, and indexed ws seek for handedChats (production gap: station_store lacks sessionsOfWs/sessionsOfConnect and host_sessions/src/move_tool_plan.pion:607 moved_rows filters COALESCE(h.ws,?2)=?1 over handed_over PK)"
-      ],
-      "notes": "Verified chat_page limit<=2 across 14 tables with per-query db.set_query_observer zero-store-table-SCAN EXPLAIN QUERY PLAN, GET /moved 500-row workspace skipping & complete flag, BorrowedProfileTracker::dirty_keys, and exact EXPLAIN QUERY PLAN on 4 station_store SQL constants."
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/move_reads_parity_test.pion", "test": "move-reads-bounded parity: chat_page limit<=2 across seeded tables and strict EXPLAIN QUERY PLAN on production SQL"}, {"file": "pion/station-host/host_sessions/src/move_test.pion", "test": "GET /moved pages every chat shown there and none gone but not shown"}, {"file": "pion/station-host/host_sessions/src/move_test.pion", "test": "GET /moved finds the first visible chat after 500 rows of another workspace"}, {"file": "pion/station-host/host_sessions/src/domain_move_drive_replica_part1_test.pion", "test": "parity(move-reads-bounded): chat_sessions_page_of_ws merges NULL, home, and handed:home across page boundaries without scans"}, {"file": "pion/station-host/host_sessions/src/domain_move_drive_replica_part1_test.pion", "test": "parity(move-reads-bounded): moved_rows skips 500 other workspaces rows and paginates with complete flag"}],
+      "bugs_fixed": ["pion/station-host/host_upkeep/src/move_lend.pion: move_uses_answer now executes production constant station_store::LIVE_ON_PROFILE_SQL directly instead of an inline duplicate SQL string"],
+      "missing_assertions": ["sessionsOfConnect bounded indexed read and EXPLAIN QUERY PLAN verification"],
+      "notes": "Verified chat_sessions_page_of_ws merged-key pagination (NULL + home + handed:home, page size 7) with 0 full table SCAN and moved_rows skipping 500 other-workspace rows; sessionsOfConnect bounded read remains."
     },
     {
       "ts_file": "station/test/move-scheduler.test.ts",
@@ -606,52 +578,11 @@
     },
     {
       "ts_file": "station/test/move-sizes.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_upkeep/src/move_parity_test.pion",
-          "test": "move-sizes parity: move_sizes_answer rejects empty fromData and >MOVE_SIZES_BATCH places, and measures real rooms"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/move_parity_test.pion",
-          "test": "move-sizes parity: carry_sizes caps walk at most files and reports complete=false with partial bytes"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
-          "test": "move-sizes-wired parity: incremental stamp cache across chat_items, restart, turn/job updates, mid-turn quiet suppression, and handed-over prune"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
-          "test": "move-sizes-wired parity: settle tolerates unreadable subdir and missing session, and logs + clears stale on batch error"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
-          "test": "move-sizes-wired parity: multi-batch (>MOVE_SIZES_BATCH) settles all sessions once, reuses sizes.log across restart, and re-measures single changed session"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
-          "test": "move-sizes-wired parity: move_room_for_all enforces HEADROOM refusal, subtracts target copy, allows below FLOOR_MIN, and falls back on legacy peer"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
-          "test": "move-sizes-wired parity: summarize_move_modules room and roomWords report belowFloor reminder, FLOOR_SHARE 10%, and jobs_mark_of 0-SCAN"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
-          "test": "move-sizes-wired parity: move_room_for_all 1/20 headroom boundary refuses below adds+ceil_twentieth and allows at exact threshold"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
-          "test": "move-sizes-wired parity: mid-measurement stamp update preserves newer stale stamp for re-measurement"
-        }
-      ],
-      "bugs_fixed": [
-        "pion/station-host/host_upkeep/src/{move_sizes,move_plan}.pion + host_sessions/src/{move,move_station,move_told}.pion + station_store/src/store_bounded.pion: wired MoveSizes incremental stamp ledger (move/sizes.log via KeptLog), move.open disk free/total, mid-turn quiet suppression, resilient catch-and-continue settle, whole-move move_room_for_all HEADROOM preflight, and station_move summary room/roomWords FLOOR_MIN/FLOOR_SHARE reminder"
-      ],
-      "missing_assertions": [
-        "Single-chat handover_files.pion pre-send handover.lacking byte subtraction on tight disk (currently checks total gathered bytes against HEADROOM)"
-      ],
-      "notes": "Production MoveSizes incremental stamp cache, restart persistence, turn/job invalidation, mid-turn quiet suppression, handed-over prune, resilient catch-and-continue settle, whole-move HEADROOM preflight with target-copy subtraction & legacy peer fallback, and roomWords belowFloor reminder are wired and green; only single-chat tight-disk handover.lacking subtraction remains."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/move_parity_test.pion", "test": "move-sizes parity: move_sizes_answer rejects empty fromData and >MOVE_SIZES_BATCH places, and measures real rooms"}, {"file": "pion/station-host/host_upkeep/src/move_parity_test.pion", "test": "move-sizes parity: carry_sizes caps walk at most files and reports complete=false with partial bytes"}, {"file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion", "test": "move-sizes-wired parity: incremental stamp cache across chat_items, restart, turn/job updates, mid-turn quiet suppression, and handed-over prune"}, {"file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion", "test": "move-sizes-wired parity: settle tolerates unreadable subdir and missing session, and logs + clears stale on batch error"}, {"file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion", "test": "move-sizes-wired parity: multi-batch (>MOVE_SIZES_BATCH) settles all sessions once, reuses sizes.log across restart, and re-measures single changed session"}, {"file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion", "test": "move-sizes-wired parity: move_room_for_all enforces HEADROOM refusal, subtracts target copy, allows below FLOOR_MIN, and falls back on legacy peer"}, {"file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion", "test": "move-sizes-wired parity: summarize_move_modules room and roomWords report belowFloor reminder, FLOOR_SHARE 10%, and jobs_mark_of 0-SCAN"}, {"file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion", "test": "move-sizes-wired parity: move_room_for_all 1/20 headroom boundary refuses below adds+ceil_twentieth and allows at exact threshold"}, {"file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion", "test": "move-sizes-wired parity: mid-measurement stamp update preserves newer stale stamp for re-measurement"}, {"file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part1_test.pion", "test": "parity(move-sizes): send_files asks handover.lacking first on tight disk, refuses when lacking exceeds headroom, succeeds when destination holds copy, and skips pre-check when ample"}],
+      "bugs_fixed": ["pion/station-host/host_upkeep/src/{move_sizes,move_plan}.pion + host_sessions/src/{move,move_station,move_told}.pion + station_store/src/store_bounded.pion: wired MoveSizes incremental stamp ledger (move/sizes.log via KeptLog), move.open disk free/total, mid-turn quiet suppression, resilient catch-and-continue settle, whole-move move_room_for_all HEADROOM preflight, and station_move summary room/roomWords FLOOR_MIN/FLOOR_SHARE reminder", "Fixed host_upkeep/src/handover_files.pion send_files to ask handover.lacking on tight disk (!held) and subtract destination-held bytes before enforcing HEADROOM"],
+      "missing_assertions": [],
+      "notes": "Fixed tight-disk pre-send handover.lacking byte subtraction in handover_files.pion (!held guard aligned with handover.ts:1179) and verified refusal, destination-copy allowance, and ample-disk fast path."
     },
     {
       "ts_file": "station/test/move-tool-bounded.test.ts",
