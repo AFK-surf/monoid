@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.signin.card.autofill" => Some(LangEntries::{ zh: CatalogEntry::Plain("用密码管理器登录"), zh_tw: CatalogEntry::Plain("用密碼管理器登入"), en: CatalogEntry::Plain("Sign in with the password manager"), ja: CatalogEntry::Plain("パスワードマネージャーでログイン"), ko: CatalogEntry::Plain("비밀번호 관리자로 로그인") })
     "station.signin.card.autofillDetail" => Some(LangEntries::{ zh: CatalogEntry::Plain("由 station 填入并提交"), zh_tw: CatalogEntry::Plain("由 station 填入並提交"), en: CatalogEntry::Plain("The station fills it in and submits"), ja: CatalogEntry::Plain("station が入力して送信します"), ko: CatalogEntry::Plain("station이 입력하고 제출합니다") })
     "station.signin.card.hintApp" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在 still.fail 客户端里登录。"), zh_tw: CatalogEntry::Plain("請在 still.fail 用戶端裡登入。"), en: CatalogEntry::Plain("Sign in in the still.fail app."), ja: CatalogEntry::Plain("still.fail アプリでログインしてください。"), ko: CatalogEntry::Plain("still.fail 앱에서 로그인하세요.") })
     "station.signin.card.hintLink" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在 still.fail 中打开此画面登录，登录后在此回复：\n{link}"), zh_tw: CatalogEntry::Plain("請在 still.fail 中開啟此畫面登入，登入後在此回覆：\n{link}"), en: CatalogEntry::Plain("Open this screen in still.fail to sign in, then reply here:\n{link}"), ja: CatalogEntry::Plain("still.fail でこの画面を開いてログインし、完了したらここに返信してください：\n{link}"), ko: CatalogEntry::Plain("still.fail에서 이 화면을 열어 로그인한 뒤 여기에 답장하세요:\n{link}") })

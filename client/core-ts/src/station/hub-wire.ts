@@ -4,12 +4,13 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { Deferred, Effect, Fiber, Queue, Scope, Semaphore } from "effect";
 import { decodeHubStream, encodeHubStream, HUB_RESET, HUB_STREAM_ID_MAX, hubStreamAddress, STREAMS_V1, type HubStreamFrame } from "../../../../shared/hub-stream-frame.ts";
 import { hubAdminPath, hubIrohOnlyPath } from "../../../../shared/hub-stream-routes.ts";
-import { CoreError, asCoreError } from "../error.ts";
+import { CoreError } from "../error.ts";
 import type { DuplexSocket, Host, WsFrame } from "../host.ts";
 import { t } from "../i18n.ts";
 import { laterSleep, type Runner } from "../runtime.ts";
 import { utf8 } from "../util.ts";
-import type { StationAddr } from "./addr.ts";
+import type { Mesh } from "../mesh.ts";
+import { StationAddr } from "./addr.ts";
 import { BULK, BULK_LANE } from "./requests.ts";
 import { HubTransfer, type HubInbound } from "./hub-stream.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
@@ -162,6 +163,8 @@ export type WorkspaceHubConfig = {
 export type HubStationWireEnv = {
   host: Host;
   runner: Runner;
+  mesh?: () => Effect.Effect<Mesh, CoreError>;
+  meshNow?: () => Mesh | null;
   connectorsChanged?: (workspace: string, available: boolean) => void;
   /// Returns the Hub config for `workspace`, or null if this workspace does not use a Hub.
   hubFor: (workspace: string) => WorkspaceHubConfig | null;
@@ -186,6 +189,7 @@ class SharedHubLink {
   readonly #host: Host;
   readonly #runner: Runner;
   readonly #key: ClientHubPqKey;
+  readonly #rosterChanged: () => void;
   readonly #connectorsChanged: NonNullable<HubStationWireEnv["connectorsChanged"]>;
   #workspaces: string[];
   #token: string | undefined;
@@ -194,6 +198,8 @@ class SharedHubLink {
   #socket: DuplexSocket | null = null;
   #ready: Deferred.Deferred<void, CoreError> | null = null;
   #fiber: Fiber.Fiber<void, never> | null = null;
+  #retry: Fiber.Fiber<void> | null = null;
+  #fallbacks = 0;
   #generation = 0;
   #negotiated = false;
   #connectors = false;
@@ -214,7 +220,8 @@ class SharedHubLink {
   #decoder = Semaphore.makeUnsafe(1);
   readonly counts = { dials: 0, sent: 0, heard: 0 };
 
-  constructor(url: string, env: HubStationWireEnv, key: ClientHubPqKey, workspaces: string[], opts: { token?: string; account?: string; readOnly?: boolean }) {
+  constructor(url: string, env: HubStationWireEnv, key: ClientHubPqKey, workspaces: string[], opts: { token?: string; account?: string; readOnly?: boolean }, rosterChanged: () => void) {
+    this.#rosterChanged = rosterChanged;
     this.url = url;
     this.host = new URL(url).host;
     this.#host = env.host;
@@ -254,6 +261,38 @@ class SharedHubLink {
     return this.#connect().pipe(Effect.asVoid);
   }
 
+  /// A fallback events stream keeps one shared retry alive until it closes or the Hub returns.
+  reconnect(): Effect.Effect<void, never, Scope.Scope> {
+    return Effect.acquireRelease(Effect.sync(() => {
+      this.#fallbacks++;
+      this.#startRetry();
+    }), () => Effect.sync(() => {
+      if (--this.#fallbacks === 0) this.#stopRetry();
+    }));
+  }
+
+  #startRetry(): void {
+    if (this.connected() || this.#retry !== null) return;
+    const retry = this.#runner.fork(Effect.gen({ self: this }, function* () {
+      let delay = 1000;
+      while (!this.connected()) {
+        yield* laterSleep(delay); // timer: reconnect a failed Hub WebSocket with backoff
+        yield* Effect.ignore(this.probe().pipe(
+          Effect.timeoutOption(HUB_REQ_TIMEOUT_MS), // timer: bound each failed WebSocket reconnect
+        ));
+        delay = Math.min(delay * 2, HUB_REQ_TIMEOUT_MS);
+      }
+    }).pipe(Effect.ensuring(Effect.sync(() => {
+      if (this.#retry === retry) this.#retry = null;
+    }))));
+    this.#retry = retry;
+  }
+
+  #stopRetry(): void {
+    if (this.#retry !== null) this.#runner.interrupt(this.#retry);
+    this.#retry = null;
+  }
+
   connector(workspace: string, method: HubConnectorMethod, body: Record<string, unknown>, maySend: () => boolean): Effect.Effect<J, CoreError> {
     const self = this;
     return Effect.gen(function* () {
@@ -280,6 +319,12 @@ class SharedHubLink {
     return { path: "hub", relay: this.host || null, rttMs: this.#rttMs, rxBytes: this.#rxBytes, txBytes: this.#txBytes, packets: null, measured: null, today: null };
   }
 
+  onlineStations(): StationAddr[] {
+    return this.connected()
+      ? [...this.#online].flatMap(([workspace, stations]) => [...stations].map((station) => new StationAddr(workspace, station)))
+      : [];
+  }
+
   isStationOnline(workspace: string, station: string): boolean {
     return this.#online.get(workspace)?.has(station) === true;
   }
@@ -298,6 +343,7 @@ class SharedHubLink {
     const fiber = this.#fiber;
     const failure = new CoreError("hub_down", "hub link closed");
     this.#closed(failure);
+    this.#stopRetry();
     for (const stream of this.#draining) stream.fail(failure);
     this.#draining.clear();
     if (fiber !== null) this.#runner.fork(Fiber.interrupt(fiber));
@@ -319,6 +365,7 @@ class SharedHubLink {
     this.#connectorCalls.clear();
     this.#stationsReq.clear();
     this.#online.clear();
+    this.#rosterChanged();
     this.#ids = 0;
     this.#ping = null;
     if (ready !== null) Deferred.doneUnsafe(ready, Effect.fail(failure));
@@ -329,6 +376,7 @@ class SharedHubLink {
       } else stream.fail(failure);
     }
     this.#streams.clear();
+    if (this.#fallbacks > 0) this.#startRetry();
   }
 
   #connect(): Effect.Effect<void, CoreError> {
@@ -343,7 +391,7 @@ class SharedHubLink {
       self.#ready = ready;
       self.counts.dials++;
       self.#fiber = self.#runner.fork(Effect.scoped(Effect.gen(function* () {
-        const sock = yield* Effect.mapError(duplex.call(self.#host, self.url, []), asCoreError);
+        const sock = yield* Effect.mapError(duplex.call(self.#host, self.url, []), (error) => CoreError.plainly("hub_down", error));
         if (self.#generation !== generation) return;
         self.#socket = sock;
         self.#heardAt = self.#host.monotonicMs();
@@ -375,7 +423,7 @@ class SharedHubLink {
     return Effect.gen(function* () {
       let helloSentAt: number | null = null;
       for (;;) {
-        const message = yield* Effect.mapError(sock.take, asCoreError);
+        const message = yield* Effect.mapError(sock.take, (error) => CoreError.plainly("hub_down", error));
         if (sock !== self.#socket) return;
         if (message === null) {
           self.#closed(new CoreError("hub_down", "hub websocket disconnected"), true);
@@ -454,6 +502,7 @@ class SharedHubLink {
             const online = self.#online.get(frame.workspace);
             if (frame.status === "online") online?.add(frame.station);
             else online?.delete(frame.station);
+            self.#rosterChanged();
             break;
           }
           case "connect.status.event":
@@ -491,6 +540,7 @@ class SharedHubLink {
     if (this.#ready !== ready || this.#stationsReq.size !== 0) return;
     this.#ready = null;
     Deferred.doneUnsafe(ready, Effect.void);
+    this.#rosterChanged();
     if (this.#connectors) {
       for (const workspace of this.#workspaces) this.#connectorsChanged(workspace, true);
     }
@@ -573,6 +623,9 @@ export class HubStationWire implements StationWire {
   readonly #env: HubStationWireEnv;
   readonly #links = new Map<string, SharedHubLink>();
   readonly #tokens = new Map<string, { token: string; expiresAt: number }>();
+  #onDemand = new Set<string>();
+  #rosterChanged = Deferred.makeUnsafe<void>();
+  #demandMesh: Mesh | null = null;
   readonly #warmingP2p = new Set<string>();
   #pqKey: ClientHubPqKey | null;
   #pqLoading: Deferred.Deferred<ClientHubPqKey, CoreError> | null = null;
@@ -594,6 +647,55 @@ export class HubStationWire implements StationWire {
   closeAll(): void {
     for (const link of this.#links.values()) link.close();
     this.#links.clear();
+  }
+
+  #onlineLink(station: StationAddr): SharedHubLink | undefined {
+    const cfg = this.#env.hubFor(station.workspace);
+    const url = cfg === null ? null : normalizeHubUrl(cfg.url);
+    if (url === null || this.#env.lockActive?.(station.workspace) === true) return undefined;
+    const link = this.#links.get(url);
+    return link?.connected() && link.isStationOnline(station.workspace, station.station) ? link : undefined;
+  }
+
+  syncOnDemand(): void {
+    const online = new Set([...this.#links.values()].flatMap((link) => link.onlineStations()
+      .filter((station) => this.#onlineLink(station) === link).map(String)));
+    const mesh = this.#env.meshNow?.() ?? null;
+    const added = [...online].filter((addr) => !this.#onDemand.has(addr));
+    if (mesh !== null) {
+      for (const addr of this.#onDemand) if (!online.has(addr)) mesh.setOnDemand(addr, false);
+      for (const addr of mesh === this.#demandMesh ? added : online) mesh.setOnDemand(addr, true);
+    }
+    this.#demandMesh = mesh;
+    this.#onDemand = online;
+    if (added.length > 0) {
+      const changed = this.#rosterChanged;
+      this.#rosterChanged = Deferred.makeUnsafe<void>();
+      Deferred.doneUnsafe(changed, Effect.void);
+    }
+  }
+
+  hubConfigured(workspace: string): boolean {
+    return this.#env.host.websocketDuplex !== undefined && this.#env.hubFor(workspace) !== null &&
+      this.#env.lockActive?.(workspace) !== true;
+  }
+
+  hubRouted(station: StationAddr): boolean {
+    return this.#onlineLink(station) !== undefined;
+  }
+
+  /// Bootstrap readers can wait for the roster using the same Hub connection as station sync.
+  hubOnline(station: StationAddr): Effect.Effect<boolean> {
+    return Effect.suspend(() => {
+      if (this.#onlineLink(station) !== undefined) return Effect.succeed(true);
+      const cfg = this.#env.hubFor(station.workspace);
+      if (cfg === null || !this.hubConfigured(station.workspace)) return Effect.succeed(false);
+      return Effect.andThen(this.#linkFor(station.workspace, cfg), (link) => link.probe()).pipe(
+        Effect.timeoutOption(HUB_REQ_TIMEOUT_MS), // timer: bound initial Hub roster discovery before direct fallback
+        Effect.map(() => this.#onlineLink(station) !== undefined),
+        Effect.orElseSucceed(() => false),
+      );
+    });
   }
 
   connectorsAvailable(workspace: string): boolean {
@@ -681,7 +783,7 @@ export class HubStationWire implements StationWire {
           ...(token !== undefined ? { token } : {}),
           ...(cfg.account !== undefined ? { account: cfg.account } : {}),
           ...(cfg.readOnly !== undefined ? { readOnly: cfg.readOnly } : {}),
-        });
+        }, () => self.syncOnDemand());
         self.#links.set(normalized, link);
       } else {
         link.updateConfig(workspaces, {
@@ -729,8 +831,22 @@ export class HubStationWire implements StationWire {
         return yield* send(renewed);
       }));
       if (attempted._tag === "Success") return attempted.success;
-      if (fallback && HUB_FALLBACK.has(attempted.failure.code)) return yield* self.#inner.request(station, head, body, wrote, guard);
-      return yield* Effect.fail(attempted.failure);
+      if (!fallback || !HUB_FALLBACK.has(attempted.failure.code)) return yield* Effect.fail(attempted.failure);
+      const direct = self.#inner.request(station, head, body, wrote, guard);
+      if (!isEventsRequest(head)) return yield* direct;
+      const url = normalizeHubUrl(cfg.url);
+      const reconnect = url === null ? undefined : self.#links.get(url)?.reconnect();
+      if (reconnect !== undefined) yield* reconnect;
+      // Arm before opening iroh so a roster update during the fallback dial also prompts a handover.
+      const preferred = self.#preferHub(station, self.#rosterChanged);
+      return { ...(yield* direct), preferred };
+    });
+  }
+
+  #preferHub(station: StationAddr, changed: Deferred.Deferred<void>): Effect.Effect<void> {
+    return Effect.andThen(Deferred.await(changed), () => {
+      if (this.#onlineLink(station) !== undefined) return Effect.void;
+      return this.#preferHub(station, this.#rosterChanged);
     });
   }
 
@@ -744,12 +860,7 @@ export class HubStationWire implements StationWire {
     return this.#inner.replaced ? this.#inner.replaced(station) : Effect.never;
   }
   standing(station: StationAddr): boolean {
-    const cfg = this.#env.hubFor(station.workspace);
-    if (cfg !== null) {
-      const norm = normalizeHubUrl(cfg.url);
-      const link = norm ? this.#links.get(norm) : undefined;
-      if (link?.connected() && link.isStationOnline(station.workspace, station.station)) return true;
-    }
+    if (this.#onlineLink(station) !== undefined) return true;
     return this.#inner.standing?.(station) ?? false;
   }
   healthChange(station: StationAddr, was: boolean): Effect.Effect<boolean> {
@@ -757,32 +868,20 @@ export class HubStationWire implements StationWire {
   }
   net(station: StationAddr): LinkNet | null {
     const inner = this.#inner.net?.(station) ?? null;
-    const cfg = this.#env.hubFor(station.workspace);
-    if (cfg !== null) {
-      const norm = normalizeHubUrl(cfg.url);
-      const link = norm ? this.#links.get(norm) : undefined;
-      if (link?.connected() && link.isStationOnline(station.workspace, station.station)) {
-        const hub = link.net();
-        if (inner === null) return hub;
-        return {
-          ...hub,
-          measured: inner.measured ?? hub.measured,
-          lan: inner.lan ?? hub.lan,
-          p2p: inner,
-        };
-      }
+    const link = this.#onlineLink(station);
+    if (link === undefined) return inner;
+    const hub = link.net();
+    if (inner !== null) {
+      return { ...hub, measured: inner.measured ?? hub.measured, lan: inner.lan ?? hub.lan, p2p: inner };
     }
-    return inner;
+    if (this.#env.meshNow?.()?.isStandby(station.toString()) === true) {
+      return { ...hub, p2p: { path: "standby", relay: null, rttMs: null, rxBytes: 0, txBytes: 0, rxBps: 0, txBps: 0, measured: null, today: null, packets: null, standby: true } };
+    }
+    return hub;
   }
   way(station: StationAddr): { path: string | null; relay: string | null } | null {
-    const cfg = this.#env.hubFor(station.workspace);
-    if (cfg !== null) {
-      const norm = normalizeHubUrl(cfg.url);
-      const link = norm ? this.#links.get(norm) : undefined;
-      if (link?.connected() && link.isStationOnline(station.workspace, station.station)) {
-        return { path: "hub", relay: link.host !== "" ? link.host : null };
-      }
-    }
+    const link = this.#onlineLink(station);
+    if (link !== undefined) return { path: "hub", relay: link.host !== "" ? link.host : null };
     return this.#inner.way?.(station) ?? null;
   }
   bulkLanes(station: StationAddr): number {
@@ -795,33 +894,26 @@ export class HubStationWire implements StationWire {
     const innerMeasure = this.#inner.measure;
     if (!innerMeasure) return Effect.void;
     const self = this;
-    return Effect.gen(function* () {
-      const cfg = self.#env.hubFor(station.workspace);
-      const norm = cfg !== null ? normalizeHubUrl(cfg.url) : null;
-      const link = norm ? self.#links.get(norm) : undefined;
-      if (link?.connected() && link.isStationOnline(station.workspace, station.station) && self.#inner.net?.(station) == null && self.#inner.warmP2p) {
-        yield* self.#inner.warmP2p(station);
-      }
+    return Effect.scoped(Effect.gen(function* () {
+      if (self.#onlineLink(station) !== undefined) yield* self.warmP2p(station);
       yield* innerMeasure.call(self.#inner, station);
-    });
+    }));
   }
-  warmP2p(station: StationAddr): Effect.Effect<void, CoreError> {
+  warmP2p(station: StationAddr): Effect.Effect<void, CoreError, Scope.Scope> {
     const innerWarm = this.#inner.warmP2p;
     if (innerWarm === undefined) return Effect.void;
     const self = this;
     const key = station.toString();
-    return Effect.suspend(() => {
-      const cfg = self.#env.hubFor(station.workspace);
-      if (cfg === null) return Effect.void;
-      const norm = normalizeHubUrl(cfg.url);
-      const link = norm ? self.#links.get(norm) : undefined;
-      if (!link?.connected() || !link.isStationOnline(station.workspace, station.station)) return Effect.void;
-      if (self.#inner.net?.(station) != null || self.#warmingP2p.has(key)) return Effect.void;
+    return Effect.gen(function* () {
+      if (self.#onlineLink(station) === undefined) return;
+      if (self.#env.mesh !== undefined) {
+        const mesh = yield* self.#env.mesh();
+        yield* mesh.hold(key, "detail-view");
+      }
+      if (self.#inner.net?.(station) != null || self.#warmingP2p.has(key)) return;
       self.#warmingP2p.add(key);
-      return innerWarm.call(self.#inner, station).pipe(
-        Effect.ensuring(Effect.sync(() => {
-          self.#warmingP2p.delete(key);
-        })),
+      yield* innerWarm.call(self.#inner, station).pipe(
+        Effect.ensuring(Effect.sync(() => void self.#warmingP2p.delete(key))),
       );
     });
   }

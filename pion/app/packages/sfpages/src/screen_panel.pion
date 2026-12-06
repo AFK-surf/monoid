@@ -89,7 +89,8 @@ fn screen_net(s : ScreenSess) -> Option[mbt_compat::MbtJson] {
   match s.src.topic("stationNet", ({ let __mbt_pairs_81_35 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; mbt_compat::ordered_map_from_array(__mbt_pairs_81_35) })).get().value {
     v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) =>
     match settings::field(v, "p2p") {
-      p if (match p { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => p
+      // (a P2P link standing by beside the Hub measures nothing: no line on the view's bar)
+      p if (match p { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => if settings::flag(p, "standby") { Option::None } else { p }
       _ => if settings::flag(v, "hub") { Option::None } else { v }
     }
     _ => Option::None

@@ -1,0 +1,246 @@
+// A background read of the person's own lock as the account is known or a station first reached
+// (`personal_read_soon`), its stations carried by the Hub (`personal_read_wanted`): none asked over the mesh until
+// something wants the lock, the cloud's word a hint that only ever brings a read about.
+
+import "base_codec"
+
+fn prh_hub(core : ClientCore, addr : String, on : Array[Bool]) -> Unit {
+  core.set_station_way_reader(addr, fn() -> Option[(Option[String], Option[String])] {
+    if on[0] { Some((Some("hub"), Some("hub.example"))) } else { Some((Some("direct"), None)) }
+  })
+}
+
+test "personal lock: the stations the Hub carries are not asked until something wants the lock; one off the Hub is, and a person event always is" {
+  let w = pr_world("personal-hub-lazy", lw_seed(403), true)
+  let core = w.core
+  // (not an app: no pre-registration of its own to make)
+  core.device_kind = "web"
+  let a1 = LW_WS + "/" + LW_ST
+  let a2 = LW_WS + "/" + LW_ST2
+  let hub1 = [true]
+  let hub2 = [true]
+  prh_hub(core, a1, hub1)
+  prh_hub(core, a2, hub2)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.s1.count("GET /lock/person") == 0 && w.s2.count("GET /lock/person") == 0, "no station the Hub carries asked")
+  // (the cloud asked once whether there is a lock at all: a hint alone)
+  pr_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "GET" && w.cloud.asked[0].2.starts_with("/v1/me/personal-lock"), "the cloud asked once")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
+  pr_must(w.s1.count("GET /lock/person") == 0 && w.s2.count("GET /lock/person") == 0, "a cloud saying none brings no read")
+  pr_must(core.personal_pinned().length() == 0, "and decides nothing")
+  core.personal_read_soon(Some(a1))
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1 && w.s1.count("GET /lock/person") == 0, "a stream's open asks nothing either, the cloud not again")
+  // a station the Hub no longer carries is read alone
+  hub2[0] = false
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.s2.count("GET /lock/person") == 1 && w.s1.count("GET /lock/person") == 0, "the station off the Hub read alone")
+  // a station's `person` event reads it whatever carries it
+  core.personal_read_soon(Some(a1), join=false)
+  let _ = w.rt.run_ready()
+  pr_must(w.s1.count("GET /lock/person") == 1, "a person event read at once")
+  core.stop()
+}
+
+test "personal lock: a cloud saying the person has a lock has the stations the Hub carries read, the cloud never the lock's word" {
+  let w = pr_world("personal-hub-hint", lw_seed(404), true)
+  let core = w.core
+  core.device_kind = "web"
+  let on = [true]
+  prh_hub(core, LW_WS + "/" + LW_ST, on)
+  prh_hub(core, LW_WS + "/" + LW_ST2, on)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1, "the cloud asked")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(0))])]))]))
+  pr_must(w.s1.count("GET /lock/person") == 1 && w.s2.count("GET /lock/person") == 1, "every station read once the cloud hints a lock")
+  pr_must(w.cloud.asked.length() == 1, "the stations' read asks the cloud nothing after")
+  pr_must(core.personal_pinned().length() == 0, "nothing pinned of the cloud's word")
+  core.stop()
+}
+
+test "personal lock: an app with no lock of the person's reads a station the Hub carries where it is not pre-registered there" {
+  let w = pr_world("personal-hub-app", lw_seed(405), true)
+  let core = w.core
+  core.device_kind = "app"
+  let on = [true]
+  prh_hub(core, LW_WS + "/" + LW_ST, on)
+  prh_hub(core, LW_WS + "/" + LW_ST2, on)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  pr_must(core.personal_standing() == "none", "no lock of hers here")
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.s1.count("GET /lock/person") == 1 && w.s2.count("GET /lock/person") == 1, "read to pre-register")
+  core.stop()
+}
+
+test "personal lock: a cold start of an app pre-registered within 14 days asks no station the Hub carries, on start nor as its stream opens; one never registered is read" {
+  // (the first run: pre-registered at its station, what was sent kept on the device)
+  let (rt, st) = tb_station()
+  let h = VtHost::new()
+  let pb = PlHost::new(lw_seed(828))
+  let b = tb_world("prh-cold-1", rt, st, h, pb)
+  b.core.device_kind = "app"
+  b.core.prereg_serves(LW_WS, LW_ST, true)
+  b.shown()
+  pr_must(st.count("PUT /lock/device-keys") == 1 && vt_prereg_sent(h).length() == 1, "pre-registered and kept")
+  b.core.stop()
+  // (the app started again on the same device: its station carried by the Hub)
+  let (rt2, st2) = tb_station()
+  let b2 = tb_world("prh-cold-2", rt2, st2, h, pb)
+  b2.core.device_kind = "app"
+  let addr = LW_WS + "/" + LW_ST
+  let on = [true]
+  prh_hub(b2.core, addr, on)
+  pr_must(b2.core.personal_standing() == "none", "no lock of hers")
+  let known : Array[Option[Map[String, Bool]]] = []
+  b2.core.prereg_fresh_k(b2.core.personal_fence(), fn(m : Option[Map[String, Bool]]) -> Unit { known.push(m) })
+  b2.pump()
+  pr_must(known.length() == 1 && (match known[0] { Some(m) => m.contains(addr); None => false }), "its pre-registration there known to stand")
+  b2.core.personal_read_soon(None)
+  b2.pump()
+  b2.core.personal_read_soon(Some(addr))
+  b2.pump()
+  pr_must(st2.count("GET /lock/person") == 0, "no GET /lock/person on start nor as its stream opens over the Hub: " + st2.seen.join("|"))
+  b2.core.stop()
+  // (an app never pre-registered there is read, to pre-register)
+  let (rt3, st3) = tb_station()
+  let b3 = tb_world("prh-cold-3", rt3, st3, VtHost::new(), PlHost::new(lw_seed(829)))
+  b3.core.device_kind = "app"
+  prh_hub(b3.core, addr, on)
+  b3.core.personal_read_soon(None)
+  b3.pump()
+  pr_must(st3.count("GET /lock/person") == 1, "never registered: read")
+  b3.core.stop()
+}
+
+test "personal lock: as the app starts a workspace the Hub routes counts as carried before its socket says the way" {
+  let w = pr_world("personal-hub-routed", lw_seed(406), true)
+  let core = w.core
+  core.device_kind = "web"
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
+  let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  pr_must(core.hub_routes().contains(LW_WS), "the Hub routes the workspace")
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.s1.count("GET /lock/person") == 0 && w.s2.count("GET /lock/person") == 0, "routed through the Hub: none asked at start")
+  core.stop()
+}
+
+test "personal lock: Hub workspace stream open skips GET /lock when unlocked; GET /lock/person discovers device-keys for first-time prereg" {
+  let (rt, st) = tb_station()
+  let h = VtHost::new()
+  let pb = PlHost::new(lw_seed(830))
+  let b = tb_world("prh-stream-open", rt, st, h, pb)
+  b.core.device_kind = "app"
+  let addr = LW_WS + "/" + LW_ST
+  let on = [true]
+  prh_hub(b.core, addr, on)
+  // On unlocked Hub workspace, workspace_lock_read_wanted is false (no GET /lock on stream open).
+  pr_must(!b.core.workspace_lock_read_wanted(LW_WS, addr), "unlocked Hub station must skip GET /lock on stream open")
+  // First-time native app reads GET /lock/person returning serves:["device-keys"] and discovers capability without GET /lock.
+  st.routes.set("GET /lock/person", (200, "{\"chains\":[],\"serves\":[\"device-keys\"]}"))
+  b.core.personal_read_soon(None)
+  b.pump()
+  pr_must(st.count("GET /lock/person") == 1 && st.count("GET /lock?after=") == 0, "only GET /lock/person sent: " + st.seen.join("|"))
+  pr_must(st.count("PUT /lock/device-keys") == 1 && vt_prereg_sent(h).length() == 1, "serves:device-keys discovered via /lock/person triggered prereg: " + st.seen.join("|"))
+  b.core.stop()
+  // Restarted app signs out before any station reports serves: persisted vault-prereg-sent-* must still send DELETE /lock/device-keys.
+  let (rt2, st2) = tb_station()
+  let b2 = tb_world("prh-restart-withdraw", rt2, st2, h, pb)
+  b2.core.device_kind = "app"
+  prh_hub(b2.core, addr, on)
+  st2.routes.set("DELETE /lock/device-keys", (200, "{}"))
+  let withdrawn = [false]
+  b2.core.prereg_withdraw_k("u-alice", fn() -> Unit { withdrawn[0] = true })
+  b2.pump()
+  pr_must(withdrawn[0] && st2.count("DELETE /lock/device-keys") == 1, "restart sign-out withdrew persisted prereg station: " + st2.seen.join("|"))
+  pr_must(vt_prereg_sent(h).length() == 0, "persisted prereg sent cleared after withdraw")
+  b2.core.stop()
+}
+
+test "personal lock: cold start with zero known stations does not record heard_none from empty Cloud; later positive Cloud push triggers P2P verify" {
+  let w = pr_world("personal-hub-empty-and-push", lw_seed(407), true)
+  let core = w.core
+  core.device_kind = "web"
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
+  let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  // 1. Before any stations are listed, empty Cloud GET reply must NOT record heard_none / kept_none,
+  //    and leaves cloud_hinted = true.
+  let empty_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(empty_ws), base_codec::json_int64(1000L)])
+  pr_must(core.personal_stations().length() == 0, "stations empty before roster")
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1, "cloud hint asked once")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
+  let _ = w.rt.run_ready()
+  pr_must(core.lock_writes.personal.read.last_read.is_none() && core.lock_writes.personal.cloud_hinted, "empty station roster + empty cloud must never record heard_none")
+  // 2. While roster is STILL empty, a single positive Cloud personal_lock push arrives:
+  //    zero-station P2P verify returns None and clears cloud_hinted so roster arrival will verify!
+  let head = base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")), ("genesis", base_codec::json_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))])
+  core.personal_lock_notified("u-alice", head)
+  let _ = w.rt.run_ready()
+  pr_must(!core.lock_writes.personal.cloud_hinted, "positive push before station roster arrived must clear cloud_hinted")
+  // 3. Stations now arrive (no second push!): next background read re-checks Cloud hint and verifies both stations via P2P.
+  let full_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\"},{\"id\":\"" + LW_ST2 + "\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(full_ws), base_codec::json_int64(1000L)])
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 2, "roster arrival re-probes cloud hint without needing a second push")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(0))])]))]))
+  let _ = w.rt.run_ready()
+  pr_must(w.s1.count("GET /lock/person") == 1 && w.s2.count("GET /lock/person") == 1, "stations verified via P2P after GET-empty -> early-push -> roster-arrives")
+  core.stop()
+}
+
+test "personal lock: Cloud workspace commit with lock:null skips GET /lock on unlocked Hub workspace, and positive Cloud hint before station list retries once stations arrive" {
+  let w = pr_world("personal-hub-r2", lw_seed(408), true)
+  let core = w.core
+  core.device_kind = "web"
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
+  let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  w.s1.routes.set("GET /lock?after=-1", (200, "{\"head\":null,\"entries\":[]}"))
+  w.s2.routes.set("GET /lock?after=-1", (200, "{\"head\":null,\"entries\":[]}"))
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+
+  // 1. Real Cloud workspace payload with explicit `"lock": null` on unlocked Hub workspace must trigger 0 GET /lock calls.
+  let ws_null_lock = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"lock\":null,\"stations\":[{\"id\":\"" + LW_ST + "\"},{\"id\":\"" + LW_ST2 + "\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_null_lock), base_codec::json_int64(1000L)])
+  core.read_lock_said(LW_WS, "")
+  let _ = w.rt.run_ready()
+  pr_must(w.s1.count("GET /lock?after=") == 0 && w.s2.count("GET /lock?after=") == 0, "unlocked Hub workspace lock:null must not dial stations for GET /lock: " + w.s1.seen.join("|"))
+
+  // 2. Positive Cloud personal-lock hint arriving BEFORE stations are known resets cloud_hinted so it verifies once stations arrive.
+  let empty_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"lock\":null,\"stations\":[]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(empty_ws), base_codec::json_int64(1000L)])
+  pr_must(core.personal_stations().length() == 0, "stations empty: " + core.personal_stations().length().to_string())
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1, "first cloud hint asked")
+  // Cloud returns positive non-empty entries while station list is still empty!
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(0))])]))]))
+  let _ = w.rt.run_ready()
+  pr_must(!core.lock_writes.personal.cloud_hinted, "zero-station refresh failure must clear cloud_hinted (s1=" + w.s1.count("GET /lock/person").to_string() + ", loaded=" + core.lock_writes.personal.loaded.to_string() + ")")
+  // Now Hub stations arrive and background read runs again -> re-probes Cloud hint -> verifies both stations via P2P.
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_null_lock), base_codec::json_int64(1000L)])
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 2, "cloud hint re-asked after stations arrived")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(0))])]))]))
+  let _ = w.rt.run_ready()
+  pr_must(w.s1.count("GET /lock/person") == 1 && w.s2.count("GET /lock/person") == 1, "stations verified via P2P once roster arrived")
+  core.stop()
+}
