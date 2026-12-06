@@ -382,6 +382,32 @@ test "workspace vault: a second member folds station chains, reads items and tak
   vt_must(base_codec::json_stringify(reopened).contains("fixture-value"), "the item reopens under the rotated key")
 }
 
+test "workspace vault: a signer named only on a teammate's chain cannot create a personal vault" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core_personal(rt, "wv-own-signer", st, VtHost::new(), PlHost::new(lw_seed(211)))
+  wvt_roster(core, [LW_ST])
+  let signer = lw_seed(225)
+  let bob_id = vs_bob_device()
+  st.boxes_more.push(("chains", base_codec::json_obj([
+    ("u-bob", wvt_chain("u-bob", bob_id, lw_seed(226), signer, "Bob Mac")),
+  ])))
+  st.boxes.push(vs_cert(signer, bob_id, 61, 200))
+  core.note_station_link(vt_addr(), ConnectionState::Connected)
+  let _ = vt_topic(core, 1, "vaults", "")
+  core.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
+  let _ = rt.run_ready()
+  vt_must(st.count("GET /vault/boxes") > 0, "the teammate's chain arrived before the write")
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(227)), Some(ed25519_key_id(signer)))
+  core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(signer, bytes)
+    Some(sig)
+  }))
+  let refused = vt_call(core, 2, "vault.create", "{" + vt_ws() + ",\"name\":\"Personal\",\"scope\":\"personal\"}")
+  vt_must(vt_code(refused) == "vault_not_own", "the station's teammate signer does not authorize this account: " + base_codec::json_stringify(refused))
+  vt_must(st.vaults.length() == 0, "no vault is created under the teammate's identity")
+}
+
 test "workspace vault: creation requires an admin in both modes and permits only one vault" {
   for safe in [true, false] {
     let rt = effect::Runtime::new()
