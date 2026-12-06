@@ -223,7 +223,7 @@
     },
     {
       "ts_file": "station/test/phone-outcome-outbox.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
@@ -232,13 +232,25 @@
         {
           "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
           "test": "parity(card-outbox): per-card ordering, successor promotion, 64-bit precision, backlog, and limits"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/domain_devices_screens_browser_part1_test.pion",
+          "test": "parity(phone-outcome-outbox): decide+link close card immediately and replay exact ordered outcomes"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/domain_devices_screens_browser_part1_test.pion",
+          "test": "parity(phone-outcome-outbox): trigger failure on card_outbox rolls back handle_decide_phone_grant status, closed_cards, and heads"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/domain_devices_screens_browser_part1_test.pion",
+          "test": "parity(phone-outcome-outbox): denied, decide->sign->link->revoke 4-step prod sequence, expiry sweep, and restart handover edit"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "PhoneGrants decide/sign/link/revoke/expire transactional card_outbox ordering and restart handover edit replay"
+      "bugs_fixed": [
+        "pion/station-host/host_devices/src/actor_handlers.pion & phone_card_outbox.pion: align denied card outcome (omit why) and ended card outcome why strings with Node endedWhy() (已收回/授权已到期/闲置超时/对话已归档/agent 已交还)."
       ],
-      "notes": "Underlying card_outbox atomicity and ordering verified; PhoneGrants-specific lifecycle replay remains partial."
+      "missing_assertions": [],
+      "notes": "All 6 phone-outcome-outbox.test.ts cases driven through real production handlers (handle_decide_phone_grant, sign_phone_request, notify_phone_link_change, handle_revoke_phone_grant, sweep_expired_phone_tunnels, file-backed restart handover) with whole-JSON equality assertions."
     },
     {
       "ts_file": "station/test/pi.test.ts",

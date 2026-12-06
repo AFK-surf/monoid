@@ -204,6 +204,10 @@
         {
           "file": "pion/station-host/host_connects/src/chrome_screen_passkeys_test.pion",
           "test": "browser Passkey client data accepts equivalent ordering and refuses cross-origin or substituted data"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(browser-passkey): newer passkey ask supersedes pending ask and refuses stale ID answer"
         }
       ],
       "bugs_fixed": [],
@@ -293,6 +297,10 @@
         {
           "file": "pion/station-host/host_connects/src/browser_security_video_ledger_parity_test.pion",
           "test": "parity(browser-video-encode): screen_avc Annex-B parsing, AVCC sample description, and keyframe/delta sample framing"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(browser-video-encode): Matroska MJPEG header and frame blocks carry EBML/V_MJPEG/dimensions and JPEG payload"
         }
       ],
       "bugs_fixed": [],
