@@ -24,6 +24,7 @@ struct DeviceBuilds {
   mut since : Int64
   mut retry_at_ms : Int64
   mut retry_backoff_ms : Int64
+  mut db_attempts : Int
   rows : Map[String, (Int64, Int64)]
   floor_cache : Map[String, (String, Int64)]
 }
@@ -35,6 +36,7 @@ fn DeviceBuilds::new() -> DeviceBuilds {
     since: 0L,
     retry_at_ms: 0L,
     retry_backoff_ms: BUILDS_RETRY_MIN_MS,
+    db_attempts: 0,
     rows: Map::new(),
     floor_cache: Map::new(),
   }
@@ -79,6 +81,7 @@ fn DeviceBuilds::arm_retry(self : DeviceBuilds, now_ms : Int64) -> Unit {
 
 fn DeviceBuilds::sync_db(self : DeviceBuilds, store : station_cloud::CloudStore, now_s : Int64, wait_ms : Int = BUILDS_DB_WAIT_MS) -> Bool {
   if self.since == 0L { self.since = now_s }
+  self.db_attempts += 1
   let db = match open_builds_db(store, wait_ms=wait_ms) {
     Some(d) => d
     None => return false
@@ -182,6 +185,7 @@ fn DeviceBuilds::save_row(
   b : Int64,
   at : Int64,
 ) -> Bool {
+  self.db_attempts += 1
   match open_builds_db(store) {
     Some(db) => {
       let since = self.since

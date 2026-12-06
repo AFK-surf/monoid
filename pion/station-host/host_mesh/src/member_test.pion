@@ -453,14 +453,16 @@ test "member refusal waits for istream.stopped past 500ms after local finish and
   debug_assert(saw_closing, "conn.close issued on istream.stopped")
 
   // Second refused door whose transport never ACKs: monotonic 2s cap closes fail-open.
+  // Sample t1_before < rearm <= t1_after so both before-cap and at-cap assertions are immune to scheduling pauses.
   let conn2 = 32L
   let ctrl2 = 42L
   let door2 = Door::{ conn: conn2, device: "dev-stalled", state: mesh_door::DoorConn::new(conn2), control: ctrl2, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   plane.members.doors.set(conn2, door2)
-  let t1 = clock_monotonic_us() / 1000L
+  let t1_before = clock_monotonic_us() / 1000L
   plane.member_control_done(door2, CredentialRead, host_shim::ShellDone::{ id: -2L, error: "", json: "{}", bytes: Some("{\"credential\":\"bad\"}\n".to_bytes()) }, 1700000000L)
-  plane.members_tick(t1 + 1500L, 1700000002L)
+  let t1_after = clock_monotonic_us() / 1000L
+  plane.members_tick(t1_before + 1500L, 1700000002L)
   debug_assert(plane.members.doors.contains(conn2), "still open before 2s monotonic cap")
-  plane.members_tick(t1 + REFUSED_CLOSE_CAP_MS + 100L, 1700000002L)
+  plane.members_tick(t1_after + REFUSED_CLOSE_CAP_MS, 1700000002L)
   debug_assert(!plane.members.doors.contains(conn2), "fail-open monotonic 2s cap closes stalled refusal")
 }

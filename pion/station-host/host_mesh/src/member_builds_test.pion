@@ -240,7 +240,9 @@ test "device-builds stays non-blocking under SQLite write lock contention and fl
   let store = station_cloud::CloudStore::open(dir, disk_fs())
   let b = DeviceBuilds::new()
   let t0 = 1800002000L
-  let mut elapsed_ms = 0L
+
+  // Plane-thread busy wait must stay brief (never multi-second).
+  debug_assert(BUILDS_DB_WAIT_MS > 0 && BUILDS_DB_WAIT_MS <= 50, "Plane SQLite busy wait must stay brief")
 
   // Hold an active write transaction on stillfail.db while calling saw() on the Plane path.
   let held = holder.tx(fn(tx) {
@@ -248,25 +250,25 @@ test "device-builds stays non-blocking under SQLite write lock contention and fl
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    let start = clock_monotonic_us() / 1000L
     b.saw(store, "dev-contended", Some(9280L), t0, now_ms=1000L)
-    elapsed_ms = (clock_monotonic_us() / 1000L) - start
     Ok(())
   })
   holder.close()
   debug_assert(held.is_ok(), "holder write transaction committed cleanly")
-  // Must fail fast (short wait_ms + no double-wait into save_row) rather than blocking Plane for seconds.
-  debug_assert(elapsed_ms < 500L, "saw under SQLite write lock must stay brief, took " + elapsed_ms.to_string() + "ms")
+  // Deterministic non-blocking invariant: exactly 1 sync attempt (no second save_row double-wait in the same saw).
+  debug_assert(b.db_attempts == 1, "contended saw must attempt SQLite at most once, got " + b.db_attempts.to_string())
   debug_assert(!b.loaded && b.dirty, "busy saw stays buffered as dirty")
   debug_assert(b.retry_at_ms == 1200L, "retry backoff armed at +200ms")
   debug_assert(b.since == t0, "in-memory since preserved while buffered")
 
   // Before retry_at_ms, tick does not touch SQLite.
   b.tick(store, 1199L, t0 + 1L)
+  debug_assert(b.db_attempts == 1, "tick before retry_at_ms makes zero DB attempts")
   debug_assert(!b.loaded && b.dirty, "tick before retry_at_ms defers retry")
 
-  // At retry_at_ms (lock now released), tick flushes both since=t0 and dev-contended cleanly.
+  // At retry_at_ms (lock now released), tick flushes both since=t0 and dev-contended cleanly in one attempt.
   b.tick(store, 1200L, t0 + 2L)
+  debug_assert(b.db_attempts == 2, "tick at retry_at_ms performs single flush attempt")
   debug_assert(b.loaded && !b.dirty, "tick flushes buffered state once lock clears")
   debug_assert(b.since == t0, "original since preserved after tick flush")
 
