@@ -2,6 +2,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "mesh"
+import "wire"
 
 fn b6b2b_accept_quiet_genesis(rt : effect::Runtime, cloud : LwCloud, host : PlHost) -> Unit {
   while cloud.waiting() > 0 {
@@ -49,14 +50,23 @@ fn b6b2b_serve_moved_approval(station : MvStation, trusted : ClientCore, ws : St
   ]))))
 }
 
-// lock-pair-modes-faults.test.ts:135, web branch. The browser loses the reply before its station sees the new entry.
+// lock-left-out.test.ts:281 and lock-pair-modes-faults.test.ts:135's web branch.
+test "b6b2b pair modes: a moved workspace's browser is signed in by its own app" {
+  b6b2b_pair_moved_web(false)
+}
+
 test "b6b2b pair modes: a moved workspace's browser recovers an approval after its station catches up" {
-  let w = ad_setup("b6b2b-moved-web-delayed")
+  b6b2b_pair_moved_web(true)
+}
+
+fn b6b2b_pair_moved_web(lose_reply : Bool) -> Unit {
+  let name = "b6b2b-moved-web-" + lose_reply.to_string()
+  let w = ad_setup(name)
   let rt = w.rt
   let station = MvStation::new(rt)
   let peer = lw_pub_hex(lw_seed(887))
   let chain = w.core.lock_kept_entries_for(LW_WS)
-  let fresh = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, mv_db(rt, "b6b2b-moved-web-browser"), station.transport(), fn() -> Unit {})
+  let fresh = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, mv_db(rt, name + "-browser"), station.transport(), fn() -> Unit {})
   let _ = fresh.set_db_account_sub("u-alice")
   fresh.set_viewer("alice@example.com", sub="u-alice", role="owner")
   fresh.membership.set_role(LW_WS, "owner")
@@ -73,19 +83,25 @@ test "b6b2b pair modes: a moved workspace's browser recovers an approval after i
   let left = with_field(refusal, "left", Some(with_field(detail, "apps", Some(base_codec::json_bool(true)))))
   b6b1_refusal(fresh, mv_st(), left)
   station.routes.set("GET /lock?after=1", (409, base_codec::json_stringify(left)))
-  let lost = [false]
+  let before = b6b1_me(fresh)
+  lw_must(!pair_jtrue(before, "confirmed") && pair_jtrue(before, "waiting"), "Security offers approval for the browser")
+  let sent = [false]
+  let dials : Array[String] = []
   fresh.set_pair_host(PairHost::new(
     fn(ws, k) -> Unit { k(Ok(pt_jwt(w.pk.cloud, ws, peer, "u-alice", "alice@example.com", 4102444800.0))) },
     fn(id, _, k) -> Unit {
+      dials.push(id)
       lw_must(id == w.me_id, "only the browser's own trusted device is asked")
       let (_, _, here, trusted) = pt_link(rt, 1)
       w.core.pair_serve(peer, PairDuplex::new(fn(j) -> Unit {
         if pair_jstr(j, "t") == Some("approved") {
-          lost[0] = true
-          trusted.close()
-        } else {
-          trusted.send(j)
+          sent[0] = true
+          if lose_reply {
+            trusted.close()
+            return
+          }
         }
+        trusted.send(j)
       }, trusted.listen_fn, trusted.close_fn))
       k(Ok(here))
     },
@@ -93,12 +109,15 @@ test "b6b2b pair modes: a moved workspace's browser recovers an approval after i
   pt_call(fresh, 991, "lock.pair", pt_ws_param(LW_WS))
   pt_settle(rt)
   lw_must(pt_ok(pt_answer(fresh, 991)) && pt_pair_state(fresh, LW_WS) == "code", "the browser can ask and sees the app's code")
+  lw_must(dials == [w.me_id], "the browser dials its person's app once")
   let at = rt.now()
   pt_call(fresh, 992, "lock.pairCode", pt_code_param(LW_WS, pt_code(w.core)))
   pt_settle(rt)
-  rt.advance((at + 1500L - rt.now()).to_int())
-  pt_settle(rt)
-  lw_must(lost[0] && pt_answer(fresh, 992).is_none(), "a real signed approval is lost while the station still refuses")
+  if lose_reply {
+    rt.advance((at + 1500L - rt.now()).to_int())
+    pt_settle(rt)
+    lw_must(sent[0] && pt_answer(fresh, 992).is_none(), "a real signed approval is lost while the station still refuses")
+  }
   b6b2b_serve_moved_approval(station, w.core, LW_WS)
   let mut answer = pt_answer(fresh, 992)
   while answer.is_none() && rt.now() < at + 7400L {
@@ -106,9 +125,21 @@ test "b6b2b pair modes: a moved workspace's browser recovers an approval after i
     pt_settle(rt)
     answer = pt_answer(fresh, 992)
   }
-  lw_must(pt_ok(answer) && rt.now() - at < 7500L, "the browser recovers its approval within the station read budget: " + pt_err(answer))
-  let me = b6b1_me(fresh)
-  lw_must(pair_jtrue(me, "confirmed") && !pair_jtrue(me, "waiting") && pt_pair_state(fresh, LW_WS) != "failed", "Security shows the browser is in")
+  lw_must(pt_ok(answer) && rt.now() - at < 7500L, "the browser receives its approval within the station read budget: " + pt_err(answer))
+  if !lose_reply {
+    let data = "{\"workspace\":\"" + LW_WS + "\",\"head\":\"" + lw_hash(chain[1]) + "\"}"
+    let _ = fresh.events.apply_sse_batch([wire::Event::{ id: None, name: "lock", data: data }])
+    pt_settle(rt)
+  }
+  let view = pt_topic(fresh, "lock", LW_WS)
+  let me = base_codec::json_get(view, "me").unwrap_or(base_codec::json_null())
+  lw_must(pair_jtrue(me, "confirmed") && !pair_jtrue(me, "waiting") && pt_pair_state(fresh, LW_WS) != "failed", "Security shows the browser is in: " + base_codec::json_stringify(me))
+  let members = vj_arr(base_codec::json_get(view, "members"))
+  let roster : Array[String] = []
+  for member in members {
+    roster.push(pair_jstr(member, "sub").unwrap_or(""))
+  }
+  lw_must(roster.contains("u-alice") && roster.contains("r2") && roster.contains("r3"), "the admitted browser reads the verified member list")
 }
 
 // lock-pair-modes-faults.test.ts:106 and :119, bound personal-lock branches.
@@ -373,4 +404,98 @@ fn b6b2b_carried_projection(station_ready : Bool, lose_reply : Bool = false) -> 
     }
   }
   lw_must(has_trusted && has_fresh, "pinned personal log lists both carried app and newly paired app")
+}
+
+// lock-left-out.test.ts:235 and :261. A real owner signs an admission for a newcomer.
+test "b6b2b left out: a new app joins the moved workspace after the station takes its admission" {
+  for station_late in [false, true] {
+    let name = "b6b2b-moved-newcomer-" + station_late.to_string()
+    let sub = "u-new"
+    let email = "new@example.com"
+    let newcomer = hc_member(sub, 94, false)
+    let cloud_members = "[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"},{\"sub\":\"u-new\",\"email\":\"new@example.com\",\"role\":\"member\"}]"
+    let w = ad_setup(name, view_members_json=cloud_members)
+    w.st1.bring_log(newcomer.log)
+    let rt = w.rt
+    let left = b6b1_first_device([base_codec::json_str(w.me_id)], false)
+    let caught_up = [false]
+    let real_station = w.st1.transport()
+    let station = StationTransport::{
+      request_k: fn(method, path, headers, bytes, reply) -> Unit {
+        if !caught_up[0] && method == "GET" && path.starts_with("/lock?") {
+          reply(effect::Exit::Succeeded(HttpReply::{ status: 409, headers: [], body: base_codec::json_stringify(left).to_bytes() }))
+        } else {
+          (real_station.request_k)(method, path, headers, bytes, reply)
+        }
+      },
+      stream_k: real_station.stream_k,
+    }
+    let addr = LW_WS + "/" + mv_st()
+    let chain = w.core.lock_kept_entries_for(LW_WS)
+    let fresh = ClientCore::new(LW_WS, addr, rt, mv_db(rt, name + "-new"), station, fn() -> Unit {})
+    let _ = fresh.set_db_account_sub(sub)
+    fresh.set_viewer(email, sub=sub, role="member")
+    fresh.membership.set_role(LW_WS, "member")
+    b6b1_r2_confirm_workspace(fresh, [mv_st()])
+    let _ = fresh.set_device_identity(newcomer.app_id, Some(ed25519_key_id(newcomer.app_sign)))
+    fresh.set_pair_random(pt_random(518))
+    let host = PlHost::new(newcomer.seed)
+    host.id = Some(ed25519_key_id(newcomer.seed))
+    fresh.set_personal_host(host.host())
+    lw_must(fresh.load_person_lock_json(lw_codec(newcomer.log), sub), "the requesting app holds its own signed log")
+    match fresh.apply_lock_chain(chain, lw_hash(chain[0])) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    b6b1_refusal(fresh, mv_st(), left)
+    let before = b6b1_me(fresh)
+    lw_must(!pair_jtrue(before, "confirmed") && pair_jtrue(before, "waiting"), "a newcomer is left out and can ask for approval")
+    let dials : Array[String] = []
+    let peers : Array[PtEnd] = []
+    fresh.set_pair_host(PairHost::new(fn(ws, k) -> Unit {
+      lw_must(ws == LW_WS, "the credential is requested for the moved workspace alone")
+      k(Ok(pt_jwt(w.pk.cloud, ws, newcomer.app_id, sub, email, 4102444800.0)))
+    }, fn(id, _, k) -> Unit {
+      dials.push(id)
+      if id != w.me_id {
+        k(Err("unreachable"))
+        return
+      }
+      let (_, remote, here, there) = pt_link(rt, 1)
+      peers.push(remote)
+      w.core.pair_serve(newcomer.app_id, PairDuplex::new(fn(message) -> Unit {
+        if pair_jstr(message, "t") == Some("approved") && !station_late {
+          caught_up[0] = true
+        }
+        there.send(message)
+      }, there.listen_fn, there.close_fn))
+      k(Ok(here))
+    }))
+    pt_call(fresh, 986, "lock.pair", pt_ws_param(LW_WS))
+    pt_settle(rt)
+    let started = pt_answer(fresh, 986)
+    let replies = if peers.length() == 1 { peers[0].sent.join(" | ") } else { "" }
+    lw_must(pt_ok(started) && peers.length() == 1 && !dials.contains(w.xena.app_id) && pt_pair_state(fresh, LW_WS) == "code", "the owner's device is asked and shows its code, with no request to a regular member: " + pt_err(started) + " / " + dials.join(", ") + " / " + replies + " / " + pt_pair_state(fresh, LW_WS))
+    pt_call(fresh, 987, "lock.pairCode", pt_code_param(LW_WS, pt_code(w.core)))
+    pt_settle(rt)
+    let signed = w.st1.state4((rt.now() / 1000L).to_double()).lock
+    let person = match signed.members.get(sub) { Some(m) => m; None => panic("the owner did not sign the new member") }
+    lw_must(person.role == "member" && moved_device_for(signed, sub, newcomer.app_id).is_some(), "the owner signs the requesting device into the member role")
+    lw_must(pt_ok(pt_answer(fresh, 987)), "the approval reaches the app")
+    if station_late {
+      lw_must(!pair_jtrue(b6b1_me(fresh), "confirmed"), "the app is still out while the station refuses")
+    }
+    caught_up[0] = true
+    let data = "{\"workspace\":\"" + LW_WS + "\",\"head\":\"" + lw_hash(chain[1]) + "\"}"
+    let _ = fresh.events.apply_sse_batch([wire::Event::{ id: None, name: "lock", data: data }])
+    pt_settle(rt)
+    let view = pt_topic(fresh, "lock", LW_WS)
+    let me = base_codec::json_get(view, "me").unwrap_or(base_codec::json_null())
+    lw_must(pair_jtrue(me, "confirmed") && !pair_jtrue(me, "waiting"), "the station admits the app on the signed member statement")
+    let roster : Array[String] = []
+    for member in vj_arr(base_codec::json_get(view, "members")) {
+      roster.push(pair_jstr(member, "sub").unwrap_or(""))
+    }
+    lw_must(roster.contains(sub) && roster.contains("u-alice") && roster.contains("r2") && peers.length() == 1, "the admitted app reads the full member list without a new pairing try")
+  }
 }

@@ -258,3 +258,39 @@ test "b6b2b pair: only a wrong code consumes a try and a pending biometric promp
   lw_must(pt_ok(pt_answer(w.fresh, 964)) && w.fresh.personal_standing() == "member", "the same code signs the device in")
   lw_must(trusted_host.asked.length() == 3 && fresh_host.asked.length() == 0, "only the approving device asks for confirmation")
 }
+
+// lock-pair.test.ts:663 and :709. The code proof belongs to the two named endpoints.
+test "pair: a wrong code can be retried, but the right code for another endpoint signs nothing" {
+  for matched in [true, false] {
+    let keys = pt_keys()
+    let w = pt_world("b6b2b-pair-code-endpoints-" + matched.to_string(), "u-alice", "alice@example.com", "owner", [pt_genesis(keys, PT_WS, [])], keys)
+    let expected_peer = lw_pub_hex(if matched { keys.a1_base } else { keys.a2_base })
+    let requester = lw_pub_hex(keys.n_base)
+    let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
+    w.fresh.set_pair_host(PairHost::new(host.credential_k, fn(id, _, reply) -> Unit {
+      if id != expected_peer {
+        reply(Err("not reached"))
+        return
+      }
+      let (_, _, here, there) = pt_link(w.rt, 1)
+      w.trusted.pair_serve(requester, there)
+      reply(Ok(here))
+    }))
+    pt_call(w.fresh, 962, "lock.pair", pt_ws_param(PT_WS))
+    pt_settle(w.rt)
+    lw_must(pt_ok(pt_answer(w.fresh, 962)) && pt_pair_state(w.fresh, PT_WS) == "code", "the line shows a code")
+    let right = pt_code(w.trusted)
+    let wrong = if right == "222222" { "333333" } else { "222222" }
+    pt_call(w.fresh, 963, "lock.pairCode", pt_code_param(PT_WS, if matched { wrong } else { right }))
+    w.rt.advance(PAIR_LATE_CODE_MS)
+    pt_settle(w.rt)
+    lw_must(pt_err(pt_answer(w.fresh, 963)) == "pair_wrong" && pt_pair_field(w.fresh, PT_WS, "left") == (pair::pair_tries() - 1).to_string(), "one try is consumed and the wrong proof signs nothing")
+    lw_must(w.t_cloud.asked.length() == 0 && pt_signed_in(w).is_none(), "the rejected proof makes no cloud or lock change")
+    if matched {
+      pt_call(w.fresh, 964, "lock.pairCode", pt_code_param(PT_WS, right))
+      pt_commit(w)
+      pt_new_reads(w)
+      lw_must(pt_ok(pt_answer(w.fresh, 964)) && pt_signed_in(w).is_some(), "on the original line, the actual code signs in this device")
+    }
+  }
+}

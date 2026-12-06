@@ -163,3 +163,56 @@ test "b6b2b own for all: a signed workspace approval lineage puts both devices o
   }
   lw_must(w.s1.count("POST /lock/person") >= 1 && w.s2.count("POST /lock/person") >= 1, "both stations receive the personal log")
 }
+
+// lock-own-for-all.test.ts:654. Only a recent station's silence can hold a quiet begin back.
+test "b6b2b own for all: a recent station's refusal releases quiet creation, an old station's silence does not block it" {
+  let w = pr_world("b6b2b-own-recent-station", lw_seed(401), true)
+  w.h.id = None
+  let old = PrStation::new(w.rt)
+  let old_id = mv_st2()
+  w.rt.advance(20 * 86400000)
+  w.rt.advance(20 * 86400000)
+  let now = (w.rt.now() / 1000L).to_string()
+  let roster = "{\"id\":\"" + LW_WS + "\",\"name\":\"Team\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"last_seen\":" + now + "},{\"id\":\"" + LW_ST2 + "\",\"last_seen\":" + now + "},{\"id\":\"" + old_id + "\",\"last_seen\":0}]}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(roster), base_codec::json_int64(w.rt.now())])
+  w.core.attach_station_transport(LW_WS + "/" + old_id, old.transport())
+  let keys = lw_keys()
+  let desktop = lw_pub_hex(keys.a1_base)
+  let phone = lw_pub_hex(lw_seed(29))
+  let (first, signer) = if desktop < phone { (desktop, keys.a1_sign) } else { (phone, keys.a2_sign) }
+  let _ = w.core.set_device_identity(first, Some(ed25519_key_id(signer)))
+  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(mesh::ed25519_sign(signer, words).1) }))
+  let chain = [lw_genesis(keys, LW_WS)]
+  let current = rd_chain_answer(chain)
+  let devices = "{\"devices\":[{\"sub\":\"u-alice\",\"device\":\"" + first + "\",\"last_seen\":" + now + "}]}"
+  for station in [w.s1, w.s2, old] {
+    station.routes.set("GET /lock?after=0", (200, current))
+    station.routes.set("GET /lock/devices", (200, devices))
+    station.routes.set("POST /lock", (200, "{}"))
+  }
+  w.s1.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  for station in [w.s1, w.s2, old] {
+    station.routes.set("POST /lock/person", (200, "{}"))
+  }
+  match w.core.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = b6b1_me(w.core)
+  let _ = w.read()
+  w.rt.advance(LOCK_OTHERS_MS + 10)
+  pt_settle(w.rt)
+  lw_must(w.s2.count("GET /lock/person") > 0 && old.count("GET /lock/person") > 0, "the core has asked both silent stations")
+  lw_must(w.h.id.is_none() && w.cloud.waiting() == 0 && w.core.personal_standing() == "none", "no key or genesis is made before the recent station answers: key " + w.h.id.is_some().to_string() + ", cloud " + w.cloud.waiting().to_string() + ", standing " + w.core.personal_standing() + ", answered " + w.core.personal_answered().to_string())
+  w.s2.routes.set("GET /lock/person", (409, "{\"code\":\"lock_unconfirmed\"}"))
+  w.s2.answer("GET /lock/person", 409, "{\"code\":\"lock_unconfirmed\"}")
+  let next = w.read()
+  w.rt.advance(LOCK_TAKEN_MS + 10)
+  pt_settle(w.rt)
+  let read = pr_read_of(next[0])
+  lw_must(w.core.personal_answered() && read.heard_none, "the recent refusal is counted while the old station is silent: answered " + w.core.personal_answered().to_string() + ", heard none " + read.heard_none.to_string())
+  lw_must(w.cloud.waiting() == 1 && w.cloud.asked[0].2 == PERSONAL_LOCK_PATH, "the recent station's refusal suffices while the 40-day-old station remains silent: " + w.cloud.waiting().to_string() + " pending requests")
+  let _ = ol_cloud_takes(w, 12)
+  pt_settle(w.rt)
+  lw_must(w.core.personal_standing() == "member" && w.h.asked.length() == 0, "only now is the signed personal genesis pinned, with nobody asked")
+}

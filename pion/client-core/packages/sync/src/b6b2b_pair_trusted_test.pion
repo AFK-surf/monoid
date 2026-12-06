@@ -103,20 +103,49 @@ test "pair: a verified workspace may show a code while another workspace's lock 
       hint(PT_WS, new_first)
     }
     w.rt.advance(2000)
-    let (_, wire, phone, trusted) = pt_link(w.rt, 1)
-    let caller = lw_pub_hex(keys.n_base)
-    w.trusted.pair_serve(caller, trusted)
-    let creds : Array[base_codec::Json] = []
-    for ws in [PT_WS, PT_WS2] {
-      creds.push(base_codec::json_obj([
-        ("ws", base_codec::json_str(ws)),
-        ("credential", base_codec::json_str(pt_jwt(keys.cloud, ws, caller, "u-alice", "alice@example.com", 4000000000.0))),
+    let (wire, close) = if variant == "first read ready" {
+      w.fresh.membership.set_role(PT_WS2, "owner")
+      match w.fresh.apply_lock_chain_for_workspace(PT_WS, [first, new_first], lw_hash(first)) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+      match w.fresh.apply_lock_chain_for_workspace(PT_WS2, [second, new_second], lw_hash(second)) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+      let lines : Array[(PtEnd, PairDuplex)] = []
+      let cred = match w.fresh.pair.host { Some(h) => h.credential_k; None => panic("no pairing host") }
+      w.fresh.set_pair_host(PairHost::new(cred, fn(id, _, reply) -> Unit {
+        if id != alternate_base {
+          reply(Err("not reached"))
+          return
+        }
+        let (_, remote, phone, trusted) = pt_link(w.rt, 1)
+        lines.push((remote, phone))
+        w.trusted.pair_serve(lw_pub_hex(keys.n_base), trusted)
+        reply(Ok(phone))
+      }))
+      pt_call(w.fresh, 994, "lock.pair", pt_ws_param(PT_WS))
+      pt_settle(w.rt)
+      lw_must(pt_ok(pt_answer(w.fresh, 994)) && lines.length() == 1, "the new device starts one public pairing attempt")
+      (lines[0].0, lines[0].1.close_fn)
+    } else {
+      let (_, remote, phone, trusted) = pt_link(w.rt, 1)
+      let caller = lw_pub_hex(keys.n_base)
+      w.trusted.pair_serve(caller, trusted)
+      let creds : Array[base_codec::Json] = []
+      for ws in [PT_WS, PT_WS2] {
+        creds.push(base_codec::json_obj([
+          ("ws", base_codec::json_str(ws)),
+          ("credential", base_codec::json_str(pt_jwt(keys.cloud, ws, caller, "u-alice", "alice@example.com", 4000000000.0))),
+        ]))
+      }
+      phone.send(base_codec::json_obj([
+        ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)), ("kind", base_codec::json_str("app")),
+        ("workspaces", base_codec::json_arr(creds)), ("sign_key", base_codec::json_str(ed25519_key_id(keys.n_sign))),
       ]))
+      (remote, phone.close_fn)
     }
-    phone.send(base_codec::json_obj([
-      ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)), ("kind", base_codec::json_str("app")),
-      ("workspaces", base_codec::json_arr(creds)), ("sign_key", base_codec::json_str(ed25519_key_id(keys.n_sign))),
-    ]))
     pt_settle(w.rt)
     let pending = if variant == "already ready" { 0 } else { 2 }
     lw_must(w.t_cloud.waiting() == pending, variant + ": only the needed reads are issued")
@@ -137,7 +166,21 @@ test "pair: a verified workspace may show a code while another workspace's lock 
     let frame = b6b1_json_line(wire.sent[0])
     lw_must(pair_jstr(frame, "t") == Some("code") && pt_js(frame, "workspaces") == "[\"" + expected + "\"]", variant + ": the code covers only the ready workspace")
     lw_must(pt_pairing(w.trusted).length() == 1, "the trusted device presents one prompt")
-    phone.close()
+    if variant == "first read ready" {
+      pt_call(w.fresh, 993, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+      pt_settle(w.rt)
+      lw_must(w.t_cloud.asked.length() == 3 && w.t_cloud.asked[2].1 == "POST" && w.t_cloud.asked[2].2.ends_with(PT_WS + "/lock"), "only the ready workspace writes to the cloud while the other read is pending")
+      let posted = lw_posted_entries(w.t_cloud.asked[2].3)
+      lw_must(posted.length() == 1 && form_str(posted[0], "kind") == Some("device"), "exactly one device entry is signed")
+      (w.t_cloud.held[2])(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+      pt_settle(w.rt)
+      w.t_station.reply(200, "{\"head\":{\"seq\":2,\"hash\":\"" + lw_hash(posted[0]) + "\"}}")
+      pt_settle(w.rt)
+      pt_new_reads(w)
+      lw_must(pt_ok(pt_answer(w.fresh, 993)) && pt_signed_in(w).is_some(), "the correct code signs in before the second read lands")
+      w.t_cloud.reply(200, r5_chain_reply(second, new_second))
+    }
+    close()
   }
 }
 
