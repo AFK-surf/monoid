@@ -3320,9 +3320,10 @@ jobs:
             time "$PIONC" fmt --check pion/client-core
             # Give the unit suites one dependency graph. The checkout keeps core_runtime
             # standalone for its C bridge, which calls the standalone initializer symbol.
-            test_root="$(mktemp -d "$RUNNER_TEMP/client-core-tests.XXXXXX")"
+            # Keep native test sources at the same paths across hosted runners for the CAS.
+            test_root="$RUNNER_TEMP/client-core-tests"
+            mkdir -p "$test_root/pion"
             trap 'rm -rf "$test_root"' EXIT
-            mkdir "$test_root/pion"
             cp -a pion/{base,client-core,rules} "$test_root/pion/"
             awk '
               { print }
