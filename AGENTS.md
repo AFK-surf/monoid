@@ -22,6 +22,7 @@ monoid (also built as still.fail, the same code under its other name: `client/i1
 
 - Update any `AGENTS.md` made untrue by a change in the same change. `scripts/check.sh` rejects missing paths.
 - Put unchecked owner rules and non-obvious pitfalls in the narrowest directory's `AGENTS.md`, once, concisely. Do not repeat code or comments. State the rule and its reason without attribution or date annotations.
+- An `AGENTS.md` holds rules only: never an inventory of files or functions, test counts, a build status, a list of gaps or a wave's progress (what a source does goes in its own head comment). Every rules file a session touches is handed to its agent, so each stays within 16 KB (`scripts/agents-paths.ts`; files from before may only shrink).
 - Pair every new directory `AGENTS.md` with a one-line `CLAUDE.md` containing `@AGENTS.md`.
 
 ## Changes, checks and CI
