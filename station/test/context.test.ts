@@ -285,6 +285,10 @@ test("an Antigravity CLI chat's cache is taken to be over an hour after its last
   r.edit((raw) => { raw.agyColdAfterHour = true; });
   assert.equal(goesAfresh(r.hub, key, Date.now()), true, "set to: woken past the hour, it starts afresh whatever the threshold");
   assert.equal(goesAfresh(r.hub, key, at + 30 * 60_000), false, "within the hour it goes on");
+  r.edit((raw) => { raw.afreshWhenCold = false; });
+  assert.equal(goesAfresh(r.hub, key, Date.now()), true, "its own switch alone, Claude Code's off: it starts afresh");
+  r.store.db.prepare("UPDATE sessions SET afresh = 0 WHERE key = ?").run(key);
+  assert.equal(goesAfresh(r.hub, key, Date.now()), false, "its chat chose to go on: it goes on");
   await r.close();
 });
 

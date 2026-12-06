@@ -448,7 +448,9 @@ pub fn cache_cold(agents : base_codec::Json, now : Double, station : Bool, thres
       continue
     }
     let above = threshold_for(br_str(session, "runtime"), ms, threshold)
-    if !cold_worth(match count { Some(c) => c; None => 0.0 }, cost, above, chosen, station) {
+    // (`cache-policy.ts` `stationAfresh`: an Antigravity CLI chat's hour by its own switch)
+    let on = if br_str(session, "runtime") == Some("agy") && ms == AGY_CACHE_MS { agy_hour } else { station }
+    if !cold_worth(match count { Some(c) => c; None => 0.0 }, cost, above, chosen, on) {
       continue
     }
     if at + ms > now {
@@ -458,7 +460,7 @@ pub fn cache_cold(agents : base_codec::Json, now : Double, station : Bool, thres
       }
       continue
     }
-    let afresh = cold_afresh(chosen, station, above, cost)
+    let afresh = cold_afresh(chosen, on, above, cost)
     let bigger = match cold {
       None => true
       Some((_, c, _, _)) => (match count { Some(x) => x; None => 0.0 }) > (match c { Some(x) => x; None => 0.0 })
