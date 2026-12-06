@@ -20,6 +20,7 @@
 // by field beside what the owner's phone was sent (`PHONE_STATIONS`).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { clientMetrics } from "../src/views/admin-client-metrics.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import type { Ty } from "../src/conform.ts";
 import { shapeOf } from "../src/present.ts";
@@ -107,6 +108,7 @@ const NOT_MEASURED: Record<string, string> = {
   notify: UNBOUNDED, prefs: UNBOUNDED, doing: UNBOUNDED, adbShare: UNBOUNDED, rigs: UNBOUNDED, downloads: UNBOUNDED, driveTransfers: UNBOUNDED, lockPrompts: UNBOUNDED,
   admin: "still.fail's operators' console, not the app's", adminList: "still.fail's operators' console, not the app's", adminItem: "still.fail's operators' console, not the app's",
   adminHubLoad: "operator console only, one range with fixed chart buckets",
+  adminClientMetrics: "operator console only, capped dimensions and one fixed range, measured below",
   adminOverview: "still.fail's operators' console, not the app's", adminRelays: "still.fail's operators' console, not the app's",
   screenCard: "eight fields of one screen (screens.ts screenCard)", terminalCard: "six fields of one terminal (terminals.ts terminalCard)", imageNear: "the two pictures beside one, at most (placed.ts near)",
   stationDiag: "fourteen fields of one offline station's local diagnostics, capped at 2 hops, 8 addresses and 12 ways (< 2 KB: views/views.ts stationDiagView)",
@@ -887,4 +889,28 @@ test("every topic of the core is measured or says why not", () => {
   }
   for (const name of [...asked, ...Object.keys(NOT_MEASURED)]) if (!(name in TOPICS)) faults.push(`${name}: no topic of the core`);
   assert.deepEqual(faults, []);
+});
+
+
+test("a full client metrics week fits in the topic budget", () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const bins = (value: number) => Array<number>(168).fill(value);
+  const rows = (size: number, label: string, p95?: number) => Array.from({ length: size }, (_, i) => ({
+    name: i === 0 ? "other" : `${i}${label}`, samples: max, p95,
+  }));
+  const week = {
+    start: 1_790_000_000, step: 3600, empty: false,
+    series: {
+      first_page: bins(20_001), chat_open: bins(20_001), chat_send: bins(20_001), mesh_connect: bins(20_001),
+      mesh_speed: bins(100_000_001), hang_windows: bins(max), bar_slow: bins(max), connect_attempts: bins(max),
+    },
+    dims: {
+      platform: rows(7, "unknown"), version: rows(11, "a".repeat(30)), error_source: rows(8, "watchdog_hang"),
+      via: rows(13, "a".repeat(62), 100_000_001), network: rows(13, "𠮷".repeat(62), 100_000_001),
+    },
+  };
+  const value = clientMetrics({ week }, "week", 0);
+  const bytes = Buffer.byteLength(JSON.stringify({ kind: "sub", id: 1, ok: value }));
+  assert.ok(bytes < 28 * 1024, `${bytes} bytes`);
+  if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`adminClientMetrics: ${bytes} bytes`);
 });
