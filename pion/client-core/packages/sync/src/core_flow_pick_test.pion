@@ -369,3 +369,39 @@ test "core-flows: forgetting one configuration preserves the star and counts tha
   let again = present::cj_arr(ch_pick(core, 10, addr, "new"), "combos")
   ch_must(again.length() == 2 && ch_s(again[0], "effort") == "medium" && ch_s(again[1], "effort") == "high", "reusing the forgotten configuration starts its count again")
 }
+
+test "core-flows: a chat on a capable station can change runtime and model together" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  ch_session(core)
+  let of_name = "session:s-1"
+  let before = ch_pick(core, 1, ch_st("st1"), of_name)
+  ch_must(ch_text(before, ["runtimeFixed"]) == "false" && ch_text(before, ["efforts"]).contains("high"), "a switchable chat still offers its current runtime's effort choices")
+  let _ = ch_ok(core, 2, "pick.set", flow_pick_params(of_name, ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\""))
+  let draft = ch_pick(core, 3, ch_st("st1"), of_name)
+  ch_must(ch_text(draft, ["draft", "runtime"]) == "codex", "the draft switches to Codex")
+  let _ = ch_call(core, 4, "pick.save", flow_pick_params(of_name))
+  let _ = rt.run_ready()
+  let body = station.body_of("POST", "/sessions/s-1/settings")
+  ch_must(body.contains("\"runtime\":\"codex\"") && body.contains("\"model\":\"gpt-6-astra\"") &&
+    body.contains("\"effort\":null") && body.contains("\"profile\":null"), "the write switches the runtime, model and inherited choices: " + body)
+}
+
+test "core-flows: making a board chat consumes only that draft's model binding" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let board = "board:new:board-1-1"
+  let base_model = ",\"model\":\"claude-sonnet-5-5\",\"runtime\":\"claude\""
+  let _ = ch_ok(core, 1, "pick.save", flow_pick_params("new", base_model))
+  ch_must(ch_text(ch_pick(core, 2, ch_st("st1"), board), ["value", "model"]) == "claude-sonnet-5-5", "a new board draft starts with the station's choice")
+  let _ = ch_ok(core, 3, "pick.save", flow_pick_params(board, ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":\"medium\""))
+  ch_must(ch_text(ch_pick(core, 4, ch_st("st1"), "new"), ["value", "model"]) == "claude-sonnet-5-5", "the board leaves the ordinary choice alone")
+  let _ = ch_ok(core, 5, "newChat.create", flow_pick_params(board, ",\"key\":\"new:board-1-1\""))
+  let _ = rt.run_ready()
+  let body = station.body_of("POST", "/sessions")
+  ch_must(body.contains("\"model\":\"gpt-6-astra\"") && body.contains("\"runtime\":\"codex\"") && body.contains("\"effort\":\"medium\""),
+    "create uses the board draft's model and effort: " + body)
+  ch_must(ch_text(ch_pick(core, 6, ch_st("st1"), board), ["value", "model"]) == "claude-sonnet-5-5", "the made draft releases its choice")
+}

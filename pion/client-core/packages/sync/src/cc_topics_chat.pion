@@ -242,6 +242,10 @@ fn ClientCore::answer_chat_view(
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
   }
+  match retired_station_error(self.lang, st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
   let th_opt : Option[Int] = match topic.param("thread") {
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None

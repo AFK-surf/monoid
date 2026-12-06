@@ -20,6 +20,10 @@ fn ClientCore::canonical_write_station(
   self : ClientCore,
   raw_station : String,
 ) -> Result[String, protocol::CoreError] {
+  match retired_station_error(self.lang, raw_station) {
+    Some(e) => return Err(e)
+    None => ()
+  }
   if raw_station.length() == 0 || self.membership.is_ambiguous_bare_station(raw_station) {
     return Err(self.gate_err())
   }
