@@ -21,6 +21,8 @@ let MOVE_SIZED_TRANSCRIPTS : Int = 64
 // handover.ts FLOOR_MIN (20 GiB) and FLOOR_SHARE (10%): reminder floor, not a hard limit.
 let MOVE_FLOOR_MIN : Double = 21474836480.0
 let MOVE_FLOOR_SHARE : Double = 0.1
+// chats.ts HISTORY_ASK_BYTES (1 GiB): threshold above which station_move asks whether to carry execution history.
+pub let HISTORY_ASK_BYTES : Double = 1073741824.0
 
 fn sizes_log_path(data : String) -> String { data + "/move/sizes.log" }
 
@@ -427,6 +429,73 @@ fn MoveSizes::settle(
   cancelled : Option[() -> Bool] = None,
 ) -> Unit {
   self.run_pass(db_path, false, false, log_warn, cancelled)
+}
+
+fn gb_tenths(bytes : Double) -> String {
+  let t = ((bytes / 1073741824.0) * 10.0 + 0.5).to_int64()
+  (t / 10L).to_string() + "." + (t % 10L).to_string() + " GB"
+}
+
+// Refreshes stamps for workspace-authorized `keys` from SQLite (`sizes.ts` `historyOf`).
+fn MoveSizes::seed_keys_from_db(self : MoveSizes, db_path : String, home : String, ws : String, keys : Array[String]) -> Array[String] {
+  let matched : Array[String] = []
+  if keys.length() == 0 { return matched }
+  let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(_) => return matched }
+  let arr : Array[base_codec::Json] = []
+  for k in keys { arr.push(base_codec::json_str(k)) }
+  let rows = db.all("SELECT key, last_active_at, archived_at FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND COALESCE(ws, ?2) = ?3", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))), base_codec::json_str(home), base_codec::json_str(ws)]).unwrap_or([])
+  let jobs = station_store::jobs_mark_of(db, keys).unwrap_or(Map::new())
+  db.close()
+  for r in rows {
+    let key = match sql_db::row_val(r, "key") { Str(k) => k; _ => continue }
+    let st = move_stamp_of(row_i64_opt_j(r, "last_active_at").unwrap_or(0L), row_i64_opt_j(r, "archived_at"), jobs.get(key))
+    self.seen(key, [(key, st)])
+    matched.push(key)
+  }
+  matched
+}
+
+// Total transcript bytes of workspace-authorized `keys` (`sizes.ts` `historyOf`).
+// When `fresh == true`, measures authorized keys directly via `measure_keys_raw` without relying on mutable `stale` flags.
+fn MoveSizes::history_of(self : MoveSizes, db_path : String, home : String, ws : String, keys : Array[String], fresh : Bool = false) -> Option[Double] {
+  if keys.length() == 0 { return None }
+  let matched = self.seed_keys_from_db(db_path, home, ws, keys)
+  if matched.length() == 0 { return None }
+  if fresh {
+    let measured = match measure_keys_raw(self.data, db_path, matched) { Ok(xs) => xs; Err(_) => return None }
+    let mut sum = 0.0
+    let mut any = false
+    for x in measured {
+      if !matched.contains(jstr(x, "key")) { continue }
+      match jget(x, "transcriptBytes") { Num(tb, _) => { sum += tb; any = true }; _ => () }
+    }
+    return if any { Some(sum) } else { None }
+  }
+  let mut needs_settle = false
+  let m0 = self.state.lock()
+  for k in matched { if m0.contains("s:" + k) || !m0.contains("l:" + k) { needs_settle = true; break } }
+  self.state.unlock()
+  if needs_settle { self.settle(db_path) }
+  let m = self.state.lock()
+  let mut sum = 0.0
+  let mut any = false
+  for k in matched {
+    match m.get("l:" + k) {
+      Some(raw) => match parse_size_line(raw) { Some(j) => match jget(j, "transcriptBytes") { Num(tb, _) => { sum += tb; any = true }; _ => () }; None => () }
+      None => ()
+    }
+  }
+  self.state.unlock()
+  if any { Some(sum) } else { None }
+}
+
+// Whether moving `keys` in workspace `ws` is refused (`chats.ts` `historyAsked`); fails closed on `history == "without"`.
+pub fn history_asked(sizes : MoveSizes, db_path : String, home : String, ws : String, keys : Array[String], label : String, most : Double, ask_history : Bool, history : String, lang : Words, fresh : Bool = false) -> Option[String] {
+  if history == "without" { return Some("moving a chat without its execution history (history: \"without\") is not supported on this station yet: pass history: \"with\" to move it with its history") }
+  if !ask_history || history == "with" { return None }
+  let bytes = match sizes.history_of(db_path, home, ws, keys, fresh=fresh) { Some(b) => b; None => return None }
+  if bytes <= most { return None }
+  Some(lang.tr("station.move.askHistory", [("chat", label), ("size", gb_tenths(bytes))]))
 }
 
 fn MoveSizes::places_of(self : MoveSizes, id : String) -> Array[base_codec::Json] {

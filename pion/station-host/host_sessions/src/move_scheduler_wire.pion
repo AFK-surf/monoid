@@ -137,6 +137,8 @@ fn MoveHandle::run_scheduled_go(
   with_needs : Bool,
   arrive_stopped : Bool,
   wait_done : Option[Channel[String]],
+  ask_history : Bool = false,
+  history : String = "",
 ) -> Unit {
   let (_, home) = here_of(plane)
   let whole = item == ""
@@ -202,6 +204,10 @@ fn MoveHandle::run_scheduled_go(
       },
       fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
         movable(data, home, ws, it.id)?
+        match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, [it.id], it.id, host_upkeep::HISTORY_ASK_BYTES, ask_history, history, lang, fresh=true) {
+          Some(msg) => return Err(msg)
+          None => ()
+        }
         self.ensure_chat_vaults(w, data, plane, dst, ws, it.id, eff_with_needs, extra_done)?
         let l = if eff_with_needs { self.lend_needs(w, data, plane, home, ws, dst, it.id)? } else { host_upkeep::ChatLend::{ names: [], fresh: [], added: [] } }
         let stopped_for = if eff_with_needs { "" } else { self.waits_there(w, data, plane, home, ws, dst, it.id, arrive_stopped)? }
