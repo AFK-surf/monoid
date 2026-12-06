@@ -3,7 +3,9 @@
 // request interrupted as its fiber is): a request runs in a task of its own, so interrupting that task lets go of what
 // it holds at once (the mesh's stream reset, the shell's call given up), and whatever it answers after is not taken.
 
+import "base_codec"
 import "effect"
+import "mesh"
 
 /// How long a JSON answer may be silent, before its head and between its pieces (`requests.ts` `JSON_IDLE_MS`).
 pub let JSON_IDLE_MS : Int = 60000
@@ -210,4 +212,28 @@ fn read_json_reply_k(
     },
     json=true, may=may,
   )
+}
+
+let HUB_WAKE_FORBIDDEN : String = "station_wake_forbidden"
+
+fn hub_wake_refusal(e : effect::EffectError) -> Option[mesh::MeshError] {
+  match mesh::mesh_error_of(e) {
+    Some(refusal) if refusal.cause == HUB_WAKE_FORBIDDEN && refusal.code == "forbidden" => Some(refusal)
+    _ => None
+  }
+}
+
+/// Apply existing HTTP refusal policy after the Hub transport fails, including rollback of queued writes.
+fn station_http_outcome(ex : effect::Exit[HttpReply]) -> effect::Exit[HttpReply] {
+  if let effect::Exit::Failed(e) = ex {
+    if let Some(refusal) = hub_wake_refusal(e) {
+      return effect::Exit::Succeeded(HttpReply::{
+        status: 403, headers: [("content-type", "application/json")],
+        body: base_codec::json_stringify(base_codec::json_obj([
+          ("code", base_codec::json_str(refusal.code)), ("error", base_codec::json_str(refusal.message)),
+        ])).to_bytes(),
+      })
+    }
+  }
+  ex
 }

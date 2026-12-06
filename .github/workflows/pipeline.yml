@@ -32,7 +32,7 @@ env:
   GIT_HTTP_LOW_SPEED_LIMIT: '1024'
   GIT_HTTP_LOW_SPEED_TIME: '20'
   # The parts a branch consumes, split between GitHub Linux and the Apple runners.
-  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
+  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 pdf-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
   BRANCH_WIN_READER: pion-reader:win32-x64 station-pion:win32-x64
   # Windows on ARM64's station, cross-built on Linux (aarch64-pc-windows-gnullvm, zig's aarch64-windows-gnu) as x64's
   # is, its readers too: a branch that changes the station builds it all, for station-win-arm64 to run on that machine.
@@ -357,7 +357,16 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-rescue-
             check-rust-ubuntu-24.04-rescue-
-      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
+      - if: contains(matrix.parts, 'pdf-wasm:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-pdf-wasm-${{ hashFiles('client/pdf-wasm/Cargo.lock') }}
+          restore-keys: |
+            native-cargo-reg-v2-pdf-wasm-
+      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'pdf-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
         uses: actions/cache@v4
         with:
           path: |
@@ -1415,6 +1424,7 @@ jobs:
           - { crate: screen-linux, dir: station/native/screen-linux }
           - { crate: mesh-transport, dir: libs/mesh-transport }
           - { crate: client, dir: client }
+          - { crate: pdf-wasm, dir: client/pdf-wasm }
     env:
       STILLFAIL_CHECK_PART: rust
       STILLFAIL_RUST_CRATE: ${{ matrix.crate }}
@@ -1505,6 +1515,11 @@ jobs:
           if touches '^pion/app/(scripts/(ios-bundle\.sh|ios-product-test\.(sh|m))|native/apple_product\.h|ios/)'; then
             if bash pion/app/scripts/ios-product-test.sh > "$RUNNER_TEMP/ios-product.log" 2>&1; then echo "· iOS product identity … ok"
             else echo "· iOS product identity … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/ios-product.log"; status=1; fi
+          fi
+          # (macOS/iOS memory runaway trace summary & state machine: pure Foundation + ASan/UBSan)
+          if touches '^pion/app/packages/stillfail_host/native/stillfail_reports_apple(_test)?\.m$'; then
+            if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -framework Foundation pion/app/packages/stillfail_host/native/stillfail_reports_apple_test.m -o "$RUNNER_TEMP/stillfail_reports_apple_test" > "$RUNNER_TEMP/apple-reports.log" 2>&1 && "$RUNNER_TEMP/stillfail_reports_apple_test" >> "$RUNNER_TEMP/apple-reports.log" 2>&1; then echo "· Apple memory runaway reports test … ok"
+            else echo "· Apple memory runaway reports test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-reports.log"; status=1; fi
           fi
           exit $status
 
@@ -1780,7 +1795,7 @@ jobs:
           set -eu
           (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline > /dev/null) & deps=$!
           "$PIONC" fetch pion/app > /dev/null
-          PION_NO_WASM_OPT=1 STILLFAIL_WEB_JS_MINIFY=0 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
+          PION_NO_WASM_OPT=1 STILLFAIL_WEB_JS_MINIFY=0 STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
           wait "$deps"
       - name: Cold start (the real core, the pure-Pion web app) to the sign-in page
         run: node pion/app/scripts/cold-start-web.mjs "$RUNNER_TEMP/web"
@@ -2175,8 +2190,8 @@ jobs:
   # pion/app/TOOLCHAIN, binaryen's wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets reading the
   # Pion asset packages; zero MoonBit/pnpm).
   mbui-web:
-    needs: [plan]
-    if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true') || needs.plan.outputs.release_smoke == 'true') }}
+    needs: [plan, natives]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true') || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -2187,12 +2202,17 @@ jobs:
         with:
           sparse-checkout: |
             .github/actions/node
+            .github/actions/natives
+            scripts/native.ts
+            scripts/download-artifact.sh
+            client/pdf-wasm
             pion/ui
             pion/app
             pion/client-core
             pion/base
             pion/rules
       - uses: ./.github/actions/node
+      - uses: ./.github/actions/natives
       - id: pin
         run: |
           sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
@@ -2303,6 +2323,7 @@ jobs:
       - run: |
           set -eu
           node pion/app/scripts/test-stillfail-web.mjs web/public/mbui
+          PDF_WASM_PATH=web/public/mbui/pdf-worker.wasm node --test pion/app/scripts/test-pdf-web.mjs
           wasm=web/public/mbui/stillfail_web.wasm
           size=$(stat -c %s "$wasm")
           ( cd web/public/mbui && for f in stillfail_web.wasm *.js *.mjs; do

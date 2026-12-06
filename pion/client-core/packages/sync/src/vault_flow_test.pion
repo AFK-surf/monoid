@@ -36,6 +36,8 @@ struct VtStation {
   mut hold : Bool
   mut hold_request : Option[String]
   mut hold_before_request : Option[String]
+  mut device_registration : Option[base_codec::Json]
+  mut keep_device_registration : Bool
   silent_requests : Array[String]
   // (a plain item's read answered 2xx with no item; an item's write or copy answered 2xx with no item, or with one
   // missing its ciphertext and signature)
@@ -78,6 +80,8 @@ fn VtStation::new() -> VtStation {
     hold: false,
     hold_request: None,
     hold_before_request: None,
+    device_registration: None,
+    keep_device_registration: false,
     silent_requests: [],
     plain_no_item: false,
     items_no_receipt: false,
@@ -130,6 +134,10 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
   let path = match p.index_of("?") {
     i if i >= 0 => p.slice(0, i)
     _ => p
+  }
+  if self.keep_device_registration && path == "/lock/device-keys" {
+    if m == "PUT" { self.device_registration = Some(body) }
+    if m == "DELETE" { self.device_registration = None }
   }
   let route = match self.routes.get(m + " " + p) {
     Some(reply) => Some(reply)
