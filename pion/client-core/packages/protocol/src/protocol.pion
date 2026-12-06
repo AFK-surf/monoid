@@ -279,7 +279,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("q", ParamKind::PStr, ParamHow::HReq),
     ])
   }
-  if name == "chatRow" || name == "chatFeedback" {
+  if name == "chatRow" || name == "chatWatch" || name == "chatFeedback" {
     return Some([("station", req_s.0, req_s.1), ("session", req_s.0, req_s.1)])
   }
   if name == "stations" ||
@@ -297,6 +297,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   }
   if name == "station" {
     return Some([("scope", req_s.0, req_s.1), ("station", req_s.0, req_s.1)])
+  }
+  if name == "modelCache" {
+    return Some([("scope", req_s.0, req_s.1), ("span", req_s.0, req_s.1)])
   }
   if name == "stationPart" {
     return Some([
@@ -625,7 +628,7 @@ pub fn topic_station(t : Topic) -> Option[String] {
 /// Whether `t` is a view topic (`protocol.ts isView`).
 pub fn is_view(t : Topic) -> Bool {
   let n = t.name
-  n == "chats" || n == "chatRow" || n == "stations" || n == "station" || n == "stationPart" ||
+  n == "chats" || n == "chatRow" || n == "chatWatch" || n == "stations" || n == "station" || n == "stationPart" ||
   n == "profiles" || n == "profile" || n == "connects" || n == "connect" || n == "connectCandidates" ||
   n == "chat" || n == "history" || n == "agentCard" || n == "stationNet" || n == "stationDiag" ||
   n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatLetters" ||

@@ -61,6 +61,7 @@ const SPECS: Record<string, Spec> = {
   profiles: { fields: { items: items("key") } },
   // (a pool by its name: what one change of the accounts moves goes out as that pool's fields that moved)
   profilesOverview: { fields: { pools: items("title") } },
+  modelCache: { fields: { rows: items("key") } },
   // (each workspace's 待处理 by its chats: one coming, going or changing is that item alone, not the list again)
   workspaceMarks: { fields: { workspaces: { item: { fields: { items: { key: ["station", "thread", "session"] } } } } } },
   // (each bucket by its start timestamp and each station row by its address: tail-bucket updates send < 1 KB)

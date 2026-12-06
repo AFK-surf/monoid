@@ -215,13 +215,17 @@
         {
           "file": "pion/station/packages/reader_serve/src/reader_serve_test.pion",
           "test": "ts_ms, build_of, header_ci, and accepts_zstd"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-compress.test.ts",
+          "test": "blackbox HTTP: compress (zstd whole JSON negotiation, threshold, media bypass, and SSE stream)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "HTTP response zstd/gzip compression threshold negotiation, SSE stream compression, and incompressible media bypass"
+        "Streaming application/vnd.stillfail.batch-lines+json line-by-line zstd flush and cancel/error incomplete-frame trailer assertions"
       ],
-      "notes": "accepts_zstd negotiation tested in reader_serve_test.pion; full HTTP compression middleware suite not yet ported."
+      "notes": "Real member-door zstd compression negotiation (>=512B JSON compressed with content-encoding:zstd and no content-length, gzip-only/absent/small/image-png bypass, and live zstd SSE GET /events stream) verified on stillfail-station-pion in blackbox-http-compress.test.ts."
     },
     {
       "ts_file": "station/test/computer.test.ts",
@@ -342,13 +346,17 @@
         {
           "file": "pion/station-main/packages/station_cloud/src/control_plane_presence_test.pion",
           "test": "station_cloud: comma provider refuses control-plane frames when locked and admits when unlocked"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-control-plane.test.ts",
+          "test": "blackbox HTTP: still.fail control plane admits owner/viewer, enforces own-mark vs 403 mutations, and exposes online state"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "CLI enroll --provider control-plane handshake and HTTP admin API control-plane state exposure"
+        "CLI enroll --provider control-plane handshake, Comma provider presence/gateway routing, and multi-address presence error aggregation"
       ],
-      "notes": "Provider gating and lock enforcement for control-plane presence frames verified in station_cloud."
+      "notes": "Provider gating, lock enforcement for control-plane presence frames, and real-binary HTTP member-door control-plane online state & read-only viewer own-marks vs 403 mutation enforcement verified; CLI enroll --provider handshake remains partial."
     },
     {
       "ts_file": "station/test/copilot-door.test.ts",

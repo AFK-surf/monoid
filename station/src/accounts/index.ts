@@ -42,8 +42,8 @@ import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from ".
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import type { Store } from "../store/store.ts";
-import { hashPaceV2, paceView, paceViewV2, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
-import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type ProfileHoursReadRequest, type ProfileHoursReadResult, type QuotaHour, type SpeedQuarter, type SpendHour } from "../store/profile-hours.ts";
+import { cacheSees, hashPaceV2, paceView, paceViewV2, sameCacheBuckets, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
+import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type CacheBucket, type ProfileHoursReadRequest, type ProfileHoursReadResult, type QuotaHour, type SpeedQuarter, type SpendHour } from "../store/profile-hours.ts";
 import { joinPath } from "../ops/paths.ts";
 import { modelName } from "../ops/model-name.ts";
 import { titleOf } from "../read/views.ts";
@@ -3206,7 +3206,7 @@ export class Accounts {
     const config = this.settings();
     const serves = new Set(config.profiles.filter((p) => allowedIn(p, joined, home)).map((p) => p.id as string));
     const kept = this.#paceRead!;
-    return paceView(kept.v1Now, kept, (id) => serves.has(id));
+    return paceView(kept.v1Now, kept, (id) => serves.has(id), cacheSees(viewer));
   }
 
   #paceResponseFromCache(viewer?: Viewer, opts?: { v?: string; sinceRev?: string }): PaceView | PaceResponseV2 {
@@ -3235,6 +3235,8 @@ export class Accounts {
           profiles,
           ...(scope.current.speedHoursHash !== base.speedHoursHash ? { speedHours: scope.v2.speedHours } : {}),
           ...(scope.current.speedQuartersHash !== base.speedQuartersHash ? { speedQuarters: scope.v2.speedQuarters } : {}),
+          ...(scope.current.cacheHoursHash !== base.cacheHoursHash ? { cacheHours: scope.v2.cacheHours } : {}),
+          ...(scope.current.cacheQuartersHash !== base.cacheQuartersHash ? { cacheQuarters: scope.v2.cacheQuarters } : {}),
         };
       }
     }
@@ -3307,6 +3309,8 @@ export class Accounts {
         spendFullAt: now,
         spend: fetched.spend ?? [],
         speed: fetched.speed ?? [],
+        cacheHours: fetched.cacheHours ?? [],
+        cacheQuarters: fetched.cacheQuarters ?? [],
       };
       this.#paceDataVersion++;
       return;
@@ -3323,6 +3327,8 @@ export class Accounts {
     }
     let nextSpend = read.spend;
     let nextSpeed = read.speed;
+    let nextCacheHours = read.cacheHours;
+    let nextCacheQuarters = read.cacheQuarters;
     if (plan.nextMinute) {
       if (plan.full) {
         nextSpend = fetched.spend ?? [];
@@ -3331,19 +3337,27 @@ export class Accounts {
         const tailFrom = plan.readSpendFrom!;
         nextSpend = [...read.spend.filter((s) => s.hour >= plan.fromHour && s.hour < tailFrom), ...(fetched.spend ?? [])].sort(byProfileHour);
       }
+      // (the cache statistic's hours as the calls': the last two read again, those before as read)
+      nextCacheHours = plan.full ? fetched.cacheHours ?? []
+        : [...read.cacheHours.filter((c) => c.at >= plan.fromHour && c.at < plan.readSpendFrom!), ...(fetched.cacheHours ?? [])];
       nextSpeed = fetched.speed ?? [];
+      nextCacheQuarters = fetched.cacheQuarters ?? [];
       v1Updated = true;
     }
     const changed =
       plan.fromHour !== plan.prevFromHour ||
       !sameQuotaHours(read.quotas, nextQuotas) ||
       !sameSpendHours(read.spend, nextSpend) ||
-      !sameSpeedQuarters(read.speed, nextSpeed);
+      !sameSpeedQuarters(read.speed, nextSpeed) ||
+      !sameCacheBuckets(read.cacheHours, nextCacheHours) ||
+      !sameCacheBuckets(read.cacheQuarters, nextCacheQuarters);
     read.quotas = nextQuotas;
     read.quotaHour = plan.nowHour;
     if (plan.nextMinute) {
       read.spend = nextSpend;
       read.speed = nextSpeed;
+      read.cacheHours = nextCacheHours;
+      read.cacheQuarters = nextCacheQuarters;
       read.spendMinute = plan.minute;
       read.spendHour = plan.nowHour;
       if (plan.full) read.spendFullAt = now;
@@ -3366,6 +3380,8 @@ export class Accounts {
     if (plan.readQuotas) fetched.quotas = this.deps.store.profileQuotaHours(plan.fromHour);
     if (plan.readSpendFrom !== null) fetched.spend = this.deps.store.profileSpendHours(plan.readSpendFrom);
     if (plan.readSpeedFrom !== null) fetched.speed = this.deps.store.profileSpeedQuarters(plan.readSpeedFrom);
+    if (plan.readSpendFrom !== null) fetched.cacheHours = this.deps.store.profileCacheHours(plan.readSpendFrom);
+    if (plan.readSpeedFrom !== null) fetched.cacheQuarters = this.deps.store.profileCacheQuarters(plan.readSpeedFrom);
     this.#paceCommit(now, plan, fetched, []);
   }
 
@@ -3390,6 +3406,8 @@ export class Accounts {
         ...(plan.readQuotas ? { quotaFromHour: plan.fromHour } : {}),
         ...(plan.readSpendFrom !== null ? { spendFromHour: plan.readSpendFrom } : {}),
         ...(plan.readSpeedFrom !== null ? { speedFromQuarter: plan.readSpeedFrom } : {}),
+        ...(plan.readSpendFrom !== null ? { cacheFromHour: plan.readSpendFrom } : {}),
+        ...(plan.readSpeedFrom !== null ? { cacheFromQuarter: plan.readSpeedFrom } : {}),
       };
       const mutations: QuotaCacheMutation[] = [];
       this.#paceInFlightMutations = mutations;
@@ -3414,8 +3432,8 @@ export class Accounts {
     catalogVersion: number;
     servesSig: string;
     v2: PaceViewV2;
-    current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number };
-    history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number }>;
+    current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; cacheHoursHash: string; cacheQuartersHash: string; fromHour: number };
+    history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; cacheHoursHash: string; cacheQuartersHash: string; fromHour: number }>;
   } {
     const joined = viewer !== undefined && viewer.home === false ? viewer.workspace : null;
     const home = this.deps.workspaces?.()[0] ?? null;
@@ -3437,7 +3455,7 @@ export class Accounts {
     }
     const serves = new Set(serveIds);
     const kept = this.#paceRead!;
-    const v1 = paceView(kept.now, kept, (id) => serves.has(id));
+    const v1 = paceView(kept.now, kept, (id) => serves.has(id), cacheSees(viewer));
     const v2Base = paceViewV2(v1, "");
     const hashes = hashPaceV2(v2Base);
     const scopeHash = existing?.scopeHash ?? createHash("sha256").update(workspaceKey).digest("hex").slice(0, 8);
@@ -3447,6 +3465,8 @@ export class Accounts {
         cur.fromHour === v1.fromHour &&
         cur.speedHoursHash === hashes.speedHoursHash &&
         cur.speedQuartersHash === hashes.speedQuartersHash &&
+        cur.cacheHoursHash === hashes.cacheHoursHash &&
+        cur.cacheQuartersHash === hashes.cacheQuartersHash &&
         cur.profileHashes.size === hashes.profileHashes.size;
       if (contentSame) {
         for (const [id, hash] of hashes.profileHashes) {
@@ -3489,6 +3509,8 @@ export class Accounts {
     spendFullAt: number;
     spend: SpendHour[];
     speed: SpeedQuarter[];
+    cacheHours: CacheBucket[];
+    cacheQuarters: CacheBucket[];
   } | null = null;
   #paceBootEpoch = randomBytes(4).toString("hex");
   #paceDataVersion = 0;
@@ -3499,8 +3521,8 @@ export class Accounts {
     catalogVersion: number;
     servesSig: string;
     v2: PaceViewV2;
-    current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number };
-    history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number }>;
+    current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; cacheHoursHash: string; cacheQuartersHash: string; fromHour: number };
+    history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; cacheHoursHash: string; cacheQuartersHash: string; fromHour: number }>;
   }>();
   #paceRefreshInFlight: Promise<void> | null = null;
   #paceInFlightMutations: QuotaCacheMutation[] | null = null;

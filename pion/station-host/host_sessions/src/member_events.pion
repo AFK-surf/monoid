@@ -62,6 +62,8 @@ struct MemberEvents {
   samples : EventSamples
   // What each device's streams were told last of their overview, by device and language (events.ts `overviewKey`).
   told_overviews : Map[String,String]
+  // LocalStatus door inbox woken on session/turn/overview changes so `/v1/status?watch=1` pushes debounced updates.
+  mut status_sink : Option[host_runtime::Mailbox[host_http::Publication]]
 }
 
 fn events_now() -> Int64 { host_shim::wall_ms() }
@@ -81,7 +83,7 @@ fn previous_pid(data : String) -> Option[Int64] {
 // before (`from`) and it is recent; else a run of its own.
 fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> MemberEvents {
   let run = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => "0" + host_shim::pid().to_string() }
-  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,local_listened:false,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new()}
+  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,local_listened:false,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new(),status_sink:None}
   let file = data + "/run/events.json"
   let text = match station_sys::read_file_strict(file) { Ok(raw) => raw.to_string(); Err(_) => return ev }
   let _ = station_sys::unlink(file)
@@ -243,7 +245,15 @@ fn MemberEvents::gone_local(self : MemberEvents, token : Int64) -> Unit {
   if self.local_clients.contains(token) { let _ = self.local_clients.remove(token); self.listened = events_now() }
 }
 
+fn MemberEvents::notify_status(self : MemberEvents) -> Unit {
+  match self.status_sink {
+    Some(sink) => { let _ = sink.try_send(host_http::Publication::{ name: "status", data: "{}" }) }
+    None => ()
+  }
+}
+
 fn MemberEvents::tell_overview(self : MemberEvents, payload : String) -> Unit {
+  self.notify_status()
   match self.last_overview { Some(before) if before == payload => return; _ => () }
   self.last_overview = Some(payload)
   if !self.local_listened { return }
@@ -297,6 +307,7 @@ fn MemberEvents::to_members(self : MemberEvents, tokens : Array[Int64], text : S
 // A session's turn over (the sessions actor's `Ended`, whatever its runtime said last): nothing of it in flight any more,
 // and its followers told so (`#live`'s `live_turn_end_k`: `{type:"clear"}`, its `key` beside it).
 fn MemberEvents::end_live(self : MemberEvents, session : String) -> Unit {
+  self.notify_status()
   let _ = self.live_now.remove(session)
   self.tell_live(session, live_clear(session))
 }
@@ -369,6 +380,7 @@ fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
 
 // Appends what is told to the log and tells it to each stream it is for.
 fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Json, to : base_codec::Json, of : Option[String]) -> Unit {
+  self.notify_status()
   let logged = self.log.append(name,base_codec::json_stringify(data),to,events_now(),of)
   let members : Array[Int64] = []
   for token in self.clients.keys() {
@@ -469,6 +481,7 @@ fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base
 // What the sessions program says changed in the store (store/rows.ts `StoreChange`), told as Node's streams tell it
 // where it needs nothing read: a thread's entries as `chat-changed` (its client reads them).
 fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) -> Unit {
+  if rows.length() > 0 { self.notify_status() }
   let str = fn(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j,k).unwrap_or(base_codec::json_null()) }
   let sees = fn(k : String, v : base_codec::Json) -> base_codec::Json { base_codec::json_obj([("sees",base_codec::json_obj([(k,v)]))]) }
   for c in rows {

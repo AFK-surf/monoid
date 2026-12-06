@@ -101,6 +101,7 @@ enum WideTop {
   Term(sfbase::TerminalAt)
   Read(sfbase::DriveAt)
   Play(sfbase::DriveAt)
+  Web(sfbase::WebPageAt)
 }
 
 ///|
@@ -123,6 +124,7 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
       sfbase::Page::Terminal(at) => Some(Term(at))
       .DriveRead(at) => Some(Read(at))
       .DrivePlay(at) => Some(Play(at))
+      .WebPage(at) => Some(Web(at))
       _ => None
     }
   }, fn(n, top) {
@@ -147,6 +149,14 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
       Some(Play(at)) => {
         wide_page_overlay(n, fn() { sfbase::close_page(.DrivePlay(at)) |> ignore })
         sfpages::play_page_node(n, src, at)
+      }
+      Some(Web(at)) => {
+        wide_page_overlay(n, fn() { sfbase::close_page(.WebPage(at)) |> ignore })
+        let back = fn() {
+          let pages = sfbase::app.nav.pages()
+          if pages.length() >= 2 { sfbase::back_label(pages[pages.length() - 2]) } else { sf::t("common.back") }
+        }
+        sfpages::web_page_node(n, at, sfpages::WebPageIn::Wide, back, fn() { sfbase::close_page(.WebPage(at)) |> ignore }, fn() { 0.0 })
       }
       None => ()
     }

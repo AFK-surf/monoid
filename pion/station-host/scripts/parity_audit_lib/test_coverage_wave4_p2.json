@@ -17,14 +17,19 @@
         {
           "file": "pion/station-host/host_sessions/src/decisions_test.pion",
           "test": "dec_query_recent_and_summary filters workspace inside SQL before LIMIT 30"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-decisions-scope.test.ts",
+          "test": "blackbox HTTP: automatic-decisions policy validation, workspace scoping (including deleted sessions on home), and concurrent overview isolation"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite UDF visit_policy_result row-count assertion",
-        "deleted-session home-workspace inclusion in dec_query_recent_and_summary"
+      "bugs_fixed": [
+        "Fixed host_sessions/src/decisions_member.pion dec_query_recent_and_summary to LEFT JOIN sessions instead of INNER JOIN so deleted-session decision_checks are included for the home workspace while excluded from joined workspaces"
       ],
-      "notes": "Verified production readops_core::LATEST_DECISIONS_SCOPED_SQL EXPLAIN QUERY PLAN (decision_checks_lately + PK detail lookup) and workspace isolation in dec_query_recent_and_summary."
+      "missing_assertions": [
+        "SQLite UDF visit_policy_result row-count assertion"
+      ],
+      "notes": "Verified production LATEST_DECISIONS_SCOPED_SQL EXPLAIN QUERY PLAN, workspace isolation, and deleted-session home-workspace inclusion end-to-end on real stillfail-station-pion GET /overview."
     },
     {
       "ts_file": "station/test/pool-model-week.test.ts",
@@ -175,13 +180,17 @@
         {
           "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
           "test": "proposals resolve, project rename/merge, project_manage actions and preset clones"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preset-projects.test.ts",
+          "test": "blackbox HTTP: GET/PUT /preset-projects validate, merge by rev/at, isolate per user/workspace, and follow project rename"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "full HTTP/API matrix for newSession preset_projects application, disabled-feature 403, and R3 regression edge cases"
+        "newSession preset_projects auto-application, disabled-feature 403, and remaining R3 regression edge cases"
       ],
-      "notes": "Core preset_projects merge/rename watermark semantics verified in preset_projects_test.pion."
+      "notes": "Core preset_projects merge/rename watermark semantics and real-binary HTTP GET/PUT /preset-projects validation, rev/at LWW merge, null reset, per-user/workspace isolation, and POST /projects/rename propagation verified."
     },
     {
       "ts_file": "station/test/presets-carried.test.ts",
@@ -395,13 +404,17 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_residual_test.pion",
           "test": "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real machine_stats, and priority validation"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-profile-quota-hours.test.ts",
+          "test": "blackbox HTTP: GET /profiles/pace scopes by workspace, projects profile_quota_hours, and serves v2 unchanged + delta"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
         "hourly quota snapshot transactional write, 192h pruning, and Antigravity account pace bucketing"
       ],
-      "notes": "Pace v1/v2 hour and quarter bucketing verified in profiles_residual_test.pion."
+      "notes": "Pace v1/v2 hour and quarter bucketing, real-binary HTTP GET /profiles/pace workspace scoping (withheld exclusion), seeded profile_quota_hours projection, and v2 rev/sinceRev unchanged + incremental delta verified; transactional write/192h pruning and AGY bucketing remain partial."
     },
     {
       "ts_file": "station/test/profiles-service.test.ts",
@@ -410,13 +423,17 @@
         {
           "file": "pion/station-host/host_upkeep/src/share_test.pion",
           "test": "logins that cannot be shared say why"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-profiles-service.test.ts",
+          "test": "blackbox HTTP: service profiles preserve runtime:null in /overview and dispatch check/quota to service adapter"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "ServiceRegistry adapter dispatch for checkProfile/checkQuota/signInFiles, checkConfig runtime-forbid validation, and runtimeCompatible legacy header backfill"
+        "checkConfig runtime-forbid validation, signInFiles adapter dispatch, and runtimeCompatible legacy header backfill"
       ],
-      "notes": "Service profile share refusal verified in host_upkeep/src/share_test.pion; adapter registry and legacy header compat remain partial."
+      "notes": "Service profile share refusal and real-binary HTTP GET /overview runtime:null preservation + POST /profiles/:id/check & /quota service adapter dispatch verified; checkConfig validation and legacy header backfill remain partial."
     },
     {
       "ts_file": "station/test/progress-prefs.test.ts",
@@ -465,6 +482,10 @@
         {
           "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
           "test": "proposals resolve, project rename/merge, project_manage actions and preset clones"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-projects-presets.test.ts",
+          "test": "blackbox HTTP: projects info, thread classification, rename, merge, RBAC and workspace isolation"
         }
       ],
       "bugs_fixed": [],

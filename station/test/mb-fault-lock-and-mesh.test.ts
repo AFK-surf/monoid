@@ -16,7 +16,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign as nodeSign, verify as nodeVerify, type KeyObject } from "node:crypto";
-import { createSocket } from "node:dgram";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
 import { type AddressInfo, createServer as tcpServer, type Server, type Socket } from "node:net";
@@ -101,14 +100,6 @@ const readJson = (p: string) => {
   }
 };
 
-async function freeUdpPort(): Promise<number> {
-  const socket = createSocket("udp4");
-  await new Promise<void>((r) => socket.bind(0, "127.0.0.1", () => r()));
-  const port = socket.address().port;
-  await new Promise<void>((r) => socket.close(() => r()));
-  return port;
-}
-
 function stationId(data: string): string {
   const r = spawnSync(binary!, ["id", "--data", data], { env: noNode(), encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
@@ -156,6 +147,11 @@ async function controlPlane(ws: string, peers: () => Peer[]) {
     server.closeAllConnections();
     server.close();
   });
+  const sendState = (s: { station: string; socket: WebSocket }) => {
+    if (s.socket.readyState !== 1) return;
+    const me = peers().find((p) => p.id === s.station);
+    s.socket.send(JSON.stringify({ type: "state", workspace: ws, workspace_name: "Team", name: me?.name ?? "s", peers: peers(), relay_urls: [], revocations: [] }));
+  };
   return {
     origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     push(station: string, frame: unknown) {
@@ -163,13 +159,16 @@ async function controlPlane(ws: string, peers: () => Peer[]) {
       assert.ok(open.length > 0, `a presence socket of ${station.slice(0, 8)} open`);
       for (const s of open) s.socket.send(JSON.stringify(frame));
     },
+    pushAll() {
+      for (const s of sockets) sendState(s);
+    },
     onMessage(fn: (station: string, frame: any, reply: (f: unknown) => void) => void) {
       handlers.push(fn);
     },
   };
 }
 
-type Launched = { child: ChildProcess; next: (what: string, ok: (m: any) => boolean) => Promise<any>; err: () => string; stop: () => Promise<void> };
+type Launched = { child: ChildProcess; next: (what: string, ok: (m: any) => boolean) => Promise<any>; err: () => string; meshPort: () => number | null; stop: () => Promise<void> };
 /// `run` under the test as its launcher (its listeners handed over as descriptors, its channel's lines).
 async function launch(data: string, app: string, env: Record<string, string>): Promise<Launched> {
   const listener = () => new Promise<Server>((resolve) => {
@@ -193,7 +192,15 @@ async function launch(data: string, app: string, env: Record<string, string>): P
     for (const w of waiters.splice(0)) w();
   });
   let err = "";
+  child.stdout!.on("data", (d) => (err += d));
   child.stderr!.on("data", (d) => (err += d));
+  const meshPort = () => {
+    let port: number | null = null;
+    for (const m of err.matchAll(/mesh listening\b[^\n]*?\bsockets=[^\n]*?"127\.0\.0\.1:(\d+)"/g)) {
+      port = Number(m[1]);
+    }
+    return port;
+  };
   const ended = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
   const next = (what: string, ok: (m: any) => boolean) => new Promise<any>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`never said: ${what}; said ${JSON.stringify(said)}; stderr ${err.slice(-3000)}`)), 20_000);
@@ -212,7 +219,7 @@ async function launch(data: string, app: string, env: Record<string, string>): P
       assert.equal(await ended, 0, err.slice(-3000));
     }
   };
-  return { child, next, err: () => err, stop };
+  return { child, next, err: () => err, meshPort, stop };
 }
 
 type Station = { id: string; name: string; data: string; port: number; run: Launched };
@@ -220,16 +227,18 @@ type Station = { id: string; name: string; data: string; port: number; run: Laun
 async function stations(ws: string, names: string[], build = "9300") {
   const app = fresh("app");
   writeFileSync(join(app, "BUILD"), `${build}\n`);
-  const made = await Promise.all(names.map(async (name) => {
+  const made = names.map((name) => {
     const data = fresh(name);
-    return { id: stationId(data), name, data, port: await freeUdpPort() };
-  }));
-  const peers = () => made.map((s) => ({ id: s.id, name: s.name, ips: [`127.0.0.1:${s.port}`] }));
+    return { id: stationId(data), name, data, port: 0 };
+  });
+  const peers = () => made.map((s) => ({ id: s.id, name: s.name, ips: s.port > 0 ? [`127.0.0.1:${s.port}`] : [] }));
   const plane = await controlPlane(ws, peers);
   const grant = new GrantKey("k1");
-  const start = async (s: (typeof made)[number]) => {
-    const run = await launch(s.data, app, { STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${s.port}` });
+  const start = async (s: { id: string; name: string; data: string; port: number }) => {
+    s.port = 0;
+    const run = await launch(s.data, app, { STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
     await run.next(`${s.name} ready`, (m) => m.ready === true);
+    s.port = await given(`${s.name} mesh listening`, () => run.meshPort(), 20_000, () => run.err().slice(-2000));
     await given(`${s.name} online at the plane`, () => readJson(join(s.data, "run", "presence.json"))?.online === true, 20_000, () => run.err().slice(-2000));
     return run;
   };
@@ -240,7 +249,14 @@ async function stations(ws: string, names: string[], build = "9300") {
       origin: plane.origin, station: s.id, workspace: ws, workspace_name: "Team", name: s.name, relay_url: "", relay_urls: [], grant_keys: { keys: [grant.jwk] }, peers: peers(), revocations: [],
     }));
   }
-  for (const s of made) out.push({ ...s, run: await start(s) });
+  for (const s of made) out.push(Object.assign(s, { run: await start(s) }));
+  plane.pushAll();
+  for (const s of out) {
+    await given(`${s.name} peers updated`, () => {
+      const ps = readJson(join(s.data, "mesh", "cloud.json"))?.peers;
+      return Array.isArray(ps) && ps.length === out.length && ps.every((p: any) => Array.isArray(p.ips) && p.ips.length === 1);
+    }, 20_000, () => s.run.err().slice(-2000));
+  }
   cleanups.push(async () => {
     for (const s of out) await s.run.stop().catch(() => {});
   });
@@ -248,6 +264,14 @@ async function stations(ws: string, names: string[], build = "9300") {
   const restart = async (s: Station) => {
     await s.run.stop();
     s.run = await start(s);
+    plane.pushAll();
+    const want = `127.0.0.1:${s.port}`;
+    for (const other of out) {
+      await given(`${other.name} saw ${s.name}'s restarted port`, () => {
+        const ps = readJson(join(other.data, "mesh", "cloud.json"))?.peers;
+        return Array.isArray(ps) && ps.some((p: any) => p.id === s.id && Array.isArray(p.ips) && p.ips.includes(want));
+      }, 20_000, () => other.run.err().slice(-2000));
+    }
   };
   return { plane, grant, stations: out, restart };
 }

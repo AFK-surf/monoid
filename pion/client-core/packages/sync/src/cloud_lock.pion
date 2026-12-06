@@ -262,6 +262,38 @@ fn ClientCore::hold_cloud_chain(self : ClientCore, ws : String, entries : Array[
   }
 }
 
+/// A push can install the winner before the Cloud conflict reply arrives. Follow that single authorization
+/// change only when the 409 agrees with the kept chain and its last entry won on the same parent.
+fn ClientCore::take_observed_lock_conflict(
+  self : ClientCore,
+  fence : LockFence,
+  sent : form::Json,
+  reply : base_codec::Json,
+) -> Unit {
+  let gen = self.auth.workspace_auth_gen(fence.ws)
+  if gen != fence.gen + 1 {
+    return
+  }
+  let changes = match self.lock_writes.last_gen_move.get(fence.ws) {
+    Some((from, to, false, hashes, _)) if from == fence.gen && to == gen && hashes.length() == 1 => hashes
+    _ => return
+  }
+  let (_, head, kept, _) = match self.held_lock_of(fence.ws) {
+    Some(h) if h.2.length() > 0 => h
+    _ => return
+  }
+  let won = kept[kept.length() - 1]
+  if changes[0] != head || lock_entry_seq(sent) != lock_entry_seq(won) || lock_entry_prev(sent) != lock_entry_prev(won) {
+    return
+  }
+  match cloud_lock_entries_of(reply) {
+    Some(entries) if lock_same_hash_seq(entries, kept, native_lock_crypto()) =>
+    // The shared conflict path verifies the reply and decides whether to sign again.
+    fence.gen = gen
+    _ => ()
+  }
+}
+
 /// Commit `adding` (the entries after the held chain, in `chain`, `chain` ending with them) of `ws` to the cloud's
 /// CAS first, as account `sub`, within one `CLOUD_WRITE_MS` (`Lock.#commitToCloud`, `seq > 0`):
 /// - refused for a conflict, the chain the cloud answers (else read) is checked; where the cloud is behind on this
@@ -459,6 +491,11 @@ fn ClientCore::commit_workspace_lock_k(
     }
   }
   post(adding, fn(first : CloudLockStep) -> Unit {
+    match first {
+      CloudLockStep::Refused(err, 409, data) if adding.length() == 1 && is_workspace_lock_conflict(err.code) =>
+      self.take_observed_lock_conflict(fence, adding[0], data)
+      _ => ()
+    }
     match stale() {
       Some(e) => {
         k(LockCommit::Failed(e))

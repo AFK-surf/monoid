@@ -377,7 +377,8 @@ pub fn attention_workspace() -> String {
 
 ///|
 /// Tells the core where this app's attention is, as the Android app's activity and App.kt do: shown and in front or
-/// not (`client.focus {visible, focused}`, as the system says: @ui.app_visible, app_focused) and the workspace in view
+/// not (`client.focus {visible, focused}`, as the system says of the first window: @ui.window_visible_of,
+/// window_focused_of; the app's where it tells its windows apart from none) and the workspace in view
 /// (`workspace`); a chat's own place (`chat`, `left`) is chat.mbt's. Only a change is told. What is read follows from
 /// it: the core marks a chat read only while a page in view (visible) shows its end, and shows no notice of a chat
 /// one in front shows. `new_chat`: the page on top is the workspace's new chat (`newChat`), which the core keeps as
@@ -406,8 +407,9 @@ pub fn attend(src : Source, workspace : String, new_chat : Bool) -> Unit {
     cellular_pending.v = Option::None
     (src.call)("client.network", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("cellular", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])), answer_unread)
   }
-  let visible = ui::app_visible()
-  let focused = ui::app_focused()
+  // (the first window's own, as the host says of it alone: the app's where it tells its windows apart from none)
+  let visible = ui::window_visible_of(0)
+  let focused = ui::window_focused_of(0)
   if attention.told &&
   visible == attention.visible &&
   focused == attention.focused &&
@@ -425,6 +427,52 @@ pub fn attend(src : Source, workspace : String, new_chat : Bool) -> Unit {
     params.set("newChat", mbt_compat::MbtJson::String(workspace))
   }
   (src.call)("client.focus", mbt_compat::MbtJson::Object(params), answer_unread)
+}
+
+///|
+/// `client.focus` told the core with `params` by the window whose tree tells it (current_window_id): the first's as a
+/// UI of one window tells it (no `window`), any other's with its id (`window`), so that each window's attention and the
+/// chat it shows are kept apart (the core's Attend by window: client/core-ts attend.ts), the window let go of as it
+/// closes (focus_window_closed). Never with Source.readonly.
+pub fn focus_said(src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+  focus_said_of(src, ui::current_window_id(), params)
+}
+
+///|
+/// focus_said's, said by window `wid` (0 the first) whichever window's tree tells it.
+pub fn focus_said_of(src : Source, wid : Int, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+  guard !src.read_only else { return }
+  if wid > 0 {
+    params.set("window", mbt_compat::MbtJson::Number(wid.to_double(), Option::None))
+    focus_windows.set(wid, src)
+  }
+  (src.call)("client.focus", mbt_compat::MbtJson::Object(params), answer_unread)
+}
+
+///|
+/// Tells the core where the attention of window `wid` of this run beside its first is (`client.focus {window, visible,
+/// focused, workspace}`), as the host says of that window alone (@ui.window_visible_of, window_focused_of): its own,
+/// never the first window's nor another's (attend is the first's). Only a change is told.
+pub fn attend_window(src : Source, wid : Int, workspace : String) -> Unit {
+  guard wid > 0 && !src.read_only && window_here_page(wid) is Some(_) else { return }
+  let visible = ui::window_visible_of(wid)
+  let focused = ui::window_focused_of(wid)
+  if mbt_compat::ordered_map_get_mapkey(window_attention, wid) == Some((visible, focused, workspace)) {
+    return
+  }
+  window_attention.set(wid, (visible, focused, workspace))
+  focus_said_of(src, wid, mbt_compat::ordered_map_from_array([("visible", (if visible { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("focused", (if focused { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("workspace", mbt_compat::MbtJson::String(workspace))]))
+}
+
+///|
+/// Window `wid` of this run beside its first closed (window.pion's window_here_gone): what it told the core of its
+/// attention and of the chat it showed let go of (`client.focus {window, closed}`), its alone, where it told any.
+fn focus_window_closed(wid : Int) -> Unit {
+  window_attention.remove(wid)
+  guard mbt_compat::ordered_map_get_mapkey(focus_windows, wid) is Some(src) else { return }
+  focus_windows.remove(wid)
+  guard !src.read_only else { return }
+  (src.call)("client.focus", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("window", mbt_compat::MbtJson::Number(wid.to_double(), Option::None)), ("closed", mbt_compat::MbtJson::True)])), answer_unread)
 }
 
 ///|
@@ -520,12 +568,18 @@ fn system_said(json : String) -> Unit {
 // moved to 00_init_order.pion: __mbt_init_app_frame_mbt_1
 
 ///|
+/// The desktop app's own link schemes (app_link's; what a page of the open web never opens: web_page.pion's
+/// web_own_scheme).
+let app_link_schemes : Array[String] = ["stillfail", "stillfail-beta", "monoid", "monoid-beta"]
+
+///|
 /// A link the system opened the app with, as the core reads it (`link.parse`): one of still.fail's desktop app's own
 /// (stillfail://, stillfail-beta://: …//o/<workspace>/<station>/<chat>, as the web's /o/ page hands an item
 /// to that app, which this one takes as it is built in its place: scripts/mac-app.sh) as the same page's on the
 /// cloud; any other as it is.
 pub fn app_link(url : String) -> String {
-  for scheme in ["stillfail://", "stillfail-beta://", "monoid://", "monoid-beta://"] {
+  for name in app_link_schemes {
+    let scheme = name + "://"
     if url.starts_with(scheme) {
       return "\{cloud_origin()}/\{mbt_compat::str_exact_view(url, start=mbt_compat::utf16_len(scheme))}"
     }
@@ -660,6 +714,8 @@ fn app_frame_reset() -> Unit {
   attention.workspace = ""
   attention.new_chat = false
   attention.src = Option::None
+  window_attention.clear()
+  focus_windows.clear()
   cellular_pending.v = Option::None
   share_over.set(false)
 }
@@ -668,6 +724,18 @@ fn app_frame_reset() -> Unit {
 /// Whether the app is shown (what it last told the core: `client.focus`); before it told anything, shown.
 pub fn app_in_front() -> Bool {
   !attention.told || attention.visible
+}
+
+///|
+/// Whether window `wid` of this run is shown (what it last told the core: app_in_front for the first; a window beside
+/// it as the host says of it alone, @ui.window_visible_of, as attend_window tells it): what a page in it reads and
+/// feels only while so. Read where it is read, told again as that changes for a window beside the first.
+pub fn in_front_of(wid : Int) -> Bool {
+  if wid <= 0 {
+    app_in_front()
+  } else {
+    ui::window_visible_of(wid)
+  }
 }
 
 ///|

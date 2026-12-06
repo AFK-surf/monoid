@@ -561,7 +561,18 @@ fn ClientCore::check_signed(self : ClientCore, entries : Array[form::Json], chai
     Ok(st) => st
     Err(_) => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
   }
-  match lock::signer(kept, key, Some(now)) {
+  match self.check_lock_signer(kept, key, sub, now) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  match lock::fold(chain, Some(now), c) {
+    Ok(_) => Ok(())
+    Err(_) => Err(lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed")))
+  }
+}
+
+fn ClientCore::check_lock_signer(self : ClientCore, state : lock::LockState, key : String, sub : String, now : Double) -> Result[Unit, protocol::CoreError] {
+  match lock::signer(state, key, Some(now)) {
     None => return Err(lock_err("lock_no_signer", i18n::tr(self.lang, "core-misc.lock.notSigner")))
     Some(by) => {
       // (another person's key on this device, another account signed in here: never theirs to sign with)
@@ -574,10 +585,7 @@ fn ClientCore::check_signed(self : ClientCore, entries : Array[form::Json], chai
       }
     }
   }
-  match lock::fold(chain, Some(now), c) {
-    Ok(_) => Ok(())
-    Err(_) => Err(lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed")))
-  }
+  Ok(())
 }
 
 /// `unsigned` signed with this device's lock key through the host: its `sig` (`Signer.sign`). The signature the host
@@ -718,6 +726,7 @@ fn ClientCore::lock_signed_k(
   }
   let now_ms = self.rt.now().to_double()
   let now = now_ms / 1000.0
+  let key = self.device_sign_key.unwrap_or("")
   let at = (now_ms / 1000.0).floor()
   let unsigned = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
@@ -728,6 +737,10 @@ fn ClientCore::lock_signed_k(
     ("kind", form::Json::Str(kind)),
     ("body", body),
   ])
+  if tries > 0 && self.check_lock_signer(state, key, sub, now) is Err(_) {
+    k(Err(self.lock_changed_err(ws, unsigned)))
+    return
+  }
   let entry = match self.sign_lock_entry_here(unsigned) {
     Ok(e) => e
     Err(e) => {
@@ -740,10 +753,6 @@ fn ClientCore::lock_signed_k(
     chain.push(entries[i])
   }
   chain.push(entry)
-  let key = match self.device_sign_key {
-    Some(x) => x
-    None => ""
-  }
   match self.check_signed(entries, chain, key, sub, now) {
     Ok(_) => ()
     Err(e) => {
@@ -937,8 +946,8 @@ fn ClientCore::lock_bring_and_confirm_k(
     )
     return
   }
-  self.bring_lock_k(fence, latest, others, fn(_ : Array[(String, base_codec::Json)]) -> Unit { () })
   self.bring_lock_k(fence, latest, waited, fn(said : Array[(String, base_codec::Json)]) -> Unit {
+    self.bring_lock_k(fence, latest, others, fn(_ : Array[(String, base_codec::Json)]) -> Unit { () })
     let pinned : Array[(String, base_codec::Json)] = []
     for i in 0..<said.length() {
       pinned.push((said[i].0, match base_codec::json_get(said[i].1, "head") { Some(h) => h; None => said[i].1 }))
@@ -971,7 +980,7 @@ fn ClientCore::lock_bring_and_confirm_k(
       }
       k(Err(lock_err("lock_station_refused", why)))
     })
-  })
+  }, readback_entry=Some(entry))
 }
 
 /// A station took the lock held of `ws`: what is held is a station's word now (`from_station`), so a lock the cloud
@@ -1062,8 +1071,8 @@ fn ClientCore::lock_station_transport(self : ClientCore, ws : String, id : Strin
 }
 
 /// `entries` brought to each of `stations` (`#bring`: `POST /lock { entries }`), each on its own, LOCK_ASKED_MS at
-/// most: what each said (its `head`, or `{ error }`), told `each` as it comes and `k` once all did. A station with no
-/// transport mounted is offline.
+/// most for delivery. When `readback_entry` is set, an uncertain delivery gets one read with its own deadline.
+/// Tell `each` as each station answers and `k` once all did. A station with no transport mounted is offline.
 fn ClientCore::bring_lock_k(
   self : ClientCore,
   fence : LockFence,
@@ -1071,6 +1080,7 @@ fn ClientCore::bring_lock_k(
   stations : Array[String],
   k : (Array[(String, base_codec::Json)]) -> Unit,
   each : Option[(String, base_codec::Json) -> Unit] = None,
+  readback_entry : Option[form::Json] = None,
 ) -> Unit {
   let ws = fence.ws
   let said : Array[(String, base_codec::Json)] = []
@@ -1109,11 +1119,22 @@ fn ClientCore::bring_lock_k(
           answered[0] = true
           one_said(id, v)
         }
+        let delivery_done = [false]
+        let readback = fn(why : String) -> Unit {
+          match readback_entry {
+            Some(entry) if self.fence_broken(fence).is_none() =>
+            self.lock_bring_readback_k(fence, id, entry, why, once)
+            _ => once(base_codec::json_obj([("error", base_codec::json_str(why))]))
+          }
+        }
         let deadline = self.rt.fork_quiet_named("lock-bring-deadline:" + id, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
           // timer: a deadline on bringing a signed entry to a station (`ASKED_MS`)
           effect::sleep_k(LOCK_ASKED_MS, fn(ex : effect::Exit[Unit]) -> Unit {
             match ex {
-              effect::Exit::Succeeded(_) => once(base_codec::json_obj([("error", base_codec::json_str("offline"))]))
+              effect::Exit::Succeeded(_) if !delivery_done[0] => {
+                delivery_done[0] = true
+                readback("offline")
+              }
               _ => ()
             }
             dk(effect::Exit::Succeeded(()))
@@ -1122,6 +1143,20 @@ fn ClientCore::bring_lock_k(
         let _ = self.rt.fork_quiet_named("lock-bring:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
           (tr.request_k)("POST", "/lock", [("content-type", "application/json")], payload, fn(ex : effect::Exit[HttpReply]) -> Unit {
             deadline.interrupt()
+            if delivery_done[0] {
+              fk(effect::Exit::Succeeded(()))
+              return
+            }
+            delivery_done[0] = true
+            match (ex, readback_entry) {
+              (effect::Exit::Failed(e), Some(_)) =>
+              if is_transient_station_transport_error(e) {
+                readback(effect_error_text(e))
+                fk(effect::Exit::Succeeded(()))
+                return
+              }
+              _ => ()
+            }
             let v = match ex {
               effect::Exit::Succeeded(reply) => {
                 let data = match base_codec::json_parse(bytes_to_str(reply.body)) {
@@ -1151,6 +1186,45 @@ fn ClientCore::bring_lock_k(
   }
 }
 
+/// Cloud may deliver the entry while the station's first connection is being replaced. Confirm which entry it
+/// pinned over the current connection when the direct delivery lost its reply.
+fn ClientCore::lock_bring_readback_k(
+  self : ClientCore,
+  fence : LockFence,
+  id : String,
+  entry : form::Json,
+  why : String,
+  k : (base_codec::Json) -> Unit,
+) -> Unit {
+  let ws = fence.ws
+  let seq = lock_entry_seq(entry)
+  let c = native_lock_crypto()
+  let hash = lock_entry_hash(entry, c)
+  let may = fn() -> Bool { self.fence_broken(fence).is_none() }
+  self.lock_station_ask_k(ws, id, "GET", "/lock?after=" + (seq - 1).to_string(), Bytes::new(0), fn(answer : StationSaid) -> Unit {
+    match mv_ok(answer) {
+      Some(data) =>
+      match classify_station_lock_reply(data) {
+        StationLockReply::Head(head) => {
+          let tail = lock_form_entries(base_codec::json_get(data, "entries"))
+          let took = if tail.length() > 0 {
+            lock_entry_seq(tail[0]) == seq && lock_entry_hash(tail[0], c) == hash
+          } else {
+            proto_str(head, "hash") == Some(hash)
+          }
+          if may() && took && self.head_on_chain(ws, head, tail) {
+            k(base_codec::json_obj([("head", head), ("confirmedEntry", base_codec::json_str(hash))]))
+            return
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    k(base_codec::json_obj([("error", base_codec::json_str(why))]))
+  }, may=Some(may))
+}
+
 /// Whether one of the stations that answered took `entry` (`#takenBy`): its head the entry itself, or one after it on
 /// a chain holding the entry at its place (that station's chain after the entry's parent read then).
 fn ClientCore::taken_by_any_k(
@@ -1170,6 +1244,11 @@ fn ClientCore::taken_by_any_k(
   let hash = lock_entry_hash(entry, c)
   let seq = lock_entry_seq(entry)
   let (id, answer) = said[i]
+  // Only our verified readback sets this field. Ordinary station replies contribute their head alone.
+  if proto_str(answer, "confirmedEntry") == Some(hash) {
+    k(true)
+    return
+  }
   let h = match base_codec::json_get(answer, "head") {
     Some(x) => x
     None => base_codec::json_null()

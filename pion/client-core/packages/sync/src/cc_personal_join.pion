@@ -119,9 +119,9 @@ fn ClientCore::personal_begin_k(
       return
     }
   }
-  let base = self.device_id
-  if base.length() == 0 || sub.length() == 0 {
-    k(Err(protocol::CoreError::{ code: "invalid_params", message: "this device has no key of its own yet" }))
+  let no_key = protocol::CoreError::{ code: "invalid_params", message: "this device has no key of its own yet" }
+  if sub.length() == 0 {
+    k(Err(no_key))
     return
   }
   let seq = match begin_seq {
@@ -132,7 +132,44 @@ fn ClientCore::personal_begin_k(
     k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
     return
   }
+  let base = self.device_id
   let epoch = self.account_epoch
+  if base.length() > 0 {
+    self.personal_begin_as_k(host, pair_host, sub, epoch, base, elsewhere, k, seq, still)
+    return
+  }
+  // A cold start obtains its base identity from the pairing endpoint, as personalBegin does through mesh().
+  match pair_host.key_k {
+    Some(make) => make(fn(r : Result[String, String]) -> Unit {
+      if self.account_epoch != epoch || self.membership.effective_sub() != sub {
+        k(Err(signed_out_error(self.lang)))
+        return
+      }
+      if self.pair.begin_seq != seq || !still() {
+        k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+        return
+      }
+      match r {
+        Ok(id) if id.length() > 0 => self.personal_begin_as_k(host, pair_host, sub, epoch, id, elsewhere, k, seq, still)
+        _ => k(Err(no_key))
+      }
+    })
+    None => k(Err(no_key))
+  }
+}
+
+fn ClientCore::personal_begin_as_k(
+  self : ClientCore,
+  host : PersonalHost,
+  pair_host : PairHost,
+  sub : String,
+  epoch : Int64,
+  base : String,
+  elsewhere : Option[Array[lock::PersonDevice]],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  seq : Int64,
+  still : () -> Bool,
+) -> Unit {
   // (this device's key on the lock, made where none is kept, nobody asked: `makeKey`)
   self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
     match made {
@@ -295,10 +332,10 @@ fn ClientCore::personal_begin_k(
             Ok(x) => y.boxed = Some(x)
             Err(_) => ()
           }
-          if self.pair_current(y) {
+          if self.pair_preparation_current(y, self.pair.begin_seq == seq && still()) {
             go()
           } else {
-            k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, []) }))
+            k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
           }
         })
       } else {

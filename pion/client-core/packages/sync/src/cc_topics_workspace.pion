@@ -273,6 +273,35 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
   }
 }
 
+/// The `modelCache` topic (`views.ts`' `modelCache`, `present`'s `model_caches`): of the last hours each station of the
+/// scope up said (`cc_profile_pace.pion`, read as it is shown), none where none is held yet.
+fn ClientCore::evaluate_model_cache_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let span = match topic.param("span") {
+    Some(base_codec::Json::Str(s)) if s == "h6" || s == "h24" || s == "d7" => s
+    _ => "h24"
+  }
+  let scope_ws = match topic.param("scope") { Some(base_codec::Json::Str(s)) => s; _ => self.workspace }
+  let rows = present::model_caches(self.model_cache_stations(scope_ws), fn(st : String) -> base_codec::Json { self.profile_pace_value(st) }, self.rt.now(), span, self.lang)
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("ModelCacheView", rows), None))
+}
+
+/// The stations of a scope up now (`#stationsOr`'s, `online`), their addresses.
+fn ClientCore::model_cache_stations(self : ClientCore, scope_ws : String) -> Array[String] {
+  let out : Array[String] = []
+  match self.choose_online(scope_ws) {
+    Ok((up, _)) => {
+      for row in up {
+        match base_codec::json_get(row, "station") {
+          Some(base_codec::Json::Str(a)) => out.push(a)
+          _ => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
 /// The `settings` topic.
 fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {

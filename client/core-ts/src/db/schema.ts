@@ -315,15 +315,17 @@ export const OVERVIEW_PROFILED = ["profiles", "sharing", "shareAllowAuto", "auto
 /// What the connects' list and a connect's page read of a station's overview, the JSON `j` (views.ts connectsPartOf,
 /// #connectOf), as SQL: its `connects` and `slackApps` (each `[]` where not a list), whether it has a profile
 /// (`profiled`: true where the overview is not an object, as nothing can be said of it) and whether its connects may
-/// change runtime (`connectRuntimeChange`). Kept in a column of its own (`station_part.connects`): the settings page
+/// change runtime (`connectRuntimeChange`), and the workspace's connect directory as it knows it (`directory`, the
+/// overview's `connectDirectory`: where a station that is down shows its connects). Kept in a column of its own (`station_part.connects`): the settings page
 /// read every station's whole overview for these, some 150 KB of a phone's each, as it first opened.
 export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
     THEN json_object(
       'connects', json(CASE json_type(${j}, '$.connects') WHEN 'array' THEN ${j} -> '$.connects' ELSE '[]' END),
       'slackApps', json(CASE json_type(${j}, '$.slackApps') WHEN 'array' THEN ${j} -> '$.slackApps' ELSE '[]' END),
       'profiled', json(CASE WHEN json_type(${j}, '$.profiles') = 'array' AND json_array_length(${j}, '$.profiles') > 0 THEN 'true' ELSE 'false' END),
-      'connectRuntimeChange', json(CASE json_type(${j}, '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END))
-    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false')) END`;
+      'connectRuntimeChange', json(CASE json_type(${j}, '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END),
+      'directory', json(CASE json_type(${j}, '$.connectDirectory') WHEN 'array' THEN ${j} -> '$.connectDirectory' ELSE '[]' END))
+    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]')) END`;
 
 /// What the settings' automatic decisions and archiving read of a station's overview, the JSON `j` (views.ts
 /// `settings`, `stationPart` of these two; present.ts overview decorates them of themselves alone), as SQL: its

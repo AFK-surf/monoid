@@ -107,25 +107,25 @@ test "station-i18n-cards parity: English archive policy, approval cards, list se
 test "runtime-sessions-page-bounded parity: runtime_sessions paged by primary key with no full scan or temp B-tree" {
   let data = scratch("rrs-runtime-page")
   let db = wt_setup_db(data)
-  for s in 0..<30 {
-    let key = if s < 10 { "s0" + s.to_string() } else { "s" + s.to_string() }
-    debug_assert(
-      db.run(
-        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES(?1,'c',?1,'claude','p','/w',?2,1,1,?3)",
-        [base_codec::json_str(key), base_codec::json_str("t" + s.to_string()), base_codec::json_str(key + "-r4")],
-      ).is_ok(),
-      "insert session",
-    )
-    for i in 0..<5 {
-      debug_assert(
-        db.run(
-          "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p',?3,'claude')",
-          [base_codec::json_str(key), base_codec::json_str(key + "-r" + i.to_string()), base_codec::json_int(i + 1)],
-        ).is_ok(),
-        "insert runtime_session",
-      )
-    }
-  }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for s in 0..<30 {
+        let key = if s < 10 { "s0" + s.to_string() } else { "s" + s.to_string() }
+        let _ = t.run(
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES(?1,'c',?1,'claude','p','/w',?2,1,1,?3)",
+          [base_codec::json_str(key), base_codec::json_str("t" + s.to_string()), base_codec::json_str(key + "-r4")],
+        )?
+        for i in 0..<5 {
+          let _ = t.run(
+            "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p',?3,'claude')",
+            [base_codec::json_str(key), base_codec::json_str(key + "-r" + i.to_string()), base_codec::json_int(i + 1)],
+          )?
+        }
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 30 sessions and 150 runtime_sessions",
+  )
   let page_sql =
   "SELECT r.session_key AS key, r.id AS id, s.runtime_session_id AS current, s.archived_at AS archived_at " +
   "FROM runtime_sessions r JOIN sessions s ON s.key = r.session_key " +

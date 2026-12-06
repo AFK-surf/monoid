@@ -130,11 +130,19 @@ fn ClientCore::pair_begin_as_k(
     }
   }
   // What it says of itself: an app's signing key (made where none is kept), and each workspace's credential.
-  let go = fn(sign_key : Option[String]) -> Unit {
-    // (given up, or another begun, or another account mounted, while its key was made: said so)
-    if !self.pair_current(y) {
-      k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, []) }))
+  let go = fn(made : Result[Option[String], protocol::CoreError]) -> Unit {
+    if !self.pair_preparation_current(y, self.pair.begin_seq == seq) {
+      k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
       return
+    }
+    let sign_key = match made {
+      Ok(key) => key
+      Err(e) => {
+        let err = lock_err("lock_key", i18n::tr(self.lang, "core-misc.lock.keyNotKept", [("error", e.message)]))
+        self.pair_fail(y, err.message)
+        k(Err(err))
+        return
+      }
     }
     k(Ok(base_codec::json_null()))
     self.pair_prepare_admission_k(y, fn(r : Result[Option[String], protocol::CoreError]) -> Unit {
@@ -150,16 +158,12 @@ fn ClientCore::pair_begin_as_k(
   if self.device_kind == "app" {
     self.lock_signer_made_k(fn(r : Result[String, protocol::CoreError]) -> Unit {
       match r {
-        Ok(key) => go(Some(key))
-        Err(e) => {
-          let err = lock_err("lock_key", i18n::tr(self.lang, "core-misc.lock.keyNotKept", [("error", e.message)]))
-          self.pair_fail(y, err.message)
-          k(Err(err))
-        }
+        Ok(key) => go(Ok(Some(key)))
+        Err(e) => go(Err(e))
       }
     })
   } else {
-    go(None)
+    go(Ok(None))
   }
 }
 

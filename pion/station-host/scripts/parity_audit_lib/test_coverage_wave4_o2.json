@@ -32,6 +32,10 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_test.pion",
           "test": "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-host-resources.test.ts",
+          "test": "blackbox HTTP: GET /host live sample, GET /workspaces & POST /workspaces/join RBAC, and POST /resources/processes/:pid/end"
         }
       ],
       "bugs_fixed": [],
@@ -433,13 +437,17 @@
         {
           "file": "pion/station-host/host_sessions/src/logins_parity_test.pion",
           "test": "parse_wait_spec_json parses all 5 station_version wait condition kinds and rejects invalid specs"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-override-replace.test.ts",
+          "test": "blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /updates/auto enable, clears restoreAuto, and supports /updates/wait"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "overrideBaseBuild floor against cloud downgrade, stillfail replace CLI overlay/rollback/--revert/--wait/status, and Updates.setAuto refusal while overridden"
+        "overrideBaseBuild floor against cloud downgrade and stillfail replace CLI overlay/rollback/--revert/--wait/status"
       ],
-      "notes": "Wait spec parsing and OVERRIDE file + restoreAuto preservation verified in logins_parity_test.pion; full replace CLI E2E remains."
+      "notes": "Wait spec parsing, OVERRIDE file metadata in GET /overview, POST /updates/auto enable refusal & restoreAuto clearing while overridden, and POST /updates/wait set/clear verified; replace CLI E2E and overrideBaseBuild floor remain partial."
     },
     {
       "ts_file": "station/test/overview-count-maintained.test.ts",
@@ -477,13 +485,18 @@
     },
     {
       "ts_file": "station/test/overview-decisions-dedup.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-decisions-scope.test.ts",
+          "test": "blackbox HTTP: automatic-decisions policy validation, workspace scoping (including deleted sessions on home), and concurrent overview isolation"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "in-flight policy check deduplication across concurrent managers, member vs manager & workspace isolation, failure propagation, invalidation on decision change, and process memory measurement dedup"
+        "Deterministic in-flight policy check coalescing call-count assertion across concurrent managers, failure propagation, and 5s process groupMemory dedup"
       ],
-      "notes": "Requires concurrent overview request coalescing harness on host_sessions::overview_admin."
+      "notes": "Real concurrent GET /overview isolation across home owner/admin, member/viewer (policy omitted), and joined workspace admin plus policy-update cache invalidation verified on stillfail-station-pion in blackbox-http-decisions-scope.test.ts."
     },
     {
       "ts_file": "station/test/packed-builder.test.ts",

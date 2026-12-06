@@ -911,10 +911,11 @@ fn ClientCore::pair_look_again(
 /// `lock.pair`: the trusted devices dialled, each that answers asked to show a code (`begin`). Answered once the try
 /// is under way (its key made where none is kept); what comes of it is `me.pair`.
 fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let seq = self.pair_claim_begin_seq()
   let was_first = self.device_kind == "app" && self.lock_left_first(requested)
   let base = self.device_id
   if base.length() > 0 {
-    self.pair_begin_as_k(requested, base, k, was_first=was_first)
+    self.pair_begin_as_k(requested, base, k, begin_seq=Some(seq), was_first=was_first)
     return
   }
   // (a cold start: no key of its own known yet, made first where the host can, `pair.ts`'s `mesh`, then the try
@@ -934,7 +935,6 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
       return
     }
   }
-  let seq = self.pair_claim_begin_seq()
   let epoch = self.account_epoch
   let sub = self.membership.effective_sub()
   key_k(fn(r : Result[String, String]) -> Unit {
@@ -943,7 +943,7 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
       return
     }
     if self.pair.begin_seq != seq {
-      k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, []) }))
+      k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
       return
     }
     match r {

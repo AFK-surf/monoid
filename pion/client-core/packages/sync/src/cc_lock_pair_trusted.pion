@@ -1263,7 +1263,7 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
     let a = shown[i]
     let joins : Array[String] = []
     let wss : Array[base_codec::Json] = []
-    let listed : Array[String] = []
+    let listed = self.pair_personal_workspaces(a.personal)
     let admits : Array[(String, String)] = []
     for j in 0..<a.places.length() {
       let p = a.places[j]
@@ -1273,11 +1273,12 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
           joins.push(self.pair_ws_name(p.ws))
         }
       }
-      if listed.contains(p.ws) {
-        continue
+      if !listed.contains(p.ws) {
+        listed.push(p.ws)
       }
-      listed.push(p.ws)
-      let v = self.lock_workspace_view(p.ws)
+    }
+    for ws in listed {
+      let v = self.lock_workspace_view(ws)
       let opt = fn(k : String) -> base_codec::Json {
         match v {
           Some(vv) => match pair_jstr(vv, k) {
@@ -1288,8 +1289,8 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
         }
       }
       wss.push(base_codec::json_obj([
-        ("id", base_codec::json_str(p.ws)),
-        ("name", base_codec::json_str(self.pair_ws_name(p.ws))),
+        ("id", base_codec::json_str(ws)),
+        ("name", base_codec::json_str(self.pair_ws_name(ws))),
         ("emoji", opt("emoji")),
         ("icon", opt("icon")),
       ]))

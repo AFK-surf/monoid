@@ -374,13 +374,17 @@
         {
           "file": "pion/station-host/host_sessions/src/member_events_test.pion",
           "test": "a member's stream coming back is told its viewer's overview as it is now; a fresh one is not"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-events.test.ts",
+          "test": "blackbox HTTP: GET /events SSE streams live deltas, isolates viewers & workspaces, and replays via ?since="
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Remaining 90+ SSE stream fan-out cases in events.test.ts (shared chat workspace move replay, baseline race, viewer-scoped marks/pins/drafts/reads delta ordering)"
+        "Remaining SSE stream fan-out cases in events.test.ts (shared chat workspace move replay, baseline race, handover display-name preservation, and viewer-scoped muted/read marks, pins, drafts, and reads delta ordering)"
       ],
-      "notes": "Workspace isolation, handover log continuity, reconnect replay, terminal scoping, and overview push covered in host_sessions."
+      "notes": "Workspace isolation, handover log continuity, reconnect replay, terminal scoping, overview push, and real-binary HTTP GET /events SSE baseline, live workspace-scoped thread events, viewer-scoped hidden mark isolation, ?since= replay, and unknown-run missed events verified."
     },
     {
       "ts_file": "station/test/failure.test.ts",

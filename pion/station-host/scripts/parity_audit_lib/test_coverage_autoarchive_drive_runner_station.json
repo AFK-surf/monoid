@@ -230,14 +230,18 @@
       {
         "file": "pion/station-host/host_connects/src/drive_http_test.pion",
         "test": "a transfer cancelled is never taken up to run, and one cancelled as it runs keeps nothing its run says after"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-drive-transfers.test.ts",
+        "test": "blackbox HTTP: drive grants, within-station transfers (keep-both/skip/replace), per-member isolation, and restart reload"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "source file mutated mid-chunk restarting transfer from scratch with exact final bytes and size",
-      "full transfer state reload after station restart across all 17 drive-transfers.test.ts cases"
+      "in-flight transfer resume after restart, cross-station disconnect/resume, and replacement-containing-later-source refusal across remaining drive-transfers.test.ts cases"
     ],
-    "notes": "Cross-station transfer E2E runs in pion/station-host/tests/e2e/drive-transfers-stations.test.ts and cancellation in drive_http_test.pion; mid-chunk source mutation restart and restart state reload remain partial."
+    "notes": "Cross-station transfer E2E (drive-transfers-stations.test.ts), cancellation (drive_http_test.pion), and real-binary HTTP drive grants, within-station keep/skip/replace transfers, per-member isolation, and completed-transfer reload across restart verified; mid-chunk source mutation restart and in-flight transfer resume after restart remain partial."
   },
   {
     "ts_file": "station/test/drive-trash.test.ts",
@@ -319,14 +323,17 @@
       {
         "file": "pion/station-host/host_mesh/src/member_once_test.pion",
         "test": "what was taken up from the process before goes to the next one as this one stops, no message written since"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-handover-kept-sends.test.ts",
+        "test": "blackbox HTTP: Idempotency-Key survives station restart in kept-sends.json even when handover.json is oversized"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "end-to-end kept-sends.json persistence and replay across station handover when handover.json is oversized or absent",
       "writeFileAtomic fault injection (ENOSPC partial write, EIO fsync, EEXIST O_EXCL)"
     ],
-    "notes": "Idempotency OnceBook and handover file 0600 atomic write are tested; cross-restart kept-sends.json replay and fault-injected atomic write remain partial."
+    "notes": "Idempotency OnceBook, 0600 handover file atomic write, and real-binary cross-restart kept-sends.json replay (including oversized handover.json survival, duplicate-free Idempotency-Key retry, and distinct-key acceptance) verified; low-level writeFileAtomic fault injection remains partial."
   },
   {
     "ts_file": "station/test/handover-recovery.test.ts",
@@ -517,13 +524,21 @@
       {
         "file": "pion/station-host/host_main/src/updates_test.pion",
         "test": "codex repair checks features list, HOME directory restriction, and pre-swap file identity"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-runtime-uninstall.test.ts",
+        "test": "blackbox HTTP: POST /updates/uninstall enforces RBAC, refuses invalid/non-uninstallable targets, and uninstalls npm runtime"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-runtime-uninstall.test.ts",
+        "test": "blackbox HTTP: POST /updates/uninstall reports failed when binary remains on PATH after exit 0"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "POST /updates/runtimes/:runtime/uninstall HTTP flow, npm/brew/curl uninstall method dispatch, and PATH cleanup"
+      "brew cask/formula, Claude installer symlink-tree cleanup, vp shim, devin installer, and Windows winget uninstall method unit dispatch"
     ],
-    "notes": "host_main/src/updates_runtimes.pion implements runtime install/update/remove; uninstall HTTP route and installer-method dispatch tests remain partial."
+    "notes": "Real-binary POST /updates/uninstall RBAC (member 403), invalid/not-installed/non-uninstallable 400 refusal, fake-npm uninstall with overview state transition, and still-on-PATH failure reporting verified; non-npm installer-method unit matrix remains partial."
   },
   {
     "ts_file": "station/test/station-bundle.test.ts",

@@ -722,6 +722,17 @@ pub fn ClientCore::absorb_mesh_admission_lock(
     }
     None => ()
   }
+  let mut moved_changed = false
+  // A web page has no personal pin. Its person's signed log still supplies the effective
+  // workspace state, including `web.remove` (TypeScript `heardOwnOnPage`).
+  if self.device_kind == "web" && self.vault_moved_here(ws) {
+    match person_opt {
+      Some(base_codec::Json::Arr(chains)) => {
+        moved_changed = self.keep_moved_logs(ws, chains) is Ok(true)
+      }
+      _ => ()
+    }
+  }
   // 1:1 `views/lock.ts` `heardOut`: a station refusing this device on a moved workspace may include
   // `out: { logs, bodies }` proving the removal/rebind that took this device out of the workspace's
   // effective state; absorb them so vault/lock views immediately reflect revocation (`vault_not_signer`).
@@ -737,27 +748,26 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   }
   match out_opt {
     Some(out_obj) => if self.vault_moved_here(ws) {
-      let mut out_changed = false
       match base_codec::json_get(out_obj, "logs") {
         Some(base_codec::Json::Arr(xs)) => match self.keep_moved_logs(ws, xs) {
-          Ok(true) => out_changed = true
+          Ok(true) => moved_changed = true
           _ => ()
         }
         _ => ()
       }
       match base_codec::json_get(out_obj, "bodies") {
         Some(base_codec::Json::Arr(xs)) => match self.keep_moved_bodies(ws, xs) {
-          Ok(true) => out_changed = true
+          Ok(true) => moved_changed = true
           _ => ()
         }
         _ => ()
       }
-      if out_changed {
-        self.refresh_moved_effective(ws, from_refusal=true)
-        advanced = true
-      }
     }
     None => ()
+  }
+  if moved_changed {
+    self.refresh_moved_effective(ws, from_refusal=true)
+    advanced = true
   }
   advanced
 }

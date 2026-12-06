@@ -76,6 +76,8 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   "profile key": { topic: "profile", scope: "ws", key: `sub:codex:${PEOPLE[0]!.email}` },
   // (the Profile overview's pools, sfpages/profiles_overview.mbt: 大屏's Profile place, 概览 switched to)
   "profilesOverview": { topic: "profilesOverview", scope: "ws" },
+  "modelCache": { topic: "modelCache", scope: "ws", span: "d7" },
+  "modelCache/h6": { topic: "modelCache", scope: "ws", span: "h6" },
   "connects": { topic: "connects", scope: "ws", mine: false },
   "connects mine": { topic: "connects", scope: "ws", mine: true },
   // (a connect of the chat's station with sessions, of its runtime many: its page, and its choice of a session's list)
