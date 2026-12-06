@@ -3,9 +3,12 @@
 // write cycle (insertMessage dedup, deliver dedup, has_pending, mark_delivered, turn lifecycle),
 // manual hide/unhide entry preservation, and PRAGMA integrity_check.
 import "base_codec"
+import "builders_core"
+import "readops_chats"
 import "readops_core"
 import "sql_db"
 import "station_common"
+import "station_jobs"
 import "station_store"
 import "station_sys"
 
@@ -103,7 +106,7 @@ test "parity(store-compat): schema shape, materialized state tables, write cycle
   )
   debug_assert(
     db.run(
-      "INSERT INTO threads(surface, channel, thread_ts, title, home, created_at) VALUES('ember', 'CHAT', '1700000000.000100', 'Compat Chat', ?1, ?2)",
+      "INSERT INTO threads(surface, channel, thread_ts, title, home, created_at) VALUES('chat', 'CHAT', '1700000000.000100', 'Compat Chat', ?1, ?2)",
       [base_codec::json_str(session_key), sql_db::int64_to_json(now)],
     ).is_ok(),
     "insert thread",
@@ -180,30 +183,114 @@ test "parity(store-compat): schema shape, materialized state tables, write cycle
     "session_first matches deliveries",
   )
 
-  // Reader parity on the same DB via readops_core::messages_before.
+  // Seed bindings + job + options cards + replies to verify writer/reader and card_outcomes parity.
+  debug_assert(db.run("INSERT INTO bindings(connect, session_key) VALUES('slack:C1', ?1)", [base_codec::json_str(session_key)]).is_ok(), "insert binding")
+  debug_assert(
+    db.run(
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log) VALUES('j-compat', ?1, 'build', 'echo ok', ?2, 'jtok', 'running', ?3, '/tmp/j.log')",
+      [base_codec::json_str(session_key), base_codec::json_str(dir), sql_db::int64_to_json(now)],
+    ).is_ok(),
+    "insert job",
+  )
+
+  // Options card 1 answered with matching label ("Approve") -> answered=1, said=1.
+  let c1_msg = station_store::NewMessage::{
+    ..sc_new_msg(thread_id, "compat.card1", "agent", session_key, "Approve release?", now + 45L),
+    card: Some("{\"type\":\"options\",\"options\":[{\"label\":\"Approve\"},{\"label\":\"Cancel\"}]}"),
+  }
+  let (nc1, _) = match store.insert_message(c1_msg) { Ok(v) => v; Err(e) => panic("insert c1: " + e.message) }
+  let (na1, _) = match store.insert_message(sc_new_msg(thread_id, "compat.ans1", "person", "local", "Approve", now + 46L)) { Ok(v) => v; Err(e) => panic("insert a1: " + e.message) }
+  debug_assert(nc1 > 0L && na1 > nc1, "card1 and answer1 inserted")
+
+  // Options card 2 answered with non-matching label ("Wait") -> answered=1, said=0.
+  let c2_msg = station_store::NewMessage::{
+    ..sc_new_msg(thread_id, "compat.card2", "agent", session_key, "Ship now?", now + 47L),
+    card: Some("{\"type\":\"options\",\"options\":[{\"label\":\"Ship\"}]}"),
+  }
+  let (nc2, _) = match store.insert_message(c2_msg) { Ok(v) => v; Err(e) => panic("insert c2: " + e.message) }
+  let (na2, _) = match store.insert_message(sc_new_msg(thread_id, "compat.ans2", "person", "local", "Wait", now + 48L)) { Ok(v) => v; Err(e) => panic("insert a2: " + e.message) }
+  debug_assert(nc2 > na1 && na2 > nc2, "card2 and answer2 inserted")
+
+  // Verify card_outcomes materialized table matches exact (answered, said) semantics.
+  debug_assert(station_store::usage_card_outcomes_complete(db) is Ok(true), "card_outcomes complete on fresh store")
+  let co_rows = match db.all("SELECT thread, n, answered, said FROM card_outcomes ORDER BY thread, n", []) {
+    Ok(r) => r
+    Err(e) => panic("card_outcomes query: " + e.message)
+  }
+  debug_assert(co_rows.length() == 2, "2 card_outcomes rows: " + co_rows.length().to_string())
+  debug_assert(int_column(co_rows[0], "n") == nc1 && int_column(co_rows[0], "answered") == 1L && int_column(co_rows[0], "said") == 1L, "card1 answered=1 said=1")
+  debug_assert(int_column(co_rows[1], "n") == nc2 && int_column(co_rows[1], "answered") == 1L && int_column(co_rows[1], "said") == 0L, "card2 answered=1 said=0")
+
+  // Schema shape unchanged after full write cycle (before installing optional card_post_scopes index).
+  debug_assert(sc_shape(db) == opened_shape, "schema shape unchanged after write cycle")
+
+  // Reader parity on the same DB across sessions, bindings, jobs, turns, messages_before, merged, pending_card, answers_since.
+  let ro = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => panic("attach ro: " + e.message) }
   let tid_j = sql_db::int64_to_json(thread_id)
-  let msgs = match readops_core::messages_before(db, tid_j, base_codec::json_int(1000), Some(base_codec::json_int(50))) {
+  let msgs = match readops_core::messages_before(ro, tid_j, base_codec::json_int(1000), Some(base_codec::json_int(50))) {
     Ok(Arr(xs)) => xs.length()
     _ => panic("readops_core::messages_before failed")
   }
-  debug_assert(msgs == 2, "readops_core::messages_before sees both messages")
+  debug_assert(msgs == 6, "readops_core::messages_before sees all 6 messages: " + msgs.to_string())
+  match readops_core::merged(ro, tid_j, sql_db::int64_to_json(na2)) {
+    Ok(Some(m)) => debug_assert(field(m, "text") == "Wait", "readops_core::merged sees last message text")
+    _ => panic("readops_core::merged failed")
+  }
+  // Prepare card_posts_step if needed and verify answers_since + pending_card_number.
+  let _ = station_store::install_card_post_index(db)
+  let mut cp_done = false
+  for _ in 0..<10 {
+    match builders_core::card_posts_step(db, thread_id, limit=64) {
+      Ok(true) => { cp_done = true; break }
+      Ok(false) => ()
+      Err(_) => panic("card_posts_step failed")
+    }
+  }
+  debug_assert(cp_done, "card_posts_step converged")
+  let ans_rows = match readops_chats::answers_since(ro, base_codec::json_int(0), [tid_j]) {
+    Ok(xs) => xs
+    Err(e) => panic("answers_since failed: " + readops_core::read_error_message(e))
+  }
+  debug_assert(ans_rows.length() == 2, "answers_since sees both answered cards: " + ans_rows.length().to_string())
+  match readops_core::pending_card_number(ro, tid_j) {
+    Ok(v) => debug_assert(v is base_codec::Json::Null, "no pending card after both answered")
+    Err(e) => panic("pending_card_number failed: " + readops_core::read_error_message(e))
+  }
+  // Verify reader sees the same session, binding, job, and turn ending=all_done.
+  match ro.first("SELECT key FROM sessions WHERE key = ?1", [base_codec::json_str(session_key)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "key") == session_key, "ro sees session")
+    _ => panic("ro missing session")
+  }
+  match ro.first("SELECT session_key FROM bindings WHERE connect = 'slack:C1'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "session_key") == session_key, "ro sees binding")
+    _ => panic("ro missing binding")
+  }
+  match ro.first("SELECT id, state FROM jobs WHERE id = 'j-compat'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "state") == "running", "ro sees job")
+    _ => panic("ro missing job")
+  }
+  match ro.first("SELECT declared FROM turns WHERE id = 'compat-turn'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "declared") == "all_done", "ro sees turn ending all_done")
+    _ => panic("ro missing turn")
+  }
 
-  // Hide by hand and show again: entries remain intact.
+  // Hide by hand and show again: entries remain intact and no archive .jsonl.zst file is written.
   debug_assert(store.set_chat_hidden("local", thread_id, true).is_ok(), "hide thread")
-  let during_hide = match readops_core::messages_before(db, tid_j, base_codec::json_int(1000), Some(base_codec::json_int(50))) {
+  debug_assert(station_sys::lstat_raw(dir + "/archive/threads/" + thread_id.to_string() + ".jsonl.zst").is_none(), "no .jsonl.zst archive written on hide")
+  let during_hide = match readops_core::messages_before(ro, tid_j, base_codec::json_int(1000), Some(base_codec::json_int(50))) {
     Ok(Arr(xs)) => xs.length()
     _ => panic("messages_before hidden failed")
   }
-  debug_assert(during_hide == 2, "entries preserved while hidden")
+  debug_assert(during_hide == 6, "entries preserved while hidden")
   debug_assert(store.set_chat_hidden("local", thread_id, false).is_ok(), "unhide thread")
-  let after_unhide = match readops_core::messages_before(db, tid_j, base_codec::json_int(1000), Some(base_codec::json_int(50))) {
+  let after_unhide = match readops_core::messages_before(ro, tid_j, base_codec::json_int(1000), Some(base_codec::json_int(50))) {
     Ok(Arr(xs)) => xs.length()
     _ => panic("messages_before unhidden failed")
   }
-  debug_assert(after_unhide == 2, "entries preserved after unhide")
+  debug_assert(after_unhide == 6, "entries preserved after unhide")
+  ro.close()
 
-  // Schema shape unchanged and PRAGMA integrity_check == ok.
-  debug_assert(sc_shape(db) == opened_shape, "schema shape unchanged after write cycle")
+  // PRAGMA integrity_check == ok.
   let ic = match db.first("PRAGMA integrity_check", []) {
     Ok(Some(r)) => text_column(r, "integrity_check")
     _ => ""
@@ -213,6 +300,45 @@ test "parity(store-compat): schema shape, materialized state tables, write cycle
 
   let _ = station_sys::unlink(db_path)
   let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "parity(storage-classes): real SQLite WAL checkpoint truncates -wal to 0 without losing 200 processes" {
+  let dir = station_sys::tmpdir() + "/sf-wal-trunc-" + station_common::ascii_lower(station_sys::random_hex(6).unwrap_or("000000"))
+  let _ = station_sys::mkdir_p(dir)
+  let db_path = dir + "/stillfail.db"
+  let wal_path = db_path + "-wal"
+  let store = match station_store::Store::open(db_path, now_ms=1000L) {
+    Ok(s) => s
+    Err(e) => panic("Store::open: " + e.message)
+  }
+  let _ = store.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<200 {
+      let _ = t.run(
+        "INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(?1, ?2, 'job', ?3)",
+        [sql_db::int64_to_json((100000 + i).to_int64()), sql_db::int64_to_json(i.to_int64()), base_codec::json_str("job: " + i.to_string() + " payload-data-padding-to-grow-wal")],
+      )?
+    }
+    Ok(())
+  })
+  let fs = station_jobs::sys_fs()
+  let wal_before = match (fs.stat)(wal_path) { Some(st) => st.size; None => 0L }
+  debug_assert(wal_before > 0L, "WAL has written pages before checkpoint: " + wal_before.to_string())
+  let mut called = false
+  debug_assert(!station_jobs::wal_checkpoint(fs, wal_path, fn() -> Unit { called = true }), "within WAL_CAP: wal_checkpoint returns false")
+  debug_assert(!called, "checkpoint callback not called within WAL_CAP")
+  debug_assert(store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)").is_ok(), "PRAGMA wal_checkpoint(TRUNCATE)")
+  let wal_after = match (fs.stat)(wal_path) { Some(st) => st.size; None => 0L }
+  debug_assert(wal_after == 0L, "WAL truncated to 0 bytes after checkpoint: " + wal_after.to_string())
+  let cnt = match store.db.first("SELECT COUNT(*) AS n FROM processes", []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => -1L
+  }
+  debug_assert(cnt == 200L, "all 200 processes preserved after WAL truncate: " + cnt.to_string())
+  store.close()
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::unlink(wal_path)
   let _ = station_sys::unlink(db_path + "-shm")
   let _ = station_sys::rmdir(dir)
 }
