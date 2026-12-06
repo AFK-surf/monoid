@@ -1790,7 +1790,7 @@ jobs:
           set -eu
           (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline > /dev/null) & deps=$!
           "$PIONC" fetch pion/app > /dev/null
-          PION_NO_WASM_OPT=1 STILLFAIL_WEB_JS_MINIFY=0 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
+          PION_NO_WASM_OPT=1 STILLFAIL_WEB_JS_MINIFY=0 STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
           wait "$deps"
       - name: Cold start (the real core, the pure-Pion web app) to the sign-in page
         run: node pion/app/scripts/cold-start-web.mjs "$RUNNER_TEMP/web"

@@ -1037,25 +1037,47 @@ test "a second finger beside the pages, on the notes, pinches nothing: the first
 
 ///|
 test "async PDF open shows loading, retry on failure, and pages after retry succeeds" {
-  let t = ui::Tester::new(fn(c) {
-    app_node(c.view(), sf::viewer_host())
-  }, w=1024.0, h=768.0, platform=4)
+  new_run()
+  let src = sffixture::fixture("chat-preview-none")
+  preview_src.v = Some(src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1024.0, h=844.0, platform=4, loc="src/sfapp/pdf_marks_wbtest.mbt:1040:11-1040:103@stillfail")
   t.pdfs_by_hand()
-  let src = sffixture::preview_source("pdf")
-  sfbase::open_preview(src, sffixture::preview_file("pdf"))
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let mut pdf_file : Option[sfbase::Attachment] = Option::None
+  for f in sffixture::preview_files() {
+    if f.0.name == "设计说明.pdf" {
+      pdf_file = Some(f.0)
+    }
+  }
+  sfbase::open_preview("ws1/st1", "s-c1", mbt_compat::opt_unwrap(pdf_file), beside=false, steps=.InChat(Some(1.0), "s-c1"))
   t.draw()
-  // While async PDF open is in flight, loading indicator is shown and no pages are drawn yet.
+  t.run_for(ui::move_most_ms)
+  // While async PDF open is in flight, PDF state is Loading with 0 pages.
   let vw = mbt_compat::opt_unwrap(sfbase::viewer.get())
   let doc1 = match vw.pdf {
-    Some(p) => p.doc_id()
+    Some(p) => {
+      if !(p.state() == ui::PdfState::Loading) {
+        panic("expected PdfState::Loading while async open is pending")
+      }
+      if !(p.pages == 0) {
+        panic("expected 0 pages while loading")
+      }
+      p.doc_id()
+    }
     Option::None => panic("expected async Pdf handle while loading")
   }
-  if !(t.drawn_images().length() == 0) {
-    panic("expected 0 drawn PDF pages while loading")
-  }
+  let imgs_loading = t.drawn_images().length()
   // Failure shows error and retry button.
   t.pdf_answer(doc1, false)
   t.draw()
+  match vw.pdf {
+    Some(p) => {
+      if !(p.state() == ui::PdfState::Failed) {
+        panic("expected PdfState::Failed after open failure")
+      }
+    }
+    Option::None => panic("expected Pdf handle in Failed state")
+  }
   if !(t.find("重试") is Some(_)) {
     panic("expected retry button after async PDF open failure")
   }
@@ -1063,7 +1085,12 @@ test "async PDF open shows loading, retry on failure, and pages after retry succ
   t.tap_text("重试")
   t.draw()
   let doc2 = match vw.pdf {
-    Some(p) => p.doc_id()
+    Some(p) => {
+      if !(p.state() == ui::PdfState::Loading) {
+        panic("expected PdfState::Loading after retry tap")
+      }
+      p.doc_id()
+    }
     Option::None => panic("expected reopened Pdf handle after retry")
   }
   if !(doc2 != doc1) {
@@ -1071,7 +1098,18 @@ test "async PDF open shows loading, retry on failure, and pages after retry succ
   }
   t.pdf_answer(doc2, true)
   t.draw()
-  if !(t.drawn_images().length() > 0) {
-    panic("expected drawn PDF pages after retry succeeds")
+  match vw.pdf {
+    Some(p) => {
+      if !(p.state() == ui::PdfState::Ready) {
+        panic("expected PdfState::Ready after retry succeeds")
+      }
+      if !(p.pages > 0) {
+        panic("expected pages > 0 after retry succeeds")
+      }
+    }
+    Option::None => panic("expected Pdf handle in Ready state")
+  }
+  if !(t.drawn_images().length() > imgs_loading) {
+    panic("expected drawn PDF page images to increase after retry succeeds")
   }
 }
