@@ -183,6 +183,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
   let previous_lang = sess.core.lang
   match sess.core.handle_request(req) {
     Some(ev) => {
+      match (req, ev) {
+        (protocol::CoreRequest::Call(_, "client.device", _, _), protocol::CoreEvent::Ok(_, _, _)) =>
+        sess.core.set_utc_offset(pion_core_utc_offset_min(pion_core_wall_now_ms()))
+        _ => ()
+      }
       let (out_j, out_b) = match sub_topic_opt {
         Some(topic) => sess.core.encode_sub_event(topic, ev)
         None =>

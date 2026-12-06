@@ -31,8 +31,9 @@ fn mcp_tool_hidden_for_session(isolated : Bool, name : String) -> Bool {
   isolated && station_tools::host_chat_tools().contains(name)
 }
 
-fn mcp_indirect_decl(isolated : Bool, target : String) -> Result[station_tools::ToolDecl, String] {
+fn mcp_indirect_decl(isolated : Bool, target : String, feedback : Bool = true) -> Result[station_tools::ToolDecl, String] {
   if mcp_tool_hidden_for_session(isolated, target) { return Err("unknown tool " + target) }
+  if !feedback && (target == "feedback_send" || target == "feedback_reply") { return Err("unknown tool: " + target) }
   match find_tool_decl(target) {
     Some(d) => Ok(d)
     None => Err("unknown tool: " + target)
@@ -136,7 +137,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
             _ => ()
           }
-          let decl = match mcp_indirect_decl(isolated, target) {
+          let decl = match mcp_indirect_decl(isolated, target, feedback=remoting.feedback) {
             Ok(d) => d
             Err(why) => return Some(failure(id, -32602, why))
           }

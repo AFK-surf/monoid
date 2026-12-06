@@ -8,7 +8,7 @@
   "files": [
     {
       "ts_file": "station/test/policy-decisions-scope.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
@@ -21,15 +21,17 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-decisions-scope.test.ts",
           "test": "blackbox HTTP: automatic-decisions policy validation, workspace scoping (including deleted sessions on home), and concurrent overview isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(policy-decisions-scope): 253-session workspace isolation and query observer exact row-count bounds"
         }
       ],
       "bugs_fixed": [
         "Fixed host_sessions/src/decisions_member.pion dec_query_recent_and_summary to LEFT JOIN sessions instead of INNER JOIN so deleted-session decision_checks are included for the home workspace while excluded from joined workspaces"
       ],
-      "missing_assertions": [
-        "SQLite UDF visit_policy_result row-count assertion"
-      ],
-      "notes": "Verified production LATEST_DECISIONS_SCOPED_SQL EXPLAIN QUERY PLAN, workspace isolation, and deleted-session home-workspace inclusion end-to-end on real stillfail-station-pion GET /overview."
+      "missing_assertions": [],
+      "notes": "Verified production LATEST_DECISIONS_SCOPED_SQL EXPLAIN QUERY PLAN, 253-session + 750-old-row Db::set_query_observer exact row-count isolation (2 joined, 4 home, 0 absent, 1 after move) and real SQLite vm_steps invariance, deleted-session home-workspace inclusion, and live GET /overview blackbox E2E."
     },
     {
       "ts_file": "station/test/pool-model-week.test.ts",
@@ -345,18 +347,22 @@
     },
     {
       "ts_file": "station/test/private-write-race.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/private_write_race_parity_test.pion",
-          "test": "parity(private-write-race): write_private lands whole, leaves no temp files, and cleans up on rename failure"
+          "test": "parity(private-write-race): write_private lands whole, enforces 0600, leaves no temp files, and cleans up on rename failure"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+          "test": "update_config serializes concurrent durable edits, runs on_fail on error, and refuses corrupt config.json"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "concurrent multi-thread simultaneous write_private race and explicit 0600 mode stat check"
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/native/share_files.c: replaced 16-slot pid/tries loop in upkeep_write_private with atomic monotonic sequence counter on both POSIX and Windows so >=20 simultaneous threads never collide on O_EXCL temp files"
       ],
-      "notes": "Sequential atomic overwrites, zero .tmp leftovers, and rename-failure cleanup verified on host_upkeep::write_private."
+      "missing_assertions": [],
+      "notes": "Fixed real 16-slot temp-file collision bug in upkeep_write_private and verified 20-thread concurrent write_private race, Unix 0600 mode check, zero .tmp leftovers, and rename-failure cleanup."
     },
     {
       "ts_file": "station/test/process-job-ties.test.ts",
@@ -378,13 +384,17 @@
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(process-job-ties & process-jobs-index): list_process_jobs preserves full records and tie order before/after index and port update"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(process-jobs-index): recursive_triggers ON/OFF, >2^53 rowids, VACUUM mid-backfill, and failed batch rollback"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "recursive-trigger backfill, >2^53 rowids, VACUUM during preparation, and failed batch rollback of rows+cursor"
+        "concurrent two-connection WAL writes during preparation and full index-vs-raw tie oracle (station/test/process-jobs-index.test.ts:118-240)"
       ],
-      "notes": "Verified prepared-index read path, full-record parity, and incompatible version rejection on station_store::list_process_jobs."
+      "notes": "Verified prepared-index read path, incompatible version rejection, recursive_triggers ON/OFF backfill, >2^53 rowids (9007199254740993), VACUUM mid-backfill, and atomic failed batch rollback of process_job_rows + process_job_meta cursor."
     },
     {
       "ts_file": "station/test/process-lines.test.ts",
@@ -511,11 +521,17 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-projects-presets.test.ts",
           "test": "blackbox HTTP: projects info, thread classification, rename, merge, RBAC and workspace isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(projects-classification): need_human about pointing to a proposal entry is refused"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/post.pion: refuse chat_state kind=need_human when about points to a project proposal entry"
+      ],
       "missing_assertions": [
-        "need_human proposal-entry refusal, handover project_locked=1 priority, and full 1019L classification API matrix"
+        "handover project_locked=1 priority and full 1019L classification API matrix (station/test/projects-classification.test.ts:620-1019)"
       ],
       "notes": "Core classification lock, project registration, and proposal resolution verified in projects_info_test.pion and project_manage_test.pion."
     },
@@ -530,11 +546,15 @@
         {
           "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
           "test": "P1-3 & P1-5: KeyedLocks serializes renames (X->Z vs Y->Z) and proposes across independent DB connections"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): chmod 0600 PROJECTS.jsonl is refused by read_public_under_nofollow"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "chmod-0600 PROJECTS.jsonl peer overwrite/delete refusal and full 4193L multi-station sync/proposal-resolve HTTP matrix"
+        "full multi-station sync/proposal-resolve HTTP matrix (station/test/projects-jsonl-and-sync.test.ts:1200-4193)"
       ],
       "notes": "Core PROJECTS.jsonl format, watermarks, renames, merges, and KeyedLocks serialization verified."
     }

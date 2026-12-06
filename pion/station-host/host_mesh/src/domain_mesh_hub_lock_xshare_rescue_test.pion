@@ -423,6 +423,52 @@ test "parity(hub-connector): connector commands rejected when connectors capabil
     }
     _ => debug_assert(false, "unsupported op reply missing")
   }
+
+  // 3. connect.route CAS & connect.call roundtrip via hub_connector_answered + timeout/disconnect cleanup.
+  let q_nosock = ReplyQueue::new(1)
+  p.hub_connector_ask("w1", "connect.route", base_codec::json_obj([
+    ("connect", base_codec::json_str("sl1")),
+    ("thread", base_codec::json_str("C1/1.0")),
+    ("expect", base_codec::json_str("st_a")),
+    ("target", base_codec::json_str("st_b")),
+  ]), Reply::{ queue: q_nosock, token: 5L, wake: 0L }, 1000L, WR_SECS)
+  match q_nosock.try_recv() {
+    Ok(Some(r)) => debug_assert(r.result is Err(_), "unsent connect.route fails cleanly without socket")
+    _ => debug_assert(false, "nosock reply missing")
+  }
+  let q_cas = ReplyQueue::new(1)
+  p.hub.connector_asks.set("c-cas", HubConnectorAsk::{
+    ws: "w1",
+    expected: "connect.route.ok",
+    reply: Reply::{ queue: q_cas, token: 6L, wake: 0L },
+    deadline: 1000L + HUB_REQUEST_MS,
+  })
+  let answered = p.hub_connector_answered(base_codec::json_obj([
+    ("id", base_codec::json_str("c-cas")),
+    ("ok", base_codec::json_bool(true)),
+    ("target", base_codec::json_str("st_b")),
+  ]), "connect.route.ok", WR_SECS)
+  debug_assert(answered, "connect.route.ok matched pending ask")
+  match q_cas.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Ok(a) => debug_assert(match base_codec::json_get(a.json(), "ok") { Some(Bool(true)) => true; _ => false }, "connect.route CAS ok")
+      Err(e) => debug_assert(false, "connect.route CAS failed: " + e)
+    }
+    _ => debug_assert(false, "connect.route CAS reply missing")
+  }
+  // Timeout & disconnect cleanup on in-flight connector asks.
+  let q_lost = ReplyQueue::new(1)
+  p.hub.connector_asks.set("c-lost", HubConnectorAsk::{
+    ws: "w1",
+    expected: "connect.call.ok",
+    reply: Reply::{ queue: q_lost, token: 7L, wake: 0L },
+    deadline: 2000L + HUB_REQUEST_MS,
+  })
+  p.hub_connector_asks_lost()
+  match q_lost.try_recv() {
+    Ok(Some(r)) => debug_assert(r.result is Err(_), "hub_connector_asks_lost rejects in-flight connect.call")
+    _ => debug_assert(false, "lost reply missing")
+  }
 }
 
 test "parity(presence-conflict): SwitchOrigin disconnects active socket and clears 60s conflict backoff to immediate redial (next == now)" {

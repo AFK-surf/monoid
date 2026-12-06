@@ -126,8 +126,7 @@ test "remote-username-resilience parity: RemoteMetaSurface reuses NameBook, degr
 }
 
 test "remote-username-resilience parity: card choices and author helper fall back to raw author id when userName lookup fails" {
-  let dir = scratch("remote-username-delivery")
-  let db = wt_setup_db(dir)
+  let db = si_open_store()
   let session_key = "feishu1@st-origin:oc_1:om_1"
   debug_assert(
     db.run(
@@ -160,5 +159,39 @@ test "remote-username-resilience parity: card choices and author helper fall bac
     }
     Err(e) => panic("choices must not fail on PeerGone: " + e)
   }
+
+  // Verify InputBatch::add_delivery formats person from="ou_lin" and agent from="..." bot cleanly.
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'feishu1@st-origin','s','claude','cc','/w','tok',1,1,'ws1')",
+      [base_codec::json_str(session_key)],
+    ).is_ok(),
+    "seed session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'feishu1@st-origin',1)",
+      [base_codec::json_str(session_key)],
+    ).is_ok(),
+    "seed thread_sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','om_2','person','ou_lin','please check the build',1796000000000),(1,2,'message','om_3','agent','peer-bot','status ok',1796000000001)",
+      [],
+    ).is_ok(),
+    "seed entries",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,?1,NULL),(1,2,?1,NULL)",
+      [base_codec::json_str(session_key)],
+    ).is_ok(),
+    "seed deliveries",
+  )
+  let batches = match pending_batches(db, InboxNotices::new()) { Ok(bs) => bs; Err(e) => panic(e.message) }
+  debug_assert(batches.length() == 1 && batches[0].messages.length() == 2, "2 formatted deliveries")
+  debug_assert(batches[0].messages[0].contains("from=\"ou_lin\"") && batches[0].messages[0].contains("please check the build"), "person from fallback: " + batches[0].messages[0])
+  debug_assert(batches[0].messages[1].contains("from=\"peer-bot\" bot") && batches[0].messages[1].contains("status ok"), "agent from+bot: " + batches[0].messages[1])
   db.close()
 }

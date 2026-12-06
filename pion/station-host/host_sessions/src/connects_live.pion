@@ -336,11 +336,25 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, owner : TurnOwner, ev : ho
   let data = owner.data
   let ack = ev.ack
   let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
-  let auto = if ev.kind == "slack-edit" { None } else { connect_auto(cfg, ev.connect_id, false) }
+  let has_explicit = ev.explicit_runtime != "" || ev.explicit_model != ""
+  let auto = if ev.kind == "slack-edit" || has_explicit { None } else { connect_auto(cfg, ev.connect_id, false) }
   let home = home_workspace(w, data)
   let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
-  // (an automatic run's new session made on `medium` as the actor picks it among its accounts: model_tiers.pion)
-  let picked = match auto { Some(a) => tier_pick(w, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null())); None => None }
+  // (an automatic run's new session made on `medium` as the actor picks it among its accounts: model_tiers.pion;
+  // an inbound message explicitly naming a runtime/model bypasses automatic tiers and picks an account serving it)
+  let picked = if has_explicit {
+    let rt = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
+    let explicit_bind = base_codec::json_obj([
+      ("runtime", base_codec::json_str(rt)),
+      ("model", if ev.explicit_model != "" { base_codec::json_str(ev.explicit_model) } else { base_codec::json_null() }),
+    ])
+    match tier_pick(w, db, owner, cfg, ws, explicit_bind) {
+      Some(r) => Some(r)
+      None => Some(tier_run(data, explicit_bind))
+    }
+  } else {
+    match auto { Some(a) => tier_pick(w, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null())); None => None }
+  }
   let made : Array[String] = []
   let begun : Array[Int64] = []
   match handle_connect_inbound_in_db(db, data, home, clock_now_ms(w), ev, auto=auto, made=made, picked=picked, begun=begun) {
