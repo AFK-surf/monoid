@@ -134,7 +134,14 @@ async function lockTestWrite(path: string, body: Buffer) {
   const request = JSON.parse(body.toString("utf8")) as { cas?: boolean; entries?: LockTestEntry[] };
   if (request.cas !== true || !Array.isArray(request.entries)) return;
   const target = (entry: LockTestEntry) => entry.body?.id ?? entry.body?.key ?? "";
-  const entry = request.entries.findLast((e) => e?.kind === plan.kind && plan.devices.includes(target(e)));
+  let entry: LockTestEntry | undefined;
+  for (let i = request.entries.length - 1; i >= 0; i--) {
+    const candidate = request.entries[i];
+    if (candidate?.kind === plan.kind && plan.devices.includes(target(candidate))) {
+      entry = candidate;
+      break;
+    }
+  }
   if (!entry || typeof entry.sig?.sig !== "string" || !/^[a-f0-9]{64}$/.test(entry.prev ?? "")) return;
   const id = target(entry);
   const parent = entry.prev!;
