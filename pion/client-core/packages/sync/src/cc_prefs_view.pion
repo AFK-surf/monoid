@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "i18n"
+import "present"
 import "sql"
 import "store"
 import "views"
@@ -20,6 +21,12 @@ fn ClientCore::prefs_view(self : ClientCore) -> sql::SqlResult[base_codec::Json]
     device_locale=self.device_locale,
     device_phone=self.device_phone,
     font_origin_of=self.cloud_origin,
+    font_path=fn(sha256 : String) -> Option[String] {
+      match self.device_pages.fonts.storage {
+        Some(storage) => (storage.path)(present::font_file_key(sha256))
+        None => None
+      }
+    },
     test_channel=beta,
     product_name=brand_name(product, beta, self.asks.own_app),
     product=product.name,

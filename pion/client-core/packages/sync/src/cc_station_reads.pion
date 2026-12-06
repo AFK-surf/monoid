@@ -169,7 +169,7 @@ fn ClientCore::topic_held_now(self : ClientCore, key : String) -> Bool {
     }
   }
   // (a search a chat's sub-chats shown read for their words: `views.ts` `sources`' `stationSearch`)
-  self.station_searches.readers.get(key).is_some()
+  self.station_searches.readers.get(key).is_some() || (key.contains("\"stationSearch\"") && self.scope_search_holds(key))
 }
 
 /// The topics a station answers itself, read here as they are shown (not kept in the database).
@@ -192,6 +192,9 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
     return topic_text(topic, "workspace") == ws
   }
   // (its stations' use, billing/fleet, and long-running work followed again as the workspace or any of its stations is confirmed)
+  if topic.name == "stationResources" {
+    return resource_key == "chats:" + topic_text(topic, "station")
+  }
   if topic.name == "resources" || topic.name == "usage" || topic.name == "fleet" || views::owed_scope_reads_of(topic.name).length() > 0 {
     let sc = topic_text(topic, "scope")
     return (if sc.length() > 0 { sc } else { self.workspace }) == ws
@@ -210,6 +213,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   }
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
+  } else if topic.name == "search" {
+    self.search_prune()
   } else if topic.name == "jobLog" {
     self.job_log_shown(topic)
   } else if topic.name == "driveTransfers" {
@@ -243,7 +248,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     if st.length() > 0 && self.slack_app_kept(st, connect).is_none() {
       self.slack_app_read(st, connect)
     }
-  } else if topic.name == "resources" {
+  } else if topic.name == "resources" || topic.name == "stationResources" {
     // (its stations' use followed while it is shown: `resourcesWatch`, a fiber of the topic's)
     self.resources_tune()
   } else if topic.name == "stationMove" {
@@ -289,7 +294,7 @@ fn ClientCore::station_stream_opened(
   resumed : Bool = false,
   restored : Bool = false,
 ) -> Unit {
-  self.station_contact(st).heard(self.choose_now())
+  self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
   self.downloads_station_back(st)
   self.fill_station_back(st)
   self.read_profile_pace_if_shown(st)
@@ -510,6 +515,8 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
   if topic_has_minute_words(topic) || topic.name == "profiles" { self.topic_clock_follow() }
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
+  } else if topic.name == "search" || topic.name == "chatSearch" {
+    self.search_prune()
   } else if topic.name == "chatSubchats" && !self.topic_held_now(protocol::topic_key(topic)) {
     self.subchats_watch(topic, [])
   } else if topic.name == "driveBrowse" {
@@ -523,7 +530,7 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     self.machine_logins_wants_again(topic_text(topic, "station"))
   } else if chat_page_topic_names().contains(topic.name) {
     self.page_topic_hidden(topic)
-  } else if topic.name == "resources" {
+  } else if topic.name == "resources" || topic.name == "stationResources" {
     self.resources_tune()
   } else if topic.name == "jobLog" {
     // (its log no longer asked of the stream)
