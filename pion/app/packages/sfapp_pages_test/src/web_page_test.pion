@@ -642,6 +642,53 @@ test "web page: a link tapped while its workspace's owner is not known opens in 
 }
 
 ///|
+/// A link tapped (its account and sign-in read then: open_link's tap), the core's answer that it is not one of
+/// still.fail's coming only after `left` ran: what open_link's `elsewhere` does then.
+fn wpt_tap_then(t : ui::Tester, left : () -> Unit) -> Unit {
+  let tap = sfbase::web_tap_now()
+  wpt_check(tap is Some(w) && w.owner == "acct-a", "the link's account known as it is tapped")
+  left()
+  wpt_settle(t)
+  sfbase::open_web_link(wpt_url, tap)
+  wpt_settle(t)
+}
+
+///|
+test "web page: a link tapped, its only account signed out before the core answered: opened nowhere, neither here nor by the system (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
+    wpt_tap_then(t, fn() { sfbase::accounts_subs_sync([]) })
+    wpt_check(wpt_opened(t) == 0, at + ": no browser's view")
+    wpt_check(t.opened() == [], at + ": not the system's: " + t.opened().join(","))
+    wpt_check(!(sfbase::app.nav.top() is .WebPage(_)), at + ": no page of the open web")
+    wpt_check(sfbase::web_sessions_held() == 0, at + ": no session")
+  }
+}
+
+///|
+test "web page: a link tapped, its account signed out before the core answered while another stays signed in: opened nowhere, not as the other's either (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
+    sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+    wpt_settle(t)
+    wpt_tap_then(t, fn() { sfbase::accounts_subs_sync(["acct-b"]) })
+    wpt_check(wpt_opened(t) == 0, at + ": no browser's view")
+    wpt_check(t.opened() == [], at + ": not the system's: " + t.opened().join(","))
+    wpt_check(sfbase::web_sessions_held() == 0, at + ": no session")
+    // signed in again: a link tapped now opens, under the new sign-in
+    sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+    sfbase::workspace_owner_set("ws1", "acct-a")
+    wpt_settle(t)
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    wpt_check(wpt_at().owner == "acct-a" && wpt_at().epoch == sfbase::web_owner_epoch("acct-a") && wpt_opened(t) == 1, at + ": opened under the new sign-in")
+  }
+}
+
+///|
 test "web page: on Windows, a page's script leaving by another scheme asks nothing; a person's click asks; its window has one 移回主窗口, first of the window's own buttons (60/120 fps)" {
   for fps in [60.0, 120.0] {
     sfapp::new_run()

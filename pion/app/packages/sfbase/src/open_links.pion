@@ -550,9 +550,10 @@ pub fn open_link(href : String) -> Unit {
     toast_later(sf::t("web-pages.webPage.refused"))
     return
   }
-  // (the account it is of: its workspace's owner as it was tapped, not as the core's answer finds the app)
-  let owner = web_owner_now()
-  let elsewhere = fn() { open_web_link(href, owner) }
+  // (the account it is of and its sign-in: its workspace's owner as it was tapped, not as the core's answer finds the
+  // app; opened nowhere where that sign-in ended in between, open_web_link)
+  let tap = web_tap_now()
+  let elsewhere = fn() { open_web_link(href, tap) }
   match link_src.v {
     Some(src) => open_link_in(src, href, or_else=elsewhere)
     Option::None => elsewhere()
