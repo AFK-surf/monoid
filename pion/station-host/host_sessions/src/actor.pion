@@ -774,7 +774,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener) }; _ => () }
             Some(Written(key,turn)) => match owner.active.get(key) {
-              Some(r) if r.turn==turn => match acknowledge(w,db,owner.notices,key,r) {
+              Some(r) if r.turn==turn => match acknowledge(db,owner,key,r,clock_now_ms(w)) {
                 Err(err) => io_eprintln(w,err.message)
                 Ok(_) => {
                   let _ = owner.failed_input.remove(key)

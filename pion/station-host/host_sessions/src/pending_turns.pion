@@ -181,10 +181,15 @@ fn InputBatch::newest(self : InputBatch) -> String {
   base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(last),base_codec::json_int64(self.notices_upto)]))
 }
 
-fn acknowledge(w : World, db : sql_db::Db, notices : InboxNotices, key : String, run : Running) -> Result[Unit,sql_db::SqlError] {
-  let pending = match run.pending { Some(p) => p; None => return Ok(()) }
-  commit_pending_input(db,notices,key,pending,clock_now_ms(w))?
-  run.pending = None
+fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit,sql_db::SqlError] {
+  match run.pending {
+    Some(pending) => {
+      commit_pending_input(db,owner.notices,key,pending,at)?
+      run.pending = None
+    }
+    None => ()
+  }
+  let _ = owner.read_back.remove(key)
   Ok(())
 }
 
@@ -572,13 +577,25 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         }
         let turn = new_id(w)
         if turn == "" { return Err("cannot allocate turn id") }
+        let now = clock_now_ms(w).to_double()
+        // Job notices and messages share this idle entry. Steers and control turns start elsewhere.
+        if thawing.is_none() && count_number(row,"running") == 0.0 {
+          match maybe_clear_cold_context(w,db,owner,row,key,now) {
+            Err(err) => return Err(err.message)
+            Ok(false) => ()
+            Ok(true) => {
+              row.set("runtime_session_id",base_codec::json_null())
+              row.set("compactions",base_codec::json_null())
+            }
+          }
+        }
         let by_fields : Array[(String,base_codec::Json)] = [("profile",sql_db::row_val(row,"profile")),("thread",batch.trigger)]
         match batch.person { Some(p) => by_fields.push(("person",base_codec::json_str(p))); None => () }
         let by = base_codec::json_obj(by_fields)
         let kind = if batch.deliveries.length()==0 { "input" } else { "message" }
         let _ = owner.nudging.remove(key)
         cancel_waiting(owner,key)
-        e.app.gen().counters.now = clock_now_ms(w).to_double()
+        e.app.gen().counters.now = now
         e.store("startTurnFor",[base_codec::json_str(turn),keyarg,base_codec::json_str(kind),by])?
         match (match thawing { Some(why) => Err(why); None => start_runner(w,s,e,db,owner,row,key,turn,prompt,false,cmft_prepared=cmft_prep) }) {
           Err(err) => {
