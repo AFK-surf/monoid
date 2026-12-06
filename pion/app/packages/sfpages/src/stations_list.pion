@@ -97,7 +97,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
   // (the workspace's Monoid Hub, a row of its own above the stations while it has one: read only while the list is
   // shown, as the stations' links' figures are)
   let hub = fn() {
-    if !shown() {
+    if !shown() || !(sfbase::hub_enabled.v)() {
       return Option::None
     }
     match settings::hub_of(core, here().workspace).value {

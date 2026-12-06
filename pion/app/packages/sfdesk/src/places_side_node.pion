@@ -63,7 +63,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       // (the workspace's Monoid Hub on a row of its own while it has one: its round trip said here once, never on each
       // station's row)
-      match settings::hub_of(core, w.id).value {
+      match if (sfbase::hub_enabled.v)() { settings::hub_of(core, w.id).value } else { Option::None } {
         h if (match h { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => out.push(PlaceLine::{ key: "hb", data: h, more: false })
         _ => ()
       }
