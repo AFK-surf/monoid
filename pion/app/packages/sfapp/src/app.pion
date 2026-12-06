@@ -1394,7 +1394,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
 fn lone_dock(root : view::View, wid : Int, src : sfbase::Source) -> () -> Option[() -> Unit] {
   fn() {
     guard wid > 0 else { return Option::None }
-    match sfbase::lone_page.v {
+    match sfbase::window_here_page(wid) {
       Some(p) =>
       match p {
         .DriveRead(_) | .DrivePlay(_) => Some(fn() { sfpages::drive_window_back(p) })

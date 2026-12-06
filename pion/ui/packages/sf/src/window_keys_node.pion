@@ -83,6 +83,7 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
   let dock = match dock { Some(f) => f, None => fn() { Option::None } }
   // (whether its pill holds 移回主窗口, the window's own to know (window_keys_w: its width, what is kept clear of it),
   // none once these buttons are gone)
+  let wid = ui::current_window_id()
   let docked = fn() { ui::window_keys_own_now() && dock() is Some(_) }
   let docked_in = window_keys_docked.v
   root.reacts(docked, fn(d) { docked_in.set(d) })
@@ -103,13 +104,19 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
   }, fn(pos) {
     match pos {
       Some((right, top, is_band, owner, keys_w)) => {
-        // (the maximize button is second from the right: past the pill's pad, close and the gap between them)
+        // (the maximize button is second from the right: past the pill's pad, close and the gap between them;
+        // `hostapi::window_snap` targets the host's currently active window, so skip when evaluated cross-window to
+        // avoid overwriting another window's snap rect)
         let x = right - window_keys_pill_pad - bar_key_side - window_keys_gap - bar_key_side
-        ui::window_snap(x, top + window_keys_pill_pad, bar_key_side, bar_key_side)
+        if ui::current_window_id() == wid {
+          ui::window_snap(x, top + window_keys_pill_pad, bar_key_side, bar_key_side)
+        }
         root.tree.keeps_away(Some((right - keys_w, top, keys_w, window_keys_pill_h)), owner?=owner, band=is_band)
       }
       None => {
-        ui::window_snap(0.0, 0.0, 0.0, 0.0)
+        if ui::current_window_id() == wid {
+          ui::window_snap(0.0, 0.0, 0.0, 0.0)
+        }
         root.tree.keeps_away(Option::None)
       }
     }
