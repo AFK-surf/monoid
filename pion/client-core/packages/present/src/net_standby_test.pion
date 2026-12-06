@@ -1,6 +1,7 @@
 // A P2P link let go of idle beside the Hub (`present.ts` `net`'s standby): said as standing by, nothing measured.
 
 import "base_codec"
+import "protocol"
 
 fn ns_must(cond : Bool, what : String) -> Unit {
   if !cond {
@@ -33,6 +34,10 @@ test "net: a P2P link standing by beside the Hub is said so, with nothing measur
   ns_must(ns_at(p2p, "standby") == "true", "standby true")
   ns_must(ns_at(p2p, "rtt") == "null" && ns_at(p2p, "loss") == "null", "nothing measured")
   ns_must(p2p_standing_by(ns_parse("{\"path\":\"standby\"}")) && p2p_standing_by(ns_parse("{\"standby\":true,\"path\":\"direct\"}")), "either says it")
+  let zh = present_net(ns_parse(hub + "{\"path\":\"standby\",\"rttMs\":null,\"standby\":true}}"), fn(_ : String) -> Option[String] { None }, "zh")
+  ns_must(ns_at(zh, "p2p") == "{\"path\":\"待命\",\"via\":\"standby\",\"rtt\":null,\"loss\":null,\"standby\":true}", "standby is shown in Chinese")
+  let conformed = as_shaped("StationNet", zh)
+  ns_must(protocol::json_equal(base_codec::json_get(conformed, "p2p").unwrap_or(base_codec::Json::Null), ns_parse("{\"path\":\"待命\",\"via\":\"standby\",\"standby\":true}")), "the wire omits unmeasured P2P fields")
   let up = present_net(ns_parse(hub + "{\"path\":\"direct\",\"relay\":null,\"rttMs\":21,\"rxBytes\":1,\"txBytes\":1}}"), fn(_ : String) -> Option[String] { None }, "en")
   let p2p_up = match base_codec::json_get(up, "p2p") {
     Some(p) => p

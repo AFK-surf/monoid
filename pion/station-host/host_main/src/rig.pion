@@ -9,6 +9,7 @@ import "host_mesh"
 import "host_native"
 import "host_runtime"
 import "host_sessions"
+import "host_upkeep"
 import "sqlite_ffi"
 import "station_cli"
 import "station_cloud"
@@ -304,26 +305,26 @@ fn serve_rig(
   scope(w, fn(owners : Scope) -> Unit {
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
     spawn(owners, fn() -> Unit {
-      match host_mesh::run_mesh_actor(w, cfg, mesh, mesh_ready) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+      match host_mesh::run_mesh_actor(w, cfg, mesh, mesh_ready) { Err(e) => host_upkeep::station_log_error(w, "mesh", "mesh actor failed", [("error", base_codec::json_str(e))]); Ok(_) => () }
     })
     if mesh_ready.recv() == Some(true) {
       let dev_cfg = host_devices::DevicesConfig::{ db_path: data + "/stillfail.db", home_workspace: home_ws, self_pid: getpid() }
       match host_devices::DevicesService::start(w, owners, dev_cfg, host_runtime::CancelToken::new()) {
-        Err(e) => { io_eprintln(w, e); failed.store(1) }
+        Err(e) => { host_upkeep::station_log_error(w, "devices", "devices service failed", [("error", base_codec::json_str(e))]); failed.store(1) }
         Ok(devices) => {
           devices.set_station_id(station_id)
           dev_handle = Some(devices)
           let opened : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(8)
           let job_notices = match opened {
             Ok(box) => box
-            Err(e) => { io_eprintln(w, e); failed.store(1); devices.stop(); return }
+            Err(e) => { host_upkeep::station_log_error(w, "rig", "job notices mailbox failed", [("error", base_codec::json_str(e))]); failed.store(1); devices.stop(); return }
           }
           let rig_bridge_ch = spawn_rig_host_bridge(w, owners, data, ver, plane, devices)
           let rig_rpc_devices = devices.clone()
           let mcp_port = shown_port(tcp_local_port(w, mcp), control.shown_mcp)
           spawn(owners, fn() -> Unit {
             match host_sessions::run_rig_remoting(w, data, mcp_port, move rig_rpc_devices, plane, remoting_ready, shell_stop, job_notices) {
-              Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }
+              Err(e) => { host_upkeep::station_log_error(w, "rig", "rig remoting failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
               Ok(_) => ()
             }
           })
@@ -364,7 +365,7 @@ fn serve_rig(
                     register_devices_routes(w, routes, data, move door_devices, plane=Some(plane))
                   }
                   match host_http::serve_routes(w, None, token, fd, door, box, report, door_ready, routes, shown=shown) {
-                    Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }
+                    Err(e) => { host_upkeep::station_log_error(w, "http", "rig http door failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
                     Ok(_) => ()
                   }
                   box.stop()
@@ -375,9 +376,9 @@ fn serve_rig(
               if ok {
                 host_sessions::set_legacy_edits_handover_ready(true)
                 bg.release_handover()
-                io_eprintln(w, "[rig] station ready (pid=" + getpid().to_string() + ")")
+                host_upkeep::station_log_info(w, "rig", "station ready", [("pid", base_codec::json_int(getpid()))])
                 match supervise(w, data, dir, ver, mcp, api, control, signals, watch, token, boxes[1]) {
-                  Err(e) => { io_eprintln(w, e); failed.store(1) }
+                  Err(e) => { host_upkeep::station_log_error(w, "rig", "rig supervise failed", [("error", base_codec::json_str(e))]); failed.store(1) }
                   Ok(_) => ()
                 }
                 plane.stop(3000L)

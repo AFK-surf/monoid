@@ -35,6 +35,10 @@ fn host_tell(what : String, a : String, b : String, n : Int, m : Int) -> Int {
   )
 }
 
+fn host_detail(_what : String) -> String {
+  ""
+}
+
 extern "C" fn web_tab_workspace() -> Ptr = "mb_stillfail_web_tab_workspace"
 
 extern "C" fn web_tab_workspace_set(ws : Ptr, ws_len : Int64) -> Unit = "mb_stillfail_web_tab_workspace_set"

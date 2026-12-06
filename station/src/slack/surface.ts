@@ -13,7 +13,7 @@ import { log } from "../ops/log.ts";
 import type { Attachment } from "../store/store.ts";
 import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type Member, type ModelChoice, type Person, type Place, type ThreadRef, isNotice, matchesProposalNotice, splitForSlack } from "../sessions/chat.ts";
 import { type CardEnd, endedWords } from "../connects/card-ends.ts";
-import { type Stands, type Words, answerOf, answeredBlocks, endedBlocks, loginBlocks, loginCodeOf, loginEnteredBlocks, markdownBlocks, questionBlocks, standsBlock, standsText } from "./cards.ts";
+import { type Stands, type Words, answerOf, answeredBlocks, endedBlocks, loginBlocks, loginCodeOf, loginEnteredBlocks, markdownBlocks, questionBlocks, standsBlock } from "./cards.ts";
 import { NEW_CHAT_COMMAND } from "./apps.ts";
 import { modelOptions, modelValue, newChatBlocks, newChatView, submittedChat } from "./new-chat.ts";
 import { ThreadStatus } from "./status.ts";
@@ -336,10 +336,10 @@ export class SlackSurface extends ConnectedSurface {
   /// message's ts and the Markdown they show, to be shown again as they are answered or closed. Kept while connected.
   private questions = new Map<string, { ts: string; text: string }>();
   /// Each thread's newest message as the station saw it (by `channel/threadTs`), the bot's with what it posted (to be
-  /// changed: `standsAt`), anyone else's with null; and where the thread stands said at its end: on the bot's message
-  /// (`mine`, what it said before) or in a message of its own (null). Kept while connected: a restart forgets them.
+  /// changed: `standsAt`), anyone else's with null; and where the thread stands said at its end, on the bot's message
+  /// (`mine`, what it said before). Kept while connected: a restart forgets them.
   private ends = new Map<string, { ts: string; mine: Said | null }>();
-  private stands = new Map<string, { ts: string; mine: Said | null; block: Json }>();
+  private stands = new Map<string, { ts: string; mine: Said; block: Json }>();
   /// One change at a time in each thread, in order.
   private standing = new Map<string, Promise<void>>();
   private onWorking: () => boolean | void | Promise<boolean | void>;
@@ -873,9 +873,9 @@ export class SlackSurface extends ConnectedSurface {
     const key = `${thread.channel}/${thread.threadTs}`;
     const said: Said = { text: message, blocks: markdownBlocks(message) };
     const stands = this.stands.get(key);
-    const under = stands?.ts === ts && stands.mine !== null ? stands.block : null;
+    const under = stands?.ts === ts ? stands.block : null;
     await this.update(thread.channel, ts, message, under !== null ? [...said.blocks, under] : said.blocks);
-    if (stands?.ts === ts && stands.mine !== null) stands.mine = said;
+    if (stands?.ts === ts) stands.mine = said;
     const end = this.ends.get(key);
     if (end?.ts === ts && end.mine !== null) end.mine = said;
     return true;
@@ -890,10 +890,10 @@ export class SlackSurface extends ConnectedSurface {
   }
 
   /// Where the thread stands as its agent's turn ended (cards.ts standsBlock), said under its newest message, the line
-  /// still.fail's chat shows at its end: added to the bot's own message when that is the newest, without a new message
-  /// (nobody following the thread is told again), else in a small message of its own. Null: nothing to say (it works
-  /// again, or ended waiting). Whatever was said before goes first: one line at most, at the thread's end. Best
-  /// effort, never waited on.
+  /// still.fail's chat shows at its end: added to the bot's own message when that is the newest, never in a message of
+  /// its own (nobody following the thread is told again: a person's message last, or none of the bot's, says nothing).
+  /// Null: nothing to say (it works again, or ended waiting). Whatever was said before goes first: one line at most, at
+  /// the thread's end. Best effort, never waited on.
   standsAt(thread: ThreadRef, stands: Stands | null) {
     if (this.stopped) return;
     const key = `${thread.channel}/${thread.threadTs}`;
@@ -912,8 +912,7 @@ export class SlackSurface extends ConnectedSurface {
     const was = this.stands.get(key);
     if (was !== undefined) {
       this.stands.delete(key);
-      if (was.mine !== null) await this.update(thread.channel, was.ts, was.mine.text, was.mine.blocks);
-      else await this.client.api("chat.delete", [["channel", thread.channel], ["ts", was.ts]], this.botToken);
+      await this.update(thread.channel, was.ts, was.mine.text, was.mine.blocks);
     }
     if (stands === null) return;
     const end = this.ends.get(key);
@@ -926,23 +925,7 @@ export class SlackSurface extends ConnectedSurface {
       // (known as said before it goes: a change of the message meanwhile keeps it)
       this.stands.set(key, { ts: end.ts, mine: end.mine, block });
       await this.update(thread.channel, end.ts, end.mine.text, [...end.mine.blocks, block]);
-      return;
     }
-    const said = standsText(stands, lang);
-    const posted = await this.client.api(
-      "chat.postMessage",
-      [
-        ["channel", thread.channel],
-        ["thread_ts", thread.threadTs],
-        ["text", said],
-        ["blocks", JSON.stringify([block])],
-      ],
-      this.botToken,
-    );
-    const ts = text(posted?.ts);
-    if (ts === "") return;
-    this.stands.set(key, { ts, mine: null, block });
-    this.heard(thread.channel, thread.threadTs, ts);
   }
 
   /// A message changed in place, its blocks whole; where Slack still finds the cut text too long once its links are

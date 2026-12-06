@@ -373,7 +373,13 @@ fn execute_connect_call(
       let kept_paths : Array[String] = []
       for k in kept { kept_paths.push(k.0) }
       let res = match (w_opt, entry.kind) {
-        (Some(w), "slack") => slack_call_post(w, data, local, workspace, home_str, channel, thread_ts, text, kept, card_opt)
+        (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, channel, thread_ts, text, kept, card_opt) {
+          Ok((first, last_ts, last_text)) => {
+            slack_heard_mine(stands, local, channel, thread_ts, last_ts, last_text)
+            Ok(first)
+          }
+          Err(e) => Err(e)
+        }
         (Some(w), "feishu") => {
           let (reply_target, in_thread) = if explicit_reply != "" {
             (Some(explicit_reply), true)
@@ -405,7 +411,10 @@ fn execute_connect_call(
       for k in kept { kept_paths.push(k.0) }
       let res = match (w_opt, entry.kind) {
         (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, target, "", text, kept, card_opt) {
-          Ok(ts) => Ok((target, ts, ts, false))
+          Ok((ts, last_ts, last_text)) => {
+            slack_heard_mine(stands, local, target, ts, last_ts, last_text)
+            Ok((target, ts, ts, false))
+          }
           Err(e) => Err(e)
         }
         (Some(w), "feishu") => host_connects::feishu_begin_message(w, data, local, workspace, home_str, target, text, kept_paths, card_opt)
@@ -435,6 +444,11 @@ fn execute_connect_call(
             return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_bool(false))]), None))
           }
           let blocks = station_connects::slack_markdown_blocks(text)
+          // (where the thread stands, said under it, stays)
+          match slack_edited_mine(stands, local, field(thread, "channel"), field(thread, "threadTs"), ts, text) {
+            Some(line) => blocks.push(line)
+            None => ()
+          }
           let ok = host_connects::slack_edit_message(w, data, local, workspace, home_str, field(thread, "channel"), ts, text, blocks=Some(base_codec::json_arr(blocks)))?
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_bool(ok))]), None))
         }
@@ -630,6 +644,10 @@ fn execute_connect_call(
         (Some(w), "slack", _) => {
           let skey = "slack-work:\n" + local + "\n" + ch + "\n" + tts
           stands_set(stands, skey, host_connects::slack_call_working(w, data, local, workspace, home_str, ch, tts, mts, status_text, stands_get(stands, skey)))
+          // (it works again: where it stood is no longer so)
+          if status_text != "" && stands_get(stands, slack_stands_key(local, ch, tts)) != "" {
+            let _ = slack_call_stands_at(w, data, local, workspace, home_str, stands, ch, tts, base_codec::json_null())
+          }
         }
         (Some(w), "feishu", _) => feishu_working_dispatch(w, data, local, workspace, home_str, stands, ch, tts, mts, status_text, page_url)
         (Some(_), "group", Some(bridge)) if ch != "" => {

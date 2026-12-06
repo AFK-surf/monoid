@@ -3,6 +3,7 @@
 // something wants the lock, the cloud's word a hint that only ever brings a read about.
 
 import "base_codec"
+import "protocol"
 
 fn prh_hub(core : ClientCore, addr : String, on : Array[Bool]) -> Unit {
   core.set_station_way_reader(addr, fn() -> Option[(Option[String], Option[String])] {
@@ -53,14 +54,21 @@ test "personal lock: a cloud saying the person has a lock has the stations the H
   let on = [true]
   prh_hub(core, LW_WS + "/" + LW_ST, on)
   prh_hub(core, LW_WS + "/" + LW_ST2, on)
-  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
-  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
-  core.personal_read_soon(None)
+  let owner_seed = lw_seed(407)
+  let signed = pr_chains([[pl_genesis(owner_seed, None)]])
+  w.s1.routes.set("GET /lock/person", (200, signed))
+  w.s2.routes.set("GET /lock/person", (200, signed))
+  core.personal_read_soon(Some(LW_WS + "/" + LW_ST))
   let _ = w.rt.run_ready()
   pr_must(w.cloud.asked.length() == 1, "the cloud asked")
   w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(0))])]))]))
   pr_must(w.s1.count("GET /lock/person") == 1 && w.s2.count("GET /lock/person") == 1, "every station read once the cloud hints a lock")
   pr_must(w.cloud.asked.length() == 1, "the stations' read asks the cloud nothing after")
+  pr_must(w.s1.seen.contains("GET /lock/person") && w.s2.seen.contains("GET /lock/person"), "the scoped hint requests complete chains")
+  let approvers = core.personal_approvers()
+  pr_must(core.personal_standing() == "outside" && approvers.length() == 1 &&
+    approvers[0].id == lw_pub_hex(lw_keys().a1_base) && approvers[0].key == ed25519_key_id(owner_seed),
+    "the verified station chain leaves this device outside, with the owner as its sole approver")
   pr_must(core.personal_pinned().length() == 0, "nothing pinned of the cloud's word")
   core.stop()
 }
@@ -93,12 +101,18 @@ test "personal lock: a cold start of an app pre-registered within 14 days asks n
   pr_must(st.count("PUT /lock/device-keys") == 1 && vt_prereg_sent(h).length() == 1, "pre-registered and kept")
   b.core.stop()
   // (the app started again on the same device: its station carried by the Hub)
-  let (rt2, st2) = tb_station()
-  let b2 = tb_world("prh-cold-2", rt2, st2, h, pb)
+  let net = sm_net()
+  let (_, st2) = tb_station()
+  let b2 = tb_world("prh-cold-2", net.rt, st2, h, pb)
   b2.core.device_kind = "app"
   let addr = LW_WS + "/" + LW_ST
-  let on = [true]
-  prh_hub(b2.core, addr, on)
+  let me = "{\"user\":{\"sub\":\"u-alice\"},\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"role\":\"owner\"}]}"
+  let _ = b2.core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  pr_must(b2.core.hub_routes().contains(LW_WS), "persisted membership configures the Hub route")
+  // Wire the same lazy P2P transport used by a Hub route's fallback, before any station has announced its way.
+  let sm = StationMesh::new(net.sh, sm_store())
+  let ctrl = sm_station(net, sm, LW_WS, SM_PA, [])
+  b2.core.attach_station_transport(addr, ctrl.transport(), workspace=LW_WS)
   pr_must(b2.core.personal_standing() == "none", "no lock of hers")
   let known : Array[Option[Map[String, Bool]]] = []
   b2.core.prereg_fresh_k(b2.core.personal_fence(), fn(m : Option[Map[String, Bool]]) -> Unit { known.push(m) })
@@ -108,13 +122,27 @@ test "personal lock: a cold start of an app pre-registered within 14 days asks n
   b2.pump()
   b2.core.personal_read_soon(Some(addr))
   b2.pump()
-  pr_must(st2.count("GET /lock/person") == 0, "no GET /lock/person on start nor as its stream opens over the Hub: " + st2.seen.join("|"))
+  pr_must(!sm.is_making() && sm.now().is_none() && net.count("iroh.bind") == 0,
+    "cold account and station refreshes leave the P2P fallback uninitialized")
+  pr_must(st2.count("GET /lock/person") == 0 && b2.core.lock_writes.personal.read.answered.length() == 0,
+    "neither cold refresh asks a station")
+  pr_must(!b2.core.personal_heard_none(false, None) && !b2.core.personal_heard_none(true, None) &&
+    b2.core.personal_standing() == "none", "a skipped read does not establish personal lock absence")
+  // A reachable station now answers the explicit refresh with its empty history.
+  b2.core.attach_station_transport(addr, st2.transport(), workspace=LW_WS)
+  let read : Array[Result[Option[LockRead], protocol::CoreError]] = []
+  b2.core.personal_refresh_k(b2.core.personal_fence(), None, fn(result) { read.push(result) })
+  b2.pump()
+  pr_must(st2.count("GET /lock/person") == 1, "an explicit refresh asks the station")
+  pr_must(read.length() == 1 && (match read[0] { Ok(Some(result)) => result.kept_none; _ => false }),
+    "an explicit empty station refresh reports keptNone")
   b2.core.stop()
+  sm.close_k(fn(_) {})
   // (an app never pre-registered there is read, to pre-register)
   let (rt3, st3) = tb_station()
   let b3 = tb_world("prh-cold-3", rt3, st3, VtHost::new(), PlHost::new(lw_seed(829)))
   b3.core.device_kind = "app"
-  prh_hub(b3.core, addr, on)
+  prh_hub(b3.core, addr, [true])
   b3.core.personal_read_soon(None)
   b3.pump()
   pr_must(st3.count("GET /lock/person") == 1, "never registered: read")
