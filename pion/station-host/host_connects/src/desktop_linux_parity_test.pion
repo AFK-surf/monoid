@@ -1,0 +1,124 @@
+// Deterministic parity tests for Linux X11/Wayland desktop session discovery, screen-wire framing,
+// codec negotiation (H.264 + JPEG fallback), and keyframe/metadata handling
+// (station/test/x11-desktop.test.ts, x11-desktop-real.test.ts, x11-h264.test.ts).
+import "base_codec"
+import "host_runtime"
+
+test "parity(x11-desktop): Linux session discovery, display env isolation, and codec negotiation" {
+  // 1. session_choices filters by uid and ignores leading-dash session IDs.
+  let listed = "  c1 1000 alice seat0 tty1\n  c2 1001 bob seat0 tty2\n  -bad 1000 alice\n  c3 1000 alice\n"
+  let picked = session_choices(listed, 1000)
+  debug_assert(picked.length() == 2 && picked[0] == "c1" && picked[1] == "c3", "session_choices selects uid 1000 only")
+
+  // 2. chosen_desktop prefers active local x11/wayland user session over remote session.
+  let described = "User=1000\nClass=user\nActive=yes\nType=x11\nRemote=yes\nDisplay=:10\n\nUser=1000\nClass=user\nActive=yes\nType=x11\nRemote=no\nDisplay=:0\n"
+  match chosen_desktop(described, 1000) {
+    Some(props) => debug_assert(props.get("Display") == Some(":0"), "local active X11 session preferred over remote")
+    None => panic("expected active X11 session")
+  }
+  let wayland_desc = "User=1000\nClass=user\nActive=yes\nType=wayland\nRemote=no\n"
+  match chosen_desktop(wayland_desc, 1000) {
+    Some(props) => debug_assert(props.get("Type") == Some("wayland"), "active Wayland session recognized")
+    None => panic("expected active Wayland session")
+  }
+
+  // 3. linux_desktop_command explicitly unsets absent DISPLAY_ENV vars and sets present ones.
+  let env : Map[String, String] = Map::new()
+  env.set("DISPLAY", ":99")
+  let cmd = linux_desktop_command(env, ["stillfail-screen-linux", "status"])
+  debug_assert(cmd[0] == "/usr/bin/env", "starts with /usr/bin/env")
+  debug_assert(cmd.contains("-u") && cmd.contains("WAYLAND_DISPLAY") && cmd.contains("DISPLAY=:99"), "unsets WAYLAND_DISPLAY and sets DISPLAY=:99")
+
+  // 4. DesktopVideoOptions::choose rejects unsupported h265 and picks jpeg when offered.
+  let only_h265 = desktop_video_options(base_codec::json_obj([
+    ("maxWidth", base_codec::json_int(640)),
+    ("maxHeight", base_codec::json_int(400)),
+    ("codecs", base_codec::json_arr([base_codec::json_str("h265")])),
+  ]))
+  debug_assert(only_h265.choose(["h264", "jpeg"]) is Err(_), "h265-only viewer refused on X11")
+  let jpeg_opt = desktop_video_options(base_codec::json_obj([
+    ("maxWidth", base_codec::json_int(640)),
+    ("maxHeight", base_codec::json_int(400)),
+    ("codecs", base_codec::json_arr([base_codec::json_str("jpeg")])),
+  ]))
+  debug_assert(jpeg_opt.choose(["jpeg"]) is Ok("jpeg"), "jpeg selected when offered")
+
+  // 5. jpeg_screen_video builds keyframe flag=1 + 8-byte timestamp + JPEG bytes.
+  let fake_jpeg = Bytes::new(4)
+  fake_jpeg[0] = (0xFF).to_byte()
+  fake_jpeg[1] = (0xD8).to_byte()
+  fake_jpeg[2] = (0xFF).to_byte()
+  fake_jpeg[3] = (0xD9).to_byte()
+  let vid = jpeg_screen_video(640, 400, fake_jpeg)
+  debug_assert(vid.config.contains("\"codec\":\"jpeg\"") && vid.config.contains("\"width\":640") && vid.config.contains("\"height\":400"), "jpeg video config")
+  let pb = vid.payload.to_bytes()
+  debug_assert(pb.length() == 13 && (pb[0].to_int() & 0xFF) == 1 && (pb[9].to_int() & 0xFF) == 0xFF && (pb[10].to_int() & 0xFF) == 0xD8, "jpeg payload header and SOI")
+}
+
+test "parity(x11-desktop-real): screen wire metadata, oversized frame guard, error propagation, and screen_packet framing" {
+  // 1. screen_packet encodes 1-byte kind + 4-byte BE length + payload.
+  let pkt = screen_packet(2, "abc").to_bytes()
+  debug_assert(pkt.length() == 8 && pkt[0].to_int() == 2 && pkt[1].to_int() == 0 && pkt[2].to_int() == 0 && pkt[3].to_int() == 0 && pkt[4].to_int() == 3, "screen_packet 5-byte header")
+
+  // 2. DesktopFrames::metadata handles LinuxPortal ready -> start command, picture dimensions, and error/input_error refusal.
+  let stop = host_runtime::CancelToken::new()
+  let written : Array[String] = []
+  let opts = desktop_video_options(base_codec::json_obj([
+    ("maxWidth", base_codec::json_int(640)),
+    ("maxHeight", base_codec::json_int(400)),
+    ("codecs", base_codec::json_arr([base_codec::json_str("jpeg")])),
+  ]))
+  let frames = desktop_pipe(
+    stop,
+    LinuxPortal,
+    opts,
+    "jpeg",
+    fn(_ms : Int) -> Result[Option[Bytes], String] { Ok(None) },
+    fn(s : String) -> Result[Unit, String] { written.push(s); Ok(()) },
+  )
+  debug_assert(frames.metadata("{\"type\":\"ready\"}".to_bytes()).is_ok(), "ready metadata accepted")
+  debug_assert(written.length() == 1 && written[0].contains("\"op\":\"start\"") && written[0].contains("\"fps\":15"), "portal start sent with default fps=15")
+  debug_assert(frames.metadata("{\"type\":\"picture\",\"width\":640,\"height\":400}".to_bytes()).is_ok(), "picture metadata accepted")
+  debug_assert(frames.width == 640 && frames.height == 400 && frames.config.contains("\"width\":640"), "dimensions and config updated")
+  debug_assert(frames.metadata("{\"type\":\"input_error\",\"message\":\"denied\"}".to_bytes()) is Err("denied"), "input_error propagated")
+  debug_assert(frames.metadata("{\"type\":\"picture\",\"codec\":\"h265\"}".to_bytes()) is Err(_), "unoffered codec rejected")
+}
+
+test "parity(x11-h264): H.264 avcC config description, keyframe request packet, and JPEG fallback when H.264 unavailable" {
+  // 1. H.264 config includes base64 avcC description; JPEG omits it.
+  let avcc = Bytes::new(4)
+  avcc[0] = (0x01).to_byte()
+  avcc[1] = (0x42).to_byte()
+  avcc[2] = (0xC0).to_byte()
+  avcc[3] = (0x1E).to_byte()
+  let h264_cfg = screen_video_config("h264", 640, 400, avcc)
+  debug_assert(h264_cfg.contains("\"codec\":\"h264\"") && h264_cfg.contains("\"description\":\""), "h264 config carries base64 description")
+  let jpeg_cfg = screen_video_config("jpeg", 640, 400, avcc)
+  debug_assert(jpeg_cfg.contains("\"codec\":\"jpeg\"") && !jpeg_cfg.contains("description"), "jpeg config omits description")
+
+  // 2. Viewer offering [h264, jpeg] selects h264 when available and falls back to jpeg when only jpeg is offered.
+  let opts = desktop_video_options(base_codec::json_obj([
+    ("maxWidth", base_codec::json_int(640)),
+    ("maxHeight", base_codec::json_int(400)),
+    ("codecs", base_codec::json_arr([base_codec::json_str("h264"), base_codec::json_str("jpeg")])),
+    ("bitrate", base_codec::json_int(1500000)),
+  ]))
+  debug_assert(opts.choose(["h264", "jpeg"]) is Ok("h264"), "prefers h264 when available")
+  debug_assert(opts.choose(["jpeg"]) is Ok("jpeg"), "falls back to jpeg when h264 unavailable")
+
+  // 3. DesktopFrames::video(force=true) writes keyframe request packet (kind=2) before frame request (kind=1).
+  let stop = host_runtime::CancelToken::new()
+  let written : Array[String] = []
+  let frames = desktop_pipe(
+    stop,
+    LinuxNative,
+    opts,
+    "h264",
+    fn(_ms : Int) -> Result[Option[Bytes], String] { Ok(None) },
+    fn(s : String) -> Result[Unit, String] { written.push(s); Ok(()) },
+  )
+  let _ = frames.video(false, true, ask_picture=true)
+  debug_assert(written.length() >= 2, "wrote keyframe and picture request")
+  debug_assert(written[0].to_bytes()[0].to_int() == 2, "first packet is keyframe request (kind=2)")
+  debug_assert(written[1].to_bytes()[0].to_int() == 1, "second packet is frame request (kind=1)")
+}

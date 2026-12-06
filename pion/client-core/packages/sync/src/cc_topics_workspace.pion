@@ -1,6 +1,7 @@
 // Workspace, account, preset and settings view topics.
 
 import "base_codec"
+import "i18n"
 import "present"
 import "protocol"
 import "sql"
@@ -142,6 +143,7 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
       let rows : Array[base_codec::Json] = []
       let marks : Map[String, base_codec::Json] = Map::new()
       let clock = self.station_clock()
+      let security : Map[String, (Option[(Array[String], Array[String], Bool)], Bool)] = Map::new()
       let items = match j { base_codec::Json::Arr(xs) => xs; _ => [] }
       for row in items {
         let st = j_str(row, "station")
@@ -168,12 +170,62 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
           }
           None => ()
         }
-        rows.push(shaped)
+        let (safe_guard, owner) = match security.get(ws) {
+          Some(held) => held
+          None => {
+            let policy = (self.choose_guard(ws), self.choose_role(ws) == "owner")
+            security.set(ws, policy)
+            policy
+          }
+        }
+        rows.push(self.station_row_security(shaped, st, safe_guard, owner, clock))
       }
       return Some(protocol::CoreEvent::Value(id, base_codec::json_arr(rows), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
+}
+
+fn ClientCore::station_row_security(
+  self : ClientCore,
+  row : base_codec::Json,
+  station : String,
+  safe_guard : Option[(Array[String], Array[String], Bool)],
+  owner : Bool,
+  clock : present::PresentClock,
+) -> base_codec::Json {
+  let block = self.station_safe_mode_block(station, safe_guard, present::cj_text(row, "version"), owner, present::cj_true(row, "online"))
+  let unprotected = !present::cj_none(block)
+  let mut shown = row
+  if unprotected {
+    shown = j_set_field(shown, "safeModeBlock", block)
+    shown = j_set_field(shown, "unprotected", base_codec::json_bool(true))
+    if present::cj_true(block, "canProtect") {
+      shown = j_set_field(shown, "protect", base_codec::json_bool(true))
+    }
+  }
+  if present::cj_true(row, "online") {
+    return shown
+  }
+  let (_, _, cause) = self.station_link_of(station)
+  let message = match self.station_links.get(station) { Some(seen) => seen.message; None => None }
+  let summary = i18n::tr(clock.lang, "core-views.station.lock_short")
+  let blocked = if cause == Some("lock") {
+    match message {
+      Some(text) if text.length() > 0 => text
+      _ => summary
+    }
+  } else if unprotected && self.station_legacy_lock_wait(station, cause, message) {
+    i18n::tr(clock.lang, "core-logic.mesh.lock_station.waiting")
+  } else {
+    return shown
+  }
+  shown = j_set_field(shown, "summary", base_codec::json_str(summary))
+  shown = j_set_field(shown, "line", base_codec::json_str(summary))
+  shown = j_set_field(shown, "stateText", base_codec::json_str(summary))
+  shown = j_set_field(shown, "stateBusy", base_codec::json_bool(false))
+  shown = j_set_field(shown, "blocked", base_codec::json_str(blocked))
+  j_set_field(shown, "problems", present::station_problems(false, false, Some(blocked), false, false, false, cause, clock))
 }
 
 /// The `accounts` topic.
