@@ -507,15 +507,15 @@ fn read_handle(raw : base_codec::Json) -> Int64 {
   station_common::json_int64_field(raw,"id").unwrap_or(-1L)
 }
 
-fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
+fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64) -> Unit {
+  if self.inbox.stopping.load() != 0 { return }
   let net=self.net
   if net.endpoint<0L && net.binding==0L && now>=net.retry {
     net.retry=now+30000L
     match self.client.store.state {
       Some(state) if state.station==self.client.key.id && state.workspace!="" && state.removed_at.is_none() => {
-        let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"))
         if env.dscp_refused!="" { self.bind_failed(env.dscp_refused,now) } else {
-          self.bind_anew(clock_now_ms(w)/1000L)
+          self.bind_anew(secs)
           net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding))
           net.bind_asked=now
         }
@@ -531,6 +531,11 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
   if net.endpoint>=0L && net.accepting==0L {
     net.accepting=self.issue(mesh_door::direct_iroh_accept(net.endpoint))
   }
+}
+
+fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
+  let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"))
+  self.mesh_tick_bind(env,now,clock_now_ms(w)/1000L)
   self.relay_sample_tick(now)
   self.active_tick(now)
   self.forwards_tick(now)
