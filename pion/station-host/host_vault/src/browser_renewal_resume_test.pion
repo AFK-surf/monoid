@@ -108,7 +108,7 @@ test "encrypted browser renewal extends via idle timeout, deduplicates members, 
     Ok(g) => g
     Err(e) => panic(grant_error(e))
   }
-  let buse = BrowserUse::{ use: claimed, caller, home: "w1" }
+  let buse = BrowserUse::{ use: claimed, caller, home: "w1", grant_ws: "w1" }
   // Extend idle deadline from 200 -> 495 at now=195.
   let extended = match actor.renew_browser_locked(buse, 195L) {
     Ok(Some(next)) => next
