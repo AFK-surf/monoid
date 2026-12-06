@@ -561,7 +561,7 @@
     },
     {
       "ts_file": "station/test/accounts-models.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion",
@@ -578,6 +578,18 @@
         {
           "file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion",
           "test": "tier models: a Free subscription drops Pro models it names and its default, keeping context variants"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion",
+          "test": "domain7 accounts-models: vision table, seesImages, and baseModelKey match Node"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion",
+          "test": "domain7 accounts-models: model_line_of and newer_model_of match Node"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion",
+          "test": "domain7 accounts-models: uncheck_outdated_models replaces outdated models once and preserves tier swings"
         }
       ],
       "bugs_fixed": [
@@ -587,7 +599,7 @@
       "missing_assertions": [
         "lineOf(model) version-tuple extraction, newerOf(model, offered) replacement, and uncheckOutdated(raw, found, done) config migration"
       ],
-      "notes": "Fixed model_sees_images and plumbed host model-catalog.json input vision capability into Pi and DSH Pi-route launches; lineOf/newerOf/uncheckOutdated remain partial."
+      "notes": "Promoted to ported_new: vision_models, model_sees_images, base_model_key, host model-catalog.json vision plumbing, model_line_of, newer_model_of, and uncheck_outdated_models (incl. borrowed/done/tier-swing preservation) verified in accounts_parity_test.pion, workspace_parity_test.pion, station_sessions_test.pion, and domain_updates_runtimes_accounts_models_test.pion."
     },
     {
       "ts_file": "station/test/accounts-quota.test.ts",
@@ -649,7 +661,7 @@
     },
     {
       "ts_file": "station/test/accounts-refill-spin.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -658,13 +670,17 @@
         {
           "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
           "test": "await_refill_after_failure: enforces 60s floor with exponential backoff on 0ms/past refillsAt and resets on recovery"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion",
+          "test": "domain7 accounts-refill-spin: refills_at_for_candidates skips session-capped, disabled-runtime, and tools-out candidates"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
         "0-ms refill spin-loop regression on session-capped/disabled/tools-out candidates in Accounts.refillsAt / toolsOutOf"
       ],
-      "notes": "Core account failover, cooldowns, session-cap selection, and sessions_actors 60s->120s anti-spin refill backoff floor are covered across station_drivers_test.pion and actor_run_test.pion; Accounts.refillsAt / toolsOutOf candidate filtering remains partial."
+      "notes": "Promoted to ported_new: account failover, cooldowns, session-cap selection, sessions_actors 60s->120s anti-spin refill backoff floor, and refills_at_for_candidates eligibility filtering (session-capped cross-runtime, disabled runtimes, tools_out) verified in station_drivers_test.pion, actor_run_test.pion, and domain_updates_runtimes_accounts_models_test.pion."
     }
   ]
 }
