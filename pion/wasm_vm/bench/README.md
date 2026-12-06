@@ -12,7 +12,14 @@ three runners on the same machine with the same inner repeats and FNV-1a checksu
 Workloads: `fib_rec` (`fib(30)`), `sieve_100k`, `sha256_64kb`, `json_filter_1k`
 (parse 1000 records, filter, aggregate, buffers through `pion_plugin_alloc/free`),
 `sched_score_100` (100 station/account candidates, tag match and weighted ranking),
-`cold_instantiate` (compile + validate + instantiate + first call).
+`cold_instantiate` (compile + validate + instantiate + first call). `warm_instantiate`
+(instantiate + first call from a `WasmModule` compiled once, as a host that caches
+modules by hash does; the old VM has no compiled module to keep) is reported beside
+them and stays out of the geometric means.
+
+Pass marks: against the old `viz_wasm_vm` a 3.0x geometric mean; against `wasmi` 0.45
+a 0.85x geometric mean (1.0x aimed for) and 0.65x for each workload; each workload's
+absolute time at most 1.15x `wasmi`'s on the same machine and `.wasm`.
 
 ```sh
 eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"

@@ -629,6 +629,8 @@ pub fn decode_module(bin : Bytes, fuel : Bool) -> Result[WasmModule, String] {
   let mut func_count_decl = -1
   let mut code_seen = false
   let mut fstate : Option[FnState] = None
+  let mut pending_invalid = ""
+  let type_ids : Map[String, Int] = Map([])
   while !r.eof() {
     let id = r.u8()?
     let size = r.u32()?
@@ -691,11 +693,11 @@ pub fn decode_module(bin : Bytes, fuel : Bool) -> Result[WasmModule, String] {
           }
           let t = FuncType::{ params, results }
           let key = type_key(t)
-          let mut canon = m.types.length()
-          for k in 0..<m.types.length() {
-            if m.type_keys[k] == key {
-              canon = m.type_canon[k]
-              break
+          let canon = match type_ids.get(key) {
+            Some(c) => c
+            None => {
+              type_ids.set(key, m.types.length())
+              m.types.length()
             }
           }
           m.types.push(t)
@@ -856,7 +858,19 @@ pub fn decode_module(bin : Bytes, fuel : Bool) -> Result[WasmModule, String] {
             return Err("malformed: unexpected end (function body)")
           }
           let br = Reader::new(bin, sr.pos, sr.pos + body_size)
-          compile_function(c, m.num_imported_funcs + i, br)?
+          match compile_function(c, m.num_imported_funcs + i, br) {
+            Ok(_) => ()
+            Err(e) =>
+            // Keep decoding after a validation error: a malformed byte later
+            // in the module takes precedence (decoding comes first).
+            if e.starts_with("invalid:") {
+              if pending_invalid.length() == 0 {
+                pending_invalid = e
+              }
+            } else {
+              return Err(e)
+            }
+          }
           sr.pos += body_size
         }
       }
@@ -875,6 +889,9 @@ pub fn decode_module(bin : Bytes, fuel : Bool) -> Result[WasmModule, String] {
       return Err("malformed: section size mismatch")
     }
     r.pos = sec_end
+  }
+  if pending_invalid.length() > 0 {
+    return Err(pending_invalid)
   }
   if !code_seen && func_count_decl > 0 {
     return Err("malformed: function and code section have inconsistent lengths")

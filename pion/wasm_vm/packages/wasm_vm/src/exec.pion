@@ -44,6 +44,8 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
   let mut pc = code + pc0
   let mut fp = fp0
   let mut fuel = inst.fuel
+  // Frames left before `call stack exhausted` (max_call_depth).
+  let mut left = inst.depth_left
   let mut trap = 0
   while true {
     let w = ld(pc)
@@ -97,6 +99,7 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
       }
       5 => {
         // OP_RET
+        left = left + 1
         let link = fp + ((w >> 29) & 0x7fff8L)
         let rpc = ld(link)
         fp = ld(link + 8L)
@@ -107,6 +110,7 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
       }
       6 => {
         // OP_RET_V
+        left = left + 1
         let v = ld(fp + ((w >> 13) & 0x7fff8L))
         let link = fp + ((w >> 29) & 0x7fff8L)
         let rpc = ld(link)
@@ -120,6 +124,11 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
       }
       7 => {
         // OP_CALL
+        left = left - 1
+        if left < 0 {
+          trap = TRAP_STACK_OVERFLOW
+          break
+        }
         let nfp = fp + ((w >> 13) & 0x7fff8L)
         let link = nfp + ((w >> 29) & 0x7fff8L)
         st(link, pc + 16L)
@@ -154,6 +163,11 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
         // OP_CALL_INDIRECT
         let t = indirect_target(inst, ld(pc + 8L), ld(fp + ((w >> 29) & 0x7fff8L)))
         if t >= 0L {
+          left = left - 1
+          if left < 0 {
+            trap = TRAP_STACK_OVERFLOW
+            break
+          }
           let nfp = fp + ((w >> 13) & 0x7fff8L)
           let link = nfp + ((w >> 45) & 0x7fff8L)
           st(link, pc + 16L)
@@ -165,6 +179,7 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
           break
         } else {
           inst.fuel = fuel
+          inst.depth_left = left
           let r = indirect_call_slow(inst, ld(pc + 8L), ld(fp + ((w >> 29) & 0x7fff8L)), fp + ((w >> 13) & 0x7fff8L))
           fuel = inst.fuel
           if r != 0 {
@@ -180,6 +195,7 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
       9 => {
         // OP_CALL_HOST
         inst.fuel = fuel
+        inst.depth_left = left
         let r = call_import(inst, (w >> 32).to_int(), fp + ((w >> 13) & 0x7fff8L))
         fuel = inst.fuel
         if r != 0 {

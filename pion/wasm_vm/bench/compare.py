@@ -47,11 +47,19 @@ for n in names:
     a, b = med['wasm_vm (fuel)'][n], med['wasm_vm (no fuel)'][n]
     v = med['viz_wasm_vm'].get(n, float('nan'))
     wf, wn = med['wasmi (fuel)'][n], med['wasmi (no fuel)'][n]
-    if v == v:
-        sv.append(v / a)
-    sw.append(wf / a); sn.append(wn / b)
+    # warm_instantiate (cached module) is extra: the geomeans cover the six workloads.
+    if n != 'warm_instantiate':
+        if v == v:
+            sv.append(v / a)
+        sw.append(wf / a); sn.append(wn / b)
     cs = next(iter(sums['wasmi (fuel)'][n]))
     same = all(sums[k][n] == {cs} for k in runs if n in sums[k])
     print(f'| {n} | {a:.3f} | {b:.3f} | {v:.3f} | {wf:.3f} | {wn:.3f} | {v / a:.2f}x | {wf / a:.2f}x | {wn / b:.2f}x | `{cs}` {"same x5" if same else "MISMATCH"} |')
-print(f'| **geomean** | | | | | | **{gm(sv) if sv else float("nan"):.2f}x** | **{gm(sw):.2f}x** | **{gm(sn):.2f}x** | {"all equal" if ok else "MISMATCH"} |')
+print(f'| **geomean (6 workloads)** | | | | | | **{gm(sv) if sv else float("nan"):.2f}x** | **{gm(sw):.2f}x** | **{gm(sn):.2f}x** | {"all equal" if ok else "MISMATCH"} |')
+missing = [k for k in runs for n in names if n not in res[k] and k != 'viz_wasm_vm']
+mixed = [f'{k}/{n}' for k in runs for n in names if len(sums[k].get(n, set())) > 1]
 print(f'\nrounds: {rounds} (viz_wasm_vm: {min(rounds, 2)}); speedup = other time / wasm_vm time (>1 means wasm_vm is faster)')
+
+if not ok or missing or mixed:
+    print(f'FAILED: checksum mismatch={not ok} missing={missing} inconsistent={mixed}', file=sys.stderr)
+    sys.exit(1)

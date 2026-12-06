@@ -89,8 +89,23 @@ fn val_matches(v : Val, got : Int64) -> Bool {
   }
 }
 
+///| The spec's trap text names the trap kind; ours must be the same kind.
+fn trap_matches(text : String, code : Int) -> Bool {
+  let name = wasm_vm::trap_name(code)
+  if text.starts_with(name) || name.starts_with(text) {
+    return true
+  }
+  // Older suites say "undefined" / "uninitialized" for the table element traps.
+  (code == wasm_vm::TRAP_TABLE_OOB && text.starts_with("undefined")) || (code == wasm_vm::TRAP_UNINIT_ELEM && text.starts_with("uninitialized"))
+}
+
 pub fn spec_config() -> wasm_vm::WasmConfig {
-  wasm_vm::WasmConfig::{ fuel: true, max_pages: 32767L, stack_slots: 262144, max_call_depth: 16384 }
+  wasm_vm::WasmConfig::{
+    ..wasm_vm::WasmConfig::default(),
+    max_pages: 4096L,
+    max_table_elems: 10000000L,
+    stack_slots: 262144,
+  }
 }
 
 fn spectest(linker : wasm_vm::HostLinker) -> Unit {
@@ -167,6 +182,11 @@ let SPEC_FUEL : Int64 = 200000000L
 fn Runner::instantiate(self : Runner, b : Bytes) -> Result[wasm_vm::WasmInstance, String] {
   let cfg = spec_config()
   let m = wasm_vm::compile(b, cfg)?
+  self.instantiate_module(m)
+}
+
+fn Runner::instantiate_module(self : Runner, m : wasm_vm::WasmModule) -> Result[wasm_vm::WasmInstance, String] {
+  let cfg = spec_config()
   let i = wasm_vm::instantiate(m, self.linker, cfg)?
   i.set_fuel(SPEC_FUEL)
   Ok(i)
@@ -245,6 +265,8 @@ pub fn run_bundle(b : Bytes) -> SpecResult {
           Err(e) => {
             if kind == 5 && e.code != wasm_vm::TRAP_STACK_OVERFLOW {
               run.fail(line, "\{a.field}: expected exhaustion, got " + e.to_string())
+            } else if kind == 4 && !trap_matches(text, e.code) {
+              run.fail(line, "\{a.field}: expected trap \{text}, got " + e.to_string())
             } else {
               run.res.passed += 1
             }
@@ -254,17 +276,35 @@ pub fn run_bundle(b : Bytes) -> SpecResult {
       6 | 7 => {
         let wasm = r.blob()
         let text = r.str()
+        // assert_malformed must fail decoding, assert_invalid validation.
+        let want = if kind == 7 { "malformed:" } else { "invalid:" }
         match wasm_vm::compile(wasm, spec_config()) {
           Ok(_) => run.fail(line, "compiled a module that must be rejected: \{text}")
-          Err(_) => run.res.passed += 1
+          Err(e) =>
+          if e.starts_with(want) {
+            run.res.passed += 1
+          } else {
+            run.fail(line, "expected \{want} \{text}, got \{e}")
+          }
         }
       }
       8 | 9 => {
         let wasm = r.blob()
         let text = r.str()
-        match run.instantiate(wasm) {
-          Ok(_) => run.fail(line, "instantiated a module that must fail: \{text}")
-          Err(_) => run.res.passed += 1
+        // Linking and instantiation errors: the module itself compiles.
+        let want = if kind == 8 { "unlinkable:" } else { "uninstantiable:" }
+        match wasm_vm::compile(wasm, spec_config()) {
+          Err(e) => run.fail(line, "\{want} module failed to compile: \{e}")
+          Ok(m) =>
+          match run.instantiate_module(m) {
+            Ok(_) => run.fail(line, "instantiated a module that must fail: \{text}")
+            Err(e) =>
+            if e.starts_with(want) {
+              run.res.passed += 1
+            } else {
+              run.fail(line, "expected \{want} \{text}, got \{e}")
+            }
+          }
         }
       }
       10 => {

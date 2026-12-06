@@ -257,4 +257,17 @@ fn main() {
         let ping: TypedFunc<(), i32> = i.get_typed_func(&s, "ping").unwrap();
         fnv(ping.call(&mut s, ()).unwrap().to_string().as_bytes())
     }));
+
+    // The module compiled once and kept: instantiate + first call.
+    let module = Module::new(&host.engine, &bytes[..]).expect("compile");
+    report("warm_instantiate", time(samples, 50, || {
+        let mut s = Store::new(&host.engine, ());
+        if host.fuel {
+            s.set_fuel(FUEL).unwrap();
+        }
+        let linker = Linker::<()>::new(&host.engine);
+        let i = linker.instantiate(&mut s, &module).unwrap().start(&mut s).unwrap();
+        let ping: TypedFunc<(), i32> = i.get_typed_func(&s, "ping").unwrap();
+        fnv(ping.call(&mut s, ()).unwrap().to_string().as_bytes())
+    }));
 }

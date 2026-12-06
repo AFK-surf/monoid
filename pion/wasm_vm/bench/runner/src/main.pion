@@ -87,6 +87,13 @@ fn main(world : World) -> Unit {
     fnv(ok(i2.call("ping", []))[0].to_int().to_string().to_bytes())
   }
   run_case(world, "cold_instantiate", samples, 50, cold)
+  // The module compiled once and kept (a host caches `WasmModule` by hash): instantiate + first call.
+  let cached = oks(wasm_vm::compile(bytes, cfg))
+  let warm = fn() -> UInt64 {
+    let i2 = oks(wasm_vm::instantiate(cached, linker, cfg))
+    fnv(ok(i2.call("ping", []))[0].to_int().to_string().to_bytes())
+  }
+  run_case(world, "warm_instantiate", samples, 50, warm)
 }
 
 fn run_io(world : World, inst : wasm_vm::WasmInstance, name : String, gen : String, f : String, n : Int, inner : Int, samples : Int) -> Unit {

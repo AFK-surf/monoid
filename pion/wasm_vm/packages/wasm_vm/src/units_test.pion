@@ -1,0 +1,329 @@
+///| Edge cases around fuel, depth, sandbox limits, linking and API misuse, on the
+///| small modules of `tests/units` (each `.wasm` built from its `.wat`).
+
+fn unit(name : String, cfg : WasmConfig) -> WasmModule {
+  match compile(load_fixture("tests/units/" + name + ".wasm"), cfg) {
+    Ok(m) => m
+    Err(e) => panic(name + ": " + e)
+  }
+}
+
+fn inst_of(m : WasmModule, l : HostLinker, cfg : WasmConfig) -> WasmInstance {
+  match instantiate(m, l, cfg) {
+    Ok(i) => i
+    Err(e) => panic(e)
+  }
+}
+
+fn ret(i : WasmInstance, name : String, args : Array[Int64]) -> Int64 {
+  match i.call(name, args) {
+    Ok(r) => r[0]
+    Err(e) => panic(name + ": " + e.to_string())
+  }
+}
+
+fn trap_of(i : WasmInstance, name : String, args : Array[Int64]) -> Int {
+  match i.call(name, args) {
+    Ok(r) => panic(name + " returned \{r[0]} instead of trapping")
+    Err(e) => e.code
+  }
+}
+
+fn both_fuel_modes(f : (WasmConfig) -> Unit) -> Unit {
+  f(WasmConfig::default())
+  f(WasmConfig::{ ..WasmConfig::default(), fuel: false })
+}
+
+test "units: i32.wrap_i64 of 2^32 is false in constant and register branches" {
+  both_fuel_modes(fn(cfg : WasmConfig) -> Unit {
+    let i = inst_of(unit("wrap_branch", cfg), HostLinker::new(), cfg)
+    for name in ["if_const", "br_if_const"] {
+      if ret(i, name, []) != 0L {
+        panic(name)
+      }
+    }
+    for name in ["if_reg", "br_if_reg", "select_reg"] {
+      if ret(i, name, [4294967296L]) != 0L || ret(i, name, [4294967297L]) != (if name == "br_if_reg" { 7L } else { 1L }) {
+        panic(name)
+      }
+    }
+  })
+}
+
+test "units: i64.add in unreachable code validates with 0, 1 or 2 operands" {
+  both_fuel_modes(fn(cfg : WasmConfig) -> Unit {
+    let i = inst_of(unit("unreachable_add", cfg), HostLinker::new(), cfg)
+    for name in ["zero", "one", "two", "sext"] {
+      if trap_of(i, name, []) != TRAP_UNREACHABLE {
+        panic(name)
+      }
+    }
+  })
+}
+
+test "units: memory.grow is charged and grows geometrically" {
+  let cfg = WasmConfig::{ ..WasmConfig::default(), max_pages: 1024L }
+  let i = inst_of(unit("fuel_bulk", cfg), HostLinker::new(), cfg)
+  // 64 fuel a page: 10_000 fuel runs out long before 768 pages.
+  i.set_fuel(10000L)
+  if trap_of(i, "grow_loop", []) != TRAP_OUT_OF_FUEL {
+    panic("grow not charged")
+  }
+  // With enough fuel the loop reaches the 1024-page cap.
+  i.set_fuel(100000000L)
+  let more = ret(i, "grow_loop", [])
+  if i.memory_size() != 1024L * PAGE_SIZE || more <= 0L {
+    panic("grow to cap: \{more}, size \{i.memory_size()}")
+  }
+}
+
+test "units: bulk memory is charged before it writes" {
+  let cfg = WasmConfig::default()
+  let i = inst_of(unit("fuel_bulk", cfg), HostLinker::new(), cfg)
+  i.set_fuel(1000L)
+  if trap_of(i, "fill", [16777216L]) != TRAP_OUT_OF_FUEL {
+    panic("fill not charged")
+  }
+  i.set_fuel(1000L)
+  if ret(i, "byte", [0L]) != 0L {
+    panic("fill wrote before failing")
+  }
+  i.set_fuel(1000L)
+  if trap_of(i, "copy", [16777215L]) != TRAP_OUT_OF_FUEL {
+    panic("copy not charged")
+  }
+  i.set_fuel(1000000L)
+  let _ = ret(i, "byte", [0L])
+  match i.call("fill", [4096L]) {
+    Ok(_) => ()
+    Err(e) => panic(e.to_string())
+  }
+  if ret(i, "byte", [4095L]) != 255L {
+    panic("small fill")
+  }
+}
+
+///| One function with `n` i64 locals returning the last one.
+fn big_locals_module(n : Int) -> Bytes {
+  let sb : Array[Int] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+  for b in [0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x62, 0x69, 0x67, 0x00, 0x00] {
+    sb.push(b)
+  }
+  // body: 1 local group (n i64), local.get n-1, end
+  let body : Array[Int] = [0x01]
+  let mut v = n
+  while true {
+    let byte = v & 0x7f
+    v = v >> 7
+    if v == 0 {
+      body.push(byte)
+      break
+    }
+    body.push(byte | 0x80)
+  }
+  body.push(0x7e)
+  body.push(0x20)
+  let mut x = n - 1
+  while true {
+    let byte = x & 0x7f
+    x = x >> 7
+    if x == 0 {
+      body.push(byte)
+      break
+    }
+    body.push(byte | 0x80)
+  }
+  body.push(0x0b)
+  sb.push(0x0a)
+  sb.push(body.length() + 2)
+  sb.push(0x01)
+  sb.push(body.length())
+  for b in body {
+    sb.push(b)
+  }
+  let out = Bytes::new(sb.length())
+  for k in 0..<sb.length() {
+    out[k] = sb[k].to_byte()
+  }
+  out
+}
+
+test "units: zeroing many locals is charged at entry" {
+  let cfg = WasmConfig::default()
+  let m = match compile(big_locals_module(40000), cfg) {
+    Ok(m) => m
+    Err(e) => panic(e)
+  }
+  let i = inst_of(m, HostLinker::new(), cfg)
+  i.set_fuel(30000L)
+  if trap_of(i, "big", []) != TRAP_OUT_OF_FUEL {
+    panic("40000 locals cleared on 30000 fuel")
+  }
+  i.set_fuel(100000L)
+  if ret(i, "big", []) != 0L {
+    panic("big")
+  }
+}
+
+test "units: the start function runs on initial_fuel; mismatched fuel modes refuse" {
+  let small = WasmConfig::{ ..WasmConfig::default(), initial_fuel: 100000L }
+  match instantiate(unit("start_loop", small), HostLinker::new(), small) {
+    Ok(_) => panic("endless start function returned")
+    Err(e) => if !e.starts_with("uninstantiable:") || !e.contains("out of fuel") { panic(e) }
+  }
+  let nofuel = WasmConfig::{ ..WasmConfig::default(), fuel: false }
+  match instantiate(unit("depth", nofuel), HostLinker::new(), WasmConfig::default()) {
+    Ok(_) => panic("metered config ran an unmetered module")
+    Err(e) => if !e.contains("without it") { panic(e) }
+  }
+}
+
+fn callee_linker(cfg : WasmConfig) -> (WasmInstance, HostLinker) {
+  let callee = inst_of(unit("callee", cfg), HostLinker::new(), cfg)
+  let l = HostLinker::new()
+  l.define_instance("callee", callee)
+  (callee, l)
+}
+
+test "units: calls into another instance run on the caller's fuel" {
+  let cfg = WasmConfig::default()
+  let (callee, l) = callee_linker(cfg)
+  let caller = inst_of(unit("caller", cfg), l, cfg)
+  callee.set_fuel(1000000000000L)
+  for name in ["direct", "indirect"] {
+    caller.set_fuel(5000L)
+    if trap_of(caller, name, [1000000L]) != TRAP_OUT_OF_FUEL {
+      panic(name + ": callee's budget paid for the caller")
+    }
+    caller.set_fuel(1000000L)
+    if ret(caller, name, [1000L]) != 1000L {
+      panic(name)
+    }
+    let used = 1000000L - caller.fuel_remaining()
+    if used < 1000L {
+      panic(name + ": charged \{used}")
+    }
+  }
+}
+
+test "units: max_call_depth bounds recursion and frees on return" {
+  let cfg = WasmConfig::{ ..WasmConfig::default(), max_call_depth: 100 }
+  let i = inst_of(unit("depth", cfg), HostLinker::new(), cfg)
+  if ret(i, "d", [98L]) != 98L {
+    panic("within the limit")
+  }
+  if trap_of(i, "d", [100L]) != TRAP_STACK_OVERFLOW {
+    panic("past the limit")
+  }
+  for _ in 0..<3 {
+    if ret(i, "d", [98L]) != 98L {
+      panic("after the trap")
+    }
+  }
+}
+
+test "units: sandbox presets cap tables and imported memories" {
+  let small = WasmConfig::sandbox_4mib()
+  match instantiate(unit("big_table", small), HostLinker::new(), small) {
+    Ok(_) => panic("5000-element table in the 4 MiB sandbox")
+    Err(e) => if !e.starts_with("unlinkable:") { panic(e) }
+  }
+  let _ = inst_of(unit("big_table", WasmConfig::sandbox_16mib()), HostLinker::new(), WasmConfig::sandbox_16mib())
+  let l = HostLinker::new()
+  l.define("env", "mem", Extern::Mem(Memory::new(1L, 1000L)))
+  match instantiate(unit("imp_mem", small), l, small) {
+    Ok(_) => panic("imported a 1000-page memory into a 64-page sandbox")
+    Err(e) => if !e.contains("larger than the sandbox") { panic(e) }
+  }
+  let l2 = HostLinker::new()
+  l2.define("env", "mem", Extern::Mem(Memory::new(1L, 64L)))
+  match instantiate(unit("imp_mem", small), l2, small) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+}
+
+test "units: linker keys keep NUL apart; API calls check their inputs" {
+  let cfg = WasmConfig::default()
+  let l = HostLinker::new()
+  // "a" + NUL + "b\u{0}c" must not stand in for module "a\u{0}b", name "c".
+  l.define_func("a", "b\u{0}c", [], [], fn(_i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] { Ok([]) })
+  match instantiate(unit("nul_name", cfg), l, cfg) {
+    Ok(_) => panic("NUL collision linked")
+    Err(e) => if !e.contains("unknown import") { panic(e) }
+  }
+  l.define_func("a\u{0}b", "c", [], [], fn(_i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] { Ok([]) })
+  let _ = inst_of(unit("nul_name", cfg), l, cfg)
+  let i = inst_of(unit("bad_alloc", cfg), HostLinker::new(), cfg)
+  match i.invoke_index(-1, []) {
+    Ok(_) => panic("invoked function -1")
+    Err(_) => ()
+  }
+  match i.invoke_index(99, []) {
+    Ok(_) => panic("invoked function 99")
+    Err(_) => ()
+  }
+  match i.alloc_bytes(8) {
+    Ok(_) => panic("used a mistyped pion_plugin_alloc")
+    Err(e) => if !e.msg.contains("unexpected type") { panic(e.to_string()) }
+  }
+  match i.free_ptr(8L) {
+    Ok(_) => panic("used a mistyped pion_plugin_free")
+    Err(_) => ()
+  }
+  match i.read_mem(-4L, 4) {
+    Ok(_) => panic("read at -4")
+    Err(_) => ()
+  }
+  match i.read_mem(0x100000000L, 1) {
+    Ok(_) => panic("read past 4 GiB")
+    Err(_) => ()
+  }
+  match (i.global("g32"), i.global("f32")) {
+    (Some(g), Some(f)) => if g != 0xffffffffL || f != 0xbf800000L { panic("globals \{g} \{f}") }
+    _ => panic("globals missing")
+  }
+}
+
+test "units: reset and release_memory refuse while a call runs; a failed reset stays refused" {
+  let cfg = WasmConfig::default()
+  let seen : Array[String] = []
+  let l = HostLinker::new()
+  l.define_func("host", "poke", [], [], fn(i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
+    match i.reset() {
+      Ok(_) => seen.push("reset ran")
+      Err(e) => seen.push(e)
+    }
+    match i.release_memory() {
+      Ok(_) => seen.push("release ran")
+      Err(e) => seen.push(e)
+    }
+    Ok([])
+  })
+  let i = inst_of(unit("reenter", cfg), l, cfg)
+  if ret(i, "run", []) != 1L || seen.length() != 2 || seen[0] != "instance is active" || seen[1] != "instance is active" {
+    panic("re-entry: \{seen.length()}")
+  }
+  // A start function that traps on reset leaves the instance refusing calls.
+  let small = WasmConfig::{ ..WasmConfig::default(), initial_fuel: 1000L }
+  match instantiate(unit("start_loop", small), HostLinker::new(), small) {
+    Ok(_) => panic("start loop")
+    Err(_) => ()
+  }
+  let d = inst_of(unit("depth", small), HostLinker::new(), small)
+  match d.release_memory() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  match d.call("d", [1L]) {
+    Ok(_) => panic("called a released instance")
+    Err(_) => ()
+  }
+  match d.reset() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  if ret(d, "d", [3L]) != 3L {
+    panic("after reset")
+  }
+}

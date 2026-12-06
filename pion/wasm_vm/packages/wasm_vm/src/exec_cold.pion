@@ -263,6 +263,19 @@ fn trunc_i64(x : Double, signed : Bool, sat : Bool) -> (Int, Int64) {
   }
 }
 
+///| Charges bulk work before it starts: 1 fuel per 64 bytes/elements (none without
+///| metering). False means not enough fuel, and nothing may be written.
+fn charge(inst : WasmInstance, cost : Int64) -> Bool {
+  if !inst.module.fuel || cost <= 0L {
+    return true
+  }
+  if inst.fuel < cost {
+    return false
+  }
+  inst.fuel = inst.fuel - cost
+  true
+}
+
 fn bounds_ok(off : Int64, n : Int64, len : Int64) -> Bool {
   off + n <= len
 }
@@ -314,6 +327,10 @@ fn exec_cold(inst : WasmInstance, fp : Int64, w : Int64, w1 : Int64) -> Int {
     201 => {
       // MEM_GROW
       let delta = g(fp, b) & 0xffffffffL
+      // A page costs 64 fuel (1 per KiB), charged before anything is allocated.
+      if delta <= inst.mem.max_pages && !charge(inst, delta * 64L) {
+        return -TRAP_OUT_OF_FUEL
+      }
       let r = inst.mem.grow(delta)
       st(fp + a, r.to_int().to_int64())
       1
@@ -323,6 +340,9 @@ fn exec_cold(inst : WasmInstance, fp : Int64, w : Int64, w1 : Int64) -> Int {
       let d = g(fp, a) & 0xffffffffL
       let s = g(fp, b) & 0xffffffffL
       let n = g(fp, c) & 0xffffffffL
+      if !charge(inst, (n + 63L) >> 6) {
+        return -TRAP_OUT_OF_FUEL
+      }
       let len = inst.mem.len
       if !bounds_ok(d, n, len) || !bounds_ok(s, n, len) {
         return -TRAP_MEM_OOB
@@ -338,6 +358,9 @@ fn exec_cold(inst : WasmInstance, fp : Int64, w : Int64, w1 : Int64) -> Int {
       let d = g(fp, a) & 0xffffffffL
       let v = g(fp, b) & 0xffL
       let n = g(fp, c) & 0xffffffffL
+      if !charge(inst, (n + 63L) >> 6) {
+        return -TRAP_OUT_OF_FUEL
+      }
       if !bounds_ok(d, n, inst.mem.len) {
         return -TRAP_MEM_OOB
       }
@@ -365,6 +388,9 @@ fn exec_cold(inst : WasmInstance, fp : Int64, w : Int64, w1 : Int64) -> Int {
       let d = g(fp, a) & 0xffffffffL
       let s = g(fp, b) & 0xffffffffL
       let n = g(fp, c) & 0xffffffffL
+      if !charge(inst, (n + 63L) >> 6) {
+        return -TRAP_OUT_OF_FUEL
+      }
       if !bounds_ok(s, n, seg_len) || !bounds_ok(d, n, inst.mem.len) {
         return -TRAP_MEM_OOB
       }
@@ -419,6 +445,9 @@ fn exec_cold(inst : WasmInstance, fp : Int64, w : Int64, w1 : Int64) -> Int {
       let d = g(fp, a) & 0xffffffffL
       let s = g(fp, b) & 0xffffffffL
       let n = g(fp, c) & 0xffffffffL
+      if !charge(inst, (n + 63L) >> 6) {
+        return -TRAP_OUT_OF_FUEL
+      }
       if !bounds_ok(s, n, seg_len) || !bounds_ok(d, n, t.size().to_int64()) {
         return -TRAP_TABLE_ACCESS_OOB
       }
@@ -439,6 +468,9 @@ fn exec_cold(inst : WasmInstance, fp : Int64, w : Int64, w1 : Int64) -> Int {
       let d = g(fp, a) & 0xffffffffL
       let s = g(fp, b) & 0xffffffffL
       let n = g(fp, c) & 0xffffffffL
+      if !charge(inst, (n + 63L) >> 6) {
+        return -TRAP_OUT_OF_FUEL
+      }
       if !bounds_ok(s, n, ts.size().to_int64()) || !bounds_ok(d, n, td.size().to_int64()) {
         return -TRAP_TABLE_ACCESS_OOB
       }

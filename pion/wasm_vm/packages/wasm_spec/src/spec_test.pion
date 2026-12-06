@@ -336,3 +336,81 @@ test "spec utf8-import-module" {
 test "spec utf8-invalid-encoding" {
   run_named("utf8-invalid-encoding")
 }
+
+fn le32(out : Array[Int], v : Int) -> Unit {
+  out.push(v & 0xff)
+  out.push((v >> 8) & 0xff)
+  out.push((v >> 16) & 0xff)
+  out.push((v >> 24) & 0xff)
+}
+
+fn bundle(cmds : Array[Array[Int]]) -> Bytes {
+  let all : Array[Int] = []
+  let magic = "WVMSPEC1".to_bytes()
+  for k in 0..<magic.length() {
+    all.push(magic[k].to_int())
+  }
+  for c in cmds {
+    for b in c {
+      all.push(b)
+    }
+  }
+  let out = Bytes::new(all.length())
+  for k in 0..<all.length() {
+    out[k] = all[k].to_byte()
+  }
+  out
+}
+
+fn cmd_blob(kind : Int, wasm : Array[Int], text : String) -> Array[Int] {
+  let c : Array[Int] = [kind]
+  le32(c, 1)
+  le32(c, wasm.length())
+  for b in wasm {
+    c.push(b)
+  }
+  let tb = text.to_bytes()
+  le32(c, tb.length())
+  for k in 0..<tb.length() {
+    c.push(tb[k].to_int())
+  }
+  c
+}
+
+test "spec runner rejects a wrong failure stage or trap kind" {
+  // Well formed but invalid: () -> i32 whose body is just `end`.
+  let invalid = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b]
+  let r1 = run_bundle(bundle([cmd_blob(7, invalid, "type mismatch")]))
+  if r1.failed != 1 {
+    panic("an invalid module passed as assert_malformed")
+  }
+  let r2 = run_bundle(bundle([cmd_blob(6, invalid, "type mismatch")]))
+  if r2.failed != 0 || r2.passed != 1 {
+    panic("assert_invalid on an invalid module")
+  }
+  // Exports "f" = unreachable; expecting a divide-by-zero trap must fail.
+  let traps = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b]
+  let module_cmd : Array[Int] = [1]
+  le32(module_cmd, 1)
+  le32(module_cmd, 0)
+  le32(module_cmd, traps.length())
+  for b in traps {
+    module_cmd.push(b)
+  }
+  let trap_cmd : Array[Int] = [4]
+  le32(trap_cmd, 2)
+  trap_cmd.push(0)
+  le32(trap_cmd, 0)
+  le32(trap_cmd, 1)
+  trap_cmd.push(0x66)
+  le32(trap_cmd, 0)
+  let want = "integer divide by zero".to_bytes()
+  le32(trap_cmd, want.length())
+  for k in 0..<want.length() {
+    trap_cmd.push(want[k].to_int())
+  }
+  let r3 = run_bundle(bundle([module_cmd, trap_cmd]))
+  if r3.failed != 1 {
+    panic("an unreachable trap passed as integer divide by zero")
+  }
+}

@@ -276,8 +276,7 @@ fn FnState::add64(self : FnState) -> Unit {
       }
     }
   }
-  self.sp = self.sp + 2
-  self.binop(OP_I64_ADD, OP_I64_ADD_I, true, T_I64, T_I64)
+  self.binop_popped(a, b, OP_I64_ADD, OP_I64_ADD_I, true, T_I64)
 }
 
 ///| Adds one Wasm instruction to the current fuel segment.
@@ -375,7 +374,10 @@ fn FnState::unop(self : FnState, op : Int, in_ty : Int, out_ty : Int) -> Unit {
 ///| Changes the type of the top operand without code (same register representation).
 fn FnState::retype(self : FnState, in_ty : Int, out_ty : Int) -> Unit {
   let a = self.pop(in_ty)
-  self.push(if self.dead() { K_ANY } else { self.kind(a) }, out_ty, self.cv(a))
+  let k = if self.dead() { K_ANY } else { self.kind(a) }
+  // A 32-bit constant keeps only its low 32 bits (i32.wrap_i64 of a constant).
+  let v = if k == K_CONST && (out_ty == T_I32 || out_ty == T_F32) { self.cv(a).to_int().to_int64() } else { self.cv(a) }
+  self.push(k, out_ty, v)
 }
 
 ///| Binary op with optional immediate form `op_i` (-1 if none); `comm` allows
@@ -383,7 +385,12 @@ fn FnState::retype(self : FnState, in_ty : Int, out_ty : Int) -> Unit {
 fn FnState::binop(self : FnState, op : Int, op_i : Int, comm : Bool, ty : Int, out_ty : Int) -> Unit {
   let b = self.pop(ty)
   let a = self.pop(ty)
-  if !self.dead() {
+  self.binop_popped(a, b, op, op_i, comm, out_ty)
+}
+
+///| `binop` on operands already popped (stack indices, -1 in unreachable code).
+fn FnState::binop_popped(self : FnState, a : Int, b : Int, op : Int, op_i : Int, comm : Bool, out_ty : Int) -> Unit {
+  if !self.dead() && a >= 0 && b >= 0 {
     let dst = self.temp_reg(a)
     let op_w = wide_op(op)
     if op_w >= 0 && self.kind(b) == K_CONST && !fits16(self.cv(b)) {
@@ -546,7 +553,7 @@ fn FnState::branch_if(self : FnState, cond : Int, when_true : Bool, fi : Int, ta
   }
   if self.kind(cond) == K_CONST {
     // Constant condition: unconditional branch or nothing.
-    let taken = (self.cv(cond) != 0L) == when_true
+    let taken = (self.cv(cond).to_int() != 0) == when_true
     if taken {
       self.emit_br(fi, target)
     }
@@ -645,7 +652,7 @@ fn compile_function(s : FnState, func_idx : Int, r : Reader) -> Result[Unit, Str
       return Err("malformed: too many locals")
     }
     if total > MAX_LOCALS.to_int64() {
-      return Err("invalid: too many locals for this sandbox (\{total})")
+      return Err("malformed: too many locals (sandbox limit \{MAX_LOCALS})")
     }
     let t = read_valtype(r)?
     for _ in 0..<n.to_int() {
@@ -698,6 +705,10 @@ fn compile_function(s : FnState, func_idx : Int, r : Reader) -> Result[Unit, Str
     return Err("invalid: function frame too large for this sandbox (\{frame} registers)")
   }
   let zero_n = s.nlocals - s.nparams
+  if s.fuel {
+    // Zeroing the locals is charged at entry with the rest of the entry block.
+    s.code[s.entry_pos + 1] = s.code[s.entry_pos + 1] + zero_n.to_int64()
+  }
   m.code[s.entry_pos] = word(OP_ENTER, s.nparams + 2, zero_n, frame)
   m.func_frame[m.func_frame.length() - 1] = frame
   Ok(())
@@ -706,11 +717,11 @@ fn compile_function(s : FnState, func_idx : Int, r : Reader) -> Result[Unit, Str
 fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
   let m = s.m
   while true {
-    if s.err.length() > 0 {
-      return Err(s.err)
-    }
     if r.err.length() > 0 {
       return Err(r.err)
+    }
+    if s.err.length() > 0 {
+      return Err(skip_rest(r, s.ck.length(), s.err))
     }
     if r.pos >= r.end {
       return Err("malformed: unexpected end of section or function")
@@ -749,7 +760,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
       0x05 => {
         let top = s.ck.length() - 1
         if s.ck[top] != C_IF {
-          return Err("invalid: else without if")
+          return Err(skip_rest(r, s.ck.length(), "invalid: else without if"))
         }
         let res = s.cres[top]
         if res != 0 {
@@ -759,7 +770,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
           }
         }
         if s.sp != s.ch[top] {
-          return Err("invalid: type mismatch (values remaining on stack at else)")
+          return Err(skip_rest(r, s.ck.length(), "invalid: type mismatch (values remaining on stack at else)"))
         }
         let was_dead = s.dead()
         if !was_dead {
@@ -782,7 +793,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         let kind = s.ck[top]
         let res = s.cres[top]
         if kind == C_IF && res != 0 {
-          return Err("invalid: type mismatch (if without else must not produce a value)")
+          return Err(skip_rest(r, s.ck.length() - 1, "invalid: type mismatch (if without else must not produce a value)"))
         }
         if res != 0 {
           let o = s.pop(res)
@@ -802,7 +813,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
             s.emit(word(OP_RET, 0, s.nparams, 0))
           }
           if s.sp != s.ch[top] {
-            return Err("invalid: type mismatch (values remaining at function end)")
+            return Err(skip_rest(r, s.ck.length() - 1, "invalid: type mismatch (values remaining at function end)"))
           }
           let fix = s.cfix[top]
           if fix >= 0 {
@@ -815,16 +826,16 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
             }
           }
           let _ = s.ck.pop()
-          if s.err.length() > 0 {
-            return Err(s.err)
-          }
           if r.err.length() > 0 {
             return Err(r.err)
+          }
+          if s.err.length() > 0 {
+            return Err(s.err)
           }
           return Ok(())
         }
         if s.sp != s.ch[top] {
-          return Err("invalid: type mismatch (values remaining on stack at end of block)")
+          return Err(skip_rest(r, s.ck.length() - 1, "invalid: type mismatch (values remaining on stack at end of block)"))
         }
         let ef = s.celse[top]
         if ef >= 0 {
@@ -849,7 +860,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         let d = r.fu32()
         let fi = s.label_fi(d)
         if fi < 0 {
-          return Err(s.err)
+          return Err(skip_rest(r, s.ck.length(), s.err))
         }
         let target = s.label_target(fi)
         let lt = s.label_type(d)
@@ -868,7 +879,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         let d = r.fu32()
         let fi = s.label_fi(d)
         if fi < 0 {
-          return Err(s.err)
+          return Err(skip_rest(r, s.ck.length(), s.err))
         }
         let target = s.label_target(fi)
         let c = s.pop(T_I32)
@@ -904,19 +915,19 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         let dflt = r.fu32()
         let c = s.pop(T_I32)
         if s.label_fi(dflt) < 0 {
-          return Err(s.err)
+          return Err(skip_rest(r, s.ck.length(), s.err))
         }
         let arity = s.label_arity(dflt)
         let lt = s.label_type(dflt)
         for l in labels {
           if s.label_fi(l) < 0 {
-            return Err(s.err)
+            return Err(skip_rest(r, s.ck.length(), s.err))
           }
           if s.label_arity(l) != arity {
-            return Err("invalid: type mismatch (br_table arity)")
+            return Err(skip_rest(r, s.ck.length(), "invalid: type mismatch (br_table arity)"))
           }
           if s.label_type(l) != lt {
-            return Err("invalid: type mismatch (br_table label types)")
+            return Err(skip_rest(r, s.ck.length(), "invalid: type mismatch (br_table label types)"))
           }
         }
         let mut v = -1
@@ -941,7 +952,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
           for k in 0..<all.length() {
             let fi = s.label_fi(all[k])
             if fi < 0 {
-              return Err(s.err)
+              return Err(skip_rest(r, s.ck.length(), s.err))
             }
             let target = s.label_target(fi)
             if arity == 1 && s.needs_move(fi, v) {
@@ -956,7 +967,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
             m.code[table_pos + k] = (s.pc() * 8).to_int64()
             let fi = s.label_fi(all[k])
             if fi < 0 {
-              return Err(s.err)
+              return Err(skip_rest(r, s.ck.length(), s.err))
             }
             let target = s.label_target(fi)
             s.move_to(s.temp_reg(s.ch[fi]), v)
@@ -972,7 +983,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
       0x10 => {
         let f = r.fu32()
         if f >= m.func_types.length() {
-          return Err("invalid: unknown function \{f}")
+          return Err(skip_rest(r, s.ck.length(), "invalid: unknown function \{f}"))
         }
         compile_call(s, f, -1, -1)
       }
@@ -983,10 +994,10 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
           return Err("malformed: zero byte expected (call_indirect table)")
         }
         if m.tables.length() == 0 {
-          return Err("invalid: unknown table 0")
+          return Err(skip_rest(r, s.ck.length(), "invalid: unknown table 0"))
         }
         if ti >= m.types.length() {
-          return Err("invalid: unknown type \{ti}")
+          return Err(skip_rest(r, s.ck.length(), "invalid: unknown type \{ti}"))
         }
         compile_call(s, -1, ti, tbl)
       }
@@ -999,7 +1010,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         let a = s.pop_any()
         let t = if s.ty(a) == T_ANY { s.ty(b) } else { s.ty(a) }
         if s.ty(a) != T_ANY && s.ty(b) != T_ANY && s.ty(a) != s.ty(b) {
-          return Err("invalid: type mismatch (select)")
+          return Err(skip_rest(r, s.ck.length(), "invalid: type mismatch (select)"))
         }
         if !s.dead() {
           let ra = s.reg(a)
@@ -1023,7 +1034,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
       0x23 => {
         let g = r.fu32()
         if g >= m.globals.length() {
-          return Err("invalid: unknown global \{g}")
+          return Err(skip_rest(r, s.ck.length(), "invalid: unknown global \{g}"))
         }
         let t = m.globals[g].ty
         if !s.dead() {
@@ -1036,11 +1047,11 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
       0x24 => {
         let g = r.fu32()
         if g >= m.globals.length() {
-          return Err("invalid: unknown global \{g}")
+          return Err(skip_rest(r, s.ck.length(), "invalid: unknown global \{g}"))
         }
         let gd = m.globals[g]
         if !gd.mutable {
-          return Err("invalid: global is immutable")
+          return Err(skip_rest(r, s.ck.length(), "invalid: global is immutable"))
         }
         let o = s.pop(gd.ty)
         if !s.dead() {
@@ -1456,4 +1467,94 @@ fn compile_set_local(s : FnState, r : Reader, op : Int) -> Unit {
   if op == 0x22 {
     s.push(if s.dead() { K_ANY } else { K_LOCAL }, t, x.to_int64())
   }
+}
+
+///| After a validation error, decodes the rest of the body without validating it:
+///| a malformed encoding further on is reported instead (the binary format is
+///| decoded before it is validated). `depth` = control frames still open.
+fn skip_rest(r : Reader, depth0 : Int, invalid : String) -> String {
+  let mut depth = depth0
+  while depth > 0 {
+    if r.err.length() > 0 {
+      return r.err
+    }
+    if r.pos >= r.end {
+      return "malformed: unexpected end of section or function"
+    }
+    let op = r.fu8()
+    if op == 0x02 || op == 0x03 || op == 0x04 {
+      let b = if r.pos < r.end { r.b[r.pos].to_int() } else { 0 }
+      if b == 0x40 || b == T_I32 || b == T_I64 || b == T_F32 || b == T_F64 {
+        r.pos += 1
+      } else {
+        let _ = r.fsleb(33)
+      }
+      depth += 1
+    } else if op == 0x0b {
+      depth -= 1
+    } else if op == 0x0c || op == 0x0d || op == 0x10 || (op >= 0x20 && op <= 0x24) {
+      let _ = r.fu32()
+    } else if op == 0x0e {
+      let n = r.fu32()
+      if n > r.end - r.pos {
+        return "malformed: unexpected end of section or function"
+      }
+      for _ in 0..<(n + 1) {
+        let _ = r.fu32()
+      }
+    } else if op == 0x11 {
+      let _ = r.fu32()
+      if r.fu8() != 0 {
+        return "malformed: zero byte expected"
+      }
+    } else if op >= 0x28 && op <= 0x3e {
+      let _ = r.fu32_full()
+      let _ = r.fu32_full()
+    } else if op == 0x3f || op == 0x40 {
+      if r.fu8() != 0 {
+        return "malformed: zero byte expected"
+      }
+    } else if op == 0x41 {
+      let _ = r.fsleb(32)
+    } else if op == 0x42 {
+      let _ = r.fsleb(64)
+    } else if op == 0x43 {
+      let _ = r.ffixed32()
+    } else if op == 0x44 {
+      let _ = r.ffixed64()
+    } else if op == 0xfc {
+      let sub = r.fu32()
+      if sub == 8 || sub == 12 || sub == 14 {
+        let _ = r.fu32()
+        if sub == 8 {
+          if r.fu8() != 0 {
+            return "malformed: zero byte expected"
+          }
+        } else {
+          let _ = r.fu32()
+        }
+      } else if sub == 9 || sub == 13 {
+        let _ = r.fu32()
+      } else if sub == 10 {
+        if r.fu8() != 0 || r.fu8() != 0 {
+          return "malformed: zero byte expected"
+        }
+      } else if sub == 11 {
+        if r.fu8() != 0 {
+          return "malformed: zero byte expected"
+        }
+      } else if sub > 7 {
+        return "malformed: illegal opcode 0xfc \{sub}"
+      }
+    } else if !(op == 0x00 || op == 0x01 || op == 0x05 || op == 0x0f || op == 0x1a || op == 0x1b || (op >= 0x45 && op <= 0xc4)) {
+      return "malformed: illegal opcode 0x\{op.to_string(radix=16)}"
+    }
+  }
+  if r.err.length() > 0 {
+    return r.err
+  }
+  if r.pos != r.end {
+    return "malformed: section size mismatch (function body)"
+  }
+  invalid
 }

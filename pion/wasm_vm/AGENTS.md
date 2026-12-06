@@ -16,11 +16,13 @@ Pure-Pion WebAssembly interpreter (Core 1.0 + sign-ext + sat-ftoi + bulk-memory)
 - Lazy operands (`local.get`, constants) never cross control flow: entering a block, loop or `if` materializes pending local reads.
 - Compile paths allocate nothing per instruction: operands are stack indices, errors go to `FnState.err`/`Reader.err`, and one `FnState` is reused for every function of a module.
 - Every malformed or invalid module ends in `Err` from `compile`, never a panic (`fuzz_test.pion`).
+- Errors keep the spec's stages: `malformed:` from decoding (it wins over a validation error found earlier: `skip_rest`), `invalid:` from validation, `unlinkable:` / `uninstantiable:` from `instantiate`; the spec runner checks the stage and the trap kind.
+- Fuel bounds all work, not just instructions: bulk memory/table ops and `memory.grow` charge before they act, `ENTER` charges the locals it zeroes, and a call into another instance runs on the caller's fuel. `max_call_depth` counts Wasm frames and host re-entries alike.
 
 ## Fixtures
 
 - `tests/spec/*.bin` come only from `tests/gen/wast2bundle.py` over the upstream commits in `tests/spec/SOURCES.md`; never edit them by hand.
-- `bench/bench.wasm` and `tests/e2e/plugin.wasm` are the builds of their plugin sources through binaryen `version_125`'s `wasm-opt` (`PION_WASM_OPT`, commands in each source's head); CI fails when they differ. `tests/e2e/expected.txt` is `wasmi`'s transcript (`bench/wasmi_ref e2e`) and changes only with the plugin.
+- `bench/bench.wasm` and `tests/e2e/plugin.wasm` are the builds of their plugin sources through binaryen `version_125`'s `wasm-opt` (`PION_WASM_OPT`, commands in each source's head); CI fails when they differ, so a bump of `pion/station/TOOLCHAIN` rebuilds them in the same change. `tests/e2e/expected.txt` is `wasmi`'s transcript (`bench/wasmi_ref e2e`) and changes only with the plugin.
 - Performance claims come from `bench/compare.py` (interleaved runs, every checksum equal to `wasmi`'s) on an idle machine, never from a loaded one.
 
 ## Verify

@@ -85,7 +85,10 @@ test "api: release_memory then reset gives a fresh, working instance" {
     Ok(_) => ()
     Err(e) => panic(e)
   }
-  i.release_memory()
+  match i.release_memory() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
   match i.call("ping", []) {
     Ok(_) => panic("called a released instance")
     Err(_) => ()
