@@ -96,6 +96,8 @@ export function mergePace(prev: unknown, said: unknown, prevRev: string | null):
     }
     const nextSpeedHours = "speedHours" in said ? said.speedHours : prev.speedHours;
     const nextSpeedQuarters = "speedQuarters" in said ? said.speedQuarters : prev.speedQuarters;
+    const nextCacheHours = "cacheHours" in said ? said.cacheHours : prev.cacheHours;
+    const nextCacheQuarters = "cacheQuarters" in said ? said.cacheQuarters : prev.cacheQuarters;
     const nextFromHour = "fromHour" in said ? said.fromHour : prev.fromHour;
     const nextNowAt = "nowAt" in said ? said.nowAt : prev.nowAt;
     const prevKeys = Object.keys(prevProfiles);
@@ -110,7 +112,9 @@ export function mergePace(prev: unknown, said: unknown, prevRev: string | null):
       profilesSame &&
       prev.fromHour === nextFromHour &&
       prev.speedHours === nextSpeedHours &&
-      prev.speedQuarters === nextSpeedQuarters;
+      prev.speedQuarters === nextSpeedQuarters &&
+      prev.cacheHours === nextCacheHours &&
+      prev.cacheQuarters === nextCacheQuarters;
     const rev = said.rev;
     if (same) return { kind: "merged", changed: false, value: prev, rev };
     const value: Record<string, unknown> = { profiles: nextProfiles };
@@ -118,6 +122,8 @@ export function mergePace(prev: unknown, said: unknown, prevRev: string | null):
     if (nextFromHour !== undefined) value.fromHour = nextFromHour;
     if (nextSpeedHours !== undefined) value.speedHours = nextSpeedHours;
     if (nextSpeedQuarters !== undefined) value.speedQuarters = nextSpeedQuarters;
+    if (nextCacheHours !== undefined) value.cacheHours = nextCacheHours;
+    if (nextCacheQuarters !== undefined) value.cacheQuarters = nextCacheQuarters;
     return { kind: "merged", changed: true, value, rev };
   }
   if (!isObject(said) || !isObject(said.profiles)) {
@@ -151,18 +157,25 @@ export function mergePace(prev: unknown, said: unknown, prevRev: string | null):
   }
   const speedHours = prevObj !== null && equal(prevObj.speedHours, said.speedHours) ? prevObj.speedHours : said.speedHours;
   const speedQuarters = prevObj !== null && equal(prevObj.speedQuarters, said.speedQuarters) ? prevObj.speedQuarters : said.speedQuarters;
+  // (a station from before the cache statistic says neither)
+  const cacheHours = prevObj !== null && equal(prevObj.cacheHours, said.cacheHours) ? prevObj.cacheHours : said.cacheHours;
+  const cacheQuarters = prevObj !== null && equal(prevObj.cacheQuarters, said.cacheQuarters) ? prevObj.cacheQuarters : said.cacheQuarters;
   const same =
     prevObj !== null &&
     allProfilesRefSame &&
     prevObj.fromHour === said.fromHour &&
     speedHours === prevObj.speedHours &&
-    speedQuarters === prevObj.speedQuarters;
+    speedQuarters === prevObj.speedQuarters &&
+    cacheHours === prevObj.cacheHours &&
+    cacheQuarters === prevObj.cacheQuarters;
   if (same) return { kind: "merged", changed: false, value: prevObj, rev };
   const value: Record<string, unknown> = { profiles: nextProfiles };
   if (said.nowAt !== undefined) value.nowAt = said.nowAt;
   if (said.fromHour !== undefined) value.fromHour = said.fromHour;
   if (speedHours !== undefined) value.speedHours = speedHours;
   if (speedQuarters !== undefined) value.speedQuarters = speedQuarters;
+  if (cacheHours !== undefined) value.cacheHours = cacheHours;
+  if (cacheQuarters !== undefined) value.cacheQuarters = cacheQuarters;
   return { kind: "merged", changed: true, value, rev };
 }
 

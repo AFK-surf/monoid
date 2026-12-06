@@ -285,6 +285,11 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
 
   let r = row_ref(item)
   let items : Array[Option[sf::MenuItem]] = []
+  // (a row's own menu, not its page's "…": the chat in a window of its own where windows open in this run, that window
+  // to the front where one shows it already: sfbase's window_chat.pion)
+  if page is None && !item.pending && sfbase::chat_window_opens(r) {
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.open"), icon="external", fn() { sfbase::chat_window_open(src, r) |> ignore }),))
+  }
   // a chat asked for here that its station has not made (its first message did not go): its station knows nothing of
   // it to pin, rename or share, so it is only archived, here alone (the core drops it: archive_row says no 撤销)
   if item.pending {
@@ -343,6 +348,12 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       sfbase::act(src, sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), "", "chat.mute", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(item.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("muted", (if (!muted) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])), done=sf::t(if muted { "web-main.chat.unmutedNotice" } else { "web-main.chat.mutedNotice" }), at_once=true)
     })))
     _ => ()
+  }
+  if sfbase::live_watch_supported() && !src.read_only && item.station != "" && item.session != "" {
+    let watching = sfbase::live_watch_is(item.station, item.session)
+    items.push(Some(sf::menu_item_of(sf::t(if watching { "android-misc.liveWatch.menu.stop" } else { "android-misc.liveWatch.menu.start" }), icon="watch", fn() {
+      sfbase::live_watch_toggle(src, r)
+    }),))
   }
   // with the chat's own state (pinned, kept), not last: a sheet's last row is over the screen's foot, where a thumb
   // going home or back lands on it

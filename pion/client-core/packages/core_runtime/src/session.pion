@@ -21,6 +21,7 @@ struct RuntimeSub {
   mut walks : protocol::DiffWork
   // the refusal last said of it (its code and words), so one that did not change is not said again
   mut last_err : Option[String]
+  mut kept_token : Option[String]
   // the `authGen` / `vaultGen` its `last_val` went under (`store.ts` `Entry.authGen` / `vaultGen`), so a `from` of
   // it held under others is not taken (`#firstFrom`)
   mut auth_gen : Int64
@@ -51,9 +52,6 @@ struct RuntimeSession {
   prefs : Map[String, base_codec::Json]
   station_online : Map[String, Bool]
   runtime_subs : Array[RuntimeSub]
-  kept_vals : Map[String, base_codec::Json]
-  kept_topics : Map[String, protocol::Topic]
-  kept_order : Array[String]
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
   mut hub_pool : Option[sync::HubClientPool]
@@ -206,9 +204,11 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   }
   sess.md_stores.clear()
   sess.station_online.clear()
-  kept_purge_where(sess, fn(_ : protocol::Topic) -> Bool { true })
+  sess.core.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
   for i in 0..<sess.runtime_subs.length() {
     sess.runtime_subs[i].last_val = None
+    sess.runtime_subs[i].kept_token = None
+    sess.runtime_subs[i].last_err = None
     sess.runtime_subs[i].source = None
     sess.runtime_subs[i].walks = protocol::DiffWork::new()
     sess.runtime_subs[i].asked = None
@@ -372,9 +372,6 @@ fn new_runtime_session(
     prefs: prefs_map,
     station_online: Map::new(),
     runtime_subs: [],
-    kept_vals: Map::new(),
-    kept_topics: Map::new(),
-    kept_order: [],
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     hub_pool: None,

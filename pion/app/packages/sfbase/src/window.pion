@@ -31,6 +31,8 @@ import "ui"
 // window's viewer's picture, film or song, only in a window of this run too (what reads, plays or serves it handed over:
 // window_detach, Viewer::to_window), the place they left showing only that they are there (window_held_node) and every
 // way to them bringing that window to the front, until it is taken back (window_take_back) or closed.
+// So does a chat (Page::Chat, window_chat.pion), only in a window of this run: its reader, where it was and its draft
+// handed over, the page it left saying only that it is there, given back by its 移回主窗口 or as it closes.
 // What starts each says how its window is made (window_spec: role, title, size and least size).
 
 ///|
@@ -78,6 +80,8 @@ fn window_spec(p : Page) -> (String, Double, Double, Double, Double) {
     .DriveRead(_) => ("reader", 960.0, 820.0, 420.0, 360.0)
     .DrivePlay(_) => ("player", 1120.0, 720.0, 480.0, 320.0)
     .Service(_, _) | .PreviewFile(_, _, _, _) => ("service", 1120.0, 800.0, 420.0, 320.0)
+    // (a chat of its own: its messages' column and its composer, as a desktop's chat reads)
+    .Chat(_) => ("chat", 960.0, 780.0, 420.0, 360.0)
     _ => ("screen", 1120.0, 760.0, 480.0, 360.0)
   }
 }
@@ -128,6 +132,7 @@ pub fn window_title(p : Page) -> String {
     .DriveRead(at) | .DrivePlay(at) => dv_name(at.path)
     .Service(_, _) => svc("android-chat.preview.service")
     .PreviewFile(_, _, path, name) => if name != "" { name } else { viz_base_name(path) }
+    .Chat(r) => chat_window_title(r)
     _ => ""
   }
 }
@@ -151,6 +156,9 @@ pub fn window_text(p : Page) -> Option[String] {
     (mbt_compat::ordered_map_from_array([("service", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("job", mbt_compat::MbtJson::String(job))])))]), window_title(p))
     .PreviewFile(station, key, path, name) if station != "" && path != "" =>
     (mbt_compat::ordered_map_from_array([("previewFile", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("path", mbt_compat::MbtJson::String(path)), ("name", mbt_compat::MbtJson::String(name))])))]), window_title(p))
+    // (a chat of its own: a window of this run alone, window_chat.pion)
+    .Chat(r) if r.station != "" && r.session != "" =>
+    (mbt_compat::ordered_map_from_array([("chat", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("title", mbt_compat::MbtJson::String(r.title))])))]), window_title(p))
     _ => return Option::None
   }
   let (role, w, h, min_w, min_h) = window_spec(p)
@@ -262,7 +270,7 @@ pub fn window_page(s : String) -> Option[Page] {
             let name = match mbt_compat::ordered_map_get_mapkey(at, "name") { Some(.String(n)) => n; _ => "" }
             Some(.PreviewFile(station, key, path, name))
           }
-          _ => Option::None
+          _ => chat_window_page(m)
         }
       }
     }
@@ -370,13 +378,15 @@ fn windows_here_changed() -> Unit {
 
 ///|
 fn window_page_owner(p : Page) -> String {
-  match p {
-    Page::Screen(at) =>
-    match mbt_compat::str_find(at.station, "/") {
-      Some(i) => workspace_owner_of(mbt_compat::str_exact_view(at.station, end=i))
-      None => workspace_owner_of("")
-    }
-    _ => account_principal_now()
+  // (a screen's and a chat's: their workspace's owner, by their station)
+  let station = match p {
+    Page::Screen(at) => at.station
+    .Chat(r) => r.station
+    _ => return account_principal_now()
+  }
+  match mbt_compat::str_find(station, "/") {
+    Some(i) => workspace_owner_of(mbt_compat::str_exact_view(station, end=i))
+    None => workspace_owner_of("")
   }
 }
 
@@ -474,6 +484,8 @@ fn window_page_moves(p : Page) -> Unit {
   match p {
     .SideTab(f) => tab_viewer_moves(f.chat.station + ":" + f.chat.session, f.tab)
     .DrivePlay(at) => sf::player_moves(reader_key(at))
+    // (a chat: its reader the next page's to tell the core of anew, its own window's: window_chat.pion)
+    .Chat(r) => (chat_window_moved.v)(r)
     _ => ()
   }
 }
@@ -502,6 +514,7 @@ fn window_key_for_owner(p : Page, owner : String) -> Option[String] {
     .DrivePlay(at) => Some(owner + "\u{2}play\n" + at.station + "\n" + at.root.unwrap_or("") + "\n" + at.path)
     .Service(station, job) => Some(owner + "\u{2}service\n" + station + "\n" + job)
     .PreviewFile(station, key, path, _) => Some(owner + "\u{2}file\n" + station + "\n" + key + "\n" + path)
+    .Chat(r) if r.station != "" && r.session != "" => Some(owner + "\u{2}chat\n" + r.station + "\n" + r.session)
     _ => Option::None
   }
 }
@@ -709,6 +722,9 @@ pub fn window_page_on_top(p : Page) -> Unit {
 ///|
 /// Window `wid` of this run closed (@ui.when_window_closed): forgotten, and what it showed told (window_page_left).
 fn window_here_gone(wid : Int) -> Unit {
+  // (what the window told the core of its attention and the chat it showed let go of, its alone, whatever it showed or
+  // gave back before it closed: app_frame.pion)
+  focus_window_closed(wid)
   guard mbt_compat::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = mbt_compat::opt_unwrap_or_else(mbt_compat::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
   windows_here_show.remove(wid)
@@ -726,6 +742,7 @@ fn window_here_gone(wid : Int) -> Unit {
       viewer_window_steps.remove(f.tab)
     }
     .SideTab(f) => (window_tab_left.v)(f)
+    .Chat(r) => chat_window_gone(r, wid)
     _ => {
       window_page_released(p, owner)
       (window_page_left.v)(p, owner)

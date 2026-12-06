@@ -112,3 +112,46 @@ test "runtime: a chat's outline, letters, things and images near one, of all it 
   let gone = emitted_text()
   rp_must(!gone.contains("\"id\":61,\"value\"") && !gone.contains("\"id\":60,\"value\""), "nothing of it once the workspace is gone: " + gone)
 }
+
+test "runtime: Slack names refresh the chat pages that read the affected station" {
+  let h = Harness::new()
+  let _ = re_said(h)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST1])
+  let first = IT_WS1 + "/" + IT_ST1
+  let other = IT_WS2 + "/" + IT_ST1
+  let reads : Array[String] = []
+  h.extra_sql.push(fn(stmt : String, params : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == "SELECT count(*), coalesce(max(n), 0) FROM letter WHERE station = ? AND thread = ?" {
+      reads.push(param_text(params, 0))
+    }
+    None
+  })
+  rp_held(h, [], [])
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Lead\"}"),
+    ]),
+  ])
+  for i in 0..<4 {
+    let station = if i < 2 { first } else { other }
+    let topic = if i % 2 == 0 { "chatLetters" } else { "chatThings" }
+    send(h, sess, "{\"id\":" + (410 + i).to_string() + ",\"subscribe\":{\"topic\":\"" + topic +
+      "\",\"station\":\"" + station + "\",\"thread\":42}}")
+  }
+  send(h, sess, "{\"id\":414,\"subscribe\":{\"topic\":\"history\",\"station\":\"" + first + "\",\"key\":\"speaker\"}}")
+  let _ = drain_and_emit(sess)
+  rp_must(reads.contains(first) && reads.contains(other), "both stations have live pages")
+  re_heard(sess, first, "speaker", "introduces a Slack name")
+  reads.clear()
+  let _ = drain_and_emit(sess)
+  rp_must(reads == [first, first], "only the two pages of the changed station read again: " + reads.join(","))
+  re_heard(sess, first, "speaker", "the same name again")
+  reads.clear()
+  let _ = drain_and_emit(sess)
+  rp_must(reads.length() == 0, "an unchanged name refreshes neither page")
+}

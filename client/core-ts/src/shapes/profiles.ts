@@ -368,6 +368,18 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["neededPlan", opt("String"), { said: true, doc: "The subscription tier `neededAccounts` counts in (most common `planText` among active accounts of that tier's\nweight); omitted when `neededAccounts` is none or no single tier name is known." }],
     ["speed", opt("PoolSpeed"), { doc: "How fast its models wrote (Claude, Fable, Codex and Gemini alone); none where none of their calls was timed." }],
   ], { doc: "A model's pool of the Profile overview." }),
+  ModelCacheView: struct([
+    ["rows", vec("ModelCacheRow"), { doc: "Each model on each runtime it ran on, those that took in most over the span first (then over the week), at most\nmodel-cache.ts CACHE_ROWS_MOST; those with nothing in the span left out; none of stations from before the statistic." }],
+    ["hidden", "i64", { client: "I54", doc: "How many more models had something in the span than `rows` shows." }],
+  ], { doc: "The Profile overview's model cache (the `modelCache` view, views/model-cache.ts): how well each model's main calls read\ntheir prompts from the cache over one span (`span`: h6, h24, d7), of the workspace's accounts' stations (`profilePace`)." }),
+  ModelCacheRow: struct([
+    ["key", "String", { doc: "Its runtime and model's key (`<runtime>/<model>`)." }],
+    ["model", "String", { said: true, doc: "The model's name." }],
+    ["runtime", "String", { doc: "The runtime its calls ran on (`claude`, `codex`, `agy`, ...)." }],
+    ["runtimeText", "String", { said: true, doc: "The runtime's name (format.ts `runtimeLabel`)." }],
+    ["n", vec("f64"), { doc: "Its numbers, in model-cache.ts `CACHE_SPAN`'s order: the hit rate and the prefix drop rate in tenths of a percent\n(the drop -1: no continuation), prompt tokens taken in and prefix tokens sent again in thousands, continuations, those\nthat lost their prefix within the cache's time on the same account, after its time, to another account, and what the\nprefixes sent again cost past a cache read in dollars at list prices (-1: a model with no price)." }],
+    ["trend", "String", { doc: "The hit rate of the window ending at each point, a character a point of model-cache.ts `TREND_LEVELS` (`.`:\nnothing taken in): 6 hours 24 quarter hours apart each of the hour before, 24 hours an hour apart each of 3, the week 28\nsix hours apart each of a day; empty for rows past CACHE_TRENDS_MOST." }],
+  ], { doc: "A model's caching on one runtime over the span asked." }),
   PoolSpeed: struct([
     ["quarters", vec("f64"), { doc: "Tokens a second (to a tenth; -1: none timed) the last 6 hours, 24 a quarter hour apart, each of the hour before it; the last now's." }],
     ["hours", vec("f64"), { doc: "The same the last 24 hours, an hour apart, each of the 3 hours before it." }],

@@ -112,13 +112,17 @@
       {
         "file": "pion/station-host/host_sessions/src/move_test.pion",
         "test": "a chat handed away is reached only from a session of its own workspace"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_phase3_parity_test.pion",
+        "test": "phase3 replica-handoff: newest_kept selects newest whole copy over stale/incomplete and flags newer unknown format v:2"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "multi-station handoff selecting newest keeper copy over lower-ranked stale keeper and refusing newer unknown format"
+      "multi-station handoff selecting newest keeper copy over lower-ranked stale keeper across multiple keepers"
     ],
-    "notes": "Handoff coordination, HandoffCache idempotency, and handed-away chat isolation covered; multi-keeper newest-copy selection E2E remains partial."
+    "notes": "Phase 3 incremental parity test covers newest_kept selecting newest whole generation and flagging newer unknown format v:2 via newest_kept/ChatReads::read_here; multi-station multi-keeper selection remains."
   },
   {
     "ts_file": "station/test/replica-heap-bounded.test.ts",
@@ -142,15 +146,19 @@
       {
         "file": "pion/station-host/host_upkeep/src/copies_parity_test.pion",
         "test": "replica-low-disk parity: next_disk_low_paused hysteresis pauses on Low, holds on Soft, clears only on Ok"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_phase3_parity_test.pion",
+        "test": "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable path"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "startup diskTier probe pausing before periodic tick",
-      "live serve_replica refusing incoming replica.put under low disk while keeping existing copies",
-      "disk recovery clearing pause and catching up peers"
+      "startup diskTier probe pausing before periodic tick (replica-low-disk.test.ts:204)",
+      "live serve_replica refusing incoming replica.put under low disk while keeping existing copies (replica-low-disk.test.ts:115)",
+      "sender switching keeper immediately upon Refused and disk recovery clearing pause and catching up peers (replica-low-disk.test.ts:226)"
     ],
-    "notes": "next_disk_low_paused hysteresis, DISK_LOW_REFUSAL constant, and select_keeper_targets failover/recovery ported in copies_parity_test.pion; live serve_replica startup/catch-up E2E remains partial."
+    "notes": "Phase 3 incremental parity test covers deterministic disk_low_now fail-closed hysteresis on unreadable paths; live serve_replica refusal, startup probe ordering, keeper failover on Refused, and disk recovery catch-up remain."
   },
   {
     "ts_file": "station/test/replica-manifest.test.ts",
@@ -179,13 +187,18 @@
       {
         "file": "pion/station/packages/builders_replica/src/builders_replica_test.pion",
         "test": "fnv64_utf8 matches IETF 64-bit FNV-1a test vectors"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_phase3_parity_test.pion",
+        "test": "phase3 replica-manifest: interleaved FolderPlace head advance + kept_drop preserves manifest/chunk/multi-gen refs and fails closed"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "interleaved FolderPlace head write and drop preserving refs, missing-chunk restore counting, and 10-min superseded manifest GC grace period across restart (replica-manifest.test.ts:305,510,1383)"
+      "missing-chunk restore counting (replica-manifest.test.ts:510)",
+      "10-min superseded manifest GC grace period across restart (replica-manifest.test.ts:637,1383)"
     ],
-    "notes": "Canonical 256-bucket transcript manifest codec, FNV-1a vectors, adversarial anti-bomb validation, and 20k sort determinism are covered in station_replica and builders_replica; interleaved FolderPlace GC/restore grace-period remains partial."
+    "notes": "Phase 3 incremental parity test covers interleaved FolderPlace head advance, multi-generation manifest/chunk ref preservation on kept_drop, and fail-closed on corrupt manifest; missing-chunk restore counting and 10-min GC grace across restart remain."
   },
   {
     "ts_file": "station/test/replica-node-hardening.test.ts",
@@ -222,13 +235,17 @@
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
         "test": "backup_config validation and strict secret hiding"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_phase3_parity_test.pion",
+        "test": "phase3 replica-pace: S3Client PUT sends exact Content-Length, non-chunked full body, and Pace burst waits"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "real HTTP S3 PUT Content-Length, full non-chunked body, and burst wait counts (replica-pace.test.ts:137-165)"
+      "real HTTP S3 PUT over wire and exact Pace burst wait counts (replica-pace.test.ts:137-165)"
     ],
-    "notes": "Adaptive token-bucket/delay pacing and backup.uploadMbps config validation are covered in station_replica_test.pion; live HTTP S3 PUT Content-Length/burst wait assertions remain partial."
+    "notes": "Phase 3 incremental parity test covers S3Client Content-Length/non-chunked PUT headers via mock transport and non-zero Pace wait; real HTTP wire S3 PUT and exact burst wait count assertions remain."
   },
   {
     "ts_file": "station/test/replica-path-escape-security.test.ts",
@@ -319,13 +336,21 @@
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
         "test": "s3 sigv4 signing and delete_objects 1000-key pagination"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_history_test.pion",
+        "test": "the copies' history: a sync gone well takes the place of the last gone well to the same place, newest first, 50 at most, in Node's file"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_history_test.pion",
+        "test": "the copies' history: what the last restore came to is among the records, and records that do not read are left out"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "S3 multipart upload abort on failure and backup history error dedup/recovery/persistence query (replica-s3.test.ts:362,822)"
+      "S3 multipart upload abort on failure (replica-s3.test.ts:362)"
     ],
-    "notes": "SFB1 encryption/tamper, SigV4 signing, ListObjectsV2 pagination, 1000-key batch delete, secret redaction, and S3 upload/resume are covered across host_upkeep/copies_s3_test.pion and station_replica; multipart abort and backup history error dedup/persistence remain partial."
+    "notes": "SFB1 encryption/tamper, SigV4 signing, ListObjectsV2 pagination, 1000-key batch delete, secret redaction, S3 upload/resume, and CopyHistory error/recovery/persistence are covered; S3 multipart upload abort remains partial."
   },
   {
     "ts_file": "station/test/replica-stations.test.ts",

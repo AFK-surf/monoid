@@ -2,6 +2,7 @@
 // `CoreEvent`s to the host and refresh the runtime topics they touch.
 
 import "base_codec"
+import "protocol"
 import "sql"
 import "store"
 import "sync"
@@ -263,6 +264,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     }
     if refresh_pending_made {
       emit_topic_refresh(sess, "chatRow")
+      emit_topic_refresh(sess, "chatWatch")
       emit_topic_refresh(sess, "chatPeek")
       emit_topic_refresh(sess, "imageNear")
     } else if refresh_chat_rows_meta {
@@ -283,6 +285,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       }
       if refresh_pending_made || refresh_chat_rows_meta {
         covered.push("chatRow")
+        covered.push("chatWatch")
         covered.push("chatPeek")
         covered.push("chatJobs")
         covered.push("imageNear")
@@ -425,19 +428,34 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   let (sessions_touched, stations_listed) = sess.core.take_transcripts_touched()
   // (what was said in Slack, kept with the transcripts: the chats shown and the histories naming its people:
   // `cc_elsewhere.pion`)
-  let slack = sess.core.take_slack_touched()
+  let (slack, slack_names) = sess.core.take_slack_touched()
   // (what the vaults hold changed: the chats shown answer their vault cards by it, `cc_vault_views.pion`)
   let vault_cards = sess.core.take_vault_touched()
-  if slack || vault_cards || sess.core.chat_reads_any(sessions_touched) {
-    emit_topic_refresh(sess, "chat")
+  if vault_cards || slack.length() > 0 || sessions_touched.length() > 0 {
+    emit_topic_refresh(sess, "chat", only=fn(topic) {
+      vault_cards || sess.core.chat_reads_touched(topic, sessions_touched, slack, slack_names)
+    })
   }
-  if slack || sessions_touched.length() > 0 {
-    emit_topic_refresh(sess, "history")
-  }
-  if sessions_touched.length() > 0 {
-    emit_topic_refresh(sess, "live")
-    emit_topic_refresh(sess, "session")
-    emit_topic_refresh(sess, "agentCard")
+  if slack_names.length() > 0 || sessions_touched.length() > 0 {
+    let touched : Map[String, Bool] = Map::new()
+    for pair in sessions_touched { touched.set(pair.0 + "\u{01}" + pair.1, true) }
+    let topic_session = fn(topic : protocol::Topic) -> (String, String) {
+      let params = base_codec::json_obj(topic.params)
+      (opt_str_param(params, "station").unwrap_or(""), opt_str_param(params, "key").unwrap_or(""))
+    }
+    emit_topic_refresh(sess, "history", only=fn(topic) {
+      let pair = topic_session(topic)
+      touched.contains(pair.0 + "\u{01}" + pair.1) || slack_names.contains(pair.0)
+    })
+    if sessions_touched.length() > 0 {
+      let affected = fn(topic : protocol::Topic) -> Bool {
+        let (st, key) = topic_session(topic)
+        touched.contains(st + "\u{01}" + key)
+      }
+      for name in ["live", "session", "agentCard"] {
+        emit_topic_refresh(sess, name, only=affected)
+      }
+    }
   }
   if stations_listed {
     emit_topic_refresh(sess, "sessions")
@@ -448,6 +466,19 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // all of a chat read or told (its entries, its letters: `cc_chat_pages.pion`)
   if sess.core.take_chat_pages_touched() {
     emit_page_topics_refresh(sess)
+  } else if slack_names.length() > 0 {
+    emit_page_topics_refresh(sess, only=fn(topic) {
+      let params = base_codec::json_obj(topic.params)
+      let st = opt_str_param(params, "station").unwrap_or("")
+      let th = match base_codec::json_get(params, "thread") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
+      match sess.core.resolve_consistent_chat_target(st, th, opt_str_param(params, "session")) {
+        Ok((resolved, _, _)) => slack_names.contains(resolved)
+        Err(_) => false
+      }
+    })
   }
   // the team's replies on the chats' bug reports read or dismissed (`cc_chat_subchats.pion`)
   if sess.core.take_feedback_touched() {
@@ -466,5 +497,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     emit_topic_refresh(sess, "lock")
   }
   if sess.db.take_full_changed() { emit_topic_refresh(sess, "status") }
-  next_due
+  // Draining notifications can enqueue fibers (including the contact commit timer).
+  // Report their wake after the drain, even when the shell's turn found no timer.
+  let _ = sess.sh.rt.run_ready()
+  sess.sh.rt.next_timer()
 }

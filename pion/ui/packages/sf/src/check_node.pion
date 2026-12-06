@@ -54,6 +54,13 @@ pub fn check_node_of(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit
 
 fn check_box_node_by(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled : () -> Bool, side : () -> Double, corner : () -> Double, edge : Option[() -> Int64], loc~ : String = "") -> view::View {
   headless::toggle(made_for=loc, parent, .Checkbox, label, on, turn, disabled=disabled, fn(b, _) {
+    let checked_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+    b.reacts(on, at_start=false, fn(now) { checked_w.go_ms(b, if now { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/check_node.mbt:60:5-69:8@ui") })
+    let hover = fn() { !on() && b.pointed() && !disabled() }
+    let hover_w = motion::NodeWay::new(if signals::untracked(hover) { 1.0 } else { 0.0 })
+    b.reacts(hover, at_start=false, fn(lit) { hover_w.go_ms(b, if lit { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/check_node.mbt:60:5-83:8@ui") })
+    let off_w = motion::NodeWay::new(if signals::untracked(disabled) { check_disabled_alpha } else { 1.0 })
+    b.reacts(disabled, at_start=false, fn(off) { off_w.go_ms(b, if off { check_disabled_alpha } else { 1.0 }, dur_ms, loc="src/controls/check_node.mbt:60:5-84:77@ui") })
     b
     .width(.By(fn() { Some(side()) }), loc="src/controls/check_node.mbt:60:5-61:38@ui")
     .height(.By(fn() { Some(side()) }), loc="src/controls/check_node.mbt:60:5-62:39@ui")
@@ -62,23 +69,28 @@ fn check_box_node_by(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit
     .lies_along(.Is(.Middle), loc="src/controls/check_node.mbt:60:5-65:28@ui")
     .ground(.By(fn() {
       let t = ui::tree_theme()
-      if on() { t.primary } else { t.bg }
+      let p = checked_w.shown(b)
+      if p <= 0.0 {
+        t.bg
+      } else if p >= 1.0 {
+        t.primary
+      } else {
+        mix_seen(t.primary, p, t.bg)
+      }
     }), loc="src/controls/check_node.mbt:60:5-69:8@ui")
     .edge(.By(fn() {
       let t = ui::tree_theme()
-      let line = if on() {
-        t.primary
-      } else if b.pointed() && !disabled() {
-        t.field_hover
-      } else {
-        match edge {
-          Some(e) => e()
-          Option::None => t.border
-        }
+      let base_edge = match edge {
+        Some(e) => e()
+        Option::None => t.border
       }
+      let h = hover_w.shown(b)
+      let rest = if h <= 0.0 { base_edge } else if h >= 1.0 { t.field_hover } else { mix(t.field_hover, h, base_edge) }
+      let p = checked_w.shown(b)
+      let line = if p <= 0.0 { rest } else if p >= 1.0 { t.primary } else { mix(t.primary, p, rest) }
       (1.0, line)
     }), loc="src/controls/check_node.mbt:60:5-83:8@ui")
-    .alpha(.By(fn() { if disabled() { check_disabled_alpha } else { 1.0 } }), loc="src/controls/check_node.mbt:60:5-84:77@ui")
+    .alpha(.By(fn() { off_w.shown(b) }), loc="src/controls/check_node.mbt:60:5-84:77@ui")
     |> ignore
     // (pressed, sunk a little and springing back as it is let go; its tick drawn by its stroke as it is ticked)
     let s = signals::untracked(side)
@@ -106,14 +118,22 @@ fn check_box_node_by(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit
 /// made while it is off.
 fn check_tick_node(b : view::View, on : () -> Bool, side : () -> Double, ink : () -> Int64) -> Unit {
   let tick = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
-  b.reacts(on, at_start=false, fn(now) { if now { tick.go_from(b, 0.0, 1.0, check_tick_in, loc="src/controls/check_node.mbt:112:51-112:91@ui") } else { tick.put(0.0, loc="src/controls/check_node.mbt:112:101-112:114@ui") } })
-  b.show(on, at_once=true, fn(m) {
+  b.reacts(on, at_start=false, fn(now) {
+    if now {
+      tick.go_from(b, 0.0, 1.0, check_tick_in, loc="src/controls/check_node.mbt:112:51-112:91@ui")
+    } else {
+      tick.go_ms(b, 0.0, 110.0, loc="src/controls/check_node.mbt:112:101-112:114@ui")
+    }
+  })
+  b.show(fn() { on() || tick.shown(b) > 0.005 }, at_once=true, fn(m) {
     m
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/check_node.mbt:114:5-115:38@ui")
     .width(.By(fn() { Some(side()) }), loc="src/controls/check_node.mbt:114:5-115:38@ui")
     .height(.By(fn() { Some(side()) }), loc="src/controls/check_node.mbt:114:5-116:39@ui")
     .lines(.By(fn() {
       let k = side() / check_side
-      [paint::line(mbt_compat::arr_map(check_tick_points, fn(p) { (p.0 * k, p.1 * k) }), width=check_tick_w * k, color=ink(), upto=dmax(0.0, tick.shown(m)))]
+      let p = dmax(0.0, tick.shown(m))
+      [paint::line(mbt_compat::arr_map(check_tick_points, fn(pt) { (pt.0 * k, pt.1 * k) }), width=check_tick_w * k, color=alpha(ink(), dmin(1.0, p * 1.4)), upto=p)]
     }), loc="src/controls/check_node.mbt:114:5-127:8@ui")
     |> ignore
   }, loc="src/controls/check_node.mbt:113:3-129:5@ui")

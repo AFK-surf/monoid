@@ -324,11 +324,12 @@
       "status": "partial",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/uploads_test.pion", "test": "upload and attachment names are cut at whole characters, never inside one"},
-        {"file": "pion/station-host/host_sessions/src/uploads_test.pion", "test": "a chat's uploads are never the station's own uploads, where files wait and are swept"}
+        {"file": "pion/station-host/host_sessions/src/uploads_test.pion", "test": "a chat's uploads are never the station's own uploads, where files wait and are swept"},
+        {"file": "pion/station-host/tests/e2e/blackbox-http-upload-waits.test.ts", "test": "blackbox HTTP: staged uploads, chunked parts retry/concurrency/sha256 dedup, message attach, and file readback"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": ["Zero synchronous file-call assertion on main thread during multipart upload and video/image message attachment"],
-      "notes": "Core staged upload and chunked parts assembly covered in host_sessions/src/uploads_test.pion."
+      "missing_assertions": ["Zero synchronous file-call assertion on main thread during multipart upload and video/image message attachment (Node-specific timeFiles instrumentation)"],
+      "notes": "Core staged upload, chunked parts assembly (idempotent retry, concurrent final chunk, sha256 dedup), message attachment, and GET /sessions/:key/files + /parts readback with stillfail-total verified on stillfail-station-pion."
     },
     {
       "ts_file": "station/test/verify-native.test.ts",

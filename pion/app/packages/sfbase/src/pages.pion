@@ -352,17 +352,46 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
   // Nav::become, its nodes, at once, the one in the other's place)
   // (which chat the page is, by its station and session, "" while a new chat; as it was once its entry is gone)
   let was = mbt_compat::ref_new("")
+  // (whether a window of this run beside the first shows that chat now (window_chat.pion): the page here then only
+  // says it is there, its chat's reader held as ever, the window's to read it by; made again as it comes back)
+  let held = mbt_compat::ref_new(false)
   v.pick(fn() {
     match app.nav.page_of(serial) {
-      Some((Chat(r), _)) => was.v = r.station + "\u{1}" + r.session
-      Some(_) => was.v = ""
+      Some((Chat(r), _)) => {
+        was.v = r.station + "\u{1}" + r.session
+        held.v = window_has_chat(r.station, r.session)
+      }
+      Some(_) => {
+        was.v = ""
+        held.v = false
+      }
       Option::None => ()
     }
-    was.v
+    if held.v && was.v != "" { "\u{3}" + was.v } else { was.v }
   }, fn(col, chat) {
     col.grow(.Is(1.0), loc="src/sfbase/pages.mbt:371:7-371:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.mbt:371:7-371:50@stillfail") |> ignore
     let made = if chat == "" { None } else { signals::untracked(fn() { app.nav.page_of(serial) }) }
     match made {
+      Some((Chat(r), _)) if chat.starts_with("\u{3}") => {
+        // (its reader held still while it is the entry's page: the window reads it on, nothing asked again as it
+        // comes back)
+        col.reacts(fn() { (mbt_compat::opt_map(app.nav.page_of(serial), fn(e) { e.0 }), app.nav.stint_of(serial), app.nav.is_kept_left(serial)) }, fn(now) {
+          match now {
+            (Some(page), _, false) => {
+              page_entry_wake(serial)
+              page_read(page)
+            }
+            _ => ()
+          }
+        })
+        // (its bar the page's own, over it: none of the held card's)
+        window_held_node(col, .Chat(r), fn() { "" }, fn() { }, fn() { 0.0 }, bar=false, name=fn() {
+          match chat_view_now(retained, r) {
+            Some(v) if v.title != "" => v.title
+            _ => ""
+          }
+        })
+      }
       Some((Chat(r), _)) => {
         // a column: the chat's messages growing to all of it, the composer in their list's foot at its own
         // height, its old view in a node of its own as yet (built as the stack's island is, what the page reads
@@ -1573,6 +1602,16 @@ pub fn open_page(p : Page) -> Unit {
   }
   full_page_noted(p)
   history_act(fn() { (shell.v.open)(p) })
+  first_window_front()
+}
+
+///|
+/// Asked from a window of this run beside the first (a chat's window of its own: a link, a popover's way to a page),
+/// what it opened is the first window's: that window to the front, never a page changed behind it unseen.
+pub fn first_window_front() -> Unit {
+  if ui::current_window_id() > 0 {
+    ui::window_front_here(0) |> ignore
+  }
 }
 
 ///|
@@ -1606,6 +1645,7 @@ pub fn open_page_over(p : Page) -> Unit {
     return
   }
   history_act(fn() { (shell.v.open_over)(p) })
+  first_window_front()
 }
 
 ///|
@@ -1783,6 +1823,7 @@ pub fn reset() -> Unit {
   reporting_host.set(Option::None)
   reporting_said.set(Option::None)
   notices_reset()
+  live_watch_reset()
   faces_reset()
   bars_picked.set(Option::None)
   // what the app does whichever frame draws it (app_frame.mbt, open_links.mbt, menu_bar.mbt, shell.mbt)

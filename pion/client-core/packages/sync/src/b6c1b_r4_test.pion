@@ -42,7 +42,7 @@ test "a destination session list removes the cached row of an offline origin" {
 fn r3_incoming_archived_chat(fail_read : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sim = SimAccountDb::new(rt)
-  let core = ch_core(rt, ChStation::new(), sim_db=sim)
+  let core = ch_core(rt, ChStation::new(), backing=Some(sim))
   let a = ch_st("st1")
   let b = ch_st("st2")
   let dest = ChStation::new()
@@ -93,7 +93,7 @@ test "R3 parity: a failure to read the source thread aborts the incoming chat mo
 fn r2_destination_batch(fail_write : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sim = SimAccountDb::new(rt)
-  let core = ch_core(rt, ChStation::new(), sim_db=sim)
+  let core = ch_core(rt, ChStation::new(), backing=Some(sim))
   let a = ch_st("st1")
   let b = ch_st("st2")
   let dest = ChStation::new()

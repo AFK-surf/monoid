@@ -208,7 +208,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
   if topic_has_minute_words(topic) { self.topic_clock_follow(showing=true) }
-  if topic.name == "profilePace" || topic.name == "profilesOverview" {
+  if topic.name == "profilePace" || topic.name == "profilesOverview" || topic.name == "modelCache" {
     self.profile_pace_shown(topic)
   }
   if topic.name == "stationSearch" {
