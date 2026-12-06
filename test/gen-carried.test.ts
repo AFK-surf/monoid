@@ -57,7 +57,7 @@ test("a key one language lacks: fails, nothing written", () => {
   try {
     const before = tables(dir);
     const sfbase = before[0]!.toString();
-    assert.ok(sfbase.includes(`${KEY}\\u{1f}`) || sfbase.includes(`"${KEY}"`), `sfbase's tables say ${KEY}`);
+    assert.ok(sfbase.split("\n").some((l) => l.startsWith("let words_keys : String = ") && l.includes(`${KEY}\\u{1e}`)), `sfbase's tables say ${KEY}`);
     const f = join(dir, "client/i18n/catalog/ko/android-misc.json");
     const words = JSON.parse(readFileSync(f, "utf8"));
     delete words[KEY];
