@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 
 // What a draft's composer has to do with its history (↑ / ↓ in it: sfpages' composer_recall.mbt) where the draft is
 // kept: the drafts whose field shows a message said before in place of the draft's words, and those taken to send
@@ -21,7 +21,7 @@ import "mbt_compat"
 
 ///|
 /// `back` after `now`, those `now` has already (by `id`) left out: what was taken put back where more came meanwhile.
-fn writing_joined(now : Array[mbt_compat::MbtJson], back : Array[mbt_compat::MbtJson], id : (mbt_compat::MbtJson) -> String) -> Array[mbt_compat::MbtJson] {
+fn writing_joined(now : Array[codec::Json], back : Array[codec::Json], id : (codec::Json) -> String) -> Array[codec::Json] {
   let had = collections::ordered_set_from_array(collections::arr_map(now, id))
   collections::arr_concat(now, collections::arr_filter(back, fn(x) { !collections::ordered_set_contains_mapkey(had, id(x)) }))
 }

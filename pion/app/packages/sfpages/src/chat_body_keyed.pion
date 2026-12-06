@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -176,7 +176,7 @@ fn chat_said_keys(kept : ChatBodyKept, unread : Option[Double], seq : Double, ts
 ///|
 /// The keys of the rows message JSON `j` is shown in (chat_body_parts_by's of it read as a Message), read of the few
 /// fields that say them alone: what a message's place among the list's keys costs, never the message read whole.
-fn chat_said_keys_raw(kept : ChatBodyKept, unread : Option[Double], j : mbt_compat::MbtJson) -> Array[String] {
+fn chat_said_keys_raw(kept : ChatBodyKept, unread : Option[Double], j : codec::Json) -> Array[String] {
   let s = Some(j)
   chat_said_keys(kept, unread, settings::number(s, "seq"), settings::text(s, "ts"), settings::text(s, "outgoing"), collections::arr_map(settings::items(s, "elsewhere"), fn(e) { settings::text(Some(e), "key") }))
 }
@@ -185,11 +185,11 @@ fn chat_said_keys_raw(kept : ChatBodyKept, unread : Option[Double], j : mbt_comp
 /// How many slices message JSON `j`'s own row is drawn in (chat_body_slices' of it read as a Message), read of the few
 /// fields that say it alone: an agent's words in as many as sf's markdown_pieces cuts them into, but where a card is
 /// drawn in their place (message_cards_node's in_place_of); 1 for any other. Never the message read whole.
-fn chat_said_slices_raw(j : mbt_compat::MbtJson) -> Int {
+fn chat_said_slices_raw(j : codec::Json) -> Int {
   let s = Some(j)
   let author_kind = settings::text(s, "authorKind")
   let in_place = match settings::field(s, "card") {
-    c if (match c { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => collections::arr_iter(["vaultAsk", "phoneAsk", "signinAsk", "rigAsk"]).any(fn(n) { settings::field(c, n) is Some(mbt_compat::MbtJson::Object(_)) })
+    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_iter(["vaultAsk", "phoneAsk", "signinAsk", "rigAsk"]).any(fn(n) { settings::field(c, n) is Some(codec::Json::Object(_)) })
     _ => false
   }
   guard !settings::flag(s, "mine") && !settings::flag(s, "system") && author_kind != "person" && !in_place else { return 1 }

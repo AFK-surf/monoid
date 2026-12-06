@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -879,9 +879,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   host_reacts(root, wid, fn() { sfbase::reports_told(src, sfbase::shown_kind(shown_now(src, root.window_w()))) }, fn(told) {
     match told {
       Some((on, kind)) => {
-        (src.call)("client.reports", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])), sfbase::answer_unread)
+        (src.call)("client.reports", codec::Json::Object(collections::ordered_map_from_array([("on", (if on { codec::Json::True } else { codec::Json::False }))])), sfbase::answer_unread)
         if kind != "" {
-          (src.call)("client.shown", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("page", mbt_compat::MbtJson::String(kind))])), sfbase::answer_unread)
+          (src.call)("client.shown", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String(kind))])), sfbase::answer_unread)
         }
       }
       None => ()
@@ -965,7 +965,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
         if sfbase::cached_list_query_for(start_ws) is Some(q) {
           own.topic("chats", sfbase::chats_params_query(start_ws, q)).get() |> ignore
         }
-        own.topic("lock", ({ let __mbt_pairs_839_33 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(start_ws))]; collections::ordered_map_from_array(__mbt_pairs_839_33) })).get() |> ignore
+        own.topic("lock", ({ let __mbt_pairs_839_33 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(start_ws))]; collections::ordered_map_from_array(__mbt_pairs_839_33) })).get() |> ignore
         own.topic("doing", collections::ordered_map_new()).get() |> ignore
         if narrow {
           own.topic("changelog", sfpages::news_params()).get() |> ignore
@@ -1560,7 +1560,7 @@ fn reading_tree(v : view::View, src : sfbase::Source) -> Unit {
 fn t_reading_workspaces(src : sfbase::Source) -> String {
   let lines = collections::arr_filter_map(settings::items(src.topic("status", collections::ordered_map_new()).get().value, "lines"), fn(l) {
     match l {
-      mbt_compat::MbtJson::String(s) => Some(s)
+      codec::Json::String(s) => Some(s)
       _ => Option::None
     }
   })
@@ -2444,7 +2444,7 @@ fn page_ready(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page) -> 
 
 ///|
 /// page_ready's, each topic asked of `ask`.
-fn page_opens_by(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState, cold? : Bool) -> Bool {
+fn page_opens_by(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState, cold? : Bool) -> Bool {
   let cold = match cold { Some(__mbt_v) => __mbt_v, None => false }
 
   let whole = (src.gates_opens)()
@@ -2500,7 +2500,7 @@ fn first_page_shown(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
 /// chat tapped on what shows of it, is that page's own wait, not the first page's), in the wide frame (`wide`) what it
 /// opens on, as opens_ahead_node declares it: on Home the rail, the sidebar and the page the pane lands on, whether or
 /// not a frame has landed it yet (@sfdesk.landing_opens), on another page that page in the pane.
-fn first_page_ready_by(src : sfbase::Source, w : sfbase::Workspace, wide : Bool, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+fn first_page_ready_by(src : sfbase::Source, w : sfbase::Workspace, wide : Bool, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   if wide {
     // (the pane landed by a frame (sfdesk's land): waited for by that, as landing(w) was till 2026-11-12, the first
     // page was answered no sooner than the frame after what it shows was; a page opened before it lands is in the
@@ -2690,7 +2690,7 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
       }
     }
     let held = sfbase::read_held_found(src)
-    let ask = fn(n : String, p : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState {
+    let ask = fn(n : String, p : collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState {
       match held(n, p) {
         Some(st) => st
         Option::None => {
@@ -2709,7 +2709,7 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
             let params = p.copy()
             signals::after_flush(fn() {
               if sfbase::read_held_found(src)(n, params) is None {
-                view::fault("first_page_node (stillfail/src/sfapp/app.mbt): the first page reads \{n} \{mbt_compat::MbtJson::object(params).stringify()}, which the shell's function it opens by (sfapp's home_opens, sfdesk's frame_opens) does not say")
+                view::fault("first_page_node (stillfail/src/sfapp/app.mbt): the first page reads \{n} \{codec::Json::object(params).stringify()}, which the shell's function it opens by (sfapp's home_opens, sfdesk's frame_opens) does not say")
               }
             })
           }

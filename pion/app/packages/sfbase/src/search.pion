@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "utf16"
 
@@ -99,12 +99,12 @@ pub struct SearchView {
 }
 
 ///|
-pub fn marks_of(v : Option[mbt_compat::MbtJson], key : String) -> Array[(Int, Int)] {
+pub fn marks_of(v : Option[codec::Json], key : String) -> Array[(Int, Int)] {
   collections::arr_map(settings::items(v, key), fn(m) { (count(Some(m), "from"), count(Some(m), "to")) })
 }
 
 ///|
-pub fn search_view(v : mbt_compat::MbtJson) -> SearchView {
+pub fn search_view(v : codec::Json) -> SearchView {
   let s = Some(v)
   let wait = settings::field(s, "wait")
   SearchView::{
@@ -119,7 +119,7 @@ pub fn search_view(v : mbt_compat::MbtJson) -> SearchView {
     chats_more: settings::flag(s, "chatsMore"),
     words: collections::arr_map(settings::items(s, "words"), fn(w) {
       match w {
-        mbt_compat::MbtJson::String(t) => t
+        codec::Json::String(t) => t
         _ => ""
       }
     }),
@@ -130,7 +130,7 @@ pub fn search_view(v : mbt_compat::MbtJson) -> SearchView {
         seq: settings::number(o, "seq"),
         chat: match settings::field(o, "chat") {
           Some(c) => chat_item(c)
-          Option::None => chat_item(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+          Option::None => chat_item(codec::Json::Object(collections::ordered_map_new()))
         },
         by: settings::text(o, "by"),
         text: settings::text(o, "text"),
@@ -161,7 +161,7 @@ pub fn search_view(v : mbt_compat::MbtJson) -> SearchView {
             dir: settings::flag(i, "dir"),
             ago: settings::text(settings::field(settings::field(i, "time"), "createdAt"), "ago"),
             open: match settings::field(i, "open") {
-              o if (match o { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => Some(FoundOpen::{
+              o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some(FoundOpen::{
                 to: settings::text(o, "to"),
                 station: settings::text(o, "station"),
                 chat: settings::opt_text(o, "chat"),

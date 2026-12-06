@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -134,7 +134,7 @@ fn rail_menu_from(place : String, src : sfbase::Source) -> Option[(Double, Doubl
 /// What the rail (rail_node) shows of a workspace as it opens, asked of `ask` (sfbase's opens_answered): the core's
 /// marks (its places' tones, the workspaces' at its foot: one topic whichever workspace is shown), what it reads of it but
 /// the prefs, which are the app's whole.
-fn rail_opens(ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+fn rail_opens(ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   sfbase::opens_answered(ask("workspaceMarks", sfbase::marks_asked()))
 }
 

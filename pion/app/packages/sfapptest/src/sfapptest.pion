@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfapp"
 import "sfbase"
 import "sffixture"
@@ -13,9 +13,9 @@ import "ui"
 /// A call the page made: its name, its params, its bytes (if any) and its answer to give.
 pub struct Made {
   pub name : String
-  pub params : mbt_compat::MbtJson
+  pub params : codec::Json
   pub bytes : Option[Bytes]
-  pub done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit
+  pub done : (Result[codec::Json, codec::Json]) -> Unit
 }
 
 ///|

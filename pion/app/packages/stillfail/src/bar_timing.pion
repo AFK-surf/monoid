@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 
 // Pure MoonBit state machine for `bar_switch` timing across non-Android hosts (iOS, macOS, Windows, Web):
 // tracks a bottom-bar place switch (or account page open) from `placed` through first frame `built` and each
@@ -63,60 +63,60 @@ fn bar_round2(ms : Double) -> Double {
 fn BarSwitchTracker::finish(self : BarSwitchTracker, cut : Bool) -> Option[String] {
   guard self.current is Some(s) else { return Option::None }
   self.current = Option::None
-  let obj : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   obj.set("from", match s.from {
-    Some(f) => mbt_compat::MbtJson::String(f)
-    Option::None => mbt_compat::MbtJson::Null
+    Some(f) => codec::Json::String(f)
+    Option::None => codec::Json::Null
   })
-  obj.set("to", mbt_compat::MbtJson::String(s.to))
-  obj.set("first", (if s.first { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+  obj.set("to", codec::Json::String(s.to))
+  obj.set("first", (if s.first { codec::Json::True } else { codec::Json::False }))
   match s.away_ms {
-    Some(away) => obj.set("away_ms", mbt_compat::MbtJson::Number(away.floor(), Option::None))
+    Some(away) => obj.set("away_ms", codec::Json::Number(away.floor(), Option::None))
     Option::None => ()
   }
   obj.set("composed_ms", if s.built_at >= 0.0 {
-    mbt_compat::MbtJson::Number(bar_round2(s.built_at - s.placed_at), Option::None)
+    codec::Json::Number(bar_round2(s.built_at - s.placed_at), Option::None)
   } else {
-    mbt_compat::MbtJson::Null
+    codec::Json::Null
   })
-  obj.set("cut", (if (cut || s.built_at < 0.0) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-  obj.set("topics_count", mbt_compat::MbtJson::Number(s.topic_order.length().to_double(), Option::None))
-  let topics : Array[mbt_compat::MbtJson] = []
+  obj.set("cut", (if (cut || s.built_at < 0.0) { codec::Json::True } else { codec::Json::False }))
+  obj.set("topics_count", codec::Json::Number(s.topic_order.length().to_double(), Option::None))
+  let topics : Array[codec::Json] = []
   for id in s.topic_order {
     match collections::ordered_map_get_mapkey(s.topics, id) {
       Some(t) => {
-        let j : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-        j.set("topic", mbt_compat::MbtJson::String(t.name))
+        let j : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        j.set("topic", codec::Json::String(t.name))
         j.set("core_ms", if t.arrived >= 0.0 {
-          mbt_compat::MbtJson::Number(bar_round2(t.arrived - t.at), Option::None)
+          codec::Json::Number(bar_round2(t.arrived - t.at), Option::None)
         } else {
-          mbt_compat::MbtJson::Null
+          codec::Json::Null
         })
         j.set("tap_shown_ms", if t.arrived >= 0.0 {
-          mbt_compat::MbtJson::Number(bar_round2(t.arrived - s.placed_at), Option::None)
+          codec::Json::Number(bar_round2(t.arrived - s.placed_at), Option::None)
         } else {
-          mbt_compat::MbtJson::Null
+          codec::Json::Null
         })
         if t.bytes >= 0 {
-          j.set("bytes", mbt_compat::MbtJson::Number(t.bytes.to_double(), Option::None))
+          j.set("bytes", codec::Json::Number(t.bytes.to_double(), Option::None))
         }
         if t.parts != "" {
-          let parsed : Option[mbt_compat::MbtJson] = match mbt_compat::mbt_json_parse(t.parts) { Ok(__mbt_ok_0) => Some(__mbt_ok_0), Err(_) => Option::None }
+          let parsed : Option[codec::Json] = match codec::parse_json(t.parts) { Ok(__mbt_ok_0) => Some(__mbt_ok_0), Err(_) => Option::None }
           match parsed {
             Some(p) => j.set("parts", p)
             Option::None => ()
           }
         }
         if t.failed {
-          j.set("failed", mbt_compat::MbtJson::True)
+          j.set("failed", codec::Json::True)
         }
-        topics.push(mbt_compat::MbtJson::Object(j))
+        topics.push(codec::Json::Object(j))
       }
       Option::None => ()
     }
   }
-  obj.set("topics", mbt_compat::MbtJson::Array(topics))
-  Some(mbt_compat::MbtJson::Object(obj).stringify())
+  obj.set("topics", codec::Json::Array(topics))
+  Some(codec::Json::Object(obj).stringify())
 }
 
 ///|

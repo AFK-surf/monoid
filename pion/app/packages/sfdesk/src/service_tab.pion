@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -33,15 +33,15 @@ pub fn tab_file(tab : String) -> Option[(String, String, String)] {
   if !tab.starts_with("file:") {
     return Option::None
   }
-  match (match mbt_compat::mbt_json_parse(utf16::exact_view(tab, start=utf16::len("file:"))) { Ok(__mbt_ok_0) => Some(__mbt_ok_0), Err(_) => None }) {
-    __mbt_mc_5 => match __mbt_mc_5 { Some(mbt_compat::MbtJson::Array(__mbt_ap_4)) => if __mbt_ap_4.length() == 3 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; let __mbt_el_8 = __mbt_ap_4[2]; match (__mbt_el_6, __mbt_el_7, __mbt_el_8) { (mbt_compat::MbtJson::String(__mbt_pb_session_1), mbt_compat::MbtJson::String(__mbt_pb_path_2), mbt_compat::MbtJson::String(__mbt_pb_name_3)) => if ({ let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; !sfbase::is_mbui_viz(name) && !sfbase::is_mbui_viz(path) }) { { let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; Some((session, path, name)) } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } }
+  match (match codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) { Ok(__mbt_ok_0) => Some(__mbt_ok_0), Err(_) => None }) {
+    __mbt_mc_5 => match __mbt_mc_5 { Some(codec::Json::Array(__mbt_ap_4)) => if __mbt_ap_4.length() == 3 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; let __mbt_el_8 = __mbt_ap_4[2]; match (__mbt_el_6, __mbt_el_7, __mbt_el_8) { (codec::Json::String(__mbt_pb_session_1), codec::Json::String(__mbt_pb_path_2), codec::Json::String(__mbt_pb_name_3)) => if ({ let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; !sfbase::is_mbui_viz(name) && !sfbase::is_mbui_viz(path) }) { { let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; Some((session, path, name)) } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } }
   }
 }
 
 ///|
 /// The tab of a visualization `path` named `name` that session `session` sent.
 pub fn file_tab(session : String, path : String, name : String) -> String {
-  "file:" + mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(session), mbt_compat::MbtJson::String(path), mbt_compat::MbtJson::String(name)]).stringify()
+  "file:" + codec::Json::Array([codec::Json::String(session), codec::Json::String(path), codec::Json::String(name)]).stringify()
 }
 
 ///|
@@ -124,7 +124,7 @@ fn sv_reset() -> Unit {
 /// Job `job` of `station` as the press that opens its service's tab has it (the chat's jobs' row): its tab opens on
 /// it, named and showing its page, never on 服务 and 正在连接 while the core is asked the job (main's switches sweep,
 /// 2026-11-16: the tab named 服务, then the job's name and its page 800 ms later).
-fn job_handed(station : String, job : String, row : Option[mbt_compat::MbtJson]) -> Unit {
+fn job_handed(station : String, job : String, row : Option[codec::Json]) -> Unit {
   match row {
     Option::Some(j) if (match j { .Object(_) => true, _ => false }) => jobs_handed.set(sfbase::service_key(station, job), j)
     _ => ()
@@ -134,8 +134,8 @@ fn job_handed(station : String, job : String, row : Option[mbt_compat::MbtJson])
 ///|
 /// Job `job` of `station`: as the core says it (the `job` topic, read), else as the press that opened its tab had it
 /// (job_handed), and the core's error where it found none.
-fn job_now(src : sfbase::Source, station : String, job : String) -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) {
-  let found = src.topic("job", ({ let __mbt_pairs_127_32 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))]; collections::ordered_map_from_array(__mbt_pairs_127_32) })).get().snapshot()
+fn job_now(src : sfbase::Source, station : String, job : String) -> (Option[codec::Json], Option[codec::Json]) {
+  let found = src.topic("job", ({ let __mbt_pairs_127_32 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(__mbt_pairs_127_32) })).get().snapshot()
   match (found.value, found.error) {
     (None, None) | (Some(.Null), None) => (collections::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(station, job)), Option::None)
     (v, e) => (v, e)
@@ -172,7 +172,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
     let port = settings::number(j, "port").to_int()
     let st = settings::text(j, "state")
     match j {
-      Option::None | Some(mbt_compat::MbtJson::Null) => if error is Some(_) { 1 } else { 0 }
+      Option::None | Some(codec::Json::Null) => if error is Some(_) { 1 } else { 0 }
       _ if port > 0 && settings::flag(j, "open") && (st == "running" || st == "exited") => 2
       _ => 3
     }
@@ -243,7 +243,7 @@ fn sv_wait_node(parent : view::View, words : () -> String) -> Unit {
 /// till the station says, nothing.
 fn service_beside_node(v : view::View, src : sfbase::Source, station : String, job : String) -> Unit {
   let src = src.owned_by(v)
-  let found = fn() { src.topic("job", ({ let __mbt_pairs_265_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))]; collections::ordered_map_from_array(__mbt_pairs_265_39) })).get().snapshot() }
+  let found = fn() { src.topic("job", ({ let __mbt_pairs_265_39 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(__mbt_pairs_265_39) })).get().snapshot() }
   v.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:266:3-266:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:266:3-266:44@stillfail") |> ignore
   v.show(at_once=true, fn() {
     let f = found()
@@ -268,7 +268,7 @@ fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() {
     { let __mbt_scrut_9 = (sfbase::app.nav.top()); match __mbt_scrut_9 {
       .Service(station, job) => { let p = __mbt_scrut_9; {
-        let session = settings::text(src.topic("job", ({ let __mbt_pairs_291_47 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))]; collections::ordered_map_from_array(__mbt_pairs_291_47) })).get().value, "session")
+        let session = settings::text(src.topic("job", ({ let __mbt_pairs_291_47 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(__mbt_pairs_291_47) })).get().value, "session")
         Some((p, session, if session == "" { ([], "") } else { tabs_of(station, session) }))
       } }
       .History(r, _, _) => { let p = __mbt_scrut_9; Some((p, "", side_now(src, r))) }

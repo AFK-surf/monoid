@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 // What a page put by at rest on the stack's kept left (Nav::try_park_left) shows as it is taken back: its topics asked
@@ -10,7 +10,7 @@ import "signals"
 ///|
 /// Topic `name` with `params` as `src` reads it, its value: what it last was while it is asked again (no value, no
 /// error), read as it changes.
-pub fn topic_value_held(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[Option[mbt_compat::MbtJson]] {
+pub fn topic_value_held(src : Source, name : String, params : collections::OrderedMap[String, codec::Json]) -> signals::Computed[Option[codec::Json]] {
   signals::computed(fn(was) {
     let t = src.topic(name, params).get()
     match (t.value, t.error, was) {
@@ -29,7 +29,7 @@ pub fn topic_value_held(src : Source, name : String, params : collections::Order
 ///|
 /// Chat `r`'s head JSON (`chat_head_json`, without `messages`): what it last was while the `chat` topic is asked again
 /// (no value, no error), read as it changes.
-pub fn chat_head_json_held(src : Source, r : ChatRef) -> signals::Computed[Option[mbt_compat::MbtJson]] {
+pub fn chat_head_json_held(src : Source, r : ChatRef) -> signals::Computed[Option[codec::Json]] {
   signals::computed(fn(was) {
     match chat_head_json(src, r) {
       Some(v) => Some(v)

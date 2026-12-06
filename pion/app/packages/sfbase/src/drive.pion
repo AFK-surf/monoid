@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -86,7 +86,7 @@ pub fn dv_entries(src : Source, station : String, root : String, path : String) 
 // moved to 00_init_order.pion: dv_entries_read
 
 ///|
-pub fn dv_entry(v : mbt_compat::MbtJson) -> DvEntry {
+pub fn dv_entry(v : codec::Json) -> DvEntry {
   let s = Some(v)
   DvEntry::{
     name: settings::text(s, "name"),
@@ -104,7 +104,7 @@ pub fn dv_entry(v : mbt_compat::MbtJson) -> DvEntry {
 }
 
 ///|
-pub fn dv_station(v : mbt_compat::MbtJson) -> DvStation {
+pub fn dv_station(v : codec::Json) -> DvStation {
   let s = Some(v)
   let ov = settings::field(s, "overview")
   let d = settings::field(ov, "drive")
@@ -112,8 +112,8 @@ pub fn dv_station(v : mbt_compat::MbtJson) -> DvStation {
     station: settings::text(s, "station"),
     name: settings::text(s, "name"),
     online: settings::flag(s, "online"),
-    overview: ov is Some(mbt_compat::MbtJson::Object(_)),
-    drive: d is Some(mbt_compat::MbtJson::Object(_)),
+    overview: ov is Some(codec::Json::Object(_)),
+    drive: d is Some(codec::Json::Object(_)),
     roots: collections::arr_map(settings::items(d, "roots"), fn(r) {
       let r = Some(r)
       DvRoot::{ path: settings::text(r, "path"), name: settings::text(r, "name"), state: settings::text(r, "state") }
@@ -142,7 +142,7 @@ pub fn dv_stations(src : Source, ws : String) -> (Option[Array[DvStation]], Opti
     Option::None => Option::None
   }
   match t.value {
-    Some(mbt_compat::MbtJson::Array(a)) => (Some(collections::arr_map(a, dv_station)), error)
+    Some(codec::Json::Array(a)) => (Some(collections::arr_map(a, dv_station)), error)
     _ => (Option::None, error)
   }
 }
@@ -179,7 +179,7 @@ pub struct DvRights {
 
 ///|
 pub fn dv_rights(src : Source, ws : String, s : Option[DvStation]) -> DvRights {
-  let w = src.topic("workspace", ({ let __mbt_pairs_179_34 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_179_34) })).get().value
+  let w = src.topic("workspace", ({ let __mbt_pairs_179_34 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_179_34) })).get().value
   let role = match s {
     Some(st) => st.role
     Option::None => ""
@@ -290,11 +290,11 @@ pub fn dv_trouble(state : String) -> Option[(String, String)] {
 /// A name typed for a file or folder, as the core says it may be (`drive.check`: not empty, no slash, not . or ..):
 /// `then(None)` where it may, else `then(Some(why))`.
 pub fn dv_check_name(src : Source, name : String, then : (Option[String]) -> Unit) -> Unit {
-  (src.call)("drive.check", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(name))])), fn(r) {
+  (src.call)("drive.check", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(name))])), fn(r) {
     match r {
       Ok(v) =>
       then(match settings::field(Some(v), "problem") {
-        Some(mbt_compat::MbtJson::String(p)) => Some(p)
+        Some(codec::Json::String(p)) => Some(p)
         _ => Option::None
       })
       Err(e) => then(Some(dv_error(e)))
@@ -355,7 +355,7 @@ pub fn dv_words(words : Array[String], sep : String) -> String {
 
 ///|
 /// Whether the viewer names a workspace's folders lent (WorkspaceView: its owners and admins).
-pub fn dv_manager(w : Option[mbt_compat::MbtJson]) -> Bool {
+pub fn dv_manager(w : Option[codec::Json]) -> Bool {
   settings::flag(w, "manager") || settings::text(w, "role") == "owner" || settings::text(w, "role") == "admin"
 }
 
@@ -366,7 +366,7 @@ pub fn dv_manager(w : Option[mbt_compat::MbtJson]) -> Bool {
 pub fn dv_beside_name(src : Source, station : String, root : String, path : String, name : String, taken : Array[String], then : (Result[String, String]) -> Unit) -> Unit {
   (src.call)(
     "drive.name",
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path)), ("taken", mbt_compat::MbtJson::Array(collections::arr_map(taken, fn(n) { mbt_compat::MbtJson::String(n) }))), ("beside", mbt_compat::MbtJson::True)])),
+    codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path)), ("taken", codec::Json::Array(collections::arr_map(taken, fn(n) { codec::Json::String(n) }))), ("beside", codec::Json::True)])),
     fn(r) {
       match r {
         Ok(v) => then(Ok(settings::text(Some(v), "name")))

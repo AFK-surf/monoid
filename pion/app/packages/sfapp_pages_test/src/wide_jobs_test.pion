@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfapptest"
 import "sfbase"
@@ -37,6 +37,6 @@ test "wide: the jobs left up long light the bell until its panel has shown them:
   t.frame()
   let seen = collections::arr_filter(sfapptest::named(calls, "prefs.set"), fn(m) { settings::field(Some(m.params), "jobsSeen") is Some(_) })
   { let __mbt_aa_7 = seen.length(); let __mbt_aa_8 = 1; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at wide_jobs_test.mbt:33") } }
-  { let __mbt_aa_9 = settings::field(settings::field(Some(seen[0].params), "jobsSeen"), "ws1"); let __mbt_aa_10 = Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws1/st1/j-web")])); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at wide_jobs_test.mbt:34") } }
+  { let __mbt_aa_9 = settings::field(settings::field(Some(seen[0].params), "jobsSeen"), "ws1"); let __mbt_aa_10 = Some(codec::Json::Array([codec::Json::String("ws1/st1/j-web")])); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at wide_jobs_test.mbt:34") } }
   { let __mbt_aa_11 = t.find("开了很久的网页服务 · 1") is Some(_); if !(__mbt_aa_11) { panic("assertion failed at wide_jobs_test.mbt:35: expected true") } }
 }

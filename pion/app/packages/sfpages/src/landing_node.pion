@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -18,14 +18,14 @@ import "view"
 /// Signed in with no workspace in view, in `parent` (no_workspace's): an account the app may not be used with first,
 /// else the landing, as `ws` (the workspaces' topic: an entry an account) says as it changes. `by_link` is
 /// 用邀请链接加入's. The node.
-pub fn no_workspace_node(parent : view::View, src : sfbase::Source, ws : () -> Option[mbt_compat::MbtJson], by_link : () -> Unit) -> view::View {
+pub fn no_workspace_node(parent : view::View, src : sfbase::Source, ws : () -> Option[codec::Json], by_link : () -> Unit) -> view::View {
   let entries = fn() {
     match ws() {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
   }
-  let blocked = fn() -> Option[mbt_compat::MbtJson] {
+  let blocked = fn() -> Option[codec::Json] {
     let es = entries()
     for let mut i = 0; i < es.length(); i = i + 1 {
       if settings::text(Some(es[i]), "blocked") != "" {
@@ -91,7 +91,7 @@ fn switch_account_node(body : view::View, src : sfbase::Source) -> Unit {
 
 ///|
 /// The invitations waiting in what `entries` says, each with the account it was sent to.
-fn landing_pending(entries : Array[mbt_compat::MbtJson]) -> Array[(Option[mbt_compat::MbtJson], mbt_compat::MbtJson)] {
+fn landing_pending(entries : Array[codec::Json]) -> Array[(Option[codec::Json], codec::Json)] {
   let pending = []
   for e in entries {
     for i in settings::items(Some(e), "invitations") {
@@ -104,7 +104,7 @@ fn landing_pending(entries : Array[mbt_compat::MbtJson]) -> Array[(Option[mbt_co
 ///|
 /// The landing in `parent` (landing_page_of's): the invitations waiting; else, asked for a code, why and its form; else
 /// said so. Each of the three as `entries` and what was asked say, as they change.
-fn landing_page_node(parent : view::View, src : sfbase::Source, entries : () -> Array[mbt_compat::MbtJson], by_link : () -> Unit) -> view::View {
+fn landing_page_node(parent : view::View, src : sfbase::Source, entries : () -> Array[codec::Json], by_link : () -> Unit) -> view::View {
   let first = fn() {
     match collections::arr_get(entries(), 0) {
       Some(e) => settings::field(Some(e), "account")
@@ -175,7 +175,7 @@ fn landing_column(b : view::View) -> Unit {
 /// An invitation in `row` (landing_page_of's card): on the surface, a card's words in (card_pad), its name and who sent it to whom as what, its
 /// 加入 across its foot (in its foot corners, concentric with its corner: @sf.card_foot_in), 12 apart; joined as it is
 /// pressed, one at a time.
-fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (Option[mbt_compat::MbtJson], mbt_compat::MbtJson)) -> Unit {
+fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (Option[codec::Json], codec::Json)) -> Unit {
   let th = fn() { ui::tree_theme() }
   let button_h = sf::button_height()
   let foot_in = sf::card_foot_in(button_h)
@@ -233,7 +233,7 @@ fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (Option[mbt
 /// The invite code's form in `body` (invite_code_form's): its field (ui's field, Enter as its button) and 创建 workspace
 /// in a row, 8 apart, the button not pressed while no code is typed; what was last tried's error under them, none
 /// before a code was typed.
-fn invite_code_form_node(body : view::View, src : sfbase::Source, account : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn invite_code_form_node(body : view::View, src : sfbase::Source, account : () -> Option[codec::Json]) -> Unit {
   let code = fn() { utf16::trim(landing.code.text(), chars=" \n") }
   body.box(fn(form) {
     form.width_share(.Is(1.0), loc="src/sfpages/landing_node.mbt:253:5-253:30@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/landing_node.mbt:253:5-253:57@stillfail") |> ignore
@@ -282,7 +282,7 @@ fn invite_code_form_node(body : view::View, src : sfbase::Source, account : () -
 ///|
 /// An account the app may not be used with in `parent` (blocked_page's): why, its email; 退出此账号, why that failed
 /// where it did, or 切换账号.
-fn blocked_page_node(parent : view::View, src : sfbase::Source, entry : () -> Option[mbt_compat::MbtJson]) -> view::View {
+fn blocked_page_node(parent : view::View, src : sfbase::Source, entry : () -> Option[codec::Json]) -> view::View {
   let account = fn() { settings::field(entry(), "account") }
   landing_frame_node(parent, fn(b) {
     sf::way_in_title_node(b, fn() { settings::text(entry(), "blocked") }, loc="src/sfpages/landing_node.mbt:320:5-320:64@stillfail") |> ignore
@@ -291,7 +291,7 @@ fn blocked_page_node(parent : view::View, src : sfbase::Source, entry : () -> Op
       landing.leaving.set(true)
       landing.leave_error.set("")
       let sub = settings::text(signals::untracked(account), "sub")
-      (src.call)("auth.signOut", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::String(sub))])), fn(r) {
+      (src.call)("auth.signOut", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(sub))])), fn(r) {
         landing.leaving.set(false)
         match r {
           Ok(_) => ()

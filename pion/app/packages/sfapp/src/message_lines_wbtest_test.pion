@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -13,22 +13,22 @@ import "utf16"
 
 ///|
 /// The fixture's chat, each message of it changed by `change` (the message, as the core says it).
-fn changed_chat(calls : Array[Made], change : (collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit) -> ui::Tester {
+fn changed_chat(calls : Array[Made], change : (collections::OrderedMap[String, codec::Json]) -> Unit) -> ui::Tester {
   fake_core(calls, over=fn(name, tp) {
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let all = collections::arr_map(settings::items(tp.value, "messages"), fn(x) {
       match x {
-        mbt_compat::MbtJson::Object(xm) => {
+        codec::Json::Object(xm) => {
           let w = xm.copy()
           change(w)
-          mbt_compat::MbtJson::Object(w)
+          codec::Json::Object(w)
         }
         _ => x
       }
     })
     let o = m.copy()
-    o.set("messages", mbt_compat::MbtJson::Array(all))
-    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
+    o.set("messages", codec::Json::Array(all))
+    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
   })
 }
 
@@ -43,10 +43,10 @@ test "a failing notice pressed opens to what failed said of it, as it said it, w
   let calls : Array[Made] = []
   let t = changed_chat(calls, fn(w) {
     match collections::ordered_map_get_mapkey(w, "notice") {
-      Some(mbt_compat::MbtJson::Object(n)) if settings::text(Some(mbt_compat::MbtJson::Object(n)), "words") == failed_notice => {
+      Some(codec::Json::Object(n)) if settings::text(Some(codec::Json::Object(n)), "words") == failed_notice => {
         let o = n.copy()
-        o.set("detail", mbt_compat::MbtJson::String(failed_detail))
-        w.set("notice", mbt_compat::MbtJson::Object(o))
+        o.set("detail", codec::Json::String(failed_detail))
+        w.set("notice", codec::Json::Object(o))
       }
       _ => ()
     }
@@ -71,12 +71,12 @@ test "a failing notice pressed opens to what failed said of it, as it said it, w
 
 ///|
 /// The viewer's last message (还有深色模式也看一下) waiting for `blocked` (the core's message `blocked`), else for its agent.
-fn blocked_chat(calls : Array[Made], blocked : Option[mbt_compat::MbtJson]) -> ui::Tester {
+fn blocked_chat(calls : Array[Made], blocked : Option[codec::Json]) -> ui::Tester {
   changed_chat(calls, fn(w) {
-    if settings::text(Some(mbt_compat::MbtJson::Object(w)), "text") == "还有深色模式也看一下" {
+    if settings::text(Some(codec::Json::Object(w)), "text") == "还有深色模式也看一下" {
       match blocked {
         Some(b) => w.set("blocked", b)
-        Option::None => w.set("waiting", mbt_compat::MbtJson::True)
+        Option::None => w.set("waiting", codec::Json::True)
       }
     }
   })
@@ -85,7 +85,7 @@ fn blocked_chat(calls : Array[Made], blocked : Option[mbt_compat::MbtJson]) -> u
 ///|
 test "the viewer's message waiting for a runtime its station lacks says so under it; the line pressed installs it there (software.update)" {
   let calls : Array[Made] = []
-  let t = blocked_chat(calls, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("state", mbt_compat::MbtJson::String("missing")), ("title", mbt_compat::MbtJson::String("Willow 上没有 codex")), ("action", mbt_compat::MbtJson::String("安装"))]))))
+  let t = blocked_chat(calls, Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String("missing")), ("title", codec::Json::String("Willow 上没有 codex")), ("action", codec::Json::String("安装"))]))))
   t.run_for(ui::move_most_ms)
   let (_, my) = collections::opt_unwrap(t.find("还有深色模式也看一下"))
   let (_, by) = collections::opt_unwrap(t.find("Willow 上没有 codex"))
@@ -101,7 +101,7 @@ test "the viewer's message waiting for a runtime its station lacks says so under
 ///|
 test "a runtime installing says how far under the message, and pressed then installs nothing more" {
   let calls : Array[Made] = []
-  let t = blocked_chat(calls, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("state", mbt_compat::MbtJson::String("installing")), ("title", mbt_compat::MbtJson::String("正在安装 codex")), ("percent", mbt_compat::MbtJson::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None))]))))
+  let t = blocked_chat(calls, Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String("installing")), ("title", codec::Json::String("正在安装 codex")), ("percent", codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None))]))))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_19 = t.find("正在安装 codex 40%") is Some(_); let __mbt_aa_20 : String = "\{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_19) { panic("assertion failed at message_lines_wbtest.mbt:97: " + __mbt_aa_20) } }
   t.tap_text("正在安装 codex 40%")

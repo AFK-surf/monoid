@@ -169,6 +169,9 @@ fn ClientCore::ensure_search_chat_observer(self : ClientCore) -> Unit {
   }
   searches.chat_table_gen.gen += 1L
   searches.session_table_gen.gen += 1L
+  searches.moved_table_gen.gen += 1L
+  searches.workspace_table_gen.gen += 1L
+  self.opened_kept.clear()
   for key in searches.local.keys() {
     match searches.local.get(key) {
       Some(held) => held.chat_cache = None
@@ -178,6 +181,8 @@ fn ClientCore::ensure_search_chat_observer(self : ClientCore) -> Unit {
   searches.observed_db = Some(self.db)
   let chat_cell = searches.chat_table_gen
   let session_cell = searches.session_table_gen
+  let moved_cell = searches.moved_table_gen
+  let workspace_cell = searches.workspace_table_gen
   self.db.observe_writes(fn(stmt : String) -> Unit {
     match sql_target_table_lower(stmt) {
       Some("") => ()
@@ -186,11 +191,17 @@ fn ClientCore::ensure_search_chat_observer(self : ClientCore) -> Unit {
           chat_cell.gen += 1L
         } else if table == "session" {
           session_cell.gen += 1L
+        } else if table == "moved" {
+          moved_cell.gen += 1L
+        } else if table == "workspace" {
+          workspace_cell.gen += 1L
         }
       }
       None => {
         chat_cell.gen += 1L
         session_cell.gen += 1L
+        moved_cell.gen += 1L
+        workspace_cell.gen += 1L
       }
     }
   })

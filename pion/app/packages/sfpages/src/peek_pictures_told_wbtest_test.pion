@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -91,5 +91,5 @@ test "a file peek's picture read by a node: none asked as it is drawn; told as i
   { let __mbt_aa_36 = sfbase::file_peek_picture(src, "ws1/st1", "s-c1", "shots/list.png", Option::None, peek); let __mbt_aa_37 = shot; if !(__mbt_aa_36 == __mbt_aa_37) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:94") } }
   { let __mbt_aa_38 = asked.length(); let __mbt_aa_39 = 0; if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:95") } }
   // (a picture its value names none of: none, asked of nothing)
-  { let __mbt_aa_40 = sfbase::file_peek_picture_told(src, "ws1/st1", "s-c1", "a.txt", Option::None, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("text"))])))); let __mbt_aa_41 = "!"; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:97") } }
+  { let __mbt_aa_40 = sfbase::file_peek_picture_told(src, "ws1/st1", "s-c1", "a.txt", Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text"))])))); let __mbt_aa_41 = "!"; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:97") } }
 }

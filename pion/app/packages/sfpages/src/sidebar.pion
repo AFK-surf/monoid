@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "sf"
@@ -1042,9 +1042,9 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
               .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.mbt:1131:17-1134:42@stillfail")
               |> ignore
               sf::panel_link_button_node(row, fn() { sf::t("common.retry") }, fn() {
-                let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(ws))])
+                let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
                 if q != "" {
-                  p.set("q", mbt_compat::MbtJson::String(q))
+                  p.set("q", codec::Json::String(q))
                 }
                 (src.refresh)("tags", p)
                 retry_tick.set(retry_tick.untracked() + 1)

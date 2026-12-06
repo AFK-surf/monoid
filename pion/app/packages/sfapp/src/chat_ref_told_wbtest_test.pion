@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "sfbase"
 import "sffixture"
@@ -292,7 +292,7 @@ test "desk composer: its menu for an @ with words after it, the caret moved into
 }
 
 ///|
-fn btw_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, chat_ref_answer? : Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]) -> (ui::Tester, sfbase::Source) {
+fn btw_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, chat_ref_answer? : Option[Result[codec::Json, codec::Json]]) -> (ui::Tester, sfbase::Source) {
   let chat_ref_answer = match chat_ref_answer { Some(__mbt_v) => __mbt_v, None => Option::None }
 
   new_run()
@@ -387,7 +387,7 @@ test "/btwx does not trigger /btw and sends normally through chat.send" {
 ///|
 test "/btw keeps question text and existing NewChat draft when chat.ref fails" {
   let calls : Array[Made] = []
-  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0, chat_ref_answer=Some(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("ref failed"))])))))
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0, chat_ref_answer=Some(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("ref failed"))])))))
   let new_draft = sfbase::writing(src, sfpages::new_chat_drafts + "ws1")
   sfbase::refs_put(new_draft.key, new_draft.field, "已有草稿")
   sfbase::writing_text(src, new_draft, "已有草稿")
@@ -405,7 +405,7 @@ test "/btw keeps question text and existing NewChat draft when chat.ref fails" {
 ///|
 test "/btw keeps question text and existing NewChat draft when chat.ref returns empty mark" {
   let calls : Array[Made] = []
-  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0, chat_ref_answer=Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mark", mbt_compat::MbtJson::String(""))])))))
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0, chat_ref_answer=Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String(""))])))))
   let new_draft = sfbase::writing(src, sfpages::new_chat_drafts + "ws1")
   sfbase::refs_put(new_draft.key, new_draft.field, "已有草稿")
   sfbase::writing_text(src, new_draft, "已有草稿")

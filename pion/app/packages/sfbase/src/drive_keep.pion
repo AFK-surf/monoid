@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -36,10 +36,10 @@ pub fn dv_fetch_key(station : String, root : String, path : String) -> String {
 /// A `drive.read`'s part kept on the device and answered from there when it is kept (the core's drive-kept.ts, as
 /// DriveCache.kt keeps a drive's files on the phone): `keep` a file read whole or from its start (`file`) or a video's
 /// or song's ranges as played (`played`), the file as its folder lists it (`mtime`, `size`: changed since, read anew).
-pub fn drive_keep(p : collections::OrderedMap[String, mbt_compat::MbtJson], keep : String, mtime : Double, size : Double) -> Unit {
-  p.set("keep", mbt_compat::MbtJson::String(keep))
-  p.set("mtime", mbt_compat::MbtJson::Number(mtime, Option::None))
-  p.set("size", mbt_compat::MbtJson::Number(size, Option::None))
+pub fn drive_keep(p : collections::OrderedMap[String, codec::Json], keep : String, mtime : Double, size : Double) -> Unit {
+  p.set("keep", codec::Json::String(keep))
+  p.set("mtime", codec::Json::Number(mtime, Option::None))
+  p.set("size", codec::Json::Number(size, Option::None))
 }
 
 ///|
@@ -147,7 +147,7 @@ pub fn keep_bytes_now(name : String, mime : String, bytes : Bytes, way? : hostap
 /// more wanted), its row's progress kept in dv_fetches meanwhile; `done` with None once it is all read (or `part`
 /// refused one), else the core's error. `row`: the row that shows how far, when not the file's own (a folder zipped).
 /// `listed`: the file as its folder lists it (its mtime, its size), what is read kept in the core as that (drive_keep).
-pub fn drive_fetch(src : Source, station : String, root : String, path : String, part : (Bytes) -> Bool, done : (Option[mbt_compat::MbtJson]) -> Unit, row? : String, listed? : Option[(Double, Double)]) -> Unit {
+pub fn drive_fetch(src : Source, station : String, root : String, path : String, part : (Bytes) -> Bool, done : (Option[codec::Json]) -> Unit, row? : String, listed? : Option[(Double, Double)]) -> Unit {
   let key = row.unwrap_or(dv_fetch_key(station, root, path))
   dv_fetches.put(key, 0)
   let got : signals::Ref[Int] = signals::ref_new(0)
@@ -184,17 +184,17 @@ fn keep_now_with(name : String, mime : String, bytes : Bytes, on_kept : (String)
     Option::None => toast_later(failed)
   }
 }
-fn __mbt_local_drive_fetch_next_1(__mbt_cap_1_done : (Option[mbt_compat::MbtJson]) -> Unit, __mbt_cap_1_got : signals::Ref[Int], __mbt_cap_1_key : String, __mbt_cap_1_listed : Option[Option[(Double, Double)]], __mbt_cap_1_part : (Bytes) -> Bool, __mbt_cap_1_path : String, __mbt_cap_1_root : String, __mbt_cap_1_src : Source, __mbt_cap_1_station : String) -> Unit {
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_1_station)), ("root", mbt_compat::MbtJson::String(__mbt_cap_1_root)), ("path", mbt_compat::MbtJson::String(__mbt_cap_1_path)), ("offset", mbt_compat::MbtJson::Number(__mbt_cap_1_got.v.to_double(), Option::None)), ("length", mbt_compat::MbtJson::Number(drive_part.to_double(), Option::None))])
+fn __mbt_local_drive_fetch_next_1(__mbt_cap_1_done : (Option[codec::Json]) -> Unit, __mbt_cap_1_got : signals::Ref[Int], __mbt_cap_1_key : String, __mbt_cap_1_listed : Option[Option[(Double, Double)]], __mbt_cap_1_part : (Bytes) -> Bool, __mbt_cap_1_path : String, __mbt_cap_1_root : String, __mbt_cap_1_src : Source, __mbt_cap_1_station : String) -> Unit {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(__mbt_cap_1_station)), ("root", codec::Json::String(__mbt_cap_1_root)), ("path", codec::Json::String(__mbt_cap_1_path)), ("offset", codec::Json::Number(__mbt_cap_1_got.v.to_double(), Option::None)), ("length", codec::Json::Number(drive_part.to_double(), Option::None))])
   match __mbt_cap_1_listed {
     Some(Some((mtime, size))) => drive_keep(p, "file", mtime, size)
     _ => ()
   }
-  (__mbt_cap_1_src.read_bytes)("drive.read", mbt_compat::MbtJson::Object(p), fn(r) {
+  (__mbt_cap_1_src.read_bytes)("drive.read", codec::Json::Object(p), fn(r) {
     match r {
       Ok((answer, bytes)) => {
         let total = match settings::field(Some(answer), "total") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+          Some(codec::Json::Number(n, _)) => n.to_int()
           _ => __mbt_cap_1_got.v + bytes.length()
         }
         __mbt_cap_1_got.v += bytes.length()

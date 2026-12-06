@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 
 // What the vault's pages share (the core's `vaults` and `vaultItems`): its kinds of item and their
 // marks, how a secret is given, its grants and how long they last, the profiles' accounts by kind, whose service a
@@ -37,8 +37,8 @@ pub fn mode_name(mode : String) -> String {
 
 ///|
 /// The profiles' accounts by the kind they are listed under, in the core's order: (its title, its accounts).
-pub fn profile_groups(list : Array[mbt_compat::MbtJson]) -> Array[(String, Array[mbt_compat::MbtJson])] {
-  let out : Array[(String, String, Array[mbt_compat::MbtJson])] = []
+pub fn profile_groups(list : Array[codec::Json]) -> Array[(String, Array[codec::Json])] {
+  let out : Array[(String, String, Array[codec::Json])] = []
   for e in list {
     let g = text(Some(e), "group")
     match index_of(out, g) {
@@ -61,7 +61,7 @@ pub fn vault_scopes_up_to(lasts : String) -> Array[String] {
 
 ///|
 /// Where the group `g` is among `out`, if it is.
-fn index_of(out : Array[(String, String, Array[mbt_compat::MbtJson])], g : String) -> Option[Int] {
+fn index_of(out : Array[(String, String, Array[codec::Json])], g : String) -> Option[Int] {
   for i, x in out {
     if x.0 == g {
       return Some(i)

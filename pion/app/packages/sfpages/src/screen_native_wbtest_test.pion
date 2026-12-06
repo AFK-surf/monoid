@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -141,21 +141,21 @@ test "screen system audio negotiates only on a capable host, mutes immediately, 
   s.open(s.src)
   { let __mbt_aa_39 = settings::text(Some(collections::opt_unwrap(collections::arr_last(r.told("screen.view")))), "audio"); let __mbt_aa_40 = "pcm_s16le"; if !(__mbt_aa_39 == __mbt_aa_40) { panic("assert_eq failed at screen_native_wbtest.mbt:130") } }
   r.live()
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("audioConfig", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("pcm_s16le")), ("sampleRate", mbt_compat::MbtJson::Number(Double::from_bits(0x40E7700000000000UL.reinterpret_as_int64()), Option::None)), ("channels", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("audioConfig", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("pcm_s16le")), ("sampleRate", codec::Json::Number(Double::from_bits(0x40E7700000000000UL.reinterpret_as_int64()), Option::None)), ("channels", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])))
   let packet = collections::bytes_make(3840, 0.to_byte())
   let st = collections::opt_unwrap(s.stream)
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("audio", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=packet)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("audio", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=packet)
   { let __mbt_aa_41 = r.t.stream_fed(st.id()).contains("audio bytes=3840"); if !(__mbt_aa_41) { panic("assertion failed at screen_native_wbtest.mbt:136: expected true") } }
   s.toggle_audio()
   { let __mbt_aa_42 = collections::opt_unwrap(collections::arr_last(r.t.stream_fed(st.id()))); let __mbt_aa_43 = "audio bytes=0"; if !(__mbt_aa_42 == __mbt_aa_43) { panic("assert_eq failed at screen_native_wbtest.mbt:138") } }
   // the station is told to send none while muted, and again once it is not
   { let __mbt_aa_44 = collections::opt_unwrap(collections::arr_last(r.told("screen.sound"))).stringify(); let __mbt_aa_45 = "{\"view\":\"" + s.view + "\",\"on\":false}"; if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at screen_native_wbtest.mbt:140") } }
   let count = r.t.stream_fed(st.id()).length()
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("audio", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=packet)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("audio", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=packet)
   { let __mbt_aa_46 = r.t.stream_fed(st.id()).length(); let __mbt_aa_47 = count; if !(__mbt_aa_46 == __mbt_aa_47) { panic("assert_eq failed at screen_native_wbtest.mbt:143") } }
   s.toggle_audio()
   { let __mbt_aa_48 = collections::opt_unwrap(collections::arr_last(r.told("screen.sound"))).stringify().contains("\"on\":true"); if !(__mbt_aa_48) { panic("assertion failed at screen_native_wbtest.mbt:145: expected true") } }
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("audio", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=packet)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("audio", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=packet)
   { let __mbt_aa_49 = collections::opt_unwrap(collections::arr_last(r.t.stream_fed(st.id()))); let __mbt_aa_50 = "audio bytes=3840"; if !(__mbt_aa_49 == __mbt_aa_50) { panic("assert_eq failed at screen_native_wbtest.mbt:147") } }
   s.pause(s.src)
   { let __mbt_aa_51 = s.audio_ready.get(); if __mbt_aa_51 { panic("assertion failed at screen_native_wbtest.mbt:149: expected false") } }
@@ -197,7 +197,7 @@ fn native_pressed(r : ScreenRig, id : String) -> Unit {
 fn native_live(r : ScreenRig, others? : Array[String]) -> Unit {
   let others = match others { Some(__mbt_v) => __mbt_v, None => [] }
 
-  r.state("live", others=others, more=({ let __mbt_pairs_187_33 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_187_33) }))
+  r.state("live", others=others, more=({ let __mbt_pairs_187_33 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_187_33) }))
   r.config()
   r.frame(1000.0)
   sf::native_bars.on.set(true)
@@ -233,7 +233,7 @@ test "the system bar's screen, driving with the keyboard down: the mouse's butto
   r.t.set_ime_inset(0.0)
   // 只看 chosen: 只看 (the eye), off; nothing to drive: no keyboard, no 按键
   native_pressed(r, "over/screen-mode")
-  r.state("live", control=false, others=["李雷"], more=({ let __mbt_pairs_223_58 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_223_58) }))
+  r.state("live", control=false, others=["李雷"], more=({ let __mbt_pairs_223_58 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_223_58) }))
   r.t.run_for(ui::move_most_ms)
   { let __mbt_aa_72 = native_act("screen-mode"); let __mbt_aa_73 = Some((tr("android-misc.screen.look"), "eye", false)); if !(__mbt_aa_72 == __mbt_aa_73) { panic("assert_eq failed at screen_native_wbtest.mbt:225") } }
   { let __mbt_aa_74 = collections::arr_map(sf::native_over.acts, fn(a) { a.0 }); let __mbt_aa_75 = ["lead/over/screen-close", "over/screen-mode", "over/screen-center"]; if !(__mbt_aa_74 == __mbt_aa_75) { panic("assert_eq failed at screen_native_wbtest.mbt:226") } }
@@ -357,7 +357,7 @@ fn rects_meet(a : (Double, Double, Double, Double), b : (Double, Double, Double,
 test "the files sent at the stage's foot and the mouse's buttons there never over one another: an iPhone Duo upright, its system bars on, and a phone sideways" {
   // (an iPhone Duo upright: the system's bars across, the keyboard down)
   let r = screen_rig(w=669.0, h=951.0, platform=1)
-  r.live(others=[], clipboard=["text", "png"], drop=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("folder", mbt_compat::MbtJson::String("/Users/alice/Downloads")), ("reveal", mbt_compat::MbtJson::True)])))
+  r.live(others=[], clipboard=["text", "png"], drop=codec::Json::Object(collections::ordered_map_from_array([("folder", codec::Json::String("/Users/alice/Downloads")), ("reveal", codec::Json::True)])))
   sf::native_bars.on.set(true)
   sf::native_bars.side.set(0.0)
   r.t.run_for(ui::move_most_ms)
@@ -372,7 +372,7 @@ test "the files sent at the stage's foot and the mouse's buttons there never ove
   screen_done(r.t)
   // a phone sideways
   let r = screen_rig()
-  r.live(others=[], clipboard=["text", "png"], drop=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("folder", mbt_compat::MbtJson::String("/Users/alice/Downloads")), ("reveal", mbt_compat::MbtJson::True)])))
+  r.live(others=[], clipboard=["text", "png"], drop=codec::Json::Object(collections::ordered_map_from_array([("folder", codec::Json::String("/Users/alice/Downloads")), ("reveal", codec::Json::True)])))
   r.t.resize(844.0, 390.0)
   r.t.draw()
   screen_fix_drops(true)

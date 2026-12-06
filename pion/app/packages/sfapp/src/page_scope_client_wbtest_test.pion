@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -14,29 +14,29 @@ import "utf16"
 fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cover : Bool) -> Unit {
   new_run()
   let sent : Array[String] = []
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let chat_lefts = signals::ref_new(0)
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = sffixture::fixture("chat")
   let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   let params = sfbase::chat_params(chat)
-  let which = fn(name : String, p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
-    name == "prefs" || (name == "chat" && collections::ordered_map_get_mapkey(p, "session") == Some(mbt_compat::MbtJson::String("s-c1")))
+  let which = fn(name : String, p : collections::OrderedMap[String, codec::Json]) {
+    name == "prefs" || (name == "chat" && collections::ordered_map_get_mapkey(p, "session") == Some(codec::Json::String("s-c1")))
   }
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, args, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, args, done) {
     calls.push((name, args))
     (base.call)(name, args, done)
-  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
+  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, p) {
     if !which(name, p) { return (base.topic_read)(name, p) }
     let sub = client.follow_topic(name, params=sfbase::core_topic_params(name, p))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
+  }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, codec::Json]) -> Bool = fn(name, p) {
     if which(name, p) { client.follow_topic(name, params=sfbase::core_topic_params(name, p)).waiting } else { (base.waits)(name, p) }
-  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
+  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, codec::Json], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
     if name == "chat" && which(name, p) { chat_lefts.v += 1 }
     if reason is sfbase::TopicLeave::Owned(stop) { stop(); return }
     if which(name, p) { client.leave_topic(name, params=sfbase::core_topic_params(name, p)) } else { (base.leave)(name, p, reason) }
-  }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
+  }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, codec::Json]) -> Unit = fn(name, p) {
     if which(name, p) { client.release_topic(name, params=sfbase::core_topic_params(name, p)) } else { (base.release)(name, p) }
   }; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, topic_read: __mbt_su_f_3, waits: __mbt_su_f_4, leave: __mbt_su_f_5, release: __mbt_su_f_6 } }
   let old_reader = if legacy {
@@ -52,8 +52,8 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
         Some(.Object(m)) => m.copy()
         _ => { let __mbt_aa_8 = "prefs fixture is absent"; panic("abort: fail at page_scope_client_wbtest.mbt:48: " + __mbt_aa_8) }
       }
-      prefs_value.set("dropAs", mbt_compat::MbtJson::String("file"))
-      client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(prefs_sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(prefs_value))])))
+      prefs_value.set("dropAs", codec::Json::String("file"))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(prefs_sub.id.to_double(), Option::None)), ("value", codec::Json::Object(prefs_value))])))
       t.frame()
       match client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) {
         Some(chat_sub) => {
@@ -65,9 +65,9 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
             Some(.Object(m)) => m.copy()
             _ => { let __mbt_aa_12 = "chat fixture is absent"; panic("abort: fail at page_scope_client_wbtest.mbt:61: " + __mbt_aa_12) }
           }
-          chat_value.set("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("child-session"))])))]))]))
-          chat_value.set("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(101.0, Option::None))])))
-          client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(chat_sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(chat_value))])))
+          chat_value.set("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("child-session"))])))]))]))
+          chat_value.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(101.0, Option::None))])))
+          client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(chat_sub.id.to_double(), Option::None)), ("value", codec::Json::Object(chat_value))])))
           t.frame()
           let reading = sfbase::reading_of(chat.station + "\u{1}" + chat.session)
           reading.placed = true
@@ -85,7 +85,7 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
             if cover {
               // (a page over the chat: another chat, by a chat's link, over it on 大屏 as a link in a message opens it,
               // Nav::push_over; popped or replaced before a frame builds it)
-              let link = sfbase::link_target(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("chat")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1")), ("chat", mbt_compat::MbtJson::String("s-c2"))])))
+              let link = sfbase::link_target(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("chat")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1")), ("chat", codec::Json::String("s-c2"))])))
               { let __mbt_aa_20 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_20) { panic("assertion failed at page_scope_client_wbtest.mbt:83: expected true") } }
               { let __mbt_aa_21 = sfbase::app.nav.top() == sfbase::Page::Chat(sfbase::chat_ref("ws1/st1", "s-c2")); let __mbt_aa_22 : String = "another chat's link opens it over the chat"; if !(__mbt_aa_21) { panic("assertion failed at page_scope_client_wbtest.mbt:84: " + __mbt_aa_22) } }
             }
@@ -132,8 +132,8 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
 
                       { let __mbt_aa_55 = physical_equal(old, still); let __mbt_aa_56 : String = "the independent legacy reader still has its original subscription"; if !(__mbt_aa_55) { panic("assertion failed at page_scope_client_wbtest.mbt:125: " + __mbt_aa_56) } }
                       let updated = chat_value.copy()
-                      updated.set("title", mbt_compat::MbtJson::String("after page left"))
-                      client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(old.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(updated))])))
+                      updated.set("title", codec::Json::String("after page left"))
+                      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(old.id.to_double(), Option::None)), ("value", codec::Json::Object(updated))])))
                       { let __mbt_aa_57 = settings::text(old.value, "title"); let __mbt_aa_58 = "after page left"; let __mbt_aa_59 : String = "the surviving legacy reader receives the next value"; if !(__mbt_aa_57 == __mbt_aa_58) { panic("assert_eq failed at page_scope_client_wbtest.mbt:129" + ": " + __mbt_aa_59) } }
                       client.leave_topic("chat", params=sfbase::core_topic_params("chat", params))
                     }
@@ -147,13 +147,13 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
             }
             { let __mbt_aa_60 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) is Option::None; let __mbt_aa_61 : String = "the last actual owner released the chat"; if !(__mbt_aa_60) { panic("assertion failed at page_scope_client_wbtest.mbt:132: " + __mbt_aa_61) } }
             let same_id = collections::arr_filter(sent, fn(s) {
-              let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_128) => Some(__mbt_ok_128), Err(_) => None }
+              let message = match codec::parse_json(s) { Ok(__mbt_ok_128) => Some(__mbt_ok_128), Err(_) => None }
               settings::number(message, "id") == chat_sub.id.to_double()
             })
             { let __mbt_aa_62 = collections::arr_filter(same_id, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_63 = 1; if !(__mbt_aa_62 == __mbt_aa_63) { panic("assert_eq failed at page_scope_client_wbtest.mbt:137") } }
             { let __mbt_aa_64 = collections::arr_filter(same_id, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_65 = 1; if !(__mbt_aa_64 == __mbt_aa_65) { panic("assert_eq failed at page_scope_client_wbtest.mbt:138") } }
             let chat_subscribes = collections::arr_filter(sent, fn(s) {
-              let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_129) => Some(__mbt_ok_129), Err(_) => None }
+              let message = match codec::parse_json(s) { Ok(__mbt_ok_129) => Some(__mbt_ok_129), Err(_) => None }
               let sub = settings::field(message, "subscribe")
               settings::text(sub, "topic") == "chat" && settings::text(sub, "station") == chat.station && settings::text(sub, "session") == chat.session
             })

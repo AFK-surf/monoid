@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "utf16"
 
@@ -11,30 +11,30 @@ import "utf16"
 /// The `terminals` topic: ws1/st1's three in the terminals' own modes (and 远程's Maple, ws1/st2, one), another station's
 /// none; in any other mode not known (a station from before terminals, as a device's host keeps none yet: what the
 /// Mac's own run of a mode shows, screens_wbtest's text recorded there).
-fn fixture_terminals(station : String, mode : String) -> mbt_compat::MbtJson {
+fn fixture_terminals(station : String, mode : String) -> codec::Json {
   if mode != "settings-station-terminals" &&
   mode != "terminal" &&
   !mode.starts_with("terminal-") &&
   !mode.starts_with("place-remote") &&
   !mode.starts_with("chat-remote") &&
   mode != "chat-terminal-side" {
-    return mbt_compat::MbtJson::Object(({ let __mbt_pairs_16_25 : Array[(String, mbt_compat::MbtJson)] = [("terminals", mbt_compat::MbtJson::Array([])), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::False), ("known", mbt_compat::MbtJson::False), ("confirmed", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_16_25) }))
+    return codec::Json::Object(({ let __mbt_pairs_16_25 : Array[(String, codec::Json)] = [("terminals", codec::Json::Array([])), ("outdated", codec::Json::False), ("open", codec::Json::False), ("known", codec::Json::False), ("confirmed", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_16_25) }))
   }
   let some = station == "ws1/st1"
-  let item = fn(id : String, by : String, cwd : String, typing : String, looking : Array[String]) -> mbt_compat::MbtJson {
-    let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([
-      ("id", mbt_compat::MbtJson::String(id)),
-      ("by", mbt_compat::MbtJson::String(by)),
-      ("at", mbt_compat::MbtJson::Number(1794650000000.0, Option::None)),
-      ("cwd", mbt_compat::MbtJson::String(cwd)),
-      ("looking", mbt_compat::MbtJson::Array(collections::arr_map(looking, mbt_compat::MbtJson::string))),
+  let item = fn(id : String, by : String, cwd : String, typing : String, looking : Array[String]) -> codec::Json {
+    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("id", codec::Json::String(id)),
+      ("by", codec::Json::String(by)),
+      ("at", codec::Json::Number(1794650000000.0, Option::None)),
+      ("cwd", codec::Json::String(cwd)),
+      ("looking", codec::Json::Array(collections::arr_map(looking, codec::Json::string))),
     ])
     if typing != "" {
-      o.set("typing", mbt_compat::MbtJson::String(typing))
+      o.set("typing", codec::Json::String(typing))
     }
-    mbt_compat::MbtJson::Object(o)
+    codec::Json::Object(o)
   }
-  let terminals : Array[mbt_compat::MbtJson] = if some {
+  let terminals : Array[codec::Json] = if some {
     [item("term-1", "左子健", "~/still.fail/station", "左子健", ["彭晓"]), item("term-2", "左子健", "~/still.fail", "", []), item("term-3", "彭晓", "~", "", [])]
   } else if station == "ws1/st2" && mode.starts_with("place-remote") {
     // (远程's Maple, online beside Willow: one terminal open on it)
@@ -50,7 +50,7 @@ fn fixture_terminals(station : String, mode : String) -> mbt_compat::MbtJson {
       }
     }
   }
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_52_16 : Array[(String, mbt_compat::MbtJson)] = [("terminals", mbt_compat::MbtJson::Array(terminals)), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::True), ("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_52_16) }))
+  codec::Json::Object(({ let __mbt_pairs_52_16 : Array[(String, codec::Json)] = [("terminals", codec::Json::Array(terminals)), ("outdated", codec::Json::False), ("open", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_52_16) }))
 }
 
 ///|
@@ -69,7 +69,7 @@ fn fixture_terminals(station : String, mode : String) -> mbt_compat::MbtJson {
 ///|
 /// `terminal.view`: who types (the view itself, unless it asked to look, or `term-1`'s someone else), then the screen;
 /// in 远程's modes (`mode` place-remote) a `new` one is made on its station, listed from now on, and shows its prompt.
-fn fixture_terminal_view(params : mbt_compat::MbtJson, on_value : (mbt_compat::MbtJson, Option[Bytes]) -> Unit, mode? : String) -> Int {
+fn fixture_terminal_view(params : codec::Json, on_value : (codec::Json, Option[Bytes]) -> Unit, mode? : String) -> Int {
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "" }
 
   let p = Some(params)
@@ -81,21 +81,21 @@ fn fixture_terminal_view(params : mbt_compat::MbtJson, on_value : (mbt_compat::M
   let fresh = mode.starts_with("place-remote") && settings::fixture_remote_made(settings::text(p, "station")).contains(id)
   let others = id == "term-1"
   let ended = id == "term-ended"
-  let types = !others && !ended && params is mbt_compat::MbtJson::Object(o) && collections::ordered_map_get_mapkey(o, "control") is Some(mbt_compat::MbtJson::True)
+  let types = !others && !ended && params is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "control") is Some(codec::Json::True)
   let cols_req = settings::number(p, "cols")
   let rows_req = settings::number(p, "rows")
-  let state : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([
-    ("phase", mbt_compat::MbtJson::String(if ended { "ended" } else { "live" })),
-    ("id", mbt_compat::MbtJson::String(id)),
-    ("types", (if types { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })),
-    ("looking", mbt_compat::MbtJson::Array(if others { [mbt_compat::MbtJson::String("彭晓")] } else { [] })),
-    ("cols", mbt_compat::MbtJson::Number(if cols_req > 0.0 { cols_req } else { 80.0 }, Option::None)),
-    ("rows", mbt_compat::MbtJson::Number(if rows_req > 0.0 { rows_req } else { 24.0 }, Option::None)),
-    ("cwd", mbt_compat::MbtJson::String(if fresh { fixture_terminal_made_cwd } else { "~/still.fail/station" })),
+  let state : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("phase", codec::Json::String(if ended { "ended" } else { "live" })),
+    ("id", codec::Json::String(id)),
+    ("types", (if types { codec::Json::True } else { codec::Json::False })),
+    ("looking", codec::Json::Array(if others { [codec::Json::String("彭晓")] } else { [] })),
+    ("cols", codec::Json::Number(if cols_req > 0.0 { cols_req } else { 80.0 }, Option::None)),
+    ("rows", codec::Json::Number(if rows_req > 0.0 { rows_req } else { 24.0 }, Option::None)),
+    ("cwd", codec::Json::String(if fresh { fixture_terminal_made_cwd } else { "~/still.fail/station" })),
   ])
-  state.set("typing", if others { mbt_compat::MbtJson::String("左子健") } else if types { mbt_compat::MbtJson::String("Ann") } else { mbt_compat::MbtJson::Null })
-  on_value(mbt_compat::MbtJson::Object(({ let __mbt_pairs_134_25 : Array[(String, mbt_compat::MbtJson)] = [("state", mbt_compat::MbtJson::Object(state))]; collections::ordered_map_from_array(__mbt_pairs_134_25) })), Option::None)
-  on_value(mbt_compat::MbtJson::Object(({ let __mbt_pairs_135_25 : Array[(String, mbt_compat::MbtJson)] = [("screen", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_135_25) })), Some(utf16::encode_utf8(if fresh { fixture_terminal_made_screen } else { fixture_terminal_screen })))
+  state.set("typing", if others { codec::Json::String("左子健") } else if types { codec::Json::String("Ann") } else { codec::Json::Null })
+  on_value(codec::Json::Object(({ let __mbt_pairs_134_25 : Array[(String, codec::Json)] = [("state", codec::Json::Object(state))]; collections::ordered_map_from_array(__mbt_pairs_134_25) })), Option::None)
+  on_value(codec::Json::Object(({ let __mbt_pairs_135_25 : Array[(String, codec::Json)] = [("screen", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_135_25) })), Some(utf16::encode_utf8(if fresh { fixture_terminal_made_screen } else { fixture_terminal_screen })))
   fix_stream_ids.v += 1
   fix_stream_ids.v
 }

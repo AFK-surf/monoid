@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "ui"
 
 ///|
@@ -125,16 +125,16 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   ui::journal_arranged("medium", 720.4, 839.6)
   let payload = hang_summary_metric_params(summary, 94.4)
   ui::journal_arranged("", 0.0, 0.0)
-  guard payload is mbt_compat::MbtJson::Object(top) else { panic("expected object payload") }
-  if !(collections::ordered_map_get_mapkey(top, "kind") == Some(mbt_compat::MbtJson::String("ui_hang_summary"))) {
+  guard payload is codec::Json::Object(top) else { panic("expected object payload") }
+  if !(collections::ordered_map_get_mapkey(top, "kind") == Some(codec::Json::String("ui_hang_summary"))) {
     panic("unexpected metric kind")
   }
-  guard collections::ordered_map_get_mapkey(top, "attrs") is Some(mbt_compat::MbtJson::Object(attrs)) else {
+  guard collections::ordered_map_get_mapkey(top, "attrs") is Some(codec::Json::Object(attrs)) else {
     panic("expected attrs object")
   }
   let check_num = fn(k : String, want : Double) {
     match collections::ordered_map_get_mapkey(attrs, k) {
-      Some(mbt_compat::MbtJson::Number(v, _)) if v == want => ()
+      Some(codec::Json::Number(v, _)) if v == want => ()
       _ => panic("unexpected attr " + k)
     }
   }
@@ -155,11 +155,11 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   check_num("gpu_max_ms", 32.0)
   check_num("win_w", 720.0)
   check_num("win_h", 840.0)
-  if !(collections::ordered_map_get_mapkey(attrs, "layout") == Some(mbt_compat::MbtJson::String("medium"))) {
+  if !(collections::ordered_map_get_mapkey(attrs, "layout") == Some(codec::Json::String("medium"))) {
     panic("expected layout=medium")
   }
   // Settings, Home, Chat all tie at 10 hangs; empty page ignored; Home wins tie-break on highest frames (900).
-  if !(collections::ordered_map_get_mapkey(attrs, "worst_page") == Some(mbt_compat::MbtJson::String("Home"))) {
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_page") == Some(codec::Json::String("Home"))) {
     panic("expected worst_page=Home")
   }
   // When no page has hangs, worst_page is omitted.
@@ -194,10 +194,10 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   if !hang_summary_should_send(gpu_only_slow) {
     panic("gpu_over_120>=5 must trigger hang summary even when CPU hangs==0")
   }
-  guard hang_summary_metric_params(empty_summary, 0.0) is mbt_compat::MbtJson::Object(etop) else {
+  guard hang_summary_metric_params(empty_summary, 0.0) is codec::Json::Object(etop) else {
     panic("expected empty object payload")
   }
-  guard collections::ordered_map_get_mapkey(etop, "attrs") is Some(mbt_compat::MbtJson::Object(eattrs)) else {
+  guard collections::ordered_map_get_mapkey(etop, "attrs") is Some(codec::Json::Object(eattrs)) else {
     panic("expected empty attrs object")
   }
   if collections::ordered_map_get_mapkey(eattrs, "worst_page") is Some(_) {

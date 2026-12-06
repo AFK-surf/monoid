@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -26,10 +26,10 @@ import "utf16"
 /// The fixture's chat (s-c1) as the core holds it once read: its value as changes make it, how many changes, what
 /// reads it told as one is made, the ops of the last (what the core sends its subscription).
 struct LsHeld {
-  mut value : Option[mbt_compat::MbtJson]
+  mut value : Option[codec::Json]
   mut version : Int
   changes : signals::Signal[Int]
-  mut ops : Option[Array[mbt_compat::MbtJson]]
+  mut ops : Option[Array[codec::Json]]
 }
 
 ///|
@@ -37,14 +37,14 @@ struct LsHeld {
 
 ///|
 /// Whether a topic's params are chat s-c1's.
-fn ls_mine(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
-  name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == ls_ref.session
+fn ls_mine(name : String, params : collections::OrderedMap[String, codec::Json]) -> Bool {
+  name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == ls_ref.session
 }
 
 ///|
 /// `base` with chat s-c1 as `h` holds it, through the app's own client of a made-up core answering at once, each change
 /// sent as its ops; what the core is told of where a chat is (`client.focus`, `chat.place`) recorded in `told`.
-fn ls_source(base : sfbase::Source, h : LsHeld, told : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
+fn ls_source(base : sfbase::Source, h : LsHeld, told : Array[(String, codec::Json)]) -> sfbase::Source {
   let held : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard ls_mine(name, params) else { return t }
@@ -68,7 +68,7 @@ fn ls_source(base : sfbase::Source, h : LsHeld, told : Array[(String, mbt_compat
 
 ///|
 /// Chat s-c1 changed by `ops`, as the core changes it.
-fn ls_change(h : LsHeld, ops : Array[mbt_compat::MbtJson]) -> Unit {
+fn ls_change(h : LsHeld, ops : Array[codec::Json]) -> Unit {
   guard h.value is Some(v) else { return }
   h.value = Some(core::apply_delta(v, ops))
   h.ops = Some(ops)
@@ -78,12 +78,12 @@ fn ls_change(h : LsHeld, ops : Array[mbt_compat::MbtJson]) -> Unit {
 
 ///|
 /// The fixture `mode`'s chat s-c1 opened on `screen` with its page made as nodes, its messages by key, at rest.
-fn ls_open(mode : String, screen : (String, Double, Double, Int)) -> (ui::Tester, sfbase::Source, LsHeld, Array[(String, mbt_compat::MbtJson)]) {
+fn ls_open(mode : String, screen : (String, Double, Double, Int)) -> (ui::Tester, sfbase::Source, LsHeld, Array[(String, codec::Json)]) {
   let (_, w, h, platform) = screen
   new_run()
   sf::presenters_reset()
   let held : LsHeld = LsHeld::{ value: Option::None, version: 0, changes: signals::signal(0), ops: Option::None }
-  let told : Array[(String, mbt_compat::MbtJson)] = []
+  let told : Array[(String, codec::Json)] = []
   let src = ls_source(sffixture::fixture(mode), held, told)
   sfbase::open_chat(ls_ref)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
@@ -96,7 +96,7 @@ fn ls_open(mode : String, screen : (String, Double, Double, Int)) -> (ui::Tester
 ///|
 /// What chat s-c1 was told from the `from`th call on: that it shows (`client.focus {chat}`), that it was left
 /// (`client.focus {left}`), where it is (`chat.place`).
-fn ls_told(told : Array[(String, mbt_compat::MbtJson)], from : Int) -> (Int, Int, Int) {
+fn ls_told(told : Array[(String, codec::Json)], from : Int) -> (Int, Int, Int) {
   let mut shows = 0
   let mut lefts = 0
   let mut places = 0
@@ -181,11 +181,11 @@ test "a new chat become its chat, its page made as nodes read by key, 小屏 and
 
 ///|
 /// The last message of chat value `v`: its key as the core keys it (`seq`, `outgoing`) and its words.
-fn ls_last(v : Option[mbt_compat::MbtJson]) -> Option[(mbt_compat::MbtJson, String)] {
+fn ls_last(v : Option[codec::Json]) -> Option[(codec::Json, String)] {
   let ms = settings::items(v, "messages")
-  guard collections::arr_last(ms) is Some(mbt_compat::MbtJson::Object(m)) else { return Option::None }
-  let key = mbt_compat::MbtJson::Array([collections::ordered_map_get_mapkey(m, "seq").unwrap_or(mbt_compat::MbtJson::Null), collections::ordered_map_get_mapkey(m, "outgoing").unwrap_or(mbt_compat::MbtJson::Null)])
-  Some((key, settings::text(Some(mbt_compat::MbtJson::Object(m)), "text")))
+  guard collections::arr_last(ms) is Some(codec::Json::Object(m)) else { return Option::None }
+  let key = codec::Json::Array([collections::ordered_map_get_mapkey(m, "seq").unwrap_or(codec::Json::Null), collections::ordered_map_get_mapkey(m, "outgoing").unwrap_or(codec::Json::Null)])
+  Some((key, settings::text(Some(codec::Json::Object(m)), "text")))
 }
 
 ///|
@@ -202,8 +202,8 @@ fn ls_patch(mode : String, screen : (String, Double, Double, Int), edits : Int) 
       let mut said = first
       for i in 0..<edits {
         said = said + "字\{i}"
-        ls_change(held, [mbt_compat::MbtJson::Object(({ let __mbt_pairs_204_20 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("patch", key), (// (its words and their Markdown as the core sends both: none asked of the core to read)
-          "ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_210_24 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("text")])), ("set", mbt_compat::MbtJson::String(said))]; collections::ordered_map_from_array(__mbt_pairs_210_24) })), mbt_compat::MbtJson::Object(({ let __mbt_pairs_211_24 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("md")])), ("set", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(said)])])]))]; collections::ordered_map_from_array(__mbt_pairs_211_24) }))]))]; collections::ordered_map_from_array(__mbt_pairs_204_20) }))])
+        ls_change(held, [codec::Json::Object(({ let __mbt_pairs_204_20 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("patch", key), (// (its words and their Markdown as the core sends both: none asked of the core to read)
+          "ops", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_210_24 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("text")])), ("set", codec::Json::String(said))]; collections::ordered_map_from_array(__mbt_pairs_210_24) })), codec::Json::Object(({ let __mbt_pairs_211_24 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("md")])), ("set", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(said)])])]))]; collections::ordered_map_from_array(__mbt_pairs_211_24) }))]))]; collections::ordered_map_from_array(__mbt_pairs_204_20) }))])
         t.run_for(ui::frame_period_default)
       }
       t.run_for(ui::move_most_ms)

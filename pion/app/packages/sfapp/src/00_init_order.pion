@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "sf"
@@ -585,7 +585,7 @@ let run_rest : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=fal
 let boxed_n : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: history.mbt:343:1:38:72
-let tool_parts : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+let tool_parts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
 
 // origin: history.mbt:349:1:33:33
 let details_turns : ui::Style = ui::style(row=true, w=sf::grow, align=.ACenter)
@@ -1220,7 +1220,7 @@ let tape_settle_ms : Double = 1500.0
 let tape_slack : Double = 2.0
 
 // origin: viewer_host.mbt:82:1:46:61
-let reader_set : sf::LiveMap[String, mbt_compat::MbtJson] = sf::LiveMap::new()
+let reader_set : sf::LiveMap[String, codec::Json] = sf::LiveMap::new()
 
 // origin: wide_chat.mbt:9:1:33:45
 let find_around : signals::Ref[Double] = signals::ref_new(-1.0)

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "signals"
 import "view"
@@ -9,9 +9,9 @@ import "view"
 // stale topic snapshots, late RPC callbacks, scope switches, and in-place core restarts.
 
 ///|
-fn opt_seq(v : Option[mbt_compat::MbtJson], key : String) -> Option[Int64] {
+fn opt_seq(v : Option[codec::Json], key : String) -> Option[Int64] {
   match settings::field(v, key) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => Some(n.to_int64())
+    Some(codec::Json::Number(n, _)) => Some(n.to_int64())
     _ => Option::None
   }
 }
@@ -28,9 +28,9 @@ struct OptimisticChoice[S, T] {
   core : settings::Core
   scope_ : () -> S
   topic_name : String
-  topic_params : (S) -> collections::OrderedMap[String, mbt_compat::MbtJson]
-  read_val : (Option[mbt_compat::MbtJson]) -> T
-  read_seq : (Option[mbt_compat::MbtJson]) -> Option[Int64]
+  topic_params : (S) -> collections::OrderedMap[String, codec::Json]
+  read_val : (Option[codec::Json]) -> T
+  read_seq : (Option[codec::Json]) -> Option[Int64]
   accepted_auth : signals::Signal[T]
   opt : signals::Optimistic[T]
   last_accepted_seq : signals::Ref[Option[Int64]]
@@ -49,7 +49,7 @@ struct OptimisticChoice[S, T] {
 }
 
 ///|
-fn OptimisticChoice::new[S : Eq, T : Eq](host : view::View, core : settings::Core, scope_ : () -> S, topic_name : String, topic_params : (S) -> collections::OrderedMap[String, mbt_compat::MbtJson], read_val : (Option[mbt_compat::MbtJson]) -> T, read_seq : (Option[mbt_compat::MbtJson]) -> Option[Int64]) -> OptimisticChoice[S, T] {
+fn OptimisticChoice::new[S : Eq, T : Eq](host : view::View, core : settings::Core, scope_ : () -> S, topic_name : String, topic_params : (S) -> collections::OrderedMap[String, codec::Json], read_val : (Option[codec::Json]) -> T, read_seq : (Option[codec::Json]) -> Option[Int64]) -> OptimisticChoice[S, T] {
   let init_scope = signals::untracked(scope_)
   let init_params = topic_params(init_scope)
   let init_read = signals::untracked(fn() { (core.topic)(topic_name, init_params).get() })

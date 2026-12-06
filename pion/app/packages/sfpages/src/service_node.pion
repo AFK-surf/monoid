@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -165,12 +165,12 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
 
 ///|
 /// How far the page's resources came (the `previewLoad` topic), followed; a visualization's page has none.
-fn load_now(src : sfbase::Source, p : sfbase::ServicePage, station : String, fixed : Bool) -> Option[mbt_compat::MbtJson] {
+fn load_now(src : sfbase::Source, p : sfbase::ServicePage, station : String, fixed : Bool) -> Option[codec::Json] {
   if fixed {
     Option::None
   } else {
     p.said()
-    src.topic("previewLoad", ({ let __mbt_pairs_174_30 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("port", mbt_compat::MbtJson::Number(p.port.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_174_30) })).get().value
+    src.topic("previewLoad", ({ let __mbt_pairs_174_30 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("port", codec::Json::Number(p.port.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_174_30) })).get().value
   }
 }
 
@@ -393,7 +393,7 @@ fn foot_more_node(parent : view::View, src : sfbase::Source, p : sfbase::Service
         service_sizes_panel(sfbase::service_key(p.station, p.job), .Node(n))
       }))]
       let load = signals::untracked(fn() { load_now(src, p, station, fixed) })
-      if load is Some(mbt_compat::MbtJson::Object(_)) {
+      if load is Some(codec::Json::Object(_)) {
         lines.push(Some(bar_line(load_label(load), "", disabled=false, on_press=fn() { service_load_panel(src, station, p.port, .Node(n)) })))
       }
       sf::menu(lines, from=.Node(n))
@@ -452,7 +452,7 @@ fn load_key_node(parent : view::View, src : sfbase::Source, p : sfbase::ServiceP
   // said till the station says)
   sf::bar_meter_button_node(at, fn() { sfbase::svc("android-chat.load.name") }, fn(_) { service_load_panel(src, station, p.port, .Node(at)) }, part=fn() { settings::number(load(), "percent") }, value=fn() {
     let l = load()
-    if l is Some(mbt_compat::MbtJson::Object(_)) { load_label(l) } else { "" }
+    if l is Some(codec::Json::Object(_)) { load_label(l) } else { "" }
   }, color=fn() {
     if settings::number(load(), "failed") > 0.0 {
       sf::theme().p.red
@@ -961,7 +961,7 @@ fn service_page_top_node(parent : view::View, src : sfbase::Source, station : St
 /// `back_label`: what back says where it is not the page's (a window of its own's: 移回主窗口); `window`: 在新窗口打开 in its
 /// bar while it says so.
 pub fn service_page_node(v : view::View, src : sfbase::Source, station : String, job : String, on_back : () -> Unit, top : () -> Double, foot : () -> Double, back_label? : () -> String, window? : () -> Option[() -> Unit], back_to_main? : () -> Unit) -> Unit {
-  let found = fn() { src.topic("job", ({ let __mbt_pairs_1088_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))]; collections::ordered_map_from_array(__mbt_pairs_1088_39) })).get().snapshot() }
+  let found = fn() { src.topic("job", ({ let __mbt_pairs_1088_39 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(__mbt_pairs_1088_39) })).get().snapshot() }
   let name = fn() {
     match settings::text(found().value, "name") {
       "" => sfbase::svc("android-chat.preview.service")
@@ -1091,7 +1091,7 @@ pub fn page_of_service_node(v : view::View, src : sfbase::Source, p : sfbase::Pa
     if held {
       let name = fn() {
         match p {
-          .Service(station, job) => settings::text(src.topic("job", collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))])).get().value, "name")
+          .Service(station, job) => settings::text(src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().value, "name")
           _ => ""
         }
       }
@@ -1125,7 +1125,7 @@ pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Pag
   match p {
     .Service(station, job) => {
       // (its title the job's name, as the core says it)
-      let name = fn() { settings::text(src.topic("job", collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))])).get().value, "name") }
+      let name = fn() { settings::text(src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().value, "name") }
       v.reacts(name, fn(t) { if t != "" { ui::set_window_title_of(wid, t) } })
       service_page_node(v, src, station, job, back, top, fn() { 0.0 }, back_to_main=back)
     }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sfpages"
@@ -15,7 +15,7 @@ import "utf16"
 ///|
 /// The fixture's chat with `out` (the core's ChatView `outbox`) after its messages, its calls kept in `calls`;
 /// `offline`: its station not reached.
-fn outbox_chat(calls : Array[Made], out : mbt_compat::MbtJson, offline? : Bool) -> ui::Tester {
+fn outbox_chat(calls : Array[Made], out : codec::Json, offline? : Bool) -> ui::Tester {
   let offline = match offline { Some(__mbt_v) => __mbt_v, None => false }
 
   // (dropped once the core is asked to (chat.discard, by its id), as the core drops it: a signal, so the chat's topic
@@ -27,21 +27,21 @@ fn outbox_chat(calls : Array[Made], out : mbt_compat::MbtJson, offline? : Bool) 
       gone.set(true)
     }
   }, over=fn(name, tp) {
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let o = m.copy()
     if !gone.get() {
-      o.set("outbox", mbt_compat::MbtJson::Array([out]))
+      o.set("outbox", codec::Json::Array([out]))
     }
-    o.set("askClear", mbt_compat::MbtJson::False)
+    o.set("askClear", codec::Json::False)
     if offline {
-      o.set("offline", mbt_compat::MbtJson::True)
+      o.set("offline", codec::Json::True)
     }
-    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
+    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
   })
 }
 
 ///|
-fn outgoing(state : String, refused? : Bool, error? : String, waits? : String, held? : Bool, unsure? : Bool, at? : Double, quotes? : Array[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+fn outgoing(state : String, refused? : Bool, error? : String, waits? : String, held? : Bool, unsure? : Bool, at? : Double, quotes? : Array[codec::Json]) -> codec::Json {
   let refused = match refused { Some(__mbt_v) => __mbt_v, None => false }
   let error = match error { Some(__mbt_v) => __mbt_v, None => "" }
   let waits = match waits { Some(__mbt_v) => __mbt_v, None => "" }
@@ -50,7 +50,7 @@ fn outgoing(state : String, refused? : Bool, error? : String, waits? : String, h
   let at = match at { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let quotes = match quotes { Some(__mbt_v) => __mbt_v, None => [] }
 
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("held", (if held { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("unsure", (if unsure { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("id", mbt_compat::MbtJson::String("o-1")), ("text", mbt_compat::MbtJson::String("这条还在路上")), ("quotes", mbt_compat::MbtJson::Array(quotes)), ("state", mbt_compat::MbtJson::String(state)), ("final", (if refused { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("error", mbt_compat::MbtJson::String(error)), ("waits", mbt_compat::MbtJson::String(waits)), ("createdAt", mbt_compat::MbtJson::Number(at, Option::None)), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("createdAt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String("刚刚")), ("full", mbt_compat::MbtJson::String("10/19 06:40:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))]))
+  codec::Json::Object(collections::ordered_map_from_array([("held", (if held { codec::Json::True } else { codec::Json::False })), ("unsure", (if unsure { codec::Json::True } else { codec::Json::False })), ("id", codec::Json::String("o-1")), ("text", codec::Json::String("这条还在路上")), ("quotes", codec::Json::Array(quotes)), ("state", codec::Json::String(state)), ("final", (if refused { codec::Json::True } else { codec::Json::False })), ("error", codec::Json::String(error)), ("waits", codec::Json::String(waits)), ("createdAt", codec::Json::Number(at, Option::None)), ("time", codec::Json::Object(collections::ordered_map_from_array([("createdAt", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String("刚刚")), ("full", codec::Json::String("10/19 06:40:00")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))]))
 }
 
 ///|
@@ -161,7 +161,7 @@ test "once the station has it, what was sent says its time under it, not 正在�
 /// a draft begun) told back over them as the composer was next built, its quotes not put back at all.
 test "编辑 on what was refused puts its words after the draft begun and its quotes back in the composer, on both pages, and they stay" {
   let calls : Array[Made] = []
-  let quote : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String("引用的那一段")), ("comment", mbt_compat::MbtJson::String("再看看")), ("ts", mbt_compat::MbtJson::String("1.0")), ("role", mbt_compat::MbtJson::String("agent"))]))
+  let quote : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("引用的那一段")), ("comment", codec::Json::String("再看看")), ("ts", codec::Json::String("1.0")), ("role", codec::Json::String("agent"))]))
   let t = outbox_chat(calls, outgoing("failed", refused=true, error="a.jpg 的上传源已丢失", quotes=[quote]))
   t.run_for(ui::move_most_ms)
   t.tap_text("发消息")

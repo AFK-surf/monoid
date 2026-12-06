@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "pixels"
 import "settings"
@@ -21,16 +21,16 @@ import "utf16"
 /// A call the page made: its name, its params, its bytes (if any) and its answer to give.
 struct Made {
   name : String
-  params : mbt_compat::MbtJson
+  params : codec::Json
   bytes : Option[Bytes]
-  done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit
+  done : (Result[codec::Json, codec::Json]) -> Unit
 }
 
 ///|
 /// The made-up chat open over Home, its calls kept in `calls` (draft.get answered by `kept`, the rest left waiting
 /// unless `answer` says).
-fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : Bool, now? : Double, over? : (String, sfbase::Topic) -> sfbase::Topic, made? : signals::Ref[Option[sfbase::Source]], ups? : collections::OrderedMap[String, mbt_compat::MbtJson], platform? : Int, on_call? : (String, mbt_compat::MbtJson) -> Unit) -> ui::Tester {
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Null }
+fn fake_core(calls : Array[Made], kept? : codec::Json, read_only? : Bool, now? : Double, over? : (String, sfbase::Topic) -> sfbase::Topic, made? : signals::Ref[Option[sfbase::Source]], ups? : collections::OrderedMap[String, codec::Json], platform? : Int, on_call? : (String, codec::Json) -> Unit) -> ui::Tester {
+  let kept = match kept { Some(__mbt_v) => __mbt_v, None => codec::Json::Null }
   let read_only = match read_only { Some(__mbt_v) => __mbt_v, None => false }
   let now = match now { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let over = match over { Some(__mbt_v) => __mbt_v, None => fn(_, t) { t } }
@@ -43,7 +43,7 @@ fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : Bool
   // the drafts the fake core has named (its `draft.put`)
   let drafts_named = signals::ref_new(0)
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     on_call(name, params)
     match name {
@@ -53,15 +53,15 @@ fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : Bool
       "draft.put" => {
         let blank = settings::text(Some(params), "text") == "" &&
         (match settings::field(Some(params), "files") {
-          Some(mbt_compat::MbtJson::Array(fs)) => fs.length() == 0
+          Some(codec::Json::Array(fs)) => fs.length() == 0
           _ => true
         })
         if blank {
           drafts_named.v += 1
         }
-        done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("draft-\{drafts_named.v}"))]))))
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("draft-\{drafts_named.v}"))]))))
       }
-      "session.warm" | "client.focus" | "chat.place" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      "session.warm" | "client.focus" | "chat.place" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
       // what still.fail's links open, as the core reads them (links_wbtest.mbt)
       // what still.fail's links open, as the core reads them (links_wbtest.mbt)
       "link.parse" => done(Ok(sffixture::fixture_link_parse(settings::text(Some(params), "url"))))
@@ -76,16 +76,16 @@ fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : Bool
       _ if name.starts_with("chat.tabs.") => (base.call)(name, params, done)
       _ => ()
     }
-  }; let __mbt_su_f_3 : (String, mbt_compat::MbtJson, Bytes, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, bytes, done) {
+  }; let __mbt_su_f_3 : (String, codec::Json, Bytes, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, bytes, done) {
     calls.push(Made::{ name: name, params: params, bytes: Some(bytes), done: done })
     (base.call_bytes)(name, params, bytes, done)
-  }; let __mbt_su_f_4 : (String, mbt_compat::MbtJson, Option[Bytes], (mbt_compat::MbtJson, Option[Bytes]) -> Unit, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Int = fn(name, params, bytes, on_value, done) {
+  }; let __mbt_su_f_4 : (String, codec::Json, Option[Bytes], (codec::Json, Option[Bytes]) -> Unit, (Result[codec::Json, codec::Json]) -> Unit) -> Int = fn(name, params, bytes, on_value, done) {
     if name != "station.upload.part" {
       return (base.stream)(name, params, bytes, on_value, done)
     }
     calls.push(Made::{ name: name, params: params, bytes: bytes, done: done })
     0
-  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     ignore(ups)
     over(name, base.topic(name, params).get().snapshot())
   }; let __mbt_su_f_6 : () -> Double = fn() { now }; let __mbt_su_f_7 : Bool = read_only; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, call_bytes: __mbt_su_f_3, stream: __mbt_su_f_4, topic_read: __mbt_su_f_5, now: __mbt_su_f_6, read_only: __mbt_su_f_7 } }
@@ -104,9 +104,9 @@ fn named(calls : Array[Made], name : String) -> Array[Made] {
 
 ///|
 /// The file a `composer.add` hands the core (the one each of these calls has).
-fn handed(m : Made) -> Option[mbt_compat::MbtJson] {
+fn handed(m : Made) -> Option[codec::Json] {
   match settings::field(Some(m.params), "files") {
-    __mbt_mc_10 => match __mbt_mc_10 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_9)) => if __mbt_ap_9.length() >= 1 { let __mbt_el_11 = __mbt_ap_9[0]; match __mbt_el_11 { __mbt_pb_one_8 => { let one = __mbt_pb_one_8; Some(one) }, _ => match __mbt_mc_10 { _ => Option::None } } } else { match __mbt_mc_10 { _ => Option::None } }, _ => match __mbt_mc_10 { _ => Option::None } }
+    __mbt_mc_10 => match __mbt_mc_10 { Option::Some(codec::Json::Array(__mbt_ap_9)) => if __mbt_ap_9.length() >= 1 { let __mbt_el_11 = __mbt_ap_9[0]; match __mbt_el_11 { __mbt_pb_one_8 => { let one = __mbt_pb_one_8; Some(one) }, _ => match __mbt_mc_10 { _ => Option::None } } } else { match __mbt_mc_10 { _ => Option::None } }, _ => match __mbt_mc_10 { _ => Option::None } }
   }
 }
 
@@ -146,7 +146,7 @@ test "words typed go with send: by the chat's thread, the field emptied, Enter a
     let p = Some(sent[0].params)
     { let __mbt_aa_23 = settings::text(p, "text"); let __mbt_aa_24 = "第一行\n第二行"; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at composer_wbtest.mbt:139") } }
     { let __mbt_aa_25 = settings::text(p, "station"); let __mbt_aa_26 = "ws1/st1"; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at composer_wbtest.mbt:140") } }
-    { let __mbt_aa_28 = match settings::field(p, "thread") { Some(mbt_compat::MbtJson::Number(__mbt_fpat_27, _)) if __mbt_fpat_27 == 7.0 => true, _ => false }; if !(__mbt_aa_28) { panic("assertion failed at composer_wbtest.mbt:141: expected true") } }
+    { let __mbt_aa_28 = match settings::field(p, "thread") { Some(codec::Json::Number(__mbt_fpat_27, _)) if __mbt_fpat_27 == 7.0 => true, _ => false }; if !(__mbt_aa_28) { panic("assertion failed at composer_wbtest.mbt:141: expected true") } }
     let (_, after, _, _) = t.ime()
     { let __mbt_aa_29 = after; let __mbt_aa_30 = ""; if !(__mbt_aa_29 == __mbt_aa_30) { panic("assert_eq failed at composer_wbtest.mbt:143") } }
     // what was written taken from the draft the core keeps (composer.take), which it empties
@@ -229,7 +229,7 @@ test "refused before the outbox, the words come back and why is said" {
     t.type_text("发不出去的话")
     tap_send(t)
     let sent = named(calls, "chat.send")
-    (sent[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("invalid_params")), ("message", mbt_compat::MbtJson::String("没有这个对话"))]))))
+    (sent[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("没有这个对话"))]))))
     t.draw()
     // sent, then refused: felt each
     { let __mbt_aa_53 = t.haptics(); let __mbt_aa_54 = [ui::KeyboardTap, ui::Reject]; if !(__mbt_aa_53 == __mbt_aa_54) { panic("assert_eq failed at composer_wbtest.mbt:227") } }
@@ -296,7 +296,7 @@ test "a message held: its words quoted into the draft, with a line for a comment
     let sent = named(calls, "chat.send")
     { let __mbt_aa_69 = sent.length(); let __mbt_aa_70 = 1; if !(__mbt_aa_69 == __mbt_aa_70) { panic("assert_eq failed at composer_wbtest.mbt:291") } }
     match settings::field(Some(sent[0].params), "quotes") {
-      __mbt_mc_78 => match __mbt_mc_78 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_72)) => if __mbt_ap_72.length() == 1 { let __mbt_el_79 = __mbt_ap_72[0]; match __mbt_el_79 { __mbt_pb_q_71 => { let q = __mbt_pb_q_71; {
+      __mbt_mc_78 => match __mbt_mc_78 { Option::Some(codec::Json::Array(__mbt_ap_72)) => if __mbt_ap_72.length() == 1 { let __mbt_el_79 = __mbt_ap_72[0]; match __mbt_el_79 { __mbt_pb_q_71 => { let q = __mbt_pb_q_71; {
         { let __mbt_aa_73 = settings::text(Some(q), "comment"); let __mbt_aa_74 = "这里再确认一下"; if !(__mbt_aa_73 == __mbt_aa_74) { panic("assert_eq failed at composer_wbtest.mbt:294") } }
         { let __mbt_aa_75 = settings::text(Some(q), "role"); let __mbt_aa_76 = "agent"; if !(__mbt_aa_75 == __mbt_aa_76) { panic("assert_eq failed at composer_wbtest.mbt:295") } }
         { let __mbt_aa_77 = settings::text(Some(q), "text").starts_with("做完了"); if !(__mbt_aa_77) { panic("assertion failed at composer_wbtest.mbt:296: expected true") } }
@@ -490,7 +490,7 @@ test "a picture sent from here is drawn in its message as it was picked, up befo
     let id = settings::text(Some(w.files.get()[0]), "id")
     let shot = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, id))
     let file = fn(path : String, upload : String) {
-      sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("shot.png")), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(29.0, Option::None)), ("upload", mbt_compat::MbtJson::String(upload))])))
+      sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("shot.png")), ("path", codec::Json::String(path)), ("size", codec::Json::Number(29.0, Option::None)), ("upload", codec::Json::String(upload))])))
     }
     // sent while it still goes up: its message names its upload
     { let __mbt_aa_116 = sfbase::sent_picture(r.station, file("/w/s-c1/uploads/2026-10-23-c3-shot.png", id)); let __mbt_aa_117 = Some(shot); if !(__mbt_aa_116 == __mbt_aa_117) { panic("assert_eq failed at composer_wbtest.mbt:499") } }
@@ -525,7 +525,7 @@ test "a video picked shows as the host's still of it in its tile and its message
     { let __mbt_aa_125 = collections::ordered_map_get_mapkey(sfbase::writing_pictures, ids[1]); if !(__mbt_aa_125 == Some("content://media/video/8")) { panic("assert_eq failed at composer_wbtest.mbt:528") } }
     { let __mbt_aa_126 = collections::ordered_map_get_mapkey(sfbase::writing_pictures, ids[2]); if !(__mbt_aa_126 == Option::None) { panic("assert_eq failed at composer_wbtest.mbt:529") } }
     // sent while it still goes up: its message draws the still from here, as a picture's does
-    let file = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("短片.mp4")), ("path", mbt_compat::MbtJson::String(sfbase::upload_path(ids[0]))), ("size", mbt_compat::MbtJson::Number(12.0, Option::None)), ("upload", mbt_compat::MbtJson::String(ids[0]))])))
+    let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("短片.mp4")), ("path", codec::Json::String(sfbase::upload_path(ids[0]))), ("size", codec::Json::Number(12.0, Option::None)), ("upload", codec::Json::String(ids[0]))])))
     { let __mbt_aa_127 = sfbase::sent_picture(r.station, file); if !(__mbt_aa_127 == Some("content://media/video/7")) { panic("assert_eq failed at composer_wbtest.mbt:537") } }
   })
 }
@@ -587,12 +587,12 @@ test "a video picked or pasted that the host has no picture of shows its first f
     tile_is(still)
     { let __mbt_aa_145 = t.query(.Group, label="录屏.mov") is Option::None; if !(__mbt_aa_145) { panic("assertion failed at composer_wbtest.mbt:596: expected true") } }
     // sent while it still goes up: its message draws it from here, as a picture's
-    let file = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("录屏.mov")), ("path", mbt_compat::MbtJson::String(sfbase::upload_path(id))), ("size", mbt_compat::MbtJson::Number(clip.length().to_double(), Option::None)), ("upload", mbt_compat::MbtJson::String(id))])))
+    let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("录屏.mov")), ("path", codec::Json::String(sfbase::upload_path(id))), ("size", codec::Json::Number(clip.length().to_double(), Option::None)), ("upload", codec::Json::String(id))])))
     { let __mbt_aa_146 = sfbase::sent_picture(r.station, file); let __mbt_aa_147 = Some(still); if !(__mbt_aa_146 == __mbt_aa_147) { panic("assert_eq failed at composer_wbtest.mbt:604") } }
     // up before its first frame was ready: its message still draws it by the station's path
     let up = settings::text(settings::field(Some(sfbase::writing(src, draft_key(r)).files.get()[0]), "done"), "path")
     { let __mbt_aa_148 = up != ""; if !(__mbt_aa_148) { panic("assertion failed at composer_wbtest.mbt:607: expected true") } }
-    { let __mbt_aa_149 = sfbase::sent_picture(r.station, sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("录屏.mov")), ("path", mbt_compat::MbtJson::String("/w/s-c1/" + up)), ("size", mbt_compat::MbtJson::Number(clip.length().to_double(), Option::None)), ("upload", mbt_compat::MbtJson::String(""))])))); let __mbt_aa_150 = Some(still); if !(__mbt_aa_149 == __mbt_aa_150) { panic("assert_eq failed at composer_wbtest.mbt:608") } }
+    { let __mbt_aa_149 = sfbase::sent_picture(r.station, sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("录屏.mov")), ("path", codec::Json::String("/w/s-c1/" + up)), ("size", codec::Json::Number(clip.length().to_double(), Option::None)), ("upload", codec::Json::String(""))])))); let __mbt_aa_150 = Some(still); if !(__mbt_aa_149 == __mbt_aa_150) { panic("assert_eq failed at composer_wbtest.mbt:608") } }
     // the player let go
     t.draw()
     { let __mbt_aa_151 = t.views().contains("close \{view}"); if !(__mbt_aa_151) { panic("assertion failed at composer_wbtest.mbt:622: expected true") } }
@@ -655,8 +655,8 @@ test "at its end, a row that comes at it: the core told the end is not in view w
           Some(chat) => {
             told.push(chat.stringify())
             match settings::field(Some(chat), "end") {
-              Some(mbt_compat::MbtJson::True) => ends.push(true)
-              Some(mbt_compat::MbtJson::False) => ends.push(false)
+              Some(codec::Json::True) => ends.push(true)
+              Some(codec::Json::False) => ends.push(false)
               _ => ()
             }
           }
@@ -805,7 +805,7 @@ test "words sent fly to their own row though an older page with the viewer's mes
     tap_send(t)
     // an older page read meanwhile (the reader was near the top a moment ago): the viewer's own messages in it, none of
     // them what was just sent
-    (src.call)("chat.older", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c1"))])), fn(_) { })
+    (src.call)("chat.older", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1"))])), fn(_) { })
     t.draw()
     t.draw()
     // (the old page's flight; made as nodes, its row flies from the composer by itself: its SentFrom, View::flies_in)
@@ -922,10 +922,10 @@ test "the core's bound for words pasted, answered between frames: words pasted p
 test "files put into the draft of an offline chat are accepted, while a moving chat refuses them with a toast" {
   let calls : Array[Made] = []
   let t = fake_core(calls, over=fn(name, tp) {
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let o = m.copy()
-    o.set("offline", mbt_compat::MbtJson::True)
-    { let __mbt_su_b_217 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_217.error, version: __mbt_su_b_217.version } }
+    o.set("offline", codec::Json::True)
+    { let __mbt_su_b_217 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_217.error, version: __mbt_su_b_217.version } }
   })
   t.run_for(ui::move_most_ms)
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
@@ -945,10 +945,10 @@ test "files put into the draft of an offline chat are accepted, while a moving c
   { let __mbt_aa_220 = t.find("无法连接此 station，文件没有添加。连上后再添加一次") is Option::None; if !(__mbt_aa_220) { panic("assertion failed at composer_wbtest.mbt:970: expected true") } }
   let moving_calls : Array[Made] = []
   let t_moving = fake_core(moving_calls, over=fn(name, tp) {
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let o = m.copy()
-    o.set("moving", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("to", mbt_compat::MbtJson::String("Oak")), ("text", mbt_compat::MbtJson::String("正在迁往 Oak"))])))
-    { let __mbt_su_b_221 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_221.error, version: __mbt_su_b_221.version } }
+    o.set("moving", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("Oak")), ("text", codec::Json::String("正在迁往 Oak"))])))
+    { let __mbt_su_b_221 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_221.error, version: __mbt_su_b_221.version } }
   })
   t_moving.run_for(ui::move_most_ms)
   collections::opt_unwrap(ui::view_tree()).event(t_moving.time(), fn() {
@@ -996,7 +996,7 @@ test "the composer made as nodes sends a quote and a file with its words: each f
     }
     let src = collections::opt_unwrap(made.v)
     let wr = sfbase::writing(src, "ws1/st1:s-c1")
-    sfbase::writing_quote(src, wr, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("签名已经核对完了")), ("ts", mbt_compat::MbtJson::String("ts8"))])))
+    sfbase::writing_quote(src, wr, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String("签名已经核对完了")), ("ts", codec::Json::String("ts8"))])))
     sfbase::writing_add(src, wr, "ws1/st1", "notes.txt", "release notes".to_bytes())
     t.run_for(ui::move_most_ms)
     // (with keyboard and mouse its field has the focus already, its hint away)
@@ -1055,7 +1055,7 @@ test "the composer made as nodes: what a hand puts in or takes out goes its way;
   let src = collections::opt_unwrap(made.v)
   let wr = sfbase::writing(src, "ws1/st1:s-c1")
   // (put in by a hand here: seen at once in the same turn, the quote too, before the core answers)
-  sfbase::writing_quote(src, wr, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("签名已经核对完了")), ("ts", mbt_compat::MbtJson::String("ts8"))])))
+  sfbase::writing_quote(src, wr, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String("签名已经核对完了")), ("ts", codec::Json::String("ts8"))])))
   { let __mbt_aa_229 = wr.quotes.get().length(); let __mbt_aa_230 = 1; let __mbt_aa_231 : String = "the quote shown before the core answers"; if !(__mbt_aa_229 == __mbt_aa_230) { panic("assert_eq failed at composer_wbtest.mbt:1084" + ": " + __mbt_aa_231) } }
   for name in ["alpha.txt", "beta.txt", "gamma.txt"] {
     sfbase::writing_add(src, wr, "ws1/st1", name, "release notes".to_bytes())
@@ -1135,7 +1135,7 @@ test "Android IME underlined English word is committed and sent on tap send, bot
   t.run_for(sfbase::flight_wait_ms + ui::move_most_ms)
   t.run_for(sfpages::sending_shows_ms)
   // quote comment composing an underlined English word when tapping send
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("签名已经核对完了")), ("ts", mbt_compat::MbtJson::String("ts8"))])))
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String("签名已经核对完了")), ("ts", codec::Json::String("ts8"))])))
   t.run_for(ui::move_most_ms * 2.0)
   t.ime_state("hello world", 11, 11, ca=6, cb=11)
   tap_send(t)

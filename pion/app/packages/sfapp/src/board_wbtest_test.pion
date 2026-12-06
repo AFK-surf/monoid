@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "pixels"
 import "settings"
@@ -184,7 +184,7 @@ test "大屏: the board in place of the list, its five columns; the rail's 对�
           { let __mbt_aa_24 = open is .Chat(_) || open is .NewChat; let __mbt_aa_25 : String = "a chat open beside the list"; if !(__mbt_aa_24) { panic("assertion failed at board_wbtest.mbt:151: " + __mbt_aa_25) } }
           board_rail_press(t, "看板")
           { let __mbt_aa_26 = sfbase::board_on_of(src, "ws1"); if !(__mbt_aa_26) { panic("assertion failed at board_wbtest.mbt:153: expected true") } }
-          { let __mbt_aa_27 = collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardViews")), "ws1") is Some(mbt_compat::MbtJson::String("board")); if !(__mbt_aa_27) { panic("assertion failed at board_wbtest.mbt:154: expected true") } }
+          { let __mbt_aa_27 = collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardViews")), "ws1") is Some(codec::Json::String("board")); if !(__mbt_aa_27) { panic("assertion failed at board_wbtest.mbt:154: expected true") } }
           { let __mbt_aa_28 = board_words_at(t, "待派发") is Some(_); if !(__mbt_aa_28) { panic("assertion failed at board_wbtest.mbt:155: expected true") } }
           { let __mbt_aa_29 = board_rail_rect(t, "对话"); let __mbt_aa_30 = Some(chats_at); if !(__mbt_aa_29 == __mbt_aa_30) { panic("assert_eq failed at board_wbtest.mbt:156") } }
           { let __mbt_aa_31 = board_rail_rect(t, "看板"); let __mbt_aa_32 = Some(board_at_); if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at board_wbtest.mbt:157") } }
@@ -647,7 +647,7 @@ test "中屏 760: on the tape the rail's 看板 brings the board's panel over, �
 /// The drafts of ws1 as the made-up core keeps them (its `boardDrafts` topic): each one's words.
 fn board_kept_drafts() -> Array[String] {
   match collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardDrafts")), "ws1") {
-    Some(mbt_compat::MbtJson::Array(a)) => collections::arr_map(a, fn(d) { settings::text(Some(d), "title") })
+    Some(codec::Json::Array(a)) => collections::arr_map(a, fn(d) { settings::text(Some(d), "title") })
     _ => []
   }
 }
@@ -712,7 +712,7 @@ test "the new action on 小屏 brings 待派发 into view; on the list it still 
 ///|
 test "待派发: a pasted picture is kept with an image-only task and sent after a refused start" {
   new_run()
-  let sent : Array[mbt_compat::MbtJson] = []
+  let sent : Array[codec::Json] = []
   let base = sffixture::fixture("board")
   let src : sfbase::Source = { let __mbt_su_b_233 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_233.topic_read, topic_key: __mbt_su_b_233.topic_key, topic_keyed: __mbt_su_b_233.topic_keyed, topic_scope: __mbt_su_b_233.topic_scope, topic_alive: __mbt_su_b_233.topic_alive, topic_lease_own: __mbt_su_b_233.topic_lease_own, waits: __mbt_su_b_233.waits, generation: __mbt_su_b_233.generation, call: fn(name, params, done) {
     if name == "chat.send" { sent.push(params) }
@@ -758,7 +758,7 @@ test "待派发: a pasted picture is kept with an image-only task and sent after
 ///|
 test "待派发: a task carrying a picture pasted here goes to another station chosen in its panel, its picture with it" {
   new_run()
-  let sent : Array[mbt_compat::MbtJson] = []
+  let sent : Array[codec::Json] = []
   let base = sffixture::fixture("board")
   let src : sfbase::Source = { let __mbt_su_b_252 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_252.topic_read, topic_key: __mbt_su_b_252.topic_key, topic_keyed: __mbt_su_b_252.topic_keyed, topic_scope: __mbt_su_b_252.topic_scope, topic_alive: __mbt_su_b_252.topic_alive, topic_lease_own: __mbt_su_b_252.topic_lease_own, waits: __mbt_su_b_252.waits, generation: __mbt_su_b_252.generation, call: fn(name, params, done) {
     if name == "chat.send" { sent.push(params) }
@@ -967,7 +967,7 @@ test "小屏: a picture pasted with words is kept in 待派发" {
 test "大屏: what the board is kept as, the core's prefs: its grouping and a draft written kept there, shown so as the app starts again" {
   let (t, src) = board_at("board", 1440.0, 900.0)
   board_group_by(t, "按机器")
-  { let __mbt_aa_304 = collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardGroups")), "ws1") is Some(mbt_compat::MbtJson::String("station")); if !(__mbt_aa_304) { panic("assertion failed at board_wbtest.mbt:876: expected true") } }
+  { let __mbt_aa_304 = collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardGroups")), "ws1") is Some(codec::Json::String("station")); if !(__mbt_aa_304) { panic("assertion failed at board_wbtest.mbt:876: expected true") } }
   board_group_by(t, "按状态")
   { let __mbt_aa_305 = collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardGroups")), "ws1") is Option::None; if !(__mbt_aa_305) { panic("assertion failed at board_wbtest.mbt:878: expected true") } }
   t.click(.Button, label="新待办")
@@ -1092,12 +1092,12 @@ test "大屏: a draft's chat archived is gone from the board, its draft's card n
   { let __mbt_aa_346 = made.length(); let __mbt_aa_347 = 1; if !(__mbt_aa_346 == __mbt_aa_347) { panic("assert_eq failed at board_wbtest.mbt:988") } }
   // (archived as a chat's row is: chat_row's archive_row)
   let i = made[0]
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(i.station)), ("session", mbt_compat::MbtJson::String(i.session)), ("archived", mbt_compat::MbtJson::True)])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(i.station)), ("session", codec::Json::String(i.session)), ("archived", codec::Json::True)])
   match i.thread {
-    Some(th) => params.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
+    Some(th) => params.set("thread", codec::Json::Number(th, Option::None))
     Option::None => ()
   }
-  (src.call)("chat.archive", mbt_compat::MbtJson::Object(params), sfbase::answer_unread)
+  (src.call)("chat.archive", codec::Json::Object(params), sfbase::answer_unread)
   t.run_for(ui::move_most_ms)
   let left = signals::untracked(fn() { sfbase::board_items(src, "ws1") })
   { let __mbt_aa_348 = collections::arr_filter(left, fn(i) { i.client_key == "new:board-seed-1" || i.id == "new:board-seed-1" }).length(); let __mbt_aa_349 = 0; if !(__mbt_aa_348 == __mbt_aa_349) { panic("assert_eq failed at board_wbtest.mbt:1003") } }
@@ -1120,16 +1120,16 @@ fn board_bar_at(mode : String, w : Double, h : Double, scale? : Double, name? : 
     let got = base.topic(topic, params).get().snapshot()
     match (topic, got.value) {
       ("workspaces", Some(v)) if name != "" =>
-      { let __mbt_su_b_354 : sfbase::Topic = got; sfbase::Topic::{ value: Some(match mbt_compat::mbt_json_parse(utf16::replace_first(v.stringify(), old="星火工作室", new=name)) { Ok(__mbt_ok_14) => __mbt_ok_14, Err(_) => v }), error: __mbt_su_b_354.error, version: __mbt_su_b_354.version } }
+      { let __mbt_su_b_354 : sfbase::Topic = got; sfbase::Topic::{ value: Some(match codec::parse_json(utf16::replace_first(v.stringify(), old="星火工作室", new=name)) { Ok(__mbt_ok_14) => __mbt_ok_14, Err(_) => v }), error: __mbt_su_b_354.error, version: __mbt_su_b_354.version } }
       ("chats", Some(v)) if syncing => { let __mbt_su_b_355 : sfbase::Topic = got; sfbase::Topic::{ value: Some(sffixture::fix_with_syncing(v)), error: __mbt_su_b_355.error, version: __mbt_su_b_355.version } }
       // (实验性功能's 对话列表看板视图 on, its key on Home's bar, in a mode not the board's: experimental_wbtest.mbt has it off)
       // (实验性功能's 对话列表看板视图 on, its key on Home's bar, in a mode not the board's: experimental_wbtest.mbt has it off)
       ("prefs", Some(.Object(m))) => {
         let m = m.copy()
-        m.set("experimental", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("board", mbt_compat::MbtJson::True)])))
+        m.set("experimental", codec::Json::Object(collections::ordered_map_from_array([("board", codec::Json::True)])))
         // (and on, as the core says it: features.ts featuresOf)
-        m.set("features", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("board", mbt_compat::MbtJson::True)])))
-        { let __mbt_su_b_356 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_356.error, version: __mbt_su_b_356.version } }
+        m.set("features", codec::Json::Object(collections::ordered_map_from_array([("board", codec::Json::True)])))
+        { let __mbt_su_b_356 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_356.error, version: __mbt_su_b_356.version } }
       }
       _ => got
     }
@@ -1260,10 +1260,10 @@ test "the board keeps its cards until an empty mine list is answered and drops a
     new_run()
     let base = sffixture::fixture("board")
     let answered = signals::signal(false)
-    let src : sfbase::Source = { let __mbt_su_b_404 = base; let __mbt_su_f_405 : () -> Bool = fn() { true }; let __mbt_su_f_406 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
-      if name == "chats" && collections::ordered_map_get_mapkey(params, "mine") == Some(mbt_compat::MbtJson::True) {
+    let src : sfbase::Source = { let __mbt_su_b_404 = base; let __mbt_su_f_405 : () -> Bool = fn() { true }; let __mbt_su_f_406 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
+      if name == "chats" && collections::ordered_map_get_mapkey(params, "mine") == Some(codec::Json::True) {
         if answered.get() {
-          sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("days", mbt_compat::MbtJson::Array([])), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([])), ("stations", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))), error: Option::None, version: 1 }
         } else {
           sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
         }
@@ -1272,8 +1272,8 @@ test "the board keeps its cards until an empty mine list is answered and drops a
         match (action, name, got.value) {
           ("pick all", "chats", Some(.Object(fields))) => {
             let fields = fields.copy()
-            fields.set("projects", mbt_compat::MbtJson::True)
-            { let __mbt_su_b_407 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(fields)), error: __mbt_su_b_407.error, version: __mbt_su_b_407.version } }
+            fields.set("projects", codec::Json::True)
+            { let __mbt_su_b_407 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(fields)), error: __mbt_su_b_407.error, version: __mbt_su_b_407.version } }
           }
           _ => got
         }
@@ -1510,7 +1510,7 @@ test "大屏: 显示空列 off leaves the empty columns out, kept in the core's 
   t.click(.Switch, label="显示空列")
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_506 = signals::untracked(fn() { sfbase::board_show_empty_of(src, "ws1") }); if __mbt_aa_506 { panic("assertion failed at board_wbtest.mbt:1412: expected false") } }
-  { let __mbt_aa_507 = collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardShowEmpty")), "ws1") is Some(mbt_compat::MbtJson::False); if !(__mbt_aa_507) { panic("assertion failed at board_wbtest.mbt:1413: expected true") } }
+  { let __mbt_aa_507 = collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardShowEmpty")), "ws1") is Some(codec::Json::False); if !(__mbt_aa_507) { panic("assertion failed at board_wbtest.mbt:1413: expected true") } }
   { let __mbt_aa_508 = board_words_at(t, "待派发") is Option::None; let __mbt_aa_509 : String = "empty, left out"; if !(__mbt_aa_508) { panic("assertion failed at board_wbtest.mbt:1414: " + __mbt_aa_509) } }
   { let __mbt_aa_510 = board_words_at(t, "进行中") is Some(_); if !(__mbt_aa_510) { panic("assertion failed at board_wbtest.mbt:1415: expected true") } }
   { let __mbt_aa_511 = board_faults(t); if !(__mbt_aa_511 == []) { panic("assert_eq failed at board_wbtest.mbt:1416") } }
@@ -1562,9 +1562,9 @@ test "大屏, a Mac's window (its buttons in the app's top row): the board's bar
 test "大屏: each card where the core says its chat stands: one an agent leads under its leader, a colleague's card at work, a watch woken watching, 待收口's unread first; 归档已读 puts away those read alone" {
   let (t, src) = board_at("board", 1440.0, 900.0)
   // (led by another chat's agent: under it, its leader's card saying so, not a card of its own)
-  let led = sfbase::chat_item(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c16")), ("title", mbt_compat::MbtJson::String("执行：状态与通知编码")), ("opener", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::String("s-c11")), ("led", mbt_compat::MbtJson::True)])))])))
+  let led = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c16")), ("title", codec::Json::String("执行：状态与通知编码")), ("opener", codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("s-c11")), ("led", codec::Json::True)])))])))
   { let __mbt_aa_530 = sfbase::board_card_own(led); if __mbt_aa_530 { panic("assertion failed at board_wbtest.mbt:1466: expected false") } }
-  { let __mbt_aa_531 = sfbase::board_card_own(sfbase::chat_item(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c17")), ("opener", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::String("s-c11"))])))])))); if !(__mbt_aa_531) { panic("assertion failed at board_wbtest.mbt:1467: expected true") } }
+  { let __mbt_aa_531 = sfbase::board_card_own(sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c17")), ("opener", codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("s-c11"))])))])))); if !(__mbt_aa_531) { panic("assertion failed at board_wbtest.mbt:1467: expected true") } }
   { let __mbt_aa_532 = board_lane_now(src, "首页的列表改成按天分组"); let __mbt_aa_533 = "run"; if !(__mbt_aa_532 == __mbt_aa_533) { panic("assert_eq failed at board_wbtest.mbt:1468") } }
   { let __mbt_aa_534 = board_words_at(t, "1 个子会话进行中") is Some(_); if !(__mbt_aa_534) { panic("assertion failed at board_wbtest.mbt:1469: expected true") } }
   // (a card 周 decides: at work for the viewer; a watch its watch woke: watching all the same)
@@ -2542,7 +2542,7 @@ test "大屏: the chat beside the board made as nodes, its composer too; words s
 test "待派发: a draft's picture the device reads late comes to its tile, and a video picked here stands on a video's black with its play mark" {
   new_run()
   let base = sffixture::fixture("board")
-  let answer : signals::Ref[Option[(Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit]] = signals::ref_new(Option::None)
+  let answer : signals::Ref[Option[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit]] = signals::ref_new(Option::None)
   let src : sfbase::Source = { let __mbt_su_b_824 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_824.topic_read, topic_key: __mbt_su_b_824.topic_key, topic_keyed: __mbt_su_b_824.topic_keyed, topic_scope: __mbt_su_b_824.topic_scope, topic_alive: __mbt_su_b_824.topic_alive, topic_lease_own: __mbt_su_b_824.topic_lease_own, waits: __mbt_su_b_824.waits, generation: __mbt_su_b_824.generation, call: __mbt_su_b_824.call, call_bytes: __mbt_su_b_824.call_bytes, read_bytes: __mbt_su_b_824.read_bytes, read_going: __mbt_su_b_824.read_going, stream: __mbt_su_b_824.stream, cancel: __mbt_su_b_824.cancel, sign_in: __mbt_su_b_824.sign_in, signing_in: __mbt_su_b_824.signing_in, sign_in_step: __mbt_su_b_824.sign_in_step, picture: __mbt_su_b_824.picture, picture_waits: __mbt_su_b_824.picture_waits, fatal: __mbt_su_b_824.fatal, file: __mbt_su_b_824.file, poster: __mbt_su_b_824.poster, draft_picture: fn(key, id) {
     base.images.get("", "draft\u{1}" + key + "\u{1}" + id, "mem:test/board-restored", fn(_, done) { answer.v = Some(done) })
   }, images: __mbt_su_b_824.images, now: __mbt_su_b_824.now, leave: __mbt_su_b_824.leave, release: __mbt_su_b_824.release, refresh: __mbt_su_b_824.refresh, read_only: __mbt_su_b_824.read_only, reads_ahead: __mbt_su_b_824.reads_ahead, asks_devices: __mbt_su_b_824.asks_devices, asks_outline: __mbt_su_b_824.asks_outline, switches_ahead: __mbt_su_b_824.switches_ahead, asks_station_updates: __mbt_su_b_824.asks_station_updates, asks_station_move: __mbt_su_b_824.asks_station_move, asks_station_workspaces: __mbt_su_b_824.asks_station_workspaces, asks_terminals: __mbt_su_b_824.asks_terminals, asks_agent_rates: __mbt_su_b_824.asks_agent_rates, swr_views: __mbt_su_b_824.swr_views, gates_opens: __mbt_su_b_824.gates_opens } }
@@ -2558,7 +2558,7 @@ test "待派发: a draft's picture the device reads late comes to its tile, and 
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_825 = answer.v is Some(_); let __mbt_aa_826 : String = "the device's kept picture was not asked"; if !(__mbt_aa_825) { panic("assertion failed at board_wbtest.mbt:2332: " + __mbt_aa_826) } }
   { let __mbt_aa_827 = t.locate("img:mem:test/board-restored").length(); let __mbt_aa_828 = 0; if !(__mbt_aa_827 == __mbt_aa_828) { panic("assert_eq failed at board_wbtest.mbt:2333") } }
-  (collections::opt_unwrap(answer.v))(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(pixels::png(2, 2, FixedArray::make(16, 255.to_byte()))))))
+  (collections::opt_unwrap(answer.v))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(pixels::png(2, 2, FixedArray::make(16, 255.to_byte()))))))
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
   { let __mbt_aa_829 = t.locate("img:mem:test/board-restored").length() > 0; let __mbt_aa_830 : String = "the restored picture did not come to its tile"; if !(__mbt_aa_829) { panic("assertion failed at board_wbtest.mbt:2336: " + __mbt_aa_830) } }
   // (the video's tile: its still on a video's black, that black composited into the still as its matte and cut once
@@ -2618,7 +2618,7 @@ test "大屏: 看板按项目分组：仅在 workspace 开启 projects 时出现
       t.click(.Radio, label="按项目")
       t.run_for(ui::move_most_ms)
       { let __mbt_aa_855 = signals::untracked(fn() { sfbase::board_group_of(src, "ws1") }); let __mbt_aa_856 = "project"; if !(__mbt_aa_855 == __mbt_aa_856) { panic("assert_eq failed at board_wbtest.mbt:2388") } }
-      { let __mbt_aa_857 = collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardGroups")), "ws1") is Some(mbt_compat::MbtJson::String("project")); if !(__mbt_aa_857) { panic("assertion failed at board_wbtest.mbt:2389: expected true") } }
+      { let __mbt_aa_857 = collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardGroups")), "ws1") is Some(codec::Json::String("project")); if !(__mbt_aa_857) { panic("assertion failed at board_wbtest.mbt:2389: expected true") } }
       { let __mbt_aa_858 = board_faults(t); if !(__mbt_aa_858 == []) { panic("assert_eq failed at board_wbtest.mbt:2390") } }
       t.key(ui::key_escape)
       t.run_for(ui::move_most_ms)
@@ -2699,8 +2699,8 @@ test "大屏: 看板按项目分组在 1.3x 字号与英文界面下无截断溢
     match (topic, got.value) {
       ("prefs", Some(.Object(m))) => {
         let m = m.copy()
-        m.set("lang", mbt_compat::MbtJson::String("en"))
-        { let __mbt_su_b_891 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_891.error, version: __mbt_su_b_891.version } }
+        m.set("lang", codec::Json::String("en"))
+        { let __mbt_su_b_891 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_891.error, version: __mbt_su_b_891.version } }
       }
       _ => got
     }
@@ -2726,31 +2726,31 @@ test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小�
   new_run()
   let base = sffixture::fixture("board-projects-grouped")
   let ordered_projects = ["AFFiNE", "board", "group", "Monoid", "阿波罗", "中文项目"]
-  let mk_coll_row = fn(idx : Int, proj : String, pinned : Bool, last_at : Int) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1/st1/coll-" + idx.to_string())), ("session", mbt_compat::MbtJson::String("coll-" + idx.to_string())), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("title", mbt_compat::MbtJson::String("会话 " + proj)), ("project", mbt_compat::MbtJson::String(proj)), ("state", mbt_compat::MbtJson::String("idle")), ("pinned", (if pinned { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("unread", mbt_compat::MbtJson::False), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("lastActiveAt", mbt_compat::MbtJson::Number(last_at.to_double(), Option::None))])))]))
+  let mk_coll_row = fn(idx : Int, proj : String, pinned : Bool, last_at : Int) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1/st1/coll-" + idx.to_string())), ("session", codec::Json::String("coll-" + idx.to_string())), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("title", codec::Json::String("会话 " + proj)), ("project", codec::Json::String(proj)), ("state", codec::Json::String("idle")), ("pinned", (if pinned { codec::Json::True } else { codec::Json::False })), ("unread", codec::Json::False), ("time", codec::Json::Object(collections::ordered_map_from_array([("lastActiveAt", codec::Json::Number(last_at.to_double(), Option::None))])))]))
   }
   let collated_src : sfbase::Source = { let __mbt_su_b_897 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
     let got = base.topic(topic, params).get().snapshot()
     if topic == "chats" {
       match got.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
+        Some(codec::Json::Object(m)) => {
           let m2 = m.copy()
-          if collections::ordered_map_get_mapkey(params, "groupBy") == Some(mbt_compat::MbtJson::String("project")) {
-            let groups : Array[mbt_compat::MbtJson] = []
+          if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("project")) {
+            let groups : Array[codec::Json] = []
             for idx, proj in ordered_projects {
               let pinned = proj == "中文项目"
               let last_at = 1796300000 + idx * 60
-              groups.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("project:" + proj)), ("kind", mbt_compat::MbtJson::String("project")), ("label", mbt_compat::MbtJson::String(proj)), ("project", mbt_compat::MbtJson::String(proj)), ("chatCount", mbt_compat::MbtJson::Number(1.0, Option::None)), ("items", mbt_compat::MbtJson::Array([mk_coll_row(idx, proj, pinned, last_at)]))])))
+              groups.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("project:" + proj)), ("kind", codec::Json::String("project")), ("label", codec::Json::String(proj)), ("project", codec::Json::String(proj)), ("chatCount", codec::Json::Number(1.0, Option::None)), ("items", codec::Json::Array([mk_coll_row(idx, proj, pinned, last_at)]))])))
             }
-            m2.set("days", mbt_compat::MbtJson::Array([]))
-            m2.set("groups", mbt_compat::MbtJson::Array(groups))
+            m2.set("days", codec::Json::Array([]))
+            m2.set("groups", codec::Json::Array(groups))
           } else {
             // 按全局时间顺序：置顶的「中文项目」最前，其余按 lastActiveAt 倒序（阿波罗 > Monoid > group > board > AFFiNE）
-            let by_time : Array[mbt_compat::MbtJson] = [mk_coll_row(5, "中文项目", true, 1796300300), mk_coll_row(4, "阿波罗", false, 1796300240), mk_coll_row(3, "Monoid", false, 1796300180), mk_coll_row(2, "group", false, 1796300120), mk_coll_row(1, "board", false, 1796300060), mk_coll_row(0, "AFFiNE", false, 1796300000)]
-            m2.set("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("今天")), ("items", mbt_compat::MbtJson::Array(by_time))]))]))
+            let by_time : Array[codec::Json] = [mk_coll_row(5, "中文项目", true, 1796300300), mk_coll_row(4, "阿波罗", false, 1796300240), mk_coll_row(3, "Monoid", false, 1796300180), mk_coll_row(2, "group", false, 1796300120), mk_coll_row(1, "board", false, 1796300060), mk_coll_row(0, "AFFiNE", false, 1796300000)]
+            m2.set("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array(by_time))]))]))
             m2.remove("groups")
           }
-          { let __mbt_su_b_898 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_898.error, version: __mbt_su_b_898.version } }
+          { let __mbt_su_b_898 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(m2)), error: __mbt_su_b_898.error, version: __mbt_su_b_898.version } }
         }
         _ => got
       }
@@ -2790,10 +2790,10 @@ test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小�
     let got = base2.topic(topic, params).get().snapshot()
     if topic == "chats" && cap_on.get() {
       match got.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
+        Some(codec::Json::Object(m)) => {
           let m2 = m.copy()
-          m2.set("projects", mbt_compat::MbtJson::True)
-          { let __mbt_su_b_908 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_908.error, version: __mbt_su_b_908.version } }
+          m2.set("projects", codec::Json::True)
+          { let __mbt_su_b_908 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(m2)), error: __mbt_su_b_908.error, version: __mbt_su_b_908.version } }
         }
         _ => got
       }

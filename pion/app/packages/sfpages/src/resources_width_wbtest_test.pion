@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -21,14 +21,14 @@ import "utf16"
 // moved to 00_init_order_test.pion: rs_real_latin_bold
 
 ///|
-fn rs_test_use(cpu : String, mem : String, net : String, disk : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_30_16 : Array[(String, mbt_compat::MbtJson)] = [("cpu", mbt_compat::MbtJson::Number(10.0, Option::None)), ("memory", mbt_compat::MbtJson::Number(100.0, Option::None)), ("net", mbt_compat::MbtJson::Number(10.0, Option::None)), ("disk", mbt_compat::MbtJson::Number(10.0, Option::None)), ("cpuText", mbt_compat::MbtJson::String(cpu)), ("memoryText", mbt_compat::MbtJson::String(mem)), ("netText", mbt_compat::MbtJson::String(net)), ("diskText", mbt_compat::MbtJson::String(disk))]; collections::ordered_map_from_array(__mbt_pairs_30_16) }))
+fn rs_test_use(cpu : String, mem : String, net : String, disk : String) -> codec::Json {
+  codec::Json::Object(({ let __mbt_pairs_30_16 : Array[(String, codec::Json)] = [("cpu", codec::Json::Number(10.0, Option::None)), ("memory", codec::Json::Number(100.0, Option::None)), ("net", codec::Json::Number(10.0, Option::None)), ("disk", codec::Json::Number(10.0, Option::None)), ("cpuText", codec::Json::String(cpu)), ("memoryText", codec::Json::String(mem)), ("netText", codec::Json::String(net)), ("diskText", codec::Json::String(disk))]; collections::ordered_map_from_array(__mbt_pairs_30_16) }))
 }
 
 ///|
-fn rs_test_group(cpu : String, mem : String, net : String, disk : String) -> mbt_compat::MbtJson {
+fn rs_test_group(cpu : String, mem : String, net : String, disk : String) -> codec::Json {
   let u = rs_test_use(cpu, mem, net, disk)
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_45_16 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("st/chat1")), ("kind", mbt_compat::MbtJson::String("chats")), ("title", mbt_compat::MbtJson::String("Build runner")), ("kindText", mbt_compat::MbtJson::String("对话")), ("use", u), ("processes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_52_20 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("st/101")), ("pid", mbt_compat::MbtJson::Number(101.0, Option::None)), ("name", mbt_compat::MbtJson::String("node")), ("endable", mbt_compat::MbtJson::False), ("use", u)]; collections::ordered_map_from_array(__mbt_pairs_52_20) }))]))]; collections::ordered_map_from_array(__mbt_pairs_45_16) }))
+  codec::Json::Object(({ let __mbt_pairs_45_16 : Array[(String, codec::Json)] = [("key", codec::Json::String("st/chat1")), ("kind", codec::Json::String("chats")), ("title", codec::Json::String("Build runner")), ("kindText", codec::Json::String("对话")), ("use", u), ("processes", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_52_20 : Array[(String, codec::Json)] = [("key", codec::Json::String("st/101")), ("pid", codec::Json::Number(101.0, Option::None)), ("name", codec::Json::String("node")), ("endable", codec::Json::False), ("use", u)]; collections::ordered_map_from_array(__mbt_pairs_52_20) }))]))]; collections::ordered_map_from_array(__mbt_pairs_45_16) }))
 }
 
 ///|
@@ -196,8 +196,8 @@ test "station_uses_node keeps metric positions steady and avoids wrapping onto a
   ] {
     let (en, w, platform, scale, ticks, single_line) = each
     rs_set_test_words(en)
-    let make_uv = fn(cpu : String, mem : String, net : String) -> mbt_compat::MbtJson {
-      mbt_compat::MbtJson::Object(({ let __mbt_pairs_281_20 : Array[(String, mbt_compat::MbtJson)] = [("net", mbt_compat::MbtJson::True), ("use", rs_test_use(cpu, mem, net, "0 B/s"))]; collections::ordered_map_from_array(__mbt_pairs_281_20) }))
+    let make_uv = fn(cpu : String, mem : String, net : String) -> codec::Json {
+      codec::Json::Object(({ let __mbt_pairs_281_20 : Array[(String, codec::Json)] = [("net", codec::Json::True), ("use", rs_test_use(cpu, mem, net, "0 B/s"))]; collections::ordered_map_from_array(__mbt_pairs_281_20) }))
     }
     let live = signals::signal(make_uv(ticks[0].0, ticks[0].1, ticks[0].2))
     let t = ui::Tester::new(fn(_c) { }, w=600.0, h=200.0, platform=platform, loc="src/sfpages/resources_width_wbtest.mbt:287:13-287:70@stillfail")

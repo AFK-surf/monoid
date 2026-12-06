@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -92,11 +92,11 @@ fn oa_begin() -> Unit {
 
 ///|
 /// Every string of `j` of two letters or more, kept as words to look at.
-fn oa_keep_words(j : mbt_compat::MbtJson) -> Unit {
+fn oa_keep_words(j : codec::Json) -> Unit {
   match j {
-    mbt_compat::MbtJson::String(s) => if utf16::len(s) >= 2 { oa_texts.set(s, true) }
-    mbt_compat::MbtJson::Array(a) => { for x in a { oa_keep_words(x) } }
-    mbt_compat::MbtJson::Object(o) =>
+    codec::Json::String(s) => if utf16::len(s) >= 2 { oa_texts.set(s, true) }
+    codec::Json::Array(a) => { for x in a { oa_keep_words(x) } }
+    codec::Json::Object(o) =>
     { { let __mbt_mit_95 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_95.next)() { Some((k, v)) => {
       if k != "md" && k != "seq" && k != "ts" && k != "key" {
         oa_keep_words(v)
@@ -112,7 +112,7 @@ fn oa_keep_words(j : mbt_compat::MbtJson) -> Unit {
 fn oa_source(base : sfbase::Source) -> sfbase::Source {
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
-    let k = name + mbt_compat::MbtJson::Object(params).stringify()
+    let k = name + codec::Json::Object(params).stringify()
     if got.value is Option::None {
       oa_versions.remove(k)
     } else if collections::ordered_map_get_mapkey(oa_versions, k) != Some(got.version) {
@@ -121,10 +121,10 @@ fn oa_source(base : sfbase::Source) -> sfbase::Source {
     }
     // (not an archived chat's, which 已归档 reads for its rows: words of another page, never of the chat's list)
     let archived = match collections::ordered_map_get_mapkey(params, "session") {
-      Some(mbt_compat::MbtJson::String(x)) => x.starts_with("s-a")
+      Some(codec::Json::String(x)) => x.starts_with("s-a")
       _ => false
     }
-    if name == "chat" && !archived && got.value is Some(mbt_compat::MbtJson::Object(v)) {
+    if name == "chat" && !archived && got.value is Some(codec::Json::Object(v)) {
       match collections::ordered_map_get_mapkey(v, "messages") {
         Some(m) => oa_keep_words(m)
         Option::None => ()
@@ -630,7 +630,7 @@ struct OaAttend {
   mut visible : Bool
   mut chat_on : Bool
   mut visit : Option[OaVisit]
-  extra : Array[(mbt_compat::MbtJson, Bool)]
+  extra : Array[(codec::Json, Bool)]
   rev : signals::Signal[Int]
   mut now : Double
 }
@@ -650,20 +650,20 @@ fn oa_attend() -> OaAttend {
 
 ///|
 /// What the app told the core of where it is (`client.focus`), taken as attend.ts focus() and #endVisits take it.
-fn oa_focus(a : OaAttend, params : mbt_compat::MbtJson) -> Unit {
-  guard params is mbt_compat::MbtJson::Object(p) else { return }
+fn oa_focus(a : OaAttend, params : codec::Json) -> Unit {
+  guard params is codec::Json::Object(p) else { return }
   match collections::ordered_map_get_mapkey(p, "visible") {
-    Some(mbt_compat::MbtJson::True) => a.visible = true
-    Some(mbt_compat::MbtJson::False) => a.visible = false
+    Some(codec::Json::True) => a.visible = true
+    Some(codec::Json::False) => a.visible = false
     _ => ()
   }
   match collections::ordered_map_get_mapkey(p, "left") {
-    Some(mbt_compat::MbtJson::Object(l)) if collections::ordered_map_get_mapkey(l, "session") == Some(mbt_compat::MbtJson::String("s-c1")) => a.chat_on = false
+    Some(codec::Json::Object(l)) if collections::ordered_map_get_mapkey(l, "session") == Some(codec::Json::String("s-c1")) => a.chat_on = false
     _ => ()
   }
   match collections::ordered_map_get_mapkey(p, "chat") {
-    Some(mbt_compat::MbtJson::Object(c)) => a.chat_on = collections::ordered_map_get_mapkey(c, "session") == Some(mbt_compat::MbtJson::String("s-c1"))
-    Some(mbt_compat::MbtJson::Null) => a.chat_on = false
+    Some(codec::Json::Object(c)) => a.chat_on = collections::ordered_map_get_mapkey(c, "session") == Some(codec::Json::String("s-c1"))
+    Some(codec::Json::Null) => a.chat_on = false
     _ => ()
   }
   if !a.chat_on {
@@ -686,9 +686,9 @@ fn oa_focus(a : OaAttend, params : mbt_compat::MbtJson) -> Unit {
 /// Chat s-c1's value `v` as the core gives it under `a`: what was put after its messages, and `said` on those attend.ts
 /// marks so (said while the chat shows, by a stream's telling, after what the visit began on: n > top, n > caught,
 /// made after it was shown again).
-fn oa_attended(a : OaAttend, v : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+fn oa_attended(a : OaAttend, v : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
   let out = v.copy()
-  let msgs = settings::items(Some(mbt_compat::MbtJson::Object(v)), "messages").copy()
+  let msgs = settings::items(Some(codec::Json::Object(v)), "messages").copy()
   let mut base_newest = 0
   for m in msgs {
     base_newest = long_max(base_newest, settings::number(Some(m), "seq").to_int())
@@ -731,20 +731,20 @@ fn oa_attended(a : OaAttend, v : collections::OrderedMap[String, mbt_compat::Mbt
       }
     }
     visit.top = long_max(visit.top, newest)
-    out.set("messages", mbt_compat::MbtJson::Array(collections::arr_map(msgs, fn(m) {
-      guard m is mbt_compat::MbtJson::Object(o) else { return m }
+    out.set("messages", codec::Json::Array(collections::arr_map(msgs, fn(m) {
+      guard m is codec::Json::Object(o) else { return m }
       let o = o.copy()
       o.remove("said")
       if collections::ordered_map_contains_mapkey(visit.said, settings::number(Some(m), "seq").to_int()) {
-        o.set("said", mbt_compat::MbtJson::True)
+        o.set("said", codec::Json::True)
       }
-      mbt_compat::MbtJson::Object(o)
+      codec::Json::Object(o)
     })))
   } else {
-    out.set("messages", mbt_compat::MbtJson::Array(msgs))
+    out.set("messages", codec::Json::Array(msgs))
   }
   if collections::ordered_map_contains_mapkey(out, "lastEntry") {
-    out.set("lastEntry", mbt_compat::MbtJson::Number(newest.to_double(), Option::None))
+    out.set("lastEntry", codec::Json::Number(newest.to_double(), Option::None))
   }
   out
 }
@@ -756,11 +756,11 @@ fn oa_attending(a : OaAttend) -> sfbase::Source {
   let base = sffixture::fixture("chat")
   { let __mbt_su_b_3 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
-    guard name == "chat" && collections::ordered_map_get_mapkey(params, "session") == Some(mbt_compat::MbtJson::String("s-c1")) && got.value is Some(mbt_compat::MbtJson::Object(v)) else {
+    guard name == "chat" && collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String("s-c1")) && got.value is Some(codec::Json::Object(v)) else {
       return got
     }
     let rev = a.rev.get()
-    { let __mbt_su_b_4 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(oa_attended(a, v))), error: __mbt_su_b_4.error, version: got.version + rev * 1000000 } }
+    { let __mbt_su_b_4 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(oa_attended(a, v))), error: __mbt_su_b_4.error, version: got.version + rev * 1000000 } }
   }, topic_key: __mbt_su_b_3.topic_key, topic_keyed: __mbt_su_b_3.topic_keyed, topic_scope: __mbt_su_b_3.topic_scope, topic_alive: __mbt_su_b_3.topic_alive, topic_lease_own: __mbt_su_b_3.topic_lease_own, waits: __mbt_su_b_3.waits, generation: __mbt_su_b_3.generation, call: fn(name, params, done) {
     if name == "client.focus" {
       oa_focus(a, params)
@@ -790,10 +790,10 @@ fn oa_say(a : OaAttend, src : sfbase::Source, told : Bool) -> Unit {
     for k in ["said", "elsewhere", "outgoing", "joined"] {
       m.remove(k)
     }
-    m.set("seq", mbt_compat::MbtJson::Number(newest.to_double(), Option::None))
-    m.set("ts", mbt_compat::MbtJson::String("oa\{newest}"))
-    m.set("createdAt", mbt_compat::MbtJson::Number(a.now, Option::None))
-    a.extra.push((mbt_compat::MbtJson::Object(m), told))
+    m.set("seq", codec::Json::Number(newest.to_double(), Option::None))
+    m.set("ts", codec::Json::String("oa\{newest}"))
+    m.set("createdAt", codec::Json::Number(a.now, Option::None))
+    a.extra.push((codec::Json::Object(m), told))
   }
   a.rev.set(a.rev.get() + 1)
 }
@@ -889,12 +889,12 @@ fn oa_case2(laters? : Array[OaLater], which? : OaWhich) -> Unit {
 /// The long chat's value with every tenth message from the 3rd holding the fixture's pictures (its message 5's) and
 /// every tenth from the 7th the fixture's agent's long answer (its message 3's words), its agents at work where
 /// `working`.
-fn oa_long_value(v : collections::OrderedMap[String, mbt_compat::MbtJson], tpl : Array[mbt_compat::MbtJson], working : Bool) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+fn oa_long_value(v : collections::OrderedMap[String, codec::Json], tpl : Array[codec::Json], working : Bool) -> collections::OrderedMap[String, codec::Json] {
   let pics = collections::arr_iter(tpl).find_first(fn(m) { settings::number(Some(m), "seq").to_int() == 5 })
   let long = collections::arr_iter(tpl).find_first(fn(m) { settings::number(Some(m), "seq").to_int() == 3 })
   let out = v.copy()
-  out.set("messages", mbt_compat::MbtJson::Array(collections::arr_map(settings::items(Some(mbt_compat::MbtJson::Object(v)), "messages"), fn(j) {
-    guard j is mbt_compat::MbtJson::Object(was) else { return j }
+  out.set("messages", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(v)), "messages"), fn(j) {
+    guard j is codec::Json::Object(was) else { return j }
     let n = settings::number(Some(j), "seq").to_int()
     let m = was.copy()
     match (n % 10, pics, long) {
@@ -912,15 +912,15 @@ fn oa_long_value(v : collections::OrderedMap[String, mbt_compat::MbtJson], tpl :
       } }
       _ => ()
     }
-    mbt_compat::MbtJson::Object(m)
+    codec::Json::Object(m)
   })))
   if working {
-    out.set("agents", mbt_compat::MbtJson::Array(collections::arr_map(settings::items(Some(mbt_compat::MbtJson::Object(v)), "agents"), fn(a) {
-      guard a is mbt_compat::MbtJson::Object(m) else { return a }
+    out.set("agents", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(v)), "agents"), fn(a) {
+      guard a is codec::Json::Object(m) else { return a }
       let m = m.copy()
-      m.set("status", mbt_compat::MbtJson::String("running"))
-      m.set("since", mbt_compat::MbtJson::Number(1.0e9, Option::None))
-      mbt_compat::MbtJson::Object(m)
+      m.set("status", codec::Json::String("running"))
+      m.set("since", codec::Json::Number(1.0e9, Option::None))
+      codec::Json::Object(m)
     })))
   }
   out
@@ -935,12 +935,12 @@ fn oa_long(l : LongChat, working : Bool, ms : Double, held : Array[(Double, () -
   let long = long_source(l)
   let tpl = settings::items(signals::untracked(fn() { base.topic("chat", sfbase::chat_params(oa_c1)).get().snapshot().value }), "messages")
   { let __mbt_su_b_6 : sfbase::Source = long; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "chat" && collections::ordered_map_get_mapkey(params, "session") != Some(mbt_compat::MbtJson::String("s-c1")) {
+    if name == "chat" && collections::ordered_map_get_mapkey(params, "session") != Some(codec::Json::String("s-c1")) {
       return (base.topic_read)(name, params)
     }
     let got = (long.topic_read)(name, params)
-    guard name == "chat" && got.value is Some(mbt_compat::MbtJson::Object(v)) else { return got }
-    { let __mbt_su_b_7 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(oa_long_value(v, tpl, working))), error: __mbt_su_b_7.error, version: __mbt_su_b_7.version } }
+    guard name == "chat" && got.value is Some(codec::Json::Object(v)) else { return got }
+    { let __mbt_su_b_7 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(oa_long_value(v, tpl, working))), error: __mbt_su_b_7.error, version: __mbt_su_b_7.version } }
   }, topic_key: __mbt_su_b_6.topic_key, topic_keyed: __mbt_su_b_6.topic_keyed, topic_scope: __mbt_su_b_6.topic_scope, topic_alive: __mbt_su_b_6.topic_alive, topic_lease_own: __mbt_su_b_6.topic_lease_own, waits: __mbt_su_b_6.waits, generation: __mbt_su_b_6.generation, call: fn(name, params, done) {
     if name == "chat.older" || name == "chat.newer" {
       held.push((now() + ms, fn() { (long.call)(name, params, done) }))

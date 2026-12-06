@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "core"
 import "halt"
-import "mbt_compat"
 import "sfapp"
 import "sfapptest"
 import "sfbase"
@@ -143,7 +143,7 @@ fn home_again_measure(t : ui::Tester, name : String, act : () -> Unit, span? : D
 
 ///|
 /// A message of the core's for way `at` of `c` posted as the core's are, taken between frames (the sweep's way).
-fn home_again_post(t : ui::Tester, c : sfrealsize::RealSizeChanging, at : Int, message : mbt_compat::MbtJson) -> Unit {
+fn home_again_post(t : ui::Tester, c : sfrealsize::RealSizeChanging, at : Int, message : codec::Json) -> Unit {
   home_again_due.push(fn() { c.put(at, message) })
   t.post(home_again_channel, "{}")
 }
@@ -152,11 +152,11 @@ fn home_again_post(t : ui::Tester, c : sfrealsize::RealSizeChanging, at : Int, m
 /// The way `name` (real_size_way's) of workspace `scope` among what `c` holds.
 fn home_again_way(c : sfrealsize::RealSizeChanging, name : String, scope_ : String) -> Int {
   for i, way in c.ways() {
-    if sfrealsize::real_size_way(way.0, way.1) == name && collections::ordered_map_get_mapkey(way.1, "scope") == Some(mbt_compat::MbtJson::String(scope_)) {
+    if sfrealsize::real_size_way(way.0, way.1) == name && collections::ordered_map_get_mapkey(way.1, "scope") == Some(codec::Json::String(scope_)) {
       return i
     }
   }
-  let all = collections::arr_map(c.ways(), fn(w) { sfrealsize::real_size_way(w.0, w.1) + " " + mbt_compat::MbtJson::Object(w.1).stringify() })
+  let all = collections::arr_map(c.ways(), fn(w) { sfrealsize::real_size_way(w.0, w.1) + " " + codec::Json::Object(w.1).stringify() })
   halt::saying("home-again: no way \{name} of \{scope_} among \{all.join(", ")}", loc="src/sfapp_realsize/home_again_test.mbt:157:3-157:81@stillfail")
 }
 
@@ -258,35 +258,35 @@ test "home again: the whole chats value arriving again at rest, the same and wit
     let asked = c.ways()[at].1
     let whole = collections::opt_unwrap(sfrealsize::real_size_value("chats", asked))
     // (as a device has it: the core's words parsed anew, every object another with the same in it)
-    let anew = fn() { match mbt_compat::mbt_json_parse(whole.stringify()) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => whole } }
+    let anew = fn() { match codec::parse_json(whole.stringify()) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => whole } }
     home_again_measure(t, "\{tag} chats whole, the same", fn() {
-      home_again_post(t, c, at, mbt_compat::MbtJson::Object(({ let __mbt_pairs_258_46 : Array[(String, mbt_compat::MbtJson)] = [("value", anew())]; collections::ordered_map_from_array(__mbt_pairs_258_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_258_46 : Array[(String, codec::Json)] = [("value", anew())]; collections::ordered_map_from_array(__mbt_pairs_258_46) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     // (the pinned day's second row, in view: its title, the keys and order as they were)
-    let ops = match mbt_compat::mbt_json_parse((
+    let ops = match codec::parse_json((
       #|[{"path":["days"],"key":["daysAgo"],"patch":-1,"ops":[{"path":["items"],"key":["station","id"],"patch":["ws1/st2","k-willow-3"],"ops":[{"path":["title"],"set":"换了一个标题：升级测试都过了"}]}]}]
-    )) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => mbt_compat::MbtJson::Array([]) }
+    )) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => codec::Json::Array([]) }
     let changed = match ops {
-      mbt_compat::MbtJson::Array(o) => core::apply_delta(anew(), o)
+      codec::Json::Array(o) => core::apply_delta(anew(), o)
       _ => anew()
     }
     home_again_measure(t, "\{tag} chats whole, a row's words", fn() {
-      home_again_post(t, c, at, mbt_compat::MbtJson::Object(({ let __mbt_pairs_271_46 : Array[(String, mbt_compat::MbtJson)] = [("value", changed)]; collections::ordered_map_from_array(__mbt_pairs_271_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_271_46 : Array[(String, codec::Json)] = [("value", changed)]; collections::ordered_map_from_array(__mbt_pairs_271_46) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     home_again_measure(t, "\{tag} chats whole, the same again", fn() {
-      home_again_post(t, c, at, mbt_compat::MbtJson::Object(({ let __mbt_pairs_275_46 : Array[(String, mbt_compat::MbtJson)] = [("value", anew())]; collections::ordered_map_from_array(__mbt_pairs_275_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_275_46 : Array[(String, codec::Json)] = [("value", anew())]; collections::ordered_map_from_array(__mbt_pairs_275_46) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     // (the list in its bones, as it is before the core has said it (a workspace or a filter come to before it is
     // answered), then the value whole: its rows in the bones' place)
     home_again_measure(t, "\{tag} chats none (bones)", fn() {
-      home_again_post(t, c, at, mbt_compat::MbtJson::Object(({ let __mbt_pairs_281_46 : Array[(String, mbt_compat::MbtJson)] = [("value", mbt_compat::MbtJson::Null)]; collections::ordered_map_from_array(__mbt_pairs_281_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_281_46 : Array[(String, codec::Json)] = [("value", codec::Json::Null)]; collections::ordered_map_from_array(__mbt_pairs_281_46) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     home_again_measure(t, "\{tag} chats whole after bones", fn() {
-      home_again_post(t, c, at, mbt_compat::MbtJson::Object(({ let __mbt_pairs_285_46 : Array[(String, mbt_compat::MbtJson)] = [("value", anew())]; collections::ordered_map_from_array(__mbt_pairs_285_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_285_46 : Array[(String, codec::Json)] = [("value", anew())]; collections::ordered_map_from_array(__mbt_pairs_285_46) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     // (the gate's own: the core's rig's message in the chat, a delta on a row in place)
@@ -303,12 +303,12 @@ test "home again: the whole chats value arriving again at rest, the same and wit
 ///|
 /// A message in `id` of station `st` (fixture names), its row taken to the top of today's day, before `before`: the
 /// keyed ops the core sends a device for it (a move and a patch, collections.ts `applyKeyed`).
-fn home_again_moved(st : String, id : String, before : (String, String)) -> mbt_compat::MbtJson {
-  let row = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(st), mbt_compat::MbtJson::String(id)])
-  let ahead = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(before.0), mbt_compat::MbtJson::String(before.1)])
-  let key = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("station"), mbt_compat::MbtJson::String("id")])
-  let items = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("items")])
-  mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_308_18 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("days")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("daysAgo")])), ("patch", mbt_compat::MbtJson::Number(0.0, Option::None)), ("ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_313_22 : Array[(String, mbt_compat::MbtJson)] = [("path", items), ("key", key), ("move", row), ("before", ahead)]; collections::ordered_map_from_array(__mbt_pairs_313_22) })), mbt_compat::MbtJson::Object(({ let __mbt_pairs_314_22 : Array[(String, mbt_compat::MbtJson)] = [("path", items), ("key", key), ("patch", row), ("ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_319_26 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("last"), mbt_compat::MbtJson::String("preview")])), ("set", mbt_compat::MbtJson::String("好的，已经合进去了。"))]; collections::ordered_map_from_array(__mbt_pairs_319_26) })), mbt_compat::MbtJson::Object(({ let __mbt_pairs_320_26 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("last"), mbt_compat::MbtJson::String("seq")])), ("set", mbt_compat::MbtJson::Number(9001.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_320_26) }))]))]; collections::ordered_map_from_array(__mbt_pairs_314_22) }))]))]; collections::ordered_map_from_array(__mbt_pairs_308_18) }))])
+fn home_again_moved(st : String, id : String, before : (String, String)) -> codec::Json {
+  let row = codec::Json::Array([codec::Json::String(st), codec::Json::String(id)])
+  let ahead = codec::Json::Array([codec::Json::String(before.0), codec::Json::String(before.1)])
+  let key = codec::Json::Array([codec::Json::String("station"), codec::Json::String("id")])
+  let items = codec::Json::Array([codec::Json::String("items")])
+  codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_308_18 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("days")])), ("key", codec::Json::Array([codec::Json::String("daysAgo")])), ("patch", codec::Json::Number(0.0, Option::None)), ("ops", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_313_22 : Array[(String, codec::Json)] = [("path", items), ("key", key), ("move", row), ("before", ahead)]; collections::ordered_map_from_array(__mbt_pairs_313_22) })), codec::Json::Object(({ let __mbt_pairs_314_22 : Array[(String, codec::Json)] = [("path", items), ("key", key), ("patch", row), ("ops", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_319_26 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("last"), codec::Json::String("preview")])), ("set", codec::Json::String("好的，已经合进去了。"))]; collections::ordered_map_from_array(__mbt_pairs_319_26) })), codec::Json::Object(({ let __mbt_pairs_320_26 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("last"), codec::Json::String("seq")])), ("set", codec::Json::Number(9001.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_320_26) }))]))]; collections::ordered_map_from_array(__mbt_pairs_314_22) }))]))]; collections::ordered_map_from_array(__mbt_pairs_308_18) }))])
 }
 
 ///|

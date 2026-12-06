@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -26,10 +26,10 @@ fn over_source(answered : signals::Signal[Bool], also? : Array[(sfbase::ChatRef,
   let base = sffixture::fixture("chat")
   let held : collections::OrderedMap[String, signals::Signal[Bool]] = collections::ordered_map_new()
   for a in ({ let __mbt_sp_1 = []; __mbt_sp_1.push((over_chat, answered)); for __mbt_spe_2 in also { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 }) {
-    held.set(mbt_compat::MbtJson::Object(sfbase::chat_params(a.0)).stringify(), a.1)
+    held.set(codec::Json::Object(sfbase::chat_params(a.0)).stringify(), a.1)
   }
   { let __mbt_su_b_3 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "chat" && collections::opt_map(collections::ordered_map_get_mapkey(held, mbt_compat::MbtJson::Object(params).stringify()), fn(a) { !a.get() }).unwrap_or(false) {
+    if name == "chat" && collections::opt_map(collections::ordered_map_get_mapkey(held, codec::Json::Object(params).stringify()), fn(a) { !a.get() }).unwrap_or(false) {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     base.topic(name, params).get().snapshot()

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "utf16"
 
 ///|
@@ -20,19 +20,19 @@ import "utf16"
 ///|
 /// As the app's kept answers (apps/mbui/src/sfkept/answer.mbt) answer `markdown` and `reader.book`; one not kept here, or
 /// another of the core's pure calls, is said on the output (`kept-answers-ask`, scripts/check.sh) and an error.
-fn kept_wb_answer(name : String, params : mbt_compat::MbtJson, bytes : Option[Bytes]) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]] {
-  let param = fn(k : String) -> Option[mbt_compat::MbtJson] {
+fn kept_wb_answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
+  let param = fn(k : String) -> Option[codec::Json] {
     match params {
-      mbt_compat::MbtJson::Object(m) => collections::ordered_map_get_mapkey(m, k)
+      codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, k)
       _ => Option::None
     }
   }
-  let flag = fn(k : String) { param(k) is Some(mbt_compat::MbtJson::True) }
-  let not_kept = fn(ask : mbt_compat::MbtJson) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]] {
+  let flag = fn(k : String) { param(k) is Some(codec::Json::True) }
+  let not_kept = fn(ask : codec::Json) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
     halt::println(("kept-answers-ask " + ask.stringify()).to_string())
-    Some(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_kept")), ("message", mbt_compat::MbtJson::String("the core's answer to \{name} is not kept: libs/ui/AGENTS.md"))]))))
+    Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_kept")), ("message", codec::Json::String("the core's answer to \{name} is not kept: libs/ui/AGENTS.md"))]))))
   }
-  let kept = fn(call : String, key : String) -> Option[mbt_compat::MbtJson] {
+  let kept = fn(call : String, key : String) -> Option[codec::Json] {
     match collections::ordered_map_get_mapkey(kept_wb_table, call) {
       Some(m) => collections::ordered_map_get_mapkey(m, key)
       Option::None => Option::None
@@ -41,12 +41,12 @@ fn kept_wb_answer(name : String, params : mbt_compat::MbtJson, bytes : Option[By
   match name {
     "markdown" => {
       let text = match param("text") {
-        Some(mbt_compat::MbtJson::String(s)) => s
+        Some(codec::Json::String(s)) => s
         _ => ""
       }
       match kept("markdown", text) {
-        Some(md) => Some(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("md", md)])), Option::None)))
-        Option::None => not_kept(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("markdown")), ("text", mbt_compat::MbtJson::String(text))])))
+        Some(md) => Some(Ok((codec::Json::Object(collections::ordered_map_from_array([("md", md)])), Option::None)))
+        Option::None => not_kept(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("markdown")), ("text", codec::Json::String(text))])))
       }
     }
     "reader.book" => {
@@ -58,30 +58,30 @@ fn kept_wb_answer(name : String, params : mbt_compat::MbtJson, bytes : Option[By
       let markdown = flag("markdown")
       let key = (if markdown { "md" } else { "txt" }) + "\u{1}" + text
       match kept("reader.book", key) {
-        Some(mbt_compat::MbtJson::Object(entry)) => {
+        Some(codec::Json::Object(entry)) => {
           let id = kept_wb_books.length() + 1
           kept_wb_books.set(id, key)
-          let out : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-          if collections::ordered_map_get_mapkey(entry, "answer") is Some(mbt_compat::MbtJson::Object(a)) {
+          let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+          if collections::ordered_map_get_mapkey(entry, "answer") is Some(codec::Json::Object(a)) {
             { let it = collections::ordered_map_iter_lazy(a); while true { match (it.next)() { Some((k, v)) => {
               if k != "md" || flag("tree") {
                 out.set(k, v)
               }
             }, None => break } } }
           }
-          out.set("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None))
+          out.set("id", codec::Json::Number(id.to_double(), Option::None))
           if flag("withText") {
             out.set("text", match collections::ordered_map_get_mapkey(entry, "text") {
-              Some(mbt_compat::MbtJson::String(t)) => mbt_compat::MbtJson::String(t)
-              _ => mbt_compat::MbtJson::String(text)
+              Some(codec::Json::String(t)) => codec::Json::String(t)
+              _ => codec::Json::String(text)
             })
           }
-          Some(Ok((mbt_compat::MbtJson::Object(out), Option::None)))
+          Some(Ok((codec::Json::Object(out), Option::None)))
         }
-        _ => not_kept(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("reader.book")), ("markdown", (if markdown { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("text", mbt_compat::MbtJson::String(text))])))
+        _ => not_kept(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("reader.book")), ("markdown", (if markdown { codec::Json::True } else { codec::Json::False })), ("text", codec::Json::String(text))])))
       }
     }
-    "code.ink" | "reader.text" | "reader.search" | "ref.words" => not_kept(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("params", params)])))
+    "code.ink" | "reader.text" | "reader.search" | "ref.words" => not_kept(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params)])))
     _ => Option::None
   }
 }

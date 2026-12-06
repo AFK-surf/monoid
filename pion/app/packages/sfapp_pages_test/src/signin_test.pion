@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfapptest"
 
@@ -19,7 +19,7 @@ test "a sign-in's card: on screen where there is no password manager here, a cod
   let self = sfapptest::named(calls, "signin.self")
   { let __mbt_aa_3 = self.length(); let __mbt_aa_4 = 1; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at signin_test.mbt:15") } }
   { let __mbt_aa_5 = settings::text(Some(self[0].params), "id"); let __mbt_aa_6 = "g-1"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at signin_test.mbt:16") } }
-  { let __mbt_aa_7 = collections::ordered_map_get_mapkey(collections::opt_unwrap((if self[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_8 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at signin_test.mbt:17") } }
+  { let __mbt_aa_7 = collections::ordered_map_get_mapkey(collections::opt_unwrap((if self[0].params is codec::Json::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_8 = Some(codec::Json::False); if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at signin_test.mbt:17") } }
   // the page asks a code: typed on the card, 继续 sends it alone
   let calls : Array[sfapptest::Made] = []
   let t = sfapptest::cards_core(calls, mode="chat-signin-code", loc="src/sfapp_pages_test/signin_test.mbt:20:11-20:53@stillfail")
@@ -33,7 +33,7 @@ test "a sign-in's card: on screen where there is no password manager here, a cod
   t.draw()
   let fill = sfapptest::named(calls, "signin.fill")
   { let __mbt_aa_10 = fill.length(); let __mbt_aa_11 = 1; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at signin_test.mbt:30") } }
-  { let __mbt_aa_12 = collections::ordered_map_get_mapkey(collections::opt_unwrap((if fill[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "login"); let __mbt_aa_13 = Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_31_113 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String("123456"))]; collections::ordered_map_from_array(__mbt_pairs_31_113) }))); if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at signin_test.mbt:31") } }
+  { let __mbt_aa_12 = collections::ordered_map_get_mapkey(collections::opt_unwrap((if fill[0].params is codec::Json::Object(o) { Some(o) } else { None })), "login"); let __mbt_aa_13 = Some(codec::Json::Object(({ let __mbt_pairs_31_113 : Array[(String, codec::Json)] = [("code", codec::Json::String("123456"))]; collections::ordered_map_from_array(__mbt_pairs_31_113) }))); if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at signin_test.mbt:31") } }
   // a captcha: the screen a tap away, 我已登录 once done there
   let calls : Array[sfapptest::Made] = []
   let t = sfapptest::cards_core(calls, mode="chat-signin-person", loc="src/sfapp_pages_test/signin_test.mbt:34:11-34:55@stillfail")
@@ -42,7 +42,7 @@ test "a sign-in's card: on screen where there is no password manager here, a cod
   t.draw()
   let self = sfapptest::named(calls, "signin.self")
   { let __mbt_aa_15 = self.length(); let __mbt_aa_16 = 1; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at signin_test.mbt:39") } }
-  { let __mbt_aa_17 = collections::ordered_map_get_mapkey(collections::opt_unwrap((if self[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_18 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at signin_test.mbt:40") } }
+  { let __mbt_aa_17 = collections::ordered_map_get_mapkey(collections::opt_unwrap((if self[0].params is codec::Json::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_18 = Some(codec::Json::True); if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at signin_test.mbt:40") } }
 }
 
 ///|
@@ -74,7 +74,7 @@ test "1Password slow to answer: the card says it is asked, and the screen is the
   t.draw()
   let self = sfapptest::named(calls, "signin.self")
   { let __mbt_aa_29 = self.length(); let __mbt_aa_30 = 1; if !(__mbt_aa_29 == __mbt_aa_30) { panic("assert_eq failed at signin_test.mbt:71") } }
-  { let __mbt_aa_31 = collections::ordered_map_get_mapkey(collections::opt_unwrap((if self[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_32 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at signin_test.mbt:72") } }
+  { let __mbt_aa_31 = collections::ordered_map_get_mapkey(collections::opt_unwrap((if self[0].params is codec::Json::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_32 = Some(codec::Json::False); if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at signin_test.mbt:72") } }
   // (1Password let go of: what it would have said no more taken)
   { let __mbt_aa_33 = t.find("正在问 1Password…") is Option::None; if !(__mbt_aa_33) { panic("assertion failed at signin_test.mbt:74: expected true") } }
 }

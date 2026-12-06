@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfapp"
 import "sfapptest"
 import "sfbase"
@@ -73,9 +73,9 @@ fn jobs_tester() -> ui::Tester {
           Some(.Object(v)) => v.copy()
           _ => collections::ordered_map_new()
         }
-        view.set("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("chats"), mbt_compat::MbtJson::String("files")]))])))])))
-        p.set("railView", mbt_compat::MbtJson::Object(view))
-        { let __mbt_su_b_7 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(p)), error: __mbt_su_b_7.error, version: __mbt_su_b_7.version } }
+        view.set("by", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("chats"), codec::Json::String("files")]))])))])))
+        p.set("railView", codec::Json::Object(view))
+        { let __mbt_su_b_7 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(p)), error: __mbt_su_b_7.error, version: __mbt_su_b_7.version } }
       }
       _ => got
     }

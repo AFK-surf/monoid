@@ -1,10 +1,10 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "utf16"
 
 ///|
 test "what a value weighs is its JSON's bytes; its heaviest paths, a list's items as one, with what is under each" {
-  let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("u1"))]))), ("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("今天")), ("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("a")), ("people", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Lina"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("小王"))]))]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("b")), ("people", mbt_compat::MbtJson::Array([]))]))]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("昨天")), ("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c")), ("people", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Lina"))]))]))]))]))]))]))]))
+  let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("me", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("u1"))]))), ("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("a")), ("people", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Lina"))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("小王"))]))]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("b")), ("people", codec::Json::Array([]))]))]))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("昨天")), ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c")), ("people", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Lina"))]))]))]))]))]))]))]))
   let (n, paths) = weights(v)
   // (as its text is long in UTF-8)
   let text = v.stringify()
@@ -33,7 +33,7 @@ test "what a value weighs is its JSON's bytes; its heaviest paths, a list's item
 
 ///|
 test "weights: a key that is no field's name is one of a map's, never said" {
-  let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("byStation", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws-1/a1b2", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Maple")), ("running", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("ws-1/c3d4", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Willow")), ("running", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))]))), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("lastActiveAt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ago", mbt_compat::MbtJson::String("3 分钟前"))])))])))]))
+  let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("byStation", codec::Json::Object(collections::ordered_map_from_array([("ws-1/a1b2", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Maple")), ("running", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("ws-1/c3d4", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Willow")), ("running", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))]))), ("time", codec::Json::Object(collections::ordered_map_from_array([("lastActiveAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String("3 分钟前"))])))])))]))
   let (_, paths) = weights(v)
   let names = collections::arr_map(paths, fn(p) { p.0 })
   { let __mbt_aa_14 = names.contains("byStation{}"); if !(__mbt_aa_14) { panic("assertion failed at weights_test.mbt:44: expected true") } }
@@ -44,7 +44,7 @@ test "weights: a key that is no field's name is one of a map's, never said" {
 
 ///|
 test "weights: no deeper than four fields" {
-  let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("a", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("b", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("c", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("d", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("e", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("f", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])))])))])))])))]))
+  let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("a", codec::Json::Object(collections::ordered_map_from_array([("b", codec::Json::Object(collections::ordered_map_from_array([("c", codec::Json::Object(collections::ordered_map_from_array([("d", codec::Json::Object(collections::ordered_map_from_array([("e", codec::Json::Object(collections::ordered_map_from_array([("f", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])))])))])))])))]))
   { let __mbt_aa_18 = collections::arr_map(weights(v).1, fn(p) { p.0 }); let __mbt_aa_19 = ["a", "a.b", "a.b.c", "a.b.c.d"]; if !(__mbt_aa_18 == __mbt_aa_19) { panic("assert_eq failed at weights_test.mbt:53") } }
 }
 
@@ -55,7 +55,7 @@ test "weights: exact UTF-8 byte count across 1/2/3/4-byte chars and long strings
     sb.write_string("aé中🚀")
   }
   let body = sb.to_string()
-  let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("café 日本語 🎉")), ("body", mbt_compat::MbtJson::String(body)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x419D6F3454000000UL.reinterpret_as_int64()), Option::None)), ("ratio", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None))]))
+  let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("café 日本語 🎉")), ("body", codec::Json::String(body)), ("count", codec::Json::Number(Double::from_bits(0x419D6F3454000000UL.reinterpret_as_int64()), Option::None)), ("ratio", codec::Json::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None))]))
   let (n, paths) = weights(v)
   let text = v.stringify()
   let mut bytes = 0

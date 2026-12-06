@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -13,7 +13,7 @@ import "utf16"
 ///|
 /// The video of these tests: 1280 × 720, 42 s long, its station's still video/still.png.
 fn video_one() -> sfbase::Attachment {
-  sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("clip.mp4")), ("path", mbt_compat::MbtJson::String("/w/uploads/clip.mp4")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4150059000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("ag")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None)), ("duration", mbt_compat::MbtJson::Number(Double::from_bits(0x40E4820000000000UL.reinterpret_as_int64()), Option::None))])))
+  sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("clip.mp4")), ("path", codec::Json::String("/w/uploads/clip.mp4")), ("size", codec::Json::Number(Double::from_bits(0x4150059000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("ag")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None)), ("duration", codec::Json::Number(Double::from_bits(0x40E4820000000000UL.reinterpret_as_int64()), Option::None))])))
 }
 
 ///|
@@ -32,7 +32,7 @@ fn video_box() -> (Double, Double) {
 
 ///|
 /// The video in a column 390 wide, the core saying what it brings once let go in `keeping`; what is presented drawn.
-fn video_tester(keeping : Array[mbt_compat::MbtJson], platform? : Int, video? : sfbase::Attachment, still? : (String, Int, Int)) -> ui::Tester {
+fn video_tester(keeping : Array[codec::Json], platform? : Int, video? : sfbase::Attachment, still? : (String, Int, Int)) -> ui::Tester {
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
   let video = match video { Some(__mbt_v) => __mbt_v, None => video_one() }
   let still = match still { Some(__mbt_v) => __mbt_v, None => ("video/still.png", 1280, 720) }
@@ -78,7 +78,7 @@ test "a message's video: its still on black in its box, its capsule saying how l
 ///|
 test "a message's video whose size was not sent: its still covering the unknown box in its own proportions, never stretched to it" {
   // (an agent's screen recording, upright, sent with no size: its station's still 295 × 640 in the 240 × 160 box)
-  let video = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("rec.mp4")), ("path", mbt_compat::MbtJson::String("/w/uploads/rec.mp4")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4150059000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("ag")), ("duration", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))])))
+  let video = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("rec.mp4")), ("path", codec::Json::String("/w/uploads/rec.mp4")), ("size", codec::Json::Number(Double::from_bits(0x4150059000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("ag")), ("duration", codec::Json::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))])))
   let t = video_tester([], video=video, still=("video/tall.png", 295, 640))
   t.run_for(ui::move_most_ms)
   let pic = t.drawn_images()
@@ -93,7 +93,7 @@ test "a message's video whose size was not sent: its still covering the unknown 
 
 ///|
 test "a message's video right clicked or held: 加载 where nothing brings it, 停止加载 while the core brings it" {
-  let cases : Array[Array[mbt_compat::MbtJson]] = [[], [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("k1")), ("station", mbt_compat::MbtJson::String("st")), ("key", mbt_compat::MbtJson::String("ag")), ("name", mbt_compat::MbtJson::String("clip.mp4")), ("progress", mbt_compat::MbtJson::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None))]))]]
+  let cases : Array[Array[codec::Json]] = [[], [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("k1")), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String("clip.mp4")), ("progress", codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None))]))]]
   for keeping in cases {
     for platform in [0, 2] {
       sf::presenters_reset()
@@ -139,7 +139,7 @@ test "a message's video as the pointer rests on it: its name in no tip while wha
 ///|
 test "a message's video sent from here: its still decoded again for its box as its size is told, not kept at the unknown box's" {
   // (sent from here: no size yet, the unknown box; then the core's row takes it over saying its size)
-  let unsized = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("clip.mp4")), ("path", mbt_compat::MbtJson::String("/w/uploads/clip.mp4")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4150059000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("ag")), ("duration", mbt_compat::MbtJson::Number(Double::from_bits(0x40E4820000000000UL.reinterpret_as_int64()), Option::None))])))
+  let unsized = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("clip.mp4")), ("path", codec::Json::String("/w/uploads/clip.mp4")), ("size", codec::Json::Number(Double::from_bits(0x4150059000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("ag")), ("duration", codec::Json::Number(Double::from_bits(0x40E4820000000000UL.reinterpret_as_int64()), Option::None))])))
   let src : sfbase::Source = { let __mbt_su_b_29 : sfbase::Source = files_src(); sfbase::Source::{ topic_read: __mbt_su_b_29.topic_read, topic_key: __mbt_su_b_29.topic_key, topic_keyed: __mbt_su_b_29.topic_keyed, topic_scope: __mbt_su_b_29.topic_scope, topic_alive: __mbt_su_b_29.topic_alive, topic_lease_own: __mbt_su_b_29.topic_lease_own, waits: __mbt_su_b_29.waits, generation: __mbt_su_b_29.generation, call: __mbt_su_b_29.call, call_bytes: __mbt_su_b_29.call_bytes, read_bytes: __mbt_su_b_29.read_bytes, read_going: __mbt_su_b_29.read_going, stream: __mbt_su_b_29.stream, cancel: __mbt_su_b_29.cancel, sign_in: __mbt_su_b_29.sign_in, signing_in: __mbt_su_b_29.signing_in, sign_in_step: __mbt_su_b_29.sign_in_step, picture: __mbt_su_b_29.picture, picture_waits: __mbt_su_b_29.picture_waits, fatal: __mbt_su_b_29.fatal, file: __mbt_su_b_29.file, poster: fn(_, _, _) { "video/still.png" }, draft_picture: __mbt_su_b_29.draft_picture, images: __mbt_su_b_29.images, now: __mbt_su_b_29.now, leave: __mbt_su_b_29.leave, release: __mbt_su_b_29.release, refresh: __mbt_su_b_29.refresh, read_only: __mbt_su_b_29.read_only, reads_ahead: __mbt_su_b_29.reads_ahead, asks_devices: __mbt_su_b_29.asks_devices, asks_outline: __mbt_su_b_29.asks_outline, switches_ahead: __mbt_su_b_29.switches_ahead, asks_station_updates: __mbt_su_b_29.asks_station_updates, asks_station_move: __mbt_su_b_29.asks_station_move, asks_station_workspaces: __mbt_su_b_29.asks_station_workspaces, asks_terminals: __mbt_su_b_29.asks_terminals, asks_agent_rates: __mbt_su_b_29.asks_agent_rates, swr_views: __mbt_su_b_29.swr_views, gates_opens: __mbt_su_b_29.gates_opens } }
   let list : signals::Signal[Array[sfbase::Attachment]] = signals::signal([unsized])
   let t = ui::Tester::new(fn(c) {
@@ -186,19 +186,19 @@ test "held portrait video sent before core header probe completes keeps steady b
   ui::image_decode_ahead(still_key, sf::waiting_tile_side)
   t.run_for(ui::move_most_ms)
   let mk = fn(path : String, upload : String, w : Double, h : Double) -> sfbase::Attachment {
-    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([
-      ("name", mbt_compat::MbtJson::String("Record.mp4")),
-      ("path", mbt_compat::MbtJson::String(path)),
-      ("size", mbt_compat::MbtJson::Number(17825792.0, Option::None)),
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("name", codec::Json::String("Record.mp4")),
+      ("path", codec::Json::String(path)),
+      ("size", codec::Json::Number(17825792.0, Option::None)),
     ])
     if upload != "" {
-      m.set("upload", mbt_compat::MbtJson::String(upload))
+      m.set("upload", codec::Json::String(upload))
     }
     if w > 0.0 && h > 0.0 {
-      m.set("width", mbt_compat::MbtJson::Number(w, Option::None))
-      m.set("height", mbt_compat::MbtJson::Number(h, Option::None))
+      m.set("width", codec::Json::Number(w, Option::None))
+      m.set("height", codec::Json::Number(h, Option::None))
     }
-    sfbase::attachment_of(mbt_compat::MbtJson::Object(m))
+    sfbase::attachment_of(codec::Json::Object(m))
   }
   let play_label = sf::t("web-main.file.play", args=[("name", "Record.mp4")])
   let check_box = fn(stage : String) {

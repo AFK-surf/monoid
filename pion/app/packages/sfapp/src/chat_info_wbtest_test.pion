@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -20,10 +20,10 @@ fn bar_chat(calls : Array[Made], mode? : String, over? : (String, sfbase::Topic)
 
   new_run()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
-    done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
-  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) { over(name, base.topic(name, params).get().snapshot()) }; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, topic_read: __mbt_su_f_3 } }
+    done(Ok(codec::Json::Object(collections::ordered_map_new())))
+  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) { over(name, base.topic(name, params).get().snapshot()) }; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, topic_read: __mbt_su_f_3 } }
   open_fixture_over(mode, src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_info_wbtest.mbt:19:11-19:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -38,8 +38,8 @@ fn renaming(title : String, stage? : String, error? : String) -> (String, sfbase
 
   fn(name, tp) {
     guard name == "doing" else { return tp }
-    let d : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("chat.rename")), ("stage", mbt_compat::MbtJson::String(stage)), ("error", mbt_compat::MbtJson::String(error)), ("params", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c1")), ("title", mbt_compat::MbtJson::String(title))])))]))
-    { let __mbt_su_b_4 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([d]))]))), error: __mbt_su_b_4.error, version: __mbt_su_b_4.version } }
+    let d : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("chat.rename")), ("stage", codec::Json::String(stage)), ("error", codec::Json::String(error)), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1")), ("title", codec::Json::String(title))])))]))
+    { let __mbt_su_b_4 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([d]))]))), error: __mbt_su_b_4.error, version: __mbt_su_b_4.version } }
   }
 }
 
@@ -146,16 +146,16 @@ test "大屏: a service chosen in the chat's services' popover opens 任务 besi
 
 ///|
 test "大屏: the chat's bar shows five of its people at most, +n for the rest; its info says how many take part" {
-  let people : Array[mbt_compat::MbtJson] = []
+  let people : Array[codec::Json] = []
   for i in 0..<7 {
-    people.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p\{i}")), ("shown", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("成员\{i}")), ("display", mbt_compat::MbtJson::String("成员\{i}"))])))])))
+    people.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p\{i}")), ("shown", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("成员\{i}")), ("display", codec::Json::String("成员\{i}"))])))])))
   }
   let calls : Array[Made] = []
   let t = bar_chat(calls, over=fn(name, tp) {
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let o = m.copy()
-    o.set("people", mbt_compat::MbtJson::Array(people))
-    { let __mbt_su_b_40 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_40.error, version: __mbt_su_b_40.version } }
+    o.set("people", codec::Json::Array(people))
+    { let __mbt_su_b_40 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_40.error, version: __mbt_su_b_40.version } }
   })
   { let __mbt_aa_41 = t.find("+2") is Some(_); let __mbt_aa_42 : String = "\{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_41) { panic("assertion failed at chat_info_wbtest.mbt:153: " + __mbt_aa_42) } }
   t.click(.Button, label="对话信息")

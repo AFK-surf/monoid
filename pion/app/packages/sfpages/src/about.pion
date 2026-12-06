@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -64,7 +64,7 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
     }, loc="src/sfpages/about.mbt:58:5-60:7@stillfail")
     |> ignore
   }
-  let station = fn() { Some(match mbt_compat::mbt_json_parse(host.get()) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => mbt_compat::MbtJson::Null }) }
+  let station = fn() { Some(match codec::parse_json(host.get()) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => codec::Json::Null }) }
   // (what is said of what the pointer rests on, its station's row's: drawn over the page in its own node, station_node's)
   let tips = sf::TipLayer::new(fn() { Some(v) })
   // (its blocks: the version's; this machine's station's where there is one (its data); the statistics' where the
@@ -244,7 +244,7 @@ fn version_rows_node(g : view::View, core : settings::Core, active_token : () ->
 
 ///|
 /// Authoritative station address parsed from live `local_station` JSON (`""` if uninstalled, removed, rig, or absent).
-fn host_station_address(v : Option[mbt_compat::MbtJson]) -> String {
+fn host_station_address(v : Option[codec::Json]) -> String {
   let ws = settings::field(v, "workspace")
   let gone = settings::flag(v, "uninstalled") || settings::flag(ws, "removed") || settings::flag(ws, "rig")
   if !gone && settings::text(ws, "id") != "" && settings::text(ws, "station") != "" {
@@ -259,7 +259,7 @@ fn host_station_address(v : Option[mbt_compat::MbtJson]) -> String {
 fn live_local_station_address(managed : Bool) -> String {
   if managed {
     let said = hostapi::app_said("local_station")
-    let parsed = Some(match mbt_compat::mbt_json_parse(said) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => mbt_compat::MbtJson::Null })
+    let parsed = Some(match codec::parse_json(said) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => codec::Json::Null })
     host_station_address(parsed)
   } else {
     sfbase::this_machine()
@@ -275,7 +275,7 @@ fn live_local_station_address(managed : Bool) -> String {
 /// (`stationPart`'s `updates`, its `station`), and why an update asked here failed under it. Otherwise (in no workspace
 /// of this account's, away, its software not read yet) its version as its host says it, and while it is away, that its
 /// update is seen once it is up.
-fn about_station_node(g : view::View, core : settings::Core, managed : Bool, host : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, active_token : () -> Int) -> Unit {
+fn about_station_node(g : view::View, core : settings::Core, managed : Bool, host : () -> Option[codec::Json], tips : sf::TipLayer, active_token : () -> Int) -> Unit {
   // (its address in its workspace as it stands now from live host JSON, never the stale `this_machine()` cache)
   let cur_address = fn() {
     if managed {
@@ -295,19 +295,19 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
     }
   }
   // (its row in its workspace's stations)
-  let row = fn(address : String) -> Option[mbt_compat::MbtJson] {
+  let row = fn(address : String) -> Option[codec::Json] {
     guard here(address) is Some(h) else { return Option::None }
     match settings::stations_of(core, h).value {
-      Some(mbt_compat::MbtJson::Array(rows)) => collections::arr_iter(rows).find_first(fn(r) { settings::text(Some(r), "station") == address })
+      Some(codec::Json::Array(rows)) => collections::arr_iter(rows).find_first(fn(r) { settings::text(Some(r), "station") == address })
       _ => Option::None
     }
   }
   // (its own software, while it is up)
-  let own = fn(address : String) -> Option[mbt_compat::MbtJson] {
+  let own = fn(address : String) -> Option[codec::Json] {
     guard here(address) is Some(h) else { return Option::None }
     guard settings::flag(row(address), "online") else { return Option::None }
     match settings::station_part(core, h, address, "updates") {
-      Some(mbt_compat::MbtJson::Array(updates)) => collections::arr_iter(updates).find_first(fn(u) { settings::text(Some(u), "id") == "station" })
+      Some(codec::Json::Array(updates)) => collections::arr_iter(updates).find_first(fn(u) { settings::text(Some(u), "id") == "station" })
       _ => Option::None
     }
   }

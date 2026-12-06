@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -29,8 +29,8 @@ test "PR-B3c Changelog: parked page never marks changelog.seen and hot-returns w
   sf::set_words(sfbase::fill)
   let seen_calls : signals::Ref[Int] = signals::ref_new(0)
   let news_sig : signals::Signal[String] = signals::signal("news-v1")
-  let changelog_json = fn() -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("news", mbt_compat::MbtJson::String(news_sig.get())), ("build", mbt_compat::MbtJson::Number(Double::from_bits(0x4094500000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("part", mbt_compat::MbtJson::String("app")), ("label", mbt_compat::MbtJson::String("App")), ("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("day", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("Today")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("version", mbt_compat::MbtJson::Number(Double::from_bits(0x4094500000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.1300")), ("lines", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("Fix")), ("text", mbt_compat::MbtJson::String("Initial entry")), ("kind", mbt_compat::MbtJson::String("fix"))]))]))]))]))]))]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("part", mbt_compat::MbtJson::String("station")), ("label", mbt_compat::MbtJson::String("Station")), ("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("day", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("Yesterday")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("version", mbt_compat::MbtJson::Number(Double::from_bits(0x40944C0000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.1299")), ("lines", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("New")), ("text", mbt_compat::MbtJson::String("Station entry")), ("kind", mbt_compat::MbtJson::String("new"))]))]))]))]))]))]))]))]))]))
+  let changelog_json = fn() -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("news", codec::Json::String(news_sig.get())), ("build", codec::Json::Number(Double::from_bits(0x4094500000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("part", codec::Json::String("app")), ("label", codec::Json::String("App")), ("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("Today")), ("entries", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4094500000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.1300")), ("lines", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Fix")), ("text", codec::Json::String("Initial entry")), ("kind", codec::Json::String("fix"))]))]))]))]))]))]))])), codec::Json::Object(collections::ordered_map_from_array([("part", codec::Json::String("station")), ("label", codec::Json::String("Station")), ("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("Yesterday")), ("entries", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x40944C0000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.1299")), ("lines", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("New")), ("text", codec::Json::String("Station entry")), ("kind", codec::Json::String("new"))]))]))]))]))]))]))]))]))]))
   }
   let base_src = sffixture::fixture("settings")
   let base_core = sfbase::settings_core(base_src, rig_workspace)
@@ -44,7 +44,7 @@ test "PR-B3c Changelog: parked page never marks changelog.seen and hot-returns w
   }, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     if name == "changelog.seen" {
       seen_calls.v += 1
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     } else {
       (base_core.call)(name, params, done)
     }
@@ -96,7 +96,7 @@ test "PR-B3c r3 P1-4: Changelog constructed while covered (Medium Side foregroun
   let base_core = sfbase::settings_core(base_src, rig_workspace)
   let topic_c = signals::computed(fn(_) -> settings::Read {
     settings::Read::{
-      value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("news", mbt_compat::MbtJson::String("news-covered-v1")), ("build", mbt_compat::MbtJson::Number(Double::from_bits(0x4094540000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("part", mbt_compat::MbtJson::String("app")), ("label", mbt_compat::MbtJson::String("App")), ("days", mbt_compat::MbtJson::Array([]))]))]))]))),
+      value: Some(codec::Json::Object(collections::ordered_map_from_array([("news", codec::Json::String("news-covered-v1")), ("build", codec::Json::Number(Double::from_bits(0x4094540000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("part", codec::Json::String("app")), ("label", codec::Json::String("App")), ("days", codec::Json::Array([]))]))]))]))),
       error: Option::None,
       version: 1,
     }
@@ -110,7 +110,7 @@ test "PR-B3c r3 P1-4: Changelog constructed while covered (Medium Side foregroun
   }, generation: __mbt_su_b_19.generation, call: fn(name, params, done) {
     if name == "changelog.seen" {
       seen_calls.v += 1
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     } else {
       (base_core.call)(name, params, done)
     }
@@ -149,7 +149,7 @@ test "PR-B3c Appearance: zoom picker closes on park and hot-return wake writes 0
   let core : settings::Core = { let __mbt_su_b_26 : settings::Core = base_core; settings::Core::{ topic: __mbt_su_b_26.topic, generation: __mbt_su_b_26.generation, call: fn(name, params, done) {
     if name == "prefs.set" {
       pref_writes.push(params.stringify())
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     } else {
       (base_core.call)(name, params, done)
     }
@@ -206,33 +206,33 @@ test "PR-B3c About: management calls guarded against role downgrade, workspace/s
   let base_src = sffixture::fixture("settings")
   let base_core = sfbase::settings_core(base_src, rig_workspace)
   let ws_c = signals::computed(fn(_) -> settings::Read {
-    settings::Read::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("Willow")), ("role", mbt_compat::MbtJson::String(role_sig.get()))]))), error: Option::None, version: 1 }
+    settings::Read::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Willow")), ("role", codec::Json::String(role_sig.get()))]))), error: Option::None, version: 1 }
   }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:266:14-268:5@stillfail")
   let stations_c = signals::computed(fn(_) -> settings::Read {
-    settings::Read::{ value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("online", mbt_compat::MbtJson::True)]))])), error: Option::None, version: 1 }
+    settings::Read::{ value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("online", codec::Json::True)]))])), error: Option::None, version: 1 }
   }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:269:20-271:5@stillfail")
   let updates_c = signals::computed(fn(_) -> settings::Read {
     settings::Read::{
-      value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("station")), ("name", mbt_compat::MbtJson::String("Station")), ("installed", mbt_compat::MbtJson::True), ("shownText", mbt_compat::MbtJson::String("0.1.1200")), ("latest", mbt_compat::MbtJson::String("0.1.1300")), ("newer", mbt_compat::MbtJson::True), ("auto", mbt_compat::MbtJson::False), ("earlier", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("0.1.1100")]))]))])),
+      value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("shownText", codec::Json::String("0.1.1200")), ("latest", codec::Json::String("0.1.1300")), ("newer", codec::Json::True), ("auto", codec::Json::False), ("earlier", codec::Json::Array([codec::Json::String("0.1.1100")]))]))])),
       error: Option::None,
       version: 1,
     }
   }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:272:19-289:5@stillfail")
   let version_checks = signals::ref_new(0)
   let version_taps = signals::ref_new(0)
-  let core : settings::Core = { let __mbt_su_b_45 = base_core; let __mbt_su_f_46 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[settings::Read] = fn(name, params) {
+  let core : settings::Core = { let __mbt_su_b_45 = base_core; let __mbt_su_f_46 : (String, collections::OrderedMap[String, codec::Json]) -> signals::Computed[settings::Read] = fn(name, params) {
     if name == "workspace" {
       ws_c
     } else if name == "station_rows" || name == "stations" {
       stations_c
-    } else if name == "stationPart" && collections::ordered_map_get_mapkey(params, "part") == Some(mbt_compat::MbtJson::String("updates")) {
+    } else if name == "stationPart" && collections::ordered_map_get_mapkey(params, "part") == Some(codec::Json::String("updates")) {
       updates_c
     } else {
       (base_core.topic)(name, params)
     }
-  }; let __mbt_su_f_47 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_47 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(name + ":" + params.stringify())
-    done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+    done(Ok(codec::Json::Object(collections::ordered_map_new())))
   }; let __mbt_su_f_48 : () -> Unit = fn() { version_checks.v += 1 }; let __mbt_su_f_49 : () -> Unit = fn() { version_taps.v += 1 }; settings::Core::{ ..__mbt_su_b_45, topic: __mbt_su_f_46, call: __mbt_su_f_47, version_check: __mbt_su_f_48, version_tap: __mbt_su_f_49 } }
   set_this_machine("ws1/st1")
   let page = signals::signal(0)
@@ -423,7 +423,7 @@ test "PR-B3c Shortcuts: parking during key recording releases global recorder, n
   let window_hits = signals::ref_new(0)
   let base_src = sffixture::fixture("settings")
   let base_core = sfbase::settings_core(base_src, rig_workspace)
-  let prefs_json : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("keymap", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("changeable", mbt_compat::MbtJson::True), ("groups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("group", mbt_compat::MbtJson::String("app")), ("name", mbt_compat::MbtJson::String("App"))]))])), ("actions", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("action", mbt_compat::MbtJson::String("app.test")), ("group", mbt_compat::MbtJson::String("app")), ("name", mbt_compat::MbtJson::String("Test Action")), ("listed", mbt_compat::MbtJson::True), ("typing", mbt_compat::MbtJson::String("always")), ("keys", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Mod+K")])), ("labels", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("⌘K")])), ("text", mbt_compat::MbtJson::String("⌘K")), ("changed", mbt_compat::MbtJson::False)]))]))])))]))
+  let prefs_json : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("keymap", codec::Json::Object(collections::ordered_map_from_array([("changeable", codec::Json::True), ("groups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("group", codec::Json::String("app")), ("name", codec::Json::String("App"))]))])), ("actions", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("action", codec::Json::String("app.test")), ("group", codec::Json::String("app")), ("name", codec::Json::String("Test Action")), ("listed", codec::Json::True), ("typing", codec::Json::String("always")), ("keys", codec::Json::Array([codec::Json::String("Mod+K")])), ("labels", codec::Json::Array([codec::Json::String("⌘K")])), ("text", codec::Json::String("⌘K")), ("changed", codec::Json::False)]))]))])))]))
   let prefs_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ value: Some(prefs_json), error: Option::None, version: 1 } }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:552:17-552:116@stillfail")
   let core : settings::Core = { let __mbt_su_b_109 : settings::Core = base_core; settings::Core::{ topic: fn(name, params) {
     if name == "prefs" {
@@ -434,7 +434,7 @@ test "PR-B3c Shortcuts: parking during key recording releases global recorder, n
   }, generation: __mbt_su_b_109.generation, call: fn(name, params, done) {
     if name == "keys.set" {
       keys_set_calls.v += 1
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     } else {
       (base_core.call)(name, params, done)
     }

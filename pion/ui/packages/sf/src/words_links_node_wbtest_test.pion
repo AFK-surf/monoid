@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "signals"
 import "text"
 import "ui"
@@ -132,15 +132,15 @@ test "a link come into words with none (updated in place): pressed, its card sho
 /// Markdown of two paragraphs and a list (`linked`: a link in its first paragraph) as nodes, with its links' cards
 /// (`cards`) or not; how many nodes and bindings the window's tree holds then.
 fn wl_markdown_counts(linked : Bool, cards : Bool) -> (Int, Int) {
-  let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
-  let p = fn(xs : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s("p"), mbt_compat::MbtJson::Array(xs)]) }
-  let li = fn(kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s("li"), mbt_compat::MbtJson::Array(kids), mbt_compat::MbtJson::Object(collections::ordered_map_new())]) }
+  let s = fn(x : String) { codec::Json::String(x) }
+  let p = fn(xs : Array[codec::Json]) { codec::Json::Array([s("p"), codec::Json::Array(xs)]) }
+  let li = fn(kids : Array[codec::Json]) { codec::Json::Array([s("li"), codec::Json::Array(kids), codec::Json::Object(collections::ordered_map_new())]) }
   let first = if linked {
-    p([s("先看 "), mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array([s("说明")]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("href", s("https://example.com/notes"))]; collections::ordered_map_from_array(pairs) }))])])
+    p([s("先看 "), codec::Json::Array([s("a"), codec::Json::Array([s("说明")]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("href", s("https://example.com/notes"))]; collections::ordered_map_from_array(pairs) }))])])
   } else {
     p([s("先看说明。")])
   }
-  let tree = mbt_compat::MbtJson::Array([first, p([s("第二段，没有链接。")]), mbt_compat::MbtJson::Array([s("list"), mbt_compat::MbtJson::Array([li([s("第一项")]), li([s("第二项")])]), mbt_compat::MbtJson::Object(collections::ordered_map_new())])])
+  let tree = codec::Json::Array([first, p([s("第二段，没有链接。")]), codec::Json::Array([s("list"), codec::Json::Array([li([s("第一项")]), li([s("第二项")])]), codec::Json::Object(collections::ordered_map_new())])])
   let text = if linked { "先看 [说明](https://example.com/notes)\n\n第二段" } else { "先看说明。\n\n第二段" }
   set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=500.0, platform=0, loc="src/controls/words_links_node_wbtest.mbt:144:11-144:69@ui")

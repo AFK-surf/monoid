@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -21,8 +21,8 @@ import "view"
 ///|
 /// A streamed call the app made: its params, and what is told its values.
 struct Streamed {
-  params : mbt_compat::MbtJson
-  on_value : (mbt_compat::MbtJson, Option[Bytes]) -> Unit
+  params : codec::Json
+  on_value : (codec::Json, Option[Bytes]) -> Unit
 }
 
 ///|
@@ -34,13 +34,13 @@ fn screen_links_core(streams : Array[Streamed], cancelled : Array[Int], calls : 
 
   sfapp::new_run()
   let base = sffixture::fixture("chat-screens")
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }; let __mbt_su_f_3 : (String, mbt_compat::MbtJson, Option[Bytes], (mbt_compat::MbtJson, Option[Bytes]) -> Unit, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Int = fn(_name, params, _bytes, on_value, _done) {
+  }; let __mbt_su_f_3 : (String, codec::Json, Option[Bytes], (codec::Json, Option[Bytes]) -> Unit, (Result[codec::Json, codec::Json]) -> Unit) -> Int = fn(_name, params, _bytes, on_value, _done) {
     streams.push(Streamed::{ params: params, on_value: on_value })
     streams.length()
-  }; let __mbt_su_f_4 : (Int) -> Unit = fn(id) { cancelled.push(id) }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) { over(name, base.topic(name, params).get().snapshot()) }; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, stream: __mbt_su_f_3, cancel: __mbt_su_f_4, topic_read: __mbt_su_f_5 } }
+  }; let __mbt_su_f_4 : (Int) -> Unit = fn(id) { cancelled.push(id) }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) { over(name, base.topic(name, params).get().snapshot()) }; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, stream: __mbt_su_f_3, cancel: __mbt_su_f_4, topic_read: __mbt_su_f_5 } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, h264=h264, loc="src/sfapp_pages_test/screen_links_test.mbt:39:11-39:107@stillfail")
   t.run_for(ui::move_most_ms)
@@ -237,7 +237,7 @@ test "a tab's preview: asked for while its card is on the screen, cancelled as i
   { let __mbt_aa_51 = settings::flag(Some(p), "peek"); if !(__mbt_aa_51) { panic("assertion failed at screen_links_test.mbt:216: expected true") } }
   { let __mbt_aa_52 = settings::number(Some(p), "maxWidth"); let __mbt_aa_53 = sfbase::peek_size; if !(__mbt_aa_52 == __mbt_aa_53) { panic("assert_eq failed at screen_links_test.mbt:217") } }
   { let __mbt_aa_54 = settings::number(Some(p), "maxHeight"); let __mbt_aa_55 = sfbase::peek_size; if !(__mbt_aa_54 == __mbt_aa_55) { panic("assert_eq failed at screen_links_test.mbt:218") } }
-  { let __mbt_aa_56 = settings::field(Some(p), "codecs"); if !(__mbt_aa_56 == Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("jpeg")]))) { panic("assert_eq failed at screen_links_test.mbt:219") } }
+  { let __mbt_aa_56 = settings::field(Some(p), "codecs"); if !(__mbt_aa_56 == Some(codec::Json::Array([codec::Json::String("jpeg")]))) { panic("assert_eq failed at screen_links_test.mbt:219") } }
   let first_view = settings::text(Some(p), "view")
   // scrolled up until its card is not built: cancelled
   t.move_to(195.0, 400.0)
@@ -309,13 +309,13 @@ test "a browser's card keeps its size as the browser is opened and closed on a s
   let cancelled = []
   let calls : Array[sfapptest::Made] = []
   let t = screen_links_core(streams, cancelled, calls, over=fn(name, topic) {
-    if name == "screenCard" && topic.value is Some(mbt_compat::MbtJson::Object(card)) && settings::text(topic.value, "kind") == "browser" &&
+    if name == "screenCard" && topic.value is Some(codec::Json::Object(card)) && settings::text(topic.value, "kind") == "browser" &&
     !settings::flag(topic.value, "gone") {
 
       let next = card.copy()
-      next.set("width", mbt_compat::MbtJson::Number(size.get().0, Option::None))
-      next.set("height", mbt_compat::MbtJson::Number(size.get().1, Option::None))
-      { let __mbt_su_b_71 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(next)), error: __mbt_su_b_71.error, version: __mbt_su_b_71.version } }
+      next.set("width", codec::Json::Number(size.get().0, Option::None))
+      next.set("height", codec::Json::Number(size.get().1, Option::None))
+      { let __mbt_su_b_71 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(codec::Json::Object(next)), error: __mbt_su_b_71.error, version: __mbt_su_b_71.version } }
     } else { topic }
   })
   sfapptest::scroll_to_words(t, "发布清单预览")
@@ -323,7 +323,7 @@ test "a browser's card keeps its size as the browser is opened and closed on a s
   let gap = fn() { preview_gap(t) }
   let before = gap()
   let s = streams[running(streams, cancelled)[0] - 1]
-  (s.on_value)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number((101).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("peek.png")))
+  (s.on_value)(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number((101).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("peek.png")))
   t.frame()
   { let __mbt_aa_72 = gap(); let __mbt_aa_73 = before; let __mbt_aa_74 : String = "the picture arriving does not change the card"; if !(__mbt_aa_72 == __mbt_aa_73) { panic("assert_eq failed at screen_links_test.mbt:314" + ": " + __mbt_aa_74) } }
   // The browser is laid out for a small screen while its viewer is open. Its reported viewport changes in the
@@ -333,7 +333,7 @@ test "a browser's card keeps its size as the browser is opened and closed on a s
   { let __mbt_aa_75 = gap(); let __mbt_aa_76 = before; let __mbt_aa_77 : String = "the browser adapting to its viewer does not resize its card"; if !(__mbt_aa_75 == __mbt_aa_76) { panic("assert_eq failed at screen_links_test.mbt:319" + ": " + __mbt_aa_77) } }
   // A new, portrait picture can arrive too; it replaces the old one inside the same card.
   let view = settings::text(Some(s.params), "view")
-  (s.on_value)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number((102).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("after.png")))
+  (s.on_value)(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number((102).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("after.png")))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_78 = image_line(t, "mem:sf/peek/\{view}/1") != ""; if !(__mbt_aa_78) { panic("assertion failed at screen_links_test.mbt:324: expected true") } }
   { let __mbt_aa_79 = gap(); let __mbt_aa_80 = before; let __mbt_aa_81 : String = "a picture in the new shape does not resize the card"; if !(__mbt_aa_79 == __mbt_aa_80) { panic("assert_eq failed at screen_links_test.mbt:325" + ": " + __mbt_aa_81) } }
@@ -355,14 +355,14 @@ test "a browser's card keeps its size as the browser is opened and closed on a s
 test "a simulator's preview follows the simulated screen when it turns" {
   let size = signals::signal((390.0, 844.0))
   let t = screen_links_core([], [], [], over=fn(name, topic) {
-    if name == "screenCard" && topic.value is Some(mbt_compat::MbtJson::Object(card)) && settings::text(topic.value, "kind") == "browser" &&
+    if name == "screenCard" && topic.value is Some(codec::Json::Object(card)) && settings::text(topic.value, "kind") == "browser" &&
     !settings::flag(topic.value, "gone") {
 
       let next = card.copy()
-      next.set("kind", mbt_compat::MbtJson::String("simulator"))
-      next.set("width", mbt_compat::MbtJson::Number(size.get().0, Option::None))
-      next.set("height", mbt_compat::MbtJson::Number(size.get().1, Option::None))
-      { let __mbt_su_b_92 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(next)), error: __mbt_su_b_92.error, version: __mbt_su_b_92.version } }
+      next.set("kind", codec::Json::String("simulator"))
+      next.set("width", codec::Json::Number(size.get().0, Option::None))
+      next.set("height", codec::Json::Number(size.get().1, Option::None))
+      { let __mbt_su_b_92 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(codec::Json::Object(next)), error: __mbt_su_b_92.error, version: __mbt_su_b_92.version } }
     } else { topic }
   })
   sfapptest::scroll_to_words(t, "发布清单预览")
@@ -383,7 +383,7 @@ test "a preview goes on while its card's row is drawn again, not built: asked fo
   let s = streams[running(streams, cancelled)[0] - 1]
   let view = settings::text(Some(s.params), "view")
   // (its frame told here, not by a host: built whole, as a host's answer builds what is kept)
-  (s.on_value)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number((101).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("peek.png")))
+  (s.on_value)(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number((101).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("peek.png")))
   t.frame()
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_95 = image_line(t, "mem:sf/peek/\{view}/0") != ""; if !(__mbt_aa_95) { panic("assertion failed at screen_links_test.mbt:373: expected true") } }
@@ -409,7 +409,7 @@ test "a preview's frames: each acknowledged peek_ms after the one before, the pi
   let view = settings::text(Some(s.params), "view")
   let acks = fn() { sfapptest::named(calls, "screen.ack") }
   // the first at once
-  (s.on_value)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number((101).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("peek.png")))
+  (s.on_value)(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number((101).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("peek.png")))
   t.frame()
   { let __mbt_aa_101 = acks().length(); let __mbt_aa_102 = 1; if !(__mbt_aa_101 == __mbt_aa_102) { panic("assert_eq failed at screen_links_test.mbt:398") } }
   { let __mbt_aa_103 = settings::text(Some(acks()[0].params), "view"); let __mbt_aa_104 = view; if !(__mbt_aa_103 == __mbt_aa_104) { panic("assert_eq failed at screen_links_test.mbt:399") } }
@@ -419,7 +419,7 @@ test "a preview's frames: each acknowledged peek_ms after the one before, the pi
   t.run_for(shown)
   { let __mbt_aa_107 = image_line(t, "mem:sf/peek/\{view}/0") != ""; if !(__mbt_aa_107) { panic("assertion failed at screen_links_test.mbt:404: expected true") } }
   // the next waits out peek_ms from the first's (`shown` of it gone already)
-  (s.on_value)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number((102).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("peek.png")))
+  (s.on_value)(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number((102).to_double(), Option::None))])))])), Some(sffixture::fixture_file_png("peek.png")))
   t.frame()
   { let __mbt_aa_108 = acks().length(); let __mbt_aa_109 = 1; if !(__mbt_aa_108 == __mbt_aa_109) { panic("assert_eq failed at screen_links_test.mbt:408") } }
   // the picture before still shown while the new one decodes
@@ -472,11 +472,11 @@ test "an Android device's preview: H.264 where the host decodes it, drawn from t
   let t = screen_links_core(streams, cancelled, calls, h264=true)
   sfapptest::scroll_to_words(t, "发布清单预览")
   let s = streams[running(streams, cancelled)[0] - 1]
-  { let __mbt_aa_132 = settings::field(Some(s.params), "codecs"); if !(__mbt_aa_132 == Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("jpeg"), mbt_compat::MbtJson::String("h264")]))) { panic("assert_eq failed at screen_links_test.mbt:459") } }
+  { let __mbt_aa_132 = settings::field(Some(s.params), "codecs"); if !(__mbt_aa_132 == Some(codec::Json::Array([codec::Json::String("jpeg"), codec::Json::String("h264")]))) { panic("assert_eq failed at screen_links_test.mbt:459") } }
   let view = settings::text(Some(s.params), "view")
   let acks = fn() { sfapptest::named(calls, "screen.ack") }
-  (s.on_value)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("h264")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4074000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4084000000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("\x01\x42\x00\x1f".to_bytes()))
-  (s.on_value)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("key", mbt_compat::MbtJson::True)])))])), Some("\x00\x00\x00\x01\x65".to_bytes()))
+  (s.on_value)(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(Double::from_bits(0x4074000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4084000000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("\x01\x42\x00\x1f".to_bytes()))
+  (s.on_value)(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("key", codec::Json::True)])))])), Some("\x00\x00\x00\x01\x65".to_bytes()))
   t.frame()
   let st = collections::opt_unwrap(only_peek().stream)
   { let __mbt_aa_133 = sfbase::video_peeks.v; let __mbt_aa_134 = 1; if !(__mbt_aa_133 == __mbt_aa_134) { panic("assert_eq failed at screen_links_test.mbt:466") } }
@@ -489,7 +489,7 @@ test "an Android device's preview: H.264 where the host decodes it, drawn from t
   { let __mbt_aa_141 = settings::number(Some(acks()[0].params), "ts"); let __mbt_aa_142 = 101.0; if !(__mbt_aa_141 == __mbt_aa_142) { panic("assert_eq failed at screen_links_test.mbt:473") } }
   { let __mbt_aa_143 = t.drawlist().contains("stream 320x640"); let __mbt_aa_144 : String = "its picture drawn in the card"; if !(__mbt_aa_143) { panic("assertion failed at screen_links_test.mbt:474: " + __mbt_aa_144) } }
   // the next acknowledged as it is shown, nothing else built in between (the station paces it)
-  (s.on_value)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x4059800000000000UL.reinterpret_as_int64()), Option::None)), ("key", mbt_compat::MbtJson::False)])))])), Some("\x00\x00\x00\x01\x41".to_bytes()))
+  (s.on_value)(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::Number(Double::from_bits(0x4059800000000000UL.reinterpret_as_int64()), Option::None)), ("key", codec::Json::False)])))])), Some("\x00\x00\x00\x01\x41".to_bytes()))
   t.frame()
   t.stream_shows(st.id(), 102.0, 320, 640)
   t.frame()
@@ -511,7 +511,7 @@ test "an Android device's preview past the app's two videos: let go, its mark sh
   // (two previews decoded elsewhere)
   sfbase::video_peeks.v = sfbase::video_peeks_most
   let s = streams[running(streams, cancelled)[0] - 1]
-  (s.on_value)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("h264")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4074000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4084000000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("\x01\x42\x00\x1f".to_bytes()))
+  (s.on_value)(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(Double::from_bits(0x4074000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4084000000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("\x01\x42\x00\x1f".to_bytes()))
   t.frame()
   { let __mbt_aa_153 = running(streams, cancelled).length(); let __mbt_aa_154 = 0; if !(__mbt_aa_153 == __mbt_aa_154) { panic("assert_eq failed at screen_links_test.mbt:500") } }
   { let __mbt_aa_155 = only_peek().stream is Option::None; if !(__mbt_aa_155) { panic("assertion failed at screen_links_test.mbt:501: expected true") } }

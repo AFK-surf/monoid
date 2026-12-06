@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -520,9 +520,9 @@ test "an iPhone Duo folded: the bell and complete chat menu in the system column
 ///|
 /// The system's bar's tabs as handed (its second group's items), and the tab among them with a menu (the last slot's:
 /// 更多), with its rows.
-fn native_tabs(t : ui::Tester) -> Result[(Array[mbt_compat::MbtJson], mbt_compat::MbtJson, Array[mbt_compat::MbtJson]), MbtFailure] { Ok({
-  guard (match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_77) => __mbt_ok_77, Err(__mbt_err_78) => return Err(.MbtStdErr((__mbt_err_78).to_string())) }) is mbt_compat::MbtJson::Object(bar) else { return Err(.Failure("no bar")) }
-  guard collections::ordered_map_get_mapkey(bar, "groups") is Some(mbt_compat::MbtJson::Array(groups)) else { return Err(.Failure("no groups")) }
+fn native_tabs(t : ui::Tester) -> Result[(Array[codec::Json], codec::Json, Array[codec::Json]), MbtFailure] { Ok({
+  guard (match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_77) => __mbt_ok_77, Err(__mbt_err_78) => return Err(.MbtStdErr((__mbt_err_78).to_string())) }) is codec::Json::Object(bar) else { return Err(.Failure("no bar")) }
+  guard collections::ordered_map_get_mapkey(bar, "groups") is Some(codec::Json::Array(groups)) else { return Err(.Failure("no groups")) }
   let tabs = settings::items(Some(groups[1]), "items")
   let with_menu = collections::arr_filter(tabs, fn(i) { settings::items(Some(i), "menu").length() > 0 })
   if with_menu.length() != 1 {
@@ -539,8 +539,8 @@ test "an iPhone Duo: the bar's first three places a tab each, the rest plus sett
     t.run_for(ui::move_most_ms)
   }
   let selected = fn() -> Result[String, MbtFailure] { Ok({
-    guard (match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_79) => __mbt_ok_79, Err(__mbt_err_80) => return Err(.MbtStdErr((__mbt_err_80).to_string())) }) is mbt_compat::MbtJson::Object(bar) else { return Err(.Failure("no bar")) }
-    settings::text(Some(mbt_compat::MbtJson::Object(bar)), "selected")
+    guard (match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_79) => __mbt_ok_79, Err(__mbt_err_80) => return Err(.MbtStdErr((__mbt_err_80).to_string())) }) is codec::Json::Object(bar) else { return Err(.Failure("no bar")) }
+    settings::text(Some(codec::Json::Object(bar)), "selected")
 
   }) }
   let (tabs, more, rows) = (match native_tabs(t) { Ok(__mbt_ok_81) => __mbt_ok_81, Err(__mbt_err_82) => panic((__mbt_err_82).to_string()) })
@@ -563,8 +563,8 @@ test "an iPhone Duo: the bar's first three places a tab each, the rest plus sett
     { let __mbt_aa_179 = settings::text(Some(r), "title") != ""; let __mbt_aa_180 : String = t.nav_said(); if !(__mbt_aa_179) { panic("assertion failed at duo_wbtest.mbt:518: " + __mbt_aa_180) } }
     // (no fixed tab's place among the rows; every row says whether a dot is beside it, and whether it is shown)
     { let __mbt_aa_181 = ["place/chats", "place/profiles", "place/stations"].contains(rid); if __mbt_aa_181 { panic("assertion failed at duo_wbtest.mbt:520: expected false") } }
-    { let __mbt_aa_182 = (match settings::field(Some(r), "dot") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }); let __mbt_aa_183 : String = t.nav_said(); if !(__mbt_aa_182) { panic("assertion failed at duo_wbtest.mbt:521: " + __mbt_aa_183) } }
-    { let __mbt_aa_184 = settings::field(Some(r), "checked") is Some(mbt_compat::MbtJson::False); let __mbt_aa_185 : String = t.nav_said(); if !(__mbt_aa_184) { panic("assertion failed at duo_wbtest.mbt:522: " + __mbt_aa_185) } }
+    { let __mbt_aa_182 = (match settings::field(Some(r), "dot") { Option::Some(codec::Json::True) | Option::Some(codec::Json::False) => true, _ => false }); let __mbt_aa_183 : String = t.nav_said(); if !(__mbt_aa_182) { panic("assertion failed at duo_wbtest.mbt:521: " + __mbt_aa_183) } }
+    { let __mbt_aa_184 = settings::field(Some(r), "checked") is Some(codec::Json::False); let __mbt_aa_185 : String = t.nav_said(); if !(__mbt_aa_184) { panic("assertion failed at duo_wbtest.mbt:522: " + __mbt_aa_185) } }
   }
   { let __mbt_aa_186 = (match selected() { Ok(__mbt_ok_83) => __mbt_ok_83, Err(__mbt_err_84) => panic((__mbt_err_84).to_string()) }); let __mbt_aa_187 = "place/chats"; if !(__mbt_aa_186 == __mbt_aa_187) { panic("assert_eq failed at duo_wbtest.mbt:524") } }
   // (an overflow place chosen: its place shown, the 4th tab standing for it and lit, its row ticked alone)
@@ -573,19 +573,19 @@ test "an iPhone Duo: the bar's first three places a tab each, the rest plus sett
   let (_, more, rows) = (match native_tabs(t) { Ok(__mbt_ok_85) => __mbt_ok_85, Err(__mbt_err_86) => panic((__mbt_err_86).to_string()) })
   { let __mbt_aa_188 = settings::text(Some(more), "id"); let __mbt_aa_189 = last_place; if !(__mbt_aa_188 == __mbt_aa_189) { panic("assert_eq failed at duo_wbtest.mbt:529") } }
   { let __mbt_aa_190 = (match selected() { Ok(__mbt_ok_87) => __mbt_ok_87, Err(__mbt_err_88) => panic((__mbt_err_88).to_string()) }); let __mbt_aa_191 = last_place; if !(__mbt_aa_190 == __mbt_aa_191) { panic("assert_eq failed at duo_wbtest.mbt:530") } }
-  { let __mbt_aa_192 = collections::arr_map(collections::arr_filter(rows, fn(r) { settings::field(Some(r), "checked") is Some(mbt_compat::MbtJson::True) }), fn(r) { settings::text(Some(r), "id") }); let __mbt_aa_193 = [last_place]; if !(__mbt_aa_192 == __mbt_aa_193) { panic("assert_eq failed at duo_wbtest.mbt:531") } }
+  { let __mbt_aa_192 = collections::arr_map(collections::arr_filter(rows, fn(r) { settings::field(Some(r), "checked") is Some(codec::Json::True) }), fn(r) { settings::text(Some(r), "id") }); let __mbt_aa_193 = [last_place]; if !(__mbt_aa_192 == __mbt_aa_193) { panic("assert_eq failed at duo_wbtest.mbt:531") } }
   // (settings chosen from the 4th tab's menu: settings shown, the 4th tab standing for settings and lit, settings ticked)
   tap("settings")
   let (_, more, rows) = (match native_tabs(t) { Ok(__mbt_ok_89) => __mbt_ok_89, Err(__mbt_err_90) => panic((__mbt_err_90).to_string()) })
   { let __mbt_aa_194 = settings::text(Some(more), "id"); let __mbt_aa_195 = "settings"; if !(__mbt_aa_194 == __mbt_aa_195) { panic("assert_eq failed at duo_wbtest.mbt:535") } }
   { let __mbt_aa_196 = (match selected() { Ok(__mbt_ok_91) => __mbt_ok_91, Err(__mbt_err_92) => panic((__mbt_err_92).to_string()) }); let __mbt_aa_197 = "settings"; if !(__mbt_aa_196 == __mbt_aa_197) { panic("assert_eq failed at duo_wbtest.mbt:536") } }
-  { let __mbt_aa_198 = collections::arr_map(collections::arr_filter(rows, fn(r) { settings::field(Some(r), "checked") is Some(mbt_compat::MbtJson::True) }), fn(r) { settings::text(Some(r), "id") }); let __mbt_aa_199 = ["settings"]; if !(__mbt_aa_198 == __mbt_aa_199) { panic("assert_eq failed at duo_wbtest.mbt:537") } }
+  { let __mbt_aa_198 = collections::arr_map(collections::arr_filter(rows, fn(r) { settings::field(Some(r), "checked") is Some(codec::Json::True) }), fn(r) { settings::text(Some(r), "id") }); let __mbt_aa_199 = ["settings"]; if !(__mbt_aa_198 == __mbt_aa_199) { panic("assert_eq failed at duo_wbtest.mbt:537") } }
   // (a fixed tab chosen: the 4th tab falls back to the last overflow place, no row ticked)
   tap("place/profiles")
   let (_, more, rows) = (match native_tabs(t) { Ok(__mbt_ok_93) => __mbt_ok_93, Err(__mbt_err_94) => panic((__mbt_err_94).to_string()) })
   { let __mbt_aa_200 = settings::text(Some(more), "id"); let __mbt_aa_201 = last_place; if !(__mbt_aa_200 == __mbt_aa_201) { panic("assert_eq failed at duo_wbtest.mbt:541") } }
   { let __mbt_aa_202 = (match selected() { Ok(__mbt_ok_95) => __mbt_ok_95, Err(__mbt_err_96) => panic((__mbt_err_96).to_string()) }); let __mbt_aa_203 = "place/profiles"; if !(__mbt_aa_202 == __mbt_aa_203) { panic("assert_eq failed at duo_wbtest.mbt:542") } }
-  { let __mbt_aa_204 = collections::arr_filter(rows, fn(r) { settings::field(Some(r), "checked") is Some(mbt_compat::MbtJson::True) }).length(); let __mbt_aa_205 = 0; if !(__mbt_aa_204 == __mbt_aa_205) { panic("assert_eq failed at duo_wbtest.mbt:543") } }
+  { let __mbt_aa_204 = collections::arr_filter(rows, fn(r) { settings::field(Some(r), "checked") is Some(codec::Json::True) }).length(); let __mbt_aa_205 = 0; if !(__mbt_aa_204 == __mbt_aa_205) { panic("assert_eq failed at duo_wbtest.mbt:543") } }
 }
 
 ///|
@@ -708,7 +708,7 @@ fn nav_icon_of(t : ui::Tester, id : String, field? : String) -> Option[String] {
 
   let found : collections::Cell[Option[String]] = collections::Cell::{ v: None }
   let __mbt_cap_1_field = field; let __mbt_cap_1_found = found; let __mbt_cap_1_id = id; ()
-  __mbt_local_nav_icon_of_walk_1(__mbt_cap_1_field, __mbt_cap_1_found, __mbt_cap_1_id, match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_97) => __mbt_ok_97, Err(_) => mbt_compat::MbtJson::Null })
+  __mbt_local_nav_icon_of_walk_1(__mbt_cap_1_field, __mbt_cap_1_found, __mbt_cap_1_id, match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_97) => __mbt_ok_97, Err(_) => codec::Json::Null })
   found.v
 }
 
@@ -809,12 +809,12 @@ test "Duo side panel switch closes all tabs even when a job is in front of its h
 ///|
 /// The single workspace entry retains unread and invitation indicators.
 fn workspaces_dot(t : ui::Tester) -> Result[Bool, MbtFailure] {
-  guard (match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_98) => __mbt_ok_98, Err(__mbt_err_99) => return Err(.MbtStdErr((__mbt_err_99).to_string())) }) is mbt_compat::MbtJson::Object(bar) else { return Err(.Failure("no bar")) }
-  guard collections::ordered_map_get_mapkey(bar, "floating") is Some(mbt_compat::MbtJson::Array(items)) else { return Err(.Failure("no floating controls")) }
+  guard (match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_98) => __mbt_ok_98, Err(__mbt_err_99) => return Err(.MbtStdErr((__mbt_err_99).to_string())) }) is codec::Json::Object(bar) else { return Err(.Failure("no bar")) }
+  guard collections::ordered_map_get_mapkey(bar, "floating") is Some(codec::Json::Array(items)) else { return Err(.Failure("no floating controls")) }
   for i in items {
     let item = settings::field(Some(i), "item")
     if settings::text(item, "id") == "workspace-switch" {
-      return Ok(settings::field(item, "dot") is Some(mbt_compat::MbtJson::True))
+      return Ok(settings::field(item, "dot") is Some(codec::Json::True))
     }
   }
   return Err(.Failure("no workspace heading"))
@@ -829,7 +829,7 @@ test "an iPhone Duo: the workspace's button has a dot while another workspace ha
   let base = sffixture::fixture("chat")
   let src : sfbase::Source = { let __mbt_su_b_282 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaceMarks" {
-      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Object(collections::ordered_map_new())), ("ws2", mbt_compat::MbtJson::Object(collections::ordered_map_new()))])))]))), error: Option::None, version: 1 }
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Object(collections::ordered_map_new())), ("ws2", codec::Json::Object(collections::ordered_map_new()))])))]))), error: Option::None, version: 1 }
     } else {
       base.topic(name, params).get().snapshot()
     }
@@ -928,7 +928,7 @@ test "an iPhone Duo: switching workspace from an open chat never restores the ol
   let base = sffixture::fixture("chat")
   let src : sfbase::Source = { let __mbt_su_b_302 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaceMarks" {
-      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chat", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s-c1"))])))]))), ("ws2", mbt_compat::MbtJson::Object(collections::ordered_map_new()))])))]))), error: Option::None, version: 1 }
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1"))])))]))), ("ws2", codec::Json::Object(collections::ordered_map_new()))])))]))), error: Option::None, version: 1 }
     } else {
       base.topic(name, params).get().snapshot()
     }
@@ -1083,7 +1083,7 @@ test "Duo sidebar glass circles share a baseline and keep their inset with a lar
     let mut first_x : Option[Double] = Option::None
     for corner in [28.0, 59.0] {
       let t = native_chat(size.0, size.1, true, side=size.2, corners=[corner, corner, corner, corner])
-      let spec = (match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_104) => __mbt_ok_104, Err(_) => panic("test raising call failed") })
+      let spec = (match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_104) => __mbt_ok_104, Err(_) => panic("test raising call failed") })
       let circles = settings::items(Some(spec), "floating")
       { let __mbt_aa_362 = circles.length(); let __mbt_aa_363 = 3; if !(__mbt_aa_362 == __mbt_aa_363) { panic("assert_eq failed at duo_wbtest.mbt:1040") } }
       let x = settings::number(Some(circles[0]), "x")
@@ -1128,7 +1128,7 @@ test "Duo sidebar glass controls track the tape slide back from the chat page" {
             for span in [120.0, ui::move_most_ms] {
               t.run_for(span)
               { let __mbt_aa_380 = sfdesk::wide.tape_at.get(); let __mbt_aa_381 = sfdesk::TapePane::Side; if !(__mbt_aa_380 == __mbt_aa_381) { panic("assert_eq failed at duo_wbtest.mbt:1076") } }
-              let spec = (match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_105) => __mbt_ok_105, Err(_) => panic("test raising call failed") })
+              let spec = (match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_105) => __mbt_ok_105, Err(_) => panic("test raising call failed") })
               let circles = settings::items(Some(spec), "floating")
               { let __mbt_aa_382 = circles.length(); let __mbt_aa_383 = 3; if !(__mbt_aa_382 == __mbt_aa_383) { panic("assert_eq failed at duo_wbtest.mbt:1079") } }
               let x = settings::number(Some(circles[0]), "x")
@@ -1139,11 +1139,11 @@ test "Duo sidebar glass controls track the tape slide back from the chat page" {
                 { let __mbt_aa_384 = "day heading not drawn"; panic("abort: fail at duo_wbtest.mbt:1082: " + __mbt_aa_384) }
               } }
             }
-            let spec = (match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_106) => __mbt_ok_106, Err(_) => panic("test raising call failed") })
+            let spec = (match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_106) => __mbt_ok_106, Err(_) => panic("test raising call failed") })
             let circles = settings::items(Some(spec), "floating")
             let y = settings::number(Some(circles[0]), "y")
             for circle in circles {
-              { let __mbt_aa_390 = settings::number(Some(circle), "x") >= 0.0; let __mbt_aa_391 : String = "off-screen floating control: \{mbt_compat::mbt_json_debug(circle)}"; if !(__mbt_aa_390) { panic("assertion failed at duo_wbtest.mbt:1090: " + __mbt_aa_391) } }
+              { let __mbt_aa_390 = settings::number(Some(circle), "x") >= 0.0; let __mbt_aa_391 : String = "off-screen floating control: \{circle.stringify()}"; if !(__mbt_aa_390) { panic("assertion failed at duo_wbtest.mbt:1090: " + __mbt_aa_391) } }
               { let __mbt_aa_392 = (settings::number(Some(circle), "y") - y).abs() < 0.5; if !(__mbt_aa_392) { panic("assertion failed at duo_wbtest.mbt:1091: expected true") } }
             }
           }
@@ -1277,7 +1277,7 @@ test "Duo screen panels toggle through native events, switch without stacking an
     let (x, _, w, _) = panels[0].rect
     { let __mbt_aa_432 = x + w <= 867.0; let __mbt_aa_433 : String = "\{id}: panel \{dmath::format_double_shortest(x)} + \{dmath::format_double_shortest(w)}"; if !(__mbt_aa_432) { panic("assertion failed at duo_wbtest.mbt:1216: " + __mbt_aa_433) } }
     { let __mbt_aa_434 = lit_panels(); let __mbt_aa_435 = ["over/screen-\{id}"]; if !(__mbt_aa_434 == __mbt_aa_435) { panic("assert_eq failed at duo_wbtest.mbt:1217") } }
-    let bar = (match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_107) => __mbt_ok_107, Err(__mbt_err_108) => panic((__mbt_err_108).to_string()) })
+    let bar = (match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_107) => __mbt_ok_107, Err(__mbt_err_108) => panic((__mbt_err_108).to_string()) })
     let mut lit = false
     for group in settings::items(Some(bar), "groups") {
       for item in settings::items(Some(group), "items") {
@@ -1306,7 +1306,7 @@ test "an iPhone Duo turned upright with 控制中心 open from its column: the p
   let quick = sf::t("web-pages.screen.quick")
   let lit = fn() {
     let mut on = false
-    for group in settings::items(Some((match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_109) => __mbt_ok_109, Err(_) => panic("test raising call failed") })), "groups") {
+    for group in settings::items(Some((match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_109) => __mbt_ok_109, Err(_) => panic("test raising call failed") })), "groups") {
       for item in settings::items(Some(group), "items") {
         if settings::text(Some(item), "id") == "over/screen-center" { on = settings::flag(Some(item), "prominent") }
       }
@@ -1344,7 +1344,7 @@ test "an iPhone Duo on its side: another chat opened, its view read a while late
   // (the other chat's view read other_chat_read_ms after it is asked for: past the most its coming is held for)
   let read = signals::signal(false)
   let src : sfbase::Source = { let __mbt_su_b_453 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if mbt_compat::MbtJson::Object(params).stringify().contains("s-c2") && !read.get() {
+    if codec::Json::Object(params).stringify().contains("s-c2") && !read.get() {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     base.topic(name, params).get().snapshot()
@@ -1483,8 +1483,8 @@ test "a picture looked at on an iPhone Duo, the language changed while it is (th
     match (name, got.value) {
       ("prefs", Some(.Object(m))) => {
         let o = m.copy()
-        o.set("lang", mbt_compat::MbtJson::String(lang.get()))
-        { let __mbt_su_b_496 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_496.error, version: __mbt_su_b_496.version } }
+        o.set("lang", codec::Json::String(lang.get()))
+        { let __mbt_su_b_496 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_496.error, version: __mbt_su_b_496.version } }
       }
       _ => got
     }
@@ -1628,7 +1628,7 @@ test "Duo background-only chat hides page/chat/jobs in the system's column" {
   let src : sfbase::Source = { let __mbt_su_b_561 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name == "chatJobs" {
-      return { let __mbt_su_b_562 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("hasJobs", mbt_compat::MbtJson::True), ("hasServices", mbt_compat::MbtJson::False), ("backgroundCount", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("jobs", mbt_compat::MbtJson::Array([])), ("alarm", mbt_compat::MbtJson::Null), ("serviceAlarm", mbt_compat::MbtJson::Null)]))), error: __mbt_su_b_562.error, version: __mbt_su_b_562.version } }
+      return { let __mbt_su_b_562 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::False), ("backgroundCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::Null), ("serviceAlarm", codec::Json::Null)]))), error: __mbt_su_b_562.error, version: __mbt_su_b_562.version } }
     }
     got
   }, topic_key: __mbt_su_b_561.topic_key, topic_keyed: __mbt_su_b_561.topic_keyed, topic_scope: __mbt_su_b_561.topic_scope, topic_alive: __mbt_su_b_561.topic_alive, topic_lease_own: __mbt_su_b_561.topic_lease_own, waits: __mbt_su_b_561.waits, generation: __mbt_su_b_561.generation, call: __mbt_su_b_561.call, call_bytes: __mbt_su_b_561.call_bytes, read_bytes: __mbt_su_b_561.read_bytes, read_going: __mbt_su_b_561.read_going, stream: __mbt_su_b_561.stream, cancel: __mbt_su_b_561.cancel, sign_in: __mbt_su_b_561.sign_in, signing_in: __mbt_su_b_561.signing_in, sign_in_step: __mbt_su_b_561.sign_in_step, picture: __mbt_su_b_561.picture, picture_waits: __mbt_su_b_561.picture_waits, fatal: __mbt_su_b_561.fatal, file: __mbt_su_b_561.file, poster: __mbt_su_b_561.poster, draft_picture: __mbt_su_b_561.draft_picture, images: __mbt_su_b_561.images, now: __mbt_su_b_561.now, leave: __mbt_su_b_561.leave, release: __mbt_su_b_561.release, refresh: __mbt_su_b_561.refresh, read_only: __mbt_su_b_561.read_only, reads_ahead: __mbt_su_b_561.reads_ahead, asks_devices: __mbt_su_b_561.asks_devices, asks_outline: __mbt_su_b_561.asks_outline, switches_ahead: __mbt_su_b_561.switches_ahead, asks_station_updates: __mbt_su_b_561.asks_station_updates, asks_station_move: __mbt_su_b_561.asks_station_move, asks_station_workspaces: __mbt_su_b_561.asks_station_workspaces, asks_terminals: __mbt_su_b_561.asks_terminals, asks_agent_rates: __mbt_su_b_561.asks_agent_rates, swr_views: __mbt_su_b_561.swr_views, gates_opens: __mbt_su_b_561.gates_opens } }
@@ -2117,12 +2117,12 @@ test "an iPhone Duo upright with covered peeking sidebar at rest stays idle with
   { let __mbt_aa_743 = tree.cycle_read(); let __mbt_aa_744 : String = "covered peeking sidebar at rest must not wake wait cycles"; if __mbt_aa_743 { panic("assertion failed at duo_wbtest.mbt:2014: " + __mbt_aa_744) } }
   { let __mbt_aa_745 = tree.resident_read(); let __mbt_aa_746 : String = "covered peeking sidebar at rest must not wake resident cycles"; if __mbt_aa_745 { panic("assertion failed at duo_wbtest.mbt:2015: " + __mbt_aa_746) } }
 }
-fn __mbt_local_nav_icon_of_walk_1(__mbt_cap_1_field : String, __mbt_cap_1_found : collections::Cell[Option[String]], __mbt_cap_1_id : String, j : mbt_compat::MbtJson) -> Unit {
+fn __mbt_local_nav_icon_of_walk_1(__mbt_cap_1_field : String, __mbt_cap_1_found : collections::Cell[Option[String]], __mbt_cap_1_id : String, j : codec::Json) -> Unit {
   match j {
-    mbt_compat::MbtJson::Object(m) => {
-      if collections::ordered_map_get_mapkey(m, "id") is Some(mbt_compat::MbtJson::String(s)) && s == __mbt_cap_1_id && __mbt_cap_1_found.v is Option::None {
+    codec::Json::Object(m) => {
+      if collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::String(s)) && s == __mbt_cap_1_id && __mbt_cap_1_found.v is Option::None {
         __mbt_cap_1_found.v = match collections::ordered_map_get_mapkey(m, __mbt_cap_1_field) {
-          Some(mbt_compat::MbtJson::String(i)) => Some(i)
+          Some(codec::Json::String(i)) => Some(i)
           _ => Some("")
         }
       }
@@ -2130,7 +2130,7 @@ fn __mbt_local_nav_icon_of_walk_1(__mbt_cap_1_field : String, __mbt_cap_1_found 
         __mbt_local_nav_icon_of_walk_1(__mbt_cap_1_field, __mbt_cap_1_found, __mbt_cap_1_id, v)
       }, None => break } } }
     }
-    mbt_compat::MbtJson::Array(a) =>
+    codec::Json::Array(a) =>
     { for v in a {
       __mbt_local_nav_icon_of_walk_1(__mbt_cap_1_field, __mbt_cap_1_found, __mbt_cap_1_id, v)
     } }

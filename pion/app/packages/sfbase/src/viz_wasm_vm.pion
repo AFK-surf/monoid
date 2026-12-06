@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "signals"
 import "utf16"
 
@@ -307,10 +307,10 @@ struct WasmLabel {
 
 ///|
 pub struct VizWasmHost {
-  state_map : collections::OrderedMap[String, mbt_compat::MbtJson]
+  state_map : collections::OrderedMap[String, codec::Json]
   mut state_dirty : Bool
   mut out_tree : Option[String]
-  mut out_state : Option[mbt_compat::MbtJson]
+  mut out_state : Option[codec::Json]
   mut input_bytes : Bytes
   mut follow_up_draft : Option[String]
 }
@@ -689,7 +689,7 @@ fn decode_function_body(r : WasmReader, body_end : Int, type_idx : Int, types : 
 }
 
 ///|
-pub fn viz_wasm_instantiate(bytes : Bytes, init_state : collections::OrderedMap[String, mbt_compat::MbtJson], max_pages? : Int) -> Result[VizWasmInstance, String] {
+pub fn viz_wasm_instantiate(bytes : Bytes, init_state : collections::OrderedMap[String, codec::Json], max_pages? : Int) -> Result[VizWasmInstance, String] {
   let max_pages = match max_pages { Some(__mbt_v) => __mbt_v, None => viz_wasm_max_pages }
 
   if !is_wasm_bytes(bytes) {
@@ -1096,7 +1096,7 @@ pub fn viz_wasm_instantiate(bytes : Bytes, init_state : collections::OrderedMap[
     }
   }
 
-  let state_copy : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let state_copy : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   { let __mbt_mit_1099 = collections::ordered_map_iter_lazy(init_state); while true { match (__mbt_mit_1099.next)() { Some((k, v)) => {
     state_copy.set(k, v)
   }, None => break } } }
@@ -1375,10 +1375,10 @@ fn run_host_import(inst : VizWasmInstance, imp : WasmImportFunc, args : Array[In
         Ok(v) => v
         Err(e) => return Err(e)
       }
-      let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_25) => __mbt_ok_25, Err(_) => return Err("invalid json in mbui.set_state") }
+      let parsed : codec::Json = match codec::parse_json(s) { Ok(__mbt_ok_25) => __mbt_ok_25, Err(_) => return Err("invalid json in mbui.set_state") }
       inst.host.out_state = Some(parsed)
       match parsed {
-        mbt_compat::MbtJson::Object(m) =>
+        codec::Json::Object(m) =>
         { { let __mbt_mit_1381 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_1381.next)() { Some((k, v)) => {
           inst.host.state_map.set(k, v)
         }, None => break } } } }
@@ -1393,10 +1393,10 @@ fn run_host_import(inst : VizWasmInstance, imp : WasmImportFunc, args : Array[In
         Err(e) => return Err(e)
       }
       let res = match collections::ordered_map_get_mapkey(inst.host.state_map, key) {
-        Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
-        Some(mbt_compat::MbtJson::True) => 1
-        Some(mbt_compat::MbtJson::False) => 0
-        Some(mbt_compat::MbtJson::String(s)) => viz_parse_num(s, a2.to_double()).to_int()
+        Some(codec::Json::Number(n, _)) => n.to_int()
+        Some(codec::Json::True) => 1
+        Some(codec::Json::False) => 0
+        Some(codec::Json::String(s)) => viz_parse_num(s, a2.to_double()).to_int()
         _ => a2
       }
       Ok([res.to_int64() & 0xffffffffL])
@@ -1406,7 +1406,7 @@ fn run_host_import(inst : VizWasmInstance, imp : WasmImportFunc, args : Array[In
         Ok(v) => v
         Err(e) => return Err(e)
       }
-      inst.host.state_map.set(key, mbt_compat::MbtJson::Number(a2.to_double(), Option::None))
+      inst.host.state_map.set(key, codec::Json::Number(a2.to_double(), Option::None))
       inst.host.state_dirty = true
       Ok([])
     }
@@ -1417,10 +1417,10 @@ fn run_host_import(inst : VizWasmInstance, imp : WasmImportFunc, args : Array[In
       }
       let fb = if args.length() > 2 { Double::from_bits(args[2]) } else { 0.0 }
       let res = match collections::ordered_map_get_mapkey(inst.host.state_map, key) {
-        Some(mbt_compat::MbtJson::Number(n, _)) => n
-        Some(mbt_compat::MbtJson::True) => 1.0
-        Some(mbt_compat::MbtJson::False) => 0.0
-        Some(mbt_compat::MbtJson::String(s)) => viz_parse_num(s, fb)
+        Some(codec::Json::Number(n, _)) => n
+        Some(codec::Json::True) => 1.0
+        Some(codec::Json::False) => 0.0
+        Some(codec::Json::String(s)) => viz_parse_num(s, fb)
         _ => fb
       }
       Ok([res.reinterpret_as_int64()])
@@ -1431,7 +1431,7 @@ fn run_host_import(inst : VizWasmInstance, imp : WasmImportFunc, args : Array[In
         Err(e) => return Err(e)
       }
       let val_ = if args.length() > 2 { Double::from_bits(args[2]) } else { 0.0 }
-      inst.host.state_map.set(key, mbt_compat::MbtJson::Number(val_, Option::None))
+      inst.host.state_map.set(key, codec::Json::Number(val_, Option::None))
       inst.host.state_dirty = true
       Ok([])
     }
@@ -1441,10 +1441,10 @@ fn run_host_import(inst : VizWasmInstance, imp : WasmImportFunc, args : Array[In
         Err(e) => return Err(e)
       }
       let str_val = match collections::ordered_map_get_mapkey(inst.host.state_map, key) {
-        Some(mbt_compat::MbtJson::String(s)) => s
-        Some(mbt_compat::MbtJson::Number(n, _)) => viz_fmt_num(n, "")
-        Some(mbt_compat::MbtJson::True) => "true"
-        Some(mbt_compat::MbtJson::False) => "false"
+        Some(codec::Json::String(s)) => s
+        Some(codec::Json::Number(n, _)) => viz_fmt_num(n, "")
+        Some(codec::Json::True) => "true"
+        Some(codec::Json::False) => "false"
         _ => ""
       }
       let encoded = utf16::encode_utf8(str_val)
@@ -1468,7 +1468,7 @@ fn run_host_import(inst : VizWasmInstance, imp : WasmImportFunc, args : Array[In
         Ok(v) => v
         Err(e) => return Err(e)
       }
-      inst.host.state_map.set(key, mbt_compat::MbtJson::String(val_))
+      inst.host.state_map.set(key, codec::Json::String(val_))
       inst.host.state_dirty = true
       Ok([])
     }

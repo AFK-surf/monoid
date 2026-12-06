@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "ui"
 import "utf16"
@@ -18,7 +18,7 @@ test "a checklist's long item wraps within its column, never wider than it, at t
     if scale != 1.0 {
       t.set_font_scale(scale)
     }
-    let list : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("读 claude.ts 里的 task 帧")), ("status", mbt_compat::MbtJson::String("completed"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(long)), ("status", mbt_compat::MbtJson::String("in_progress"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("截图")), ("status", mbt_compat::MbtJson::String("pending"))]))]
+    let list : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("读 claude.ts 里的 task 帧")), ("status", codec::Json::String("completed"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(long)), ("status", codec::Json::String("in_progress"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("截图")), ("status", codec::Json::String("pending"))]))]
     ui::set_view_app(fn(root) {
       ui::set_tree_theme(sf::ui_theme_now)
       root.box(fn(b) {

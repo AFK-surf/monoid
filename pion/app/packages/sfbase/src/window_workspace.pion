@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "hostapi"
 import "settings"
 import "signals"
@@ -288,7 +288,7 @@ pub fn workspace_windows_restore(src : Source) -> Bool {
   ws_windows_restored.v = true
   let kept = collections::arr_map(settings::items(prefs, "workspaceWindows"), fn(v) {
     match v {
-      mbt_compat::MbtJson::String(s) => s
+      codec::Json::String(s) => s
       _ => ""
     }
   })
@@ -310,8 +310,8 @@ pub fn workspace_windows_said(src : Source, now : Array[String]) -> Unit {
   guard ws_windows_restored.v && !src.read_only else { return }
   guard ws_windows_kept.v != now else { return }
   ws_windows_kept.v = now
-  let ids = collections::arr_map(now, fn(s) { mbt_compat::MbtJson::String(s) })
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceWindows", mbt_compat::MbtJson::Array(ids))])), answer_unread)
+  let ids = collections::arr_map(now, fn(s) { codec::Json::String(s) })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspaceWindows", codec::Json::Array(ids))])), answer_unread)
 }
 
 ///|
@@ -329,8 +329,8 @@ fn workspace_windows_reset() -> Unit {
 /// Every account's workspaces, where every account's are read and none failed (`loaded`, no `error`): what a membership
 /// gone is told by. None while one is still read or failed for now (a network's), and signed out (no account): a
 /// workspace missing then is not one left.
-pub fn workspaces_settled(v : Option[mbt_compat::MbtJson]) -> Option[Array[Workspace]] {
-  guard v is Some(mbt_compat::MbtJson::Array(accounts)) && !accounts.is_empty() else { return Option::None }
+pub fn workspaces_settled(v : Option[codec::Json]) -> Option[Array[Workspace]] {
+  guard v is Some(codec::Json::Array(accounts)) && !accounts.is_empty() else { return Option::None }
   for a in accounts {
     if !settings::flag(Some(a), "loaded") || settings::field(Some(a), "error") is Some(_) {
       return Option::None
@@ -341,6 +341,6 @@ pub fn workspaces_settled(v : Option[mbt_compat::MbtJson]) -> Option[Array[Works
 
 ///|
 /// Whether no account is signed in here (`workspaces` read and empty): every workspace's own window closed then.
-pub fn workspaces_signed_out(v : Option[mbt_compat::MbtJson]) -> Bool {
-  v is Some(mbt_compat::MbtJson::Array(accounts)) && accounts.is_empty()
+pub fn workspaces_signed_out(v : Option[codec::Json]) -> Bool {
+  v is Some(codec::Json::Array(accounts)) && accounts.is_empty()
 }

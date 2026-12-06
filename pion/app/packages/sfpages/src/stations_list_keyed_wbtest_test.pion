@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -20,18 +20,18 @@ fn sl_keyed_run(n : Int, which : Int) -> (Int, Int, Bool) {
   sffixture::fixture_reset()
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
-  let rig = fn(i : Int, name : String) -> mbt_compat::MbtJson { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("r\{i}")), ("name", mbt_compat::MbtJson::String(name))])) }
-  let device = fn(i : Int, name : String) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String("d\{i}")), ("name", mbt_compat::MbtJson::String(name)), ("kind", mbt_compat::MbtJson::String("phone"))]))
+  let rig = fn(i : Int, name : String) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("r\{i}")), ("name", codec::Json::String(name))])) }
+  let device = fn(i : Int, name : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("d\{i}")), ("name", codec::Json::String(name)), ("kind", codec::Json::String("phone"))]))
   }
   let rigs = signals::signal(collections::arr_makei(n, fn(i) { rig(i, "机器 \{i}") }))
   let devices = signals::signal(collections::arr_makei(n, fn(i) { device(i, "设备 \{i}") }))
   let src = sfbase::made_source(topic=fn(name, _) {
     match name {
-      "stations" => Some(mbt_compat::MbtJson::Array([]))
-      "workspace" => Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("role", mbt_compat::MbtJson::String("owner")), ("rigs", mbt_compat::MbtJson::Array(rigs.get()))])))
-      "rigs" => Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rigs", mbt_compat::MbtJson::Array(rigs.get()))])))
-      "devices" => Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("devices", mbt_compat::MbtJson::Array(devices.get()))])))
+      "stations" => Some(codec::Json::Array([]))
+      "workspace" => Some(codec::Json::Object(collections::ordered_map_from_array([("role", codec::Json::String("owner")), ("rigs", codec::Json::Array(rigs.get()))])))
+      "rigs" => Some(codec::Json::Object(collections::ordered_map_from_array([("rigs", codec::Json::Array(rigs.get()))])))
+      "devices" => Some(codec::Json::Object(collections::ordered_map_from_array([("devices", codec::Json::Array(devices.get()))])))
       _ => Option::None
     }
   })

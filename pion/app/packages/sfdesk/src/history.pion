@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -83,7 +83,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         k.show(at_once=true, working, fn(e) {
           let stop = sf::press_chip_node(e, fn() { sf::t("web-pages.chat.stop") }, fn() {
             if !sfbase::doing(stop_key) {
-              sfbase::act(src, sf::t("web-pages.chat.stop"), stop_key, "session.stop", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
+              sfbase::act(src, sf::t("web-pages.chat.stop"), stop_key, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
             }
           }, icon="stop", disabled=fn() { sfbase::doing(stop_key) }, loc="src/sfdesk/history.mbt:72:22-89:12@stillfail")
           sf::tip_node(tips, stop, fn() { sf::t("web-pages.chat.stopTurn") }) |> ignore
@@ -139,10 +139,10 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 /// What needs seeing to now, beside the control (HistorySummary), as `a` says it: sfpages' history_attention_node in a
 /// row of its own. Placed directly on the `show` node `v` so `wh_identity` shrinks text warnings before squeezing
 /// `model_triple_node`, while keeping quota-only chips unshrunk.
-fn wh_summary_node(v : view::View, a : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer) -> Unit {
+fn wh_summary_node(v : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
   sf::style_node(v, fn() { wh_summary_row }, in_row=true, loc="src/sfdesk/history.mbt:164:3-164:58@stillfail")
   let shrinks = fn() {
-    collections::arr_iter(settings::items(a(), "attention")).any(fn(n) { !(settings::field(Some(n), "quota") is Some(mbt_compat::MbtJson::Object(_))) })
+    collections::arr_iter(settings::items(a(), "attention")).any(fn(n) { !(settings::field(Some(n), "quota") is Some(codec::Json::Object(_))) })
   }
   v
   .shrink(.By(fn() { if shrinks() { 100.0 } else { 0.0 } }), loc="src/sfdesk/history.mbt:168:3-169:60@stillfail")
@@ -155,7 +155,7 @@ fn wh_summary_node(v : view::View, a : () -> Option[mbt_compat::MbtJson], tips :
 /// What 详情 reads as it is first drawn (sfpages' history_details_asks: its figures the quiet line's where the card has
 /// none; what the core has under way, its context line's). What its chip pressed asks first. (Where its runtime keeps
 /// the transcript is a call, asked once a run as the details are first made: wh_transcript_node.)
-fn wh_details_asks(station : String, key : String) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
+fn wh_details_asks(station : String, key : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   sfpages::history_details_asks(station, key, doing=true)
 }
 
@@ -164,7 +164,7 @@ fn wh_details_asks(station : String, key : String) -> Array[(String, collections
 /// its context's opening 管理's menu, and a quiet line, the mark of its work past its turns at its end: work_mark_node;
 /// a station older than the card's figures, its history's line), then a line each: what runs it (ending it while it is
 /// kept warm; its account's page), the station it runs on (what runs low on it), its context, its transcript.
-fn wh_details_node(v : view::View, src : sfbase::Source, station : String, key : String, a : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer) -> Unit {
+fn wh_details_node(v : view::View, src : sfbase::Source, station : String, key : String, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
   let s = fn() { settings::field(a(), "session") }
   let on = [("station", station), ("key", key)]
   let (card_topic, card_params) = sfpages::agent_card_ask(station, key)
@@ -326,7 +326,7 @@ fn wh_evict_node(v : view::View, src : sfbase::Source, station : String, key : S
   let evicting = fn() { sfbase::core_doing(src, ["session.evict"], on) }
   sf::link_node(v, fn() { sf::t("web-pages.chat.evict") }, fn() {
     if !signals::untracked(evicting) {
-      sfbase::act(src, sf::t("web-pages.chat.evict"), "", "session.evict", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))])), done=sf::t("web-pages.chat.evicted"))
+      sfbase::act(src, sf::t("web-pages.chat.evict"), "", "session.evict", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.evicted"))
     }
   }, loc="src/sfdesk/history.mbt:381:3-392:5@stillfail")
   |> ignore
@@ -380,7 +380,7 @@ fn wh_transcript(src : sfbase::Source, station : String, key : String) -> signal
     Option::None => {
       let p : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
       history_own.transcripts.set(me, p)
-      (src.call)("session.transcript", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))])), fn(res) {
+      (src.call)("session.transcript", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), fn(res) {
         view::answering(fn() {
           match res {
             Ok(j) => p.set(Some(settings::text(Some(j), "path")))

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -16,7 +16,7 @@ import "utf16"
 ///|
 /// The long chat (chat_window_wbtest's) opened on screen `s` with its page's inside nodes, at rest, the calls the app
 /// made kept in `calls`; the core saying where it was left (`at`: the message's seq, its top under the list's in pixels).
-fn pm_open(l : LongChat, s : (String, Double, Double, Int), calls : Array[(String, mbt_compat::MbtJson)], at? : Option[(Double, Double)]) -> ui::Tester {
+fn pm_open(l : LongChat, s : (String, Double, Double, Int), calls : Array[(String, codec::Json)], at? : Option[(Double, Double)]) -> ui::Tester {
   let at = match at { Some(__mbt_v) => __mbt_v, None => Option::None }
 
   let (_, w, h, platform) = s
@@ -24,11 +24,11 @@ fn pm_open(l : LongChat, s : (String, Double, Double, Int), calls : Array[(Strin
   let base = long_source(l)
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
-    guard name == "chat" && at is Some((seq, px)) && got.value is Some(mbt_compat::MbtJson::Object(v)) else { return got }
+    guard name == "chat" && at is Some((seq, px)) && got.value is Some(codec::Json::Object(v)) else { return got }
     let out = v.copy()
-    out.set("at", mbt_compat::MbtJson::Number(seq, Option::None))
-    out.set("atOffset", mbt_compat::MbtJson::Number(px, Option::None))
-    { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(out)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+    out.set("at", codec::Json::Number(seq, Option::None))
+    out.set("atOffset", codec::Json::Number(px, Option::None))
+    { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(out)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     calls.push((name, params))
     (base.call)(name, params, done)
@@ -146,7 +146,7 @@ test "a chat's page made as nodes left in a piece of a long message: another run
     ui::came_from_outside()
     long_run(t, l, long_opened_ms)
     if collections::arr_last(collections::arr_filter(calls, fn(c) { c.0 == "chat.place" })) is Option::Some((_, p)) &&
-    settings::field(Some(p), "offset") is Some(mbt_compat::MbtJson::Number(px, _)) {
+    settings::field(Some(p), "offset") is Some(codec::Json::Number(px, _)) {
 
       let seq = settings::number(Some(p), "seq")
       // (another run: what this one kept gone with it, the core saying where it was left)
@@ -299,31 +299,31 @@ fn pm_board_open() -> ui::Tester {
   let base = sffixture::fixture("board")
   let src : sfbase::Source = { let __mbt_su_b_34 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
-    guard name == "chat" && settings::text(got.value, "title") == "整理发布清单" && got.value is Some(mbt_compat::MbtJson::Object(chat)) else {
+    guard name == "chat" && settings::text(got.value, "title") == "整理发布清单" && got.value is Some(codec::Json::Object(chat)) else {
       return got
     }
     let msgs = settings::items(got.value, "messages")
-    guard collections::arr_last(msgs) is Some(mbt_compat::MbtJson::Object(last)) else { return got }
-    let base_seq = settings::number(Some(mbt_compat::MbtJson::Object(last)), "seq")
-    let built : Array[mbt_compat::MbtJson] = []
+    guard collections::arr_last(msgs) is Some(codec::Json::Object(last)) else { return got }
+    let base_seq = settings::number(Some(codec::Json::Object(last)), "seq")
+    let built : Array[codec::Json] = []
     for i in 0..<40 {
       let m = last.copy()
       for k in ["attachments", "placed", "card", "options", "quotes", "said"] {
         m.remove(k)
       }
       let words = "第\{i + 1}条：这一条讲清单里的一项，写得长一些，占两三行，看板旁边读得到它。"
-      m.set("seq", mbt_compat::MbtJson::Number(base_seq - 40.0 + i.to_double() + 1.0, Option::None))
-      m.set("ts", mbt_compat::MbtJson::String("pm\{i + 1}"))
-      m.set("id", mbt_compat::MbtJson::String("pm-\{i + 1}"))
-      m.set("text", mbt_compat::MbtJson::String(words))
-      m.set("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(words))]))]))
+      m.set("seq", codec::Json::Number(base_seq - 40.0 + i.to_double() + 1.0, Option::None))
+      m.set("ts", codec::Json::String("pm\{i + 1}"))
+      m.set("id", codec::Json::String("pm-\{i + 1}"))
+      m.set("text", codec::Json::String(words))
+      m.set("words", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words))]))]))
       // (its tree as the core gives it, a line of words: nothing asked of the core's `markdown` for it)
-      m.set("md", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(utf16::len(words).to_double(), Option::None)])])])]))
-      built.push(mbt_compat::MbtJson::Object(m))
+      m.set("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(utf16::len(words).to_double(), Option::None)])])])]))
+      built.push(codec::Json::Object(m))
     }
     let changed = chat.copy()
-    changed.set("messages", mbt_compat::MbtJson::Array(built))
-    { let __mbt_su_b_35 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(changed)), error: __mbt_su_b_35.error, version: __mbt_su_b_35.version } }
+    changed.set("messages", codec::Json::Array(built))
+    { let __mbt_su_b_35 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(changed)), error: __mbt_su_b_35.error, version: __mbt_su_b_35.version } }
   }, topic_key: __mbt_su_b_34.topic_key, topic_keyed: __mbt_su_b_34.topic_keyed, topic_scope: __mbt_su_b_34.topic_scope, topic_alive: __mbt_su_b_34.topic_alive, topic_lease_own: __mbt_su_b_34.topic_lease_own, waits: __mbt_su_b_34.waits, generation: __mbt_su_b_34.generation, call: __mbt_su_b_34.call, call_bytes: __mbt_su_b_34.call_bytes, read_bytes: __mbt_su_b_34.read_bytes, read_going: __mbt_su_b_34.read_going, stream: __mbt_su_b_34.stream, cancel: __mbt_su_b_34.cancel, sign_in: __mbt_su_b_34.sign_in, signing_in: __mbt_su_b_34.signing_in, sign_in_step: __mbt_su_b_34.sign_in_step, picture: __mbt_su_b_34.picture, picture_waits: __mbt_su_b_34.picture_waits, fatal: __mbt_su_b_34.fatal, file: __mbt_su_b_34.file, poster: __mbt_su_b_34.poster, draft_picture: __mbt_su_b_34.draft_picture, images: __mbt_su_b_34.images, now: __mbt_su_b_34.now, leave: __mbt_su_b_34.leave, release: __mbt_su_b_34.release, refresh: __mbt_su_b_34.refresh, read_only: __mbt_su_b_34.read_only, reads_ahead: __mbt_su_b_34.reads_ahead, asks_devices: __mbt_su_b_34.asks_devices, asks_outline: __mbt_su_b_34.asks_outline, switches_ahead: __mbt_su_b_34.switches_ahead, asks_station_updates: __mbt_su_b_34.asks_station_updates, asks_station_move: __mbt_su_b_34.asks_station_move, asks_station_workspaces: __mbt_su_b_34.asks_station_workspaces, asks_terminals: __mbt_su_b_34.asks_terminals, asks_agent_rates: __mbt_su_b_34.asks_agent_rates, swr_views: __mbt_su_b_34.swr_views, gates_opens: __mbt_su_b_34.gates_opens } }
   open_fixture_over("board", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp/chat_nodes_place_memory_wbtest.mbt:341:11-341:101@stillfail")

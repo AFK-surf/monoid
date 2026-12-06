@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -20,7 +20,7 @@ fn rail_nodes_tester(w : Double, h : Double, calls : Array[String]) -> ui::Teste
   new_run()
   sf::presenters_reset()
   let base = sffixture::fixture("chat-outline-away")
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Bool = fn() { true }; let __mbt_su_f_3 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Bool = fn() { true }; let __mbt_su_f_3 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(name)
     (base.call)(name, params, done)
   }; sfbase::Source::{ ..__mbt_su_b_1, asks_outline: __mbt_su_f_2, call: __mbt_su_f_3 } }

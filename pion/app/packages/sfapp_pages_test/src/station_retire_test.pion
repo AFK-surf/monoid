@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sfapp"
 import "sfapptest"
@@ -56,7 +56,7 @@ fn retire_press(t : ui::Tester, w : String) -> Unit {
 
 ///|
 /// The calls of `name` made, their params.
-fn retire_calls(calls : Array[sfapptest::Made], name : String) -> Array[mbt_compat::MbtJson] {
+fn retire_calls(calls : Array[sfapptest::Made], name : String) -> Array[codec::Json] {
   collections::arr_map(collections::arr_filter(calls, fn(m) { m.name == name }), fn(m) { m.params })
 }
 

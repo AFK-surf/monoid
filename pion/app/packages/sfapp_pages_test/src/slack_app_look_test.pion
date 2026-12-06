@@ -1,5 +1,4 @@
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -50,7 +49,7 @@ test "a new Slack app's look in the new connect's dialog, at a phone's width: it
   { let __mbt_aa_2 = sf::presenting(); if !(__mbt_aa_2) { panic("assertion failed at slack_app_look_test.mbt:44: expected true") } }
   { let __mbt_aa_3 = collections::opt_unwrap(t.query(.Button, label="后端接口")).selected == Some(true); if !(__mbt_aa_3) { panic("assertion failed at slack_app_look_test.mbt:45: expected true") } }
   let edits = collections::arr_map(collections::arr_filter(calls, fn(m) { m.name == "connect.flow.edit" }), fn(m) { settings::field(Some(m.params), "input") })
-  { let __mbt_aa_4 = collections::arr_iter(edits).any(fn(i) { settings::text(settings::field(i, "settings"), "backgroundColor") == "#B582EB" }); let __mbt_aa_5 : String = collections::arr_map(edits, fn(e) { match (e) { Some(__mbt_dbg_o_0) => repr_some(mbt_compat::mbt_json_debug(__mbt_dbg_o_0)), None => "None" }.to_string() }).join(" | "); if !(__mbt_aa_4) { panic("assertion failed at slack_app_look_test.mbt:47: " + __mbt_aa_5) } }
+  { let __mbt_aa_4 = collections::arr_iter(edits).any(fn(i) { settings::text(settings::field(i, "settings"), "backgroundColor") == "#B582EB" }); let __mbt_aa_5 : String = collections::arr_map(edits, fn(e) { match (e) { Some(__mbt_dbg_o_0) => repr_some(__mbt_dbg_o_0.stringify()), None => "None" }.to_string() }).join(" | "); if !(__mbt_aa_4) { panic("assertion failed at slack_app_look_test.mbt:47: " + __mbt_aa_5) } }
   t.click(.Button, label="Gemini")
   for _ in 0..<3 {
     t.draw()

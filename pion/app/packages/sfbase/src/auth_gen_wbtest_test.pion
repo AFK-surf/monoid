@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 // Adversarial tests for PR-B2s in `sfbase`:
@@ -9,7 +9,7 @@ import "signals"
 
 ///|
 test "PR-B2s sfbase: profiles last_said shows sanitized SWR first frame with 0 sensitive fields" {
-  let current : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("p1")), ("name", mbt_compat::MbtJson::String("Claude"))]))])), ("machineLogins", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("logins", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ml1"))]))]))]))])), ("manages", mbt_compat::MbtJson::True)]))),)
+  let current : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("p1")), ("name", codec::Json::String("Claude"))]))])), ("machineLogins", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("wsA/st1")), ("logins", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ml1"))]))]))]))])), ("manages", codec::Json::True)]))),)
   let base = made_source(topic=fn(name, _) {
     if name == "profiles" {
       current.v
@@ -18,7 +18,7 @@ test "PR-B2s sfbase: profiles last_said shows sanitized SWR first frame with 0 s
     }
   })
   let src : Source = { let __mbt_su_b_1 : Source = base; Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("wsA"))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("wsA"))])
 
   // First read caches sanitized copy in last_said while returning full fresh value
   let first = read_topic_state(src, "profiles", params)
@@ -37,13 +37,13 @@ test "PR-B2s sfbase: profiles last_said shows sanitized SWR first frame with 0 s
 
 ///|
 test "PR-B2s sfbase: invalidate_auth_scope clears wsA last_said and Derived while preserving wsB" {
-  let ws_a_val : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("A_OLD")]))]))))
-  let ws_b_val : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("B_OK")]))]))))
+  let ws_a_val : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("A_OLD")]))]))))
+  let ws_b_val : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("B_OK")]))]))))
   let base = made_source(topic=fn(name, params) {
     if name == "chats" {
       match collections::ordered_map_get_mapkey(params, "scope") {
-        Some(mbt_compat::MbtJson::String("wsA")) => ws_a_val.v
-        Some(mbt_compat::MbtJson::String("wsB")) => ws_b_val.v
+        Some(codec::Json::String("wsA")) => ws_a_val.v
+        Some(codec::Json::String("wsB")) => ws_b_val.v
         _ => Option::None
       }
     } else {
@@ -51,8 +51,8 @@ test "PR-B2s sfbase: invalidate_auth_scope clears wsA last_said and Derived whil
     }
   })
   let src : Source = { let __mbt_su_b_11 : Source = base; Source::{ topic_read: __mbt_su_b_11.topic_read, topic_key: __mbt_su_b_11.topic_key, topic_keyed: __mbt_su_b_11.topic_keyed, topic_scope: __mbt_su_b_11.topic_scope, topic_alive: __mbt_su_b_11.topic_alive, topic_lease_own: __mbt_su_b_11.topic_lease_own, waits: __mbt_su_b_11.waits, generation: __mbt_su_b_11.generation, call: __mbt_su_b_11.call, call_bytes: __mbt_su_b_11.call_bytes, read_bytes: __mbt_su_b_11.read_bytes, read_going: __mbt_su_b_11.read_going, stream: __mbt_su_b_11.stream, cancel: __mbt_su_b_11.cancel, sign_in: __mbt_su_b_11.sign_in, signing_in: __mbt_su_b_11.signing_in, sign_in_step: __mbt_su_b_11.sign_in_step, picture: __mbt_su_b_11.picture, picture_waits: __mbt_su_b_11.picture_waits, fatal: __mbt_su_b_11.fatal, file: __mbt_su_b_11.file, poster: __mbt_su_b_11.poster, draft_picture: __mbt_su_b_11.draft_picture, images: __mbt_su_b_11.images, now: __mbt_su_b_11.now, leave: __mbt_su_b_11.leave, release: __mbt_su_b_11.release, refresh: __mbt_su_b_11.refresh, read_only: __mbt_su_b_11.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_11.asks_devices, asks_outline: __mbt_su_b_11.asks_outline, switches_ahead: __mbt_su_b_11.switches_ahead, asks_station_updates: __mbt_su_b_11.asks_station_updates, asks_station_move: __mbt_su_b_11.asks_station_move, asks_station_workspaces: __mbt_su_b_11.asks_station_workspaces, asks_terminals: __mbt_su_b_11.asks_terminals, asks_agent_rates: __mbt_su_b_11.asks_agent_rates, swr_views: __mbt_su_b_11.swr_views, gates_opens: __mbt_su_b_11.gates_opens } }
-  let p_a : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("wsA"))])
-  let p_b : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("wsB"))])
+  let p_a : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("wsA"))])
+  let p_b : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("wsB"))])
 
   // Populate last_said and Derived for both wsA and wsB
   let d : Derived[String] = Derived::new("chats", fn(j, _) { j.stringify() })
@@ -61,7 +61,7 @@ test "PR-B2s sfbase: invalidate_auth_scope clears wsA last_said and Derived whil
 
   // Invalidate ONLY wsA!
   invalidate_auth_scope(src, fn(_, params) {
-    collections::ordered_map_get_mapkey(params, "scope") == Some(mbt_compat::MbtJson::String("wsA"))
+    collections::ordered_map_get_mapkey(params, "scope") == Some(codec::Json::String("wsA"))
   })
 
   // Set both backing values to None (simulating waiting for fresh core answer)
@@ -80,13 +80,13 @@ test "PR-B2s sfbase: invalidate_auth_scope clears wsA last_said and Derived whil
 
 ///|
 test "PR-B2s sfbase: sanitize_kept_json strips active login flows across station, profiles, and stationPart(profiles)" {
-  let sp = sanitize_kept_json("stationPart", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p1")), ("name", mbt_compat::MbtJson::String("Claude")), ("login", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("needs_approval")), ("url", mbt_compat::MbtJson::String("https://auth.example")), ("userCode", mbt_compat::MbtJson::String("ABCD-1234"))])))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p2")), ("name", mbt_compat::MbtJson::String("Codex"))]))]))
+  let sp = sanitize_kept_json("stationPart", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("name", codec::Json::String("Claude")), ("login", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("needs_approval")), ("url", codec::Json::String("https://auth.example")), ("userCode", codec::Json::String("ABCD-1234"))])))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("name", codec::Json::String("Codex"))]))]))
   let sp_text = sp.stringify()
   { let __mbt_aa_22 = sp_text.contains("\"name\":\"Claude\""); if !(__mbt_aa_22) { panic("assertion failed at auth_gen_wbtest.mbt:93: expected true") } }
   { let __mbt_aa_23 = sp_text.contains("ABCD-1234"); let __mbt_aa_24 : String = "stationPart(profiles) must strip active login userCode"; if __mbt_aa_23 { panic("assertion failed at auth_gen_wbtest.mbt:94: " + __mbt_aa_24) } }
   { let __mbt_aa_25 = sp_text.contains("\"login\""); let __mbt_aa_26 : String = "stationPart(profiles) must strip login object"; if __mbt_aa_25 { panic("assertion failed at auth_gen_wbtest.mbt:95: " + __mbt_aa_26) } }
 
-  let st = sanitize_kept_json("station", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("name", mbt_compat::MbtJson::String("Box")), ("overview", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("counts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("running", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("machineLogins", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ml1"))]))])), ("logins", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("l1"))]))])), ("profiles", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p1")), ("name", mbt_compat::MbtJson::String("Claude")), ("login", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("needs_code")), ("url", mbt_compat::MbtJson::String("https://secret")), ("userCode", mbt_compat::MbtJson::String("9999"))])))]))]))])))])))
+  let st = sanitize_kept_json("station", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("wsA/st1")), ("name", codec::Json::String("Box")), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("machineLogins", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ml1"))]))])), ("logins", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("l1"))]))])), ("profiles", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("name", codec::Json::String("Claude")), ("login", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("needs_code")), ("url", codec::Json::String("https://secret")), ("userCode", codec::Json::String("9999"))])))]))]))])))])))
   let st_text = st.stringify()
   { let __mbt_aa_27 = st_text.contains("\"name\":\"Box\""); if !(__mbt_aa_27) { panic("assertion failed at auth_gen_wbtest.mbt:111: expected true") } }
   { let __mbt_aa_28 = st_text.contains("machineLogins"); if __mbt_aa_28 { panic("assertion failed at auth_gen_wbtest.mbt:112: expected false") } }
@@ -105,30 +105,30 @@ test "PR-B2s sfbase: sanitize_kept_json strips active login flows across station
 
 ///|
 test "PR-B2s sfbase: invalidate_auth_scope keeps watched topics and Derived reactive while clearing last_said and kept_from" {
-  let accounts_sig : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-  let chats_sig : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("A_OLD")]))]))))
+  let accounts_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let chats_sig : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("A_OLD")]))]))))
   let base = made_source(topic=fn(name, params) {
     if name == "accounts" {
       accounts_sig.get()
-    } else if name == "chats" && collections::ordered_map_get_mapkey(params, "scope") == Some(mbt_compat::MbtJson::String("wsA")) {
+    } else if name == "chats" && collections::ordered_map_get_mapkey(params, "scope") == Some(codec::Json::String("wsA")) {
       chats_sig.get()
     } else {
       Option::None
     }
   })
   let src : Source = { let __mbt_su_b_40 : Source = base; Source::{ topic_read: __mbt_su_b_40.topic_read, topic_key: __mbt_su_b_40.topic_key, topic_keyed: __mbt_su_b_40.topic_keyed, topic_scope: __mbt_su_b_40.topic_scope, topic_alive: __mbt_su_b_40.topic_alive, topic_lease_own: __mbt_su_b_40.topic_lease_own, waits: __mbt_su_b_40.waits, generation: __mbt_su_b_40.generation, call: __mbt_su_b_40.call, call_bytes: __mbt_su_b_40.call_bytes, read_bytes: __mbt_su_b_40.read_bytes, read_going: __mbt_su_b_40.read_going, stream: __mbt_su_b_40.stream, cancel: __mbt_su_b_40.cancel, sign_in: __mbt_su_b_40.sign_in, signing_in: __mbt_su_b_40.signing_in, sign_in_step: __mbt_su_b_40.sign_in_step, picture: __mbt_su_b_40.picture, picture_waits: __mbt_su_b_40.picture_waits, fatal: __mbt_su_b_40.fatal, file: __mbt_su_b_40.file, poster: __mbt_su_b_40.poster, draft_picture: __mbt_su_b_40.draft_picture, images: __mbt_su_b_40.images, now: __mbt_su_b_40.now, leave: __mbt_su_b_40.leave, release: __mbt_su_b_40.release, refresh: __mbt_su_b_40.refresh, read_only: __mbt_su_b_40.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_40.asks_devices, asks_outline: __mbt_su_b_40.asks_outline, switches_ahead: __mbt_su_b_40.switches_ahead, asks_station_updates: __mbt_su_b_40.asks_station_updates, asks_station_move: __mbt_su_b_40.asks_station_move, asks_station_workspaces: __mbt_su_b_40.asks_station_workspaces, asks_terminals: __mbt_su_b_40.asks_terminals, asks_agent_rates: __mbt_su_b_40.asks_agent_rates, swr_views: __mbt_su_b_40.swr_views, gates_opens: __mbt_su_b_40.gates_opens } }
-  let p_a : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("wsA"))])
+  let p_a : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("wsA"))])
 
   // 1) Cold-start handshake: live reactive watcher on `accounts` starts at None,
   // Global auth boundary fires, then `accounts` arrives -> watcher must wake up!
-  let seen_accounts : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+  let seen_accounts : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let stop_acc = signals::effect(fn() {
     seen_accounts.v = src.topic("accounts", collections::ordered_map_new()).get().value
   }, loc="src/sfbase/auth_gen_wbtest.mbt:145:18-147:5@stillfail")
   { let __mbt_aa_41 = seen_accounts.v is Option::None; if !(__mbt_aa_41) { panic("assertion failed at auth_gen_wbtest.mbt:148: expected true") } }
   invalidate_auth_scope(src, fn(name, _) { !topic_policy_device_global(name) })
-  accounts_sig.set(Some(mbt_compat::MbtJson::Array([])))
-  { let __mbt_aa_42 = seen_accounts.v is Some(mbt_compat::MbtJson::Array(_)); let __mbt_aa_43 : String = "watched accounts topic must remain reactive after auth boundary"; if !(__mbt_aa_42) { panic("assertion failed at auth_gen_wbtest.mbt:151: " + __mbt_aa_43) } }
+  accounts_sig.set(Some(codec::Json::Array([])))
+  { let __mbt_aa_42 = seen_accounts.v is Some(codec::Json::Array(_)); let __mbt_aa_43 : String = "watched accounts topic must remain reactive after auth boundary"; if !(__mbt_aa_42) { panic("assertion failed at auth_gen_wbtest.mbt:151: " + __mbt_aa_43) } }
   stop_acc()
 
   // 2) Live watched Derived + last_said SWR: auth boundary must drop SWR immediately
@@ -142,29 +142,29 @@ test "PR-B2s sfbase: invalidate_auth_scope keeps watched topics and Derived reac
   // Underlying topic goes None -> SWR from last_said still serves A_OLD until boundary
   chats_sig.set(Option::None)
   { let __mbt_aa_45 = collections::opt_unwrap(seen_chats.v).contains("A_OLD"); if !(__mbt_aa_45) { panic("assertion failed at auth_gen_wbtest.mbt:164: expected true") } }
-  invalidate_auth_scope(src, fn(_, params) { collections::ordered_map_get_mapkey(params, "scope") == Some(mbt_compat::MbtJson::String("wsA")) })
+  invalidate_auth_scope(src, fn(_, params) { collections::ordered_map_get_mapkey(params, "scope") == Some(codec::Json::String("wsA")) })
   { let __mbt_aa_46 = d.kept_from(src, p_a) is Option::None; let __mbt_aa_47 : String = "wsA Derived kept_from must be cleared on auth boundary"; if !(__mbt_aa_46) { panic("assertion failed at auth_gen_wbtest.mbt:166: " + __mbt_aa_47) } }
   { let __mbt_aa_48 = seen_chats.v is Option::None; let __mbt_aa_49 : String = "watched Derived must drop last_said SWR immediately on auth boundary"; if !(__mbt_aa_48) { panic("assertion failed at auth_gen_wbtest.mbt:167: " + __mbt_aa_49) } }
-  chats_sig.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("A_NEW")]))]))))
+  chats_sig.set(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("A_NEW")]))]))))
   { let __mbt_aa_50 = collections::opt_unwrap(seen_chats.v).contains("A_NEW"); let __mbt_aa_51 : String = "watched Derived must stay reactive and receive fresh post-boundary data"; if !(__mbt_aa_50) { panic("assertion failed at auth_gen_wbtest.mbt:169: " + __mbt_aa_51) } }
   stop_chats()
 }
 
 ///|
 test "Direction 2A sfbase: watched FollowedTopic, Derived, and Kept survive repeated Global/Workspace/Vault invalidations with 0 broken links and 0 stale leakage" {
-  let acc_sig : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1"))]))])))
-  let chats_a_sig : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("A1")]))]))))
-  let chats_b_sig : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("B1")]))]))))
-  let vault_v1_sig : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("V1_SECRET")]))]))))
-  let vault_v2_sig : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("V2_OK")]))]))))
+  let acc_sig : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1"))]))])))
+  let chats_a_sig : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("A1")]))]))))
+  let chats_b_sig : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("B1")]))]))))
+  let vault_v1_sig : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("V1_SECRET")]))]))))
+  let vault_v2_sig : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("V2_OK")]))]))))
 
   let base = made_source(topic=fn(name, params) {
     match name {
       "accounts" => acc_sig.get()
       "chats" =>
       match collections::ordered_map_get_mapkey(params, "scope") {
-        Some(mbt_compat::MbtJson::String("wsA")) => chats_a_sig.get()
-        Some(mbt_compat::MbtJson::String("wsB")) => chats_b_sig.get()
+        Some(codec::Json::String("wsA")) => chats_a_sig.get()
+        Some(codec::Json::String("wsB")) => chats_b_sig.get()
         _ => Option::None
       }
       "vaultItems" =>
@@ -177,10 +177,10 @@ test "Direction 2A sfbase: watched FollowedTopic, Derived, and Kept survive repe
     }
   })
   let src : Source = { let __mbt_su_b_52 : Source = base; Source::{ topic_read: __mbt_su_b_52.topic_read, topic_key: __mbt_su_b_52.topic_key, topic_keyed: __mbt_su_b_52.topic_keyed, topic_scope: __mbt_su_b_52.topic_scope, topic_alive: __mbt_su_b_52.topic_alive, topic_lease_own: __mbt_su_b_52.topic_lease_own, waits: __mbt_su_b_52.waits, generation: __mbt_su_b_52.generation, call: __mbt_su_b_52.call, call_bytes: __mbt_su_b_52.call_bytes, read_bytes: __mbt_su_b_52.read_bytes, read_going: __mbt_su_b_52.read_going, stream: __mbt_su_b_52.stream, cancel: __mbt_su_b_52.cancel, sign_in: __mbt_su_b_52.sign_in, signing_in: __mbt_su_b_52.signing_in, sign_in_step: __mbt_su_b_52.sign_in_step, picture: __mbt_su_b_52.picture, picture_waits: __mbt_su_b_52.picture_waits, fatal: __mbt_su_b_52.fatal, file: __mbt_su_b_52.file, poster: __mbt_su_b_52.poster, draft_picture: __mbt_su_b_52.draft_picture, images: __mbt_su_b_52.images, now: __mbt_su_b_52.now, leave: __mbt_su_b_52.leave, release: __mbt_su_b_52.release, refresh: __mbt_su_b_52.refresh, read_only: __mbt_su_b_52.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_52.asks_devices, asks_outline: __mbt_su_b_52.asks_outline, switches_ahead: __mbt_su_b_52.switches_ahead, asks_station_updates: __mbt_su_b_52.asks_station_updates, asks_station_move: __mbt_su_b_52.asks_station_move, asks_station_workspaces: __mbt_su_b_52.asks_station_workspaces, asks_terminals: __mbt_su_b_52.asks_terminals, asks_agent_rates: __mbt_su_b_52.asks_agent_rates, swr_views: __mbt_su_b_52.swr_views, gates_opens: __mbt_su_b_52.gates_opens } }
-  let p_a : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("wsA"))])
-  let p_b : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("wsB"))])
-  let p_v1 : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("wsA")), ("vault", mbt_compat::MbtJson::String("v1"))])
-  let p_v2 : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("wsA")), ("vault", mbt_compat::MbtJson::String("v2"))])
+  let p_a : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("wsA"))])
+  let p_b : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("wsB"))])
+  let p_v1 : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String("wsA")), ("vault", codec::Json::String("v1"))])
+  let p_v2 : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String("wsA")), ("vault", codec::Json::String("v2"))])
 
   // Derived that tracks whether `was` was ever leaked across a boundary!
   let leaked_was : signals::Ref[Int] = signals::ref_new(0)
@@ -202,7 +202,7 @@ test "Direction 2A sfbase: watched FollowedTopic, Derived, and Kept survive repe
   let k_v1 : Kept[String] = Kept::new()
   let k_v1_key = topic_key("vaultItems", p_v1)
 
-  let seen_acc : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+  let seen_acc : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let seen_a : signals::Ref[Option[String]] = signals::ref_new(Option::None)
   let seen_b : signals::Ref[Option[String]] = signals::ref_new(Option::None)
   let seen_v1 : signals::Ref[Option[String]] = signals::ref_new(Option::None)
@@ -237,7 +237,7 @@ test "Direction 2A sfbase: watched FollowedTopic, Derived, and Kept survive repe
   vault_v1_sig.set(Option::None)
   tracking_inval.v = true
   invalidate_auth_scope(src, fn(name, params) {
-    name == "vaultItems" && collections::ordered_map_get_mapkey(params, "workspace") == Some(mbt_compat::MbtJson::String("wsA")) && collections::ordered_map_get_mapkey(params, "vault") == Some(mbt_compat::MbtJson::String("v1"))
+    name == "vaultItems" && collections::ordered_map_get_mapkey(params, "workspace") == Some(codec::Json::String("wsA")) && collections::ordered_map_get_mapkey(params, "vault") == Some(codec::Json::String("v1"))
   })
   tracking_inval.v = false
   { let __mbt_aa_54 = seen_v1.v is Option::None; let __mbt_aa_55 : String = "v1 watched Derived must drop immediately on Vault boundary"; if !(__mbt_aa_54) { panic("assertion failed at auth_gen_wbtest.mbt:263: " + __mbt_aa_55) } }
@@ -251,9 +251,9 @@ test "Direction 2A sfbase: watched FollowedTopic, Derived, and Kept survive repe
   // (never passing through None) while invalidating wsA, and verify d_chats ran with `was == None`.
   let runs_before_ws_inval = d_chats_runs.v
   signals::start_batch()
-  chats_a_sig.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("A2")]))]))))
+  chats_a_sig.set(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("A2")]))]))))
   invalidate_auth_scope(src, fn(_, params) {
-    collections::ordered_map_get_mapkey(params, "scope") == Some(mbt_compat::MbtJson::String("wsA")) || collections::ordered_map_get_mapkey(params, "workspace") == Some(mbt_compat::MbtJson::String("wsA"))
+    collections::ordered_map_get_mapkey(params, "scope") == Some(codec::Json::String("wsA")) || collections::ordered_map_get_mapkey(params, "workspace") == Some(codec::Json::String("wsA"))
   })
   signals::end_batch()
   { let __mbt_aa_67 = d_chats_runs.v > runs_before_ws_inval; let __mbt_aa_68 : String = "d_chats must recompute on batched Workspace boundary A1 -> A2"; if !(__mbt_aa_67) { panic("assertion failed at auth_gen_wbtest.mbt:279: " + __mbt_aa_68) } }
@@ -272,11 +272,11 @@ test "Direction 2A sfbase: watched FollowedTopic, Derived, and Kept survive repe
   { let __mbt_aa_81 = d_chats.kept_from(src, p_a) is Option::None; let __mbt_aa_82 : String = "wsA kept_from must be None after Global boundary"; if !(__mbt_aa_81) { panic("assertion failed at auth_gen_wbtest.mbt:292: " + __mbt_aa_82) } }
 
   // Post-boundary fresh data arrives: ALL watched readers must still be live and receive updates!
-  acc_sig.set(Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u2"))]))])))
-  chats_a_sig.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("A2")]))]))))
-  chats_b_sig.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("B2")]))]))))
-  vault_v1_sig.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("V1_FRESH")]))]))))
-  vault_v2_sig.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("V2_FRESH")]))]))))
+  acc_sig.set(Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u2"))]))])))
+  chats_a_sig.set(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("A2")]))]))))
+  chats_b_sig.set(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("B2")]))]))))
+  vault_v1_sig.set(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("V1_FRESH")]))]))))
+  vault_v2_sig.set(Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::String("V2_FRESH")]))]))))
 
   { let __mbt_aa_83 = collections::opt_unwrap(seen_acc.v).stringify().contains("u2"); let __mbt_aa_84 : String = "accounts watcher must remain live after repeated boundaries"; if !(__mbt_aa_83) { panic("assertion failed at auth_gen_wbtest.mbt:301: " + __mbt_aa_84) } }
   { let __mbt_aa_85 = collections::opt_unwrap(seen_a.v).contains("A2"); let __mbt_aa_86 : String = "wsA chats Derived must remain live after repeated boundaries"; if !(__mbt_aa_85) { panic("assertion failed at auth_gen_wbtest.mbt:302: " + __mbt_aa_86) } }
@@ -299,13 +299,13 @@ test "Direction 2A sfbase: let_go_unread and invalidate_auth_scope outside frame
   let releases : Array[String] = []
   let base = made_source(topic=fn(name, _) {
     if name == "longJobs" || name == "chats" {
-      Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([]))])))
+      Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([]))])))
     } else {
       Option::None
     }
   })
   let src : Source = { let __mbt_su_b_98 : Source = base; Source::{ topic_read: __mbt_su_b_98.topic_read, topic_key: __mbt_su_b_98.topic_key, topic_keyed: __mbt_su_b_98.topic_keyed, topic_scope: __mbt_su_b_98.topic_scope, topic_alive: __mbt_su_b_98.topic_alive, topic_lease_own: __mbt_su_b_98.topic_lease_own, waits: __mbt_su_b_98.waits, generation: __mbt_su_b_98.generation, call: __mbt_su_b_98.call, call_bytes: __mbt_su_b_98.call_bytes, read_bytes: __mbt_su_b_98.read_bytes, read_going: __mbt_su_b_98.read_going, stream: __mbt_su_b_98.stream, cancel: __mbt_su_b_98.cancel, sign_in: __mbt_su_b_98.sign_in, signing_in: __mbt_su_b_98.signing_in, sign_in_step: __mbt_su_b_98.sign_in_step, picture: __mbt_su_b_98.picture, picture_waits: __mbt_su_b_98.picture_waits, fatal: __mbt_su_b_98.fatal, file: __mbt_su_b_98.file, poster: __mbt_su_b_98.poster, draft_picture: __mbt_su_b_98.draft_picture, images: __mbt_su_b_98.images, now: __mbt_su_b_98.now, leave: __mbt_su_b_98.leave, release: fn(name, _) { releases.push(name) }, refresh: __mbt_su_b_98.refresh, read_only: __mbt_su_b_98.read_only, reads_ahead: __mbt_su_b_98.reads_ahead, asks_devices: __mbt_su_b_98.asks_devices, asks_outline: __mbt_su_b_98.asks_outline, switches_ahead: __mbt_su_b_98.switches_ahead, asks_station_updates: __mbt_su_b_98.asks_station_updates, asks_station_move: __mbt_su_b_98.asks_station_move, asks_station_workspaces: __mbt_su_b_98.asks_station_workspaces, asks_terminals: __mbt_su_b_98.asks_terminals, asks_agent_rates: __mbt_su_b_98.asks_agent_rates, swr_views: __mbt_su_b_98.swr_views, gates_opens: __mbt_su_b_98.gates_opens } }
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("wsR"))])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("wsR"))])
 
   // 1) Declared unread topic released via `declared_let_go` outside any frame/batch: must release EXACTLY once!
   declare_topic(src, "longJobs", p) |> ignore

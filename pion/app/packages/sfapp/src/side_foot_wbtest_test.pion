@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -292,7 +292,7 @@ test "wide: 已归档 in the sidebar asks the workspace in view's, again as anot
   let src : sfbase::Source = { let __mbt_su_b_51 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "archive" {
       match collections::ordered_map_get_mapkey(params, "scope") {
-        Some(mbt_compat::MbtJson::String(s)) => asks.push(s)
+        Some(codec::Json::String(s)) => asks.push(s)
         _ => ()
       }
     }

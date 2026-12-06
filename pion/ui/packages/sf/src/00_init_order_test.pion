@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 import "ui"
 import "view"
@@ -222,14 +222,14 @@ let kept_wb_answers : String =
 
 // origin: kept_wbtest.mbt:17:1:54:107
 // origin-probes: mbt_idx_probe=23:23,26:14,27:14
-let kept_wb_table : collections::OrderedMap[String, collections::OrderedMap[String, mbt_compat::MbtJson]] = {
-  let t : collections::OrderedMap[String, collections::OrderedMap[String, mbt_compat::MbtJson]] = collections::ordered_map_new()
+let kept_wb_table : collections::OrderedMap[String, collections::OrderedMap[String, codec::Json]] = {
+  let t : collections::OrderedMap[String, collections::OrderedMap[String, codec::Json]] = collections::ordered_map_new()
   for line in kept_wb_answers.split("\n") {
-    match (match mbt_compat::mbt_json_parse(line) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::Null }) {
-      j => match j { mbt_compat::MbtJson::Array(xs) => if xs.length() == 3 { let el = xs[0]; let item = xs[1]; let first = xs[2]; match (el, item, first) { (mbt_compat::MbtJson::String(call0), mbt_compat::MbtJson::String(key0), answer0) => { let call = call0; let key = key0; let answer = answer0; match t.get(call) {
+    match (match codec::parse_json(line) { Ok(v) => v, Err(_) => codec::Json::Null }) {
+      j => match j { codec::Json::Array(xs) => if xs.length() == 3 { let el = xs[0]; let item = xs[1]; let first = xs[2]; match (el, item, first) { (codec::Json::String(call0), codec::Json::String(key0), answer0) => { let call = call0; let key = key0; let answer = answer0; match t.get(call) {
         Some(m) => m.set(key, answer)
         Option::None => {
-          let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+          let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
           m.set(key, answer)
           t.set(call, m)
         }
@@ -1147,7 +1147,7 @@ let level_size_leaving_ms : Double = 30.0
 let level_size_settle_ms : Double = 600.0
 
 // origin: meter_chips_brief_node_wbtest.mbt:23:1:31:46
-let mb_meters : Array[mbt_compat::MbtJson] = [mb_meter("CPU", 91, "ok", "91", "%"), mb_meter("内存", 9, "red", "1.4", "GB"), mb_meter("磁盘", 12, "amber", "28", "GB"), mb_meter("交换", 80, "ok", "3.2", "GB")]
+let mb_meters : Array[codec::Json] = [mb_meter("CPU", 91, "ok", "91", "%"), mb_meter("内存", 9, "red", "1.4", "GB"), mb_meter("磁盘", 12, "amber", "28", "GB"), mb_meter("交换", 80, "ok", "3.2", "GB")]
 
 // origin: modal_focus_wbtest.mbt:66:1:48:48
 let modal_focus_ways : Array[(Bool, String)] = [(true, "panel of nodes over an old field"), (false, "panel of nodes over a node field")]

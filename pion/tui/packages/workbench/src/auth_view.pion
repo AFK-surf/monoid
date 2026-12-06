@@ -1,9 +1,9 @@
-import "mbt_compat"
+import "codec"
 import "cellbuf"
 import "input"
 import "widgets"
 
-fn Workbench::update_lock(self : Workbench, value : mbt_compat::MbtJson) -> Unit {
+fn Workbench::update_lock(self : Workbench, value : codec::Json) -> Unit {
   self.lock_view = value
   let me = field(value, "me")
   let pair = field(me, "pair")

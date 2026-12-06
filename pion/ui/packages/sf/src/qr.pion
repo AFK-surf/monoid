@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "paint"
 import "ui"
 import "utf16"
@@ -23,7 +23,7 @@ import "view"
 /// white whatever the theme, its corner the field's, each dark run of a row one rectangle of one shape drawn over its
 /// ground (nothing made again but that shape as the code changes); a screen reader's image named `label`.
 
-pub fn qr_code_node(parent : view::View, code : () -> Option[mbt_compat::MbtJson], size : Double, label : () -> String, loc~ : String = "") -> Unit {
+pub fn qr_code_node(parent : view::View, code : () -> Option[codec::Json], size : Double, label : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(b) {
     style_node(b, fn() { qr_node_box.then(ui::style(w=.Fixed(size), h=.Fixed(size))) }, loc="src/controls/qr.mbt:21:5-21:86@ui")
     b
@@ -37,17 +37,17 @@ pub fn qr_code_node(parent : view::View, code : () -> Option[mbt_compat::MbtJson
 
 ///|
 /// The dark modules of `code` drawn `size` across (qr_code's runs): one shape, each run of a row a rectangle of it.
-fn qr_shapes(code : Option[mbt_compat::MbtJson], size : Double) -> Array[paint::Shape] {
+fn qr_shapes(code : Option[codec::Json], size : Double) -> Array[paint::Shape] {
   let (n0, rows) = match code {
-    Some(mbt_compat::MbtJson::Object(m)) =>
+    Some(codec::Json::Object(m)) =>
     (match collections::ordered_map_get_mapkey(m, "size") {
-      Some(mbt_compat::MbtJson::Number(v, _)) => v.to_int()
+      Some(codec::Json::Number(v, _)) => v.to_int()
       _ => 0
     }, match collections::ordered_map_get_mapkey(m, "rows") {
-      Some(mbt_compat::MbtJson::Array(a)) =>
+      Some(codec::Json::Array(a)) =>
       collections::arr_filter_map(a, fn(r) {
         match r {
-          mbt_compat::MbtJson::String(s) => Some(s)
+          codec::Json::String(s) => Some(s)
           _ => Option::None
         }
       })

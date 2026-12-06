@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -16,7 +16,7 @@ fn news_home(calls : Array[String]) -> ui::Tester {
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "changelog" {
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("build", mbt_compat::MbtJson::Number(Double::from_bits(0x4094780000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", mbt_compat::MbtJson::Array([])), ("news", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("build", mbt_compat::MbtJson::String("0.1.1310")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("设置里可以注销账号"), mbt_compat::MbtJson::String("聊天顶栏会提示 station 更新")]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("执行历史里可以认领 Slack 用户"), mbt_compat::MbtJson::String("后台任务的面板可以拖高")]))]))]))])))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("build", codec::Json::Number(Double::from_bits(0x4094780000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", codec::Json::Array([])), ("news", codec::Json::Object(collections::ordered_map_from_array([("build", codec::Json::String("0.1.1310")), ("entries", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::Array([codec::Json::String("设置里可以注销账号"), codec::Json::String("聊天顶栏会提示 station 更新")]))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::Array([codec::Json::String("执行历史里可以认领 Slack 用户"), codec::Json::String("后台任务的面板可以拖高")]))]))]))])))]))),
         error: Option::None,
         version: 1,
       }

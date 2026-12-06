@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfapp"
 import "sfbase"
 import "sffixture"
@@ -11,9 +11,9 @@ import "ui"
 
 ///|
 /// A page of an agent's work: a message to it from `name` in the chat `chat`.
-fn label_history(name : String, chat : String) -> mbt_compat::MbtJson {
-  let body : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("received")), ("content", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("tasks", mbt_compat::MbtJson::Array([])), ("messages", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("m0")), ("from", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("bound", mbt_compat::MbtJson::False)]))), ("place", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(chat)), ("surface", mbt_compat::MbtJson::String("chat")), ("session", mbt_compat::MbtJson::String("s-c2"))]))), ("text", mbt_compat::MbtJson::String("用户反馈执行历史还是一直骨架屏"))]))]))])))]))
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("i0")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", body)]))])), ("live", mbt_compat::MbtJson::Array([])), ("usage", mbt_compat::MbtJson::Array([])), ("edge", mbt_compat::MbtJson::String("从 10/19 08:12 开始")), ("empty", mbt_compat::MbtJson::False), ("loaded", mbt_compat::MbtJson::True), ("more", mbt_compat::MbtJson::False)]))
+fn label_history(name : String, chat : String) -> codec::Json {
+  let body : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m0")), ("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("bound", codec::Json::False)]))), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(chat)), ("surface", codec::Json::String("chat")), ("session", codec::Json::String("s-c2"))]))), ("text", codec::Json::String("用户反馈执行历史还是一直骨架屏"))]))]))])))]))
+  codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("i0")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", body)]))])), ("live", codec::Json::Array([])), ("usage", codec::Json::Array([])), ("edge", codec::Json::String("从 10/19 08:12 开始")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
 }
 
 ///|

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -161,7 +161,7 @@ fn quoting(calls : Array[Made]) -> ui::Tester {
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = collections::opt_unwrap(made.v)
-  sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String(quote_passage)), ("ts", mbt_compat::MbtJson::String("ts8"))])))
+  sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String(quote_passage)), ("ts", codec::Json::String("ts8"))])))
   t.run_for(ui::move_most_ms)
   t.type_text("这里要对齐")
   t.draw()
@@ -176,8 +176,8 @@ test "a long quoted picture's words do not rewrap as the card sets out" {
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/quote_flight_wbtest.mbt:167:13-167:102@stillfail")
     let passage = quote_passage + "，然后把表格中的每一项逐一检查，确保发送前后文字不会在这里突然换行"
-    let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("long-quote.png")), ("path", mbt_compat::MbtJson::String("/w/uploads/long-quote.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
-    sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(passage)), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
+    let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("long-quote.png")), ("path", codec::Json::String("/w/uploads/long-quote.png")), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
+    sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(passage)), ("ts", codec::Json::String("ts8"))])), file=file)
     t.run_for(ui::move_most_ms + ui::image_fade_ms)
     let before = t.lines_of(passage)
     { let __mbt_aa_6 = before.length() > 0; let __mbt_aa_7 : String = "the quote's words were not laid out"; if !(__mbt_aa_6) { panic("assertion failed at quote_flight_wbtest.mbt:178: " + __mbt_aa_7) } }
@@ -385,7 +385,7 @@ test "小屏: quote card enters near full width without overlapping bottom contr
     }
   }
   // 1) Add a quote from the shut capsule: width stays >= 94% of resting width AND clipped bottom never overlaps `+`/`↑`.
-  sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String(quote_passage)), ("ts", mbt_compat::MbtJson::String("ts8"))])))
+  sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String(quote_passage)), ("ts", codec::Json::String("ts8"))])))
   let add_at = t.time()
   let mut min_w = 1.0e9
   while t.time() - add_at < ui::move_most_ms {
@@ -428,7 +428,7 @@ test "小屏: quote card enters near full width without overlapping bottom contr
   t.run_for(ui::move_most_ms)
   // 3) Re-add quote, type a comment, send: composer caret stays hidden past sent_out_away_ms (where composer is still collapsing)
   //    and until composer hold+down finishes, then cleanly returns.
-  sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String(quote_passage)), ("ts", mbt_compat::MbtJson::String("ts8"))])))
+  sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String(quote_passage)), ("ts", codec::Json::String("ts8"))])))
   t.run_for(ui::move_most_ms)
   t.type_text("手机引用说明")
   t.draw()
@@ -455,7 +455,7 @@ test "小屏: quote card enters near full width without overlapping bottom contr
       t.run_for(sfbase::sent_out_hold_ms)
       { let __mbt_aa_70 = mf_caret(t, fx, fw) is Some(_); let __mbt_aa_71 : String = "composer caret did not return after quote send settled"; if !(__mbt_aa_70) { panic("assertion failed at quote_flight_wbtest.mbt:463: " + __mbt_aa_71) } }
       // 4) Immediate typing right after sending a quote restores the caret immediately without waiting move_most_ms.
-      sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String(quote_passage)), ("ts", mbt_compat::MbtJson::String("ts8"))])))
+      sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String(quote_passage)), ("ts", codec::Json::String("ts8"))])))
       t.run_for(ui::move_most_ms)
       tap_send(t)
       t.run_for(sfbase::sent_out_hold_ms)
@@ -474,8 +474,8 @@ test "two quotes sent together each dissolve into particles on their way, not th
   let t = fake_core(calls, made=made)
   let src = collections::opt_unwrap(made.v)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String(quote_passage)), ("ts", mbt_compat::MbtJson::String("ts8"))])))
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String("第二段引用的文字")), ("ts", mbt_compat::MbtJson::String("ts9"))])))
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String(quote_passage)), ("ts", codec::Json::String("ts8"))])))
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("第二段引用的文字")), ("ts", codec::Json::String("ts9"))])))
   t.run_for(ui::move_most_ms)
   t.type_text("这里要对齐")
   t.draw()

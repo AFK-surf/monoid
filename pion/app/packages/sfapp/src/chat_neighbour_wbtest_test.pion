@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -24,7 +24,7 @@ test "chat neighbours: a list held under the pointer is traversed in its display
   // The core moves CI to the top, while the list keeps it below the current row under the pointer.
   sffixture::fix_clock_set(clock, 2001.0)
   t.frame()
-  let core = src.topic("chats", ({ let __mbt_pairs_18_33 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("ws1")), ("mine", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_18_33) })).get().value
+  let core = src.topic("chats", ({ let __mbt_pairs_18_33 : Array[(String, codec::Json)] = [("scope", codec::Json::String("ws1")), ("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_18_33) })).get().value
   let first_day = settings::items(core, "days")[0]
   { let __mbt_aa_1 = settings::text(Some(settings::items(Some(first_day), "items")[0]), "id"); let __mbt_aa_2 = "c5"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at chat_neighbour_wbtest.mbt:20") } }
   // (the two rows of the sidebar's list, as a screen reader finds them: not the chat's title over it, nor its words)
@@ -46,12 +46,12 @@ test "chat neighbours: a list held under the pointer is traversed in its display
 
 ///|
 /// One field changed on a fixture value.
-fn neighbour_field(value : mbt_compat::MbtJson, key : String, field : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+fn neighbour_field(value : codec::Json, key : String, field : codec::Json) -> codec::Json {
   match value {
-    mbt_compat::MbtJson::Object(m) => {
+    codec::Json::Object(m) => {
       let copy = m.copy()
       copy.set(key, field)
-      mbt_compat::MbtJson::Object(copy)
+      codec::Json::Object(copy)
     }
     _ => value
   }
@@ -64,15 +64,15 @@ test "chat neighbours: the chosen filter determines which rows are traversed" {
   let src : sfbase::Source = { let __mbt_su_b_13 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match (name, got.value) {
-      ("chats", Some(v)) if collections::ordered_map_get_mapkey(params, "mine") is Some(mbt_compat::MbtJson::True) => {
+      ("chats", Some(v)) if collections::ordered_map_get_mapkey(params, "mine") is Some(codec::Json::True) => {
         let days = collections::arr_map(settings::items(Some(v), "days"), fn(day) {
           let rows = collections::arr_filter(settings::items(Some(day), "items"), fn(row) {
             let id = settings::text(Some(row), "id")
             id != "c2" && id != "c3"
           })
-          neighbour_field(day, "items", mbt_compat::MbtJson::Array(rows))
+          neighbour_field(day, "items", codec::Json::Array(rows))
         })
-        { let __mbt_su_b_14 : sfbase::Topic = got; sfbase::Topic::{ value: Some(neighbour_field(v, "days", mbt_compat::MbtJson::Array(days))), error: __mbt_su_b_14.error, version: __mbt_su_b_14.version } }
+        { let __mbt_su_b_14 : sfbase::Topic = got; sfbase::Topic::{ value: Some(neighbour_field(v, "days", codec::Json::Array(days))), error: __mbt_su_b_14.error, version: __mbt_su_b_14.version } }
       }
       _ => got
     }
@@ -101,14 +101,14 @@ test "chat neighbours: a newly made chat still matches the client key its page o
         let days = collections::arr_map(settings::items(Some(v), "days"), fn(day) {
           let rows = collections::arr_map(settings::items(Some(day), "items"), fn(row) {
             if settings::text(Some(row), "id") == "c2" {
-              neighbour_field(row, "clientKey", mbt_compat::MbtJson::String("new:chat-1"))
+              neighbour_field(row, "clientKey", codec::Json::String("new:chat-1"))
             } else {
               row
             }
           })
-          neighbour_field(day, "items", mbt_compat::MbtJson::Array(rows))
+          neighbour_field(day, "items", codec::Json::Array(rows))
         })
-        { let __mbt_su_b_21 : sfbase::Topic = got; sfbase::Topic::{ value: Some(neighbour_field(v, "days", mbt_compat::MbtJson::Array(days))), error: __mbt_su_b_21.error, version: __mbt_su_b_21.version } }
+        { let __mbt_su_b_21 : sfbase::Topic = got; sfbase::Topic::{ value: Some(neighbour_field(v, "days", codec::Json::Array(days))), error: __mbt_su_b_21.error, version: __mbt_su_b_21.version } }
       }
       _ => got
     }

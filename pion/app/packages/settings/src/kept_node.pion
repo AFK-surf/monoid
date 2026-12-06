@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "utf16"
@@ -68,7 +68,7 @@ fn kept_keys(core : Core) -> Array[String] {
 
 ///|
 /// A chat's key among 本机缓存's blocks: its station and thread.
-fn kept_chat_key(x : mbt_compat::MbtJson) -> String {
+fn kept_chat_key(x : codec::Json) -> String {
   "chat/" + text(Some(x), "station") + "/" + count(Some(x), "thread").to_string()
 }
 
@@ -82,14 +82,14 @@ fn fill_on(core : Core) -> Bool {
 /// How big what is opened and let go is brought whole up to (prefs `fillMax`, fill_sizes' first where it says none).
 fn fill_most(core : Core) -> Double {
   match field((core.topic)("prefs", collections::ordered_map_new()).get().value, "fillMax") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
+    Some(codec::Json::Number(n, _)) => n
     _ => fill_sizes[0]
   }
 }
 
 ///|
 /// What is coming so now (the `downloads` topic's `keeping`).
-fn fill_keeping(core : Core) -> Array[mbt_compat::MbtJson] {
+fn fill_keeping(core : Core) -> Array[codec::Json] {
   items((core.topic)("downloads", collections::ordered_map_new()).get().value, "keeping")
 }
 
@@ -147,7 +147,7 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
         let loose = kept.loose.untracked()
         confirm(tr("android-settings.files.clearAll.title"), fill("android-settings.files.clearAll.text", [("size", size_words(signals::untracked(fn() { kept_total(all) })))]), tr("android-settings.files.clear.action"), danger=true, fn() {
           for x in all {
-            (core.call)("cache.clear", obj([("station", str(text(Some(x), "station"))), ("thread", mbt_compat::MbtJson::Number(number(Some(x), "thread"), Option::None))]), fn(_) {
+            (core.call)("cache.clear", obj([("station", str(text(Some(x), "station"))), ("thread", codec::Json::Number(number(Some(x), "thread"), Option::None))]), fn(_) {
               kept_again()
             })
           }
@@ -177,7 +177,7 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
       })
     }
     k if k.starts_with("chat/") => {
-      let last : signals::Ref[Option[(Int, mbt_compat::MbtJson)]] = signals::ref_new(Option::None)
+      let last : signals::Ref[Option[(Int, codec::Json)]] = signals::ref_new(Option::None)
       let now = fn() {
         let all = chats()
         let mut at = None
@@ -381,7 +381,7 @@ fn kept_bar_node(s : view::View, parts : () -> Array[(Int, String, String, Doubl
 ///|
 /// A chat on 本机缓存 (kept_chat_row's, as a node; `xv` as it is now) in `g`: what it is called, what it keeps of its
 /// messages and files under it, all it keeps at its end; gone into.
-fn kept_chat_row_node(g : view::View, core : Core, xv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn kept_chat_row_node(g : view::View, core : Core, xv : () -> Option[codec::Json]) -> Unit {
   sf::link_row_node(g, fn() {
     match text(xv(), "title") {
       "" => fill("android-settings.files.untitled", [("n", count(xv(), "thread").to_string())])
@@ -456,7 +456,7 @@ pub fn kept_chat_node(v : view::View, core : Core, station : String, thread : In
   }
   let files = fn() { if loose { kept.loose.get() } else { items(chat(), "files") } }
   let messages = fn() { number(chat(), "bytes") }
-  let file_key = fn(f : mbt_compat::MbtJson) { "file/" + text(Some(f), "station") + "/" + text(Some(f), "key") + "/" + text(Some(f), "name") }
+  let file_key = fn(f : codec::Json) { "file/" + text(Some(f), "station") + "/" + text(Some(f), "key") + "/" + text(Some(f), "name") }
   sf::page_node(v, fn() { if loose { tr("android-settings.files.loose") } else { text(chat(), "title") } }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() {
     guard kept.chats.get() is Some(_) else { return ["waiting"] }
     let out : Array[String] = []
@@ -481,7 +481,7 @@ pub fn kept_chat_node(v : view::View, core : Core, station : String, thread : In
         sf::link_row_node(g, fn() { tr("android-settings.files.messages") }, fn() {
           if signals::untracked(messages) > 0.0 {
             confirm(tr("android-settings.files.messages"), tr("android-settings.files.messages.clear"), tr("android-settings.files.clear.action"), danger=true, fn() {
-              (core.call)("cache.clear", obj([("station", str(station)), ("thread", mbt_compat::MbtJson::Number(thread.to_double(), Option::None))]), fn(_) { kept_again() })
+              (core.call)("cache.clear", obj([("station", str(station)), ("thread", codec::Json::Number(thread.to_double(), Option::None))]), fn(_) { kept_again() })
             })
           }
         }, note=fn() { tr("android-settings.files.messages.text") }, value=fn() { size_words(messages()) }, chevron=false, loc="src/sfapp/settings/kept_node.mbt:542:13-555:14@stillfail")
@@ -500,14 +500,14 @@ pub fn kept_chat_node(v : view::View, core : Core, station : String, thread : In
           confirm(tr("android-settings.files.clearChat"), fill("android-settings.files.clearChat.text", [("size", size_words(all))]), tr("android-settings.files.clear.action"), danger=true, fn() {
             match had {
               Some(_) =>
-              (core.call)("cache.clear", obj([("station", str(station)), ("thread", mbt_compat::MbtJson::Number(thread.to_double(), Option::None))]), fn(_) { kept_again() })
+              (core.call)("cache.clear", obj([("station", str(station)), ("thread", codec::Json::Number(thread.to_double(), Option::None))]), fn(_) { kept_again() })
               None => kept_files_clear(core, fs)
             }
           })
         }, danger=true, chevron=false, loc="src/sfapp/settings/kept_node.mbt:564:13-581:14@stillfail")
       }, loc="src/sfapp/settings/kept_node.mbt:563:11-582:13@stillfail")
       k => {
-        let last : signals::Ref[Option[(Int, mbt_compat::MbtJson)]] = signals::ref_new(Option::None)
+        let last : signals::Ref[Option[(Int, codec::Json)]] = signals::ref_new(Option::None)
         let now = fn() {
           let all = files()
           let mut at = None
@@ -544,7 +544,7 @@ pub fn kept_chat_node(v : view::View, core : Core, station : String, thread : In
 /// A file kept (KeptChatScreen's row, kept_file_row's as a node; `fv` as it is now) in `g`: its name, how much and when
 /// it was last opened under it (未下载完成 when only a part of it came), deleted by its bin at its end (`station`: its
 /// chat's, "" the file's own).
-fn kept_file_row_node(g : view::View, core : Core, station : String, fv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn kept_file_row_node(g : view::View, core : Core, station : String, fv : () -> Option[codec::Json]) -> Unit {
   let at = fn() { if station == "" { text(fv(), "station") } else { station } }
   sf::link_row_node(g, fn() { text(fv(), "name") }, fn() { }, note=fn() {
     let bytes = number(fv(), "bytes")
@@ -586,11 +586,11 @@ fn kept_file_row_node(g : view::View, core : Core, station : String, fv : () -> 
 /// coming (prefs `fillOff`), and while it does, how big a file is brought whole up to (prefs `fillMax`). What it brings
 /// now is 本机缓存's (kept_keys' "going").
 pub fn fill_group_node(v : view::View, core : Core) -> Unit {
-  let set = fn(name : String, value : mbt_compat::MbtJson) { (core.call)("prefs.set", obj([(name, value)]), answer_unread) }
+  let set = fn(name : String, value : codec::Json) { (core.call)("prefs.set", obj([(name, value)]), answer_unread) }
   // (not a card of words: its pressed row's corner follows the group's, as it did on 本机缓存)
   sf::group_node(v, fn(g) {
     // (the library's switch row, as every setting's)
-    sf::switch_row_node(g, fn() { tr("android-settings.files.fill.on") }, fn() { fill_on(core) }, fn(now) { set("fillOff", if now { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::True }) }, note=fn() { tr("android-settings.files.fill.on.sub") }, loc="src/sfapp/settings/kept_node.mbt:686:5-692:6@stillfail")
+    sf::switch_row_node(g, fn() { tr("android-settings.files.fill.on") }, fn() { fill_on(core) }, fn(now) { set("fillOff", if now { codec::Json::Null } else { codec::Json::True }) }, note=fn() { tr("android-settings.files.fill.on.sub") }, loc="src/sfapp/settings/kept_node.mbt:686:5-692:6@stillfail")
     g.show(fn() { fill_on(core) }, fn(s) {
       sf::row_box_node(s, fn() { tr("android-settings.files.fill.max") }, opener=fn(row) {
         sf::menu_drag_button(row, count=fn() { fill_sizes.length() }, search=true) |> ignore
@@ -604,7 +604,7 @@ pub fn fill_group_node(v : view::View, core : Core) -> Unit {
                 break
               }
             }
-            set("fillMax", if n == fill_sizes[0] { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::Number(n, Option::None) })
+            set("fillMax", if n == fill_sizes[0] { codec::Json::Null } else { codec::Json::Number(n, Option::None) })
           }, from=.Node(row))
         }
       }, fn(s) {

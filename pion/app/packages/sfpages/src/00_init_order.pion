@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -659,7 +659,7 @@ let lane_title_look : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold,
 let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
 // origin: changelog.mbt:8:1:42:64
-let news_gone : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+let news_gone : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
 
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
@@ -680,7 +680,7 @@ let chat_held_tail : Int = 64
 let chat_tables_most : Int = 64
 
 // origin: chat_body_node.mbt:2493:1:32:40
-let chat_body_none : sfbase::Message = sfbase::message_of(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+let chat_body_none : sfbase::Message = sfbase::message_of(codec::Json::Object(collections::ordered_map_new()))
 
 // origin: chat_body_node.mbt:2498:1:35:43
 let chat_body_no_out : sfbase::Outgoing = sfbase::Outgoing::{
@@ -2993,7 +2993,7 @@ let steps_own : StepsOwn = StepsOwn::{
 let steps_head : sfbase::Kept[StepsHead] = sfbase::Kept::new()
 
 // origin: history_steps_node.mbt:4777:1:65:80
-let steps_rows : sfbase::Kept[(Array[mbt_compat::MbtJson], Array[StepsRow])] = sfbase::Kept::new()
+let steps_rows : sfbase::Kept[(Array[codec::Json], Array[StepsRow])] = sfbase::Kept::new()
 
 // origin: history_steps_node.mbt:4781:1:26:26
 let steps_est : Double = 48.0
@@ -3436,7 +3436,7 @@ let tool_none : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtle, w=u
 let steps_usage_line : sfbase::Kept[String] = sfbase::Kept::new()
 
 // origin: history_steps_node.mbt:5540:1:41:63
-let steps_usage : sfbase::Kept[Option[mbt_compat::MbtJson]] = sfbase::Kept::new()
+let steps_usage : sfbase::Kept[Option[codec::Json]] = sfbase::Kept::new()
 
 // origin: hover.mbt:11:5:34:34
 pub let hover_open_ms : Double = 320.0
@@ -4828,7 +4828,7 @@ let nc_scan_bad : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.D
 let nc_hint_line : ui::Style = ui::css("row w=Full gap=S1 align=ACenter")
 
 // origin: new_profile.mbt:13:5:66:100
-pub let add_profile_start : collections::OrderedMap[String, Array[(String, mbt_compat::MbtJson)]] = collections::ordered_map_new()
+pub let add_profile_start : collections::OrderedMap[String, Array[(String, codec::Json)]] = collections::ordered_map_new()
 
 // origin: new_profile.mbt:878:1:30:30
 let ap_tile_glyph : Double = 16.0
@@ -4951,7 +4951,7 @@ let badge_chosen : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 let kind_open : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
 
 // origin: notifications.mbt:68:1:48:63
-let kinds_chosen : sf::LiveMap[String, mbt_compat::MbtJson] = sf::LiveMap::new()
+let kinds_chosen : sf::LiveMap[String, codec::Json] = sf::LiveMap::new()
 
 // origin: notifications.mbt:189:1:42:42
 let notify_badge_kinds : Array[String] = ["on", "wait", "failed", "done", "message", "services"]
@@ -5324,14 +5324,14 @@ let pb_gap : Double = 8.0
 
 // origin: profiles_list.mbt:1425:1:37:52
 // origin-probes: mbt_show_probe=1427:38,1433:39
-let profiles_sample : Array[mbt_compat::MbtJson] = collections::arr_mapi([(8, 14), (6, 18), (9, 12)], fn(i, n) {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_1426_16 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("sample" + i.to_string())), ("usable", mbt_compat::MbtJson::True), ("group", mbt_compat::MbtJson::String("")), ("groupTitle", mbt_compat::MbtJson::String(sf::sample_words(4))), ("where", mbt_compat::MbtJson::String(sf::sample_words(n.1))), ("profile", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("sample" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n.0))), ("group", mbt_compat::MbtJson::String("")), ("kindText", mbt_compat::MbtJson::String(sf::sample_words(n.1)))])))]; collections::ordered_map_from_array(__mbt_pairs_1426_16) }))
+let profiles_sample : Array[codec::Json] = collections::arr_mapi([(8, 14), (6, 18), (9, 12)], fn(i, n) {
+  codec::Json::Object(({ let __mbt_pairs_1426_16 : Array[(String, codec::Json)] = [("key", codec::Json::String("sample" + i.to_string())), ("usable", codec::Json::True), ("group", codec::Json::String("")), ("groupTitle", codec::Json::String(sf::sample_words(4))), ("where", codec::Json::String(sf::sample_words(n.1))), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n.0))), ("group", codec::Json::String("")), ("kindText", codec::Json::String(sf::sample_words(n.1)))])))]; collections::ordered_map_from_array(__mbt_pairs_1426_16) }))
 })
 
 // origin: profiles_list.mbt:1598:1:44:59
 // origin-probes: mbt_show_probe=1600:43
-let account_members_sample : Array[mbt_compat::MbtJson] = collections::arr_mapi([6, 9], fn(i, n) {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_1599_16 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("sample/" + i.to_string())), ("profileId", mbt_compat::MbtJson::String("sample")), ("title", mbt_compat::MbtJson::String(sf::sample_words(n))), ("about", mbt_compat::MbtJson::String(sf::sample_words(n + 6))), ("online", mbt_compat::MbtJson::True), ("usable", mbt_compat::MbtJson::True), ("checkTone", mbt_compat::MbtJson::String("green"))]; collections::ordered_map_from_array(__mbt_pairs_1599_16) }))
+let account_members_sample : Array[codec::Json] = collections::arr_mapi([6, 9], fn(i, n) {
+  codec::Json::Object(({ let __mbt_pairs_1599_16 : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("profileId", codec::Json::String("sample")), ("title", codec::Json::String(sf::sample_words(n))), ("about", codec::Json::String(sf::sample_words(n + 6))), ("online", codec::Json::True), ("usable", codec::Json::True), ("checkTone", codec::Json::String("green"))]; collections::ordered_map_from_array(__mbt_pairs_1599_16) }))
 })
 
 // origin: profiles_list.mbt:1614:1:24:24
@@ -6227,7 +6227,7 @@ let screen_fix_mode : signals::Ref[String] = signals::ref_new("")
 let screen_fix_by_screen : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: screen_fixture.mbt:71:1:57:96
-let screen_fix_heard : signals::Ref[Option[(mbt_compat::MbtJson, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
+let screen_fix_heard : signals::Ref[Option[(codec::Json, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
 
 ///|
 /// A frame of its own for the fixture's screen (screen_fix_frame_given): its JPEG and size, None the bundled one's.
@@ -6237,7 +6237,7 @@ let screen_fix_given : signals::Ref[Option[(Bytes, Int, Int)]] = signals::ref_ne
 let screen_fix_at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }
 
 // origin: screen_fixture.mbt:555:1:29:44
-let screen_fix_mic : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("active", mbt_compat::MbtJson::True), ("epoch", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
+let screen_fix_mic : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("active", codec::Json::True), ("epoch", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
 
 // origin: screen_fixture_frame.mbt:22:1:36:36
 let screen_fix_jpeg_hex : String = ""
@@ -14200,7 +14200,7 @@ let retire_kind_box : ui::Style = ui::css("w=Full gap=S0_5 py=S1_5")
 let retire_kind_line : ui::Style = ui::css("row w=Full gap=S3 align=ACenter justify=JBetween")
 
 // origin: station_rig.mbt:13:1:45:67
-let rig_logs : sf::LiveMap[String, Option[mbt_compat::MbtJson]] = sf::LiveMap::new()
+let rig_logs : sf::LiveMap[String, Option[codec::Json]] = sf::LiveMap::new()
 
 // origin: station_rig.mbt:201:1:36:36
 let rig_vouch_column : ui::Style = ui::css("w=Full gap=S3")
@@ -14246,8 +14246,8 @@ let su_failed_line : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, col
 
 // origin: stations_list.mbt:326:1:37:52
 // origin-probes: mbt_show_probe=328:43
-let stations_sample : Array[mbt_compat::MbtJson] = collections::arr_mapi([5, 3, 7], fn(i, n) {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_327_16 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("sample/" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n))), ("online", mbt_compat::MbtJson::True), ("summary", mbt_compat::MbtJson::String(sf::sample_words(10)))]; collections::ordered_map_from_array(__mbt_pairs_327_16) }))
+let stations_sample : Array[codec::Json] = collections::arr_mapi([5, 3, 7], fn(i, n) {
+  codec::Json::Object(({ let __mbt_pairs_327_16 : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("summary", codec::Json::String(sf::sample_words(10)))]; collections::ordered_map_from_array(__mbt_pairs_327_16) }))
 })
 
 // origin: stations_list.mbt:851:1:31:31

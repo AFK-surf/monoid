@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -256,20 +256,20 @@ test "a quoted picture opened as it is sent returns to its row after the core ta
   let calls : Array[Made] = []
   let name = "handoff-preview.png"
   let path = "/w/uploads/" + name
-  let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
+  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String(path)), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
   let t = fake_core(calls, made=made, over=fn(topic, tp) {
     match (topic, tp.value) {
       ("chat", Some(.Object(m))) if has.get() => {
         let v = m.copy()
-        v.set("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("out-1")), ("text", mbt_compat::MbtJson::String(".")), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", mbt_compat::MbtJson::String("sending")), ("attachments", mbt_compat::MbtJson::Array([file])), ("quotes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8")), ("comment", mbt_compat::MbtJson::String("")), ("file", mbt_compat::MbtJson::String(name))]))]))]))]))
-        { let __mbt_su_b_41 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_41.error, version: tp.version + 1 } }
+        v.set("outbox", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("out-1")), ("text", codec::Json::String(".")), ("createdAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", codec::Json::String("sending")), ("attachments", codec::Json::Array([file])), ("quotes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(name)), ("ts", codec::Json::String("ts8")), ("comment", codec::Json::String("")), ("file", codec::Json::String(name))]))]))]))]))
+        { let __mbt_su_b_41 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_41.error, version: tp.version + 1 } }
       }
       _ => tp
     }
   })
   let src = collections::opt_unwrap(made.v)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(name)), ("ts", codec::Json::String("ts8"))])), file=file)
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
   t.tap_text("发消息")
   t.type_text(".")
@@ -286,7 +286,7 @@ test "a quoted picture opened as it is sent returns to its row after the core ta
   // (the core's outbox row taken over as what was sent, its thumbnail the same one: its id kept)
   { let __mbt_aa_45 = v.thumb_id(); let __mbt_aa_46 = thumb; let __mbt_aa_47 : String = "the thumbnail changed identity as the core took the row"; if !(__mbt_aa_45 == __mbt_aa_46) { panic("assert_eq failed at quote_image_wbtest.mbt:287" + ": " + __mbt_aa_47) } }
   let asked : Array[String] = []
-  sfbase::near_asked.each(fn(_, p) { asked.push(settings::text(Some(mbt_compat::MbtJson::Object(p)), "at")) })
+  sfbase::near_asked.each(fn(_, p) { asked.push(settings::text(Some(codec::Json::Object(p)), "at")) })
   { let __mbt_aa_48 = asked.contains("o:out-1/q:0"); let __mbt_aa_49 : String = "the viewer did not ask for the row the core took over: \{repr_array(collections::arr_map(asked, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_48) { panic("assertion failed at quote_image_wbtest.mbt:290: " + __mbt_aa_49) } }
   t.run_for(ui::move_most_ms)
   t.back()
@@ -310,11 +310,11 @@ test "the pictures before and after a quote can be separate occurrences of the s
     if name != "imageNear" {
       return base.topic(name, params).get().snapshot()
     }
-    let at = settings::text(Some(mbt_compat::MbtJson::Object(params)), "at")
-    let value : mbt_compat::MbtJson = match at {
-      "m:2/q:0" => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("before", photo), ("beforeAt", mbt_compat::MbtJson::String("m:1/f")), ("after", photo), ("afterAt", mbt_compat::MbtJson::String("m:2/q:1")), ("index", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
-      "m:2/q:1" => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("before", photo), ("beforeAt", mbt_compat::MbtJson::String("m:2/q:0")), ("index", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
-      _ => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("after", photo), ("afterAt", mbt_compat::MbtJson::String("m:2/q:0")), ("index", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
+    let at = settings::text(Some(codec::Json::Object(params)), "at")
+    let value : codec::Json = match at {
+      "m:2/q:0" => codec::Json::Object(collections::ordered_map_from_array([("before", photo), ("beforeAt", codec::Json::String("m:1/f")), ("after", photo), ("afterAt", codec::Json::String("m:2/q:1")), ("index", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
+      "m:2/q:1" => codec::Json::Object(collections::ordered_map_from_array([("before", photo), ("beforeAt", codec::Json::String("m:2/q:0")), ("index", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
+      _ => codec::Json::Object(collections::ordered_map_from_array([("after", photo), ("afterAt", codec::Json::String("m:2/q:0")), ("index", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
     }
     sfbase::Topic::{ value: Some(value), error: Option::None, version: 1 }
   }, topic_key: __mbt_su_b_55.topic_key, topic_keyed: __mbt_su_b_55.topic_keyed, topic_scope: __mbt_su_b_55.topic_scope, topic_alive: __mbt_su_b_55.topic_alive, topic_lease_own: __mbt_su_b_55.topic_lease_own, waits: __mbt_su_b_55.waits, generation: __mbt_su_b_55.generation, call: __mbt_su_b_55.call, call_bytes: __mbt_su_b_55.call_bytes, read_bytes: __mbt_su_b_55.read_bytes, read_going: __mbt_su_b_55.read_going, stream: __mbt_su_b_55.stream, cancel: __mbt_su_b_55.cancel, sign_in: __mbt_su_b_55.sign_in, signing_in: __mbt_su_b_55.signing_in, sign_in_step: __mbt_su_b_55.sign_in_step, picture: __mbt_su_b_55.picture, picture_waits: __mbt_su_b_55.picture_waits, fatal: __mbt_su_b_55.fatal, file: __mbt_su_b_55.file, poster: __mbt_su_b_55.poster, draft_picture: __mbt_su_b_55.draft_picture, images: __mbt_su_b_55.images, now: __mbt_su_b_55.now, leave: __mbt_su_b_55.leave, release: __mbt_su_b_55.release, refresh: __mbt_su_b_55.refresh, read_only: __mbt_su_b_55.read_only, reads_ahead: __mbt_su_b_55.reads_ahead, asks_devices: __mbt_su_b_55.asks_devices, asks_outline: __mbt_su_b_55.asks_outline, switches_ahead: __mbt_su_b_55.switches_ahead, asks_station_updates: __mbt_su_b_55.asks_station_updates, asks_station_move: __mbt_su_b_55.asks_station_move, asks_station_workspaces: __mbt_su_b_55.asks_station_workspaces, asks_terminals: __mbt_su_b_55.asks_terminals, asks_agent_rates: __mbt_su_b_55.asks_agent_rates, swr_views: __mbt_su_b_55.swr_views, gates_opens: __mbt_su_b_55.gates_opens } }
@@ -334,9 +334,9 @@ test "a quoted picture remains visible over its card as they fly to the message"
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = collections::opt_unwrap(made.v)
-  let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("quoted-order.png")), ("path", mbt_compat::MbtJson::String("/w/uploads/quoted-order.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
+  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("quoted-order.png")), ("path", codec::Json::String("/w/uploads/quoted-order.png")), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("quoted-order.png")), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String("quoted-order.png")), ("ts", codec::Json::String("ts8"))])), file=file)
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
   tap_send(t)
   t.run_for(sfbase::flight_len(true) * 0.4)
@@ -371,7 +371,7 @@ fn local_quote_visible(name : String) -> Unit {
     if file == name { "" } else { (base.file)(station, owner, file) }
   }; let __mbt_su_f_73 : (String, String, String) -> String = fn(station, owner, file) {
     if file == name { "" } else { (base.poster)(station, owner, file) }
-  }; let __mbt_su_f_74 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_74 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     if name != "chat.send" { (base.call)(name, params, done) }
   }; sfbase::Source::{ ..__mbt_su_b_71, file: __mbt_su_f_72, poster: __mbt_su_f_73, call: __mbt_su_f_74 } }
   let station = "ws1/st1"
@@ -381,9 +381,9 @@ fn local_quote_visible(name : String) -> Unit {
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/quote_image_wbtest.mbt:397:11-397:100@stillfail")
   ui::add_image(picture, png_head())
   sfbase::sent_picture_kept(sfbase::sent_key(station, path), picture)
-  let file = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1")), ("upload", mbt_compat::MbtJson::String("original-upload"))])))
+  let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String(path)), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1")), ("upload", codec::Json::String("original-upload"))])))
   let w = sfbase::writing(src, station + ":s-c1")
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=sfbase::attachment_json(file, "s-c1"))
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(name)), ("ts", codec::Json::String("ts8"))])), file=sfbase::attachment_json(file, "s-c1"))
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
   { let __mbt_aa_75 = t.drawlist().contains(picture); let __mbt_aa_76 : String = "the quoted picture is missing from the composer"; if !(__mbt_aa_75) { panic("assertion failed at quote_image_wbtest.mbt:407: " + __mbt_aa_76) } }
   tap_send(t)
@@ -441,9 +441,9 @@ fn local_quote_uncovered(name : String) -> Unit {
   ui::add_image(picture, png_head())
   sfbase::sent_picture_kept(sfbase::sent_key(station, path), picture)
   sffixture::fix_put_up.set(path, "original-upload")
-  let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
+  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String(path)), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
   let w = sfbase::writing(src, station + ":s-c1")
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(name)), ("ts", codec::Json::String("ts8"))])), file=file)
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
   { let __mbt_aa_82 = quote_picture_visible(t, picture); let __mbt_aa_83 : String = "the picture in the composer is covered"; if !(__mbt_aa_82) { panic("assertion failed at quote_image_wbtest.mbt:473: " + __mbt_aa_83) } }
   tap_send(t)
@@ -471,20 +471,20 @@ fn quoted_media_handoff(name : String) -> Result[Unit, MbtFailure] {
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let calls : Array[Made] = []
   let path = "/w/uploads/" + name
-  let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
+  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String(path)), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
   let t = fake_core(calls, made=made, over=fn(topic, tp) {
     match (topic, tp.value) {
       ("chat", Some(.Object(m))) if has.get() => {
         let v = m.copy()
-        v.set("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("out-1")), ("text", mbt_compat::MbtJson::String("")), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", mbt_compat::MbtJson::String("sending")), ("attachments", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1")), ("upload", mbt_compat::MbtJson::String("original-upload"))]))])), ("quotes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8")), ("comment", mbt_compat::MbtJson::String("")), ("file", mbt_compat::MbtJson::String(name))]))]))]))]))
-        { let __mbt_su_b_88 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_88.error, version: tp.version + 1 } }
+        v.set("outbox", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("out-1")), ("text", codec::Json::String("")), ("createdAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", codec::Json::String("sending")), ("attachments", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String(path)), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1")), ("upload", codec::Json::String("original-upload"))]))])), ("quotes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(name)), ("ts", codec::Json::String("ts8")), ("comment", codec::Json::String("")), ("file", codec::Json::String(name))]))]))]))]))
+        { let __mbt_su_b_88 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_88.error, version: tp.version + 1 } }
       }
       _ => tp
     }
   })
   let src = collections::opt_unwrap(made.v)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(name)), ("ts", codec::Json::String("ts8"))])), file=file)
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
   tap_send(t)
   has.set(true)
@@ -518,9 +518,9 @@ test "a quoted video cover that arrives during the flight is shown on that same 
   let station = "ws1/st1"
   sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/quote_image_wbtest.mbt:561:11-561:100@stillfail")
-  let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("/w/uploads/late-quote.mp4")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
+  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String("/w/uploads/late-quote.mp4")), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
   let w = sfbase::writing(src, station + ":s-c1")
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("late-quote.mp4")), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String("late-quote.mp4")), ("ts", codec::Json::String("ts8"))])), file=file)
   t.run_for(ui::move_most_ms)
   tap_send(t)
   // (sent by the node composer, its cover not there yet: the quote gone from the draft as the page's source holds it
@@ -550,10 +550,10 @@ test "the same picture quoted twice flies to each quote's own place" {
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = collections::opt_unwrap(made.v)
-  let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("twice.png")), ("path", mbt_compat::MbtJson::String("/w/uploads/twice.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
+  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("twice.png")), ("path", codec::Json::String("/w/uploads/twice.png")), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("第一处")), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
-  sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("第二处")), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String("第一处")), ("ts", codec::Json::String("ts8"))])), file=file)
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String("第二处")), ("ts", codec::Json::String("ts8"))])), file=file)
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
 
   tap_send(t)

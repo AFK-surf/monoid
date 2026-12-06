@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -33,9 +33,9 @@ enum FileShows {
 // mbt-attr: #warnings("-unused_value")
 
 fn file_card_node(parent : view::View, src : sfbase::Source, station : String, session : String, path : String, line : Option[Int], read : signals::Computed[sfbase::TopicState]) -> Unit {
-  let value = fn() -> Option[mbt_compat::MbtJson] {
+  let value = fn() -> Option[codec::Json] {
     match read.get().value {
-      v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => v
+      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => v
       _ => Option::None
     }
   }
@@ -80,20 +80,20 @@ fn file_card_node(parent : view::View, src : sfbase::Source, station : String, s
 
 ///|
 /// The made-up file a file's card's bones are made of while it is read (file_card's): named as `path`, five lines.
-fn file_sample(path : String) -> Option[mbt_compat::MbtJson] {
-  Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("text")), ("name", mbt_compat::MbtJson::String(base_of(path))), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("lines", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("start", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::Array(collections::arr_map([24, 32, 18, 28, 12], fn(n) { mbt_compat::MbtJson::String(sf::sample_words(n)) })))])))])))
+fn file_sample(path : String) -> Option[codec::Json] {
+  Some(codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("name", codec::Json::String(base_of(path))), ("path", codec::Json::String(path)), ("size", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("lines", codec::Json::Object(collections::ordered_map_from_array([("start", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::Array(collections::arr_map([24, 32, 18, 28, 12], fn(n) { codec::Json::String(sf::sample_words(n)) })))])))])))
 }
 
 ///|
 /// A file as the core read it (`v`, file_shown's) in `parent`: its head; a text's lines, an image's picture (`picture`:
 /// its image's key, "" none) or a directory's first entries; its foot.
-fn file_shown_node(parent : view::View, picture : () -> String, v : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn file_shown_node(parent : view::View, picture : () -> String, v : () -> Option[codec::Json]) -> Unit {
   let kind = fn() { settings::text(v(), "kind") }
   let dir = fn() { kind() == "dir" }
   let lines = fn() { settings::field(v(), "lines") }
   let at = fn() {
     match settings::field(lines(), "at") {
-      Some(mbt_compat::MbtJson::Number(n, _)) => Some(n.to_int())
+      Some(codec::Json::Number(n, _)) => Some(n.to_int())
       _ => Option::None
     }
   }
@@ -134,7 +134,7 @@ fn file_shown_node(parent : view::View, picture : () -> String, v : () -> Option
         sf::t("web-main.preview.items", args=[("count", sfbase::count(v(), "count").to_string())])
       } else {
         let size = sf::file_size(match settings::field(v(), "size") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => n
+          Some(codec::Json::Number(n, _)) => n
           _ => 0.0
         })
         if kind() == "binary" {
@@ -159,11 +159,11 @@ fn file_head_node(parent : view::View, name : () -> String, dir : () -> Bool, pa
 /// Its lines (file_lines's, @sfbase.peek_file_lines_node) in `parent`: each numbered from `lines`' start, the one at `at`
 /// marked, in the colours the core says of the language `name`'s (code.ink, as a preview colours it: code_ink_node),
 /// plain till it has.
-fn file_lines_node(parent : view::View, lines : () -> Option[mbt_compat::MbtJson], at : () -> Option[Int], name : () -> String) -> Unit {
+fn file_lines_node(parent : view::View, lines : () -> Option[codec::Json], at : () -> Option[Int], name : () -> String) -> Unit {
   let words = fn() {
     collections::arr_map(settings::items(lines(), "text"), fn(l) {
       match l {
-        mbt_compat::MbtJson::String(t) => t
+        codec::Json::String(t) => t
         _ => ""
       }
     })
@@ -190,7 +190,7 @@ fn file_lines_node(parent : view::View, lines : () -> Option[mbt_compat::MbtJson
 
 ///|
 /// A directory's first entries (file_entries's, @sfbase.peek_file_entries_node) in `parent`, by their names.
-fn file_entries_node(parent : view::View, entries : () -> Array[mbt_compat::MbtJson]) -> Unit {
+fn file_entries_node(parent : view::View, entries : () -> Array[codec::Json]) -> Unit {
   sfbase::peek_file_entries_node(parent, fn() {
     collections::arr_map(entries(), fn(e) {
       match e {

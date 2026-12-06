@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -158,7 +158,7 @@ test "how it goes picked in its panel: the draft told (composer.mode), by path o
         t.run_for(ui::move_most_ms)
         let set = named(calls, "prefs.set")
         { let __mbt_aa_46 = set.length(); let __mbt_aa_47 = before + 1; let __mbt_aa_48 : String = "\{at}: prefs.set once"; if !(__mbt_aa_46 == __mbt_aa_47) { panic("assert_eq failed at composer_ref_wbtest.mbt:134" + ": " + __mbt_aa_48) } }
-        { let __mbt_aa_49 = settings::field(settings::field(Some(set[before].params), "dropFiles"), "ws1/st1:s-c1"); let __mbt_aa_50 = Some(mbt_compat::MbtJson::True); let __mbt_aa_51 : String = at; if !(__mbt_aa_49 == __mbt_aa_50) { panic("assert_eq failed at composer_ref_wbtest.mbt:135" + ": " + __mbt_aa_51) } }
+        { let __mbt_aa_49 = settings::field(settings::field(Some(set[before].params), "dropFiles"), "ws1/st1:s-c1"); let __mbt_aa_50 = Some(codec::Json::True); let __mbt_aa_51 : String = at; if !(__mbt_aa_49 == __mbt_aa_50) { panic("assert_eq failed at composer_ref_wbtest.mbt:135" + ": " + __mbt_aa_51) } }
         { let __mbt_aa_52 = sf::presented_open_of(sf::last_presented()); let __mbt_aa_53 : String = "\{at}: still open"; if !(__mbt_aa_52) { panic("assertion failed at composer_ref_wbtest.mbt:136: " + __mbt_aa_53) } }
         ref_close(t, platform, at)
       }

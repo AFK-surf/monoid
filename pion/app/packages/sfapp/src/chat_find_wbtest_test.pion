@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -21,7 +21,7 @@ import "view"
 ///|
 /// The fixture's chat on 大屏 with a Mac's keys, its calls kept in `calls` and answered as the made-up core answers them;
 /// `found`: what chat.find answers instead (None: the made-up core's own finding).
-fn find_chat_tester(calls : Array[Made], found? : Option[mbt_compat::MbtJson]) -> ui::Tester {
+fn find_chat_tester(calls : Array[Made], found? : Option[codec::Json]) -> ui::Tester {
   let found = match found { Some(__mbt_v) => __mbt_v, None => Option::None }
 
   new_run()
@@ -135,7 +135,7 @@ test "⌘F: words no message has say 无结果, and its ways up and down are not
 test "⌘F: a message found out of the chat's window has the window moved about it (chat.around by its seq), asked once, no page before asked for it" {
   let calls : Array[Made] = []
   // (found in the page before the chat's first: seq -98)
-  let t = find_chat_tester(calls, found=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("构建脚本")])), ("hits", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0xC058800000000000UL.reinterpret_as_int64()), Option::None)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("held", mbt_compat::MbtJson::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("of", mbt_compat::MbtJson::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("whole", mbt_compat::MbtJson::True)]))))
+  let t = find_chat_tester(calls, found=Some(codec::Json::Object(collections::ordered_map_from_array([("words", codec::Json::Array([codec::Json::String("构建脚本")])), ("hits", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0xC058800000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("held", codec::Json::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("whole", codec::Json::True)]))))
   find_typed(t, "构建脚本")
   t.run_for(sfpages::find_typing_ms)
   for _ in 0..<4 {
@@ -161,9 +161,9 @@ test "⌘F on a chat's page made as nodes: Enter goes to the time found, nothing
   { let __mbt_aa_50 = moved.length() >= 1; if !(__mbt_aa_50) { panic("assertion failed at chat_find_wbtest.mbt:156: expected true") } }
   // (the messages the list holds that have them, each as many times as drawn: 8's, 10's and 11's once)
   let drawn = settings::field(Some(moved[moved.length() - 1].params), "drawn")
-  { let __mbt_aa_51 = drawn is Some(mbt_compat::MbtJson::Object(_)); let __mbt_aa_52 : String = "\{mbt_compat::mbt_json_debug(moved[moved.length() - 1].params)}"; if !(__mbt_aa_51) { panic("assertion failed at chat_find_wbtest.mbt:159: " + __mbt_aa_52) } }
+  { let __mbt_aa_51 = drawn is Some(codec::Json::Object(_)); let __mbt_aa_52 : String = "\{moved[moved.length() - 1].params.stringify()}"; if !(__mbt_aa_51) { panic("assertion failed at chat_find_wbtest.mbt:159: " + __mbt_aa_52) } }
   for seq in ["8", "10", "11"] {
-    { let __mbt_aa_54 = match collections::opt_unwrap(drawn) { mbt_compat::MbtJson::Object(o) => match collections::ordered_map_get_mapkey(o, seq) { Option::Some(mbt_compat::MbtJson::Number(__mbt_fpat_53, _)) if __mbt_fpat_53 == 1.0 => true, _ => false }, _ => false }; let __mbt_aa_55 : String = "\{seq}: \{match (drawn) { Some(__mbt_dbg_o_0) => repr_some(mbt_compat::mbt_json_debug(__mbt_dbg_o_0)), None => "None" }}"; if !(__mbt_aa_54) { panic("assertion failed at chat_find_wbtest.mbt:161: " + __mbt_aa_55) } }
+    { let __mbt_aa_54 = match collections::opt_unwrap(drawn) { codec::Json::Object(o) => match collections::ordered_map_get_mapkey(o, seq) { Option::Some(codec::Json::Number(__mbt_fpat_53, _)) if __mbt_fpat_53 == 1.0 => true, _ => false }, _ => false }; let __mbt_aa_55 : String = "\{seq}: \{match (drawn) { Some(__mbt_dbg_o_0) => repr_some(__mbt_dbg_o_0.stringify()), None => "None" }}"; if !(__mbt_aa_54) { panic("assertion failed at chat_find_wbtest.mbt:161: " + __mbt_aa_55) } }
   }
   // (gone to: no row lit across the list, nothing kept as lit where the reader is)
   { let __mbt_aa_56 = grounds_in(t, sf::theme().flash_bg()).length(); let __mbt_aa_57 = 0; if !(__mbt_aa_56 == __mbt_aa_57) { panic("assert_eq failed at chat_find_wbtest.mbt:164") } }
@@ -178,7 +178,7 @@ test "⌘F on a chat's page made as nodes: Enter goes to the time found, nothing
 ///|
 /// The long chat in `mode` in a window `w`×`h` (`platform`: 0 a Mac's, 2 a phone's), its calls kept in `calls` and
 /// answered as the made-up core answers them; `outline`: what the core's chatOutline says in place of the fixture's.
-fn outline_tester(calls : Array[Made], mode? : String, w? : Double, h? : Double, platform? : Int, pointing? : ui::Pointing, outline? : signals::Signal[Option[mbt_compat::MbtJson]], newer? : Bool, top? : Double, asks? : Bool, held? : OutlineHeld, heard? : Array[(String, mbt_compat::MbtJson)], swr? : Bool) -> ui::Tester {
+fn outline_tester(calls : Array[Made], mode? : String, w? : Double, h? : Double, platform? : Int, pointing? : ui::Pointing, outline? : signals::Signal[Option[codec::Json]], newer? : Bool, top? : Double, asks? : Bool, held? : OutlineHeld, heard? : Array[(String, codec::Json)], swr? : Bool) -> ui::Tester {
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "chat-outline-away" }
   let w = match w { Some(__mbt_v) => __mbt_v, None => 1280.0 }
   let h = match h { Some(__mbt_v) => __mbt_v, None => 800.0 }
@@ -193,11 +193,11 @@ fn outline_tester(calls : Array[Made], mode? : String, w? : Double, h? : Double,
 
   new_run()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_60 = base; let __mbt_su_f_61 : () -> Bool = fn() { asks }; let __mbt_su_f_62 : () -> Bool = fn() { swr }; let __mbt_su_f_63 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_60 = base; let __mbt_su_f_61 : () -> Bool = fn() { asks }; let __mbt_su_f_62 : () -> Bool = fn() { swr }; let __mbt_su_f_63 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     // (`held`: the outline's rows answered only as the test lets them go)
     // (`heard`: what the core answered, each by its call's name)
-    let done = fn(res : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) {
+    let done = fn(res : Result[codec::Json, codec::Json]) {
       match res {
         Ok(j) => heard.push((name, j))
         Err(_) => ()
@@ -209,17 +209,17 @@ fn outline_tester(calls : Array[Made], mode? : String, w? : Double, h? : Double,
     } else {
       (base.call)(name, params, done)
     }
-  }; let __mbt_su_f_64 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_64 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     match (name, outline.get()) {
       ("chatOutline", Some(o)) => sfbase::Topic::{ value: Some(o), error: Option::None, version: 1 }
       // (`newer`: the chat's window short of its end, as the core says it of an older page)
       // (`newer`: the chat's window short of its end, as the core says it of an older page)
       ("chat", _) if newer =>
       match (base.topic_read)(name, params) {
-        r if (match r.value { Some(mbt_compat::MbtJson::Object(m)) => true, _ => false }) => match r.value { Some(mbt_compat::MbtJson::Object(m)) => {
+        r if (match r.value { Some(codec::Json::Object(m)) => true, _ => false }) => match r.value { Some(codec::Json::Object(m)) => {
           let o = m.copy()
-          o.set("newer", mbt_compat::MbtJson::True)
-          { let __mbt_su_b_65 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_65.error, version: __mbt_su_b_65.version } }
+          o.set("newer", codec::Json::True)
+          { let __mbt_su_b_65 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_65.error, version: __mbt_su_b_65.version } }
         }, _ => panic("unreachable") }
         r => r
       }
@@ -258,7 +258,7 @@ fn outline_let_go(held : OutlineHeld) -> Unit {
 /// The seqs each `chat.outline.rows` asked for.
 fn outline_rows_asked(calls : Array[Made]) -> Array[Array[Double]] {
   collections::arr_map(named(calls, "chat.outline.rows"), fn(m) {
-    collections::arr_map(settings::items(Some(m.params), "seqs"), fn(q) { (if q is mbt_compat::MbtJson::Number(n, _) { Some(n) } else { None }).unwrap_or(-1.0) })
+    collections::arr_map(settings::items(Some(m.params), "seqs"), fn(q) { (if q is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(-1.0) })
   })
 }
 
@@ -350,7 +350,7 @@ test "对话目录: a wide page's rail at the list's right, 44 wide, clear of th
   { let __mbt_aa_96 = pw < 600.0 && px < fx && px + pw <= fx + fw + 3.0; let __mbt_aa_97 : String = "panel \{{ let __mbt_dbg_t_0 = (px, pw); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }} float at \{dmath::format_double_shortest(fx)}"; if !(__mbt_aa_96) { panic("assertion failed at chat_find_wbtest.mbt:353: " + __mbt_aa_97) } }
   { let __mbt_aa_98 = (py + ph - (fy + fh)).abs() < 12.0; let __mbt_aa_99 : String = "panel \{{ let __mbt_dbg_t_0 = (py, ph); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }} float \{""}"; if !(__mbt_aa_98) { panic("assertion failed at chat_find_wbtest.mbt:354: " + __mbt_aa_99) } }
   // two said: no rail, only the round button while away from the end
-  let few : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("date", mbt_compat::MbtJson::String("2026-11-10")), ("day", mbt_compat::MbtJson::String("今天")), ("seqs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)]))]))])), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("others", mbt_compat::MbtJson::True), ("held", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("of", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("whole", mbt_compat::MbtJson::True)]))
+  let few : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("date", codec::Json::String("2026-11-10")), ("day", codec::Json::String("今天")), ("seqs", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)]))]))])), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("others", codec::Json::True), ("held", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("whole", codec::Json::True)]))
   let t = outline_tester(calls, outline=signals::signal(Some(few)))
   { let __mbt_aa_100 = collections::arr_filter(outline_buttons(t), fn(b) { is_outline_rail(t, b) }); if !(__mbt_aa_100 == []) { panic("assert_eq failed at chat_find_wbtest.mbt:365") } }
   { let __mbt_aa_101 = collections::arr_filter(outline_buttons(t), fn(b) { !is_outline_rail(t, b) }).length(); let __mbt_aa_102 = 1; if !(__mbt_aa_101 == __mbt_aa_102) { panic("assert_eq failed at chat_find_wbtest.mbt:366") } }
@@ -574,9 +574,9 @@ fn outline_drawn(t : ui::Tester, kind : String) -> Array[(Double, Double, Double
       let p = (collections::arr_map(l.split(" "), fn(s) { s }))
       guard p.length() > 5 && p[0] == kind else { return Option::None }
       let n = fn(s : String) {
-        let j = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_16) => Some(__mbt_ok_16), Err(_) => None }
+        let j = match codec::parse_json(s) { Ok(__mbt_ok_16) => Some(__mbt_ok_16), Err(_) => None }
         match j {
-          Some(j) => (if j is mbt_compat::MbtJson::Number(n, _) { Some(n) } else { None }).unwrap_or(-1.0)
+          Some(j) => (if j is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(-1.0)
           None => -1.0
         }
       }
@@ -631,7 +631,7 @@ test "对话目录: the rail's ticks, one for each said, the reader's (the 16th:
   { let __mbt_aa_204 = collections::arr_iter(short).all(fn(k) { k.1 == short[0].1 && k.0 >= 6.0 && k.0 <= 14.0 }); let __mbt_aa_205 : String = "\{repr_array(collections::arr_map(ticks, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), utf16::debug_quote(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_204) { panic("assertion failed at chat_find_wbtest.mbt:641: " + __mbt_aa_205) } }
   { let __mbt_aa_206 = ticks[0].0 > ticks[1].0 && ticks[1].0 == 6.0; let __mbt_aa_207 : String = "\{repr_array(collections::arr_map(ticks, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), utf16::debug_quote(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_206) { panic("assertion failed at chat_find_wbtest.mbt:642: " + __mbt_aa_207) } }
   // three said: the rail as tall as a press at least, its ticks in its middle
-  let three : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("date", mbt_compat::MbtJson::String("2026-11-10")), ("day", mbt_compat::MbtJson::String("今天")), ("seqs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]))]))])), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("others", mbt_compat::MbtJson::True), ("held", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("of", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("whole", mbt_compat::MbtJson::True)]))
+  let three : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("date", codec::Json::String("2026-11-10")), ("day", codec::Json::String("今天")), ("seqs", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]))]))])), ("count", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("others", codec::Json::True), ("held", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("whole", codec::Json::True)]))
   let t = outline_tester(calls, outline=signals::signal(Some(three)))
   let rails = collections::arr_filter(outline_buttons(t), fn(b) { is_outline_rail(t, b) })
   { let __mbt_aa_208 = rails.length(); let __mbt_aa_209 = 1; if !(__mbt_aa_208 == __mbt_aa_209) { panic("assert_eq failed at chat_find_wbtest.mbt:654") } }
@@ -927,16 +927,16 @@ test "对话目录: a long outline (240 said) asks only the chunk shown; scrolle
 test "对话目录: a person's message said while it is open adds its row, asking only its chunk" {
   let calls : Array[Made] = []
   // (the long chat's index without its last said, 林's 今天 14:40, seq 40; then with it)
-  let full = collections::opt_unwrap(((sffixture::fixture("chat-outline").topic_read)("chatOutline", ({ let __mbt_pairs_947_67 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_947_67) }))).value)
+  let full = collections::opt_unwrap(((sffixture::fixture("chat-outline").topic_read)("chatOutline", ({ let __mbt_pairs_947_67 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_947_67) }))).value)
   let short = match full {
     .Object(m) => {
       let o = m.copy()
       let days = settings::items(Some(full), "days")
       let last = days[days.length() - 1]
       let seqs = settings::items(Some(last), "seqs")
-      let cut : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("date", collections::opt_unwrap(settings::field(Some(last), "date"))), ("day", collections::opt_unwrap(settings::field(Some(last), "day"))), ("seqs", mbt_compat::MbtJson::Array(collections::array_slice_clamp(seqs, 0, seqs.length() - 1)))]))
-      o.set("days", mbt_compat::MbtJson::Array(collections::arr_concat(collections::array_slice_clamp(days, 0, days.length() - 1), [cut])))
-      mbt_compat::MbtJson::Object(o)
+      let cut : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("date", collections::opt_unwrap(settings::field(Some(last), "date"))), ("day", collections::opt_unwrap(settings::field(Some(last), "day"))), ("seqs", codec::Json::Array(collections::array_slice_clamp(seqs, 0, seqs.length() - 1)))]))
+      o.set("days", codec::Json::Array(collections::arr_concat(collections::array_slice_clamp(days, 0, days.length() - 1), [cut])))
+      codec::Json::Object(o)
     }
     _ => full
   }
@@ -967,7 +967,7 @@ test "对话目录: a person's message said while it is open adds its row, askin
 ///|
 test "对话目录: more found than it lists: the newest fifty, how many older not listed said over the rows" {
   let calls : Array[Made] = []
-  let heard : Array[(String, mbt_compat::MbtJson)] = []
+  let heard : Array[(String, codec::Json)] = []
   let t = outline_tester(calls, mode="chat-outline-long", heard=heard)
   t.type_text("的")
   t.run_for(sfpages::find_typing_ms)
@@ -1076,11 +1076,11 @@ fn outline_tick_places(t : ui::Tester) -> Array[(Double, Bool)] {
 /// Which of `m` ticks of the longer chat's map stands for its message `seq` (the reader's), its index's seqs as the
 /// fixture says them.
 fn outline_long_tick(m : Int, seq : Double) -> Int {
-  let index = ((sffixture::fixture("chat-outline-long").topic_read)("chatOutline", ({ let __mbt_pairs_1103_73 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_1103_73) }))).value
+  let index = ((sffixture::fixture("chat-outline-long").topic_read)("chatOutline", ({ let __mbt_pairs_1103_73 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_1103_73) }))).value
   let seqs : Array[Double] = []
   for d in settings::items(index, "days") {
     for q in settings::items(Some(d), "seqs") {
-      seqs.push((if q is mbt_compat::MbtJson::Number(n, _) { Some(n) } else { None }).unwrap_or(-1.0))
+      seqs.push((if q is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(-1.0))
     }
   }
   ((collections::arr_search(seqs, seq).unwrap_or(-1) * m) / seqs.length())

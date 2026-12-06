@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "headless"
-import "mbt_compat"
 import "signals"
 import "text"
 import "ui"
@@ -348,26 +348,26 @@ fn chip_box_at(scale : Double, small : Bool) -> ui::Style {
 // moved to 00_init_order.pion: quota_chips_line
 
 ///|
-pub fn chip_field(v : Option[mbt_compat::MbtJson], key : String) -> Option[mbt_compat::MbtJson] {
+pub fn chip_field(v : Option[codec::Json], key : String) -> Option[codec::Json] {
   match v {
-    Some(mbt_compat::MbtJson::Object(o)) => collections::ordered_map_get_mapkey(o, key)
+    Some(codec::Json::Object(o)) => collections::ordered_map_get_mapkey(o, key)
     _ => Option::None
   }
 }
 
 ///|
-pub fn chip_str(v : Option[mbt_compat::MbtJson], key : String) -> String {
+pub fn chip_str(v : Option[codec::Json], key : String) -> String {
   match chip_field(v, key) {
-    Some(mbt_compat::MbtJson::String(s)) => s
+    Some(codec::Json::String(s)) => s
     _ => ""
   }
 }
 
 ///|
 /// What is left (0–100) of a window or a meter (`left`).
-pub fn chip_left(v : Option[mbt_compat::MbtJson]) -> Int {
+pub fn chip_left(v : Option[codec::Json]) -> Int {
   let n = match chip_field(v, "left") {
-    Some(mbt_compat::MbtJson::Number(x, _)) => x.to_int()
+    Some(codec::Json::Number(x, _)) => x.to_int()
     _ => 0
   }
   if n < 0 {

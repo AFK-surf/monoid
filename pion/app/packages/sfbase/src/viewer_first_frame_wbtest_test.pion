@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "player"
 import "sf"
 import "signals"
@@ -280,21 +280,21 @@ test "beside_open on an already-open named file tab re-checks the station and re
     ..base_src,
     read_bytes: fn(name, params, done) {
       if name == "file.open" {
-        if settings::field(Some(params), "kept") is Some(mbt_compat::MbtJson::True) {
-          done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_kept"))]))))
+        if settings::field(Some(params), "kept") is Some(codec::Json::True) {
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_kept"))]))))
           return
         }
         let b = utf16::encode_utf8(current.v)
-        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([
-          ("name", mbt_compat::MbtJson::String("notes.log")),
-          ("path", mbt_compat::MbtJson::String("logs/notes.log")),
-          ("type", mbt_compat::MbtJson::String("text/plain")),
-          ("size", mbt_compat::MbtJson::Number(b.length().to_double(), Option::None)),
+        let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+          ("name", codec::Json::String("notes.log")),
+          ("path", codec::Json::String("logs/notes.log")),
+          ("type", codec::Json::String("text/plain")),
+          ("size", codec::Json::Number(b.length().to_double(), Option::None)),
         ])
         if same_reply.v {
-          o.set("same", mbt_compat::MbtJson::True)
+          o.set("same", codec::Json::True)
         }
-        done(Ok((mbt_compat::MbtJson::Object(o), b)))
+        done(Ok((codec::Json::Object(o), b)))
         return
       }
       (base_src.read_bytes)(name, params, done)

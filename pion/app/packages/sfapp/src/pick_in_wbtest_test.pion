@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "pixels"
 import "settings"
 import "sf"
@@ -25,7 +25,7 @@ fn pick_test_source(calls : Array[Made], mode? : String) -> sfbase::Source {
     if name.starts_with("composer.") || name == "prefs.set" {
       (base.call)(name, params, done)
     } else {
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
   }, call_bytes: fn(name, params, bytes, done) {
     calls.push(Made::{ name: name, params: params, bytes: Some(bytes), done: done })
@@ -246,7 +246,7 @@ test "drive folder 上传: the file picked goes up into the folder as the host's
   { let __mbt_aa_42 = parts.length(); let __mbt_aa_43 = 1; if !(__mbt_aa_42 == __mbt_aa_43) { panic("assert_eq failed at pick_in_wbtest.mbt:242") } }
   { let __mbt_aa_44 = settings::text(Some(parts[0].params), "path"); let __mbt_aa_45 = "新建记录.txt"; if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at pick_in_wbtest.mbt:243") } }
   { let __mbt_aa_46 = t.find("新建记录.txt") is Some(_); if !(__mbt_aa_46) { panic("assertion failed at pick_in_wbtest.mbt:244: expected true") } }
-  (parts[0].done)(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_245_36 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("offline"))]; collections::ordered_map_from_array(__mbt_pairs_245_36) }))))
+  (parts[0].done)(Err(codec::Json::Object(({ let __mbt_pairs_245_36 : Array[(String, codec::Json)] = [("message", codec::Json::String("offline"))]; collections::ordered_map_from_array(__mbt_pairs_245_36) }))))
   t.run_for(ui::move_most_ms)
 }
 
@@ -288,7 +288,7 @@ fn attach_sheet_tester(w : Double, photos : Int, limited? : Bool, platform? : In
   t.run_for(ui::move_most_ms)
   // (in another language as 设置 › 语言 makes it)
   if lang != "" {
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("language", mbt_compat::MbtJson::String(lang))])), fn(_) { })
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("language", codec::Json::String(lang))])), fn(_) { })
     t.run_for(ui::move_most_ms)
   }
   t.picks_by_hand()

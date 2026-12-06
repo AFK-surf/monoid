@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfapp"
 import "sfbase"
@@ -57,17 +57,17 @@ fn sd_source(list_ms : Double, three? : Bool, again? : Bool) -> sfbase::Source {
       ..base,
       topic_read: fn(name, params) {
         let t = (base.topic_read)(name, params)
-        let o = match (if (name == "workspaces") { match t.value { Some(Array(__mbt_arr_1)) => { let __mbt_ap_2 = __mbt_arr_1; if __mbt_ap_2.length() == 1 { let __mbt_el_3 = __mbt_ap_2[0]; match __mbt_el_3 { mbt_compat::MbtJson::Object(o) => Option::Some(o), _ => Option::None } } else { Option::None } }, _ => Option::None } } else { Option::None }) { Option::Some(__mbt_gv_4) => __mbt_gv_4, Option::None => { return t } }
+        let o = match (if (name == "workspaces") { match t.value { Some(Array(__mbt_arr_1)) => { let __mbt_ap_2 = __mbt_arr_1; if __mbt_ap_2.length() == 1 { let __mbt_el_3 = __mbt_ap_2[0]; match __mbt_el_3 { codec::Json::Object(o) => Option::Some(o), _ => Option::None } } else { Option::None } }, _ => Option::None } } else { Option::None }) { Option::Some(__mbt_gv_4) => __mbt_gv_4, Option::None => { return t } }
         guard collections::ordered_map_get_mapkey(o, "workspaces") is Option::Some(Array(list)) else { return t }
         let m = o.copy()
-        m.set("workspaces", mbt_compat::MbtJson::Array(({ let __mbt_sp_5 : Array[mbt_compat::MbtJson] = []; for __mbt_spe_6 in list { __mbt_sp_5.push(__mbt_spe_6) }; __mbt_sp_5.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws3")), ("name", mbt_compat::MbtJson::String("第三个")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))); __mbt_sp_5 })))
-        { value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(m)])), error: t.error, version: t.version }
+        m.set("workspaces", codec::Json::Array(({ let __mbt_sp_5 : Array[codec::Json] = []; for __mbt_spe_6 in list { __mbt_sp_5.push(__mbt_spe_6) }; __mbt_sp_5.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws3")), ("name", codec::Json::String("第三个")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))); __mbt_sp_5 })))
+        { value: Some(codec::Json::Array([codec::Json::Object(m)])), error: t.error, version: t.version }
       },
     }
   } else {
     base
   }
-  let late = fn(name : String, _ : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Double {
+  let late = fn(name : String, _ : collections::OrderedMap[String, codec::Json]) -> Double {
     match name {
       "chats" => list_ms
       "changelog" | "longJobs" => collections::cmp_minimum(list_ms, 15.0)

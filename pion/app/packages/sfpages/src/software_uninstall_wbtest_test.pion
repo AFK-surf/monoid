@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -14,7 +14,7 @@ import "ui"
 ///|
 /// A runtime's row (`row`) as its station's page has it for someone (`manager`), its station saying which runtimes it
 /// turned off where `turns_off`; and what the core was asked.
-fn uninstall_rig(row : mbt_compat::MbtJson, turns_off : Bool, manager? : Bool, w? : Double, platform? : Int) -> (ui::Tester, Array[(String, mbt_compat::MbtJson)]) {
+fn uninstall_rig(row : codec::Json, turns_off : Bool, manager? : Bool, w? : Double, platform? : Int) -> (ui::Tester, Array[(String, codec::Json)]) {
   let manager = match manager { Some(__mbt_v) => __mbt_v, None => true }
   let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 2 }
@@ -25,11 +25,11 @@ fn uninstall_rig(row : mbt_compat::MbtJson, turns_off : Bool, manager? : Bool, w
   sffixture::fixture_reset()
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let base = sffixture::fixture("settings")
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
   let core = sfbase::settings_core(src, rig_workspace)
   let t = station_part_tester(fn(p) {
@@ -40,15 +40,15 @@ fn uninstall_rig(row : mbt_compat::MbtJson, turns_off : Bool, manager? : Bool, w
 
 ///|
 /// Claude Code installed, removable from here (`uninstallable`: none where the station says nothing of it).
-fn claude_row(installed? : Bool, uninstallable? : Option[Bool]) -> mbt_compat::MbtJson {
+fn claude_row(installed? : Bool, uninstallable? : Option[Bool]) -> codec::Json {
   let installed = match installed { Some(__mbt_v) => __mbt_v, None => true }
   let uninstallable = match uninstallable { Some(__mbt_v) => __mbt_v, None => Some(true) }
 
-  let fields : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("claude")), ("name", mbt_compat::MbtJson::String("Claude Code")), ("installed", (if installed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("updatable", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("idle")), ("shownText", if installed { mbt_compat::MbtJson::String("2.1.4") } else { mbt_compat::MbtJson::String("未安装") })])
+  let fields : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("claude")), ("name", codec::Json::String("Claude Code")), ("installed", (if installed { codec::Json::True } else { codec::Json::False })), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", if installed { codec::Json::String("2.1.4") } else { codec::Json::String("未安装") })])
   if uninstallable is Some(u) {
-    fields.set("uninstallable", (if u { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+    fields.set("uninstallable", (if u { codec::Json::True } else { codec::Json::False }))
   }
-  mbt_compat::MbtJson::Object(fields)
+  codec::Json::Object(fields)
 }
 
 ///|

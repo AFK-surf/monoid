@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
 import "headless"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -20,7 +20,7 @@ import "utf16"
 
 ///|
 /// 关于 on a large screen (`platform`'s input), `w` × 900, in the window's tree's frame: its page made once.
-fn large_about_tester(_tree : Bool, platform : Int, w? : Double, mode? : String, wait? : Double, scale? : Double, window_inset? : Bool, lang? : signals::Signal[String], topics? : collections::OrderedMap[String, signals::Signal[mbt_compat::MbtJson]]) -> ui::Tester {
+fn large_about_tester(_tree : Bool, platform : Int, w? : Double, mode? : String, wait? : Double, scale? : Double, window_inset? : Bool, lang? : signals::Signal[String], topics? : collections::OrderedMap[String, signals::Signal[codec::Json]]) -> ui::Tester {
   let w = match w { Some(__mbt_v) => __mbt_v, None => 1280.0 }
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "settings-about" }
   let wait = match wait { Some(__mbt_v) => __mbt_v, None => ui::move_most_ms }
@@ -41,11 +41,11 @@ fn large_about_tester(_tree : Bool, platform : Int, w? : Double, mode? : String,
       return got
     }
     let o = match got.value {
-      Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+      Some(codec::Json::Object(m)) => m.copy()
       _ => collections::ordered_map_new()
     }
-    o.set("lang", mbt_compat::MbtJson::String(lang.get()))
-    { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+    o.set("lang", codec::Json::String(lang.get()))
+    { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=900.0, platform=platform, window_inset=window_inset, loc="src/sfapp_pages_test/large_about_test.mbt:39:11-39:109@stillfail")
   t.set_font_scale(scale)
@@ -215,15 +215,15 @@ test "a real client's prefs change the language of the existing settings page" {
         Some(.Object(m)) => m.copy()
         _ => { let __mbt_aa_43 = "the fixture's prefs are missing"; panic("abort: fail at large_about_test.mbt:209: " + __mbt_aa_43) }
       }
-      prefs.set("lang", mbt_compat::MbtJson::String("zh"))
-      client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(prefs))])))
+      prefs.set("lang", codec::Json::String("zh"))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(prefs))])))
       t.frame()
       let chinese = sf::t("web-pages.settings.nav.changelog")
       { let __mbt_aa_44 = tree_words_drawn().contains(chinese); let __mbt_aa_45 : String = "the settings page is drawn in Chinese"; if !(__mbt_aa_44) { panic("assertion failed at large_about_test.mbt:215: " + __mbt_aa_45) } }
       let node = tree_node_of(chinese)
       let english_prefs = prefs.copy()
-      english_prefs.set("lang", mbt_compat::MbtJson::String("en"))
-      client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(english_prefs))])))
+      english_prefs.set("lang", codec::Json::String("en"))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(english_prefs))])))
       t.frame()
       let english = sf::t("web-pages.settings.nav.changelog")
       { let __mbt_aa_46 = english != chinese && tree_words_drawn().contains(english); let __mbt_aa_47 : String = "the existing page follows the core's language"; if !(__mbt_aa_46) { panic("assertion failed at large_about_test.mbt:222: " + __mbt_aa_47) } }
@@ -316,28 +316,28 @@ test "更新日志 made once, its page narrow on the tape: a change's line with 
 
 ///|
 /// The core's changelog of two parts, 甲 and 乙, each of 12 days of two changes: more than a window shows.
-fn long_changelog(first? : Int, days? : Int, more? : Bool) -> mbt_compat::MbtJson {
+fn long_changelog(first? : Int, days? : Int, more? : Bool) -> codec::Json {
   let first = match first { Some(__mbt_v) => __mbt_v, None => 0 }
   let days = match days { Some(__mbt_v) => __mbt_v, None => 12 }
   let more = match more { Some(__mbt_v) => __mbt_v, None => false }
 
-  let part = fn(name : String, v0 : Int) -> mbt_compat::MbtJson {
+  let part = fn(name : String, v0 : Int) -> codec::Json {
     let days = collections::arr_makei(days, fn(d0) {
       let d = d0 + first
       // (the first day, where `more`, with one more change come since, before its others)
-      let extra : Array[mbt_compat::MbtJson] = if more && d == 0 {
-        [mbt_compat::MbtJson::Object(({ let __mbt_pairs_311_24 : Array[(String, mbt_compat::MbtJson)] = [("version", mbt_compat::MbtJson::Number((v0 + 99).to_double(), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.\{v0 + 99}")), ("lines", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("new")), ("label", mbt_compat::MbtJson::String("新增")), ("text", mbt_compat::MbtJson::String("\{name} 那天又来的一处"))]))])), ("has", mbt_compat::MbtJson::True), ("note", mbt_compat::MbtJson::String(""))]; collections::ordered_map_from_array(__mbt_pairs_311_24) }))]
+      let extra : Array[codec::Json] = if more && d == 0 {
+        [codec::Json::Object(({ let __mbt_pairs_311_24 : Array[(String, codec::Json)] = [("version", codec::Json::Number((v0 + 99).to_double(), Option::None)), ("versionName", codec::Json::String("0.1.\{v0 + 99}")), ("lines", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("new")), ("label", codec::Json::String("新增")), ("text", codec::Json::String("\{name} 那天又来的一处"))]))])), ("has", codec::Json::True), ("note", codec::Json::String(""))]; collections::ordered_map_from_array(__mbt_pairs_311_24) }))]
       } else {
         []
       }
-      mbt_compat::MbtJson::Object(({ let __mbt_pairs_322_20 : Array[(String, mbt_compat::MbtJson)] = [("day", mbt_compat::MbtJson::Number((20000 - d).to_double(), Option::None)), ("label", mbt_compat::MbtJson::String("\{name} 第 \{d + 1} 天")), ("entries", mbt_compat::MbtJson::Array(collections::arr_concat(extra, collections::arr_makei(2, fn(k) {
-        mbt_compat::MbtJson::Object(({ let __mbt_pairs_326_24 : Array[(String, mbt_compat::MbtJson)] = [("version", mbt_compat::MbtJson::Number((v0 + d * 2 + k).to_double(), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.\{v0 + d * 2 + k}")), ("lines", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("fix")), ("label", mbt_compat::MbtJson::String("修复")), ("text", mbt_compat::MbtJson::String("\{name} 的第 \{d + 1} 天第 \{k + 1} 处修正，说得长一些好占满一行"))]))])), ("has", mbt_compat::MbtJson::True), ("note", mbt_compat::MbtJson::String(""))]; collections::ordered_map_from_array(__mbt_pairs_326_24) }))
+      codec::Json::Object(({ let __mbt_pairs_322_20 : Array[(String, codec::Json)] = [("day", codec::Json::Number((20000 - d).to_double(), Option::None)), ("label", codec::Json::String("\{name} 第 \{d + 1} 天")), ("entries", codec::Json::Array(collections::arr_concat(extra, collections::arr_makei(2, fn(k) {
+        codec::Json::Object(({ let __mbt_pairs_326_24 : Array[(String, codec::Json)] = [("version", codec::Json::Number((v0 + d * 2 + k).to_double(), Option::None)), ("versionName", codec::Json::String("0.1.\{v0 + d * 2 + k}")), ("lines", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("fix")), ("label", codec::Json::String("修复")), ("text", codec::Json::String("\{name} 的第 \{d + 1} 天第 \{k + 1} 处修正，说得长一些好占满一行"))]))])), ("has", codec::Json::True), ("note", codec::Json::String(""))]; collections::ordered_map_from_array(__mbt_pairs_326_24) }))
       }))))]; collections::ordered_map_from_array(__mbt_pairs_322_20) }))
 
     })
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("part", mbt_compat::MbtJson::String(name)), ("label", mbt_compat::MbtJson::String(name)), ("days", mbt_compat::MbtJson::Array(days))]))
+    codec::Json::Object(collections::ordered_map_from_array([("part", codec::Json::String(name)), ("label", codec::Json::String(name)), ("days", codec::Json::Array(days))]))
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("build", mbt_compat::MbtJson::Number(Double::from_bits(0x4094500000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", mbt_compat::MbtJson::Array([part("甲", 100), part("乙", 500)]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("build", codec::Json::Number(Double::from_bits(0x4094500000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", codec::Json::Array([part("甲", 100), part("乙", 500)]))]))
 }
 
 ///|
@@ -351,7 +351,7 @@ fn first_day_y(t : ui::Tester, name : String) -> Double {
 
 ///|
 test "更新日志 made once, its parts each scrolled and chosen again: each where it was left (as its old view's lists by their keys were: ui/list.mbt's states by id, till the page left the stack)" {
-  let t = large_about_tester(true, 0, mode="settings-changelog", topics=({ let __mbt_pairs_352_73 : Array[(String, signals::Signal[mbt_compat::MbtJson])] = [("changelog", signals::signal(long_changelog()))]; collections::ordered_map_from_array(__mbt_pairs_352_73) }))
+  let t = large_about_tester(true, 0, mode="settings-changelog", topics=({ let __mbt_pairs_352_73 : Array[(String, signals::Signal[codec::Json])] = [("changelog", signals::signal(long_changelog()))]; collections::ordered_map_from_array(__mbt_pairs_352_73) }))
   let ys = []
   ys.push(first_day_y(t, "甲"))
   // (a little: its parts' choice still in view, scrolling with the list)
@@ -378,7 +378,7 @@ test "更新日志 made once, its parts each scrolled and chosen again: each whe
 test "更新日志 made once, a change come on the first day and the last day left off (the list as long): each day the same, its changes' words the same nodes, the new one before them" {
   let changelog = signals::signal(long_changelog())
   // (narrow on the tape: its changes' lines words to pick)
-  let t = large_about_tester(true, 0, w=600.0, mode="settings-changelog", topics=({ let __mbt_pairs_379_82 : Array[(String, signals::Signal[mbt_compat::MbtJson])] = [("changelog", changelog)]; collections::ordered_map_from_array(__mbt_pairs_379_82) }))
+  let t = large_about_tester(true, 0, w=600.0, mode="settings-changelog", topics=({ let __mbt_pairs_379_82 : Array[(String, signals::Signal[codec::Json])] = [("changelog", changelog)]; collections::ordered_map_from_array(__mbt_pairs_379_82) }))
   let words = "修复甲 的第 1 天第 1 处修正，说得长一些好占满一行"
   let day = tree_node_of("甲 第 1 天")
   let line = tree_node_of(words)
@@ -407,7 +407,7 @@ test "更新日志 made once, a change come on the first day and the last day le
 /// while after, ⌘C, the page left. What was seen: the first day's place before, held, let go and after; the words
 /// picked held and let go; what was copied; the words picked once the page is left.
 fn changelog_dragged_past() -> (Array[Double], String, String, String, String) {
-  let t = large_about_tester(true, 0, w=600.0, mode="settings-changelog", topics=({ let __mbt_pairs_408_82 : Array[(String, signals::Signal[mbt_compat::MbtJson])] = [("changelog", signals::signal(long_changelog()))]; collections::ordered_map_from_array(__mbt_pairs_408_82) }))
+  let t = large_about_tester(true, 0, w=600.0, mode="settings-changelog", topics=({ let __mbt_pairs_408_82 : Array[(String, signals::Signal[codec::Json])] = [("changelog", signals::signal(long_changelog()))]; collections::ordered_map_from_array(__mbt_pairs_408_82) }))
   let line = "修复甲 的第 1 天第 1 处修正，说得长一些好占满一行"
   let (x, y, _, h) = collections::opt_unwrap(t.rect_of(line))
   let ys = [first_day_y(t, "甲")]
@@ -503,7 +503,7 @@ test "大屏 一台 station 的记忆 made once, the language changed and the st
   sf::set_language(Option::None)
   t.stepped()
   t.run_for(ui::move_most_ms)
-  settings::fixture_call("workspace.renameStation", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("st1")), ("name", mbt_compat::MbtJson::String("工作室"))]))) |> ignore
+  settings::fixture_call("workspace.renameStation", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("st1")), ("name", codec::Json::String("工作室"))]))) |> ignore
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_131 = tree_node_of("工作室") == title; let __mbt_aa_132 : String = "renamed in the same node: \{repr_array(collections::arr_map(tree_words_drawn(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_131) { panic("assertion failed at large_about_test.mbt:507: " + __mbt_aa_132) } }
 }
@@ -583,18 +583,18 @@ fn archiving_pictures_asked(w : Double, url : String) -> (Array[Int], Array[Int]
       stints.push(s)
     }
     core(u, s)
-  }; let __mbt_su_f_154 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_154 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let r = base.topic(name, params).get().snapshot()
-    guard name == "stations" && r.value is Some(mbt_compat::MbtJson::Array(a)) else { return r }
+    guard name == "stations" && r.value is Some(codec::Json::Array(a)) else { return r }
     let first = match collections::arr_get(a, 0) {
-      Some(mbt_compat::MbtJson::Object(m)) => {
+      Some(codec::Json::Object(m)) => {
         let m2 = m.copy()
-        m2.set("icon", mbt_compat::MbtJson::String(url))
-        [mbt_compat::MbtJson::Object(m2)]
+        m2.set("icon", codec::Json::String(url))
+        [codec::Json::Object(m2)]
       }
       _ => []
     }
-    { let __mbt_su_b_155 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(collections::arr_concat(first, collections::array_slice_clamp(a, 1, a.length())))), error: __mbt_su_b_155.error, version: __mbt_su_b_155.version } }
+    { let __mbt_su_b_155 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Array(collections::arr_concat(first, collections::array_slice_clamp(a, 1, a.length())))), error: __mbt_su_b_155.error, version: __mbt_su_b_155.version } }
   }; sfbase::Source::{ ..__mbt_su_b_152, picture: __mbt_su_f_153, topic_read: __mbt_su_f_154 } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=900.0, platform=0, loc="src/sfapp_pages_test/large_about_test.mbt:600:11-600:95@stillfail")
   t.run_for(ui::move_most_ms)
@@ -643,19 +643,19 @@ test "归档 made once, on every screen: a station's picture answered later, whi
         given.push(key)
       }
       key
-    }; let __mbt_su_f_159 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    }; let __mbt_su_f_159 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
-      guard name == "stations" && r.value is Some(mbt_compat::MbtJson::Array(a)) else { return r }
+      guard name == "stations" && r.value is Some(codec::Json::Array(a)) else { return r }
       let first = match collections::arr_get(a, 0) {
-        Some(mbt_compat::MbtJson::Object(m)) => {
+        Some(codec::Json::Object(m)) => {
           let m2 = m.copy()
-          m2.set("icon", mbt_compat::MbtJson::String(url))
-          m2.set("emoji", mbt_compat::MbtJson::String("🛰"))
-          [mbt_compat::MbtJson::Object(m2)]
+          m2.set("icon", codec::Json::String(url))
+          m2.set("emoji", codec::Json::String("🛰"))
+          [codec::Json::Object(m2)]
         }
         _ => []
       }
-      { let __mbt_su_b_160 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(collections::arr_concat(first, collections::array_slice_clamp(a, 1, a.length())))), error: __mbt_su_b_160.error, version: __mbt_su_b_160.version } }
+      { let __mbt_su_b_160 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Array(collections::arr_concat(first, collections::array_slice_clamp(a, 1, a.length())))), error: __mbt_su_b_160.error, version: __mbt_su_b_160.version } }
     }; sfbase::Source::{ ..__mbt_su_b_157, picture: __mbt_su_f_158, topic_read: __mbt_su_f_159 } }
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=900.0, platform=0, loc="src/sfapp_pages_test/large_about_test.mbt:665:15-665:99@stillfail")
     t.run_for(ui::move_most_ms)

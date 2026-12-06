@@ -5,9 +5,9 @@
 // they cost past a cache read), why prefixes were lost (another account, the cache's time, evicted within it) and the
 // hit rate's trend over the span. Stations from before the statistic say no rows: the card is not shown.
 
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -54,11 +54,11 @@ fn ov_cache_trend(s : String) -> Array[Double] {
 }
 
 ///|
-fn ov_cache_row_of(j : mbt_compat::MbtJson) -> OvCacheRow {
+fn ov_cache_row_of(j : codec::Json) -> OvCacheRow {
   let v = Some(j)
   let n = collections::arr_map(settings::items(v, "n"), fn(x) {
     match x {
-      mbt_compat::MbtJson::Number(d, _) => d
+      codec::Json::Number(d, _) => d
       _ => -1.0
     }
   })
@@ -289,7 +289,7 @@ pub fn ov_cache_piece_node(b : view::View, rows : () -> Array[OvCacheRow], key :
       ov_cache_row_node(inner, fn() {
         match now.get() {
           Some((r, _)) => r
-          None => ov_cache_row_of(mbt_compat::MbtJson::Null)
+          None => ov_cache_row_of(codec::Json::Null)
         }
       }, fn() { collections::cmp_maximum(0.0, room.width() - (if sf::look_node(inner) is .Narrow { 24.0 } else { 0.0 })) })
     })
@@ -323,8 +323,8 @@ pub fn ov_cache_more_node(b : view::View, hidden : () -> Int) -> Unit {
 pub fn ov_cache_hidden(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Int {
   let topic = fn() {
     (core.topic)("modelCache", collections::ordered_map_from_array([
-      ("scope", mbt_compat::MbtJson::String(workspace())),
-      ("span", mbt_compat::MbtJson::String(span())),
+      ("scope", codec::Json::String(workspace())),
+      ("span", codec::Json::String(span())),
     ])).get()
   }
   let made = signals::computed(fn(_) { settings::number(topic().value, "hidden").to_int() }, same=fn(a, b) { a == b })
@@ -336,8 +336,8 @@ pub fn ov_cache_hidden(core : settings::Core, workspace : () -> String, span : (
 pub fn ov_cache_rows(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Array[OvCacheRow] {
   let topic = fn() {
     (core.topic)("modelCache", collections::ordered_map_from_array([
-      ("scope", mbt_compat::MbtJson::String(workspace())),
-      ("span", mbt_compat::MbtJson::String(span())),
+      ("scope", codec::Json::String(workspace())),
+      ("span", codec::Json::String(span())),
     ])).get()
   }
   let made = signals::computed(fn(_) { collections::arr_map(settings::items(topic().value, "rows"), ov_cache_row_of) }, same=fn(a, b) { a == b })

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -19,18 +19,18 @@ import "utf16"
 test "a waiting device enters a security code on the digits keyboard and approval puts it away" {
   new_run()
   let approved = signals::signal(false)
-  let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let base = sffixture::fixture("lock-code")
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     if name == "lock.pairCode" {
       answers.push(done)
     } else {
       (base.call)(name, params, done)
     }
-  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" && approved.get() {
-      { let __mbt_su_b_4 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("waiting", mbt_compat::MbtJson::False), ("unsigned", mbt_compat::MbtJson::False)])))]))), error: __mbt_su_b_4.error, version: topic.version + 1 } }
+      { let __mbt_su_b_4 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("me", codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::False), ("unsigned", codec::Json::False)])))]))), error: __mbt_su_b_4.error, version: topic.version + 1 } }
     } else {
       topic
     }
@@ -46,7 +46,7 @@ test "a waiting device enters a security code on the digits keyboard and approva
   t.frame()
   { let __mbt_aa_11 = t.find("等待批准此设备") is Option::None; if !(__mbt_aa_11) { panic("assertion failed at wide_gate_wbtest.mbt:42: expected true") } }
   { let __mbt_aa_12 = t.ime().0; if __mbt_aa_12 { panic("assertion failed at wide_gate_wbtest.mbt:43: expected false") } }
-  answers[0](Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  answers[0](Ok(codec::Json::Object(collections::ordered_map_new())))
 }
 
 ///|
@@ -100,13 +100,13 @@ test "a device waiting in the lock, every tier on a touch device and on a comput
 fn lock_wait_tester(waiting : signals::Signal[Bool], calls : Array[String]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_25 = base; let __mbt_su_f_26 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_25 = base; let __mbt_su_f_26 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(name)
     (base.call)(name, params, done)
-  }; let __mbt_su_f_27 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_27 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" && waiting.get() {
-      { let __mbt_su_b_28 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False)])))]))), error: __mbt_su_b_28.error, version: topic.version + 1 } }
+      { let __mbt_su_b_28 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("me", codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::True), ("unsigned", codec::Json::False)])))]))), error: __mbt_su_b_28.error, version: topic.version + 1 } }
     } else {
       topic
     }
@@ -271,8 +271,8 @@ test "Duo: 发送批准请求 pressed on the waiting page is taken, the system's
 /// One of the system's bars' floating controls (a native button at a box of the app's: rail_native.mbt
 /// native_workspace_placed) by its id: where it is.
 fn floating_at(t : ui::Tester, id : String) -> Result[Option[(Double, Double, Double, Double)], MbtFailure] { Ok({
-  guard (match mbt_compat::mbt_json_parse(t.nav_said()) { Ok(__mbt_ok_459) => __mbt_ok_459, Err(__mbt_err_460) => return Err(.MbtStdErr((__mbt_err_460).to_string())) }) is mbt_compat::MbtJson::Object(bar) else { return Err(.Failure("no bar")) }
-  guard collections::ordered_map_get_mapkey(bar, "floating") is Some(mbt_compat::MbtJson::Array(items)) else { return Ok(Option::None) }
+  guard (match codec::parse_json(t.nav_said()) { Ok(__mbt_ok_459) => __mbt_ok_459, Err(__mbt_err_460) => return Err(.MbtStdErr((__mbt_err_460).to_string())) }) is codec::Json::Object(bar) else { return Err(.Failure("no bar")) }
+  guard collections::ordered_map_get_mapkey(bar, "floating") is Some(codec::Json::Array(items)) else { return Ok(Option::None) }
   for i in items {
     let f = Some(i)
     if settings::text(settings::field(f, "item"), "id") == id {
@@ -312,13 +312,13 @@ test "wide: while the device looks for its trusted devices, 没收到？重新�
   new_run()
   let base = sffixture::fixture("chat")
   let calls : Array[String] = []
-  let src : sfbase::Source = { let __mbt_su_b_90 = base; let __mbt_su_f_91 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_90 = base; let __mbt_su_f_91 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(name)
     (base.call)(name, params, done)
-  }; let __mbt_su_f_92 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_92 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" {
-      { let __mbt_su_b_93 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False), ("pair", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("finding"))])))])))]))), error: __mbt_su_b_93.error, version: topic.version + 1 } }
+      { let __mbt_su_b_93 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("me", codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::True), ("unsigned", codec::Json::False), ("pair", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("finding"))])))])))]))), error: __mbt_su_b_93.error, version: topic.version + 1 } }
     } else {
       topic
     }
@@ -339,12 +339,12 @@ test "a waiting device's code approved, no station having taken it yet: the code
   ] { let (lang, title, expected) = __mbt_for_108;
     new_run()
     let said = if lang == "zh" { "Approval recorded on Pixel 9" } else { "批准设备 Pixel 9：已记下" }
-    let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let base = sffixture::fixture("lock-code")
     let src : sfbase::Source = { let __mbt_su_b_97 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let topic = base.topic(name, params).get().snapshot()
       if name == "prefs" {
-        { let __mbt_su_b_98 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("lang", mbt_compat::MbtJson::String(lang))]))), error: __mbt_su_b_98.error, version: __mbt_su_b_98.version } }
+        { let __mbt_su_b_98 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("lang", codec::Json::String(lang))]))), error: __mbt_su_b_98.error, version: __mbt_su_b_98.version } }
       } else {
         topic
       }
@@ -360,7 +360,7 @@ test "a waiting device's code approved, no station having taken it yet: the code
     t.type_text("123456")
     { let __mbt_aa_100 = answers.length(); let __mbt_aa_101 = 1; if !(__mbt_aa_100 == __mbt_aa_101) { panic("assert_eq failed at wide_gate_wbtest.mbt:380") } }
     answers[0](
-      Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("t", mbt_compat::MbtJson::String("approved")), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws1")])), ("failed", mbt_compat::MbtJson::Array([])), ("pending", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p9")), ("text", mbt_compat::MbtJson::String(said)), ("state", mbt_compat::MbtJson::String("waiting")), ("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Willow"), mbt_compat::MbtJson::String("Maple"), mbt_compat::MbtJson::String("Cedar")]))])))]))),
+      Ok(codec::Json::Object(collections::ordered_map_from_array([("t", codec::Json::String("approved")), ("workspaces", codec::Json::Array([codec::Json::String("ws1")])), ("failed", codec::Json::Array([])), ("pending", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p9")), ("text", codec::Json::String(said)), ("state", codec::Json::String("waiting")), ("stations", codec::Json::Array([codec::Json::String("Willow"), codec::Json::String("Maple"), codec::Json::String("Cedar")]))])))]))),
     )
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_102 = sfbase::toast_words(); let __mbt_aa_103 = expected; if !(__mbt_aa_102 == __mbt_aa_103) { panic("assert_eq failed at wide_gate_wbtest.mbt:390") } }

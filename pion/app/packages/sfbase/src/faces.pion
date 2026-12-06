@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "ui"
@@ -208,18 +208,18 @@ pub fn bundled_ui_face() -> Option[Bytes] {
 // moved to 00_init_order.pion: local_face
 
 ///|
-fn typo_int(typo : Option[mbt_compat::MbtJson], key : String, fallback : Int) -> Int {
+fn typo_int(typo : Option[codec::Json], key : String, fallback : Int) -> Int {
   match settings::field(typo, key) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => dmath::round_half_up(n).to_int()
+    Some(codec::Json::Number(n, _)) => dmath::round_half_up(n).to_int()
     _ => fallback
   }
 }
 
 ///|
-fn typo_bool(typo : Option[mbt_compat::MbtJson], key : String, fallback : Bool) -> Bool {
+fn typo_bool(typo : Option[codec::Json], key : String, fallback : Bool) -> Bool {
   match settings::field(typo, key) {
-    Some(mbt_compat::MbtJson::True) => true
-    Some(mbt_compat::MbtJson::False) => false
+    Some(codec::Json::True) => true
+    Some(codec::Json::False) => false
     _ => fallback
   }
 }
@@ -227,7 +227,7 @@ fn typo_bool(typo : Option[mbt_compat::MbtJson], key : String, fallback : Bool) 
 ///|
 /// Resolve a CJK catalog font's `files` array with `path` populated from either primary slots' `files[].path`
 /// or `prefs.faces.cjkPaths[sha256]`, avoiding redundant `fonts.file` calls.
-fn cjk_files_with_paths(id : String, list : Array[mbt_compat::MbtJson], primary_paths : collections::OrderedMap[String, String], cjk_paths : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn cjk_files_with_paths(id : String, list : Array[codec::Json], primary_paths : collections::OrderedMap[String, String], cjk_paths : Option[codec::Json]) -> Array[codec::Json] {
   for entry in list {
     if settings::text(Some(entry), "id") == id {
       return collections::arr_map(settings::items(Some(entry), "files"), fn(f) {
@@ -240,13 +240,13 @@ fn cjk_files_with_paths(id : String, list : Array[mbt_compat::MbtJson], primary_
           f
         } else {
           match f {
-            mbt_compat::MbtJson::Object(m) => {
-              let out : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+            codec::Json::Object(m) => {
+              let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
               { let __mbt_mit_253 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_253.next)() { Some((k, v)) => {
                 out.set(k, v)
               }, None => break } } }
-              out.set("path", mbt_compat::mbt_to_json(p))
-              mbt_compat::MbtJson::Object(out)
+              out.set("path", codec::to_json(p))
+              codec::Json::Object(out)
             }
             _ => f
           }
@@ -259,7 +259,7 @@ fn cjk_files_with_paths(id : String, list : Array[mbt_compat::MbtJson], primary_
 
 ///|
 /// Load a CJK companion font (`id`, empty = none) into host slot `host_face` (4..6).
-fn sync_cjk_slot(src : Source, host_face : Int, id : String, list : Array[mbt_compat::MbtJson], primary_paths : collections::OrderedMap[String, String], cjk_paths : Option[mbt_compat::MbtJson], wanted : Array[String]) -> Unit {
+fn sync_cjk_slot(src : Source, host_face : Int, id : String, list : Array[codec::Json], primary_paths : collections::OrderedMap[String, String], cjk_paths : Option[codec::Json], wanted : Array[String]) -> Unit {
   if id != "" {
     wanted.push(id)
   }
@@ -575,7 +575,7 @@ fn face_css_family(family : String) -> String {
 ///|
 /// Face `id`'s files when all are here; None while they come (asked for the first time it is wanted, unless the prefs
 /// say where each is kept).
-fn face_had(src : Source, id : String, files : Array[mbt_compat::MbtJson]) -> Option[Array[(FaceFile, Int)]] {
+fn face_had(src : Source, id : String, files : Array[codec::Json]) -> Option[Array[(FaceFile, Int)]] {
   match faces_had.get(id) {
     Option::Some(Whole(b)) => Some(b)
     Option::Some(_) => Option::None
@@ -610,7 +610,7 @@ fn face_had(src : Source, id : String, files : Array[mbt_compat::MbtJson]) -> Op
 /// where the core has one not (or cleared a damaged file), the face is fetched and retried from the current file (at
 /// most once per file so multi-file faces with more than one damaged file recover in one selection). How far it got is
 /// told to `had`.
-fn face_files(src : Source, id : String, files : Array[mbt_compat::MbtJson], at : Int, got : Array[(FaceFile, Int)], fetched : Bool, had : (FaceHad) -> Unit) -> Unit {
+fn face_files(src : Source, id : String, files : Array[codec::Json], at : Int, got : Array[(FaceFile, Int)], fetched : Bool, had : (FaceHad) -> Unit) -> Unit {
   if at >= files.length() {
     had(FaceHad::Whole(got))
     return
@@ -618,11 +618,11 @@ fn face_files(src : Source, id : String, files : Array[mbt_compat::MbtJson], at 
   let f = Some(files[at])
   let sha = settings::text(f, "sha256")
   let weight = settings::number(f, "weight").to_int()
-  (src.read_bytes)("fonts.file", mbt_compat::MbtJson::Object(({ let __mbt_pairs_630_47 : Array[(String, mbt_compat::MbtJson)] = [("sha256", mbt_compat::mbt_to_json(sha))]; collections::ordered_map_from_array(__mbt_pairs_630_47) })), fn(r) {
+  (src.read_bytes)("fonts.file", codec::Json::Object(({ let __mbt_pairs_630_47 : Array[(String, codec::Json)] = [("sha256", codec::to_json(sha))]; collections::ordered_map_from_array(__mbt_pairs_630_47) })), fn(r) {
     match r {
       Ok((v, bytes)) => {
         let zipped = settings::flag(Some(v), "zipped")
-        let verified = settings::field(Some(v), "zipped") is Some(mbt_compat::MbtJson::False) && settings::field(Some(v), "verified") is Some(mbt_compat::MbtJson::True)
+        let verified = settings::field(Some(v), "zipped") is Some(codec::Json::False) && settings::field(Some(v), "verified") is Some(codec::Json::True)
         if verified {
           got.push((FaceFile::Held(bytes), weight))
           face_files(src, id, files, at + 1, got, false, had)
@@ -632,7 +632,7 @@ fn face_files(src : Source, id : String, files : Array[mbt_compat::MbtJson], at 
             Some(b) if zip::sha256(b) == sha => {
               // kept unzipped from now on
               if zipped {
-                (src.call_bytes)("fonts.keep", mbt_compat::MbtJson::Object(({ let __mbt_pairs_644_61 : Array[(String, mbt_compat::MbtJson)] = [("sha256", mbt_compat::mbt_to_json(sha))]; collections::ordered_map_from_array(__mbt_pairs_644_61) })), b, answer_unread)
+                (src.call_bytes)("fonts.keep", codec::Json::Object(({ let __mbt_pairs_644_61 : Array[(String, codec::Json)] = [("sha256", codec::to_json(sha))]; collections::ordered_map_from_array(__mbt_pairs_644_61) })), b, answer_unread)
               }
               got.push((FaceFile::Held(b), weight))
               face_files(src, id, files, at + 1, got, false, had)
@@ -643,7 +643,7 @@ fn face_files(src : Source, id : String, files : Array[mbt_compat::MbtJson], at 
       }
       Err(e) if settings::text(Some(e), "code") == "not_found" && !fetched => {
         had(.Fetching)
-        (src.call)("fonts.fetch", mbt_compat::MbtJson::Object(({ let __mbt_pairs_655_48 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::mbt_to_json(id))]; collections::ordered_map_from_array(__mbt_pairs_655_48) })), fn(r) {
+        (src.call)("fonts.fetch", codec::Json::Object(({ let __mbt_pairs_655_48 : Array[(String, codec::Json)] = [("id", codec::to_json(id))]; collections::ordered_map_from_array(__mbt_pairs_655_48) })), fn(r) {
           match r {
             Ok(_) => face_files(src, id, files, at, got, true, had)
             Err(e) => had(.NotHad(settings::text(Some(e), "message")))
@@ -682,7 +682,7 @@ fn face_preview(src : Source, id : String, index : Int, variable : Bool) -> Int 
     Option::Some(f) => if f > 0 { f } else { 0 }
     Option::None => {
       previews.put(id, 0)
-      (src.read_bytes)("fonts.preview", mbt_compat::MbtJson::Object(({ let __mbt_pairs_694_54 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::mbt_to_json(id))]; collections::ordered_map_from_array(__mbt_pairs_694_54) })), fn(r) {
+      (src.read_bytes)("fonts.preview", codec::Json::Object(({ let __mbt_pairs_694_54 : Array[(String, codec::Json)] = [("id", codec::to_json(id))]; collections::ordered_map_from_array(__mbt_pairs_694_54) })), fn(r) {
         match r {
           Ok((_, bytes)) =>
           previews.put(id, if ui::face_add_bytes(host_face, bytes, weight=if variable { 0 } else { 400 }) {

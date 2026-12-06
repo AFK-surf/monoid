@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "ui"
@@ -125,7 +125,7 @@ fn move_pick(t : ui::Tester, label : String) -> Unit {
 }
 
 ///|
-fn move_calls(calls : Array[Made], name : String) -> Array[mbt_compat::MbtJson] {
+fn move_calls(calls : Array[Made], name : String) -> Array[codec::Json] {
   collections::arr_map(collections::arr_filter(calls, fn(m) { m.name == name }), fn(m) { m.params })
 }
 

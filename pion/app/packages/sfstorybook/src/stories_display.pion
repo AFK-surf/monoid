@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -226,13 +226,13 @@ fn stories_display(tips : sf::TipLayer) -> Array[Story] {
 ///|
 /// An allowance as the core says one: its 5 hours' and its week's windows, `at` how much is left in them (0 plenty, 1
 /// little, 2 none).
-fn story_quota(at : Int) -> mbt_compat::MbtJson {
+fn story_quota(at : Int) -> codec::Json {
   let (five, week, level5, levelw) = match at {
     0 => (62, 88, "ok", "ok")
     1 => (12, 34, "amber", "ok")
     _ => (0, 21, "red", "ok")
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("ok")), ("windows", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("5 小时")), ("mark", mbt_compat::MbtJson::String("5H")), ("left", mbt_compat::MbtJson::Number(five.to_double(), Option::None)), ("level", mbt_compat::MbtJson::String(level5)), ("refills", mbt_compat::MbtJson::String("42 分钟后刷新")), ("refillShort", mbt_compat::MbtJson::String("42m"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("每周")), ("mark", mbt_compat::MbtJson::String("W")), ("left", mbt_compat::MbtJson::Number(week.to_double(), Option::None)), ("level", mbt_compat::MbtJson::String(levelw)), ("refills", mbt_compat::MbtJson::String("3 天后刷新")), ("refillShort", mbt_compat::MbtJson::String("3d"))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(five.to_double(), Option::None)), ("level", codec::Json::String(level5)), ("refills", codec::Json::String("42 分钟后刷新")), ("refillShort", codec::Json::String("42m"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(week.to_double(), Option::None)), ("level", codec::Json::String(levelw)), ("refills", codec::Json::String("3 天后刷新")), ("refillShort", codec::Json::String("3d"))]))]))]))
 }
 
 ///|
@@ -242,8 +242,8 @@ fn story_quota(at : Int) -> mbt_compat::MbtJson {
 
 ///|
 /// A machine's meter as the core says one: its short name, how much is left in %, its level, its figure and unit.
-fn story_meter(short : String, left : Int, level : String, big : String, unit : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("short", mbt_compat::MbtJson::String(short)), ("left", mbt_compat::MbtJson::Number(left.to_double(), Option::None)), ("level", mbt_compat::MbtJson::String(level)), ("remaining", mbt_compat::MbtJson::String(if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" })), ("big", mbt_compat::MbtJson::String(big)), ("unit", mbt_compat::MbtJson::String(unit)), ("label", mbt_compat::MbtJson::String(short)), ("value", mbt_compat::MbtJson::String(big))]))
+fn story_meter(short : String, left : Int, level : String, big : String, unit : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String(short)), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String(level)), ("remaining", codec::Json::String(if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" })), ("big", codec::Json::String(big)), ("unit", codec::Json::String(unit)), ("label", codec::Json::String(short)), ("value", codec::Json::String(big))]))
 }
 
 ///|

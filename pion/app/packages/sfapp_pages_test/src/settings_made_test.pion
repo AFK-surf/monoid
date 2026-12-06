@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -405,7 +405,7 @@ test "归档 made once: its own nodes; its choice chosen, what the one chosen me
 /// `base` with each station's own archiving (its overview's, on its page and as that part) as `f` makes it of the core's, as `f` is now (followed:
 /// the core said to have it anew), and the station's save `busy()` on its way as long as that says so (the core's
 /// `doing`).
-fn archiving_as(base : sfbase::Source, f : signals::Signal[(mbt_compat::MbtJson) -> mbt_compat::MbtJson], busy : signals::Signal[Bool]) -> sfbase::Source {
+fn archiving_as(base : sfbase::Source, f : signals::Signal[(codec::Json) -> codec::Json], busy : signals::Signal[Bool]) -> sfbase::Source {
   { let __mbt_su_b_72 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let r = base.topic(name, params).get().snapshot()
     match name {
@@ -414,16 +414,16 @@ fn archiving_as(base : sfbase::Source, f : signals::Signal[(mbt_compat::MbtJson)
       "station" => {
         let g = f.get()
         let value = match r.value {
-          Some(mbt_compat::MbtJson::Object(m)) =>
+          Some(codec::Json::Object(m)) =>
           match m.get("overview") {
-            Some(mbt_compat::MbtJson::Object(o)) =>
+            Some(codec::Json::Object(o)) =>
             match o.get("archiving") {
               Some(ar) => {
                 let o2 = o.copy()
                 o2.set("archiving", g(ar))
                 let m2 = m.copy()
-                m2.set("overview", mbt_compat::MbtJson::Object(o2))
-                Some(mbt_compat::MbtJson::Object(m2))
+                m2.set("overview", codec::Json::Object(o2))
+                Some(codec::Json::Object(m2))
               }
               Option::None => r.value
             }
@@ -433,13 +433,13 @@ fn archiving_as(base : sfbase::Source, f : signals::Signal[(mbt_compat::MbtJson)
         }
         sfbase::Topic::{ ..r, value, }
       }
-      "stationPart" if params.get("part") == Some(mbt_compat::MbtJson::String("archiving")) =>
+      "stationPart" if params.get("part") == Some(codec::Json::String("archiving")) =>
       match r.value {
         Option::Some(ar) if (match ar { .Object(_) => true, _ => false }) => { let __mbt_su_b_73 : sfbase::Topic = r; sfbase::Topic::{ value: Some(f.get()(ar)), error: __mbt_su_b_73.error, version: __mbt_su_b_73.version } }
         _ => r
       }
       "doing" if busy.get() =>
-      { let __mbt_su_b_74 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("archiving.save")), ("stage", mbt_compat::MbtJson::String("running")), ("params", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1"))])))]))]))]))), error: __mbt_su_b_74.error, version: __mbt_su_b_74.version } }
+      { let __mbt_su_b_74 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("archiving.save")), ("stage", codec::Json::String("running")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])))]))]))]))), error: __mbt_su_b_74.error, version: __mbt_su_b_74.version } }
       _ => r
     }
   }, topic_key: __mbt_su_b_72.topic_key, topic_keyed: __mbt_su_b_72.topic_keyed, topic_scope: __mbt_su_b_72.topic_scope, topic_alive: __mbt_su_b_72.topic_alive, topic_lease_own: __mbt_su_b_72.topic_lease_own, waits: __mbt_su_b_72.waits, generation: __mbt_su_b_72.generation, call: __mbt_su_b_72.call, call_bytes: __mbt_su_b_72.call_bytes, read_bytes: __mbt_su_b_72.read_bytes, read_going: __mbt_su_b_72.read_going, stream: __mbt_su_b_72.stream, cancel: __mbt_su_b_72.cancel, sign_in: __mbt_su_b_72.sign_in, signing_in: __mbt_su_b_72.signing_in, sign_in_step: __mbt_su_b_72.sign_in_step, picture: __mbt_su_b_72.picture, picture_waits: __mbt_su_b_72.picture_waits, fatal: __mbt_su_b_72.fatal, file: __mbt_su_b_72.file, poster: __mbt_su_b_72.poster, draft_picture: __mbt_su_b_72.draft_picture, images: __mbt_su_b_72.images, now: __mbt_su_b_72.now, leave: __mbt_su_b_72.leave, release: __mbt_su_b_72.release, refresh: __mbt_su_b_72.refresh, read_only: __mbt_su_b_72.read_only, reads_ahead: __mbt_su_b_72.reads_ahead, asks_devices: __mbt_su_b_72.asks_devices, asks_outline: __mbt_su_b_72.asks_outline, switches_ahead: __mbt_su_b_72.switches_ahead, asks_station_updates: __mbt_su_b_72.asks_station_updates, asks_station_move: __mbt_su_b_72.asks_station_move, asks_station_workspaces: __mbt_su_b_72.asks_station_workspaces, asks_terminals: __mbt_su_b_72.asks_terminals, asks_agent_rates: __mbt_su_b_72.asks_agent_rates, swr_views: __mbt_su_b_72.swr_views, gates_opens: __mbt_su_b_72.gates_opens } }
@@ -447,15 +447,15 @@ fn archiving_as(base : sfbase::Source, f : signals::Signal[(mbt_compat::MbtJson)
 
 ///|
 /// An archiving of the core's with `fields` said anew.
-fn archiving_with(fields : Array[(String, mbt_compat::MbtJson)]) -> (mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+fn archiving_with(fields : Array[(String, codec::Json)]) -> (codec::Json) -> codec::Json {
   fn(ar) {
     match ar {
-      mbt_compat::MbtJson::Object(m) => {
+      codec::Json::Object(m) => {
         let m2 = m.copy()
         for kv in fields {
           m2.set(kv.0, kv.1)
         }
-        mbt_compat::MbtJson::Object(m2)
+        codec::Json::Object(m2)
       }
       _ => ar
     }
@@ -464,7 +464,7 @@ fn archiving_with(fields : Array[(String, mbt_compat::MbtJson)]) -> (mbt_compat:
 
 ///|
 /// The station's own archiving page (st1's), made once, its archiving as `f` has it.
-fn station_archiving_tester(platform : Int, scale? : Double, f? : signals::Signal[(mbt_compat::MbtJson) -> mbt_compat::MbtJson], busy? : signals::Signal[Bool], calls? : Array[String]) -> ui::Tester {
+fn station_archiving_tester(platform : Int, scale? : Double, f? : signals::Signal[(codec::Json) -> codec::Json], busy? : signals::Signal[Bool], calls? : Array[String]) -> ui::Tester {
   let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
   let f = match f { Some(__mbt_v) => __mbt_v, None => signals::signal_ref(fn(a) { a }) }
   let busy = match busy { Some(__mbt_v) => __mbt_v, None => signals::signal(false) }
@@ -476,7 +476,7 @@ fn station_archiving_tester(platform : Int, scale? : Double, f? : signals::Signa
 ///|
 test "一台 station 的归档 made once, with a finger and with keyboard and mouse, at the system's larger words; its managers' alone, off, and not online: what each says" {
   // (the words each row says read in its own run, once it has begun: read before, they are the run before's)
-  let cases : Array[(String, Int, Double, (mbt_compat::MbtJson) -> mbt_compat::MbtJson, () -> Array[String], () -> Array[String])] = [("as it is", 2, 1.0, fn(a) { a }, fn() { ["按模型判断", "7 天", "不归档"] }, fn() { [] }), ("as it is", 0, 1.0, fn(a) { a }, fn() { ["按模型判断", "7 天", "不归档"] }, fn() { [] }), ("as it is", 2, 2.0, fn(a) { a }, fn() { ["按模型判断", "7 天", "不归档"] }, fn() { [] }), ("not a manager", 2, 1.0, archiving_with([("canEdit", mbt_compat::MbtJson::False)]), fn() { [sf::t("web-pages.archiving.adminOnly")] }, fn() { [] }), ("off", 2, 1.0, archiving_with([("mode", mbt_compat::MbtJson::String("off"))]), fn() { ["不归档"] }, fn() { [sf::t("web-pages.archiving.idle")] }), ("too old to say", 2, 1.0, fn(_) { mbt_compat::MbtJson::Null }, fn() { [sf::t("web-pages.archiving.upgrade")] }, fn() { ["按模型判断"] })]
+  let cases : Array[(String, Int, Double, (codec::Json) -> codec::Json, () -> Array[String], () -> Array[String])] = [("as it is", 2, 1.0, fn(a) { a }, fn() { ["按模型判断", "7 天", "不归档"] }, fn() { [] }), ("as it is", 0, 1.0, fn(a) { a }, fn() { ["按模型判断", "7 天", "不归档"] }, fn() { [] }), ("as it is", 2, 2.0, fn(a) { a }, fn() { ["按模型判断", "7 天", "不归档"] }, fn() { [] }), ("not a manager", 2, 1.0, archiving_with([("canEdit", codec::Json::False)]), fn() { [sf::t("web-pages.archiving.adminOnly")] }, fn() { [] }), ("off", 2, 1.0, archiving_with([("mode", codec::Json::String("off"))]), fn() { ["不归档"] }, fn() { [sf::t("web-pages.archiving.idle")] }), ("too old to say", 2, 1.0, fn(_) { codec::Json::Null }, fn() { [sf::t("web-pages.archiving.upgrade")] }, fn() { ["按模型判断"] })]
   for c in cases {
     let (what, platform, scale, f, shown, none) = c
     let made = station_archiving_tester(platform, scale=scale, f=signals::signal_ref(f))
@@ -493,7 +493,7 @@ test "一台 station 的归档 made once, with a finger and with keyboard and mo
 ///|
 /// How many saves of the station's archiving were asked for, in a page made once or an old one, after `act` (taps by
 /// words), as its archiving is (`f`) and a save of it on its way or not (`busy`).
-fn station_archiving_saves(f : (mbt_compat::MbtJson) -> mbt_compat::MbtJson, busy : Bool, act : (ui::Tester) -> Unit) -> Int {
+fn station_archiving_saves(f : (codec::Json) -> codec::Json, busy : Bool, act : (ui::Tester) -> Unit) -> Int {
   let calls : Array[String] = []
   let t = station_archiving_tester(2, f=signals::signal_ref(f), busy=signals::signal(busy), calls=calls)
   act(t)
@@ -504,7 +504,7 @@ fn station_archiving_saves(f : (mbt_compat::MbtJson) -> mbt_compat::MbtJson, bus
 ///|
 test "一台 station 的归档 made once: chosen: a way, after how long, Slack's, saved; the one chosen again, a way not allowed, not a manager's, or while a save is on its way, not" {
   let tap = fn(w : String) { fn(t : ui::Tester) { t.tap_text(w) } }
-  let cases : Array[(String, (mbt_compat::MbtJson) -> mbt_compat::MbtJson, Bool, (ui::Tester) -> Unit, Int)] = [("another way", fn(a) { a }, false, tap("按模型判断"), 1), ("the way it is", fn(a) { a }, false, tap("空闲就归档"), 0), ("after another while", fn(a) { a }, false, tap("7 天"), 1), ("after the while it is", fn(a) { a }, false, tap("1 天"), 0), ("Slack's", fn(a) { a }, false, tap("不归档"), 1), ("a way not allowed", archiving_with([("modes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mode", mbt_compat::MbtJson::String("off")), ("label", mbt_compat::MbtJson::String("不自动归档")), ("days", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", mbt_compat::MbtJson::False), ("allowed", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mode", mbt_compat::MbtJson::String("idle")), ("label", mbt_compat::MbtJson::String("空闲就归档")), ("days", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", mbt_compat::MbtJson::False), ("allowed", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mode", mbt_compat::MbtJson::String("reviewed")), ("label", mbt_compat::MbtJson::String("按模型判断")), ("days", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", mbt_compat::MbtJson::True), ("allowed", mbt_compat::MbtJson::False)]))]))]), false, tap("按模型判断"), 0), ("not a manager", archiving_with([("canEdit", mbt_compat::MbtJson::False)]), false, tap("按模型判断"), 0), ("a save on its way", fn(a) { a }, true, tap("7 天"), 0)]
+  let cases : Array[(String, (codec::Json) -> codec::Json, Bool, (ui::Tester) -> Unit, Int)] = [("another way", fn(a) { a }, false, tap("按模型判断"), 1), ("the way it is", fn(a) { a }, false, tap("空闲就归档"), 0), ("after another while", fn(a) { a }, false, tap("7 天"), 1), ("after the while it is", fn(a) { a }, false, tap("1 天"), 0), ("Slack's", fn(a) { a }, false, tap("不归档"), 1), ("a way not allowed", archiving_with([("modes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("mode", codec::Json::String("off")), ("label", codec::Json::String("不自动归档")), ("days", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", codec::Json::False), ("allowed", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("mode", codec::Json::String("idle")), ("label", codec::Json::String("空闲就归档")), ("days", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", codec::Json::False), ("allowed", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("mode", codec::Json::String("reviewed")), ("label", codec::Json::String("按模型判断")), ("days", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", codec::Json::True), ("allowed", codec::Json::False)]))]))]), false, tap("按模型判断"), 0), ("not a manager", archiving_with([("canEdit", codec::Json::False)]), false, tap("按模型判断"), 0), ("a save on its way", fn(a) { a }, true, tap("7 天"), 0)]
   for c in cases {
     let (what, f, busy, act, n) = c
     { let __mbt_aa_81 = station_archiving_saves(f, busy, act); let __mbt_aa_82 = n; let __mbt_aa_83 : String = "\{what}"; if !(__mbt_aa_81 == __mbt_aa_82) { panic("assert_eq failed at settings_made_test.mbt:546" + ": " + __mbt_aa_83) } }
@@ -513,8 +513,8 @@ test "一台 station 的归档 made once: chosen: a way, after how long, Slack's
 
 ///|
 test "一台 station 的归档 made once: as the core says it anew, the same nodes say it: the way and the while chosen, its note" {
-  let anew = archiving_with([("mode", mbt_compat::MbtJson::String("reviewed")), ("days", mbt_compat::MbtJson::Number(7.0, Option::None)), ("modeNote", mbt_compat::MbtJson::String("按模型判断，空闲七天以上"))])
-  let f : signals::Signal[(mbt_compat::MbtJson) -> mbt_compat::MbtJson] = signals::signal_ref(fn(a) { a })
+  let anew = archiving_with([("mode", codec::Json::String("reviewed")), ("days", codec::Json::Number(7.0, Option::None)), ("modeNote", codec::Json::String("按模型判断，空闲七天以上"))])
+  let f : signals::Signal[(codec::Json) -> codec::Json] = signals::signal_ref(fn(a) { a })
   let t = station_archiving_tester(2, f=f)
   let ids = fn(w : String) {
     collections::arr_map(collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == w }), fn(d) { (d.id.at, d.id.gen) })
@@ -615,23 +615,23 @@ fn prices_said(base : sfbase::Source, state : signals::Signal[String]) -> sfbase
     if name != "usage" {
       return t
     }
-    let read_as = fn(wait : Option[mbt_compat::MbtJson]) -> sfbase::Topic {
-      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = match t.value {
-        Some(mbt_compat::MbtJson::Object(o)) => o.copy()
+    let read_as = fn(wait : Option[codec::Json]) -> sfbase::Topic {
+      let m : collections::OrderedMap[String, codec::Json] = match t.value {
+        Some(codec::Json::Object(o)) => o.copy()
         _ => collections::ordered_map_new()
       }
-      m.set("prices", mbt_compat::MbtJson::Array([]))
+      m.set("prices", codec::Json::Array([]))
       match wait {
         Some(w) => m.set("wait", w)
         Option::None => m.remove("wait")
       }
-      { let __mbt_su_b_119 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_119.error, version: __mbt_su_b_119.version } }
+      { let __mbt_su_b_119 : sfbase::Topic = t; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_119.error, version: __mbt_su_b_119.version } }
     }
     match state.get() {
       "held" => ({ let __mbt_asc_120 : sfbase::Topic = sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }; __mbt_asc_120 })
-      "failed" => ({ let __mbt_asc_121 : sfbase::Topic = sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("网络连接失败"))]))), version: 1 }; __mbt_asc_121 })
-      "reading" => read_as(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::True)]))))
-      "failing" => read_as(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("failing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("Willow 离线"))]))]))]))))
+      "failed" => ({ let __mbt_asc_121 : sfbase::Topic = sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("网络连接失败"))]))), version: 1 }; __mbt_asc_121 })
+      "reading" => read_as(Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::True)]))))
+      "failing" => read_as(Some(codec::Json::Object(collections::ordered_map_from_array([("failing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("Willow 离线"))]))]))]))))
       "none" => read_as(Option::None)
       _ => t
     }
@@ -891,7 +891,7 @@ test "用量 made once: its days chosen by a finger: a day tapped seen alone, ta
 }
 ///|
 /// `base` with the core's `usage` view as `f` makes it of the one it says.
-fn usage_as(base : sfbase::Source, f : (mbt_compat::MbtJson) -> mbt_compat::MbtJson) -> sfbase::Source {
+fn usage_as(base : sfbase::Source, f : (codec::Json) -> codec::Json) -> sfbase::Source {
   { let __mbt_su_b_172 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let r = base.topic(name, params).get().snapshot()
     if name == "usage" {
@@ -904,15 +904,15 @@ fn usage_as(base : sfbase::Source, f : (mbt_compat::MbtJson) -> mbt_compat::MbtJ
 
 ///|
 /// The usage view with `fields` said anew.
-fn usage_with_fields(fields : Array[(String, mbt_compat::MbtJson)]) -> (mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+fn usage_with_fields(fields : Array[(String, codec::Json)]) -> (codec::Json) -> codec::Json {
   fn(v) {
     match v {
-      mbt_compat::MbtJson::Object(m) => {
+      codec::Json::Object(m) => {
         let m2 = m.copy()
         for kv in fields {
           m2.set(kv.0, kv.1)
         }
-        mbt_compat::MbtJson::Object(m2)
+        codec::Json::Object(m2)
       }
       _ => v
     }
@@ -921,7 +921,7 @@ fn usage_with_fields(fields : Array[(String, mbt_compat::MbtJson)]) -> (mbt_comp
 
 ///|
 test "用量 made once, while it is read, failed, nothing spent (still read or not): each drawn and read out, its bones neither (breathing), what failed said, at the system's sizes of words" {
-  let cases : Array[(String, (sfbase::Source) -> sfbase::Source)] = [("read the first time", fn(s) { sffixture::held_topics(s, ["usage"]) }), ("failed", fn(s) { sffixture::failed_topics(s, ["usage"], "网络连接失败") }), ("nothing spent", fn(s) { usage_as(s, usage_with_fields([("empty", mbt_compat::MbtJson::True)])) }), ("nothing spent, still read", fn(s) { usage_as(s, usage_with_fields([("empty", mbt_compat::MbtJson::True), ("wait", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::True)])))])) })]
+  let cases : Array[(String, (sfbase::Source) -> sfbase::Source)] = [("read the first time", fn(s) { sffixture::held_topics(s, ["usage"]) }), ("failed", fn(s) { sffixture::failed_topics(s, ["usage"], "网络连接失败") }), ("nothing spent", fn(s) { usage_as(s, usage_with_fields([("empty", codec::Json::True)])) }), ("nothing spent, still read", fn(s) { usage_as(s, usage_with_fields([("empty", codec::Json::True), ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::True)])))])) })]
   for c in cases {
     let (what, wrap) = c
     for scale in [1.0, 2.0] {
@@ -1089,10 +1089,10 @@ test "一台 station 的记忆 made once, a skill shared and no longer and again
   let tagged = fn() { collections::arr_iter(tree_words_drawn()).any(fn(o) { o == shared }) }
   let at = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "发布流程" }), fn(w) { (w.1, w.3) }) }
   let first = (row(), tagged(), at())
-  settings::fixture_call("skill.share", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("发布流程")), ("on", mbt_compat::MbtJson::False)]))) |> ignore
+  settings::fixture_call("skill.share", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("发布流程")), ("on", codec::Json::False)]))) |> ignore
   t.run_for(ui::move_most_ms)
   let off = (row(), tagged(), at())
-  settings::fixture_call("skill.share", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("发布流程")), ("on", mbt_compat::MbtJson::True)]))) |> ignore
+  settings::fixture_call("skill.share", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("发布流程")), ("on", codec::Json::True)]))) |> ignore
   t.run_for(ui::move_most_ms)
   let on = (row(), tagged(), at())
   { let __mbt_aa_221 = first.0.length() == 1 && first.0 == off.0 && off.0 == on.0; let __mbt_aa_222 : String = "the same row: \{repr_array(collections::arr_map(first.0, fn(__mbt_dbg_x_0) { repr_tuple([(__mbt_dbg_x_0.0).to_string(), (__mbt_dbg_x_0.1).to_string()]) }))} \{repr_array(collections::arr_map(off.0, fn(__mbt_dbg_x_0) { repr_tuple([(__mbt_dbg_x_0.0).to_string(), (__mbt_dbg_x_0.1).to_string()]) }))} \{repr_array(collections::arr_map(on.0, fn(__mbt_dbg_x_0) { repr_tuple([(__mbt_dbg_x_0.0).to_string(), (__mbt_dbg_x_0.1).to_string()]) }))}"; if !(__mbt_aa_221) { panic("assertion failed at settings_made_test.mbt:1162: " + __mbt_aa_222) } }
@@ -1106,8 +1106,8 @@ fn topic_asked(base : sfbase::Source, name : String, key : String, asked : Array
   { let __mbt_su_b_227 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(n, params) {
     if n == name {
       asked.push(match params.get(key) {
-        Some(mbt_compat::MbtJson::String(s)) => s
-        Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int().to_string()
+        Some(codec::Json::String(s)) => s
+        Some(codec::Json::Number(d, _)) => d.to_int().to_string()
         _ => ""
       })
     }

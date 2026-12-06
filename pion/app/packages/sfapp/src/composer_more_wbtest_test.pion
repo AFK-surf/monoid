@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 import "ui"
 
@@ -39,7 +39,7 @@ test "desk composer: the `@` menu while the core has found nothing yet says 正�
   { let __mbt_aa_9 = t.find("正在读取") is Some(_); let __mbt_aa_10 : String = collections::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_9) { panic("assertion failed at composer_more_wbtest.mbt:34: " + __mbt_aa_10) } }
   let calls : Array[Made] = []
   let (t, _) = desk_composer_tester(calls, over=fn(name, tp) {
-    if name == "chatSearch" { { let __mbt_su_b_11 : sfbase::Topic = tp; sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("unknown topic"))]))), version: __mbt_su_b_11.version } } } else { tp }
+    if name == "chatSearch" { { let __mbt_su_b_11 : sfbase::Topic = tp; sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("unknown topic"))]))), version: __mbt_su_b_11.version } } } else { tp }
   })
   desk_focus(t)
   t.type_text("看 @首页")

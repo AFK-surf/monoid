@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -25,11 +25,11 @@ import "view"
 // - settings/home.mbt set_pref_with req_seq guard against stale failure
 
 ///|
-fn make_opt_test_core(topics : collections::OrderedMap[String, signals::Signal[settings::Read]], gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]], calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)]) -> settings::Core {
+fn make_opt_test_core(topics : collections::OrderedMap[String, signals::Signal[settings::Read]], gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]], calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)]) -> settings::Core {
   let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
-  let key_of = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+  let key_of = fn(name : String, params : collections::OrderedMap[String, codec::Json]) -> String {
     match collections::ordered_map_get_mapkey(params, "scope") {
-      Some(mbt_compat::MbtJson::String(s)) => name + ":" + s
+      Some(codec::Json::String(s)) => name + ":" + s
       _ => name
     }
   }
@@ -54,10 +54,10 @@ fn make_opt_test_core(topics : collections::OrderedMap[String, signals::Signal[s
 }
 
 ///|
-fn settings_json(minutes : Double, strength : String, seq : Option[Int64]) -> mbt_compat::MbtJson {
-  let pairs : Array[(String, mbt_compat::MbtJson)] = [("progressMinutes", mbt_compat::MbtJson::Number(minutes, Option::None)), ("progressStrength", mbt_compat::MbtJson::String(strength))]
+fn settings_json(minutes : Double, strength : String, seq : Option[Int64]) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = [("progressMinutes", codec::Json::Number(minutes, Option::None)), ("progressStrength", codec::Json::String(strength))]
   match seq {
-    Some(s) => pairs.push(("progressSeq", mbt_compat::MbtJson::Number(s.to_double(), Option::None)))
+    Some(s) => pairs.push(("progressSeq", codec::Json::Number(s.to_double(), Option::None)))
     Option::None => ()
   }
   settings::obj(pairs)
@@ -67,7 +67,7 @@ fn settings_json(minutes : Double, strength : String, seq : Option[Int64]) -> mb
 test "OptimisticChoice: persistent sub, scope switch A->B isolation, stale snapshot filter, legacy fallback, FIFO, failure, unmount" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_topic = fn(ws : String, mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
     let k = "settings:" + ws
@@ -88,7 +88,7 @@ test "OptimisticChoice: persistent sub, scope switch A->B isolation, stale snaps
   let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:90:11-90:81@stillfail")
   ui::set_view_app(fn(root) {
     root.show(fn() { mounted.get() }, at_once=true, fn(host) {
-      let h = OptimisticChoice::new(host, core, fn() { scope_.get() }, "settings", fn(ws) { ({ let __mbt_pairs_98_18 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_98_18) }) }, fn(v) {
+      let h = OptimisticChoice::new(host, core, fn() { scope_.get() }, "settings", fn(ws) { ({ let __mbt_pairs_98_18 : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_98_18) }) }, fn(v) {
         match settings::number(v, "progressMinutes") {
           __mbt_fp_2 if (__mbt_fp_2 == 0.0) => 10.0
           n => n
@@ -246,7 +246,7 @@ test "OptimisticChoice: in-place core restart (a) idle takeover and (b) click du
     for order in [0, 1] {
       let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
       let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-      let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+      let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
       let ver = signals::ref_new(1)
       let set_topic = fn(mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
         gens.set("settings:ws1", signals::ref_new((gen, fresh)))
@@ -263,7 +263,7 @@ test "OptimisticChoice: in-place core restart (a) idle takeover and (b) click du
       let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:273:15-273:85@stillfail")
       ui::set_view_app(fn(root) {
         root.box(fn(host) {
-          let h = OptimisticChoice::new(host, core, fn() { "ws1" }, "settings", fn(ws) { ({ let __mbt_pairs_281_22 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_281_22) }) }, fn(v) {
+          let h = OptimisticChoice::new(host, core, fn() { "ws1" }, "settings", fn(ws) { ({ let __mbt_pairs_281_22 : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_281_22) }) }, fn(v) {
             match settings::number(v, "progressMinutes") {
               __mbt_fp_89 if (__mbt_fp_89 == 0.0) => 10.0
               n => n
@@ -332,7 +332,7 @@ test "OptimisticChoice: in-place core restart (a) idle takeover and (b) click du
 test "Real progress_node: controllable async RPC, zero rollback across rapid clicks, progressSeq handoff" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_settings = fn(mins : Double, strength : String, seq : Int64) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
@@ -386,7 +386,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   let cx_at_30 = minute_pill_cx()
   { let __mbt_aa_134 = (cx_at_30 - r30_cx).abs() < 3.0; let __mbt_aa_135 : String = "minute capsule must settle on 30, got \{dmath::format_double_shortest(cx_at_30)} vs \{dmath::format_double_shortest(r30_cx)}"; if !(__mbt_aa_134) { panic("assertion failed at optimistic_choice_wbtest.mbt:415: " + __mbt_aa_135) } }
   // Deliver intermediate RPC ack & topic 20(2): minute 30 selected state AND capsule center must NOT roll back to 20 or fly toward 60!
-  (calls[0].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True), ("seq", mbt_compat::MbtJson::Number(2.0, Option::None))])))
+  (calls[0].2)(Ok(settings::obj([("ok", codec::Json::True), ("seq", codec::Json::Number(2.0, Option::None))])))
   push_settings(20.0, "require", 2L)
   for _ in 0..<4 {
     t.run_for(step_ms)
@@ -398,8 +398,8 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
     { let __mbt_aa_144 = (cx - r20_cx).abs() > 10.0; let __mbt_aa_145 : String = "capsule must NOT roll back toward 20"; if !(__mbt_aa_144) { panic("assertion failed at optimistic_choice_wbtest.mbt:426: " + __mbt_aa_145) } }
     { let __mbt_aa_146 = t.find(sf::t("web-pages.progress.remindNote")) is Some(_); let __mbt_aa_147 : String = "intermediate seq=2 must not roll back remindNote"; if !(__mbt_aa_146) { panic("assertion failed at optimistic_choice_wbtest.mbt:427: " + __mbt_aa_147) } }
   }
-  (calls[1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True), ("seq", mbt_compat::MbtJson::Number(3.0, Option::None))])))
-  (calls[2].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True), ("seq", mbt_compat::MbtJson::Number(4.0, Option::None))])))
+  (calls[1].2)(Ok(settings::obj([("ok", codec::Json::True), ("seq", codec::Json::Number(3.0, Option::None))])))
+  (calls[2].2)(Ok(settings::obj([("ok", codec::Json::True), ("seq", codec::Json::Number(4.0, Option::None))])))
   push_settings(30.0, "remind", 4L)
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_148 = t.get(.Radio, label="30").check; if !(__mbt_aa_148 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:433") } }
@@ -420,13 +420,13 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   show_page.set(false)
   t.draw()
   // Final 30(6) lands before reopen
-  (calls[before_leave + 1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True), ("seq", mbt_compat::MbtJson::Number(6.0, Option::None))])))
+  (calls[before_leave + 1].2)(Ok(settings::obj([("ok", codec::Json::True), ("seq", codec::Json::Number(6.0, Option::None))])))
   push_settings(30.0, "remind", 6L)
   // Reopen fresh progress_node -> reflects 30 cleanly
   show_page.set(true)
   t.draw()
   // Late stale 20 ack (from unmounted page) and stale topic 20(5) arrive AFTER reopen -> must NOT roll back 30!
-  (calls[before_leave].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True), ("seq", mbt_compat::MbtJson::Number(5.0, Option::None))])))
+  (calls[before_leave].2)(Ok(settings::obj([("ok", codec::Json::True), ("seq", codec::Json::Number(5.0, Option::None))])))
   push_settings(20.0, "remind", 5L)
   t.run_for(two_steps_ms)
   { let __mbt_aa_160 = t.get(.Radio, label="30").check; let __mbt_aa_161 : String = "reopened progress_node must stay on 30 despite late 20(5) after reopen"; if !(__mbt_aa_160 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:460" + ": " + __mbt_aa_161) } }
@@ -453,7 +453,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   t.run_for(step_ms)
   { let __mbt_aa_165 = calls.length() - before_leg_a; let __mbt_aa_166 = 1; if !(__mbt_aa_165 == __mbt_aa_166) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:482") } }
   { let __mbt_aa_167 = t.get(.Radio, label="30").check; if !(__mbt_aa_167 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:483") } }
-  (calls[before_leg_a].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_a].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   t.draw()
   { let __mbt_aa_168 = t.get(.Radio, label="30").check; let __mbt_aa_169 : String = "unversioned ack(ok=true, None) before topic must stay on 30"; if !(__mbt_aa_168 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:486" + ": " + __mbt_aa_169) } }
   t.tap_text("20")
@@ -465,7 +465,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   push_unversioned(30.0, "remind")
   t.draw()
   { let __mbt_aa_178 = t.get(.Radio, label="20").check; let __mbt_aa_179 : String = "unversioned Interleaving A: late topic(30, None) must NOT overwrite in-flight 20"; if !(__mbt_aa_178 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:495" + ": " + __mbt_aa_179) } }
-  (calls[before_leg_a + 1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_a + 1].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(20.0, "remind")
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_180 = t.get(.Radio, label="20").check; if !(__mbt_aa_180 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:499") } }
@@ -484,8 +484,8 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   { let __mbt_aa_184 = calls.length() - before_leg_b; let __mbt_aa_185 = 2; let __mbt_aa_186 : String = "unversioned Interleaving B: second click 20 must NOT be swallowed"; if !(__mbt_aa_184 == __mbt_aa_185) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:512" + ": " + __mbt_aa_186) } }
   { let __mbt_aa_187 = settings::number(Some(calls[before_leg_b].1), "minutes"); let __mbt_aa_188 = 30.0; if !(__mbt_aa_187 == __mbt_aa_188) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:513") } }
   { let __mbt_aa_189 = settings::number(Some(calls[before_leg_b + 1].1), "minutes"); let __mbt_aa_190 = 20.0; if !(__mbt_aa_189 == __mbt_aa_190) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:514") } }
-  (calls[before_leg_b].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
-  (calls[before_leg_b + 1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_b].2)(Ok(settings::obj([("ok", codec::Json::True)])))
+  (calls[before_leg_b + 1].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(20.0, "remind")
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_191 = t.get(.Radio, label="20").check; if !(__mbt_aa_191 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:519") } }
@@ -501,11 +501,11 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   t.tap_text("20")
   t.run_for(step_ms)
   { let __mbt_aa_194 = calls.length() - before_leg_b_fifo; let __mbt_aa_195 = 2; if !(__mbt_aa_194 == __mbt_aa_195) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:531") } }
-  (calls[before_leg_b_fifo].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_b_fifo].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(30.0, "remind")
   t.draw()
   { let __mbt_aa_196 = t.get(.Radio, label="20").check; let __mbt_aa_197 : String = "unversioned Interleaving B-FIFO: echo 30 must NOT roll back in-flight 20"; if !(__mbt_aa_196 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:535" + ": " + __mbt_aa_197) } }
-  (calls[before_leg_b_fifo + 1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_b_fifo + 1].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(20.0, "remind")
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_198 = t.get(.Radio, label="20").check; if !(__mbt_aa_198 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:539") } }
@@ -520,7 +520,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   t.run_for(step_ms)
   { let __mbt_aa_199 = calls.length() - before_leg_c; let __mbt_aa_200 = 2; if !(__mbt_aa_199 == __mbt_aa_200) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:549") } }
   { let __mbt_aa_201 = t.get(.Radio, label="20").check; if !(__mbt_aa_201 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:550") } }
-  (calls[before_leg_c].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_c].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(30.0, "remind")
   t.draw()
   { let __mbt_aa_202 = t.get(.Radio, label="20").check; let __mbt_aa_203 : String = "unversioned burst: topic1(30, None) must NOT overwrite in-flight 20"; if !(__mbt_aa_202 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:554" + ": " + __mbt_aa_203) } }
@@ -531,11 +531,11 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   { let __mbt_aa_209 = settings::number(Some(calls[before_leg_c + 1].1), "minutes"); let __mbt_aa_210 = 20.0; if !(__mbt_aa_209 == __mbt_aa_210) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:559") } }
   { let __mbt_aa_211 = settings::number(Some(calls[before_leg_c + 2].1), "minutes"); let __mbt_aa_212 = 30.0; if !(__mbt_aa_211 == __mbt_aa_212) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:560") } }
   { let __mbt_aa_213 = t.get(.Radio, label="30").check; if !(__mbt_aa_213 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:561") } }
-  (calls[before_leg_c + 1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_c + 1].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(20.0, "remind")
   t.draw()
   { let __mbt_aa_214 = t.get(.Radio, label="30").check; let __mbt_aa_215 : String = "unversioned burst: topic2(20, None) must NOT overwrite in-flight 30"; if !(__mbt_aa_214 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:565" + ": " + __mbt_aa_215) } }
-  (calls[before_leg_c + 2].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_c + 2].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(30.0, "remind")
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_216 = t.get(.Radio, label="30").check; let __mbt_aa_217 : String = "unversioned burst must settle on 30"; if !(__mbt_aa_216 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:569" + ": " + __mbt_aa_217) } }
@@ -557,7 +557,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   t.draw()
   push_unversioned(20.0, "remind")
   t.draw()
-  (calls[before_leg_d].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_d].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_224 = t.get(.Radio, label="20").check; let __mbt_aa_225 : String = "unversioned late ack must NOT clobber newer external topic(20, None)"; if !(__mbt_aa_224 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:590" + ": " + __mbt_aa_225) } }
   { let __mbt_aa_226 = calls.length() - before_leg_d; let __mbt_aa_227 = 1; let __mbt_aa_228 : String = "Interleaving D must have issued only 1 RPC"; if !(__mbt_aa_226 == __mbt_aa_227) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:591" + ": " + __mbt_aa_228) } }
@@ -575,10 +575,10 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   t.run_for(step_ms)
   { let __mbt_aa_229 = calls.length() - before_leg_e; let __mbt_aa_230 = 3; if !(__mbt_aa_229 == __mbt_aa_230) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:604") } }
   { let __mbt_aa_231 = t.get(.Radio, label="30").check; if !(__mbt_aa_231 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:605") } }
-  (calls[before_leg_e].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_e].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(30.0, "remind")
   t.draw()
-  (calls[before_leg_e + 1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_e + 1].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(20.0, "remind")
   t.draw()
   { let __mbt_aa_232 = t.get(.Radio, label="30").check; let __mbt_aa_233 : String = "Interleaving E: topic2(20) must NOT clear in-flight 3rd click 30"; if !(__mbt_aa_232 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:612" + ": " + __mbt_aa_233) } }
@@ -590,11 +590,11 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   { let __mbt_aa_241 = settings::number(Some(calls[before_leg_e + 2].1), "minutes"); let __mbt_aa_242 = 30.0; if !(__mbt_aa_241 == __mbt_aa_242) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:618") } }
   { let __mbt_aa_243 = settings::number(Some(calls[before_leg_e + 3].1), "minutes"); let __mbt_aa_244 = 20.0; if !(__mbt_aa_243 == __mbt_aa_244) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:619") } }
   { let __mbt_aa_245 = t.get(.Radio, label="20").check; if !(__mbt_aa_245 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:620") } }
-  (calls[before_leg_e + 2].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_e + 2].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(30.0, "remind")
   t.draw()
   { let __mbt_aa_246 = t.get(.Radio, label="20").check; let __mbt_aa_247 : String = "Interleaving E: topic3(30) must NOT overwrite in-flight 4th click 20"; if !(__mbt_aa_246 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:624" + ": " + __mbt_aa_247) } }
-  (calls[before_leg_e + 3].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_e + 3].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(20.0, "remind")
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_248 = t.get(.Radio, label="20").check; let __mbt_aa_249 : String = "Interleaving E must settle on 20"; if !(__mbt_aa_248 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:628" + ": " + __mbt_aa_249) } }
@@ -612,8 +612,8 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   t.draw()
   { let __mbt_aa_250 = calls.length() - before_leg_f; let __mbt_aa_251 = 3; if !(__mbt_aa_250 == __mbt_aa_251) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:641") } }
   { let __mbt_aa_252 = t.get(.Radio, label="10").check; if !(__mbt_aa_252 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:642") } }
-  (calls[before_leg_f].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
-  (calls[before_leg_f + 1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_f].2)(Ok(settings::obj([("ok", codec::Json::True)])))
+  (calls[before_leg_f + 1].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   // Coalesced topic skips 30 and delivers 60 directly -> must consume prefix [30, 60] and keep in-flight 10!
   push_unversioned(60.0, "remind")
   t.draw()
@@ -625,11 +625,11 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   { let __mbt_aa_260 = settings::number(Some(calls[before_leg_f + 1].1), "minutes"); let __mbt_aa_261 = 60.0; if !(__mbt_aa_260 == __mbt_aa_261) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:653") } }
   { let __mbt_aa_262 = settings::number(Some(calls[before_leg_f + 2].1), "minutes"); let __mbt_aa_263 = 10.0; if !(__mbt_aa_262 == __mbt_aa_263) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:654") } }
   { let __mbt_aa_264 = settings::number(Some(calls[before_leg_f + 3].1), "minutes"); let __mbt_aa_265 = 60.0; if !(__mbt_aa_264 == __mbt_aa_265) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:655") } }
-  (calls[before_leg_f + 2].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_f + 2].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(10.0, "remind")
   t.draw()
   { let __mbt_aa_266 = t.get(.Radio, label="60").check; let __mbt_aa_267 : String = "Interleaving F: topic(10, None) must NOT overwrite in-flight 60"; if !(__mbt_aa_266 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:659" + ": " + __mbt_aa_267) } }
-  (calls[before_leg_f + 3].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_f + 3].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(60.0, "remind")
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_268 = t.get(.Radio, label="60").check; let __mbt_aa_269 : String = "Interleaving F must settle on 60"; if !(__mbt_aa_268 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:663" + ": " + __mbt_aa_269) } }
@@ -648,7 +648,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   { let __mbt_aa_270 = calls.length() - before_leg_g1; let __mbt_aa_271 = 2; if !(__mbt_aa_270 == __mbt_aa_271) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:676") } }
   push_unversioned(20.0, "require")
   t.draw()
-  (calls[before_leg_g1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_g1].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(30.0, "require")
   t.draw()
   { let __mbt_aa_272 = t.get(.Radio, label="20").check; let __mbt_aa_273 : String = "Interleaving G1: strength-only 20 before echo must not break 30 echo"; if !(__mbt_aa_272 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:682" + ": " + __mbt_aa_273) } }
@@ -656,7 +656,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   t.draw()
   { let __mbt_aa_274 = calls.length() - before_leg_g1; let __mbt_aa_275 = 3; let __mbt_aa_276 : String = "Interleaving G1: 3rd click 30 must NOT be swallowed"; if !(__mbt_aa_274 == __mbt_aa_275) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:685" + ": " + __mbt_aa_276) } }
   for i in (before_leg_g1 + 1)..<calls.length() {
-    (calls[i].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+    (calls[i].2)(Ok(settings::obj([("ok", codec::Json::True)])))
     push_unversioned(settings::number(Some(calls[i].1), "minutes"), "require")
     t.draw()
   }
@@ -677,8 +677,8 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   t.tap_text("10")
   t.draw()
   { let __mbt_aa_279 = calls.length() - before_leg_g2; let __mbt_aa_280 = 3; if !(__mbt_aa_279 == __mbt_aa_280) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:707") } }
-  (calls[before_leg_g2].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
-  (calls[before_leg_g2 + 1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[before_leg_g2].2)(Ok(settings::obj([("ok", codec::Json::True)])))
+  (calls[before_leg_g2 + 1].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(60.0, "remind")
   t.draw()
   { let __mbt_aa_281 = t.get(.Radio, label="10").check; if !(__mbt_aa_281 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:712") } }
@@ -689,7 +689,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   t.draw()
   { let __mbt_aa_284 = calls.length() - before_leg_g2; let __mbt_aa_285 = 4; let __mbt_aa_286 : String = "Interleaving G2: 4th click 60 must NOT be swallowed"; if !(__mbt_aa_284 == __mbt_aa_285) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:718" + ": " + __mbt_aa_286) } }
   for i in (before_leg_g2 + 2)..<calls.length() {
-    (calls[i].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+    (calls[i].2)(Ok(settings::obj([("ok", codec::Json::True)])))
     push_unversioned(settings::number(Some(calls[i].1), "minutes"), "require")
     t.draw()
   }
@@ -723,10 +723,10 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
 test "Real new_profile_form_node: protocol A -> B -> A does not swallow second A and hands off cleanly by rev" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
-  let flow_json = fn(protocol : String, rev : Int) -> mbt_compat::MbtJson {
-    settings::obj([("step", settings::str("connect")), ("method", settings::str("key")), ("showEndpoint", mbt_compat::MbtJson::False), ("showKey", mbt_compat::MbtJson::False), ("pending", mbt_compat::MbtJson::False), ("canSubmit", mbt_compat::MbtJson::False), ("protocol", settings::str(protocol)), ("rev", mbt_compat::MbtJson::Number(rev.to_double(), Option::None)), ("protocols", mbt_compat::MbtJson::Array([settings::obj([("id", settings::str("responses")), ("label", settings::str("Responses"))]), settings::obj([("id", settings::str("chat_completions")), ("label", settings::str("Chat"))])]))])
+  let flow_json = fn(protocol : String, rev : Int) -> codec::Json {
+    settings::obj([("step", settings::str("connect")), ("method", settings::str("key")), ("showEndpoint", codec::Json::False), ("showKey", codec::Json::False), ("pending", codec::Json::False), ("canSubmit", codec::Json::False), ("protocol", settings::str(protocol)), ("rev", codec::Json::Number(rev.to_double(), Option::None)), ("protocols", codec::Json::Array([settings::obj([("id", settings::str("responses")), ("label", settings::str("Responses"))]), settings::obj([("id", settings::str("chat_completions")), ("label", settings::str("Chat"))])]))])
   }
   let flow_key = "profileFlow"
   let push_flow = fn(protocol : String, rev : Int) {
@@ -765,12 +765,12 @@ test "Real new_profile_form_node: protocol A -> B -> A does not swallow second A
   let edit_calls = collections::arr_filter(calls, fn(c) { c.0 == "profile.flow.edit" })
   { let __mbt_aa_300 = edit_calls.length(); let __mbt_aa_301 = 2; let __mbt_aa_302 : String = "A -> B -> A must issue exactly 2 profile.flow.edit RPCs"; if !(__mbt_aa_300 == __mbt_aa_301) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:821" + ": " + __mbt_aa_302) } }
   // Ack rev=2 (Chat) and intermediate topic rev=2 (Chat) must NOT roll back Responses
-  (edit_calls[0].2)(Ok(settings::obj([("rev", mbt_compat::MbtJson::Number(2.0, Option::None))])))
+  (edit_calls[0].2)(Ok(settings::obj([("rev", codec::Json::Number(2.0, Option::None))])))
   push_flow("chat_completions", 2)
   t.draw()
   { let __mbt_aa_303 = t.get(.Radio, label="Responses").check; let __mbt_aa_304 : String = "intermediate rev=2 (Chat) must NOT roll back Responses"; if !(__mbt_aa_303 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:826" + ": " + __mbt_aa_304) } }
   // Ack rev=3 (Responses) and final topic rev=3 (Responses) -> clean handoff
-  (edit_calls[1].2)(Ok(settings::obj([("rev", mbt_compat::MbtJson::Number(3.0, Option::None))])))
+  (edit_calls[1].2)(Ok(settings::obj([("rev", codec::Json::Number(3.0, Option::None))])))
   push_flow("responses", 3)
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_305 = t.get(.Radio, label="Responses").check; if !(__mbt_aa_305 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:831") } }
@@ -781,8 +781,8 @@ test "Real new_profile_form_node: protocol A -> B -> A does not swallow second A
 ///|
 test "settings/home.mbt set_pref_with: stale failure does not clear newer pref choice" {
   settings::reset()
-  let cbs : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
-  let call = fn(_name : String, _params : mbt_compat::MbtJson, done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) { cbs.push(done) }
+  let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let call = fn(_name : String, _params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) { cbs.push(done) }
   settings::set_pref_with(call, fn(_) { () }, "appearance", "light")
   settings::set_pref_with(call, fn(_) { () }, "appearance", "dark")
   { let __mbt_aa_308 = cbs.length(); let __mbt_aa_309 = 2; if !(__mbt_aa_308 == __mbt_aa_309) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:843") } }
@@ -796,7 +796,7 @@ test "settings/home.mbt set_pref_with: stale failure does not clear newer pref c
 test "OptimisticChoice: versioned -> unversioned downgrade during core restart window" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_topic = fn(ws : String, mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
     let k = "settings:" + ws
@@ -814,7 +814,7 @@ test "OptimisticChoice: versioned -> unversioned downgrade during core restart w
   let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:869:11-869:81@stillfail")
   ui::set_view_app(fn(root) {
     root.box(fn(host) {
-      let h = OptimisticChoice::new(host, core, fn() { "A" }, "settings", fn(ws) { ({ let __mbt_pairs_877_18 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_877_18) }) }, fn(v) {
+      let h = OptimisticChoice::new(host, core, fn() { "A" }, "settings", fn(ws) { ({ let __mbt_pairs_877_18 : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_877_18) }) }, fn(v) {
         match settings::number(v, "progressMinutes") {
           __mbt_fp_313 if (__mbt_fp_313 == 0.0) => 10.0
           n => n
@@ -850,7 +850,7 @@ test "OptimisticChoice: versioned -> unversioned downgrade during core restart w
 test "versioned: latest authority after coalesced return to baseline and late ACK" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_settings = fn(mins : Double, strength : String, seq : Int64) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
@@ -861,7 +861,7 @@ test "versioned: latest authority after coalesced return to baseline and late AC
       Option::None => topics.set("settings:ws1", signals::signal(rd))
     }
   }
-  let ok_seq = fn(s : Int64) -> mbt_compat::MbtJson { settings::obj([("ok", mbt_compat::MbtJson::True), ("seq", mbt_compat::MbtJson::Number(s.to_double(), Option::None))]) }
+  let ok_seq = fn(s : Int64) -> codec::Json { settings::obj([("ok", codec::Json::True), ("seq", codec::Json::Number(s.to_double(), Option::None))]) }
   push_settings(20.0, "remind", 1L)
   let core = make_opt_test_core(topics, gens, calls)
   let show_page = signals::signal(true)
@@ -923,7 +923,7 @@ test "versioned: latest authority after coalesced return to baseline and late AC
 test "versioned: acknowledgements during restart stop queue growth before first topic" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_topic = fn(ws : String, mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
     let k = "settings:" + ws
@@ -941,7 +941,7 @@ test "versioned: acknowledgements during restart stop queue growth before first 
   let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:1015:11-1015:81@stillfail")
   ui::set_view_app(fn(root) {
     root.box(fn(host) {
-      let h = OptimisticChoice::new(host, core, fn() { "A" }, "settings", fn(ws) { ({ let __mbt_pairs_1023_18 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_1023_18) }) }, fn(v) {
+      let h = OptimisticChoice::new(host, core, fn() { "A" }, "settings", fn(ws) { ({ let __mbt_pairs_1023_18 : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_1023_18) }) }, fn(v) {
         match settings::number(v, "progressMinutes") {
           __mbt_fp_327 if (__mbt_fp_327 == 0.0) => 10.0
           n => n
@@ -968,7 +968,7 @@ test "versioned: acknowledgements during restart stop queue growth before first 
 test "unversioned: click again after newest legacy ACK before settings publication" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
@@ -999,11 +999,11 @@ test "unversioned: click again after newest legacy ACK before settings publicati
   t.tap_text("60")
   t.draw()
   { let __mbt_aa_331 = calls.length(); let __mbt_aa_332 = 2; if !(__mbt_aa_331 == __mbt_aa_332) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:1094") } }
-  (calls[0].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[0].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   push_unversioned(30.0, "remind")
   t.draw()
   { let __mbt_aa_333 = t.get(.Radio, label="60").check; if !(__mbt_aa_333 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:1098") } }
-  (calls[1].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+  (calls[1].2)(Ok(settings::obj([("ok", codec::Json::True)])))
   t.draw()
   let reverted_to_30 = t.get(.Radio, label="30").check == Some(view::Check::On)
   t.tap_text("30")
@@ -1012,7 +1012,7 @@ test "unversioned: click again after newest legacy ACK before settings publicati
   t.draw()
   if calls.length() == 3 {
     { let __mbt_aa_334 = settings::number(Some(calls[2].1), "minutes"); let __mbt_aa_335 = 30.0; if !(__mbt_aa_334 == __mbt_aa_335) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:1107") } }
-    (calls[2].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+    (calls[2].2)(Ok(settings::obj([("ok", codec::Json::True)])))
     push_unversioned(30.0, "remind")
   }
   t.run_for(2.0 * ui::move_most_ms)
@@ -1024,7 +1024,7 @@ test "unversioned: click again after newest legacy ACK before settings publicati
 test "unversioned: third ACK after two FIFO echoes must not swallow a fourth tap" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
@@ -1055,7 +1055,7 @@ test "unversioned: third ACK after two FIFO echoes must not swallow a fourth tap
     t.draw()
   }
   { let __mbt_aa_338 = calls.length(); let __mbt_aa_339 = 3; if !(__mbt_aa_338 == __mbt_aa_339) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:1161") } }
-  let ok = settings::obj([("ok", mbt_compat::MbtJson::True)])
+  let ok = settings::obj([("ok", codec::Json::True)])
   (calls[0].2)(Ok(ok))
   (calls[1].2)(Ok(ok))
   push_unversioned(30.0, "remind")
@@ -1083,7 +1083,7 @@ test "unversioned: third ACK after two FIFO echoes must not swallow a fourth tap
 test "versioned: coalesced external write matching earlier click remains authoritative" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_settings = fn(mins : Double, strength : String, seq : Int64) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
@@ -1094,7 +1094,7 @@ test "versioned: coalesced external write matching earlier click remains authori
       Option::None => topics.set("settings:ws1", signals::signal(rd))
     }
   }
-  let ok_seq = fn(s : Int64) -> mbt_compat::MbtJson { settings::obj([("ok", mbt_compat::MbtJson::True), ("seq", mbt_compat::MbtJson::Number(s.to_double(), Option::None))]) }
+  let ok_seq = fn(s : Int64) -> codec::Json { settings::obj([("ok", codec::Json::True), ("seq", codec::Json::Number(s.to_double(), Option::None))]) }
   push_settings(20.0, "remind", 1L)
   let core = make_opt_test_core(topics, gens, calls)
   let show_page = signals::signal(true)
@@ -1135,7 +1135,7 @@ test "versioned: coalesced external write matching earlier click remains authori
 test "unversioned: a late settings push preserves the next explicit choice" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
@@ -1163,7 +1163,7 @@ test "unversioned: a late settings push preserves the next explicit choice" {
   t.draw()
   t.tap_text("30")
   t.draw()
-  let ok = settings::obj([("ok", mbt_compat::MbtJson::True)])
+  let ok = settings::obj([("ok", codec::Json::True)])
   { let __mbt_aa_350 = calls.length(); let __mbt_aa_351 = 1; if !(__mbt_aa_350 == __mbt_aa_351) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:1293") } }
   (calls[0].2)(Ok(ok))
   let step_ms = 16.0
@@ -1190,7 +1190,7 @@ test "unversioned: a late settings push preserves the next explicit choice" {
 test "unversioned: a strength-only publication after both ACKs preserves the next minute click" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
@@ -1221,7 +1221,7 @@ test "unversioned: a strength-only publication after both ACKs preserves the nex
   t.tap_text("20")
   t.draw()
   { let __mbt_aa_358 = calls.length(); let __mbt_aa_359 = 2; if !(__mbt_aa_358 == __mbt_aa_359) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:1360") } }
-  let ok = settings::obj([("ok", mbt_compat::MbtJson::True)])
+  let ok = settings::obj([("ok", codec::Json::True)])
   (calls[0].2)(Ok(ok))
   (calls[1].2)(Ok(ok))
   // Deliver the already queued strength-only publication, then the minute echoes in write order.
@@ -1249,7 +1249,7 @@ test "unversioned: a strength-only publication after both ACKs preserves the nex
 test "completed two-click bursts returning to baseline retain bounded legacy history" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_topic = fn(ws : String, mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
     let k = "settings:" + ws
@@ -1270,7 +1270,7 @@ test "completed two-click bursts returning to baseline retain bounded legacy his
   let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:1407:11-1407:81@stillfail")
   ui::set_view_app(fn(root) {
     root.show(fn() { mounted.get() }, at_once=true, fn(host) {
-      let h = OptimisticChoice::new(host, core, fn() { scope_.get() }, "settings", fn(ws) { ({ let __mbt_pairs_1415_18 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_1415_18) }) }, fn(v) {
+      let h = OptimisticChoice::new(host, core, fn() { scope_.get() }, "settings", fn(ws) { ({ let __mbt_pairs_1415_18 : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_1415_18) }) }, fn(v) {
         match settings::number(v, "progressMinutes") {
           __mbt_fp_364 if (__mbt_fp_364 == 0.0) => 10.0
           n => n
@@ -1302,7 +1302,7 @@ test "completed two-click bursts returning to baseline retain bounded legacy his
 test "legacy: click after both ACKs before the first FIFO echo" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
@@ -1328,7 +1328,7 @@ test "legacy: click after both ACKs before the first FIFO echo" {
     }, loc="src/sfpages/optimistic_choice_wbtest.mbt:1480:7-1482:9@stillfail")
   }, theme=sf::ui_theme_now)
   t.draw()
-  let ok = settings::obj([("ok", mbt_compat::MbtJson::True)])
+  let ok = settings::obj([("ok", codec::Json::True)])
   for label in ["30", "20"] { t.tap_text(label); t.draw() }
   let acked = 2
   for i in 0..<acked { (calls[i].2)(Ok(ok)) }
@@ -1357,7 +1357,7 @@ test "legacy: click after both ACKs before the first FIFO echo" {
 test "legacy: delayed first FIFO echo when 33 writes have been submitted" {
   let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
   let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
-  let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let ver = signals::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
@@ -1383,7 +1383,7 @@ test "legacy: delayed first FIFO echo when 33 writes have been submitted" {
     }, loc="src/sfpages/optimistic_choice_wbtest.mbt:1546:7-1548:9@stillfail")
   }, theme=sf::ui_theme_now)
   t.draw()
-  let ok = settings::obj([("ok", mbt_compat::MbtJson::True)])
+  let ok = settings::obj([("ok", codec::Json::True)])
   t.tap_text("30")
   t.draw()
   for i in 0..<32 {

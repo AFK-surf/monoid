@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -237,7 +237,7 @@ test "a connect's startsOn dialog: explicit manual checklist (no auto-all), disa
   for case in [(390.0, 2), (1280.0, 0)] {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let puts : Array[mbt_compat::MbtJson] = []
+    let puts : Array[codec::Json] = []
     let t = setting_tester(.Connect("ws1/st1", "k1"), w, platform=platform, over=fn(s) {
       { let __mbt_su_b_61 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_61.topic_read, topic_key: __mbt_su_b_61.topic_key, topic_keyed: __mbt_su_b_61.topic_keyed, topic_scope: __mbt_su_b_61.topic_scope, topic_alive: __mbt_su_b_61.topic_alive, topic_lease_own: __mbt_su_b_61.topic_lease_own, waits: __mbt_su_b_61.waits, generation: __mbt_su_b_61.generation, call: fn(name, params, done) {
         if name == "connect.put" {
@@ -314,7 +314,7 @@ test "a connect's startsOn row: non-admin member sees read-only row and cannot o
     let base_read = s.topic_read
     { let __mbt_su_b_107 : sfbase::Source = s; sfbase::Source::{ topic_read: fn(topic, params) {
       if topic == "workspace" {
-        sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("role", mbt_compat::MbtJson::String("member")), ("name", mbt_compat::MbtJson::String("星火")), ("members", mbt_compat::MbtJson::Array([]))]))), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("role", codec::Json::String("member")), ("name", codec::Json::String("星火")), ("members", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       } else {
         base_read(topic, params)
       }
@@ -338,12 +338,12 @@ fn edges_at(t : ui::Tester, x : Double, y : Double) -> String {
 }
 
 ///|
-fn cn_compact_item(station : String, station_name : String, id : String, name : String, presence : String, status : String, sessions : Int) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("stationName", mbt_compat::MbtJson::String(station_name)), ("connect", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("team", mbt_compat::MbtJson::String("Acme")), ("kind", mbt_compat::MbtJson::String("slack")), ("mode", mbt_compat::MbtJson::String("multi-session")), ("presence", mbt_compat::MbtJson::String(presence)), ("statusText", mbt_compat::MbtJson::String(status)), ("sessions", mbt_compat::MbtJson::Number(sessions.to_double(), Option::None)), ("runtimeText", mbt_compat::MbtJson::String("Claude Code")), ("modelName", mbt_compat::MbtJson::String("Opus 5.5")), ("bind", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("claude")), ("model", mbt_compat::MbtJson::String("claude-opus-5-5"))]))), ("modeShort", mbt_compat::MbtJson::String("多会话")), ("modeText", mbt_compat::MbtJson::String("每个 thread 一个会话"))])))]))
+fn cn_compact_item(station : String, station_name : String, id : String, name : String, presence : String, status : String, sessions : Int) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("stationName", codec::Json::String(station_name)), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("team", codec::Json::String("Acme")), ("kind", codec::Json::String("slack")), ("mode", codec::Json::String("multi-session")), ("presence", codec::Json::String(presence)), ("statusText", codec::Json::String(status)), ("sessions", codec::Json::Number(sessions.to_double(), Option::None)), ("runtimeText", codec::Json::String("Claude Code")), ("modelName", codec::Json::String("Opus 5.5")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
 }
 
 ///|
-fn cn_compact_tester(items : Array[mbt_compat::MbtJson], w~ : Double, h~ : Double, platform~ : Int, words_scale? : Double) -> ui::Tester {
+fn cn_compact_tester(items : Array[codec::Json], w~ : Double, h~ : Double, platform~ : Int, words_scale? : Double) -> ui::Tester {
   let words_scale = match words_scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
 
   sfbase::reset()
@@ -352,11 +352,11 @@ fn cn_compact_tester(items : Array[mbt_compat::MbtJson], w~ : Double, h~ : Doubl
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws-cn-compact", name: "W", emoji: "", icon: "", email: "" }
-  let stations : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/s1")), ("id", mbt_compat::MbtJson::String("s1")), ("name", mbt_compat::MbtJson::String("Willow")), ("online", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/s2")), ("id", mbt_compat::MbtJson::String("s2")), ("name", mbt_compat::MbtJson::String("Maple")), ("online", mbt_compat::MbtJson::True)]))]
+  let stations : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s1")), ("id", codec::Json::String("s1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s2")), ("id", codec::Json::String("s2")), ("name", codec::Json::String("Maple")), ("online", codec::Json::True)]))]
   let src = sfbase::made_source(topic=fn(name, _) {
     match name {
-      "connects" => Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(items)), ("slackApps", mbt_compat::MbtJson::Array([])), ("wait", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("failing", mbt_compat::MbtJson::Array([]))]))), ("noProfile", mbt_compat::MbtJson::False)])))
-      "stations" => Some(mbt_compat::MbtJson::Array(stations))
+      "connects" => Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("slackApps", codec::Json::Array([])), ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([]))]))), ("noProfile", codec::Json::False)])))
+      "stations" => Some(codec::Json::Array(stations))
       _ => Option::None
     }
   })
@@ -379,7 +379,7 @@ fn cn_compact_tester(items : Array[mbt_compat::MbtJson], w~ : Double, h~ : Doubl
 
 ///|
 test "connects_node: 390x844 unified single card fits >= 7 connects, no middot, shows station/runtime/model/modeShort, passes 320pt and 1.3x audit" {
-  let items : Array[mbt_compat::MbtJson] = [cn_compact_item("ws1/s1", "Willow", "c1", "Bot-One", "online", "在线", 4), cn_compact_item("ws1/s1", "Willow", "c2", "Bot-Two", "online", "在线", 0), cn_compact_item("ws1/s2", "Maple", "c3", "Bot-Three", "busy", "连接中", 1), cn_compact_item("ws1/s2", "Maple", "c4", "Bot-Four", "error", "认证失败", 0), cn_compact_item("ws1/s1", "Willow", "c5", "Bot-Five", "offline", "离线", 0), cn_compact_item("ws1/s2", "Maple", "c6", "Bot-Six", "online", "在线", 12), cn_compact_item("ws1/s1", "Willow", "c7", "Bot-Seven", "online", "在线", 2)]
+  let items : Array[codec::Json] = [cn_compact_item("ws1/s1", "Willow", "c1", "Bot-One", "online", "在线", 4), cn_compact_item("ws1/s1", "Willow", "c2", "Bot-Two", "online", "在线", 0), cn_compact_item("ws1/s2", "Maple", "c3", "Bot-Three", "busy", "连接中", 1), cn_compact_item("ws1/s2", "Maple", "c4", "Bot-Four", "error", "认证失败", 0), cn_compact_item("ws1/s1", "Willow", "c5", "Bot-Five", "offline", "离线", 0), cn_compact_item("ws1/s2", "Maple", "c6", "Bot-Six", "online", "在线", 12), cn_compact_item("ws1/s1", "Willow", "c7", "Bot-Seven", "online", "在线", 2)]
   let t = cn_compact_tester(items, w=390.0, h=844.0, platform=2)
   { let __mbt_aa_111 = t.audit(); let __mbt_aa_112 : String = "390x844 connects audit failed"; if !(__mbt_aa_111 == []) { panic("assert_eq failed at connects_wbtest.mbt:408" + ": " + __mbt_aa_112) } }
 
@@ -419,7 +419,7 @@ test "connects_node: 390x844 unified single card fits >= 7 connects, no middot, 
 
 ///|
 test "connects_node: 320pt truncates super-long station, runtime, and model names without audit faults" {
-  let long_item : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/s1")), ("stationName", mbt_compat::MbtJson::String("tokyo-studio-production-build-host-01")), ("connect", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c-long")), ("kind", mbt_compat::MbtJson::String("slack")), ("name", mbt_compat::MbtJson::String("Super-Long-Deployment-Monitor-Bot")), ("team", mbt_compat::MbtJson::String("Acme Engineering Workspace")), ("presence", mbt_compat::MbtJson::String("online")), ("statusText", mbt_compat::MbtJson::String("在线")), ("sessions", mbt_compat::MbtJson::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", mbt_compat::MbtJson::String("Antigravity CLI Runtime")), ("modelName", mbt_compat::MbtJson::String("Claude Opus 5.5 Extended Thinking")), ("bind", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("claude")), ("model", mbt_compat::MbtJson::String("claude-opus-5-5"))]))), ("modeShort", mbt_compat::MbtJson::String("多会话")), ("modeText", mbt_compat::MbtJson::String("每个 thread 一个会话"))])))]))
+  let long_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s1")), ("stationName", codec::Json::String("tokyo-studio-production-build-host-01")), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-long")), ("kind", codec::Json::String("slack")), ("name", codec::Json::String("Super-Long-Deployment-Monitor-Bot")), ("team", codec::Json::String("Acme Engineering Workspace")), ("presence", codec::Json::String("online")), ("statusText", codec::Json::String("在线")), ("sessions", codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", codec::Json::String("Antigravity CLI Runtime")), ("modelName", codec::Json::String("Claude Opus 5.5 Extended Thinking")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
   let t = cn_compact_tester([long_item], w=320.0, h=640.0, platform=2)
   { let __mbt_aa_136 = t.audit(); let __mbt_aa_137 : String = "320pt long station/runtime/model connects audit failed"; if !(__mbt_aa_136 == []) { panic("assert_eq failed at connects_wbtest.mbt:468" + ": " + __mbt_aa_137) } }
   let t13 = cn_compact_tester([long_item], w=320.0, h=640.0, platform=2, words_scale=1.3)
@@ -428,7 +428,7 @@ test "connects_node: 320pt truncates super-long station, runtime, and model name
 
 ///|
 test "connects_node: English online a11y label uses singular '1 session' when sessions == 1" {
-  let items : Array[mbt_compat::MbtJson] = [cn_compact_item("ws1/s1", "Willow", "c-one", "Solo-Bot", "online", "Online", 1), cn_compact_item("ws1/s1", "Willow", "c-many", "Many-Bot", "online", "Online", 3)]
+  let items : Array[codec::Json] = [cn_compact_item("ws1/s1", "Willow", "c-one", "Solo-Bot", "online", "Online", 1), cn_compact_item("ws1/s1", "Willow", "c-many", "Many-Bot", "online", "Online", 3)]
   let t = cn_compact_tester(items, w=390.0, h=844.0, platform=2)
   sf::set_language(Some("en"))
   t.set_a11y(true)
@@ -442,7 +442,7 @@ test "connects_node: English online a11y label uses singular '1 session' when se
 
 ///|
 test "connects_node: unified card hairlines fade smoothly on mouse hover and touch press-and-hold" {
-  let items : Array[mbt_compat::MbtJson] = [cn_compact_item("ws1/s1", "Willow", "c1", "Conn-A", "online", "在线", 3), cn_compact_item("ws1/s1", "Willow", "c2", "Conn-B", "online", "在线", 0), cn_compact_item("ws1/s2", "Maple", "c3", "Conn-C", "offline", "离线", 0)]
+  let items : Array[codec::Json] = [cn_compact_item("ws1/s1", "Willow", "c1", "Conn-A", "online", "在线", 3), cn_compact_item("ws1/s1", "Willow", "c2", "Conn-B", "online", "在线", 0), cn_compact_item("ws1/s2", "Maple", "c3", "Conn-C", "offline", "离线", 0)]
   let rest_color = sf::rule_color()
   let rest_alpha = (rest_color & 0xFFL).to_int()
 
@@ -480,8 +480,8 @@ test "connects_node: unified card hairlines fade smoothly on mouse hover and tou
 
 ///|
 test "connects_node: 390pt narrow row keeps primary name untruncated before truncating long team" {
-  let cft_item : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/s1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("connect", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c-cft")), ("kind", mbt_compat::MbtJson::String("comma")), ("name", mbt_compat::MbtJson::String("Comma for Teams")), ("team", mbt_compat::MbtJson::String("Acme Org / Core Swarm")), ("presence", mbt_compat::MbtJson::String("online")), ("statusText", mbt_compat::MbtJson::String("在线")), ("sessions", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", mbt_compat::MbtJson::String("Claude Code")), ("modelName", mbt_compat::MbtJson::String("Opus 5.5")), ("bind", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("claude")), ("model", mbt_compat::MbtJson::String("claude-opus-5-5"))]))), ("modeShort", mbt_compat::MbtJson::String("多会话")), ("modeText", mbt_compat::MbtJson::String("每个 thread 一个会话"))])))]))
-  let avatar_long : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/s1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("connect", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c-avatar-long")), ("kind", mbt_compat::MbtJson::String("slack")), ("botImage", mbt_compat::MbtJson::String("https://app.still.fail/avatars/backend.webp")), ("name", mbt_compat::MbtJson::String("Super-Long-Deployment-Monitor-Bot")), ("team", mbt_compat::MbtJson::String("Acme Engineering Workspace")), ("presence", mbt_compat::MbtJson::String("online")), ("statusText", mbt_compat::MbtJson::String("在线")), ("sessions", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", mbt_compat::MbtJson::String("Claude Code")), ("modelName", mbt_compat::MbtJson::String("Opus 5.5")), ("bind", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("claude")), ("model", mbt_compat::MbtJson::String("claude-opus-5-5"))]))), ("modeShort", mbt_compat::MbtJson::String("多会话")), ("modeText", mbt_compat::MbtJson::String("每个 thread 一个会话"))])))]))
+  let cft_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s1")), ("stationName", codec::Json::String("Willow")), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-cft")), ("kind", codec::Json::String("comma")), ("name", codec::Json::String("Comma for Teams")), ("team", codec::Json::String("Acme Org / Core Swarm")), ("presence", codec::Json::String("online")), ("statusText", codec::Json::String("在线")), ("sessions", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", codec::Json::String("Claude Code")), ("modelName", codec::Json::String("Opus 5.5")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
+  let avatar_long : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s1")), ("stationName", codec::Json::String("Willow")), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-avatar-long")), ("kind", codec::Json::String("slack")), ("botImage", codec::Json::String("https://app.still.fail/avatars/backend.webp")), ("name", codec::Json::String("Super-Long-Deployment-Monitor-Bot")), ("team", codec::Json::String("Acme Engineering Workspace")), ("presence", codec::Json::String("online")), ("statusText", codec::Json::String("在线")), ("sessions", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", codec::Json::String("Claude Code")), ("modelName", codec::Json::String("Opus 5.5")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
   let t = cn_compact_tester([cft_item], w=390.0, h=844.0, platform=2)
   { let __mbt_aa_182 = t.audit(); let __mbt_aa_183 : String = "390pt CFT row audit failed"; if !(__mbt_aa_182 == []) { panic("assert_eq failed at connects_wbtest.mbt:572" + ": " + __mbt_aa_183) } }
   let words = collections::arr_map(t.words(), fn(w) { w.0 })

@@ -337,6 +337,9 @@ fn ClientCore::wire_station_hooks(
   events.on_search_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64) -> Unit {
     self.search_chats_committed(st, rows, before_gen, after_gen)
   }
+  events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived_touched : Bool) -> Unit {
+    self.opened_chats_committed(st, rows, before_gen, after_gen, archived_touched)
+  }
   events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
     self.chat_moves_rows(st, rows)
     self.local_outbox.retire_renamed_rows(st, rows)

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "signals"
@@ -40,7 +40,7 @@ test "归档, at each width and with either hand: the hint, its three ways, each
 test "a station's archiving, at each width and with either hand: its review, its way, how long idle, Slack's; a way chosen saves what the core says it saves" {
   for case in page_cases {
     let (w, platform) = case
-    let saved : Array[mbt_compat::MbtJson] = []
+    let saved : Array[codec::Json] = []
     let keep = fn(base : sfbase::Source) -> sfbase::Source {
       { let __mbt_su_b_13 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_13.topic_read, topic_key: __mbt_su_b_13.topic_key, topic_keyed: __mbt_su_b_13.topic_keyed, topic_scope: __mbt_su_b_13.topic_scope, topic_alive: __mbt_su_b_13.topic_alive, topic_lease_own: __mbt_su_b_13.topic_lease_own, waits: __mbt_su_b_13.waits, generation: __mbt_su_b_13.generation, call: fn(name, params, done) {
         if name == "archiving.save" {
@@ -59,29 +59,29 @@ test "a station's archiving, at each width and with either hand: its review, its
     t.draw()
     t.draw()
     { let __mbt_aa_20 = saved.length(); let __mbt_aa_21 = 1; let __mbt_aa_22 : String = at; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at permissions_wbtest.mbt:55" + ": " + __mbt_aa_22) } }
-    { let __mbt_aa_23 = settings::field(Some(saved[0]), "reviewed"); let __mbt_aa_24 = Some(mbt_compat::MbtJson::True); let __mbt_aa_25 : String = at; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at permissions_wbtest.mbt:56" + ": " + __mbt_aa_25) } }
+    { let __mbt_aa_23 = settings::field(Some(saved[0]), "reviewed"); let __mbt_aa_24 = Some(codec::Json::True); let __mbt_aa_25 : String = at; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at permissions_wbtest.mbt:56" + ": " + __mbt_aa_25) } }
     { let __mbt_aa_26 = settings::number(Some(saved[0]), "days"); let __mbt_aa_27 = 1.0; let __mbt_aa_28 : String = at; if !(__mbt_aa_26 == __mbt_aa_27) { panic("assert_eq failed at permissions_wbtest.mbt:57" + ": " + __mbt_aa_28) } }
   }
 }
 
 ///|
-fn archiving_patch(v : mbt_compat::MbtJson, mode_name : String, days : Double, slack_days : Double, reviewed : Bool) -> mbt_compat::MbtJson {
+fn archiving_patch(v : codec::Json, mode_name : String, days : Double, slack_days : Double, reviewed : Bool) -> codec::Json {
   match v {
-    mbt_compat::MbtJson::Object(o) => {
+    codec::Json::Object(o) => {
       let copy = o.copy()
-      if collections::ordered_map_get_mapkey(copy, "overview") is Some(mbt_compat::MbtJson::Object(ov)) {
+      if collections::ordered_map_get_mapkey(copy, "overview") is Some(codec::Json::Object(ov)) {
         let ov_copy = ov.copy()
-        if collections::ordered_map_get_mapkey(ov_copy, "archiving") is Some(mbt_compat::MbtJson::Object(ar)) {
+        if collections::ordered_map_get_mapkey(ov_copy, "archiving") is Some(codec::Json::Object(ar)) {
           let ar_copy = ar.copy()
-          ar_copy.set("mode", mbt_compat::MbtJson::String(mode_name))
-          ar_copy.set("days", mbt_compat::MbtJson::Number(days, Option::None))
-          ar_copy.set("slackDays", mbt_compat::MbtJson::Number(slack_days, Option::None))
-          ar_copy.set("reviewed", (if reviewed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-          ov_copy.set("archiving", mbt_compat::MbtJson::Object(ar_copy))
+          ar_copy.set("mode", codec::Json::String(mode_name))
+          ar_copy.set("days", codec::Json::Number(days, Option::None))
+          ar_copy.set("slackDays", codec::Json::Number(slack_days, Option::None))
+          ar_copy.set("reviewed", (if reviewed { codec::Json::True } else { codec::Json::False }))
+          ov_copy.set("archiving", codec::Json::Object(ar_copy))
         }
-        copy.set("overview", mbt_compat::MbtJson::Object(ov_copy))
+        copy.set("overview", codec::Json::Object(ov_copy))
       }
-      mbt_compat::MbtJson::Object(copy)
+      codec::Json::Object(copy)
     }
     _ => v
   }
@@ -115,7 +115,7 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
   for plat in [0, 2] {
     let at = "plat=\{plat}"
     let server_mode : signals::Signal[Option[String]] = signals::signal(Option::None)
-    let pending_reply : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = signals::ref_new(Option::None)
+    let pending_reply : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
     let sync_fail : signals::Ref[Bool] = signals::ref_new(false)
     let over = fn(base : sfbase::Source) -> sfbase::Source {
       { let __mbt_su_b_29 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
@@ -131,7 +131,7 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
       }, topic_key: __mbt_su_b_29.topic_key, topic_keyed: __mbt_su_b_29.topic_keyed, topic_scope: __mbt_su_b_29.topic_scope, topic_alive: __mbt_su_b_29.topic_alive, topic_lease_own: __mbt_su_b_29.topic_lease_own, waits: __mbt_su_b_29.waits, generation: __mbt_su_b_29.generation, call: fn(name, params, done) {
         if name == "archiving.save" {
           if sync_fail.v {
-            done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_137_37 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("read-only"))]; collections::ordered_map_from_array(__mbt_pairs_137_37) }))))
+            done(Err(codec::Json::Object(({ let __mbt_pairs_137_37 : Array[(String, codec::Json)] = [("message", codec::Json::String("read-only"))]; collections::ordered_map_from_array(__mbt_pairs_137_37) }))))
           } else {
             pending_reply.v = Some(done)
           }
@@ -205,7 +205,7 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
     match pending_reply.v {
       Some(done) => {
         pending_reply.v = Option::None
-        done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
       }
       Option::None => { let __mbt_aa_50 = "\{at}: missing pending_reply"; panic("abort: fail at permissions_wbtest.mbt:216: " + __mbt_aa_50) }
     }
@@ -225,7 +225,7 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
     match pending_reply.v {
       Some(done) => {
         pending_reply.v = Option::None
-        done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_234_31 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("save failed"))]; collections::ordered_map_from_array(__mbt_pairs_234_31) }))))
+        done(Err(codec::Json::Object(({ let __mbt_pairs_234_31 : Array[(String, codec::Json)] = [("message", codec::Json::String("save failed"))]; collections::ordered_map_from_array(__mbt_pairs_234_31) }))))
       }
       Option::None => { let __mbt_aa_67 = "\{at}: missing pending_reply for async Err"; panic("abort: fail at permissions_wbtest.mbt:236: " + __mbt_aa_67) }
     }
@@ -256,21 +256,21 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
 }
 
 ///|
-fn archiving_receipt(days : Double, slack_days : Double, reviewed : Bool) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_266_16 : Array[(String, mbt_compat::MbtJson)] = [("archiving", mbt_compat::MbtJson::Object(({ let __mbt_pairs_267_31 : Array[(String, mbt_compat::MbtJson)] = [("days", mbt_compat::MbtJson::Number(days, Option::None)), ("slackDays", mbt_compat::MbtJson::Number(slack_days, Option::None)), ("reviewed", (if reviewed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("canEdit", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_267_31) })))]; collections::ordered_map_from_array(__mbt_pairs_266_16) }))
+fn archiving_receipt(days : Double, slack_days : Double, reviewed : Bool) -> codec::Json {
+  codec::Json::Object(({ let __mbt_pairs_266_16 : Array[(String, codec::Json)] = [("archiving", codec::Json::Object(({ let __mbt_pairs_267_31 : Array[(String, codec::Json)] = [("days", codec::Json::Number(days, Option::None)), ("slackDays", codec::Json::Number(slack_days, Option::None)), ("reviewed", (if reviewed { codec::Json::True } else { codec::Json::False })), ("canEdit", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_267_31) })))]; collections::ordered_map_from_array(__mbt_pairs_266_16) }))
 }
 
 ///|
 test "a station's archiving: Ok-before-topic uses write receipt so sibling choice emits fresh PUT with no stale overwrite" {
   let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
-  let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     { let __mbt_su_b_90 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
           Some(((m, d, sl, rev), ver)) =>
-          { let __mbt_su_b_91 = r; let __mbt_su_f_92 : Int = r.version + ver; let __mbt_su_f_93 : Option[mbt_compat::MbtJson] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_91, version: __mbt_su_f_92, value: __mbt_su_f_93 } }
+          { let __mbt_su_b_91 = r; let __mbt_su_f_92 : Int = r.version + ver; let __mbt_su_f_93 : Option[codec::Json] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_91, version: __mbt_su_f_92, value: __mbt_su_f_93 } }
           Option::None => r
         }
       } else {
@@ -291,7 +291,7 @@ test "a station's archiving: Ok-before-topic uses write receipt so sibling choic
   t.click(.Radio, label="按模型判断")
   t.run_for(ui::move_most_ms / 2.0)
   { let __mbt_aa_96 = calls.length(); let __mbt_aa_97 = 1; let __mbt_aa_98 : String = "expected 1st archiving.save for 按模型判断"; if !(__mbt_aa_96 == __mbt_aa_97) { panic("assert_eq failed at permissions_wbtest.mbt:310" + ": " + __mbt_aa_98) } }
-  { let __mbt_aa_99 = settings::field(Some(calls[0].0), "reviewed"); let __mbt_aa_100 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_99 == __mbt_aa_100) { panic("assert_eq failed at permissions_wbtest.mbt:311") } }
+  { let __mbt_aa_99 = settings::field(Some(calls[0].0), "reviewed"); let __mbt_aa_100 = Some(codec::Json::True); if !(__mbt_aa_99 == __mbt_aa_100) { panic("assert_eq failed at permissions_wbtest.mbt:311") } }
   let slack_7 = t.all(.Radio, label="7 天")[1].rect
   t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
@@ -306,9 +306,9 @@ test "a station's archiving: Ok-before-topic uses write receipt so sibling choic
   { let __mbt_aa_107 = calls.length(); let __mbt_aa_108 = 2; let __mbt_aa_109 : String = "Ok-before-topic must unlock immediately using receipt"; if !(__mbt_aa_107 == __mbt_aa_108) { panic("assert_eq failed at permissions_wbtest.mbt:323" + ": " + __mbt_aa_109) } }
   { let __mbt_aa_110 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_111 = 1.0; if !(__mbt_aa_110 == __mbt_aa_111) { panic("assert_eq failed at permissions_wbtest.mbt:324") } }
   { let __mbt_aa_112 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_113 = 7.0; if !(__mbt_aa_112 == __mbt_aa_113) { panic("assert_eq failed at permissions_wbtest.mbt:325") } }
-  { let __mbt_aa_114 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_115 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_114 == __mbt_aa_115) { panic("assert_eq failed at permissions_wbtest.mbt:326") } }
+  { let __mbt_aa_114 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_115 = Some(codec::Json::True); if !(__mbt_aa_114 == __mbt_aa_115) { panic("assert_eq failed at permissions_wbtest.mbt:326") } }
   // 4. If 2nd PUT fails, UI reverts to 1st confirmed receipt (按模型判断 / Slack 3 天), not stale pre-1st view().
-  (calls[1].1)(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_328_33 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("2nd save failed"))]; collections::ordered_map_from_array(__mbt_pairs_328_33) }))))
+  (calls[1].1)(Err(codec::Json::Object(({ let __mbt_pairs_328_33 : Array[(String, codec::Json)] = [("message", codec::Json::String("2nd save failed"))]; collections::ordered_map_from_array(__mbt_pairs_328_33) }))))
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_116 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_117 = Some(view::Check::On); let __mbt_aa_118 : String = "failed 2nd PUT keeps 1st acked receipt"; if !(__mbt_aa_116 == __mbt_aa_117) { panic("assert_eq failed at permissions_wbtest.mbt:330" + ": " + __mbt_aa_118) } }
   { let __mbt_aa_119 = t.all(.Radio, label="3 天")[1].check; let __mbt_aa_120 = Some(view::Check::On); let __mbt_aa_121 : String = "failed 2nd PUT reverts Slack to 3 天"; if !(__mbt_aa_119 == __mbt_aa_120) { panic("assert_eq failed at permissions_wbtest.mbt:331" + ": " + __mbt_aa_121) } }
@@ -317,14 +317,14 @@ test "a station's archiving: Ok-before-topic uses write receipt so sibling choic
 ///|
 test "a station's archiving: idle days choice holds optimistic state on delayed Ok+topic and reverts on Err" {
   let server_days : signals::Signal[Option[(Double, Int)]] = signals::signal(Option::None)
-  let pending_reply : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = signals::ref_new(Option::None)
+  let pending_reply : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     { let __mbt_su_b_122 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_days.get() {
           Some((d, ver)) =>
-          { let __mbt_su_b_123 = r; let __mbt_su_f_124 : Int = r.version + ver; let __mbt_su_f_125 : Option[mbt_compat::MbtJson] = collections::opt_map(r.value, fn(v) { archiving_patch(v, "idle", d, 3.0, false) }); sfbase::Topic::{ ..__mbt_su_b_123, version: __mbt_su_f_124, value: __mbt_su_f_125 } }
+          { let __mbt_su_b_123 = r; let __mbt_su_f_124 : Int = r.version + ver; let __mbt_su_f_125 : Option[codec::Json] = collections::opt_map(r.value, fn(v) { archiving_patch(v, "idle", d, 3.0, false) }); sfbase::Topic::{ ..__mbt_su_b_123, version: __mbt_su_f_124, value: __mbt_su_f_125 } }
           Option::None => r
         }
       } else {
@@ -370,7 +370,7 @@ test "a station's archiving: idle days choice holds optimistic state on delayed 
   match pending_reply.v {
     Some(done) => {
       pending_reply.v = Option::None
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
     Option::None => { let __mbt_aa_136 = "missing idle pending_reply"; panic("abort: fail at permissions_wbtest.mbt:396: " + __mbt_aa_136) }
   }
@@ -385,7 +385,7 @@ test "a station's archiving: idle days choice holds optimistic state on delayed 
   match pending_reply.v {
     Some(done) => {
       pending_reply.v = Option::None
-      done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_409_29 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("idle save failed"))]; collections::ordered_map_from_array(__mbt_pairs_409_29) }))))
+      done(Err(codec::Json::Object(({ let __mbt_pairs_409_29 : Array[(String, codec::Json)] = [("message", codec::Json::String("idle save failed"))]; collections::ordered_map_from_array(__mbt_pairs_409_29) }))))
     }
     Option::None => { let __mbt_aa_142 = "missing idle err pending_reply"; panic("abort: fail at permissions_wbtest.mbt:411: " + __mbt_aa_142) }
   }
@@ -401,14 +401,14 @@ test "a station's archiving: concurrent admin update unlocks after Ok (both Ok-f
   for ok_first in [true, false] {
     let at = if ok_first { "Ok-first then B snapshot" } else { "B snapshot (afterWrite) then Ok" }
     let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
-    let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+    let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
     let over = fn(base : sfbase::Source) -> sfbase::Source {
       { let __mbt_su_b_149 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         let r = base.topic(name, params).get().snapshot()
         if name == "station" {
           match server_state.get() {
             Some(((m, d, sl, rev), ver)) =>
-            { let __mbt_su_b_150 = r; let __mbt_su_f_151 : Int = r.version + ver; let __mbt_su_f_152 : Option[mbt_compat::MbtJson] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_150, version: __mbt_su_f_151, value: __mbt_su_f_152 } }
+            { let __mbt_su_b_150 = r; let __mbt_su_f_151 : Int = r.version + ver; let __mbt_su_f_152 : Option[codec::Json] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_150, version: __mbt_su_f_151, value: __mbt_su_f_152 } }
             Option::None => r
           }
         } else {
@@ -451,21 +451,21 @@ test "a station's archiving: concurrent admin update unlocks after Ok (both Ok-f
     { let __mbt_aa_168 = calls.length(); let __mbt_aa_169 = 2; let __mbt_aa_170 : String = "\{at}: unlocked idle choice must emit 2nd PUT"; if !(__mbt_aa_168 == __mbt_aa_169) { panic("assert_eq failed at permissions_wbtest.mbt:476" + ": " + __mbt_aa_170) } }
     { let __mbt_aa_171 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_172 = 3.0; let __mbt_aa_173 : String = at; if !(__mbt_aa_171 == __mbt_aa_172) { panic("assert_eq failed at permissions_wbtest.mbt:477" + ": " + __mbt_aa_173) } }
     { let __mbt_aa_174 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_175 = 7.0; let __mbt_aa_176 : String = at; if !(__mbt_aa_174 == __mbt_aa_175) { panic("assert_eq failed at permissions_wbtest.mbt:478" + ": " + __mbt_aa_176) } }
-    { let __mbt_aa_177 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_178 = Some(mbt_compat::MbtJson::True); let __mbt_aa_179 : String = at; if !(__mbt_aa_177 == __mbt_aa_178) { panic("assert_eq failed at permissions_wbtest.mbt:479" + ": " + __mbt_aa_179) } }
+    { let __mbt_aa_177 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_178 = Some(codec::Json::True); let __mbt_aa_179 : String = at; if !(__mbt_aa_177 == __mbt_aa_178) { panic("assert_eq failed at permissions_wbtest.mbt:479" + ": " + __mbt_aa_179) } }
   }
 }
 
 ///|
 test "a station's archiving: pre-write snapshot arriving before Ok keeps receipt so next PUT never sends stale reviewed=false" {
   let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
-  let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     { let __mbt_su_b_180 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
           Some(((m, d, sl, rev), ver)) =>
-          { let __mbt_su_b_181 = r; let __mbt_su_f_182 : Int = r.version + ver; let __mbt_su_f_183 : Option[mbt_compat::MbtJson] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_181, version: __mbt_su_f_182, value: __mbt_su_f_183 } }
+          { let __mbt_su_b_181 = r; let __mbt_su_f_182 : Int = r.version + ver; let __mbt_su_f_183 : Option[codec::Json] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_181, version: __mbt_su_f_182, value: __mbt_su_f_183 } }
           Option::None => r
         }
       } else {
@@ -500,20 +500,20 @@ test "a station's archiving: pre-write snapshot arriving before Ok keeps receipt
   { let __mbt_aa_191 = calls.length(); let __mbt_aa_192 = 2; let __mbt_aa_193 : String = "2nd PUT must fire cleanly from receipt"; if !(__mbt_aa_191 == __mbt_aa_192) { panic("assert_eq failed at permissions_wbtest.mbt:529" + ": " + __mbt_aa_193) } }
   { let __mbt_aa_194 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_195 = 3.0; if !(__mbt_aa_194 == __mbt_aa_195) { panic("assert_eq failed at permissions_wbtest.mbt:530") } }
   { let __mbt_aa_196 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_197 = 3.0; if !(__mbt_aa_196 == __mbt_aa_197) { panic("assert_eq failed at permissions_wbtest.mbt:531") } }
-  { let __mbt_aa_198 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_199 = Some(mbt_compat::MbtJson::True); let __mbt_aa_200 : String = "must NEVER send stale reviewed=false"; if !(__mbt_aa_198 == __mbt_aa_199) { panic("assert_eq failed at permissions_wbtest.mbt:532" + ": " + __mbt_aa_200) } }
+  { let __mbt_aa_198 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_199 = Some(codec::Json::True); let __mbt_aa_200 : String = "must NEVER send stale reviewed=false"; if !(__mbt_aa_198 == __mbt_aa_199) { panic("assert_eq failed at permissions_wbtest.mbt:532" + ": " + __mbt_aa_200) } }
 }
 
 ///|
 test "a station's archiving: post-write revert to original state via newer topic version clears receipt and remains editable" {
   let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
-  let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     { let __mbt_su_b_201 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
           Some(((m, d, sl, rev), ver)) =>
-          { let __mbt_su_b_202 = r; let __mbt_su_f_203 : Int = r.version + ver; let __mbt_su_f_204 : Option[mbt_compat::MbtJson] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_202, version: __mbt_su_f_203, value: __mbt_su_f_204 } }
+          { let __mbt_su_b_202 = r; let __mbt_su_f_203 : Int = r.version + ver; let __mbt_su_f_204 : Option[codec::Json] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_202, version: __mbt_su_f_203, value: __mbt_su_f_204 } }
           Option::None => r
         }
       } else {
@@ -548,12 +548,12 @@ test "a station's archiving: post-write revert to original state via newer topic
   { let __mbt_aa_214 = calls.length(); let __mbt_aa_215 = 2; let __mbt_aa_216 : String = "page must remain editable after post-write revert"; if !(__mbt_aa_214 == __mbt_aa_215) { panic("assert_eq failed at permissions_wbtest.mbt:581" + ": " + __mbt_aa_216) } }
   { let __mbt_aa_217 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_218 = 1.0; if !(__mbt_aa_217 == __mbt_aa_218) { panic("assert_eq failed at permissions_wbtest.mbt:582") } }
   { let __mbt_aa_219 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_220 = 7.0; if !(__mbt_aa_219 == __mbt_aa_220) { panic("assert_eq failed at permissions_wbtest.mbt:583") } }
-  { let __mbt_aa_221 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_222 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_221 == __mbt_aa_222) { panic("assert_eq failed at permissions_wbtest.mbt:584") } }
+  { let __mbt_aa_221 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_222 = Some(codec::Json::False); if !(__mbt_aa_221 == __mbt_aa_222) { panic("assert_eq failed at permissions_wbtest.mbt:584") } }
 }
 
 ///|
 test "a station's archiving: changing idle days then mode before topic arrives preserves effective days in 2nd PUT" {
-  let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     { let __mbt_su_b_223 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_223.topic_read, topic_key: __mbt_su_b_223.topic_key, topic_keyed: __mbt_su_b_223.topic_keyed, topic_scope: __mbt_su_b_223.topic_scope, topic_alive: __mbt_su_b_223.topic_alive, topic_lease_own: __mbt_su_b_223.topic_lease_own, waits: __mbt_su_b_223.waits, generation: __mbt_su_b_223.generation, call: fn(name, params, done) {
       if name == "archiving.save" {
@@ -580,20 +580,20 @@ test "a station's archiving: changing idle days then mode before topic arrives p
   { let __mbt_aa_230 = calls.length(); let __mbt_aa_231 = 2; let __mbt_aa_232 : String = "switching mode after idle receipt must emit 2nd PUT"; if !(__mbt_aa_230 == __mbt_aa_231) { panic("assert_eq failed at permissions_wbtest.mbt:616" + ": " + __mbt_aa_232) } }
   { let __mbt_aa_233 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_234 = 7.0; let __mbt_aa_235 : String = "mode PUT must preserve effective days=7.0"; if !(__mbt_aa_233 == __mbt_aa_234) { panic("assert_eq failed at permissions_wbtest.mbt:617" + ": " + __mbt_aa_235) } }
   { let __mbt_aa_236 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_237 = 3.0; if !(__mbt_aa_236 == __mbt_aa_237) { panic("assert_eq failed at permissions_wbtest.mbt:618") } }
-  { let __mbt_aa_238 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_239 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_238 == __mbt_aa_239) { panic("assert_eq failed at permissions_wbtest.mbt:619") } }
+  { let __mbt_aa_238 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_239 = Some(codec::Json::True); if !(__mbt_aa_238 == __mbt_aa_239) { panic("assert_eq failed at permissions_wbtest.mbt:619") } }
 }
 
 ///|
 test "a station's archiving: newer topic arriving while 2nd PUT is in flight evicts old receipt so 2nd Err falls back to fresh topic" {
   let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
-  let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     { let __mbt_su_b_240 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
           Some(((m, d, sl, rev), ver)) =>
-          { let __mbt_su_b_241 = r; let __mbt_su_f_242 : Int = r.version + ver; let __mbt_su_f_243 : Option[mbt_compat::MbtJson] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_241, version: __mbt_su_f_242, value: __mbt_su_f_243 } }
+          { let __mbt_su_b_241 = r; let __mbt_su_f_242 : Int = r.version + ver; let __mbt_su_f_243 : Option[codec::Json] = collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_241, version: __mbt_su_f_242, value: __mbt_su_f_243 } }
           Option::None => r
         }
       } else {
@@ -624,7 +624,7 @@ test "a station's archiving: newer topic arriving while 2nd PUT is in flight evi
   server_state.set(Some((("reviewed", 30.0, 3.0, true), 1)))
   t.run_for(ui::move_most_ms / 2.0)
   // 4. 2nd PUT fails -> must fall back to fresh topic (30 天), NOT old receipt (1 天).
-  (calls[1].1)(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_667_33 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("2nd save failed"))]; collections::ordered_map_from_array(__mbt_pairs_667_33) }))))
+  (calls[1].1)(Err(codec::Json::Object(({ let __mbt_pairs_667_33 : Array[(String, codec::Json)] = [("message", codec::Json::String("2nd save failed"))]; collections::ordered_map_from_array(__mbt_pairs_667_33) }))))
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_248 = t.all(.Radio, label="30 天")[0].check; let __mbt_aa_249 = Some(view::Check::On); let __mbt_aa_250 : String = "failed 2nd PUT must show fresh topic 30 天"; if !(__mbt_aa_248 == __mbt_aa_249) { panic("assert_eq failed at permissions_wbtest.mbt:669" + ": " + __mbt_aa_250) } }
   { let __mbt_aa_251 = t.all(.Radio, label="3 天")[1].check; let __mbt_aa_252 = Some(view::Check::On); if !(__mbt_aa_251 == __mbt_aa_252) { panic("assert_eq failed at permissions_wbtest.mbt:670") } }
@@ -634,12 +634,12 @@ test "a station's archiving: newer topic arriving while 2nd PUT is in flight evi
   { let __mbt_aa_253 = calls.length(); let __mbt_aa_254 = 3; let __mbt_aa_255 : String = "retry Slack 7 天 must emit 3rd PUT"; if !(__mbt_aa_253 == __mbt_aa_254) { panic("assert_eq failed at permissions_wbtest.mbt:674" + ": " + __mbt_aa_255) } }
   { let __mbt_aa_256 = settings::number(Some(calls[2].0), "days"); let __mbt_aa_257 = 30.0; if !(__mbt_aa_256 == __mbt_aa_257) { panic("assert_eq failed at permissions_wbtest.mbt:675") } }
   { let __mbt_aa_258 = settings::number(Some(calls[2].0), "slackDays"); let __mbt_aa_259 = 7.0; if !(__mbt_aa_258 == __mbt_aa_259) { panic("assert_eq failed at permissions_wbtest.mbt:676") } }
-  { let __mbt_aa_260 = settings::field(Some(calls[2].0), "reviewed"); let __mbt_aa_261 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_260 == __mbt_aa_261) { panic("assert_eq failed at permissions_wbtest.mbt:677") } }
+  { let __mbt_aa_260 = settings::field(Some(calls[2].0), "reviewed"); let __mbt_aa_261 = Some(codec::Json::True); if !(__mbt_aa_260 == __mbt_aa_261) { panic("assert_eq failed at permissions_wbtest.mbt:677") } }
 }
 
 ///|
 test "a station's archiving: off receipt hides idle row immediately and re-enabling idle uses days=1.0 rather than stale 7.0" {
-  let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     { let __mbt_su_b_262 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
@@ -673,5 +673,5 @@ test "a station's archiving: off receipt hides idle row immediately and re-enabl
   { let __mbt_aa_271 = calls.length(); let __mbt_aa_272 = 2; let __mbt_aa_273 : String = "re-enabling 空闲就归档 after off receipt must emit 2nd PUT"; if !(__mbt_aa_271 == __mbt_aa_272) { panic("assert_eq failed at permissions_wbtest.mbt:717" + ": " + __mbt_aa_273) } }
   { let __mbt_aa_274 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_275 = 1.0; let __mbt_aa_276 : String = "re-enabling from off must send days=1.0, never stale 7.0"; if !(__mbt_aa_274 == __mbt_aa_275) { panic("assert_eq failed at permissions_wbtest.mbt:718" + ": " + __mbt_aa_276) } }
   { let __mbt_aa_277 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_278 = 3.0; if !(__mbt_aa_277 == __mbt_aa_278) { panic("assert_eq failed at permissions_wbtest.mbt:719") } }
-  { let __mbt_aa_279 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_280 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_279 == __mbt_aa_280) { panic("assert_eq failed at permissions_wbtest.mbt:720") } }
+  { let __mbt_aa_279 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_280 = Some(codec::Json::False); if !(__mbt_aa_279 == __mbt_aa_280) { panic("assert_eq failed at permissions_wbtest.mbt:720") } }
 }

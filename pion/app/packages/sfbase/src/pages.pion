@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -746,7 +746,7 @@ pub fn handoff_chat_open(r : ChatRef, reader : TopicLease) -> Unit {
 /// that does not read it then lets it go then, as it would have been had the open come in a build. Only a topic this
 /// page holds is handed over: one nothing reads is not asked for here (a lease of it would be a subscription of its
 /// own).
-pub fn open_handing(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], open : () -> Unit) -> Unit {
+pub fn open_handing(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], open : () -> Unit) -> Unit {
   if !topic_held(name, params) {
     open()
     return
@@ -1628,11 +1628,11 @@ pub fn first_window_front() -> Unit {
 /// old view builds whose first screen reads the core (the chat's, so far; another added only with the coordinator of
 /// the migration, 2026-11-12), not a table every page is put in. A page made as nodes says what it reads where it is
 /// made, and goes from here then.
-pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, codec::Json]) -> Unit) -> Unit {
   match p {
     .Chat(r) => {
       ask("chat", chat_params(r))
-      ask("composer", ({ let __mbt_pairs_1620_23 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String(r.station + ":" + r.session))]; collections::ordered_map_from_array(__mbt_pairs_1620_23) }))
+      ask("composer", ({ let __mbt_pairs_1620_23 : Array[(String, codec::Json)] = [("key", codec::Json::String(r.station + ":" + r.session))]; collections::ordered_map_from_array(__mbt_pairs_1620_23) }))
       ask("stations", stations_asked(settings::workspace_of(r.station)))
       ask("chatJobs", chat_jobs_summary_params(r))
     }

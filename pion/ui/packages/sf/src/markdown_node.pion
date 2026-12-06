@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "signals"
 import "text"
@@ -64,7 +64,7 @@ pub fn MdTypography::default() -> MdTypography {
 /// piece of one block: View::scrolls_window's `reused`), which block it is read through it, the same nodes.
 /// The node.
 
-pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Option[mbt_compat::MbtJson], size? : () -> Double, line? : () -> Double, apart? : Bool, ink? : () -> Int64, document? : Bool, bleed? : () -> Double, copy? : Bool, fit_tables? : Bool, paths? : Bool, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : (view::View, Array[(String, String, Int)]) -> Unit, link_cards? : (TipLayer, (LinkOf) -> Option[LinkCard]), one_line? : Bool, one_line_by? : () -> Bool, chat_title? : (String) -> Option[String], code? : (String) -> Option[(view::View, () -> String) -> Unit], files? : (String) -> Option[PlacedNode], screens? : ScreensNode, piece? : Option[MdPiece], piece_by? : () -> Option[MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], text_face? : () -> Option[Int], code_face? : () -> Option[Int], typography? : () -> MdTypography, serif? : () -> Bool, nodes? : () -> Array[mbt_compat::MbtJson], loc~ : String = "") -> view::View {
+pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Option[codec::Json], size? : () -> Double, line? : () -> Double, apart? : Bool, ink? : () -> Int64, document? : Bool, bleed? : () -> Double, copy? : Bool, fit_tables? : Bool, paths? : Bool, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : (view::View, Array[(String, String, Int)]) -> Unit, link_cards? : (TipLayer, (LinkOf) -> Option[LinkCard]), one_line? : Bool, one_line_by? : () -> Bool, chat_title? : (String) -> Option[String], code? : (String) -> Option[(view::View, () -> String) -> Unit], files? : (String) -> Option[PlacedNode], screens? : ScreensNode, piece? : Option[MdPiece], piece_by? : () -> Option[MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], text_face? : () -> Option[Int], code_face? : () -> Option[Int], typography? : () -> MdTypography, serif? : () -> Bool, nodes? : () -> Array[codec::Json], loc~ : String = "") -> view::View {
   let tree = match tree { Some(x) => x, None => fn() { Option::None } }
   let size = match size { Some(x) => x, None => fn() { 0.0 } }
   let line = match line { Some(x) => x, None => fn() { 0.0 } }
@@ -211,11 +211,11 @@ pub struct MdPiece {
 /// of its items a piece (what an item holds, a list in it too, with it). None where it is not read
 /// yet, or it is one piece. Of the core's tree, worked out of its shape alone (core_pieces: none of its words read and
 /// nothing kept), so a list may ask it of every message it holds, those far out of sight too.
-pub fn markdown_pieces(text : String, tree : Option[mbt_compat::MbtJson]) -> Option[Array[MdPiece]] {
+pub fn markdown_pieces(text : String, tree : Option[codec::Json]) -> Option[Array[MdPiece]] {
   guard tree is Some(_) && text != "" else { return Option::None }
   let out : Array[MdPiece] = []
   match tree {
-    Some(mbt_compat::MbtJson::Array(nodes)) => core_pieces(nodes, signals::ref_new(0), out)
+    Some(codec::Json::Array(nodes)) => core_pieces(nodes, signals::ref_new(0), out)
     _ => {
       let at = signals::ref_new(0)
       for b in blocks_of(text, tree) {
@@ -238,7 +238,7 @@ pub fn markdown_pieces(text : String, tree : Option[mbt_compat::MbtJson]) -> Opt
 /// `passage` a quote quoted, where a paragraph of it has it (find_passage, as passage_marks lights it), else the `at`th
 /// time (0 the first; less than 0, found_all among them, the first) `words` are in it as a find counts and marks them
 /// (md_found_in's: paragraphs, headings, quotes, lists' items); 0 where none does.
-pub fn markdown_piece_with(text : String, tree : Option[mbt_compat::MbtJson], pieces : Array[MdPiece], passage? : String, words? : Array[String], at? : Int) -> Int {
+pub fn markdown_piece_with(text : String, tree : Option[codec::Json], pieces : Array[MdPiece], passage? : String, words? : Array[String], at? : Int) -> Int {
   let passage = match passage { Some(v) => v, None => "" }
   let words = match words { Some(v) => v, None => [] }
   let at = match at { Some(v) => v, None => -1 }
@@ -274,7 +274,7 @@ pub fn markdown_piece_with(text : String, tree : Option[mbt_compat::MbtJson], pi
 ///|
 /// How many times `words` are in `text` as markdown_node draws it (`tree` its read) and marks them: what a find counts
 /// in a message drawn so (md_found_in's of all its blocks).
-pub fn markdown_found_count(text : String, tree : Option[mbt_compat::MbtJson], words : Array[String]) -> Int {
+pub fn markdown_found_count(text : String, tree : Option[codec::Json], words : Array[String]) -> Int {
   collections::arr_fold(blocks_of(text, tree), 0, fn(n, b) { n + md_words_in(b, words, Option::None) })
 }
 
@@ -413,7 +413,7 @@ pub struct ScreensNode {
 ///|
 /// `text`'s blocks as the core read it (markdown's): as told (`tree`), else as its answer came (md_answer, what its
 /// readers hold: md_held), else as kept or read now; while a live core has not read them yet, 正在排版 in the subtle tone.
-fn md_node_blocks(text : String, tree : Option[mbt_compat::MbtJson]) -> Array[MdBlock] {
+fn md_node_blocks(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
   if text == "" {
     return []
   }

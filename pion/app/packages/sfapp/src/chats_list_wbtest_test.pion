@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -71,8 +71,8 @@ test "Home keeps its displayed row as a chat slides over it and shows the latest
     let src : sfbase::Source = { let __mbt_su_b_9 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       guard name == "chats" else { return (base.topic_read)(name, params) }
       let seen = read.get()
-      let row = sffixture::row("c1", "整理发布清单", "ws1/st1", "2 分钟前", ({ let __mbt_pairs_64_88 : Array[(String, mbt_compat::MbtJson)] = [("unread", (if (!seen) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("last", sffixture::last(if seen { "最新的列表摘要" } else { "离开时的列表摘要" }))]; collections::ordered_map_from_array(__mbt_pairs_64_88) }))
-      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("daysAgo", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", mbt_compat::MbtJson::Array([row]))]))]))]))), error: Option::None, version: if seen { 2 } else { 1 } }
+      let row = sffixture::row("c1", "整理发布清单", "ws1/st1", "2 分钟前", ({ let __mbt_pairs_64_88 : Array[(String, codec::Json)] = [("unread", (if (!seen) { codec::Json::True } else { codec::Json::False })), ("last", sffixture::last(if seen { "最新的列表摘要" } else { "离开时的列表摘要" }))]; collections::ordered_map_from_array(__mbt_pairs_64_88) }))
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", codec::Json::Array([row]))]))]))]))), error: Option::None, version: if seen { 2 } else { 1 } }
     }, topic_key: __mbt_su_b_9.topic_key, topic_keyed: __mbt_su_b_9.topic_keyed, topic_scope: __mbt_su_b_9.topic_scope, topic_alive: __mbt_su_b_9.topic_alive, topic_lease_own: __mbt_su_b_9.topic_lease_own, waits: __mbt_su_b_9.waits, generation: __mbt_su_b_9.generation, call: __mbt_su_b_9.call, call_bytes: __mbt_su_b_9.call_bytes, read_bytes: __mbt_su_b_9.read_bytes, read_going: __mbt_su_b_9.read_going, stream: __mbt_su_b_9.stream, cancel: __mbt_su_b_9.cancel, sign_in: __mbt_su_b_9.sign_in, signing_in: __mbt_su_b_9.signing_in, sign_in_step: __mbt_su_b_9.sign_in_step, picture: __mbt_su_b_9.picture, picture_waits: __mbt_su_b_9.picture_waits, fatal: __mbt_su_b_9.fatal, file: __mbt_su_b_9.file, poster: __mbt_su_b_9.poster, draft_picture: __mbt_su_b_9.draft_picture, images: __mbt_su_b_9.images, now: __mbt_su_b_9.now, leave: __mbt_su_b_9.leave, release: __mbt_su_b_9.release, refresh: __mbt_su_b_9.refresh, read_only: __mbt_su_b_9.read_only, reads_ahead: __mbt_su_b_9.reads_ahead, asks_devices: __mbt_su_b_9.asks_devices, asks_outline: __mbt_su_b_9.asks_outline, switches_ahead: __mbt_su_b_9.switches_ahead, asks_station_updates: __mbt_su_b_9.asks_station_updates, asks_station_move: __mbt_su_b_9.asks_station_move, asks_station_workspaces: __mbt_su_b_9.asks_station_workspaces, asks_terminals: __mbt_su_b_9.asks_terminals, asks_agent_rates: __mbt_su_b_9.asks_agent_rates, swr_views: __mbt_su_b_9.swr_views, gates_opens: __mbt_su_b_9.gates_opens } }
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chats_list_wbtest.mbt:71:13-71:102@stillfail")
     t.draw()
@@ -280,17 +280,17 @@ test "a row pinned, renamed or archived: no spinner while its station answers (t
   for case in one_page_cases {
     let (w, platform, _, _) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let on : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st2")), ("session", mbt_compat::MbtJson::String("s-c3"))]))
+    let on : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("session", codec::Json::String("s-c3"))]))
     for stage in ["running", "rechecking", "failed"] {
       new_run()
       let base = sffixture::fixture("home")
-      let doing = mbt_compat::MbtJson::Array(collections::arr_map(["chat.pin", "chat.rename", "chat.archive"], fn(call) {
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String(call)), ("params", on), ("since", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("stage", mbt_compat::MbtJson::String(stage)), ("error", mbt_compat::MbtJson::String("station 拒绝了"))]))
+      let doing = codec::Json::Array(collections::arr_map(["chat.pin", "chat.rename", "chat.archive"], fn(call) {
+        codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(call)), ("params", on), ("since", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("stage", codec::Json::String(stage)), ("error", codec::Json::String("station 拒绝了"))]))
       }))
       let src : sfbase::Source = { let __mbt_su_b_80 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         let got = base.topic(name, params).get().snapshot()
         if name == "doing" {
-          { let __mbt_su_b_81 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", doing)]))), error: __mbt_su_b_81.error, version: __mbt_su_b_81.version } }
+          { let __mbt_su_b_81 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", doing)]))), error: __mbt_su_b_81.error, version: __mbt_su_b_81.version } }
         } else {
           got
         }

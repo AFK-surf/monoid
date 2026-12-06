@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -61,11 +61,11 @@ fn ow_begin() -> Unit {
 
 ///|
 /// Every string of `j` of two letters or more, kept as words to look at.
-fn ow_keep_words(j : mbt_compat::MbtJson) -> Unit {
+fn ow_keep_words(j : codec::Json) -> Unit {
   match j {
-    mbt_compat::MbtJson::String(s) => if utf16::len(s) >= 2 { ow_texts.set(s, true) }
-    mbt_compat::MbtJson::Array(a) => { for x in a { ow_keep_words(x) } }
-    mbt_compat::MbtJson::Object(o) =>
+    codec::Json::String(s) => if utf16::len(s) >= 2 { ow_texts.set(s, true) }
+    codec::Json::Array(a) => { for x in a { ow_keep_words(x) } }
+    codec::Json::Object(o) =>
     { { let __mbt_mit_63 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_63.next)() { Some((k, v)) => {
       if k != "md" && k != "seq" && k != "ts" && k != "key" {
         ow_keep_words(v)
@@ -82,10 +82,10 @@ fn ow_source(base : sfbase::Source) -> sfbase::Source {
     let got = (base.topic_read)(name, params)
     // (not an archived chat's, which 已归档 reads for its rows: words of another page)
     let archived = match collections::ordered_map_get_mapkey(params, "session") {
-      Some(mbt_compat::MbtJson::String(x)) => x.starts_with("s-a")
+      Some(codec::Json::String(x)) => x.starts_with("s-a")
       _ => false
     }
-    if name == "chat" && !archived && got.value is Some(mbt_compat::MbtJson::Object(v)) {
+    if name == "chat" && !archived && got.value is Some(codec::Json::Object(v)) {
       match collections::ordered_map_get_mapkey(v, "messages") {
         Some(m) => ow_keep_words(m)
         Option::None => ()
@@ -460,7 +460,7 @@ fn ow_switched(s : (String, Double, Double, Int), ms : Double, core? : (sfbase::
 fn ow_login_unread(base : sfbase::Source) -> sfbase::Source {
   { let __mbt_su_b_2 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "machineLogin" {
-      sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("Willow 连不上"))]))), version: 1 }
+      sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("Willow 连不上"))]))), version: 1 }
     } else {
       (base.topic_read)(name, params)
     }

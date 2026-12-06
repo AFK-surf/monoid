@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -22,16 +22,16 @@ import "view"
 ///|
 /// Message `seq` of a long chat: a line of the viewer's or of an agent's in turn, `words` its words (and its Markdown,
 /// as the core says every message's: body_md).
-fn scale_message(seq : Int, words : String) -> mbt_compat::MbtJson {
+fn scale_message(seq : Int, words : String) -> codec::Json {
   let mine = seq % 2 == 0
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_18_16 : Array[(String, mbt_compat::MbtJson)] = [("seq", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("ts", mbt_compat::MbtJson::String("t" + seq.to_string())), ("authorKind", mbt_compat::MbtJson::String(if mine { "person" } else { "agent" })), ("author", mbt_compat::MbtJson::String(if mine { "me@x.com" } else { "Claude" })), ("text", mbt_compat::MbtJson::String(words)), ("md", body_md(words)), ("mine", (if mine { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("by", mbt_compat::MbtJson::Object(({ let __mbt_pairs_26_24 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String(if mine { "我" } else { "Claude" }))]; collections::ordered_map_from_array(__mbt_pairs_26_24) })))]; collections::ordered_map_from_array(__mbt_pairs_18_16) }))
+  codec::Json::Object(({ let __mbt_pairs_18_16 : Array[(String, codec::Json)] = [("seq", codec::Json::Number(seq.to_double(), Option::None)), ("ts", codec::Json::String("t" + seq.to_string())), ("authorKind", codec::Json::String(if mine { "person" } else { "agent" })), ("author", codec::Json::String(if mine { "me@x.com" } else { "Claude" })), ("text", codec::Json::String(words)), ("md", body_md(words)), ("mine", (if mine { codec::Json::True } else { codec::Json::False })), ("by", codec::Json::Object(({ let __mbt_pairs_26_24 : Array[(String, codec::Json)] = [("name", codec::Json::String(if mine { "我" } else { "Claude" }))]; collections::ordered_map_from_array(__mbt_pairs_26_24) })))]; collections::ordered_map_from_array(__mbt_pairs_18_16) }))
 }
 
 ///|
 /// A chat of `n` messages as the core's `chat` topic says it, each saying how far it is from the last (what shows at
 /// its end the same words in a chat of any length).
-fn scale_chat(n : Int) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_34_16 : Array[(String, mbt_compat::MbtJson)] = [("title", mbt_compat::MbtJson::String("很长的对话")), ("me", mbt_compat::MbtJson::Object(({ let __mbt_pairs_36_24 : Array[(String, mbt_compat::MbtJson)] = [("email", mbt_compat::MbtJson::String("me@x.com"))]; collections::ordered_map_from_array(__mbt_pairs_36_24) }))), ("thread", mbt_compat::MbtJson::Object(({ let __mbt_pairs_37_28 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(9.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_37_28) }))), ("agents", mbt_compat::MbtJson::Array([])), ("people", mbt_compat::MbtJson::Array([])), ("messages", mbt_compat::MbtJson::Array(collections::arr_makei(n, fn(i) { scale_message(i + 1, scale_words(n - 1 - i)) })))]; collections::ordered_map_from_array(__mbt_pairs_34_16) }))
+fn scale_chat(n : Int) -> codec::Json {
+  codec::Json::Object(({ let __mbt_pairs_34_16 : Array[(String, codec::Json)] = [("title", codec::Json::String("很长的对话")), ("me", codec::Json::Object(({ let __mbt_pairs_36_24 : Array[(String, codec::Json)] = [("email", codec::Json::String("me@x.com"))]; collections::ordered_map_from_array(__mbt_pairs_36_24) }))), ("thread", codec::Json::Object(({ let __mbt_pairs_37_28 : Array[(String, codec::Json)] = [("id", codec::Json::Number(9.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_37_28) }))), ("agents", codec::Json::Array([])), ("people", codec::Json::Array([])), ("messages", codec::Json::Array(collections::arr_makei(n, fn(i) { scale_message(i + 1, scale_words(n - 1 - i)) })))]; collections::ordered_map_from_array(__mbt_pairs_34_16) }))
 }
 
 ///|
@@ -53,8 +53,8 @@ fn scale_words(back : Int) -> String {
 ///|
 /// A message's key in the chat's keyed ops (client/core-ts collections.ts: `seq` and `outgoing`, none of these sent
 /// from here).
-fn scale_key(seq : Int) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(seq.to_double(), Option::None), mbt_compat::MbtJson::Null])
+fn scale_key(seq : Int) -> codec::Json {
+  codec::Json::Array([codec::Json::Number(seq.to_double(), Option::None), codec::Json::Null])
 }
 
 ///|
@@ -79,7 +79,7 @@ fn scale_run(n : Int) -> ((Int, Int, Int, Int, Int), (Int, Int, Int, Int, Int)) 
   sf::set_words(sfbase::fill)
   sfbase::absolute_times.set(false)
   let chat = signals::signal(scale_chat(n))
-  let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = sfbase::made_source(call=fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Null)) }); sfbase::Source::{ topic_read: fn(name, _) {
+  let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }); sfbase::Source::{ topic_read: fn(name, _) {
     if name == "chat" {
       sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
     } else {
@@ -103,13 +103,13 @@ fn scale_run(n : Int) -> ((Int, Int, Int, Int, Int), (Int, Int, Int, Int, Int)) 
   { let __mbt_aa_2 = t.find(scale_words(0)) is Some(_); let __mbt_aa_3 : String = "\{n}: its last message shown"; if !(__mbt_aa_2) { panic("assertion failed at chat_body_scale_wbtest.mbt:119: " + __mbt_aa_3) } }
   // an in-place edit to the last message: its words patched, its lines as many
   let w0 = scale_work()
-  chat.set(core::apply_delta(chat.get(), [mbt_compat::MbtJson::Object(({ let __mbt_pairs_124_20 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("patch", scale_key(n)), ("ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_129_24 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("text")])), ("set", mbt_compat::MbtJson::String(scale_patched))]; collections::ordered_map_from_array(__mbt_pairs_129_24) })), mbt_compat::MbtJson::Object(({ let __mbt_pairs_130_24 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("md")])), ("set", body_md(scale_patched))]; collections::ordered_map_from_array(__mbt_pairs_130_24) }))]))]; collections::ordered_map_from_array(__mbt_pairs_124_20) }))]))
+  chat.set(core::apply_delta(chat.get(), [codec::Json::Object(({ let __mbt_pairs_124_20 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("patch", scale_key(n)), ("ops", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_129_24 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("text")])), ("set", codec::Json::String(scale_patched))]; collections::ordered_map_from_array(__mbt_pairs_129_24) })), codec::Json::Object(({ let __mbt_pairs_130_24 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("md")])), ("set", body_md(scale_patched))]; collections::ordered_map_from_array(__mbt_pairs_130_24) }))]))]; collections::ordered_map_from_array(__mbt_pairs_124_20) }))]))
   t.run_for(ui::move_most_ms)
   let patched = scale_did(w0, scale_work())
   { let __mbt_aa_4 = t.find(scale_patched) is Some(_); let __mbt_aa_5 : String = "\{n}: the patched text shown"; if !(__mbt_aa_4) { panic("assertion failed at chat_body_scale_wbtest.mbt:137: " + __mbt_aa_5) } }
   // a message put at its end
   let w1 = scale_work()
-  chat.set(core::apply_delta(chat.get(), [mbt_compat::MbtJson::Object(({ let __mbt_pairs_142_20 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("put", scale_message(n + 1, scale_put))]; collections::ordered_map_from_array(__mbt_pairs_142_20) }))]))
+  chat.set(core::apply_delta(chat.get(), [codec::Json::Object(({ let __mbt_pairs_142_20 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("put", scale_message(n + 1, scale_put))]; collections::ordered_map_from_array(__mbt_pairs_142_20) }))]))
   t.run_for(ui::move_most_ms)
   let put = scale_did(w1, scale_work())
   { let __mbt_aa_6 = t.find(scale_put) is Some(_); let __mbt_aa_7 : String = "\{n}: the message put shown"; if !(__mbt_aa_6) { panic("assertion failed at chat_body_scale_wbtest.mbt:151: " + __mbt_aa_7) } }
@@ -148,7 +148,7 @@ test "an in-place edit to a chat's last message reads that message alone again: 
   match v0 {
     Some(v0) => {
 
-      chat.set(core::apply_delta(chat.get(), [mbt_compat::MbtJson::Object(({ let __mbt_pairs_193_20 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("patch", scale_key(50)), ("ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_198_24 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("text")])), ("set", mbt_compat::MbtJson::String(scale_patched))]; collections::ordered_map_from_array(__mbt_pairs_198_24) })), mbt_compat::MbtJson::Object(({ let __mbt_pairs_199_24 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("md")])), ("set", body_md(scale_patched))]; collections::ordered_map_from_array(__mbt_pairs_199_24) }))]))]; collections::ordered_map_from_array(__mbt_pairs_193_20) }))]))
+      chat.set(core::apply_delta(chat.get(), [codec::Json::Object(({ let __mbt_pairs_193_20 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("patch", scale_key(50)), ("ops", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_198_24 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("text")])), ("set", codec::Json::String(scale_patched))]; collections::ordered_map_from_array(__mbt_pairs_198_24) })), codec::Json::Object(({ let __mbt_pairs_199_24 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("md")])), ("set", body_md(scale_patched))]; collections::ordered_map_from_array(__mbt_pairs_199_24) }))]))]; collections::ordered_map_from_array(__mbt_pairs_193_20) }))]))
       let (v1, list1, _) = watch.read(fn() { read.get() })
       watch.stop()
       match v1 {

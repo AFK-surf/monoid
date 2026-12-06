@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "core"
 import "font"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sfapp"
 import "sfbase"
@@ -65,7 +65,7 @@ let core_source : sfbase::Source = sfbase::shell_answers({ let __mbt_su_b_1 : sf
   if name == "screen.ack" {
     let view_call = settings::number(Some(params), "call")
     if view_call > 0.0 && core::screen_ack(view_call.to_int(), settings::number(Some(params), "ts")) {
-      done(Ok(mbt_compat::MbtJson::Null))
+      done(Ok(codec::Json::Null))
       return
     }
   }
@@ -75,8 +75,8 @@ let core_source : sfbase::Source = sfbase::shell_answers({ let __mbt_su_b_1 : sf
     let view_call = settings::number(Some(params), "call")
     if view_call > 0.0 {
       match params {
-        mbt_compat::MbtJson::Object(__mbt_jm_2) if (match collections::ordered_map_get_mapkey(__mbt_jm_2, "input") { Some(input) => match input { mbt_compat::MbtJson::Object(_) => true, _ => false }, _ => false }) => match collections::ordered_map_get_mapkey(__mbt_jm_2, "input") { Some(input) => match input { mbt_compat::MbtJson::Object(_) => if core::screen_input(view_call.to_int(), input.stringify()) {
-          done(Ok(mbt_compat::MbtJson::Null))
+        codec::Json::Object(__mbt_jm_2) if (match collections::ordered_map_get_mapkey(__mbt_jm_2, "input") { Some(input) => match input { codec::Json::Object(_) => true, _ => false }, _ => false }) => match collections::ordered_map_get_mapkey(__mbt_jm_2, "input") { Some(input) => match input { codec::Json::Object(_) => if core::screen_input(view_call.to_int(), input.stringify()) {
+          done(Ok(codec::Json::Null))
           return
         }, _ => panic("unreachable") }, _ => panic("unreachable") }
         _ => ()

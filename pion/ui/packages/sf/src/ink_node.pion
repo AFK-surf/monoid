@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -66,7 +66,7 @@ pub fn code_ink_ask(code : String, lang : String) -> Unit {
       read(code, lang, fn(ink) { ink_keep(key, ink) })
     }
     (None, Some(kept)) => {
-      let ink = match kept("code.ink", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String(code)), ("lang", mbt_compat::MbtJson::String(lang))])), Option::None) {
+      let ink = match kept("code.ink", codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String(code)), ("lang", codec::Json::String(lang))])), Option::None) {
         Some(Ok((.Object(m), _))) =>
         match collections::ordered_map_get_mapkey(m, "ink") {
           Some(.String(s)) => Some(s)

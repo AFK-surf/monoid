@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfapp"
 import "sfapptest"
@@ -59,15 +59,15 @@ test "a phone's agent card: 6-char tiles ($1,911, 430.5K) and long history line 
     let src : sfbase::Source = { let __mbt_su_b_15 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
       let got = base.topic(topic, params).get().snapshot()
       if topic == "agentCard" {
-        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = match got.value {
-          Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+        let o : collections::OrderedMap[String, codec::Json] = match got.value {
+          Some(codec::Json::Object(m)) => m.copy()
           _ => collections::ordered_map_new()
         }
-        o.set("cost", mbt_compat::MbtJson::String("$1,911"))
-        o.set("cache", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("99%"))])))
-        o.set("context", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("percent", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::String("430.5K")), ("unknown", mbt_compat::MbtJson::True)])))
-        o.set("work", mbt_compat::MbtJson::String("共工作 22 小时 35 分"))
-        { let __mbt_su_b_16 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_16.error, version: __mbt_su_b_16.version } }
+        o.set("cost", codec::Json::String("$1,911"))
+        o.set("cache", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("99%"))])))
+        o.set("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("430.5K")), ("unknown", codec::Json::True)])))
+        o.set("work", codec::Json::String("共工作 22 小时 35 分"))
+        { let __mbt_su_b_16 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_16.error, version: __mbt_su_b_16.version } }
       } else {
         got
       }

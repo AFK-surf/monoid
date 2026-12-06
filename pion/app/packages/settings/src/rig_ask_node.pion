@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "text"
@@ -25,7 +25,7 @@ pub struct RigCard {
   pub name : String
   pub reason : String
   pub timeout : (String, Int)
-  pub ask : mbt_compat::MbtJson
+  pub ask : codec::Json
   pub mine : Bool
   pub who : Option[String]
   pub device : String
@@ -43,11 +43,11 @@ fn rig_decide(core : Core, station : String, card : () -> RigCard, time : () -> 
   let request = now.request
   let k = "rig/" + request
   vault_pending.put(k, yes)
-  let params : Array[(String, mbt_compat::MbtJson)] = [("station", str(station)), ("request", str(request)), ("allow", (if yes { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("ask", now.ask)]
+  let params : Array[(String, codec::Json)] = [("station", str(station)), ("request", str(request)), ("allow", (if yes { codec::Json::True } else { codec::Json::False })), ("ask", now.ask)]
   if yes {
     let t = signals::untracked(time)
     params.push(("timeoutKind", str(t.0)))
-    params.push(("timeoutSeconds", mbt_compat::MbtJson::Number(t.1.to_double(), Option::None)))
+    params.push(("timeoutSeconds", codec::Json::Number(t.1.to_double(), Option::None)))
   }
   (core.call)("rig.decide", obj(params), fn(r) {
     match r {
@@ -142,7 +142,7 @@ fn rig_lacks(core : Core, station : String) -> Option[(String, Bool)] {
     Some(i) => utf16::exact_view(station, end=i)
     None => ""
   }
-  let rigs = (core.topic)("rigs", ({ let __mbt_pairs_157_35 : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws))]; collections::ordered_map_from_array(__mbt_pairs_157_35) })).get().value
+  let rigs = (core.topic)("rigs", ({ let __mbt_pairs_157_35 : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(__mbt_pairs_157_35) })).get().value
   if rigs is Some(_) && !flag(rigs, "app") {
     Some((tr("web-pages.rigs.ask.appOnly"), false))
   } else if rigs is Some(_) && (text(rigs, "personal") == "outside" || text(rigs, "personal") == "replaced") {

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "ui"
@@ -18,17 +18,17 @@ import "ui"
 ///|
 /// What viewer `vw` asks of the core for where its picture is among its chat's (`imageNear`), where it steps through
 /// its chat's pictures (None: it steps through none of them, or a folder's).
-fn image_near_params(vw : Viewer) -> Option[collections::OrderedMap[String, mbt_compat::MbtJson]] {
+fn image_near_params(vw : Viewer) -> Option[collections::OrderedMap[String, codec::Json]] {
   match vw.steps {
     .InChat(thread, session) => {
-      let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(vw.station)), ("path", mbt_compat::MbtJson::String(vw.file.path))])
+      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(vw.station)), ("path", codec::Json::String(vw.file.path))])
       let at = vw.gallery_at()
       if at != "" {
-        p.set("at", mbt_compat::MbtJson::String(at))
+        p.set("at", codec::Json::String(at))
       }
       match thread {
-        Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
-        Option::None => p.set("session", mbt_compat::MbtJson::String(session))
+        Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
+        Option::None => p.set("session", codec::Json::String(session))
       }
       Some(p)
     }
@@ -48,7 +48,7 @@ pub fn viewer_place(vw : Viewer, src : Source) -> (Int, Int) {
     .InChat(_, _) => {
       let told = src.topic("imageNear", image_near_params(vw).unwrap_or(collections::ordered_map_new())).get().value
       let at = match settings::field(told, "index") {
-        Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+        Some(codec::Json::Number(n, _)) => n.to_int()
         _ => -1
       }
       (at, settings::number(told, "count").to_int())

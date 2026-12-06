@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "signals"
@@ -60,9 +60,9 @@ test "a run from before the stations' rows: the app's rows, a station and a part
   ))
   r.keep_stations()
   r.attach()
-  let rows_p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w"))])
-  let one_p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a"))])
-  let part_p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a")), ("part", mbt_compat::MbtJson::String("profiles"))])
+  let rows_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("w"))])
+  let one_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("w")), ("station", codec::Json::String("w/a"))])
+  let part_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("w")), ("station", codec::Json::String("w/a")), ("part", codec::Json::String("profiles"))])
   // (nothing yet: no value, none made)
   { let __mbt_aa_12 = (src.topic_read)("station", one_p).value is None; if !(__mbt_aa_12) { panic("assertion failed at source_wbtest.mbt:59: expected true") } }
   (src.topic_read)("stations", rows_p) |> ignore
@@ -74,14 +74,14 @@ test "a run from before the stations' rows: the app's rows, a station and a part
   let one = (src.topic_read)("station", one_p)
   { let __mbt_aa_17 = collections::opt_unwrap(one.value).stringify(); let __mbt_aa_18 = "{\"station\":\"w/a\",\"name\":\"A\",\"host\":{\"os\":\"mac\",\"cpu\":2},\"overview\":{\"profiles\":[{\"id\":\"p\"}]}}"; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at source_wbtest.mbt:70") } }
   { let __mbt_aa_19 = collections::opt_unwrap((src.topic_read)("stationPart", part_p).value).stringify(); let __mbt_aa_20 = "[{\"id\":\"p\"}]"; if !(__mbt_aa_19 == __mbt_aa_20) { panic("assert_eq failed at source_wbtest.mbt:74") } }
-  { let __mbt_aa_21 = (src.topic_read)("station", ({ let __mbt_pairs_75_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/b"))]; collections::ordered_map_from_array(__mbt_pairs_75_41) })).value; let __mbt_aa_22 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at source_wbtest.mbt:75") } }
+  { let __mbt_aa_21 = (src.topic_read)("station", ({ let __mbt_pairs_75_41 : Array[(String, codec::Json)] = [("scope", codec::Json::String("w")), ("station", codec::Json::String("w/b"))]; collections::ordered_map_from_array(__mbt_pairs_75_41) })).value; let __mbt_aa_22 = Some(codec::Json::Null); if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at source_wbtest.mbt:75") } }
   // read again while nothing changed: the same value, the same version
   let again = (src.topic_read)("station", one_p)
   { let __mbt_aa_23 = physical_equal(collections::opt_unwrap(again.value), collections::opt_unwrap(one.value)); if !(__mbt_aa_23) { panic("assertion failed at source_wbtest.mbt:78: expected true") } }
   { let __mbt_aa_24 = again.version; let __mbt_aa_25 = one.version; if !(__mbt_aa_24 == __mbt_aa_25) { panic("assert_eq failed at source_wbtest.mbt:79") } }
   // one followed `stations` for all of them, let go of once the last leaves
   (src.leave)("station", one_p, sfbase::TopicLeave::Legacy)
-  (src.leave)("station", ({ let __mbt_pairs_82_26 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/b"))]; collections::ordered_map_from_array(__mbt_pairs_82_26) }), sfbase::TopicLeave::Legacy)
+  (src.leave)("station", ({ let __mbt_pairs_82_26 : Array[(String, codec::Json)] = [("scope", codec::Json::String("w")), ("station", codec::Json::String("w/b"))]; collections::ordered_map_from_array(__mbt_pairs_82_26) }), sfbase::TopicLeave::Legacy)
   (src.leave)("stationPart", part_p, sfbase::TopicLeave::Legacy)
   { let __mbt_aa_26 = core::client.peek_topic("stations", params=rows_p) is Some(_); if !(__mbt_aa_26) { panic("assertion failed at source_wbtest.mbt:84: expected true") } }
   (src.leave)("stations", rows_p, sfbase::TopicLeave::Legacy)
@@ -105,9 +105,9 @@ test "a run from before the accounts' rows: the list's rows and one account read
   ))
   r.keep_stations()
   r.attach()
-  let all_p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w"))])
-  let one_p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/b")), ("id", mbt_compat::MbtJson::String("p2"))])
-  let key_p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("key", mbt_compat::MbtJson::String("sub:claude:a@x"))])
+  let all_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("w"))])
+  let one_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("w")), ("station", codec::Json::String("w/b")), ("id", codec::Json::String("p2"))])
+  let key_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("w")), ("key", codec::Json::String("sub:claude:a@x"))])
   // (nothing yet: no value, none made)
   { let __mbt_aa_32 = (src.topic_read)("profile", one_p).value is None; if !(__mbt_aa_32) { panic("assertion failed at source_wbtest.mbt:110: expected true") } }
   (src.topic_read)("profile", key_p) |> ignore
@@ -120,7 +120,7 @@ test "a run from before the accounts' rows: the list's rows and one account read
   { let __mbt_aa_37 = settings::items(one.value, "members").length(); let __mbt_aa_38 = 2; if !(__mbt_aa_37 == __mbt_aa_38) { panic("assert_eq failed at source_wbtest.mbt:121") } }
   { let __mbt_aa_39 = settings::text(settings::field(one.value, "profile"), "id"); let __mbt_aa_40 = "p1"; if !(__mbt_aa_39 == __mbt_aa_40) { panic("assert_eq failed at source_wbtest.mbt:122") } }
   { let __mbt_aa_41 = collections::opt_unwrap((src.topic_read)("profile", key_p).value).stringify(); let __mbt_aa_42 = collections::opt_unwrap(one.value).stringify(); if !(__mbt_aa_41 == __mbt_aa_42) { panic("assert_eq failed at source_wbtest.mbt:123") } }
-  { let __mbt_aa_43 = (src.topic_read)("profile", ({ let __mbt_pairs_124_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/c")), ("id", mbt_compat::MbtJson::String("p9"))]; collections::ordered_map_from_array(__mbt_pairs_124_41) })).value; let __mbt_aa_44 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_43 == __mbt_aa_44) { panic("assert_eq failed at source_wbtest.mbt:124") } }
+  { let __mbt_aa_43 = (src.topic_read)("profile", ({ let __mbt_pairs_124_41 : Array[(String, codec::Json)] = [("scope", codec::Json::String("w")), ("station", codec::Json::String("w/c")), ("id", codec::Json::String("p9"))]; collections::ordered_map_from_array(__mbt_pairs_124_41) })).value; let __mbt_aa_44 = Some(codec::Json::Null); if !(__mbt_aa_43 == __mbt_aa_44) { panic("assert_eq failed at source_wbtest.mbt:124") } }
   // read again while nothing changed: the same value, the same version
   let again = (src.topic_read)("profile", one_p)
   { let __mbt_aa_45 = physical_equal(collections::opt_unwrap(again.value), collections::opt_unwrap(one.value)); if !(__mbt_aa_45) { panic("assertion failed at source_wbtest.mbt:127: expected true") } }
@@ -128,7 +128,7 @@ test "a run from before the accounts' rows: the list's rows and one account read
   // one followed `profiles` for all of them, the list's own too, let go of once the last leaves
   (src.leave)("profile", one_p, sfbase::TopicLeave::Legacy)
   (src.leave)("profile", key_p, sfbase::TopicLeave::Legacy)
-  (src.leave)("profile", ({ let __mbt_pairs_132_26 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/c")), ("id", mbt_compat::MbtJson::String("p9"))]; collections::ordered_map_from_array(__mbt_pairs_132_26) }), sfbase::TopicLeave::Legacy)
+  (src.leave)("profile", ({ let __mbt_pairs_132_26 : Array[(String, codec::Json)] = [("scope", codec::Json::String("w")), ("station", codec::Json::String("w/c")), ("id", codec::Json::String("p9"))]; collections::ordered_map_from_array(__mbt_pairs_132_26) }), sfbase::TopicLeave::Legacy)
   { let __mbt_aa_48 = core::client.peek_topic("profiles", params=all_p) is Some(_); if !(__mbt_aa_48) { panic("assertion failed at source_wbtest.mbt:133: expected true") } }
   (src.leave)("profiles", all_p, sfbase::TopicLeave::Legacy)
   { let __mbt_aa_49 = core::client.peek_topic("profiles", params=all_p) is Option::None; if !(__mbt_aa_49) { panic("assertion failed at source_wbtest.mbt:135: expected true") } }
@@ -150,8 +150,8 @@ test "a run from before the connects' rows: one connect and its choice's session
   ))
   r.keep_stations()
   r.attach()
-  let all_p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("mine", mbt_compat::MbtJson::False)])
-  let one_p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a")), ("id", mbt_compat::MbtJson::String("c1"))])
+  let all_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("w")), ("mine", codec::Json::False)])
+  let one_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("w")), ("station", codec::Json::String("w/a")), ("id", codec::Json::String("c1"))])
   // (nothing yet: no value, none made)
   { let __mbt_aa_54 = (src.topic_read)("connect", one_p).value is None; if !(__mbt_aa_54) { panic("assertion failed at source_wbtest.mbt:157: expected true") } }
   (src.topic_read)("connectCandidates", one_p) |> ignore
@@ -162,14 +162,14 @@ test "a run from before the connects' rows: one connect and its choice's session
   { let __mbt_aa_59 = collections::opt_unwrap((src.topic_read)("connectCandidates", one_p).value).stringify(); let __mbt_aa_60 = "{\"candidates\":[{\"key\":\"s1\",\"titleText\":\"T\",\"description\":\"D\",\"current\":true}]}"; if !(__mbt_aa_59 == __mbt_aa_60) { panic("assert_eq failed at source_wbtest.mbt:166") } }
   // (the list's rows: the run's items as they are, each a row and more)
   { let __mbt_aa_61 = settings::items((src.topic_read)("connects", all_p).value, "items").length(); let __mbt_aa_62 = 1; if !(__mbt_aa_61 == __mbt_aa_62) { panic("assert_eq failed at source_wbtest.mbt:171") } }
-  { let __mbt_aa_63 = (src.topic_read)("connect", ({ let __mbt_pairs_172_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a")), ("id", mbt_compat::MbtJson::String("c9"))]; collections::ordered_map_from_array(__mbt_pairs_172_41) })).value; let __mbt_aa_64 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_63 == __mbt_aa_64) { panic("assert_eq failed at source_wbtest.mbt:172") } }
+  { let __mbt_aa_63 = (src.topic_read)("connect", ({ let __mbt_pairs_172_41 : Array[(String, codec::Json)] = [("scope", codec::Json::String("w")), ("station", codec::Json::String("w/a")), ("id", codec::Json::String("c9"))]; collections::ordered_map_from_array(__mbt_pairs_172_41) })).value; let __mbt_aa_64 = Some(codec::Json::Null); if !(__mbt_aa_63 == __mbt_aa_64) { panic("assert_eq failed at source_wbtest.mbt:172") } }
   // read again while nothing changed: the same value, the same version
   let again = (src.topic_read)("connect", one_p)
   { let __mbt_aa_65 = physical_equal(collections::opt_unwrap(again.value), collections::opt_unwrap(one.value)); if !(__mbt_aa_65) { panic("assertion failed at source_wbtest.mbt:175: expected true") } }
   { let __mbt_aa_66 = again.version; let __mbt_aa_67 = one.version; if !(__mbt_aa_66 == __mbt_aa_67) { panic("assert_eq failed at source_wbtest.mbt:176") } }
   // one followed `connects` for all of them, the list's own too, let go of once the last leaves
   (src.leave)("connect", one_p, sfbase::TopicLeave::Legacy)
-  (src.leave)("connect", ({ let __mbt_pairs_179_26 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a")), ("id", mbt_compat::MbtJson::String("c9"))]; collections::ordered_map_from_array(__mbt_pairs_179_26) }), sfbase::TopicLeave::Legacy)
+  (src.leave)("connect", ({ let __mbt_pairs_179_26 : Array[(String, codec::Json)] = [("scope", codec::Json::String("w")), ("station", codec::Json::String("w/a")), ("id", codec::Json::String("c9"))]; collections::ordered_map_from_array(__mbt_pairs_179_26) }), sfbase::TopicLeave::Legacy)
   (src.leave)("connectCandidates", one_p, sfbase::TopicLeave::Legacy)
   { let __mbt_aa_68 = core::client.peek_topic("connects", params=all_p) is Some(_); if !(__mbt_aa_68) { panic("assertion failed at source_wbtest.mbt:181: expected true") } }
   (src.leave)("connects", all_p, sfbase::TopicLeave::Legacy)
@@ -183,8 +183,8 @@ test "a run from before the connects' rows: one connect and its choice's session
 
 ///|
 test "a replay keeps what its run's app kept: the lists with MBUI_HAVE_SAME, a chat only with MBUI_KEEP_CHAT" {
-  let chat : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("topic", mbt_compat::MbtJson::String("chat")), ("station", mbt_compat::MbtJson::String("ws/a")), ("session", mbt_compat::MbtJson::String("s")), ("compact", mbt_compat::MbtJson::True)]))
-  let list : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("topic", mbt_compat::MbtJson::String("stations")), ("scope", mbt_compat::MbtJson::String("ws"))]))
+  let chat : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("topic", codec::Json::String("chat")), ("station", codec::Json::String("ws/a")), ("session", codec::Json::String("s")), ("compact", codec::Json::True)]))
+  let list : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("topic", codec::Json::String("stations")), ("scope", codec::Json::String("ws"))]))
   let kept = fn(env : Array[(String, String)]) {
     let _ = ui::Tester::new(fn(_) { }, env=env, loc="src/sfreplay/source_wbtest.mbt:196:13-196:46@stillfail")
     (replay_kept("stations", list), replay_kept("chat", chat))

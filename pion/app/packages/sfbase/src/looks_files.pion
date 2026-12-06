@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 
 // The files of the share card's looks the app does not carry (web/public/share-looks/<drawing>/: a look's pictures,
@@ -59,7 +59,7 @@ pub fn looks_file(src : Source, file : String, here : (Bytes) -> Unit, kept? : (
 ///|
 fn looks_file_ask(src : Source, file : String) -> Unit {
   looks_files.put(file, .LooksComing)
-  (src.read_bytes)("fonts.share", mbt_compat::MbtJson::Object(({ let __mbt_pairs_54_48 : Array[(String, mbt_compat::MbtJson)] = [("file", mbt_compat::mbt_to_json(file))]; collections::ordered_map_from_array(__mbt_pairs_54_48) })), fn(r) {
+  (src.read_bytes)("fonts.share", codec::Json::Object(({ let __mbt_pairs_54_48 : Array[(String, codec::Json)] = [("file", codec::to_json(file))]; collections::ordered_map_from_array(__mbt_pairs_54_48) })), fn(r) {
     match r {
       Ok((_, bytes)) => {
         match collections::ordered_map_get_mapkey(looks_files_here, file) {
@@ -111,7 +111,7 @@ pub fn looks_stand(src : Source, files : Array[String]) -> LooksStand {
       _ => {
         coming = true
         match settings::field(going, file) {
-          f if (match f { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => {
+          f if (match f { Some(codec::Json::Object(_)) => true, _ => false }) => {
             got += settings::number(f, "got")
             whole += settings::number(f, "bytes")
           }

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -65,14 +65,14 @@ struct FontPreset {
 // moved to 00_init_order.pion: font_presets
 
 ///|
-fn preset_patch(p : FontPreset) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let as_json = fn(v : Option[String]) -> mbt_compat::MbtJson {
+fn preset_patch(p : FontPreset) -> collections::OrderedMap[String, codec::Json] {
+  let as_json = fn(v : Option[String]) -> codec::Json {
     match v {
-      Some(s) => mbt_compat::mbt_to_json(s)
-      Option::None => mbt_compat::MbtJson::Null
+      Some(s) => codec::to_json(s)
+      Option::None => codec::Json::Null
     }
   }
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   m.set("ui", as_json(p.ui))
   m.set("uiCjk", as_json(p.ui_cjk))
   m.set("text", as_json(p.text))
@@ -99,7 +99,7 @@ fn font_preset_matches(p : FontPreset, chosen_of : (String) -> String) -> Bool {
 }
 
 ///|
-fn preset_needed_bytes(p : FontPreset, all : Array[mbt_compat::MbtJson], kept : Array[mbt_compat::MbtJson], face_here : (String) -> Bool) -> Double {
+fn preset_needed_bytes(p : FontPreset, all : Array[codec::Json], kept : Array[codec::Json], face_here : (String) -> Bool) -> Double {
   let ids : Array[String] = []
   for opt in [p.ui, p.ui_cjk, p.text, p.text_cjk, p.code, p.code_cjk] {
     match opt {
@@ -109,7 +109,7 @@ fn preset_needed_bytes(p : FontPreset, all : Array[mbt_compat::MbtJson], kept : 
   }
   let mut total = 0.0
   for id in ids {
-    if face_here(id) || kept.contains(mbt_compat::mbt_to_json(id)) {
+    if face_here(id) || kept.contains(codec::to_json(id)) {
       continue
     }
     for entry in all {
@@ -123,18 +123,18 @@ fn preset_needed_bytes(p : FontPreset, all : Array[mbt_compat::MbtJson], kept : 
 }
 
 ///|
-fn font_typo_num(typo : Option[mbt_compat::MbtJson], key : String, fallback : Double) -> Double {
+fn font_typo_num(typo : Option[codec::Json], key : String, fallback : Double) -> Double {
   match settings::field(typo, key) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
+    Some(codec::Json::Number(n, _)) => n
     _ => fallback
   }
 }
 
 ///|
-fn font_typo_bool(typo : Option[mbt_compat::MbtJson], key : String, fallback : Bool) -> Bool {
+fn font_typo_bool(typo : Option[codec::Json], key : String, fallback : Bool) -> Bool {
   match settings::field(typo, key) {
-    Some(mbt_compat::MbtJson::True) => true
-    Some(mbt_compat::MbtJson::False) => false
+    Some(codec::Json::True) => true
+    Some(codec::Json::False) => false
     _ => fallback
   }
 }
@@ -155,7 +155,7 @@ fn font_cjk_weight_key(place : String) -> String {
 }
 
 ///|
-fn font_typo_custom_count(typo : Option[mbt_compat::MbtJson]) -> Int {
+fn font_typo_custom_count(typo : Option[codec::Json]) -> Int {
   let mut n = 0
   if dmath::round_half_up(font_typo_num(typo, "textSize", 100.0)).to_int() != 100 {
     n = n + 1
@@ -191,7 +191,7 @@ fn font_typo_custom_count(typo : Option[mbt_compat::MbtJson]) -> Int {
 ///|
 /// Number of customized visible controls inside the collapsible "阅读与排版" drawer (5 controls: codeScale,
 /// global CJK scale, global CJK weight, cjkAutoSpace, codeLigatures; excludes outer textSize/lineHeight).
-fn font_advanced_custom_count(typo : Option[mbt_compat::MbtJson]) -> Int {
+fn font_advanced_custom_count(typo : Option[codec::Json]) -> Int {
   let mut n = 0
   if dmath::round_half_up(font_typo_num(typo, "codeScale", 100.0)).to_int() != 100 {
     n = n + 1
@@ -228,11 +228,11 @@ struct FontPageCtx {
   cjk_scale_drag : signals::Signal[Option[(String, Double)]]
   text_size_drag : signals::Signal[Option[Double]]
   code_scale_drag : signals::Signal[Option[Double]]
-  fonts_undo_snap : signals::Signal[Option[(Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson])]]
+  fonts_undo_snap : signals::Signal[Option[(Option[codec::Json], Option[codec::Json])]]
 }
 
 ///|
-fn FontPageCtx::prefs(self : FontPageCtx) -> Option[mbt_compat::MbtJson] {
+fn FontPageCtx::prefs(self : FontPageCtx) -> Option[codec::Json] {
   (self.core.topic)("prefs", collections::ordered_map_new()).get().value
 }
 
@@ -242,22 +242,22 @@ fn FontPageCtx::chosen_of(self : FontPageCtx, slot : String) -> String {
 }
 
 ///|
-fn FontPageCtx::faces_view(self : FontPageCtx) -> Option[mbt_compat::MbtJson] {
+fn FontPageCtx::faces_view(self : FontPageCtx) -> Option[codec::Json] {
   settings::field(self.prefs(), "faces")
 }
 
 ///|
-fn FontPageCtx::typo(self : FontPageCtx) -> Option[mbt_compat::MbtJson] {
+fn FontPageCtx::typo(self : FontPageCtx) -> Option[codec::Json] {
   settings::field(self.prefs(), "typography")
 }
 
 ///|
-fn FontPageCtx::all(self : FontPageCtx) -> Array[mbt_compat::MbtJson] {
+fn FontPageCtx::all(self : FontPageCtx) -> Array[codec::Json] {
   settings::items(self.faces_view(), "list")
 }
 
 ///|
-fn FontPageCtx::files_state(self : FontPageCtx) -> Option[mbt_compat::MbtJson] {
+fn FontPageCtx::files_state(self : FontPageCtx) -> Option[codec::Json] {
   (self.core.topic)("fonts", collections::ordered_map_new()).get().value
 }
 
@@ -308,7 +308,7 @@ fn FontPageCtx::slot_button_label(self : FontPageCtx, place : String, is_cjk : B
   let id = self.chosen_of(slot)
   if id != "" && id != "none" {
     match settings::field(settings::field(self.files_state(), "fetching"), id) {
-      Some(mbt_compat::MbtJson::Number(p, _)) =>
+      Some(codec::Json::Number(p, _)) =>
       return (sf::t("android-settings.fonts.downloading", args=[("percent", (p * 100.0).to_int().to_string())]), true)
       _ => ()
     }
@@ -574,10 +574,10 @@ fn FontPageCtx::any_customized(self : FontPageCtx) -> Bool {
 ///|
 /// Build a core-ts `typographyPut`-safe snapshot from a `prefs.typography` view object: strips read-only
 /// `textCjkScaleOwn` / `textCjkWeightOwn` and preserves inheritance by emitting `Json::null()` when `*Own == false`.
-fn sanitize_typography_snapshot(typo : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+fn sanitize_typography_snapshot(typo : Option[codec::Json]) -> Option[codec::Json] {
   match typo {
-    Some(mbt_compat::MbtJson::Object(m)) => {
-      let out : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+    Some(codec::Json::Object(m)) => {
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       let scale_own = font_typo_bool(typo, "textCjkScaleOwn", true)
       let weight_own = font_typo_bool(typo, "textCjkWeightOwn", true)
       let allowed = [
@@ -586,9 +586,9 @@ fn sanitize_typography_snapshot(typo : Option[mbt_compat::MbtJson]) -> Option[mb
       ]
       for k in allowed {
         if k == "textCjkScale" && !scale_own {
-          out.set(k, mbt_compat::MbtJson::Null)
+          out.set(k, codec::Json::Null)
         } else if k == "textCjkWeight" && !weight_own {
-          out.set(k, mbt_compat::MbtJson::Null)
+          out.set(k, codec::Json::Null)
         } else {
           match collections::ordered_map_get_mapkey(m, k) {
             Some(v) => out.set(k, v)
@@ -596,7 +596,7 @@ fn sanitize_typography_snapshot(typo : Option[mbt_compat::MbtJson]) -> Option[mb
           }
         }
       }
-      Some(mbt_compat::MbtJson::Object(out))
+      Some(codec::Json::Object(out))
     }
     _ => Option::None
   }
@@ -608,7 +608,7 @@ fn FontPageCtx::reset_all(self : FontPageCtx) -> Unit {
   self.fonts_undo_snap.set(Some((settings::field(p, "fonts"), sanitize_typography_snapshot(settings::field(p, "typography")))))
   (self.core.call)(
     "prefs.set",
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_636_18 : Array[(String, mbt_compat::MbtJson)] = [("fonts", mbt_compat::MbtJson::Object(preset_patch(font_presets[0]))), ("typography", mbt_compat::MbtJson::Null)]; collections::ordered_map_from_array(__mbt_pairs_636_18) })),
+    codec::Json::Object(({ let __mbt_pairs_636_18 : Array[(String, codec::Json)] = [("fonts", codec::Json::Object(preset_patch(font_presets[0]))), ("typography", codec::Json::Null)]; collections::ordered_map_from_array(__mbt_pairs_636_18) })),
     sfbase::answer_unread,
   )
 }
@@ -618,16 +618,16 @@ fn FontPageCtx::undo_reset(self : FontPageCtx) -> Unit {
   match self.fonts_undo_snap.untracked() {
     Some((old_fonts, old_typo)) => {
       self.fonts_undo_snap.set(Option::None)
-      let patch : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+      let patch : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       patch.set("fonts", match old_fonts {
         Some(f) => f
-        None => mbt_compat::MbtJson::Null
+        None => codec::Json::Null
       })
       patch.set("typography", match old_typo {
         Some(t) => t
-        None => mbt_compat::MbtJson::Null
+        None => codec::Json::Null
       })
-      (self.core.call)("prefs.set", mbt_compat::MbtJson::Object(patch), sfbase::answer_unread)
+      (self.core.call)("prefs.set", codec::Json::Object(patch), sfbase::answer_unread)
     }
     Option::None => ()
   }
@@ -653,7 +653,7 @@ fn open_advanced_if_fixture(_parent : view::View) -> Unit {
 /// - `西文` (`!is_cjk && place != "code"`): Latin-only proportional faces (never leaks CJK faces into Latin slot!)
 /// - `等宽` (`!is_cjk && place == "code"`): monospace faces
 /// - `中文` (`is_cjk`): CJK faces (for `code`, mono-CJK first; for `ui`/`text`, proportional CJK only).
-fn curated_faces_for_slot(all : Array[mbt_compat::MbtJson], place : String, is_cjk : Bool) -> Array[mbt_compat::MbtJson] {
+fn curated_faces_for_slot(all : Array[codec::Json], place : String, is_cjk : Bool) -> Array[codec::Json] {
   if is_cjk {
     let cjk_all = collections::arr_filter(all, fn(f) { settings::flag(Some(f), "hasCjk") })
     if place == "code" {
@@ -785,14 +785,14 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
               let failed = settings::text(settings::field(st, "failed"), id)
               let damaged = (ctx.core.face_failed)(id)
               match fetching {
-                Some(mbt_compat::MbtJson::Number(p, _)) =>
+                Some(codec::Json::Number(p, _)) =>
                 (sf::t("android-settings.fonts.downloading", args=[("percent", (p * 100.0).to_int().to_string())]), false)
                 _ =>
                 if failed != "" {
                   (sf::t("android-settings.fonts.failed", args=[("error", failed)]), true)
                 } else if damaged != "" {
                   (sf::t("android-settings.fonts.failed", args=[("error", damaged)]), true)
-                } else if (ctx.core.face_here)(id) || settings::items(st, "kept").contains(mbt_compat::mbt_to_json(id)) {
+                } else if (ctx.core.face_here)(id) || settings::items(st, "kept").contains(codec::to_json(id)) {
                   ("", false)
                 } else {
                   (face_size(settings::number(fv(), "bytes")), false)
@@ -1006,9 +1006,9 @@ fn local_font_entries() -> (Array[LocalFontEntry], Bool, Bool) {
   }
   let info_str = ui::local_font_info_signal()
   if info_str != "" {
-    let parsed = match mbt_compat::mbt_json_parse(info_str) { Ok(__mbt_ok_37) => __mbt_ok_37, Err(_) => mbt_compat::MbtJson::Null }
+    let parsed = match codec::parse_json(info_str) { Ok(__mbt_ok_37) => __mbt_ok_37, Err(_) => codec::Json::Null }
     match parsed {
-      mbt_compat::MbtJson::Array(a) if a.length() > 0 => {
+      codec::Json::Array(a) if a.length() > 0 => {
         let out : Array[LocalFontEntry] = []
         for item in a {
           let name = settings::text(Some(item), "name")
@@ -1085,9 +1085,9 @@ fn local_tried(family : String) -> Int {
 ///|
 fn local_families() -> Array[String] {
   let raw = ui::local_font_families()
-  let parsed = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_39) => __mbt_ok_39, Err(_) => mbt_compat::MbtJson::Null }
+  let parsed = match codec::parse_json(raw) { Ok(__mbt_ok_39) => __mbt_ok_39, Err(_) => codec::Json::Null }
   match parsed {
-    mbt_compat::MbtJson::Array(a) => collections::arr_filter_map(a, fn(x) { if x is mbt_compat::MbtJson::String(s) { Some(s) } else { Option::None } })
+    codec::Json::Array(a) => collections::arr_filter_map(a, fn(x) { if x is codec::Json::String(s) { Some(s) } else { Option::None } })
     _ => []
   }
 }

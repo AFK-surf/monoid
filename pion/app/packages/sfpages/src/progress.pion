@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -13,17 +13,17 @@ import "view"
 /// and whether they are told to report or reminded to; each followed as the core says it.
 pub fn progress_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let scope_ = fn() { here().workspace }
-  let params_of = fn(ws : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] { ({ let __mbt_pairs_17_58 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_17_58) }) }
-  let read_minutes = fn(v : Option[mbt_compat::MbtJson]) -> Double {
+  let params_of = fn(ws : String) -> collections::OrderedMap[String, codec::Json] { ({ let __mbt_pairs_17_58 : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_17_58) }) }
+  let read_minutes = fn(v : Option[codec::Json]) -> Double {
     match settings::number(v, "progressMinutes") {
       __mbt_fp_1 if (__mbt_fp_1 == 0.0) => 10.0
       n => n
     }
   }
-  let read_strength = fn(v : Option[mbt_compat::MbtJson]) -> String {
+  let read_strength = fn(v : Option[codec::Json]) -> String {
     if settings::text(v, "progressStrength") == "remind" { "remind" } else { "require" }
   }
-  let read_seq = fn(v : Option[mbt_compat::MbtJson]) -> Option[Int64] { opt_seq(v, "progressSeq") }
+  let read_seq = fn(v : Option[codec::Json]) -> Option[Int64] { opt_seq(v, "progressSeq") }
   let minutes_opt = OptimisticChoice::new(v, core, scope_, "settings", params_of, read_minutes, read_seq)
   let strength_opt = OptimisticChoice::new(v, core, scope_, "settings", params_of, read_strength, read_seq)
   let minutes_now = fn() { minutes_opt.get() }
@@ -39,7 +39,7 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
     offered
   }
   let strengths = ["require", "remind"]
-  let send_progress = fn(ws : String, of : (String, mbt_compat::MbtJson), finish : (Bool, Option[Int64]) -> Unit) {
+  let send_progress = fn(ws : String, of : (String, codec::Json), finish : (Bool, Option[Int64]) -> Unit) {
     settings::act(core, sf::t("web-pages.progress.saveAction"), "progress.set", settings::obj([("workspace", settings::str(ws)), of]), then=fn(ans) { finish(true, opt_seq(Some(ans), "seq")) }, failed=fn() { finish(false, Option::None) })
   }
   sf::page_node(v, fn() { sf::t("web-pages.progress.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.progress.lead") }, fn() { ["interval", "strength"] }, fn(b, key) {
@@ -50,7 +50,7 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
           let all = signals::untracked(minutes)
           if i >= 0 && i < all.length() {
             let want = all[i]
-            minutes_opt.submit(want, fn(ws, finish) { send_progress(ws, ("minutes", mbt_compat::MbtJson::Number(want, Option::None)), finish) })
+            minutes_opt.submit(want, fn(ws, finish) { send_progress(ws, ("minutes", codec::Json::Number(want, Option::None)), finish) })
           }
         }, loc="src/sfpages/progress.mbt:66:13-77:14@stillfail")
         sf::page_note_node(sec, fn() { sf::t("web-pages.progress.intervalNote") }, loc="src/sfpages/progress.mbt:78:13-78:87@stillfail")

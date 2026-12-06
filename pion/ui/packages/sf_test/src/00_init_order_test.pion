@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
@@ -18,11 +18,11 @@ let kept_answers : String =
 
 // origin: kept_test.mbt:17:1:41:75
 // origin-probes: mbt_idx_probe=21:57
-let kept_markdown : collections::OrderedMap[String, mbt_compat::MbtJson] = {
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+let kept_markdown : collections::OrderedMap[String, codec::Json] = {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   for line in kept_answers.split("\n") {
-    match (match mbt_compat::mbt_json_parse(line) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::Null }) {
-      j => match j { mbt_compat::MbtJson::Array(xs) => if xs.length() == 3 { let el = xs[0]; let item = xs[1]; let first = xs[2]; match (el, item, first) { (mbt_compat::MbtJson::String("markdown"), mbt_compat::MbtJson::String(text0), md0) => { let text = text0; let md = md0; m.set(text, md) }, _ => match j { _ => () } } } else { match j { _ => () } }, _ => match j { _ => () } }
+    match (match codec::parse_json(line) { Ok(v) => v, Err(_) => codec::Json::Null }) {
+      j => match j { codec::Json::Array(xs) => if xs.length() == 3 { let el = xs[0]; let item = xs[1]; let first = xs[2]; match (el, item, first) { (codec::Json::String("markdown"), codec::Json::String(text0), md0) => { let text = text0; let md = md0; m.set(text, md) }, _ => match j { _ => () } } } else { match j { _ => () } }, _ => match j { _ => () } }
     }
   }
   m

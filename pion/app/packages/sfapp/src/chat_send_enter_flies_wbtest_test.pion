@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "ui"
@@ -148,7 +148,7 @@ test "embedded quote send launches reply words from composer field height withou
   files_page_over(t, 1280.0, 800.0)
   t.run_for(ui::move_most_ms)
   let wr = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_quote(src, wr, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("先把发布清单第三项再核对一遍")), ("ts", mbt_compat::MbtJson::String("ts5"))])))
+  sfbase::writing_quote(src, wr, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String("先把发布清单第三项再核对一遍")), ("ts", codec::Json::String("ts5"))])))
   t.run_for(ui::move_most_ms)
   match composer_field(t) {
     Some((fx, fy, fw, fh)) => {

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -60,7 +60,7 @@ fn code_marks_tester(w? : Double, platform? : Int) -> (ui::Tester, sfbase::Viewe
 }
 
 ///|
-fn code_draft_quotes() -> Array[mbt_compat::MbtJson] {
+fn code_draft_quotes() -> Array[codec::Json] {
   collections::arr_filter(sfbase::writing(collections::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get(), fn(q) { settings::text(Some(q), "role") == "file" })
 }
 
@@ -118,7 +118,7 @@ test "code viewer 清除标注 removes this file's line notes while keeping othe
   let (t, v) = code_marks_tester()
   let src = collections::opt_unwrap(preview_src.v)
   let draft = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_quote(src, draft, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Willow")), ("text", mbt_compat::MbtJson::String("别的引用")), ("role", mbt_compat::MbtJson::String("agent"))])))
+  sfbase::writing_quote(src, draft, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Willow")), ("text", codec::Json::String("别的引用")), ("role", codec::Json::String("agent"))])))
   let (x, y, w, h) = md_words_at(t, "const out = rows.slice(0, at);")
   t.drag(x + 1.0, y + h / 2.0, x + w - 1.0, y + h / 2.0)
   t.frame()

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "utf16"
@@ -14,7 +14,7 @@ pub fn Viewer::desk_back(self : Viewer, src : Source) -> String {
   match self.drive {
     Some(d) => viewer_folder_label(src, d.station, d.root, dv_parent(d.path))
     Option::None => {
-      let title = settings::text(src.topic("chat", ({ let __mbt_pairs_11_42 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(self.station)), ("session", mbt_compat::MbtJson::String(self.key))]; collections::ordered_map_from_array(__mbt_pairs_11_42) })).get().value, "title")
+      let title = settings::text(src.topic("chat", ({ let __mbt_pairs_11_42 : Array[(String, codec::Json)] = [("station", codec::Json::String(self.station)), ("session", codec::Json::String(self.key))]; collections::ordered_map_from_array(__mbt_pairs_11_42) })).get().value, "title")
       if title != "" {
         title
       } else {

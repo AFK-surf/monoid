@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -278,7 +278,7 @@ fn pick_mark_node(v : view::View, icon : () -> String) -> Unit {
 /// The places to come while the stations are read (the library's Waiting, in its bones), in node `v`: a made-up
 /// station's name and its places, as place_line draws them.
 fn places_pick_sample(v : view::View) -> Unit {
-  let s = sfbase::dv_station(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("sample")), ("name", mbt_compat::MbtJson::String(sf::sample_words(4))), ("online", mbt_compat::MbtJson::True)])))
+  let s = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", codec::Json::String(sf::sample_words(4))), ("online", codec::Json::True)])))
   let rows : Array[(sfbase::DvStation, String, String, String, Bool)] = collections::arr_concat([(s, "", "", "", false), (s, sf::sample_words(12), "", sf::sample_words(3), true)], collections::arr_map([(18, 5), (14, 7), (20, 4)], fn(n) { (s, sf::sample_words(n.0), "", sf::sample_words(n.1), false) }))
 
   for i, l in rows {
@@ -299,7 +299,7 @@ enum FolderShows {
 ///|
 /// A folder in node `v`: itself to tick as a whole, then what is in it (a folder entered, a file ticked).
 fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Unit {
-  let topic = sfbase::hold(src, sfbase::drive_scope, "drive", ({ let __mbt_pairs_323_63 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(at.station)), ("root", mbt_compat::MbtJson::String(at.root)), ("path", mbt_compat::MbtJson::String(at.path))]; collections::ordered_map_from_array(__mbt_pairs_323_63) }))
+  let topic = sfbase::hold(src, sfbase::drive_scope, "drive", ({ let __mbt_pairs_323_63 : Array[(String, codec::Json)] = [("station", codec::Json::String(at.station)), ("root", codec::Json::String(at.root)), ("path", codec::Json::String(at.path))]; collections::ordered_map_from_array(__mbt_pairs_323_63) }))
   let shown = fn() {
     let entries = sfbase::dv_entries(src, at.station, at.root, at.path).unwrap_or([])
     sfbase::dv_shown(src, at.station, at.root, at.path, entries).unwrap_or([])

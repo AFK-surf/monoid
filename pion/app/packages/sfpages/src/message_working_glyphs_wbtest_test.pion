@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -97,7 +97,7 @@ fn glyphs_new_due(steadies : ActivitySteadies) -> Double {
 /// the moment the last begins showing (`due` reads it of the row's steadying once it is said), what is drawn at each
 /// moment glyphs_step_ms apart to move_most_ms, and row_size_ms after that. What is drawn at each, and when the step
 /// began showing.
-fn glyphs_walk(t : ui::Tester, live : signals::Signal[Option[mbt_compat::MbtJson]], then : Array[mbt_compat::MbtJson], apart : Double, due : () -> Double) -> (Array[String], Double) {
+fn glyphs_walk(t : ui::Tester, live : signals::Signal[Option[codec::Json]], then : Array[codec::Json], apart : Double, due : () -> Double) -> (Array[String], Double) {
   t.run_for(steady_dwell_ms * 2.0)
   for i, j in then {
     if i > 0 {
@@ -122,7 +122,7 @@ fn glyphs_walk(t : ui::Tester, live : signals::Signal[Option[mbt_compat::MbtJson
 ///|
 /// The fixture's changes by name: what the core says first, what after it (each `apart` after the one before), how
 /// wide the row is, the system's size of words.
-fn glyphs_cases() -> Array[(String, mbt_compat::MbtJson, Array[mbt_compat::MbtJson], Double, Double, Double)] {
+fn glyphs_cases() -> Array[(String, codec::Json, Array[codec::Json], Double, Double, Double)] {
   let short = work_live("读 a.mbt")
   let long = work_live("改 chat_rows_node.mbt 和 decision.mbt", key="edit")
   [("to a longer step", short, [long], 0.0, 760.0, 1.0), ("to a shorter step", long, [work_live("读 a.mbt", key="read2")], 0.0, 760.0, 1.0), ("to one of as many glyphs", short, [work_live("跑 b.sh", key="run")], 0.0, 760.0, 1.0), ("to one in the monospaced face", short, [work_live("npm test --filter rows", key="run", mono=true)], 0.0, 760.0, 1.0), ("several said quicker than the line shows them", short, [work_live("跑 b.sh", key="run"), work_live("编译", key="build"), long], steady_candidate_ms / 4.0, 760.0, 1.0), ("narrow, cut short", short, [work_live("改 chat_rows_node.mbt 和 decision.mbt 和 message_working_node.mbt", key="edit")], 0.0, 390.0, 1.0), ("at 1.3", short, [long], 0.0, 390.0, 1.3)]
@@ -175,7 +175,7 @@ test "an agent's first words, made once as nodes, come in glyph by glyph from wh
 ///|
 /// From the moment row `t`'s change begins (`at`), what is drawn at each moment glyphs_step_ms apart to move_most_ms,
 /// `then` said as it is `when` steps in (`live`), and row_size_ms after that.
-fn glyphs_from(t : ui::Tester, at : Double, live : signals::Signal[Option[mbt_compat::MbtJson]], when : Int, then : mbt_compat::MbtJson) -> Array[String] {
+fn glyphs_from(t : ui::Tester, at : Double, live : signals::Signal[Option[codec::Json]], when : Int, then : codec::Json) -> Array[String] {
   t.run_for(at - t.time())
   let seen = [glyphs_drawn(t)]
   for k in 1..=10 {
@@ -220,7 +220,7 @@ test "the same step's new words said as its change is under way: the nodes' chan
 test "an important step said as a long change of width is under way: the nodes' next change sets out from where the line and its glyphs are then" {
   let short = work_live("读 a.mbt")
   let long = work_live("改 chat_rows_node.mbt 和 decision.mbt 和 message_working_node.mbt 和 activity_steady_node.mbt 和 chat_list.mbt 和 chat_rows.mbt", key="edit")
-  let ask : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("activity", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("now", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("等你确认")), ("key", mbt_compat::MbtJson::String("ask")), ("mono", mbt_compat::MbtJson::False), ("important", mbt_compat::MbtJson::True)])))])))]))
+  let ask : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("等你确认")), ("key", codec::Json::String("ask")), ("mono", codec::Json::False), ("important", codec::Json::True)])))])))]))
   let steadies = ActivitySteadies::new()
   let live = signals::signal(Some(short))
   let t = glyphs_new(1200.0, work_src(live, []), steadies, signals::signal(Option::None))
@@ -305,8 +305,8 @@ fn glyphs_step_at(t : ui::Tester, m : Double, cause? : () -> Unit) -> Option[Str
 fn glyphs_steps() -> Result[Array[Option[String]], MbtFailure] { Ok({
   let short = work_live("读 a.mbt")
   let long = work_live("改 chat_rows_node.mbt 和 decision.mbt 和 message_working_node.mbt 和 activity_steady_node.mbt 和 chat_list.mbt 和 chat_rows.mbt", key="edit")
-  let ask : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("activity", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("now", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("等你确认")), ("key", mbt_compat::MbtJson::String("ask")), ("mono", mbt_compat::MbtJson::False), ("important", mbt_compat::MbtJson::True)])))])))]))
-  let again : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("activity", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("now", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("等你确认：发布吗")), ("key", mbt_compat::MbtJson::String("ask")), ("mono", mbt_compat::MbtJson::False), ("important", mbt_compat::MbtJson::True)])))])))]))
+  let ask : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("等你确认")), ("key", codec::Json::String("ask")), ("mono", codec::Json::False), ("important", codec::Json::True)])))])))]))
+  let again : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("等你确认：发布吗")), ("key", codec::Json::String("ask")), ("mono", codec::Json::False), ("important", codec::Json::True)])))])))]))
   let steadies = ActivitySteadies::new()
   let live = signals::signal(Some(short))
   let t = glyphs_new(1200.0, work_src(live, []), steadies, signals::signal(Option::None))

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 
@@ -38,10 +38,10 @@ fn decide_reset() -> Unit {
 /// once, the chat gone from the list (the core's), said at once by its title, or why not.
 fn archive_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
   home()
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("archived", mbt_compat::MbtJson::True)])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("archived", codec::Json::True)])
   match v.thread {
-    Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
+    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
     Option::None => ()
   }
-  sfbase::act(src, sfbase::tr("android-chat.archive.verb"), "archive/" + r.station + "/" + r.session, "chat.archive", mbt_compat::MbtJson::Object(p), done=sf::t("web-main.chat.archivedNamed", args=[("title", v.title)]), done_action=sfbase::tr("android-chat.archived.undo"), done_run=sfbase::archive_undo(src, p), at_once=true)
+  sfbase::act(src, sfbase::tr("android-chat.archive.verb"), "archive/" + r.station + "/" + r.session, "chat.archive", codec::Json::Object(p), done=sf::t("web-main.chat.archivedNamed", args=[("title", v.title)]), done_action=sfbase::tr("android-chat.archived.undo"), done_run=sfbase::archive_undo(src, p), at_once=true)
 }

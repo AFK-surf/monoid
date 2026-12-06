@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -18,15 +18,15 @@ import "utf16"
 
 ///|
 /// The chat's menu over the fixture's chat, its `chat` topic as `over` makes it; calls kept and answered with nothing.
-fn sheet_core(calls : Array[sfapptest::Made], over? : (Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson]) -> ui::Tester {
+fn sheet_core(calls : Array[sfapptest::Made], over? : (Option[codec::Json]) -> Option[codec::Json]) -> ui::Tester {
   let over = match over { Some(__mbt_v) => __mbt_v, None => fn(v) { v } }
 
   sfapp::new_run()
   let base = sffixture::fixture("chat-actions")
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
-    done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
-  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    done(Ok(codec::Json::Object(collections::ordered_map_new())))
+  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let t = base.topic(name, params).get().snapshot()
     if name == "chat" {
       { let __mbt_su_b_4 : sfbase::Topic = t; sfbase::Topic::{ value: over(t.value), error: __mbt_su_b_4.error, version: __mbt_su_b_4.version } }
@@ -59,7 +59,7 @@ test "分享给其他 workspace: its row says where; the sheet ticks another and
   { let __mbt_aa_10 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_11 = 7.0; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at xshare_test.mbt:46") } }
   { let __mbt_aa_12 = settings::flag(Some(made[0].params), "write"); if !(__mbt_aa_12) { panic("assertion failed at xshare_test.mbt:47: expected true") } }
   match settings::field(Some(made[0].params), "to") {
-    Some(mbt_compat::MbtJson::Array(to)) => { let __mbt_aa_13 = to; let __mbt_aa_14 = [mbt_compat::MbtJson::String("ws2"), mbt_compat::MbtJson::String("ws3")]; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at xshare_test.mbt:49") } }
+    Some(codec::Json::Array(to)) => { let __mbt_aa_13 = to; let __mbt_aa_14 = [codec::Json::String("ws2"), codec::Json::String("ws3")]; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at xshare_test.mbt:49") } }
     _ => { let __mbt_aa_15 = "no workspaces said"; panic("abort: fail at xshare_test.mbt:50: " + __mbt_aa_15) }
   }
 }
@@ -83,7 +83,7 @@ test "分享给其他 workspace: none ticked, their agents cannot be let send" {
   { let __mbt_aa_16 = made.length(); let __mbt_aa_17 = 1; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at xshare_test.mbt:70") } }
   { let __mbt_aa_18 = settings::flag(Some(made[0].params), "write"); if __mbt_aa_18 { panic("assertion failed at xshare_test.mbt:71: expected false") } }
   match settings::field(Some(made[0].params), "to") {
-    Some(mbt_compat::MbtJson::Array(to)) => { let __mbt_aa_19 = to.length(); let __mbt_aa_20 = 0; if !(__mbt_aa_19 == __mbt_aa_20) { panic("assert_eq failed at xshare_test.mbt:73") } }
+    Some(codec::Json::Array(to)) => { let __mbt_aa_19 = to.length(); let __mbt_aa_20 = 0; if !(__mbt_aa_19 == __mbt_aa_20) { panic("assert_eq failed at xshare_test.mbt:73") } }
     _ => { let __mbt_aa_21 = "no workspaces said"; panic("abort: fail at xshare_test.mbt:74: " + __mbt_aa_21) }
   }
 }
@@ -145,7 +145,7 @@ test "分享给其他 workspace on a phone: 完成 drawn as the large screen's, 
 /// makes it, calls kept and answered with nothing; its 分享 opened, 分享给其他 workspace pressed (or the panel opened by
 /// `opens`): the panel up, come to
 /// rest unless `rest` is false (at the frame it opened in then).
-fn xshare_up(calls : Array[sfapptest::Made], platform? : Int, wide? : Bool, rest? : Bool, over? : (Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson], opens? : (sfbase::Source) -> Unit) -> ui::Tester {
+fn xshare_up(calls : Array[sfapptest::Made], platform? : Int, wide? : Bool, rest? : Bool, over? : (Option[codec::Json]) -> Option[codec::Json], opens? : (sfbase::Source) -> Unit) -> ui::Tester {
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 2 }
   let wide = match wide { Some(__mbt_v) => __mbt_v, None => false }
   let rest = match rest { Some(__mbt_v) => __mbt_v, None => true }
@@ -153,10 +153,10 @@ fn xshare_up(calls : Array[sfapptest::Made], platform? : Int, wide? : Bool, rest
 
   sfapp::new_run()
   let base = sffixture::fixture("chat-actions")
-  let src : sfbase::Source = { let __mbt_su_b_34 = base; let __mbt_su_f_35 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_34 = base; let __mbt_su_f_35 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
-    done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
-  }; let __mbt_su_f_36 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    done(Ok(codec::Json::Object(collections::ordered_map_new())))
+  }; let __mbt_su_f_36 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let t = base.topic(name, params).get().snapshot()
     if name == "chat" {
       { let __mbt_su_b_37 : sfbase::Topic = t; sfbase::Topic::{ value: over(t.value), error: __mbt_su_b_37.error, version: __mbt_su_b_37.version } }
@@ -194,7 +194,7 @@ fn xshare_told(calls : Array[sfapptest::Made]) -> (Array[String], Bool) {
   if made.length() == 1 {
 
     let to = match settings::field(Some(made[0].params), "to") {
-      Some(mbt_compat::MbtJson::Array(to)) => collections::arr_map(to, fn(j) { (if j is mbt_compat::MbtJson::String(s) { Some(s) } else { None }).unwrap_or("?") })
+      Some(codec::Json::Array(to)) => collections::arr_map(to, fn(j) { (if j is codec::Json::String(s) { Some(s) } else { None }).unwrap_or("?") })
       _ => halt::saying("no workspaces said", loc="src/sfapp_pages_test/xshare_test.mbt:191:10-191:44@stillfail")
     }
     (to, settings::flag(Some(made[0].params), "write"))
@@ -305,13 +305,13 @@ test "分享给其他 workspace: 可发送消息 off while none is ticked, on ag
 
 ///|
 /// The chat's `xshare` held back while `held` says so (a signal: what reads the chat follows it, as the core's topic).
-fn xshare_held(held : signals::Signal[Bool]) -> (Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+fn xshare_held(held : signals::Signal[Bool]) -> (Option[codec::Json]) -> Option[codec::Json] {
   fn(v) {
     match v {
-      Some(mbt_compat::MbtJson::Object(m)) if held.get() => {
+      Some(codec::Json::Object(m)) if held.get() => {
         let o = m.copy()
         o.remove("xshare")
-        Some(mbt_compat::MbtJson::Object(o))
+        Some(codec::Json::Object(o))
       }
       _ => v
     }

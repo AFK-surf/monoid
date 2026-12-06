@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -20,15 +20,15 @@ import "utf16"
 ///|
 /// The core's outbox row `out-1` taking over words "." sent from here quoting picture `file` (named `name`), once
 /// `has` is on.
-fn cnsq_core(has : signals::Signal[Bool], name : String, file : mbt_compat::MbtJson, w : Double, platform : Int) -> (ui::Tester, sfbase::Source) {
+fn cnsq_core(has : signals::Signal[Bool], name : String, file : codec::Json, w : Double, platform : Int) -> (ui::Tester, sfbase::Source) {
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let calls : Array[Made] = []
   let t = fake_core(calls, made=made, platform=platform, over=fn(topic, tp) {
     match (topic, tp.value) {
       ("chat", Some(.Object(m))) if has.get() => {
         let v = m.copy()
-        v.set("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("out-1")), ("text", mbt_compat::MbtJson::String(".")), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", mbt_compat::MbtJson::String("sending")), ("attachments", mbt_compat::MbtJson::Array([file])), ("quotes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8")), ("comment", mbt_compat::MbtJson::String("")), ("file", mbt_compat::MbtJson::String(name))]))]))]))]))
-        { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_1.error, version: tp.version + 1 } }
+        v.set("outbox", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("out-1")), ("text", codec::Json::String(".")), ("createdAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", codec::Json::String("sending")), ("attachments", codec::Json::Array([file])), ("quotes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(name)), ("ts", codec::Json::String("ts8")), ("comment", codec::Json::String("")), ("file", codec::Json::String(name))]))]))]))]))
+        { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_1.error, version: tp.version + 1 } }
       }
       _ => tp
     }
@@ -45,7 +45,7 @@ fn cnsq_core(has : signals::Signal[Bool], name : String, file : mbt_compat::MbtJ
 /// cleared.
 fn cnsq_asked() -> Array[String] {
   let asked : Array[String] = []
-  sfbase::near_asked.each(fn(_, p) { asked.push(settings::text(Some(mbt_compat::MbtJson::Object(p)), "at")) })
+  sfbase::near_asked.each(fn(_, p) { asked.push(settings::text(Some(codec::Json::Object(p)), "at")) })
   asked
 }
 
@@ -55,10 +55,10 @@ fn cnsq_asked() -> Array[String] {
 fn cnsq_check(w : Double, platform : Int, early : Bool) -> Unit {
   let has = signals::signal(false)
   let name = "sent-quote.png"
-  let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("/w/uploads/" + name)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
+  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String("/w/uploads/" + name)), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
   let (t, src) = cnsq_core(has, name, file, w, platform)
   let wr = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_quote(src, wr, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
+  sfbase::writing_quote(src, wr, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(name)), ("ts", codec::Json::String("ts8"))])), file=file)
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
   t.tap_text("发消息")
   t.type_text(".")

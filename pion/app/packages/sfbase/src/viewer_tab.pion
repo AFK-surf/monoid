@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "player"
 import "settings"
 import "sf"
@@ -69,11 +69,11 @@ pub fn beside_offered(path : String, name : String) -> Bool {
 pub fn view_tab_key(station : String, key : String, a : Attachment, drive : Option[DriveFile], named : Bool) -> String {
   let parts = match drive {
     Some(d) =>
-    [mbt_compat::MbtJson::String("drive"), mbt_compat::MbtJson::String(d.station), mbt_compat::MbtJson::String(d.root), mbt_compat::MbtJson::String(d.path), mbt_compat::MbtJson::String(d.name), mbt_compat::MbtJson::Number(d.size, Option::None), mbt_compat::MbtJson::Number(d.mtime, Option::None)]
+    [codec::Json::String("drive"), codec::Json::String(d.station), codec::Json::String(d.root), codec::Json::String(d.path), codec::Json::String(d.name), codec::Json::Number(d.size, Option::None), codec::Json::Number(d.mtime, Option::None)]
     Option::None =>
-    [mbt_compat::MbtJson::String(if named { "named" } else { "chat" }), mbt_compat::MbtJson::String(station), mbt_compat::MbtJson::String(key), mbt_compat::MbtJson::String(a.path), mbt_compat::MbtJson::String(a.name), mbt_compat::MbtJson::Number(a.size, Option::None)]
+    [codec::Json::String(if named { "named" } else { "chat" }), codec::Json::String(station), codec::Json::String(key), codec::Json::String(a.path), codec::Json::String(a.name), codec::Json::Number(a.size, Option::None)]
   }
-  "view:" + mbt_compat::MbtJson::Array(parts).stringify()
+  "view:" + codec::Json::Array(parts).stringify()
 }
 
 ///|
@@ -96,8 +96,8 @@ pub struct ViewTab {
 /// The file tab `tab` is (None: no file's tab, or one that does not read).
 pub fn view_tab_file(tab : String) -> Option[ViewTab] {
   if tab.starts_with("file:") {
-    match (match mbt_compat::mbt_json_parse(utf16::exact_view(tab, start=utf16::len("file:"))) { Ok(__mbt_ok_17) => Some(__mbt_ok_17), Err(_) => None }) {
-      __mbt_mc_5 => match __mbt_mc_5 { Some(mbt_compat::MbtJson::Array(__mbt_ap_4)) => if __mbt_ap_4.length() == 3 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; let __mbt_el_8 = __mbt_ap_4[2]; match (__mbt_el_6, __mbt_el_7, __mbt_el_8) { (mbt_compat::MbtJson::String(__mbt_pb_session_1), mbt_compat::MbtJson::String(__mbt_pb_path_2), mbt_compat::MbtJson::String(__mbt_pb_name_3)) => if ({ let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; {
+    match (match codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) { Ok(__mbt_ok_17) => Some(__mbt_ok_17), Err(_) => None }) {
+      __mbt_mc_5 => match __mbt_mc_5 { Some(codec::Json::Array(__mbt_ap_4)) => if __mbt_ap_4.length() == 3 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; let __mbt_el_8 = __mbt_ap_4[2]; match (__mbt_el_6, __mbt_el_7, __mbt_el_8) { (codec::Json::String(__mbt_pb_session_1), codec::Json::String(__mbt_pb_path_2), codec::Json::String(__mbt_pb_name_3)) => if ({ let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; {
         let file : Attachment = Attachment::{
           name: if name != "" { name } else { base_name(path) },
           path: path,
@@ -116,14 +116,14 @@ pub fn view_tab_file(tab : String) -> Option[ViewTab] {
     }
   }
   guard tab.starts_with("view:") else { return Option::None }
-  let v = match mbt_compat::mbt_json_parse(utf16::exact_view(tab, start=utf16::len("view:"))) { Ok(__mbt_ok_18) => __mbt_ok_18, Err(_) => return Option::None }
-  guard v is mbt_compat::MbtJson::Array(xs) && xs.length() >= 6 else { return Option::None }
-  guard xs[0] is mbt_compat::MbtJson::String(of) &&
-  xs[1] is mbt_compat::MbtJson::String(station) &&
-  xs[2] is mbt_compat::MbtJson::String(at) &&
-  xs[3] is mbt_compat::MbtJson::String(path) &&
-  xs[4] is mbt_compat::MbtJson::String(name) &&
-  xs[5] is mbt_compat::MbtJson::Number(size, _) &&
+  let v = match codec::parse_json(utf16::exact_view(tab, start=utf16::len("view:"))) { Ok(__mbt_ok_18) => __mbt_ok_18, Err(_) => return Option::None }
+  guard v is codec::Json::Array(xs) && xs.length() >= 6 else { return Option::None }
+  guard xs[0] is codec::Json::String(of) &&
+  xs[1] is codec::Json::String(station) &&
+  xs[2] is codec::Json::String(at) &&
+  xs[3] is codec::Json::String(path) &&
+  xs[4] is codec::Json::String(name) &&
+  xs[5] is codec::Json::Number(size, _) &&
   station != "" &&
   path != "" else {
     return Option::None
@@ -145,7 +145,7 @@ pub fn view_tab_file(tab : String) -> Option[ViewTab] {
     "chat" | "named" if xs.length() == 6 => Some(ViewTab::{ station: station, key: at, file: file, drive: Option::None, named: of == "named" })
     "drive" if xs.length() == 7 =>
     match xs[6] {
-      mbt_compat::MbtJson::Number(mtime, _) => {
+      codec::Json::Number(mtime, _) => {
         let d : DriveFile = DriveFile::{ station: station, root: at, path: path, name: name, size: size, mtime: mtime, kind: "", mime: preview_kind(name).1 }
         Some(ViewTab::{ station: station, key: "", file: drive_attachment(d), drive: Some(d), named: false })
       }
@@ -1507,7 +1507,7 @@ pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : 
         Some(b) =>
         match viz_mbui_parse_bytes(vw.file.name, b) {
           Some(widget) =>
-          viz_mbui_node(p, place, widget, fn() { state_sig.get().unwrap_or(mbt_compat::MbtJson::Null) }, VizHears::{
+          viz_mbui_node(p, place, widget, fn() { state_sig.get().unwrap_or(codec::Json::Null) }, VizHears::{
             keep: if vw.station != "" && vw.key != "" {
               Some(fn(st) { viz_keep(src, vw.station, vw.key, vw.file.path, st) })
             } else {

@@ -753,6 +753,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.workspace_marks.clear()
   self.cache_usage_requests.clear()
   self.chat_pages.clear()
+  self.opened_kept.clear()
   self.transcripts.histories.clear()
   self.rows_memo = views::RowsMemo::new()
   self.rollback_unconfirmed_held_reads_on_stop()
