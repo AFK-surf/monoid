@@ -208,7 +208,7 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
           h.put("keeps", base_codec::json_arr(ks))
         })
       }
-      self.vault_take_requests(ws, station, requests)
+      if ok() { self.vault_take_requests(ws, station, requests) }
       done()
       return
     }
@@ -236,7 +236,7 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
           // (a station from before joins answers none: no joins read)
           self.vault_read_joins_pages(address, ok, fn(joins : Option[VaultJoinsRead]) -> Unit {
             if ok() {
-              self.vault_took_station(address, ws, station, then, list, all, bx, asks, requests, force, discoverable, joins)
+              self.vault_took_station(address, ws, station, then, list, all, bx, asks, requests, force, discoverable, joins, ok)
             }
             done()
           }, done)
@@ -273,20 +273,26 @@ fn ClientCore::vault_took_station(
   force : Bool,
   discoverable : Array[base_codec::Json],
   joins : Option[VaultJoinsRead],
+  ok : () -> Bool,
 ) -> Unit {
+  if !ok() { return }
   let boxes = vj_arr(base_codec::json_get(bx, "boxes"))
   let lock = match self.vault_lock_of(ws) { Ok(l) => Some(l); Err(_) => None }
   let sub = self.membership.effective_sub()
   // (the members' chains and roles first, so their certificates and workspace vaults check out on this very read)
   self.vault_take_chains(ws, sub, bx, listed=list)
   for v in list {
+    if !ok() { return }
     match vj_field(v, "id") {
       Some(id) => self.vault_read_uses(address, id)
       None => ()
     }
   }
+  if !ok() { return }
   self.vault_read_uses(address, VAULT_PLAIN)
+  if !ok() { return }
   self.vault_read_cross_uses(address)
+  if !ok() { return }
   let fit = self.vault_fits(ws)
   // (a station read anew, its lock maybe caught up or itself updated: a version it refused tried once more)
   for v in list {
@@ -357,15 +363,17 @@ fn ClientCore::vault_took_station(
     }
     vault_requests_in(h, station, requests, settled)
   })
-  if !recorded {
+  if !recorded || !ok() {
     return
   }
   // Each item as the latest version any station holds.
   let mut items_saved = true
   for v in list {
+    if !ok() { return }
     let id = vj_text(v, "id")
     if self.vault_deleted_here(ws, id) {
       let forgotten = self.vault_forget_items(ws, id)
+      if !ok() { return }
       let asks_cleared = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
         if h.get_in("asks", id).is_some() { h.set_in("asks", id, None) }
         if h.get_in("extraAsks", id).is_some() { h.set_in("extraAsks", id, None) }
@@ -373,16 +381,22 @@ fn ClientCore::vault_took_station(
       if !forgotten || !asks_cleared {
         items_saved = false
       }
-    } else if !self.vault_take_items(ws, id, all) || !self.vault_settle_before(ws, id) {
-      items_saved = false
+    } else {
+      let saved = self.vault_take_items(ws, id, all)
+      if !ok() { return }
+      if !saved || !self.vault_settle_before(ws, id) {
+        items_saved = false
+      }
     }
   }
+  if !ok() { return }
   if items_saved {
     self.vault.read_ok.set(address, (match self.vault.read_ok.get(address) { Some(n) => n; None => 0 }) + 1)
   }
   if missing.length() > 0 {
     self.vault_ask_latest(address, missing)
   }
+  if !ok() { return }
   // (this device's certificate brought to a station that lacks it, so what its agents ask to keep is sealed to it too)
   let mut publish : Option[base_codec::Json] = None
   let mut mine_here = false
@@ -417,13 +431,15 @@ fn ClientCore::vault_took_station(
   // (this device's own asks and asks to join, and the dismissals it signed, brought where the station lacks them)
   if mine_here {
     self.vault_backfill_asks(address, asks)
+    if !ok() { return }
     self.vault_backfill_joins(address, joins)
   }
+  if !ok() { return }
   // (what it lacks brought once the certificate is there: a copy sealed to this device is taken by it then)
   match publish {
     Some(mine) => {
-      let spread = fn() -> Unit { self.vault_spread_all(ws) }
-      let sent = self.vault_send(address, "PUT", "/vault/boxes", mine, fn(_s : Int, _b : base_codec::Json) -> Unit { spread() }, on_drop=spread)
+      let spread = fn() -> Unit { if ok() { self.vault_spread_all(ws) } }
+      let sent = self.vault_send(address, "PUT", "/vault/boxes", mine, fn(_s : Int, _b : base_codec::Json) -> Unit { spread() }, may=ok)
       if !sent {
         spread()
       }
@@ -432,12 +448,15 @@ fn ClientCore::vault_took_station(
   }
   // (members' devices set up meanwhile: given the keys unsealed here; items left under an earlier key, a keying anew
   // stopped half-way: written again under the vault's where the keys are unsealed here still)
+  if !ok() { return }
   if boxes.length() > 0 {
     self.vault_give_kept_soon(ws)
   }
   for v in list {
+    if !ok() { return }
     self.vault_flush_for(ws, v)
   }
+  if !ok() { return }
   self.vault_carry_kept_soon(ws)
   // (this device not set up while the person's vault is on elsewhere: set up by itself, `autoBox`)
   self.vault_auto_box(ws)

@@ -595,7 +595,8 @@ fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : In
       }
       self.vault_key_k(r.ws, v, r.device, i18n::tr(self.lang, "core-misc.vault.reason.turnOn", []), v_cap, fn(got : Result[Bytes, protocol::CoreError]) -> Unit {
         match got {
-          Ok(key) => with_key(key, true)
+          // vault_key_k lends the tracked buffer; recovery takes an owned copy.
+          Ok(key) => with_key(vault_bytes_copy(key), true)
           Err(_) => next()
         }
       })

@@ -100,13 +100,13 @@ fn vault_extra_device_rows(st : lock::LockState) -> Array[String] {
   out
 }
 
-/// A key that the new capability may only use for one device and one exact header.
+/// A key scoped to explicitly admitted devices and one verified header at a time.
 /// A rekey in flight needs an independent proof that its station now holds the header.
 struct VaultRosterKey {
   slot : String
-  target : Option[(String, String)]
+  mut targets : Array[(String, String)]
   device : String
-  header : base_codec::Json
+  mut header : base_codec::Json
   key : Bytes
   epoch : Int64
   mut cap : VaultCapability
@@ -132,7 +132,8 @@ fn ClientCore::vault_hold_roster_key(
     Some(previous) => self.vault_drop_roster_key(previous)
     None => ()
   }
-  let p = VaultRosterKey::{ slot, target, device, header, key, epoch, cap, until, awaiting_commit, attempted: [], advanced: false, active: true, giving: false }
+  let targets = match target { Some(who) => [who]; None => [] }
+  let p = VaultRosterKey::{ slot, targets, device, header, key, epoch, cap, until, awaiting_commit, attempted: [], advanced: false, active: true, giving: false }
   self.vault.roster_keys.set(slot, p)
   // timer: bound a handed key's lifetime by the original unlock, including when a station never answers.
   self.rt.after_with(remaining.to_int(), fn() -> Unit {
@@ -190,14 +191,30 @@ fn ClientCore::vault_give_roster_key(self : ClientCore, p : VaultRosterKey) -> U
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => return
   }
-  let (device, sub) = match p.target { Some(who) => who; None => return }
-  let cert = match vault_box_for(h, lock, device, sub, checks=self.vault_verify_crypto()) {
-    Some(v) => v
-    None => return
+  let checks = self.vault_verify_crypto()
+  for who in p.targets {
+    let (device, sub) = who
+    let cert = match vault_box_for(h, lock, device, sub, checks~) {
+      Some(v) => v
+      None => continue
+    }
+    p.giving = true
+    let done = fn(_ : Result[Int, protocol::CoreError]) -> Unit {
+      if !self.vault_roster_key_live(p) {
+        self.vault_drop_roster_key(p)
+        return
+      }
+      let remaining : Array[(String, String)] = []
+      for other in p.targets { if other != who { remaining.push(other) } }
+      p.targets = remaining
+      p.giving = false
+      if remaining.length() == 0 { self.vault_drop_roster_key(p) } else { self.vault_give_kept_soon(ws) }
+    }
+    self.vault_give_k(ws, p.cap.vault_id, vj_num(p.header, "epoch"), p.key, Some(device), Some(sub), Some(vj_text(cert, "box")),
+      p.cap, done, expected=Some(vj_sig(p.header)), may=Some(fn() -> Bool { self.vault_roster_key_live(p) }),
+      committed=fn(v : base_codec::Json) -> Unit { p.header = v })
+    return
   }
-  p.giving = true
-  self.vault_give_k(ws, p.cap.vault_id, vj_num(p.header, "epoch"), p.key, Some(device), Some(sub), Some(vj_text(cert, "box")),
-    p.cap, fn(_ : Result[Int, protocol::CoreError]) -> Unit { self.vault_drop_roster_key(p) }, expected=Some(vj_sig(p.header)), may=fn() -> Bool { self.vault_roster_key_live(p) })
 }
 
 /// A stale PUT receipt is never taken. Read a new proof under the capability minted on readmission.

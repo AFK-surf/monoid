@@ -1284,7 +1284,7 @@ fn ClientCore::vault_has_lost_recovery(self : ClientCore, ws : String, sub : Str
         xs
       }
     }
-    if vault_core::resolve_vault_recovery(codec_to_form(v), boxes, vaults, lock, []).is_none() {
+    if vault_core::resolve_vault_recovery(codec_to_form(v), boxes, vaults, lock, [], checks=self.vault_verify_crypto()).is_none() {
       return true
     }
   }

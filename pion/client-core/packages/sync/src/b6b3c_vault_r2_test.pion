@@ -103,7 +103,7 @@ fn r2_removals(mode : String) -> Unit {
   let _ = rt.run_ready()
   let p = r2_some(core.vault.roster_keys.get(slot), "missing rekey buffer")
   let old_key = r2_some(core.vault.removal_keys.get(slot), "missing removal key")
-  vt_must(p.target.is_none() && p.active && old_key.active && st.held.length() > 0,
+  vt_must(p.targets.length() == 0 && p.active && old_key.active && st.held.length() > 0,
     "the bulk removal tracks both plaintext buffers despite having no readmission target")
   if mode == "lock" {
     let _ = vt_ok(vt_call(core, 82, "vault.lock", args + "}"))
@@ -332,11 +332,26 @@ test "vault B6b-3c R2: the persisted public signer projects a waiting vault with
   let removed = lw_entry(ph.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(phone_key)))]))
   vt_must(core.load_person_lock_json(lw_codec([chain[0], chain[1], removed]), "u-alice"), "the superseding personal log verifies")
   let _ = rt.run_ready()
+  let sibling_signer = ed25519_key_id(lw_seed(214))
+  let sibling = lw_entry(ph.seed, "person:u-alice", 3, Some(lw_hash(removed)), 3.0, "device", form::Json::Obj([
+    ("id", lw_s(core.device_id)), ("key", lw_s(ed25519_key_id(lw_seed(212)))), ("label", lw_s("Sibling app")),
+    ("sign_key", lw_s(sibling_signer)),
+  ]))
+  vt_must(core.load_person_lock_json(lw_codec([chain[0], chain[1], removed, sibling]), "u-alice"),
+    "a later sibling on the same device has its own signer")
+  let _ = rt.run_ready()
   let saved = core.device_sign_key
   core.device_sign_key = None
   core.set_vault_keys_shown(saved, Some(Some(vt_box_pub())), None)
   let shown = vt_topic(core, 82, "vaultItems", ",\"vault\":\"" + id + "\"")
   let request = b6b3c_request("r_cold_display", id, item, [])
+  core.station_memory_told(vt_addr(), "vault-request", request)
+  let raw_lock = match core.vault_lock_of(LW_WS) { Ok(lock) => lock; Err(e) => panic(e.code) }
+  vt_must(core.vault_me_as(LW_WS, raw_lock, Some(sibling_signer)).is_some(),
+    "without the shown signer the same-device sibling is selected")
+  let card = core.vault_ask_answer(LW_WS, "r_cold_display", false, false, None)
+  vt_must(!core.vault_lock_unread(LW_WS) && vj_text(card, "answer") == "approve",
+    "the cold approval card uses the persisted public signer after the lock is read")
   vt_must(shown.contains(item) && !shown.contains("sk-own") && !core.vault_cross_no_key(LW_WS, Some(request)),
     "a waiting vault's item and cross-workspace card use the persisted public identity without decrypting")
   let browsing = match core.vault_browse_of("another-workspace", true, shown=true) { Ok(x) => x; Err(e) => panic(e.code) }

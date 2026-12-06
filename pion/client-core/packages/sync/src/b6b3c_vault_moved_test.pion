@@ -439,14 +439,35 @@ test "vault B6b-3c: a vault survives actual handover and rekeys after the existi
     None => false
   }
   vt_must(found, "the teammate's phone is in force from its signed personal log")
+  let first_cap = core.vault_cap(LW_WS, vid)
+  let second_sign = lw_seed(171)
+  let second_id = lw_pub_hex(lw_seed(172))
+  member_log.push(lw_entry(w.bob.seed, "person:r2", member_log.length(), Some(lw_hash(member_log[member_log.length() - 1])),
+    core.pair_now_secs(), "device", form::Json::Obj([
+      ("id", lw_s(second_id)), ("key", lw_s(ed25519_key_id(lw_seed(173)))),
+      ("label", lw_s("Teammate tablet")), ("sign_key", lw_s(ed25519_key_id(second_sign))),
+  ])))
+  w.a.bring_log(member_log)
+  w.b.bring_log(member_log)
+  hc_read(w.rt, core)
+  b6b3c_confirm_vault_view(core)
+  vt_must(!core.vault_cap_ok(first_cap, core.account_epoch), "the second app admission invalidates the first capability")
+  let second = vs_cert(second_sign, second_id, 66, 2001)
+  a.boxes.push(second)
+  core.station_memory_told(addr, "vault-box", second)
+  let _ = w.rt.run_ready()
+  let after_second = vk_station_vault(a, vid)
+  vt_must(vault_keyed_to(after_second, second_id, vs_box_of(66)) && !vk_devices(after_second).contains(friend_id),
+    "the tablet gets a key while the earlier phone's certificate is still missing")
   let key_in_hand = core.vault_kept_key(LW_WS, vk_station_vault(a, vid)).is_some()
   let prompt_before_giving = host.asked.length()
   let cert = vs_cert(friend_sign, friend_id, 62, 2000)
   a.boxes.push(cert)
   core.station_memory_told(addr, "vault-box", cert)
   let _ = w.rt.run_ready()
-  vt_must(vault_keyed_to(vk_station_vault(a, vid), friend_id, vs_box_of(62)) && host.asked.length() == prompt_before_giving,
-    "the open vault wraps to the new device; key in hand after log update " + key_in_hand.to_string())
+  let after_both = vk_station_vault(a, vid)
+  vt_must(vault_keyed_to(after_both, friend_id, vs_box_of(62)) && vault_keyed_to(after_both, second_id, vs_box_of(66)) &&
+    host.asked.length() == prompt_before_giving, "the first app's delayed certificate still obtains its own wrap after the second grant; key in hand " + key_in_hand.to_string())
   let _ = vt_ok(vt_call(core, 85, "vault.lock", args + "}"))
   let moved_log = core.lock_kept_entries_for(LW_WS)
   let removal = form::Json::Obj([

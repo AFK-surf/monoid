@@ -478,8 +478,11 @@ fn vault_key_slot(ws : String, id : String, epoch : Int64) -> String {
 
 /// A vault's key unsealed here still (`keptKey`): not past its time, its capability standing.
 fn ClientCore::vault_kept_key(self : ClientCore, ws : String, v : base_codec::Json) -> Option[Bytes] {
-  let id = vj_text(v, "id")
-  match self.vault.keys.get(vault_key_slot(ws, id, vj_num(v, "epoch"))) {
+  self.vault_kept_key_at(ws, vj_text(v, "id"), vj_num(v, "epoch"))
+}
+
+fn ClientCore::vault_kept_key_at(self : ClientCore, ws : String, id : String, epoch : Int64) -> Option[Bytes] {
+  match self.vault.keys.get(vault_key_slot(ws, id, epoch)) {
     Some(k) =>
     if k.until <= self.rt.now() || !k.cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) || k.cap.workspace != ws || k.cap.vault_id != id {
       None
@@ -500,7 +503,7 @@ fn ClientCore::vault_keep_key(self : ClientCore, ws : String, v : base_codec::Js
   }
   let slot = vault_key_slot(ws, id, vj_num(v, "epoch"))
   match self.vault.keys.get(slot) {
-    Some(had) => if !vault_core_same(had.key, key) { vault_core::zero_bytes(had.key) }
+    Some(had) => if !physical_equal(had.key, key) { vault_core::zero_bytes(had.key) }
     None => ()
   }
   let until = self.rt.now() + VAULT_UNLOCK_MS
@@ -556,7 +559,14 @@ fn ClientCore::vault_keep_key(self : ClientCore, ws : String, v : base_codec::Js
       None => ()
     }
   }, true, "vault:unlock-end")
-  true
+  self.vault_owns_key(ws, id, vj_num(v, "epoch"), key)
+}
+
+fn ClientCore::vault_owns_key(self : ClientCore, ws : String, id : String, epoch : Int64, key : Bytes) -> Bool {
+  match self.vault_kept_key_at(ws, id, epoch) {
+    Some(held) => physical_equal(held, key)
+    None => false
+  }
 }
 
 fn vault_core_same(a : Bytes, b : Bytes) -> Bool {
@@ -569,6 +579,14 @@ fn vault_core_same(a : Bytes, b : Bytes) -> Bool {
     }
   }
   true
+}
+
+/// Check the original holder across a boundary before copying its bytes.
+fn ClientCore::vault_key_in_slot(self : ClientCore, slot : String, source : VaultKeyHeld) -> Bool {
+  match self.vault.keys.get(slot) {
+    Some(held) => physical_equal(held, source)
+    None => false
+  }
 }
 
 /// Retire expired or fenced-out keys after an authorization change. A lock commit gets one synchronous
