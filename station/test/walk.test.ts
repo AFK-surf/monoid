@@ -220,28 +220,37 @@ test("MbBackfill spawns with platform.lowered rather than platform.backgrounded"
   const origLowered = platform.lowered;
   let bgCalls = 0;
   let loweredCalls = 0;
-  (platform as { backgrounded: typeof platform.backgrounded }).backgrounded = (cmd, args) => {
-    bgCalls++;
-    return origBackgrounded(cmd, args);
-  };
-  (platform as { lowered: typeof platform.lowered }).lowered = (cmd, args, by) => {
-    loweredCalls++;
-    assert.equal(by, BUILDER_NICE);
-    return origLowered(cmd, args, by);
-  };
-  const script = "process.stdin.once('data', () => { process.stdout.write(JSON.stringify({ done: true }) + '\\n'); });";
-  const worker = new MbBackfill(process.execPath, ["-e", script], undefined, 10);
+  let worker: MbBackfill | null = null;
   try {
+    (platform as { backgrounded: typeof platform.backgrounded }).backgrounded = (cmd, args) => {
+      bgCalls++;
+      return origBackgrounded(cmd, args);
+    };
+    (platform as { lowered: typeof platform.lowered }).lowered = (cmd, args, by) => {
+      loweredCalls++;
+      assert.equal(by, BUILDER_NICE);
+      return origLowered(cmd, args, by);
+    };
+    const script = "process.stdin.once('data', () => { process.stdout.write(JSON.stringify({ done: true }) + '\\n'); });";
+    worker = new MbBackfill(process.execPath, ["-e", script], undefined, 10);
     const reply = await new Promise<{ done: boolean }>((resolve, reject) => {
-      worker.once("message", resolve);
-      worker.once("error", reject);
-      worker.postMessage({ kind: "test" });
+      const onExit = (code: number) => reject(new Error(`MbBackfill exited with code ${code} before replying`));
+      worker!.once("exit", onExit);
+      worker!.once("error", (err) => {
+        worker!.off("exit", onExit);
+        reject(err);
+      });
+      worker!.once("message", (msg: { done: boolean }) => {
+        worker!.off("exit", onExit);
+        resolve(msg);
+      });
+      worker!.postMessage({ kind: "test" });
     });
     assert.deepEqual(reply, { done: true });
     assert.equal(bgCalls, 0, "MbBackfill must not invoke platform.backgrounded");
     assert.equal(loweredCalls, 1, "MbBackfill must invoke platform.lowered once");
   } finally {
-    await worker.terminate();
+    if (worker !== null) await worker.terminate();
     (platform as { backgrounded: typeof platform.backgrounded }).backgrounded = origBackgrounded;
     (platform as { lowered: typeof platform.lowered }).lowered = origLowered;
   }

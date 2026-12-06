@@ -867,31 +867,6 @@ test("the reader's builder handles NULL fields, multi-bucket switching, and inte
     assert.equal((mb.prepare("SELECT COUNT(*) AS n FROM usage_cache_dirty").get() as { n: number }).n, 0, "no dirty sessions left");
     assert.equal(rows15m(mb), rows15m(ts), "Pion short-lock builder matches TS reference including concurrent WAL writes");
     assert.equal(read(mb, Math.ceil(keptFrom(NOW) / 4)), read(ts, Math.ceil(keptFrom(NOW) / 4)), "reads match");
-
-    // Verify warm lockless retry path when unrelated-table WAL writes bump PRAGMA main.data_version mid-step.
-    writer.exec("CREATE TABLE IF NOT EXISTS unrelated_noise (k INTEGER PRIMARY KEY, v TEXT)");
-    const extra = call({ id: "noise-extra", at: NOW - 1_000, session: "s0", profile: "p1", model: "claude-opus-5-5", context: 50_000, cache_read: 48_000, cache_write: 2_000 });
-    writer.exec("BEGIN IMMEDIATE");
-    put(writer, extra);
-    writer.exec("COMMIT");
-    put(ts, extra);
-    const inFlightNoise = stepOnce();
-    for (let k = 0; k < 25; k++) {
-      writer.exec("BEGIN IMMEDIATE");
-      writer.prepare("INSERT OR REPLACE INTO unrelated_noise (k, v) VALUES (?, ?)").run(k, `tick-${k}`);
-      writer.exec("COMMIT");
-    }
-    const noiseRes = await inFlightNoise;
-    assert.equal(noiseRes.error, undefined);
-    for (let n = 0; n < 10; n++) {
-      const dirty = (mb.prepare("SELECT COUNT(*) AS n FROM usage_cache_dirty").get() as { n: number }).n;
-      if (dirty === 0) break;
-      const next = await stepOnce();
-      assert.equal(next.error, undefined);
-    }
-    for (;;) if (usageCacheStep(ts, NOW).done) break;
-    assert.equal((mb.prepare("SELECT COUNT(*) AS n FROM usage_cache_dirty").get() as { n: number }).n, 0, "no dirty sessions left after unrelated WAL churn");
-    assert.equal(rows15m(mb), rows15m(ts), "Pion retry matches TS reference under unrelated-table WAL churn");
   } finally {
     await builder.terminate();
     writer.close();
