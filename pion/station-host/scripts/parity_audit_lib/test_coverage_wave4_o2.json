@@ -131,9 +131,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/notice-code-e2e.test.ts:25-39,49-51 (end-to-end failed runtime turn -> entries.notice -> reader JSON byte-for-byte comparison against fixtures/notice-reader-page.json)"
+        "station/test/notice-code-e2e.test.ts:28-36 (end-to-end live failed runtime turn -> host_sessions turns.pion posting station.notice.modelWhy into entries.notice)"
       ],
-      "notes": "Notice code wording parity and entries.notice -> readops_views::thread_entries noticeCode JSON serialization & key ordering verified; full runtime failed-turn E2E and fixture file byte-for-byte comparison remain partial."
+      "notes": "Notice code wording parity (station_ops::valid_code + notice_words) and entries.notice -> readops_views::thread_entries byte-for-byte comparison against station/test/fixtures/notice-reader-page.json verified with real host_native shell; live failed-turn runtime E2E remains partial."
     },
     {
       "ts_file": "station/test/notice-code.test.ts",
@@ -409,9 +409,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/ops-files-rename.test.ts:115-297 (writeHealth lock wait/cleanup on real filesystem, patchUpkeepState, ConfigFile.update atomic retry, and remaining Node fs wrapper cases)"
+        "station/test/ops-files-rename.test.ts:143-187,281-297 (patchUpkeepState retry, moveFile EXDEV fallback, and ConfigFile.update rename-failure temp cleanup on real filesystem)"
       ],
-      "notes": "Core rename_retrying and write_private transient-lock retry and temp cleanup verified on station_ops."
+      "notes": "rename_retrying, write_private, and write_health transient EPERM/EBUSY lock retry backoff and temp cleanup verified on station_ops."
     },
     {
       "ts_file": "station/test/ops-health.test.ts",
@@ -438,11 +438,13 @@
           "test": "parity(ops-health): working_of marks local front detachment as front without false-red on remote peer failure"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/ops-health.test.ts:15-52,110-123 (Node perf_hooks monitorEventLoopDelay 50ms resolution baseline subtraction and pickProbeTargets cameHere(id, workspace) production peer-probe wiring)"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_ops/src/health.pion: added optional came_here alias filter to pick_probe_targets matching station/src/ops/health.ts."
       ],
-      "notes": "All cross-runtime health.pion invariants (LoopLagHistogram, compute_mesh_reachable, pick_probe_targets, health_of, working_of) verified; cameHere production peer-probe wiring remains partial."
+      "missing_assertions": [
+        "station/test/ops-health.test.ts:15-52,110-123 (Node perf_hooks monitorEventLoopDelay 50ms resolution baseline subtraction and host_main production peer-probe loop calling pick_probe_targets)"
+      ],
+      "notes": "All cross-runtime health.pion invariants (LoopLagHistogram, compute_mesh_reachable, pick_probe_targets with came_here alias filtering, health_of, working_of) verified; host_main production peer-probe wiring remains partial."
     },
     {
       "ts_file": "station/test/orphan-runners.test.ts",

@@ -211,3 +211,94 @@ test "parity(manual-archive-mention): conversation peers restore together, left_
 
   store.close()
 }
+
+test "parity(manual-archive-mention): manual unarchive follow-up, both connect arrival orders, entries_edits index EQP, dual-connect order, and still.fail chat refusal" {
+  let dir = station_sys::tmpdir() + "/mam4-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  // 1) Manual unarchive follow-up delivery (station/test/manual-archive-mention.test.ts:112-125):
+  // message received while archived is NOT delivered; after manual unarchive, subsequent unmentioned message IS delivered.
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", "500.1", "500.1", "<@UBOT> hi", true)) == Ok(true), "initial")
+  let k500 = "cl:C1:500.1"
+  let _ = db.run("UPDATE sessions SET archived_at=1500, archived_by='manual' WHERE key=?1", [base_codec::json_str(k500)])
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2000L, mam_ev("cl", "500.1", "500.2", "while away", false)) == Ok(false), "while away not delivered")
+  mam_assert(mam_deliveries_count(db, k500) == 1L, "still 1 delivery")
+  let _ = db.run("UPDATE sessions SET archived_at=NULL, archived_by=NULL WHERE key=?1", [base_codec::json_str(k500)])
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2500L, mam_ev("cl", "500.1", "500.3", "back now", false)) == Ok(true), "follow-up after manual unarchive delivered")
+  mam_assert(mam_deliveries_count(db, k500) == 2L, "2 deliveries total")
+
+  // 2) Both connect arrival orders (station/test/manual-archive-mention.test.ts:127-152):
+  // auto-archived gpt + manually-archived cl; whether cl or gpt receives first, gpt unarchives & receives, cl stays manually archived.
+  for first_idx in 0..<2 {
+    let ts_root = if first_idx == 0 { "600.1" } else { "601.1" }
+    let ts_gpt = if first_idx == 0 { "600.2" } else { "601.2" }
+    let ts_msg = if first_idx == 0 { "600.3" } else { "601.3" }
+    mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", ts_root, ts_root, "<@UBOT> start", true)) == Ok(true), "cl start")
+    let k_cl = "cl:C1:" + ts_root
+    let _ = db.run("UPDATE sessions SET archived_at=1500, archived_by='manual' WHERE key=?1", [base_codec::json_str(k_cl)])
+    mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2000L, mam_ev("gpt", ts_root, ts_gpt, "<@UGPT> turn", true)) == Ok(true), "gpt start")
+    let k_gpt = "gpt:C1:" + ts_root
+    let _ = db.run("UPDATE sessions SET archived_at=2500, archived_by='auto' WHERE key=?1", [base_codec::json_str(k_gpt)])
+    let order = if first_idx == 0 { ["cl", "gpt"] } else { ["gpt", "cl"] }
+    for cid in order {
+      let _ = handle_connect_inbound_in_db(db, dir, Some("ws1"), 3000L, mam_ev(cid, ts_root, ts_msg, "anyone there?", false))
+    }
+    mam_assert(!mam_is_archived(db, k_gpt), "auto-archived gpt woke in order " + first_idx.to_string())
+    mam_assert(mam_is_archived(db, k_cl) && mam_archived_by(db, k_cl) == "manual", "manual-archived cl stayed archived in order " + first_idx.to_string())
+    mam_assert(mam_deliveries_count(db, k_cl) == 1L, "cl got 0 new deliveries in order " + first_idx.to_string())
+    mam_assert(mam_deliveries_count(db, k_gpt) == 2L, "gpt got delivered once in order " + first_idx.to_string())
+  }
+
+  // 3) entries_edits EXPLAIN QUERY PLAN (station/test/manual-archive-mention.test.ts:199-211):
+  // latest edit lookup uses entries_edits index with zero TEMP B-TREE.
+  let th_id = match db.first("SELECT id FROM threads WHERE thread_ts='500.1'", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("missing 500.1 thread")
+  }
+  let plan_rows = match db.all("EXPLAIN QUERY PLAN SELECT text FROM entries WHERE thread = ?1 AND target = ?2 AND n > ?2 AND kind = 'edit' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(th_id), base_codec::json_int(1)]) {
+    Ok(rs) => rs
+    Err(e) => panic("eqp: " + e.message)
+  }
+  let sb = StringBuilder::new()
+  for pr in plan_rows { sb.write_string(text_column(pr, "detail")); sb.write_string("\n") }
+  let plan = sb.to_string()
+  mam_assert(plan.contains("entries_edits"), "uses entries_edits index: " + plan)
+  mam_assert(!plan.contains("TEMP B-TREE"), "no TEMP B-TREE: " + plan)
+
+  // 4) Dual-connect conversation restore when non-mentioned connect receives first before mentioned connect (375-399):
+  for m_idx in 0..<2 {
+    let ts_root = if m_idx == 0 { "700.1" } else { "701.1" }
+    let ts_back = if m_idx == 0 { "700.2" } else { "701.2" }
+    let mentioned = if m_idx == 0 { "cl" } else { "gpt" }
+    let other = if m_idx == 0 { "gpt" } else { "cl" }
+    mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", ts_root, ts_root, "<@UBOT> <@UGPT> look", true)) == Ok(true), "conv cl")
+    mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1001L, mam_ev("gpt", ts_root, ts_root, "<@UBOT> <@UGPT> look", true)) == Ok(true), "conv gpt")
+    let k_cl = "cl:C1:" + ts_root
+    let k_gpt = "gpt:C1:" + ts_root
+    let _ = db.run("UPDATE sessions SET conv=?1, archived_at=2000, archived_by='manual' WHERE key IN (?1, ?2)", [base_codec::json_str(k_cl), base_codec::json_str(k_gpt)])
+    // Non-mentioned connect receives first (does not wake), then mentioned connect receives with is_mention=true.
+    mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 3000L, mam_ev(other, ts_root, ts_back, "back again", false)) == Ok(false), "non-mentioned first does not wake")
+    mam_assert(mam_is_archived(db, k_cl) && mam_is_archived(db, k_gpt), "both still archived before mention")
+    mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 3001L, mam_ev(mentioned, ts_root, ts_back, "back again", true)) == Ok(true), "mentioned second restores both")
+    mam_assert(!mam_is_archived(db, k_cl) && !mam_is_archived(db, k_gpt), "both restored together")
+    let k_mentioned = if m_idx == 0 { k_cl } else { k_gpt }
+    mam_assert(mam_deliveries_count(db, k_mentioned) == 2L, "mentioned peer delivered once")
+  }
+
+  // 5) Direct sayIn (delivery::recipients) refusal on manually archived still.fail chat (455-472):
+  let _ = db.run("UPDATE sessions SET archived_at=4000, archived_by='manual' WHERE key=?1", [base_codec::json_str(k500)])
+  match recipients(db, sql_db::int64_to_json(th_id), Some(base_codec::json_str("ws1"))) {
+    Err(e) => mam_assert(e.message.contains("archived by hand"), "refusal message: " + e.message)
+    Ok(_) => panic("manually archived chat MUST refuse direct person message")
+  }
+  // Restoring via mention allows direct person message again.
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 5000L, mam_ev("cl", "500.1", "500.9", "<@UBOT> wake", true)) == Ok(true), "mention restores")
+  match recipients(db, sql_db::int64_to_json(th_id), Some(base_codec::json_str("ws1"))) {
+    Ok(ks) => mam_assert(ks.length() == 1 && ks[0] == k500, "restored chat accepts person message")
+    Err(e) => panic("restored chat refused: " + e.message)
+  }
+
+  store.close()
+}
