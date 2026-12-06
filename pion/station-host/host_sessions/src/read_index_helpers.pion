@@ -109,6 +109,13 @@ pub fn enqueue_workspace_activity() -> Unit {
   }
 }
 
+fn enqueue_awake_waits() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_AWAKE_WAITS])
+    None => ()
+  }
+}
+
 pub fn enqueue_archive_policy() -> Unit {
   match active_read_index_builder() {
     Some(b) => b.enqueue_keys([KEY_ARCHIVE_POLICY])
