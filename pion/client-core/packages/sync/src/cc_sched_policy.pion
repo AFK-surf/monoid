@@ -1,0 +1,206 @@
+// A workspace's scheduling policy as its stations keep it (`pion/sched` `SchedulingPolicy` v1, kept and made level
+// between them by `pion/station-host` `scheduling_policy.pion` / `scheduling_sync.pion`): read of them by
+// `GET /scheduling/policy`, held here in memory, the account's alone (`ChooseState`), and what automatic assignment of
+// a new chat obeys where its mode is `enforce` (`cc_choose_sched.pion`).
+//
+// Read only as something asks for it, never on a timer: a workspace's new chat page assigning automatically asks its
+// allowlisted stations once (`sched_policy_wanted`), a station of such a workspace whose stream opens again is asked
+// again, and a `schedulingPolicy` event that tells of one past what is held asks the station that told it. A station
+// from before the endpoint (404, any refusal, no answer) says nothing: none is taken from it, and nothing else waits.
+// What two stations say settles as the stations settle it, without a clock: the higher epoch, then the larger hash
+// (bytewise), so the order answers come in never matters. A policy whose epoch is not a whole number from 1, which
+// `sched_core` refuses, whose normalized JSON is over 192 KiB or whose hash is not that JSON's SHA-256 is dropped whole.
+
+import "base_codec"
+import "crypto"
+import "form"
+import "protocol"
+import "sched_core"
+
+/// The most a normalized policy may be (`scheduling_policy.pion` `SCHED_POLICY_CANONICAL_MOST`).
+let SCHED_POLICY_CANONICAL_MOST : Int = 196608
+
+/// The largest epoch (`Number.MAX_SAFE_INTEGER`): a station's epochs are whole numbers JSON carries exactly.
+let SCHED_EPOCH_MOST : Double = 9007199254740991.0
+
+/// A workspace's policy as held: its epoch (from 1), the SHA-256 hex of its normalized JSON, and that policy.
+struct SchedKept {
+  epoch : Int64
+  hash : String
+  policy : form::Json
+}
+
+/// Whether `(epoch, hash)` stands over what is held (`held`: none held is epoch 0): the higher epoch, then the larger
+/// hash. The same either way round, so every station and device settles on one.
+fn sched_newer(epoch : Int64, hash : String, held : Option[SchedKept]) -> Bool {
+  match held {
+    None => epoch > 0L
+    Some(h) => if epoch != h.epoch { epoch > h.epoch } else { sched_core::str_cmp(hash, h.hash) > 0 }
+  }
+}
+
+/// `j` with every object's keys ordered bytewise (`sched_core::str_cmp`), arrays as they are.
+fn sched_keys_ordered(j : form::Json) -> form::Json {
+  match j {
+    form::Json::Arr(xs) => {
+      let out : Array[form::Json] = []
+      for x in xs {
+        out.push(sched_keys_ordered(x))
+      }
+      form::Json::Arr(out)
+    }
+    form::Json::Obj(fields) => {
+      let out : Array[(String, form::Json)] = []
+      for kv in fields {
+        out.push((kv.0, sched_keys_ordered(kv.1)))
+      }
+      sched_core::stable_sort(out, sched_field_cmp)
+      form::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+fn sched_field_cmp(a : (String, form::Json), b : (String, form::Json)) -> Int {
+  sched_core::str_cmp(a.0, b.0)
+}
+
+/// A policy as the stations keep it: its normalized JSON (keys ordered) and that JSON's SHA-256 hex, or None where
+/// `sched_core` refuses it (`scheduling_policy.pion` `canonical_policy`).
+fn sched_canonical(policy : form::Json) -> Option[(form::Json, String, String)] {
+  match sched_core::jget(sched_core::validate_policy_json(policy), "policy") {
+    Some(normalized) => {
+      let ordered = sched_keys_ordered(normalized)
+      let text = form::json_stringify(ordered)
+      Some((ordered, text, crypto::sha256_hex(text.to_bytes())))
+    }
+    None => None
+  }
+}
+
+/// What `GET /scheduling/policy` answered (`{ok, epoch, policyHash, policy}`), checked whole: Some of the policy it
+/// keeps, None where it keeps none or what it said is not one (`scheduling_policy.pion` `sched_policy_of_wire`).
+fn sched_kept_of_wire(body : base_codec::Json) -> Option[SchedKept] {
+  let epoch = match base_codec::json_get(body, "epoch") {
+    Some(base_codec::Json::Num(n, _)) if n >= 1.0 && n <= SCHED_EPOCH_MOST && n.to_int64().to_double() == n => n.to_int64()
+    _ => return None
+  }
+  let hash = match base_codec::json_get(body, "policyHash") {
+    Some(base_codec::Json::Str(h)) if h.length() == 64 => h
+    _ => return None
+  }
+  let given = match base_codec::json_get(body, "policy") {
+    Some(p) if present_obj(p) => codec_to_form(p)
+    _ => return None
+  }
+  match sched_canonical(given) {
+    Some((policy, text, sum)) if sum == hash && text.to_bytes().length() <= SCHED_POLICY_CANONICAL_MOST => Some(SchedKept::{ epoch, hash, policy })
+    _ => None
+  }
+}
+
+fn present_obj(j : base_codec::Json) -> Bool {
+  match j {
+    base_codec::Json::Obj(_) => true
+    _ => false
+  }
+}
+
+/// The policy workspace `ws`'s automatic assignment obeys now: the one held, where its mode is `enforce`.
+fn ClientCore::sched_enforced(self : ClientCore, ws : String) -> Option[form::Json] {
+  match self.choose.sched.get(ws) {
+    Some(k) if sched_core::jstr(k.policy, "mode", "enforce") == "enforce" => Some(k.policy)
+    _ => None
+  }
+}
+
+/// The new chat page of `ws` assigns among `rows` (its allowlisted stations, `choose_allowlisted`): each not asked
+/// yet is asked for its workspace's policy, once (asked again only as its stream opens again).
+fn ClientCore::sched_policy_wanted(self : ClientCore, ws : String, rows : Array[base_codec::Json]) -> Unit {
+  for r in rows {
+    match cj_string(r, "station") {
+      Some(st) if choose_scope_of(st) == ws && !self.choose.sched_asked.contains(st) => self.sched_policy_read(st)
+      _ => ()
+    }
+  }
+}
+
+/// Station `st`'s stream opened again: read again where its policy was asked of it before (what changed while it was
+/// away was told to no one).
+fn ClientCore::sched_stream_opened(self : ClientCore, st : String) -> Unit {
+  if self.choose.sched_asked.contains(st) {
+    self.sched_policy_read(st)
+  }
+}
+
+/// A `schedulingPolicy` event (`{workspace, epoch, policyHash}`) from station `st`: read it of `st` where it stands
+/// over what is held.
+fn ClientCore::sched_policy_told(self : ClientCore, st : String, data : base_codec::Json) -> Unit {
+  let ws = choose_scope_of(st)
+  if j_str(data, "workspace") != ws {
+    return
+  }
+  let epoch = match base_codec::json_get(data, "epoch") {
+    Some(base_codec::Json::Num(n, _)) if n >= 1.0 && n <= SCHED_EPOCH_MOST && n.to_int64().to_double() == n => n.to_int64()
+    _ => return
+  }
+  if sched_newer(epoch, j_str(data, "policyHash"), self.choose.sched.get(ws)) {
+    self.sched_policy_read(st)
+  }
+}
+
+/// `GET /scheduling/policy` of station `st`, one at a time (one asked while another is out is asked once it is in).
+fn ClientCore::sched_policy_read(self : ClientCore, st : String) -> Unit {
+  match self.choose.sched_reading.get(st) {
+    Some(_) => {
+      self.choose.sched_reading.set(st, true)
+      return
+    }
+    None => ()
+  }
+  // (marked before it is sent: a transport may answer before the call returns)
+  self.choose.sched_reading.set(st, false)
+  self.choose.sched_asked.set(st, true)
+  let sent = self.station_get_k(
+    st,
+    "/scheduling/policy",
+    "scheduling-policy",
+    fn(got : StationGot) -> Unit {
+      self.sched_policy_answered(st, got)
+    },
+    on_drop=fn() -> Unit { self.choose.sched_reading.remove(st) },
+  )
+  if !sent {
+    // (not readable or not mounted now: asked again as it is shown or its stream opens)
+    self.choose.sched_reading.remove(st)
+    self.choose.sched_asked.remove(st)
+  }
+}
+
+fn ClientCore::sched_policy_answered(self : ClientCore, st : String, got : StationGot) -> Unit {
+  let again = self.choose.sched_reading.get(st).unwrap_or(false)
+  self.choose.sched_reading.remove(st)
+  match got {
+    StationGot::Answered(200, body) =>
+    match sched_kept_of_wire(body) {
+      Some(k) => self.sched_policy_keep(choose_scope_of(st), k)
+      None => ()
+    }
+    // (a station from before the endpoint, or one that refused: it says nothing of the policy)
+    _ => ()
+  }
+  if again {
+    self.sched_policy_read(st)
+  }
+}
+
+/// `k`, read of a station of `ws`, held where it stands over what is: the new chat page and a model's control said
+/// again.
+fn ClientCore::sched_policy_keep(self : ClientCore, ws : String, k : SchedKept) -> Unit {
+  if !sched_newer(k.epoch, k.hash, self.choose.sched.get(ws)) {
+    return
+  }
+  self.choose.sched.set(ws, k)
+  self.router.invalidate_first_reads(fn(t) { t.name == "newChat" || t.name == "pick" })
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "newChat" || t.name == "pick" })
+}

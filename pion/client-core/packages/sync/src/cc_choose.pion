@@ -44,6 +44,11 @@ struct ChooseState {
   next : Map[String, ChooseNext]
   auto_recent : Map[String, String]
   auto_shown : Map[String, String]
+  /// Each workspace's scheduling policy as its stations keep it (`cc_sched_policy.pion`), the stations it was asked of
+  /// and those asked now (true: asked again meanwhile).
+  sched : Map[String, SchedKept]
+  sched_asked : Map[String, Bool]
+  sched_reading : Map[String, Bool]
   /// The profiles asked to be checked this run (`profile.check`), by `<station>\u{1}<id>` (`choose-calls.ts` `checked`).
   checked : Map[String, Bool]
   /// The models each station runs for a workspace's chats as last made (`models.ts` `servingIn` / `stationModels`), by
@@ -96,6 +101,9 @@ fn ChooseState::new() -> ChooseState {
     next: Map::new(),
     auto_recent: Map::new(),
     auto_shown: Map::new(),
+    sched: Map::new(),
+    sched_asked: Map::new(),
+    sched_reading: Map::new(),
     checked: Map::new(),
     models_made: Map::new(),
     models_runs: 0,
@@ -129,6 +137,9 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.next.clear()
   self.auto_recent.clear()
   self.auto_shown.clear()
+  self.sched.clear()
+  self.sched_asked.clear()
+  self.sched_reading.clear()
   self.checked.clear()
   self.models_made.clear()
   self.touched = true
@@ -181,6 +192,9 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
+  self.sched.remove(ws)
+  maps_drop(choose_keys_where(self.sched_asked, of_ws), fn(k : String) -> Unit { self.sched_asked.remove(k) })
+  maps_drop(choose_keys_where(self.sched_reading, of_ws), fn(k : String) -> Unit { self.sched_reading.remove(k) })
   self.touched = true
 }
 

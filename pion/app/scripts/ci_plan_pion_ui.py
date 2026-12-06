@@ -81,14 +81,14 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host"] = True
             out["host_win"] = True
             out["ui_win"] = True
-        elif p.startswith(("pion/client-core/", "pion/base/", "pion/rules/")):
+        elif p.startswith(("pion/client-core/", "pion/base/", "pion/rules/", "pion/sched/packages/sched_core/")):
             out["ui_check"] = True
             out["host"] = True
             out["host_win"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
         elif p.startswith("pion/sched/"):
-            # (the scheduler's own workspace: no UI, host or contract depends on it)
+            # (the rest of the scheduler's workspace, its CLI and vectors: only the client core's tests read them)
             out["client_core_test"] = True
         elif p.startswith("client/hermes-host/"):
             out["ui_check"] = True

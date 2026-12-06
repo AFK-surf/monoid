@@ -114,7 +114,8 @@ fn ClientCore::choose_keep_choice(self : ClientCore, scope_ws : String, id : Str
 }
 
 /// `#pickBest`: the least busy station of `pool` (`station-busy.ts`) that runs `pm` (any, where none), held while
-/// another is not a step and a half less busy, the one just used last among equals.
+/// another is not a step and a half less busy, the one just used last among equals; where the workspace's scheduling
+/// policy is enforced, the one it places the chat on of them (none where it refuses each: `cc_choose_sched.pion`).
 fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json]) -> Option[base_codec::Json] {
   let list : Array[base_codec::Json] = []
   for i in 0..<pool.length() {
@@ -130,8 +131,22 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
       list.push(pool[i])
     }
   }
+  // (the workspace's scheduling policy asked of them where it was not; one held in `enforce` mode places the chat)
+  self.sched_policy_wanted(scope_ws, pool)
   if list.length() == 0 {
     return None
+  }
+  match self.choose_pick_sched(list, scope_ws, pm) {
+    SchedPick::Picked(id) => {
+      for r in list {
+        if cj_string(r, "id") == Some(id) {
+          self.choose.auto_shown.set(scope_ws, id)
+          return Some(r)
+        }
+      }
+    }
+    SchedPick::Refused => return None
+    SchedPick::Legacy => ()
   }
   let recent = self.choose.auto_recent.get(scope_ws)
   let shown = self.choose.auto_shown.get(scope_ws)

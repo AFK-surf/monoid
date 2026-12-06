@@ -953,6 +953,7 @@ fn is_memory_event(name : String) -> Bool {
   name == "job-log" ||
   name == "stationMarks" ||
   name == "billed-fallback" ||
+  name == "schedulingPolicy" ||
   is_vault_event(name)
 }
 

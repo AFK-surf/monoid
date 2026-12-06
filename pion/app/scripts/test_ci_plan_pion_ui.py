@@ -61,9 +61,16 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(res, {k: False for k in ALL_KEYS})
 
     def test_sched_runs_client_core_test_alone(self) -> None:
-        for p in ("pion/sched/packages/sched_core/src/decide.pion", "pion/sched/vectors/conformance.json"):
+        for p in ("pion/sched/packages/sched_cli/src/main.pion", "pion/sched/vectors/conformance.json"):
             res = plan_paths([p])
             self.assertEqual(res, {k: k == "client_core_test" for k in ALL_KEYS})
+
+    def test_sched_core_runs_what_client_core_does(self) -> None:
+        # (the client core's automatic assignment links sched_core: every build of the core does)
+        self.assertEqual(
+            plan_paths(["pion/sched/packages/sched_core/src/decide.pion"]),
+            plan_paths(["pion/client-core/packages/sync/src/client.pion"]),
+        )
 
     def test_client_core_skips_ui_suites_and_ui_win(self) -> None:
         for p in (

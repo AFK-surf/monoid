@@ -137,6 +137,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
             client/hermes-host
             bin/stillfail.ps1
 
@@ -474,6 +475,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -642,6 +644,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -846,6 +849,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -991,6 +995,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1163,6 +1168,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1302,6 +1308,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1439,6 +1446,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1590,6 +1598,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1752,6 +1761,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1904,6 +1914,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2187,6 +2198,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -2589,6 +2601,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -2908,6 +2921,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -3308,7 +3322,7 @@ jobs:
           test_root="$RUNNER_TEMP/client-core-tests"
           mkdir -p "$test_root/pion"
           trap 'rm -rf "$test_root"' EXIT
-          cp -a pion/{base,client-core,rules} "$test_root/pion/"
+          cp -a pion/{base,client-core,rules,sched} "$test_root/pion/"
           awk '
             { print }
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }

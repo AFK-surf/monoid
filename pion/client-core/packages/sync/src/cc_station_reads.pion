@@ -328,6 +328,8 @@ fn ClientCore::station_stream_opened(
   self.machine_logins_stream_opened(st)
   self.rigs_devices_stream_opened(st)
   self.station_choices_opened(st)
+  // (its workspace's scheduling policy, where it was asked of it: what changed while it was away was told no one)
+  self.sched_stream_opened(st)
   // (each Slack connect's app, behind everything else: `#slackConnects`)
   self.slack_apps_again(st)
   // (its use followed again where shown, and what moves to another read again where shown: `#linkChange`)
@@ -415,6 +417,9 @@ fn ClientCore::station_stream_opened(
 pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : base_codec::Json) -> Unit {
   if name == "stationMarks" && j_str(data, "workspace") == choose_scope_of(st) {
     self.read_station_marks(st)
+  } else if name == "schedulingPolicy" {
+    // (the workspace's scheduling policy changed: `cc_sched_policy.pion`)
+    self.sched_policy_told(st, data)
   } else if name == "overview-pace" {
     self.read_profile_pace_if_shown(st)
   } else if name == "usage" {
