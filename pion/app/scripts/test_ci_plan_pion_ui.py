@@ -190,6 +190,22 @@ class PlanPionUiTest(unittest.TestCase):
             },
         )
 
+    def test_android_only_paths_run_host_gate_without_ui_or_windows(self) -> None:
+        for p in (
+            "pion/app/android/apk.lock",
+            "pion/app/android/apk.json",
+            "pion/app/android/app/src/main/java/dev/mbui/CoreHost.java",
+            "pion/app/android/app/src/main/AndroidManifest.xml",
+        ):
+            res = plan_paths([p])
+            self.assertEqual(res, {k: (k == "host") for k in ALL_KEYS}, msg=p)
+
+        res_script = plan_paths(["pion/app/scripts/check-android-java.py"])
+        self.assertEqual(res_script, {k: (k in ("ui_check", "host")) for k in ALL_KEYS})
+
+        res_test = plan_paths(["pion/app/scripts/test_check_android_java.py"])
+        self.assertEqual(res_test, {k: (k == "ui_check") for k in ALL_KEYS})
+
     def test_win_warm_and_ps1(self) -> None:
         res_ps1 = plan_paths(["bin/stillfail.ps1"])
         self.assertEqual(res_ps1, {k: (k == "ui_check") for k in ALL_KEYS})
