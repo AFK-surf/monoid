@@ -179,7 +179,7 @@ fn ClientCore::station_send_k(
     (tr.request_k)(method, path, headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
       if stands {
-        match ex {
+        match station_http_outcome(ex) {
           effect::Exit::Succeeded(reply) => {
             let said = if reply.body.length() == 0 {
               base_codec::json_obj([])

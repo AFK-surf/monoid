@@ -301,10 +301,24 @@ fn report_crash_pending() -> Unit {
     core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("watchdog_hang")), ("message", mbt_compat::MbtJson::String("detected_on_launch"))])))
   }
   if (mask & 4) != 0 {
-    core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("memory_runaway")), ("message", mbt_compat::MbtJson::String("detected_on_launch"))])))
+    let detail = host_detail("memory_runaway")
+    let msg = if detail != "" { detail } else { "detected_on_launch" }
+    core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("memory_runaway")), ("message", mbt_compat::MbtJson::String(msg))])))
   }
   if (mask & 8) != 0 {
     core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("metric_hang")), ("message", mbt_compat::MbtJson::String("detected_on_launch"))])))
+  }
+}
+
+///|
+/// Mirrors a completed in-process native `memory_runaway` breakdown to Cloud Trace without waiting for the next launch.
+fn report_memory_runaway_live() -> Unit {
+  if !reporting_allowed() {
+    return
+  }
+  let detail = host_detail("memory_runaway_live")
+  if detail != "" {
+    core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("memory_runaway")), ("message", mbt_compat::MbtJson::String(detail))])))
   }
 }
 
@@ -440,6 +454,7 @@ fn reports_start() -> Unit {
   }))
   ui::hang_summary_told(Some(fn(s) {
     report_bar_tick()
+    report_memory_runaway_live()
     let peak_ms = max_hang_ms.v
     max_hang_ms.v = 0.0
     let (held, unsent, unsent_by) = hang_gate.flush()

@@ -174,7 +174,7 @@ fn Mesh::hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = fals
   }
   opening.dials += 1
   opening.hedge = Some(
-    self.fibers.fork_named("mesh hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.fork_place_dial(place, "mesh hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       let sp = self.span("mesh.hedge", place.peer)
       let own = sp.own_fn
       let fail = sp.fail_fn

@@ -262,13 +262,37 @@ case "$PLATFORM" in
       fi
       put_js "$INVAR_WEB_DIR/$f" "$OUT/$f"
     done
-    for f in pion_mbcore_bridge.mjs stillfail_web.mjs app.js; do
+    for f in pion_mbcore_bridge.mjs stillfail_web.mjs pdf_provider.mjs pdf_worker.mjs app.js; do
       put_js "$APP_DIR/web/$f" "$OUT/$f"
     done
+    PDF_WASM_SRC=""
+    if [ -n "${PDF_WASM_DIR:-}" ] && [ -f "$PDF_WASM_DIR/pdf-worker.wasm" ]; then
+      PDF_WASM_SRC="$PDF_WASM_DIR/pdf-worker.wasm"
+    elif [ "${STILLFAIL_NO_PDF_WASM:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
+      if PDF_FETCHED="$(node "$REPO_ROOT/scripts/native.ts" fetch pdf-wasm wasm32)" && [ -f "$PDF_FETCHED/pdf-worker.wasm" ]; then
+        PDF_WASM_SRC="$PDF_FETCHED/pdf-worker.wasm"
+      fi
+    fi
+    if [ -z "$PDF_WASM_SRC" ] && [ -f "$REPO_ROOT/out/pdf-wasm/pdf-worker.wasm" ]; then
+      PDF_WASM_SRC="$REPO_ROOT/out/pdf-wasm/pdf-worker.wasm"
+    fi
+    if [ -n "$PDF_WASM_SRC" ]; then
+      cp -f "$PDF_WASM_SRC" "$OUT/pdf-worker.wasm"
+      chmod u+w "$OUT/pdf-worker.wasm"
+    else
+      case " $BUILD_MODE " in
+        *" --release "*)
+          if [ "${STILLFAIL_NO_PDF_WASM:-0}" != "1" ]; then
+            echo "build-stillfail.sh: pdf-worker.wasm not found for release web build (run client/pdf-wasm/build.sh or set PDF_WASM_DIR; STILLFAIL_NO_PDF_WASM=1 skips it)" >&2
+            exit 1
+          fi
+          ;;
+      esac
+    fi
     cp -f "$APP_DIR/web/index.html" "$OUT/index.html"
     JS_HOW="as is"
     [ -z "$ESBUILD_BIN" ] || JS_HOW="minified"
-    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/app.js/index.html; JS $JS_HOW)"
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
     ;;
 
   *)

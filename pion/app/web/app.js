@@ -5,6 +5,12 @@
   const at = new URL("stillfail_web.mjs", here);
   at.search = new URL(here).search;
   import(at.href)
-    .then((m) => m.bootStillfail({ wasmUrl: new URL("stillfail_web.wasm" + at.search, here) }))
+    .then((m) =>
+      m.bootStillfail({
+        wasmUrl: new URL("stillfail_web.wasm" + at.search, here),
+        pdfWorkerUrl: new URL("pdf_worker.mjs" + at.search, here),
+        pdfWasmUrl: new URL("pdf-worker.wasm" + at.search, here),
+      }),
+    )
     .catch((e) => console.error("still.fail (Pion):", e));
 })();

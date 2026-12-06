@@ -224,25 +224,84 @@ fn stage_note_node(parent : view::View, words : () -> String) -> Unit {
 /// apart; under 640, 60 down, 12 round them and between them; on white, raised, a page not drawn yet its shape on the
 /// neutral grey. One that cannot be opened, said so.
 fn pdf_stage_node(parent : view::View, src : Source, vw : Viewer, width : () -> Double) -> Unit {
-  let pdf = match vw.pdf {
-    Some(p) => p
-    Option::None =>
-    match vw.bytes.untracked() {
-      Some(b) => {
-        let p = ui::Pdf::open(b)
-        vw.pdf = Some(p)
-        ui::log("preview: \{vw.name}: a PDF of \{p.pages} pages")
-        p
+  let retry = signals::signal(0)
+  parent.pick(at_once=true, fn() {
+    let rev = retry.get()
+    let pdf = match vw.pdf {
+      Some(p) => p
+      Option::None =>
+      match vw.bytes.untracked() {
+        Some(b) => {
+          let p = ui::Pdf::open(b)
+          vw.pdf = Some(p)
+          p
+        }
+        Option::None => return (rev, -2)
       }
-      Option::None => return
     }
-  }
-  if pdf.pages < 0 {
-    stage_note_node(parent, fn() {
-      pv_fill("android-chat.file.pdf.failed", [("error", if ui::platform() >= 3 { sf::t("android-chat.preview.noPdf") } else { "" })])
-    })
-    return
-  }
+    let st = match pdf.state() {
+      ui::PdfState::Loading => 0
+      ui::PdfState::Ready => if pdf.pages < 0 { -1 } else { 1 }
+      ui::PdfState::Failed => -1
+    }
+    (rev, st)
+  }, fn(v, key) {
+    let st = key.1
+    v.over(.Is(true)) |> ignore
+    if st == -2 {
+      ()
+    } else if st == 0 {
+      stage_note_node(v, fn() {
+        pv_fill("android-chat.file.loading.size", [("size", sf::file_size(vw.file.size))])
+      })
+    } else if st < 0 {
+      let unsupported = match vw.pdf {
+        Some(p) => p.unsupported()
+        Option::None => false
+      }
+      if unsupported {
+        stage_note_node(v, fn() {
+          pv_fill("android-chat.file.pdf.failed", [("error", sf::t("android-chat.preview.noPdf"))])
+        })
+      } else {
+        v.box(fn(note) {
+          note.over(.Is(true)).padding(.Is((24.0, 24.0, 24.0, 24.0))).gap(.Is(14.0)).lines_up(.Is(Some(.Middle))).lies_along(.Is(.Middle)) |> ignore
+          note.box(fn(w) {
+            w
+            .words(.By(fn() { pv_fill("android-chat.file.pdf.failed", [("error", "")]) }))
+            .words_look(.By(fn() {
+              let size = sf::theme().t.body
+              view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+            }))
+            .words_centered(.Is(true))
+            .ink(.By(fn() { sf::theme().p.muted }))
+            |> ignore
+          }) |> ignore
+          sf::button_node(note, fn() { sf::t("common.retry") }, fn() {
+            match vw.pdf {
+              Some(p) => {
+                p.close()
+                vw.pdf = Option::None
+              }
+              Option::None => ()
+            }
+            retry.set(retry.untracked() + 1)
+          })
+        }) |> ignore
+      }
+    } else {
+      match vw.pdf {
+        Some(pdf) => {
+          ui::log("preview: \{vw.name}: a PDF of \{pdf.pages} pages")
+          pdf_stage_ready(v, src, vw, pdf, width)
+        }
+        Option::None => ()
+      }
+    }
+  })
+}
+
+fn pdf_stage_ready(parent : view::View, src : Source, vw : Viewer, pdf : ui::Pdf, width : () -> Double) -> Unit {
   let small = fn() { width() <= sf::viewer_small_w }
   // (the notes at the side where the stage is wide enough: the pages narrowed and moved over for them)
   let m = vw.pdf_marks
