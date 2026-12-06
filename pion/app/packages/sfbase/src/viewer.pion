@@ -2098,8 +2098,9 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
 
 ///|
 /// What a read of it whole that failed with `e` leaves: one too big whose station makes no preview of it told of as
-/// before (`no_preview`, Viewer::big_previewed); the image itself not come in its preview's place, the preview shown
-/// still and said so, 查看原图 offered again (Viewer::whole_offered); else the failure, where it is shown.
+/// before (`no_preview`, Viewer::big_previewed); a big image itself not come in its preview's place, the preview shown
+/// still with no failure on it, said in a toast, 查看原图 offered again (Viewer::whole_offered) and what asked for it
+/// (to save, share, copy) let go of; else the failure, where it is shown.
 fn Viewer::read_failed(self : Viewer, e : mbt_compat::MbtJson) -> Unit {
   let said = match settings::text(Some(e), "message") {
     "" => e.stringify()
@@ -2108,12 +2109,19 @@ fn Viewer::read_failed(self : Viewer, e : mbt_compat::MbtJson) -> Unit {
   signals::start_batch()
   if settings::text(Some(e), "code") == "no_preview" && self.big_previewed() {
     self.no_preview.set(true)
+  } else if self.previewed.untracked() && self.bytes.untracked() is Some(_) && self.big_previewed() {
+    // (nothing of what was asked of the image itself done: asked again only as it is asked again)
+    self.whole_wanted.set(false)
+    self.asked = false
+    self.save_after = false
+    self.share_after = false
+    self.copy_after = false
+    self.install_after = false
+    self.marks_after = Option::None
+    self.asked_told.set(self.asked_told.untracked() + 1)
+    toast_later(said)
   } else {
     self.error.set(Some(said))
-    if self.previewed.untracked() && self.bytes.untracked() is Some(_) && self.big_previewed() {
-      self.whole_wanted.set(false)
-      toast_later(said)
-    }
   }
   signals::end_batch()
 }

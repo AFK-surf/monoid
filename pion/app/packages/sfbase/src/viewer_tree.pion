@@ -85,12 +85,14 @@ pub fn Viewer::markable(self : Viewer) -> Bool {
 pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double)) -> Unit {
   // (at once: it comes and goes with the viewer's own flight and fade, so the layer has no way of its own; let go as the
   // viewer leaving is, it would set out on one long after anything shows of it)
+  // (made again as its station says it makes no preview of it: told of in its picture's place, Viewer::big_previewed)
   v.pick(at_once=true, fn() {
     match tree_viewer() {
-      Some(vw) => vw.serial
-      Option::None => 0
+      Some(vw) => (vw.serial, vw.no_preview.get())
+      Option::None => (0, false)
     }
-  }, fn(n, serial) {
+  }, fn(n, key) {
+    let serial = key.0
     match tree_viewer() {
       // (over the pages, the whole of the room it is given: not one more of what is laid out after them)
       // (over the pages, the whole of the room it is given: not one more of what is laid out after them)

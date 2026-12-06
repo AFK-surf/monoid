@@ -174,7 +174,7 @@ fn refusal(code : String) -> mbt_compat::MbtJson {
 ///|
 test "viewer preview: an image past big_file its station makes no preview of: its preview alone asked, then told of as before; nothing of the image itself read unasked" {
   let only : Array[Bool] = []
-  let (_, asked, v) = preview_opened(sfbase::big_file * 2.0, true, refuse=fn(preview, preview_only) {
+  let (t, asked, v) = preview_opened(sfbase::big_file * 2.0, true, refuse=fn(preview, preview_only) {
     only.push(preview_only)
     if preview { Some(refusal("no_preview")) } else { Option::None }
   })
@@ -183,6 +183,9 @@ test "viewer preview: an image past big_file its station makes no preview of: it
   }
   if !(v.told_of() && !v.markable() && v.bytes.get() is Option::None && v.error.get() is Option::None) {
     panic("told of as before, nothing read")
+  }
+  if t.find(sfbase::pv("android-chat.file.tooBigToShow")) is Option::None || t.find("下载") is Option::None {
+    panic("its card drawn: too big to show here, 下载")
   }
 }
 
@@ -195,8 +198,8 @@ test "viewer preview: 查看原图 failing: its preview shown still, a preview s
   let words = sfbase::whole_words(v.file.size)
   t.click(view::Role::Button, label=words)
   t.run_for(ui::move_most_ms)
-  if !(asked == [true, false] && v.previewed.get() && v.bytes.get() is Some(_)) {
-    panic("failed: the preview shown still, a preview: \{asked.length()} reads")
+  if !(asked == [true, false] && v.previewed.get() && v.bytes.get() is Some(_) && v.error.get() is Option::None) {
+    panic("failed: the preview shown still, a preview, no failure on it: \{asked.length()} reads")
   }
   if !(v.whole_offered() && t.find(words) is Some(_)) {
     panic("查看原图 offered again")

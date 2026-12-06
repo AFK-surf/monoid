@@ -1573,6 +1573,7 @@ fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   to.sniffed.set(self.sniffed.untracked())
   to.previewed.set(self.previewed.untracked())
   to.whole_wanted.set(self.whole_wanted.untracked())
+  to.no_preview.set(self.no_preview.untracked())
   to.got.set(self.got.untracked())
   to.error.set(self.error.untracked())
   to.asked = self.asked
