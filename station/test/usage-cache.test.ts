@@ -785,3 +785,93 @@ test("calls of one time come in id order however they were written", () => {
   assert.equal(ids.length, 2_048);
   same(d, calls, "one time, written backwards");
 });
+
+test("the reader's builder handles NULL fields, multi-bucket switching, and concurrent WAL writes without losing calls", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { MbProcess, pionBinary } = await import("../src/read/mb-reader.ts");
+  const binary = pionBinary();
+  assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
+  const dir = mkdtempSync(join(tmpdir(), "usage-cache-wal-"));
+  const NOW = 400 * 3_600_000;
+  const mbPath = join(dir, "mb.db");
+  const tsPath = join(dir, "ts.db");
+  const seed = (path: string) => {
+    const d = db(path);
+    d.exec("PRAGMA journal_mode = WAL");
+    d.prepare("INSERT INTO sessions (key, ws) VALUES ('s0', NULL), ('s1', 'wa'), ('s2', 'wb')").run();
+    installUsageCache(d, NOW);
+    const ins = d.prepare(
+      "INSERT INTO usage (id, at, session, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, context, calls) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 1, ?, ?)",
+    );
+    d.exec("BEGIN IMMEDIATE");
+    // Prev calls before keptFrom(NOW) to verify prev_at + prev_read carry-over
+    const prevAt = keptFrom(NOW) * QUARTER_MS - 60_000;
+    ins.run("prev-0", prevAt, "s0", "p1", "claude", "anthropic/claude-opus-5.5", 0, 10, 0, 40_000, 0, 40_000, 1);
+    ins.run("prev-null", prevAt, "s1", null, "claude", null, 0, 10, 0, 0, 0, null, 1);
+    const models = ["claude-opus-5-5", "anthropic/claude-opus-5.5", "us.anthropic.claude-opus-5-5-v1:0", "gpt-6.2-sol", null];
+    const profiles = ["p1", "p2", null];
+    for (let i = 0; i < 3_000; i++) {
+      const s = `s${i % 3}`;
+      const at = keptFrom(NOW) * QUARTER_MS + Math.floor(i / 5) * 60_000 + (i % 5);
+      const model = models[i % models.length]!;
+      const profile = profiles[i % profiles.length]!;
+      const runtime = i % 7 === 0 ? "agy" : "claude";
+      const fast = i % 11 === 0 ? 1 : 0;
+      const ctx = i % 13 === 0 ? null : 20_000 + (i % 9) * 5_000;
+      ins.run(`c${String(i).padStart(4, "0")}`, at, s, profile, runtime, model, fast, 100, i % 4 === 0 ? 0 : 20_000, 500, i % 17 === 0 ? 200 : 0, ctx, 1 + (i % 2));
+    }
+    d.exec("COMMIT");
+    return d;
+  };
+  const ts = seed(tsPath);
+  const mb = seed(mbPath);
+  const writer = new DatabaseSync(mbPath, { timeout: 5_000 });
+  const builder = new MbProcess(binary!, ["--builder", "usage-cache", "--db", mbPath]);
+  try {
+    const stepOnce = () => new Promise<{ done: boolean; error?: string }>((resolve) => {
+      builder.once("message", resolve);
+      builder.postMessage({ now: NOW });
+    });
+    const inFlight = stepOnce();
+    // Issue concurrent WAL writes on a second connection while the builder is stepping
+    const concurrent: Call[] = [];
+    for (let j = 0; j < 20; j++) {
+      const c = call({
+        id: `conc-${j}`,
+        at: NOW - 30_000 + j * 1_000,
+        session: `s${j % 3}`,
+        profile: j % 2 === 0 ? "p1" : "p2",
+        model: "claude-opus-5-5",
+        context: 45_000 + j * 100,
+        cache_read: 40_000,
+        cache_write: 5_000,
+      });
+      concurrent.push(c);
+      writer.exec("BEGIN IMMEDIATE");
+      put(writer, c);
+      writer.exec("COMMIT");
+      put(ts, c);
+    }
+    const first = await inFlight;
+    assert.equal(first.error, undefined);
+    // Drain any dirty sessions marked after the first step's snapshot
+    for (let n = 0; n < 20; n++) {
+      const dirty = (mb.prepare("SELECT COUNT(*) AS n FROM usage_cache_dirty").get() as { n: number }).n;
+      if (dirty === 0) break;
+      const next = await stepOnce();
+      assert.equal(next.error, undefined);
+    }
+    for (;;) if (usageCacheStep(ts, NOW).done) break;
+    assert.equal((mb.prepare("SELECT COUNT(*) AS n FROM usage_cache_dirty").get() as { n: number }).n, 0, "no dirty sessions left");
+    assert.equal(rows15m(mb), rows15m(ts), "Pion short-lock builder matches TS reference including concurrent WAL writes");
+    assert.equal(read(mb, Math.ceil(keptFrom(NOW) / 4)), read(ts, Math.ceil(keptFrom(NOW) / 4)), "reads match");
+  } finally {
+    await builder.terminate();
+    writer.close();
+    ts.close();
+    mb.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
