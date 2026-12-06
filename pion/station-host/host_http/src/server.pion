@@ -168,15 +168,20 @@ fn Server::has_status_watchers(self : Server) -> Bool {
   false
 }
 
-fn Server::flush_status_watch(self : Server, w : World, status : () -> String) -> Unit {
-  self.status_dirty = false
-  if !self.has_status_watchers() { return }
+fn stage_status_watch(clients : Map[Int, Client], last_status_sent : String, status : () -> String) -> Option[String] {
+  let mut has_watcher = false
+  for fd in clients.keys() {
+    if clients[fd].status_watch {
+      has_watcher = true
+      break
+    }
+  }
+  if !has_watcher { return None }
   let text = status()
-  if text == self.last_status_sent { return }
-  self.last_status_sent = text
+  if text == last_status_sent { return None }
   let line = text + "\n"
-  for fd in self.clients.keys() {
-    let c = self.clients[fd]
+  for fd in clients.keys() {
+    let c = clients[fd]
     if c.status_watch {
       if c.response == "" {
         c.response = line
@@ -184,7 +189,21 @@ fn Server::flush_status_watch(self : Server, w : World, status : () -> String) -
       } else {
         c.next_status = line
       }
-      self.update(w, fd, c)
+    }
+  }
+  Some(text)
+}
+
+fn Server::flush_status_watch(self : Server, w : World, status : () -> String) -> Unit {
+  self.status_dirty = false
+  match stage_status_watch(self.clients, self.last_status_sent, status) {
+    None => ()
+    Some(text) => {
+      self.last_status_sent = text
+      for fd in self.clients.keys() {
+        let c = self.clients[fd]
+        if c.status_watch { self.update(w, fd, c) }
+      }
     }
   }
 }

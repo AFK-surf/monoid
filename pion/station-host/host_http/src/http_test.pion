@@ -100,3 +100,41 @@ test "a reply given while a Later handler runs is written at once, never through
   debug_assert(kept[0].send(Reply::{status:200,body:"done"}), "told the actor")
   match answers.try_recv() { Ok(Some(a)) => debug_assert(a.client == 10 && a.serial == 11L && a.reply.body == "done", "through answers"); _ => debug_assert(false, "sent") }
 }
+
+test "status watch staging suppresses unchanged frames and coalesces slow-reader updates" {
+  let clients : Map[Int, Client] = Map::new()
+  let other = held_client(1)
+  clients.set(1, other)
+  let mut calls = 0
+  let no_watcher = stage_status_watch(clients, "{\"busy\":0}", fn() -> String { calls = calls + 1; "{\"busy\":1}" })
+  debug_assert(no_watcher.is_none() && calls == 0, "status() is not polled with no watchers")
+
+  let watcher = held_client(2)
+  watcher.status_watch = true
+  clients.set(2, watcher)
+
+  let mut last = "{\"busy\":0}"
+  let same = stage_status_watch(clients, last, fn() -> String { calls = calls + 1; "{\"busy\":0}" })
+  debug_assert(same.is_none() && calls == 1, "unchanged snapshot is suppressed")
+  debug_assert(watcher.response == "" && watcher.next_status == "", "no frame queued on duplicate")
+
+  let busy1 = stage_status_watch(clients, last, fn() -> String { calls = calls + 1; "{\"busy\":1}" })
+  debug_assert(busy1 == Some("{\"busy\":1}") && calls == 2, "changed snapshot is staged")
+  last = busy1.unwrap_or(last)
+  debug_assert(watcher.response == "{\"busy\":1}\n" && watcher.next_status == "", "queued into response")
+  debug_assert(other.response == "" && other.next_status == "", "non-watcher untouched")
+
+  let dup_while_inflight = stage_status_watch(clients, last, fn() -> String { calls = calls + 1; "{\"busy\":1}" })
+  debug_assert(dup_while_inflight.is_none() && calls == 3, "duplicate while in-flight suppressed")
+  debug_assert(watcher.next_status == "", "next_status stays empty on duplicate")
+
+  let busy2 = stage_status_watch(clients, last, fn() -> String { calls = calls + 1; "{\"busy\":2}" })
+  debug_assert(busy2 == Some("{\"busy\":2}"), "second change staged into next_status")
+  last = busy2.unwrap_or(last)
+  debug_assert(watcher.response == "{\"busy\":1}\n" && watcher.next_status == "{\"busy\":2}\n", "slow reader holds latest pending frame")
+
+  let busy0 = stage_status_watch(clients, last, fn() -> String { calls = calls + 1; "{\"busy\":0}" })
+  debug_assert(busy0 == Some("{\"busy\":0}"), "third change coalesces over stale next_status")
+  debug_assert(watcher.response == "{\"busy\":1}\n" && watcher.next_status == "{\"busy\":0}\n", "coalesced to latest")
+  debug_assert(other.response == "" && other.next_status == "", "non-watcher still untouched")
+}
