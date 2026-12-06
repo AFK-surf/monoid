@@ -4299,7 +4299,7 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
         ]),
         base_codec::json_obj([
           ("id", base_codec::json_str("c-arch-1")),
-          ("archived", base_codec::json_int(1)),
+          ("archived", base_codec::json_obj([("at", base_codec::json_int64(3000L)), ("by", base_codec::json_str("manual"))])),
           ("title", base_codec::json_str("Archived Sprint")),
           ("thread", base_codec::json_int(21)),
           ("lastActive", base_codec::json_int64(3000.to_int64())),
