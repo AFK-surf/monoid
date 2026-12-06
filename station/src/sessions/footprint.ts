@@ -264,8 +264,6 @@ function parseMeasureMessage(raw: unknown): ParsedMeasure {
 
 /// How long an idle `--builder footprint --keep-open` process is kept before being let go.
 export const FOOTPRINT_IDLE_MS = 30_000;
-/// Maximum stdout JSON line length accepted from a footprint worker (64 MiB covers 500k-entry rebuild lists).
-export const FOOTPRINT_MAX_LINE_BYTES = 64 * 1024 * 1024;
 
 type Worker = {
   child: MbProcess;
@@ -292,7 +290,7 @@ export class FootprintProgram {
   readonly #binary: (() => string) | null;
   readonly #after: (ms: number, f: () => void) => () => void;
   readonly #idleMs: number;
-  readonly #maxLineBytes: number;
+  readonly #maxLineBytes: number | undefined;
   #idle: IdleWorker | null = null;
   readonly #active = new Set<ActiveHandle>();
   readonly #liveWorkers = new Set<Worker>();
@@ -311,7 +309,7 @@ export class FootprintProgram {
       : (options.binary ?? null);
     this.#after = options.after ?? wall.after;
     this.#idleMs = options.idleMs ?? FOOTPRINT_IDLE_MS;
-    this.#maxLineBytes = options.maxLineBytes ?? FOOTPRINT_MAX_LINE_BYTES;
+    this.#maxLineBytes = options.maxLineBytes;
   }
 
   /// Whether any footprint worker (active or idle) is currently running.

@@ -111,7 +111,7 @@ export interface ReaderLike {
 /// never decoded or unescaped here. A line is ended by its `\n` alone (readline also took U+2028 and U+2029 for ends).
 export type SaidOptions = {
   /// Strict JSON-line mode: never interpret `{ bytes: N }` as a binary-body frame header, reject empty or
-  /// non-JSON lines, and bound buffered line length to `maxLineBytes` (calling `onMalformed` instead of skipping).
+  /// non-JSON lines, and optionally cap line length via `maxLineBytes` (calling `onMalformed` instead of skipping).
   jsonLinesOnly?: boolean;
   maxLineBytes?: number;
   onMalformed?: (error: Error) => void;
@@ -131,7 +131,7 @@ export class Said {
   constructor(tell: (said: unknown) => void, options: SaidOptions = {}) {
     this.#tell = tell;
     this.#jsonLinesOnly = options.jsonLinesOnly === true;
-    this.#maxLineBytes = options.maxLineBytes ?? 64 * 1024 * 1024;
+    this.#maxLineBytes = options.maxLineBytes ?? Infinity;
     this.#onMalformed = options.onMalformed;
   }
 

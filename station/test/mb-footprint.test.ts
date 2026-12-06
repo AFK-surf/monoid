@@ -371,16 +371,14 @@ test("FootprintProgram handles direct-spawn ENOENT racing with abort or close() 
     const m2 = p2.measure(dir, { finding: false, strict: false }, MEASURE_ROOM);
     const closing = p2.close();
     await assert.rejects(m2, /station stopping|ENOENT/);
+    // Both close() calls deterministically settle only after the async ENOENT 'error' event ran (pid === null).
     await closing;
-
-    // Drain event loop ticks so any delayed 'error' event would have surfaced as uncaughtException if unhandled.
-    await new Promise((r) => setTimeout(r, 30));
   } finally {
     (platform as { backgrounded: typeof platform.backgrounded }).backgrounded = origBackgrounded;
   }
 });
 
-test("FootprintProgram rejects and kills persistent workers on malformed non-JSON, binary-header lookalike, or oversized lines", { skip: platform.os === "windows" ? "POSIX shell fake binary" : false }, async () => {
+test("FootprintProgram rejects and kills persistent workers on malformed non-JSON, empty, binary-header lookalike, or capped lines while accepting large valid JSON", { skip: platform.os === "windows" ? "POSIX shell fake binary" : false }, async () => {
   const dir = fresh();
   const makeHangingBadHelper = (name: string, body: string) => {
     const script = join(dir, name);
@@ -389,19 +387,29 @@ test("FootprintProgram rejects and kills persistent workers on malformed non-JSO
     return script;
   };
   const nonJson = makeHangingBadHelper("bad-nonjson.sh", `printf 'not valid json\\n'`);
+  const emptyLine = makeHangingBadHelper("bad-empty.sh", `printf '\\n'`);
   const bytesHeader = makeHangingBadHelper("bad-bytes.sh", `printf '{"bytes":999999}\\n'`);
-  const oversized = makeHangingBadHelper("bad-oversized.sh", `printf '{"size":1,"pad":"%0300d","complete":true}\\n' 0`);
+  const oversized = makeHangingBadHelper("bad-oversized.sh", `printf '{"size":1,"rebuild":[["%0300d",1]],"complete":true}\\n' 0`);
+
+  const withDeadline = <T>(promise: Promise<T>, label: string): Promise<T> => new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out waiting for ${label} rejection`)), 5_000);
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
 
   for (const [label, script, opts] of [
     ["non-JSON", nonJson, {}],
+    ["empty line", emptyLine, {}],
     ["bytes frame lookalike", bytesHeader, {}],
-    ["oversized line", oversized, { maxLineBytes: 128 }],
+    ["explicit maxLineBytes", oversized, { maxLineBytes: 128 }],
   ] as const) {
     const program = new FootprintProgram({ binary: script, ...opts });
     try {
       await assert.rejects(
-        program.measure(dir, { finding: false, strict: false }, MEASURE_ROOM),
-        /non-JSON|malformed|exceeding/,
+        withDeadline(program.measure(dir, { finding: false, strict: false }, MEASURE_ROOM), label),
+        /non-JSON|empty line|malformed|exceeding/,
         `expected immediate rejection for ${label}`,
       );
       assert.equal(program.hasIdle, false, `${label} worker must not be parked idle`);
@@ -413,6 +421,17 @@ test("FootprintProgram rejects and kills persistent workers on malformed non-JSO
       0,
       `close() must wait until killed ${label} worker exits`,
     );
+  }
+
+  // Without an explicit cap, valid large JSON responses (e.g. long rebuild path lists) are never rejected.
+  const largeOk = new FootprintProgram({ binary: oversized });
+  try {
+    const res = await withDeadline(largeOk.measure(dir, { finding: true, strict: false }, MEASURE_ROOM), "large valid JSON");
+    assert.equal(res.bytes, 1);
+    assert.equal(res.complete, true);
+    assert.equal(res.rebuild?.length, 1);
+  } finally {
+    await largeOk.close();
   }
 });
 
