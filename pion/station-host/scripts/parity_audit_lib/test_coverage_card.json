@@ -255,14 +255,18 @@
         {
           "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
           "test": "parity(card-answers-window): answers_since out-of-order times, person carrying next card, and 64-card cutoff"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/state_question_parity_test.pion",
+          "test": "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "CardPostsBuilder async handover gating, short-before-long scheduling, AbortSignal cancellation, worker respawn, and Readers chats/chatMarks batching",
-        "Cardless chat list zero card_post_* lookup count assertion"
+        "station/test/card-posts-builder.test.ts:33-83 CardPostsBuilder async handover gating, short-before-long scheduling, AbortSignal cancellation, and worker respawn",
+        "station/test/card-posts-builder.test.ts:159 Cardless chat list zero card_post_* lookup count assertion via Readers chats/chatMarks batching"
       ],
-      "notes": "answers_since returning 503 card posts pending:[...] and succeeding after card_posts_step verified; async builder orchestration remains deferred."
+      "notes": "answers_since 503 pending, multi-thread card_posts_step, and single-snapshot isolation verified; async CardPostsBuilder worker scheduling (lines 33-83) and cardless lookup count (line 159) remain partial."
     }
   ]
 }

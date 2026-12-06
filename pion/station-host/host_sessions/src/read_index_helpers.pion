@@ -151,6 +151,68 @@ pub fn enqueue_session_directory() -> Unit {
   }
 }
 
+let KEY_LATEST_THREAD_PREFIX : String = "lt:"
+
+let LATEST_THREAD_REQUESTER_SLOT : Mutex[Array[(Int, (String) -> Unit)]] = Mutex::new([])
+
+let LATEST_THREAD_REQ_SEQ : AtomicInt = AtomicInt::new(0)
+
+fn follow_latest_thread_requests(on_request : (String) -> Unit) -> () -> Unit {
+  let gen = LATEST_THREAD_REQ_SEQ.fetch_add(1) + 1
+  let slot = LATEST_THREAD_REQUESTER_SLOT.lock()
+  slot.clear()
+  slot.push((gen, on_request))
+  LATEST_THREAD_REQUESTER_SLOT.unlock()
+  fn() -> Unit {
+    let cur = LATEST_THREAD_REQUESTER_SLOT.lock()
+    if cur.length() > 0 && cur[0].0 == gen {
+      cur.clear()
+    }
+    LATEST_THREAD_REQUESTER_SLOT.unlock()
+  }
+}
+
+fn enqueue_latest_thread(session : String) -> Unit {
+  if session == "" { return }
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_LATEST_THREAD_PREFIX + session])
+    None => ()
+  }
+}
+
+fn request_latest_thread(session : String) -> Unit {
+  if session == "" { return }
+  let slot = LATEST_THREAD_REQUESTER_SLOT.lock()
+  let handler : Option[(String) -> Unit] = if slot.length() > 0 { Some(slot[0].1) } else { None }
+  LATEST_THREAD_REQUESTER_SLOT.unlock()
+  match handler {
+    Some(f) => f(session)
+    None => enqueue_latest_thread(session)
+  }
+}
+
+fn step_latest_thread(db : sql_db::Db, session : String) -> Result[Bool, builders_core::StepError] {
+  match station_store::install_latest_thread_index(db) {
+    Ok(_) => builders_requested::cc_latest_step(db, session, limit=64)
+    Err(e) => Err(builders_core::StepError::Sql(e))
+  }
+}
+
+fn is_step_busy(e : builders_core::StepError) -> Bool {
+  match e {
+    builders_core::StepError::Sql(sq) => sql_db::is_busy(sq)
+    _ => false
+  }
+}
+
+fn step_error_text(e : builders_core::StepError) -> String {
+  match e {
+    builders_core::StepError::Sql(sq) => sq.message
+    builders_core::StepError::App(m) => m
+    builders_core::StepError::Fallback => "index step fell back"
+  }
+}
+
 pub fn enqueue_session_chat(session : String) -> Unit {
   if session == "" { return }
   match active_read_index_builder() {

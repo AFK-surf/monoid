@@ -283,7 +283,9 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
     self.serial -= 1L
     let after = self.hub.heads.get(ws).unwrap_or(0L)
     self.hub_send_text(station_mesh::hub_state_sync("s" + self.serial.to_string(), ws, after, ["ways", "marks", "describe", "scope", "relays"], after == 0L))
-    self.hub_state_put(ws, "describe", self.client.key.id, self.hub_described(ws))
+    let desc = self.hub_described(ws)
+    self.hub.describes.set(ws + "\ndescribe\n" + self.client.key.id, desc)
+    self.hub_state_put(ws, "describe", self.client.key.id, desc)
     self.hub_publish_ways(ws)
     self.hub_publish_marks(ws, secs)
     self.hub_notify_dir(ws)
@@ -305,13 +307,14 @@ fn Plane::hub_state_put_tracked(
   deadline : Int64,
   ex_id : Int64,
   confirm : Option[(String, base_codec::Json, String)],
+  expected_seq~ : Option[Int64] = None,
 ) -> Option[String] {
   if !self.hub.machine.welcomed || !self.hub.announced.contains(ws) || self.hub.puts.length() >= 4096 { return None }
   self.serial -= 1L
   let id = "s" + self.serial.to_string()
   // (what the hub answers it, by its id: hub_fanout.pion `hub_finish_put`)
   self.hub.puts.set(id, HubPendingPut::{ key: ws + "\n" + kind + "\n" + key, deadline, ex_id, confirm })
-  if !self.hub_send_text_ok(station_mesh::hub_state_put(id, ws, kind, key, value, None)) {
+  if !self.hub_send_text_ok(station_mesh::hub_state_put(id, ws, kind, key, value, expected_seq)) {
     let _ = self.hub.puts.remove(id)
     return None
   }
@@ -375,6 +378,11 @@ fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now
   if h.state.length() < 4096 || h.state.contains(map_key) { h.state.set(map_key, seq) }
   let deleted = station_common::json_bool_field(item, "deleted") == Some(true)
   let value = base_codec::json_get(item, "value").unwrap_or(base_codec::json_null())
+  if kind == "describe" {
+    if deleted { let _ = h.describes.remove(map_key) }
+    else if h.describes.length() < 4096 || h.describes.contains(map_key) { h.describes.set(map_key, value) }
+    return
+  }
   if kind == "scope" || kind == "relays" {
     if deleted { let _ = h.dir_state.remove(map_key) }
     else if h.dir_state.length() < 4096 || h.dir_state.contains(map_key) { h.dir_state.set(map_key, value) }

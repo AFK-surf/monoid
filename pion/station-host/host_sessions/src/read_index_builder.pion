@@ -202,6 +202,7 @@ pub fn ReadIndexBuilder::start_with_gate(
 ) -> ReadIndexBuilder {
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
   set_active_read_index_builder(Some(b))
+  let _ = follow_latest_thread_requests(enqueue_latest_thread)
   b.enqueue_keys(startup_preenqueue_keys())
   spawn(owners, fn() -> Unit { b.run(w) })
   b
@@ -416,6 +417,7 @@ enum ReadIndexWork {
   SessionUp(String)
   Said(Int64)
   SessionChat(String)
+  LatestThread(String)
   SessionDir
   JobEnds
   WorkspaceActivity
@@ -433,6 +435,7 @@ fn work_key(work : ReadIndexWork) -> String {
     SessionUp(s) => KEY_SESSION_PREFIX + s
     Said(tid) => said_key(tid)
     SessionChat(s) => KEY_CHAT_PREFIX + s
+    LatestThread(s) => KEY_LATEST_THREAD_PREFIX + s
     SessionDir => KEY_SESSION_DIR
     JobEnds => KEY_JOB_ENDS
     WorkspaceActivity => KEY_WORKSPACE_ACTIVITY
@@ -536,30 +539,37 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
           None => {
             sq.clear()
             let mut found_chat : Option[String] = None
+            let mut found_lt : Option[String] = None
             for k in p.keys() {
               if k.starts_with(KEY_CHAT_PREFIX) {
                 found_chat = Some(k.slice(KEY_CHAT_PREFIX.length(), k.length()))
                 break
               }
+              if found_lt.is_none() && k.starts_with(KEY_LATEST_THREAD_PREFIX) {
+                found_lt = Some(k.slice(KEY_LATEST_THREAD_PREFIX.length(), k.length()))
+              }
             }
             match found_chat {
               Some(cs) => ReadIndexWork::SessionChat(cs)
-              None => if p.contains(KEY_SESSION_DIR) {
-                ReadIndexWork::SessionDir
-              } else if p.contains(KEY_JOB_ENDS) {
-                ReadIndexWork::JobEnds
-              } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
-                ReadIndexWork::WorkspaceActivity
-              } else if p.contains(KEY_AWAKE_WAITS) {
-                ReadIndexWork::AwakeWaits
-              } else if p.contains(KEY_ARCHIVE_POLICY) {
-                ReadIndexWork::ArchivePolicy
-              } else if p.contains(KEY_LEGACY_SAID) {
-                ReadIndexWork::LegacySaid
-              } else if p.contains(KEY_LEGACY_LOGIN) {
-                ReadIndexWork::LegacyLogin
-              } else {
-                ReadIndexWork::NoneWork
+              None => match found_lt {
+                Some(ls) => ReadIndexWork::LatestThread(ls)
+                None => if p.contains(KEY_SESSION_DIR) {
+                  ReadIndexWork::SessionDir
+                } else if p.contains(KEY_JOB_ENDS) {
+                  ReadIndexWork::JobEnds
+                } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
+                  ReadIndexWork::WorkspaceActivity
+                } else if p.contains(KEY_AWAKE_WAITS) {
+                  ReadIndexWork::AwakeWaits
+                } else if p.contains(KEY_ARCHIVE_POLICY) {
+                  ReadIndexWork::ArchivePolicy
+                } else if p.contains(KEY_LEGACY_SAID) {
+                  ReadIndexWork::LegacySaid
+                } else if p.contains(KEY_LEGACY_LOGIN) {
+                  ReadIndexWork::LegacyLogin
+                } else {
+                  ReadIndexWork::NoneWork
+                }
               }
             }
           }
@@ -606,21 +616,6 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
     }
     WorkspaceActivity if result.is_ok() => notify_workspace_activity_ready(self.db_path)
     _ => ()
-  }
-}
-
-fn is_step_busy(e : builders_core::StepError) -> Bool {
-  match e {
-    builders_core::StepError::Sql(sq) => sql_db::is_busy(sq)
-    _ => false
-  }
-}
-
-fn step_error_text(e : builders_core::StepError) -> String {
-  match e {
-    builders_core::StepError::Sql(sq) => sq.message
-    builders_core::StepError::App(m) => m
-    builders_core::StepError::Fallback => "index step fell back"
   }
 }
 
@@ -675,6 +670,7 @@ fn ReadIndexBuilder::run_work_with(
     }
     Said(tid) => self.step_said(db, tid, said_scans)
     SessionChat(s) => cc.names_step(db, s, existing=true, limit=64)
+    LatestThread(s) => step_latest_thread(db, s)
     SessionDir => match builders_legacy::directory_install(db) {
       Ok(_) => builders_legacy::directory_step(db, limit=64)
       Err(e) => Err(e)

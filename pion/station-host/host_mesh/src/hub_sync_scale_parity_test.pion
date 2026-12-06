@@ -270,8 +270,34 @@ test "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per 
   hub.pump(stations, now, secs)
   debug_assert(hub.in_total + hub.out_total == 0, "0 write-backs after memory+lock")
 
-  // 4) Local mirror read via `hub_dir_exchange` (give=[]) and `hub_route(HUB_PEER, ...)` costs 0 wire frames.
+  // 4) Publish all N=100 station describes and verify local mirror read (`describes.length() == N` and `s63`) costs 0 wire frames.
+  for i in 0..<n {
+    let desc = base_codec::json_obj([
+      ("version", base_codec::json_str("0.1.1")),
+      ("name", base_codec::json_str("s" + i.to_string())),
+      ("load", base_codec::json_obj([("cpu", base_codec::json_int(i))])),
+    ])
+    stations[i].hub.describes.set(ws + "\ndescribe\n" + ids[i], desc)
+    stations[i].hub_state_put(ws, "describe", ids[i], desc)
+  }
+  hub.pump(stations, now, secs)
   hub.reset_counts()
+  let mut ws_describes = 0
+  let desc_prefix = ws + "\ndescribe\n"
+  for k in stations[0].hub.describes.keys() {
+    if k.starts_with(desc_prefix) { ws_describes += 1 }
+  }
+  debug_assert(ws_describes == n, "expected N=100 mirrored describes, got " + ws_describes.to_string())
+  let s63_desc = match stations[0].hub.describes.get(desc_prefix + ids[63]) {
+    Some(v) => v
+    None => panic("missing s63 describe in local mirror")
+  }
+  debug_assert(hub_text(s63_desc, "version") == "0.1.1" && hub_text(s63_desc, "name") == "s63", "s63 describe fields match")
+  let s63_cpu = match base_codec::json_get(s63_desc, "load") {
+    Some(l) => hub_number(l, "cpu")
+    None => -1L
+  }
+  debug_assert(s63_cpu == 63L, "s63 cpu == 63")
   let read_rq = ReplyQueue::new(4)
   let read_req = base_codec::json_obj([
     ("method", base_codec::json_str("meshScopes.exchange")),
@@ -284,24 +310,20 @@ test "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per 
   let route = station_mesh::hub_route(station_mesh::HUB_PEER, base_codec::json_obj([("method", base_codec::json_str("describe"))]), false, true, true, false)
   debug_assert(match route { station_mesh::HubRoute::Mirror => true; _ => false }, "HUB_PEER routes to local Mirror")
 
-  // 5) CAS mismatch on stale expectedSeq updates h.state to currentSeq without corrupting dir_state.
-  let stale_seq = stations[10].hub.state.get(map_key0).unwrap_or(0L)
-  debug_assert(stale_seq > 0L, "station 10 has seq")
-  let body1 = "{\"node\":\"" + ids[0] + "\",\"revision\":2,\"scope\":\"mesh-0-v2\"}"
-  let signed1 = base_codec::json_obj([("body", base_codec::json_str(body1)), ("sig", base_codec::json_str("sig1"))])
-  stations[9].hub_state_put(ws, "scope", ids[0], signed1)
+  // 5) Real station-emitted stale expectedSeq CAS rejection via `hub_state_put_tracked(..., expected_seq=Some(stale_seq))`:
+  //    hub rejects with cas_mismatch + currentSeq, and station 10 syncs its local state seq without corrupting dir_state.
+  let stale_seq = stations[10].hub.state.get(mem_key).unwrap_or(0L)
+  debug_assert(stale_seq > 0L, "station 10 has memory seq")
+  let mem_val2 = base_codec::json_obj([("head", base_codec::json_str("h2")), ("updatedAt", base_codec::json_int(2000))])
+  stations[9].hub_state_put(ws, "memory", "shared", mem_val2)
   hub.pump(stations, now, secs)
-  let latest_seq = stations[9].hub.state.get(map_key0).unwrap_or(0L)
-  debug_assert(latest_seq > stale_seq, "station 9 advanced seq")
-  // Simulate stale CAS rejection back to station 10:
-  stations[10].hub.puts.set("p-stale", HubPendingPut::{ key: map_key0, deadline: now + 30000L, ex_id: 0L, confirm: None })
-  let cas_err = base_codec::json_obj([
-    ("type", base_codec::json_str("state.put.err")),
-    ("id", base_codec::json_str("p-stale")),
-    ("code", base_codec::json_str("cas_mismatch")),
-    ("error", base_codec::json_str("cas_mismatch")),
-    ("currentSeq", base_codec::json_int64(latest_seq)),
-  ])
-  stations[10].hub_peer_frame(cas_err, now, secs)
-  debug_assert(stations[10].hub.state.get(map_key0) == Some(latest_seq), "cas_mismatch synced currentSeq")
+  let latest_seq = stations[9].hub.state.get(mem_key).unwrap_or(0L)
+  debug_assert(latest_seq > stale_seq, "station 9 advanced memory seq")
+  let mem_val3 = base_codec::json_obj([("head", base_codec::json_str("h3")), ("updatedAt", base_codec::json_int(3000))])
+  let cas_id = stations[10].hub_state_put_tracked(ws, "memory", "shared", mem_val3, now + 30000L, 0L, None, expected_seq=Some(stale_seq))
+  debug_assert(cas_id.is_some(), "station 10 emitted CAS state.put")
+  hub.reset_counts()
+  hub.pump(stations, now, secs)
+  debug_assert(hub.in_puts == 1 && hub.out_events == 0, "stale CAS put rejected with 0 broadcast events")
+  debug_assert(stations[10].hub.state.get(mem_key) == Some(latest_seq), "station-emitted cas_mismatch synced currentSeq")
 }

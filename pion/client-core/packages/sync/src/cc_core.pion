@@ -124,6 +124,7 @@ pub struct ClientCore {
   device_pages : DevicePages
   // a station's files as they are browsed: places, trees, widths (cc_drive_browse.pion)
   browse_held : present::BrowseHeld
+  mut browse_collate : (Array[String]) -> Option[Array[Int]]
   // what a UI said of itself (cc_calls_client.pion)
   client_reports : ClientReports
   /// The pages shown, counted for the host to send (`cc_calls_words.pion`, `use-counts.ts`).
@@ -337,6 +338,8 @@ pub struct ClientCore {
   chat_pages : Map[String, ChatPage]
   chat_places : Map[String, Option[(Int, Option[Double])]]
   chat_place_order : Array[String]
+  former_places_reading : Map[String, Array[Bool]]
+  mut former_place_host : Option[FormerPlaceHost]
   chat_sub_snapshots : Map[Int64, ChatSubSnapshot]
   chat_sub_targets : Map[Int64, (String, Option[Int])]
   chat_row_dest_ws : Map[Int64, String]
@@ -471,6 +474,7 @@ pub fn ClientCore::new(
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),
+    browse_collate: fn(_names : Array[String]) -> Option[Array[Int]] { None },
     client_reports: reports,
     use_counts: UseCounts::new(),
     reader_books: ReaderBooks::new(),
@@ -611,6 +615,8 @@ pub fn ClientCore::new(
     chat_pages: Map::new(),
     chat_places: Map::new(),
     chat_place_order: [],
+    former_places_reading: Map::new(),
+    former_place_host: None,
     chat_sub_snapshots: Map::new(),
     chat_sub_targets: Map::new(),
     chat_row_dest_ws: Map::new(),

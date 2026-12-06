@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3256
+pub let CATALOG_COUNT : Int = 3260
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1051,6 +1051,9 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.vault.unknownItem" => Some(LangEntries::{ zh: CatalogEntry::Plain("条目不存在"), zh_tw: CatalogEntry::Plain("項目不存在"), en: CatalogEntry::Plain("No such item"), ja: CatalogEntry::Plain("項目が見つかりません"), ko: CatalogEntry::Plain("항목이 없습니다") })
     "core-misc.vault.untrusted" => Some(LangEntries::{ zh: CatalogEntry::Plain("此条目并非由库成员签名写入"), zh_tw: CatalogEntry::Plain("此項目並非由金鑰庫成員簽章寫入"), en: CatalogEntry::Plain("This item is not signed by a member of its vault"), ja: CatalogEntry::Plain("この項目はキー保管庫のメンバーによって署名されていません"), ko: CatalogEntry::Plain("이 항목은 키 보관함 멤버가 서명하여 작성한 것이 아닙니다") })
     "core-misc.vault.waiting" => Some(LangEntries::{ zh: CatalogEntry::Plain("「{name}」有设备被移除，正在等它主人的设备在 station「{station}」上给它换钥匙，换好之前不能修改"), zh_tw: CatalogEntry::Plain("「{name}」有裝置被移除，正在等它主人的裝置在 station「{station}」上給它換金鑰，換好之前不能修改"), en: CatalogEntry::Plain("“{name}” had a device taken out and is waiting for its owner's device to give it new keys on the station “{station}”; it can't be changed until then"), ja: CatalogEntry::Plain("「{name}」からデバイスが削除され、station「{station}」でオーナーのデバイスによるキー更新を待っています。完了するまで変更できません"), ko: CatalogEntry::Plain("'{name}'에서 기기가 제거되어 소유자의 기기가 station '{station}'에서 새 키로 교체하기를 기다리는 중입니다. 교체가 완료될 때까지 변경할 수 없습니다") })
+    "core-misc.wake.dropped" => Some(LangEntries::{ zh: CatalogEntry::Plain("页面回到前台，重新请求"), zh_tw: CatalogEntry::Plain("頁面回到前景，重新請求"), en: CatalogEntry::Plain("Back in foreground; retrying"), ja: CatalogEntry::Plain("フォアグラウンドに復帰したため再試行しています"), ko: CatalogEntry::Plain("화면으로 돌아와 다시 요청하는 중") })
+    "core-misc.wake.gone" => Some(LangEntries::{ zh: CatalogEntry::Plain("页面回到前台，重新连接"), zh_tw: CatalogEntry::Plain("頁面回到前景，重新連線"), en: CatalogEntry::Plain("Back in foreground; reconnecting"), ja: CatalogEntry::Plain("フォアグラウンドに復帰したため再接続しています"), ko: CatalogEntry::Plain("화면으로 돌아와 다시 연결하는 중") })
+    "core-misc.wake.network" => Some(LangEntries::{ zh: CatalogEntry::Plain("网络变了，重新连接"), zh_tw: CatalogEntry::Plain("網路變了，重新連線"), en: CatalogEntry::Plain("Network changed; reconnecting"), ja: CatalogEntry::Plain("ネットワークが切り替わったため再接続しています"), ko: CatalogEntry::Plain("네트워크가 변경되어 다시 연결하는 중") })
     "core-misc.xshare.noStation" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 没有在线的 station"), zh_tw: CatalogEntry::Plain("{name} 沒有在線上的 station"), en: CatalogEntry::Plain("{name} has no station online"), ja: CatalogEntry::Plain("{name} にオンラインの station がありません"), ko: CatalogEntry::Plain("{name}에 온라인 상태인 station이 없습니다") })
     "core-misc.xshare.notItself" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个对话不能单独分享：它的第一个 agent 有自己的对话，分享会给出那个对话。请分享那个对话，或为这件事新开一个对话再分享"), zh_tw: CatalogEntry::Plain("這個對話不能單獨分享：它的第一個 agent 有自己的對話，分享會給出那個對話。請分享那個對話，或為這件事新開一個對話再分享"), en: CatalogEntry::Plain("This conversation can't be shared by itself: its first agent has a chat of its own, which sharing would give instead. Share that chat, or start a chat for this work and share it"), ja: CatalogEntry::Plain("この会話は単独では共有できません。最初の agent に専用のチャットがあり、共有するとそちらが渡されます。そのチャットを共有するか、この作業用に新しいチャットを始めて共有してください"), ko: CatalogEntry::Plain("이 대화는 단독으로 공유할 수 없습니다. 첫 agent에게 자체 채팅이 있어 공유하면 그 채팅이 대신 공유됩니다. 그 채팅을 공유하거나 이 작업용 새 채팅을 시작해 공유하세요") })
     "core-misc.xshare.notRead" => Some(LangEntries::{ zh: CatalogEntry::Plain("尚未加载 {name} 的 station"), zh_tw: CatalogEntry::Plain("尚未載入 {name} 的 station"), en: CatalogEntry::Plain("{name}'s stations aren't loaded yet"), ja: CatalogEntry::Plain("{name} の station はまだ読み込まれていません"), ko: CatalogEntry::Plain("{name}의 station을 아직 불러오지 못했습니다") })
@@ -1427,9 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.present.done_with" => Some(LangEntries::{ zh: CatalogEntry::Plain("已完成：{done}"), zh_tw: CatalogEntry::Plain("已完成：{done}"), en: CatalogEntry::Plain("Done: {done}"), ja: CatalogEntry::Plain("完了: {done}"), ko: CatalogEntry::Plain("완료됨: {done}") })
     "core-views.present.failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("出错：{why}"), zh_tw: CatalogEntry::Plain("出錯：{why}"), en: CatalogEntry::Plain("Failed: {why}"), ja: CatalogEntry::Plain("エラー: {why}"), ko: CatalogEntry::Plain("오류: {why}") })
     "core-views.present.host.cores" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 核"), zh_tw: CatalogEntry::Plain("{n} 核"), en: CatalogEntry::Plural(Some("1 core"), "{n} cores"), ja: CatalogEntry::Plain("{n} コア"), ko: CatalogEntry::Plain("{n}코어") })
-    "core-views.present.host.cpu_idle" => Some(LangEntries::{ zh: CatalogEntry::Plain("CPU 空闲率"), zh_tw: CatalogEntry::Plain("CPU 閒置率"), en: CatalogEntry::Plain("CPU idle"), ja: CatalogEntry::Plain("CPU アイドル率"), ko: CatalogEntry::Plain("CPU 유휴율") })
-    "core-views.present.host.cpu_idle_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("CPU 空闲"), zh_tw: CatalogEntry::Plain("CPU 閒置"), en: CatalogEntry::Plain("CPU idle"), ja: CatalogEntry::Plain("CPU アイドル"), ko: CatalogEntry::Plain("CPU 유휴") })
-    "core-views.present.host.cpu_load" => Some(LangEntries::{ zh: CatalogEntry::Plain("CPU 负载"), zh_tw: CatalogEntry::Plain("CPU 負載"), en: CatalogEntry::Plain("CPU load"), ja: CatalogEntry::Plain("CPU 負荷"), ko: CatalogEntry::Plain("CPU 부하") })
     _ => catalog_entries_2(key)
   }
 }

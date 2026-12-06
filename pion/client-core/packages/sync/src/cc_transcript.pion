@@ -989,10 +989,8 @@ pub fn ClientCore::transcript_open_keys(self : ClientCore, st : String) -> Array
 
 /// The stream of `st` asks for the live events of the sessions shown now (`link.ts` `openEvents`).
 pub fn ClientCore::transcript_wants_again(self : ClientCore, st : String) -> Unit {
-  // (always `spare=1`: this core has no `stationRates` topic yet, while which a stream carries every session's live
-  // events, `wants_open` None, `topics.ts` `#wanted`'s `rates`)
   match self.station_events(st) {
-    Some(ev) => ev.set_wants_open(self.rt, Some(self.transcript_open_keys(st)))
+    Some(ev) => ev.set_wants_open(self.rt, self.station_live_wants(st))
     None => ()
   }
 }

@@ -484,7 +484,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live stillfail-runner binary spawn, disconnect/reattach across station restart, and stdout/stderr offset resume"
+      "station/test/runner.test.ts:23-307: live stillfail-runner binary spawn, disconnect/reattach across station restart, stdout/stderr offset resume, >104B short socket fallback, and endRunner TERM->KILL escalation"
     ],
     "notes": "Runner protocol framing and single-shot adoption logic are unit-tested; live stillfail-runner binary reattach runs in cross-engine E2E."
   },
@@ -551,7 +551,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "Node fs.readFileSync zero-sync-read assertion is Node-specific; Pion already verifies unreadable runners dir fail-closed in warm_handover_test.pion"
+      "station/test/runner-takeup-responsive.test.ts:13-45: Node syncBuiltinESMExports fs.readFileSync zero-sync-read assertion is Node-specific; Pion already verifies unreadable runners dir fail-closed in warm_handover_test.pion"
     ],
     "notes": "Unreadable runners directory ENOTDIR fail-closed is covered in warm_handover_test.pion; Node ESM sync-read monkeypatch is Node-specific."
   },
@@ -566,7 +566,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "Windows named-pipe runner socket, Job Object tree teardown, and ConPTY/pipe framing (tested on Windows CI via tree_win_test.c and windows_lifecycle.mjs)"
+      "station/test/runner-windows.test.ts:38-204: all 4 tests are Windows-only (named-pipe runner socket, PowerShell Get-CimInstance, stillfail-runner.exe + ghostty-vt.dll copy, and Job Object tree teardown; tested on Windows CI via tree_win_test.c and windows_lifecycle.mjs)"
     ],
     "notes": "Windows PATH resolution is unit-tested; Windows runner pipe and Job Object tests run in Windows CI jobs."
   },
@@ -676,7 +676,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "release-bundle smoke running bundled main.js status and stillfail-pion --builder across all 20+ builders (runs in mac-build release job when STATION_BUNDLE is set)"
+      "station/test/station-bundle-builders.test.ts:20-180: all 4 tests require STATION_BUNDLE release directory with main.js and stillfail-pion binary (runs in mac-build release job when STATION_BUNDLE is set)"
     ],
     "notes": "Individual Pion builders are unit-tested in pion/station; end-to-end release-directory STATION_BUNDLE smoke runs in release CI."
   },
@@ -717,7 +717,7 @@
       "host_mesh/src/hub_marks.pion: reused station_mesh::mark_* and mark_record_from_json across PUT/peer/disk paths, canonicalizing ASCII hostnames, stripping default HTTPS :443 port, and rejecting invalid ports"
     ],
     "missing_assertions": [
-      "two-station followMarks peer sync loop, offline peer retry backoff, and in-flight mutation coalescing"
+      "station/test/station-marks.test.ts:84-159: two-station followMarks peer sync loop, offline peer retry backoff, and in-flight mutation coalescing (lives in host_mesh/, excluded from this PR)"
     ],
     "notes": "Reused station_mesh::mark_* across PUT, peer, and disk load paths with canonical URL host lowercasing and full Unicode/CJK/grapheme parity; multi-station followMarks sync loop remains partial."
   },

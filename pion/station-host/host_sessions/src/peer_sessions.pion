@@ -298,16 +298,31 @@ fn peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, given : S
 }
 
 fn archive_for_peer(w : World, remote : Remoting, owner : TurnOwner, cloud : base_codec::Json, ws : String, given : String) -> Result[String,sql_db::SqlError] {
+  archive_for_peer_at(remote.db,remote.jobs,owner,cloud,ws,given,clock_now_ms(w))
+}
+
+fn archive_for_peer_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, cloud : base_codec::Json, ws : String, given : String, now : Int64) -> Result[String,sql_db::SqlError] {
   if given == "" { return Err(reject("chat is required")) }
-  let row = peer_thread(remote.db,cloud,ws,given)?
+  let row = match peer_thread(db,cloud,ws,given) {
+    Ok(r) => r
+    Err(e) if e.message == "unknown chat in this workspace" => {
+      let stripped = given.split("?")[0]
+      let key = match peer_chat_location(stripped) { Some((_,_,k)) => k; None => stripped }
+      if db.first("SELECT 1 FROM sessions WHERE key=?1",[base_codec::json_str(key)])?.is_some() {
+        return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
+      }
+      return Err(e)
+    }
+    Err(e) => return Err(e)
+  }
   if text_column(row,"surface") != "chat" { return Err(reject("only still.fail chats can be archived with chat_archive")) }
   let key = text_column(row,"home")
   if key == "" {
     if text_column(row,"hidden_by") == "manual" { return Ok("Already archived: "+given+".") }
     let thread = row_id(row,"id")?
-    let _ = station_store::hide_thread(remote.db,thread,clock_now_ms(w))?
+    let _ = station_store::hide_thread(db,thread,now)?
   } else {
-    let got = archive_chat(w,remote.db,remote.jobs,owner,None,key)?
+    let got = archive_chat_at(db,jobs,owner,None,key,now,home_ws=field(cloud,"workspace"))?
     if got.starts_with("Already archived") { return Ok("Already archived: "+given+".") }
   }
   Ok("Archived "+given+".")

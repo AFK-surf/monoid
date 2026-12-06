@@ -48,7 +48,18 @@ pub fn VaultDoor::keep_browser_renewal(self : VaultDoor, w : World, use : Browse
     }
     return
   }
+  self.keep_plain_browser_renewal(use,until,state,now)
+}
+
+fn VaultDoor::keep_plain_browser_renewal(self : VaultDoor, use : BrowserUse, until : Int64, state : String, now : Int64) -> Unit {
+  if state == "" || state == use.use.secret || state.to_bytes().length() > 65536 || now < until { return }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return }
+  self.keep_plain_browser_renewal_on(db,use,until,state,now)
+  db.close()
+}
+
+fn VaultDoor::keep_plain_browser_renewal_on(self : VaultDoor, db : sql_db::Db, use : BrowserUse, until : Int64, state : String, now : Int64) -> Unit {
+  if state == "" || state == use.use.secret || state.to_bytes().length() > 65536 || now < until { return }
   let changed = db.tx_err(fn(tx : sql_db::Db) -> Result[Option[base_codec::Json],GrantError] {
     let session = authenticate(tx,use.caller,use.home)?
     let ws = use.caller.workspace
@@ -85,6 +96,5 @@ pub fn VaultDoor::keep_browser_renewal(self : VaultDoor, w : World, use : Browse
     }
     Ok(None)
   },storage)
-  db.close()
   if let Ok(Some(item)) = changed { self.actor.publish_browser_change(item) }
 }
