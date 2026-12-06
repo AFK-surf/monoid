@@ -17,7 +17,7 @@ fn cp_test_db() -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic(e.message)
   }
-  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "install schema")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
   db
 }
 

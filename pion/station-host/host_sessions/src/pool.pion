@@ -162,6 +162,7 @@ enum Job {
   MachineAsked(MemberMachine)
   SessionPreview(SessionPreviewJob)
   NoticeReport(NoticeReportJob)
+  TellFixed(host_runtime::CancelToken,String,Option[host_runtime::Mailbox[Request]])
   Tier(TierJob)
 }
 
@@ -410,6 +411,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ScreenTool(job)) => job.run(w)
           Some(SessionPreview(job)) => job.run(w)
           Some(NoticeReport(job)) => job.run(w)
+          Some(TellFixed(stop,data,box)) => match tell_fixed_for_station(w,stop,data,box) {
+            Ok(_) => ()
+            Err(e) => io_eprintln(w,"feedback: fixed bug reports not read: " + e)
+          }
           Some(Tier(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
@@ -501,6 +506,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     ScreenTool(j) => answer(j.rid,Err("station stopping"),j.done)
     SessionPreview(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     NoticeReport(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    TellFixed(_, _, _) => ()
     // (refused: its session goes on `medium`, let go as the station stops)
     Tier(j) => { let _ = j.box.send(Request::TierDecided(TierDecided::{ key: j.key, kind: j.kind, tier: "medium", decided: false, why: "station stopping", targets: j.targets, hidden: false, held: j.held, thread: j.thread, due_mono_ms: j.due_mono_ms })) }
   }

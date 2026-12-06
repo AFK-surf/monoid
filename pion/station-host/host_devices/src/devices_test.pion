@@ -717,3 +717,31 @@ test "R12b: handle_ask_station_use_for_mcp rejects forged resolved NUL sentinel 
   }
   store.close()
 }
+
+test "DevicesStore::open skips write lock on already-initialized DB while another connection holds write lock" {
+  let db = test_db_path("init_schema_readonly_fast_path")
+  let st0 = match DevicesStore::open(db, "ws-a") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  st0.close()
+
+  let holder = match DevicesStore::open(db, "ws-a") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let res = holder.with_immediate_tx(fn() -> Result[Unit, String] {
+    match DevicesStore::open(db, "ws-a") {
+      Ok(st2) => {
+        st2.close()
+        Ok(())
+      }
+      Err(e) => Err(e)
+    }
+  })
+  holder.close()
+  match res {
+    Ok(_) => ()
+    Err(e) => debug_assert(false, "DevicesStore::open must succeed without write lock on already-initialized DB: " + e)
+  }
+}

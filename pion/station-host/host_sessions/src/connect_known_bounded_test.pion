@@ -9,7 +9,7 @@ fn ckb_assert(ok : Bool, why : String) -> Unit {
 
 fn ckb_init_db() -> sql_db::Db {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  ckb_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "core schema")
+  ckb_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "core schema")
   ckb_assert(db.exec(
     "CREATE TABLE IF NOT EXISTS thread_state(thread INTEGER PRIMARY KEY, said_n INTEGER);" +
     "CREATE TABLE IF NOT EXISTS thread_people(thread INTEGER NOT NULL, author TEXT NOT NULL, first_n INTEGER NOT NULL, PRIMARY KEY(thread, author));"

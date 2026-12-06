@@ -64,6 +64,35 @@ fn LocalOutbox::replace_queued_message(self : LocalOutbox, msg : OutboxMessage) 
   false
 }
 
+fn build_send_http_body(msg : OutboxMessage) -> Bytes {
+  let att_j = match base_codec::json_get(msg.raw_json, "attachments") {
+    Some(v) => v
+    None => base_codec::json_arr([])
+  }
+  let q_j = match base_codec::json_get(msg.raw_json, "quotes") {
+    Some(v) => v
+    None => base_codec::json_arr([])
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("text", base_codec::json_str(sent_words(msg))),
+    ("attachments", att_j),
+    ("quotes", q_j),
+    ("idem", base_codec::json_str(msg.client_key)),
+    ("clientKey", base_codec::json_str(msg.client_key)),
+    ("author", base_codec::json_str(msg.author)),
+    ("at", base_codec::json_int64(msg.created_at)),
+  ]
+  match base_codec::json_get(msg.raw_json, "client") {
+    Some(base_codec::Json::Null) | None => ()
+    Some(v) => fields.push(("client", v))
+  }
+  match base_codec::json_get(msg.raw_json, "cc") {
+    Some(base_codec::Json::Null) | None => ()
+    Some(v) => fields.push(("cc", v))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes()
+}
+
 /// The entry's words gone up as its file, then the entry sent with that file among its own (`then`, the request as
 /// `dispatch_message` sends it). A refusal (4xx but a station from before parts) takes the entry back as a refused
 /// send does; no answer, or a 5xx, holds it failed to be sent again as its station is reached again.
@@ -86,6 +115,7 @@ fn LocalOutbox::dispatch_inline_upload(
     self.mark_message_transient_failed(msg, code, hint)
   }
   let refused = fn(status : Int, body : Bytes) -> Unit {
+    self.send_failed(msg.station, msg.client_key)
     self.in_flight_threads.remove(fk)
     let (code, recovery) = parse_station_error(body, status)
     let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
@@ -506,6 +536,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
         if views::upload_unreached(e.code, None) || (self.station_down)(msg.station) {
           self.mark_message_transient_failed(msg, "network_error", network_error_hint(msg.station))
         } else {
+          self.send_failed(msg.station, msg.client_key)
           let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })

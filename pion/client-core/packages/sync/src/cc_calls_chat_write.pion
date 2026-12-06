@@ -226,7 +226,14 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
       }
       // (a chat whose asking failed asked for again with it, in the one write that keeps it)
       match self.local_outbox.pending_queue(session, base_codec::json_obj(fields), self.rt.now(), again=Some(self.rt)) {
-        Ok(Some(qid)) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
+        Ok(Some(qid)) => {
+          self.start_send_trace(station, idem, None, Some(session))
+          let failed = match self.local_outbox.pending_of(session) { Some(op) => op.failed.is_some(); None => false }
+          if failed || !self.local_outbox.online || self.station_down(station) || self.local_outbox.transport_for(station).is_none() {
+            self.local_outbox.send_failed(station, idem)
+          }
+          return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
+        }
         Ok(None) => return no_chat
         Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
       }
@@ -257,16 +264,18 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     client=client,
     cc=cc,
     extra=as_file,
+    on_kept=fn() -> Unit { self.start_send_trace(station, idem, Some(thread), Some(session)) },
   ) {
-    sql::SqlResult::Ok(_) =>
-    Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-      ("id", base_codec::json_str(idem)),
-      ("station", base_codec::json_str(station)),
-      ("thread", base_codec::json_int(thread)),
-      ("queued", base_codec::json_bool(true)),
-      ("clientKey", base_codec::json_str(idem)),
-      ("idem", base_codec::json_str(idem)),
-    ]), None))
+    sql::SqlResult::Ok(_) => {
+      Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+        ("id", base_codec::json_str(idem)),
+        ("station", base_codec::json_str(station)),
+        ("thread", base_codec::json_int(thread)),
+        ("queued", base_codec::json_bool(true)),
+        ("clientKey", base_codec::json_str(idem)),
+        ("idem", base_codec::json_str(idem)),
+      ]), None))
+    }
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -321,7 +330,10 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
           }
         } else {
           match self.local_outbox.pending_discard(session, entry) {
-            Ok(_) => None
+            Ok(_) => {
+              self.client_reports.pending_discarded(station, session, entry)
+              None
+            }
             Err(e) => Some(e)
           }
         }
@@ -445,6 +457,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     quotes=Some(base_codec::json_arr(all_quotes)),
     cc=cc,
     extra=as_file,
+    on_kept=fn() -> Unit { self.start_send_trace(station, ck, Some(th), None) },
   ) {
     sql::SqlResult::Ok(_) =>
     Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([

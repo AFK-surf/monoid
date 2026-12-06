@@ -380,6 +380,7 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
   }
   for i in 0..<batch.length() {
     let item = batch[i]
+    if item.thread > 0 { self.pending_trace_target(item.station, item.client_key, Some((item.session, item.thread))) }
     match self.remove_queued_pending(item.station, item.client_key) {
       Some(op) => {
         if item.thread > 0 {
@@ -644,6 +645,7 @@ fn LocalOutbox::pending_failed(self : LocalOutbox, op : PendingChatOp, why : Str
   if self.pending_of(op.client_key).is_none() || self.chat_of_client_key(op.station, op.client_key).is_some() {
     return
   }
+  self.pending_trace_target(op.station, op.client_key, None)
   op.failed = Some(why)
   op.making = again
   op.queue = queue_marked(op.queue, "failed", Some(why), again)
@@ -1005,10 +1007,11 @@ pub fn LocalOutbox::pending_discard(self : LocalOutbox, key : String, id : Strin
 /// Its station made it (`pendingMade`): what waited goes to the chat's outbox, in order, each by its own key (one
 /// there already, from a run that ended between the two, not again), and only then is the pending row kept without it.
 fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op : PendingChatOp) -> Unit {
-  let (_, th) = match op.made {
+  let (session, th) = match op.made {
     Some(m) => m
     None => return
   }
+  self.pending_trace_target(op.station, op.client_key, Some((session, th)))
   let queue = op.queue
   for i in 0..<queue.length() {
     let m = queue[i]
