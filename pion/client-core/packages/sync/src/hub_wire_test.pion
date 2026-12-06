@@ -161,7 +161,7 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
       match call.op {
         "ws.open" => {
           self.opened += 1
-          hub_must(j_bool(call.args, "binary"), "mixed frames enabled")
+          hub_must(j_bool(call.args, "binary") && j_bool(call.args, "duplex"), "mixed frames and duplex transport enabled")
           self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
         }
         "ws.next" => {
@@ -802,39 +802,61 @@ test "hub wire preserves a compressed reply and queued FIN across remote EOF" {
 
 test "hub wire delivers only the addressed station's host and job events" {
   let h = FakeHub::new()
-  let host : Array[Bytes] = []
-  let job : Array[Bytes] = []
-  let second = HubWrappedStation::new(h.pool, "b", "other", fn() -> Bool { true },
+  let first_events : Array[Bytes] = []
+  let second_events : Array[Bytes] = []
+  let second = HubWrappedStation::new(h.pool, "a", "other", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("other-credential")) },
     h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events)
-  let a = h.events("/events?host=1", [], host)
+  let path = "/events?host=1&job=job&lines=50"
+  let a = h.events(path, [], first_events)
   let stream = second.event_stream()
-  let b = h.rt.fork_quiet_named("job event stream", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (stream.open_k)("/events?job=job-b&lines=50", [], fn(_ : Array[(String, String)]) -> Unit {},
-      fn(piece : Bytes) -> Unit { job.push(piece) }, k)
+  let b = h.rt.fork_quiet_named("second station event stream", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (stream.open_k)(path, [], fn(_ : Array[(String, String)]) -> Unit {},
+      fn(piece : Bytes) -> Unit { second_events.push(piece) }, k)
   })
   h.handshake()
-  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[{\"station\":\"other\",\"status\":\"online\"}]}")
-  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"},{\"station\":\"other\",\"status\":\"online\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
   hub_must(h.opened == 1 && h.sent.length() == 2, "both stations share one socket and use separate streams")
-  let first = h.sent[0]
-  let second_open = h.sent[1]
-  hub_must(first.sid != second_open.sid, "separate stream ids")
-  hub_must(j_str(h.meta(0), "path") == "/admin/api/events?job=job-b&lines=50&noping=1" &&
-    j_str(h.meta(1), "path") == "/admin/api/events?host=1&noping=1", "retains each filter and disables Station SSE pings")
+  hub_must(h.sent[0].sid != h.sent[1].sid, "separate stream ids")
+  let stations : Map[String, Int64] = Map::new()
+  for i in 0..<h.sent.length() {
+    let opened = h.sent[i]
+    guard hub_open_payload(opened.payload) is Some(payload) else { panic("missing event OPEN") }
+    hub_must(payload.workspace == "a" && j_str(h.meta(i), "path") == "/admin/api" + path + "&noping=1",
+      "both requests retain their filters and disable Station SSE pings")
+    stations.set(payload.station, opened.sid)
+  }
+  guard stations.get("station") is Some(first) && stations.get("other") is Some(other) else {
+    panic("each station has its own stream")
+  }
   let head = "{\"status\":200,\"headers\":[]}"
-  h.frame(hub_test_res(first.sid, HUB_SSE_PRIO, head, Bytes::new(0)))
-  h.frame(hub_test_res(second_open.sid, HUB_SSE_PRIO, head, Bytes::new(0)))
-  let job_event = "event: job-log\ndata: {}\n\n".to_bytes()
-  let host_event = "event: host\ndata: {}\n\n".to_bytes()
-  h.frame(hub_test_frame(HUB_DATA, first.sid, HUB_SSE_PRIO, job_event))
-  h.frame(hub_test_frame(HUB_DATA, second_open.sid, HUB_SSE_PRIO, host_event))
-  hub_must(job == [job_event] && host == [host_event], "interleaved traffic reaches each consumer alone")
+  h.frame(hub_test_res(first, HUB_SSE_PRIO, head, Bytes::new(0)))
+  h.frame(hub_test_res(other, HUB_SSE_PRIO, head, Bytes::new(0)))
+  let first_host = "event: host\ndata: {\"station\":\"station\"}\n\n".to_bytes()
+  let first_job = "event: job-log\ndata: {\"text\":\"station job output\"}\n\n".to_bytes()
+  let other_host = "event: host\ndata: {\"station\":\"other\"}\n\n".to_bytes()
+  let other_job = "event: job-log\ndata: {\"text\":\"other job output\"}\n\n".to_bytes()
+  h.frame(hub_test_frame(HUB_DATA, first, HUB_SSE_PRIO, first_host))
+  h.frame(hub_test_frame(HUB_DATA, other, HUB_SSE_PRIO, other_job))
+  h.frame(hub_test_frame(HUB_DATA, first, HUB_SSE_PRIO, first_job))
+  h.frame(hub_test_frame(HUB_DATA, other, HUB_SSE_PRIO, other_host))
+  hub_must(first_events == [first_host, first_job] && second_events == [other_job, other_host],
+    "both event kinds reach only the right station's subscriber in arrival order")
+  let frames = h.sent.length()
+  for _ in 0..<3 {
+    h.rt.advance(HUB_PING_MS)
+    h.drain()
+    let ping = h.text[h.text.length() - 1]
+    hub_must(j_str(ping, "type") == "ping", "the socket keeps one heartbeat")
+    h.control("{\"type\":\"pong\",\"id\":\"" + j_str(ping, "id") + "\"}")
+  }
+  hub_must(h.sent.length() == frames && !a.is_done() && !b.is_done(), "idle streams send no binary ping frames")
   // The Station enforces the expiry and resets the affected stream, even when idle.
-  h.frame(hub_test_frame(HUB_RST, second_open.sid, HUB_SSE_PRIO, hub_number(HUB_AUTH_REVOKED.to_int64(), 2)))
+  h.frame(hub_test_frame(HUB_RST, first, HUB_SSE_PRIO, hub_number(HUB_AUTH_REVOKED.to_int64(), 2)))
   hub_must(a.is_done() && !b.is_done() && h.fallback.length() == 0, "expired member stops only its Hub stream")
-  h.frame(hub_test_frame(HUB_DATA, first.sid, HUB_SSE_PRIO | HUB_FIN, job_event))
-  hub_must(b.is_done() && job == [job_event, job_event], "other station receives data through FIN")
+  h.frame(hub_test_frame(HUB_DATA, other, HUB_SSE_PRIO | HUB_FIN, other_job))
+  hub_must(b.is_done() && second_events == [other_job, other_host, other_job], "other station receives data through FIN")
   h.stop()
 }
 
