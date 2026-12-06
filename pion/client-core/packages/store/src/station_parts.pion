@@ -65,8 +65,9 @@ fn part_of(column : String, j : String) -> String {
     "      'connects', json(CASE json_type(" + j + ", '$.connects') WHEN 'array' THEN " + j + " -> '$.connects' ELSE '[]' END),\n" +
     "      'slackApps', json(CASE json_type(" + j + ", '$.slackApps') WHEN 'array' THEN " + j + " -> '$.slackApps' ELSE '[]' END),\n" +
     "      'profiled', json(CASE WHEN json_type(" + j + ", '$.profiles') = 'array' AND json_array_length(" + j + ", '$.profiles') > 0 THEN 'true' ELSE 'false' END),\n" +
-    "      'connectRuntimeChange', json(CASE json_type(" + j + ", '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END))\n" +
-    "    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false')) END"
+    "      'connectRuntimeChange', json(CASE json_type(" + j + ", '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END),\n" +
+    "      'directory', json(CASE json_type(" + j + ", '$.connectDirectory') WHEN 'array' THEN " + j + " -> '$.connectDirectory' ELSE '[]' END))\n" +
+    "    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]')) END"
     "settings" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
     "    THEN json((SELECT json_group_object(o.key, " + j + " -> o.fullkey) FROM json_each(" + j + ") AS o\n" +

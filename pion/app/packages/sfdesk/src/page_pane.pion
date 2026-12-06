@@ -130,7 +130,7 @@ fn pane_shows(k : Int) -> () -> Bool {
   let last = mbt_compat::ref_new(true)
   fn() {
     match sfbase::app.nav.page_of(k) {
-      Some((p, _)) if sfbase::app.nav.shelved(p) != Some(k) && !((match sfbase::app.nav.top() { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) => true, _ => false })) =>
+      Some((p, _)) if sfbase::app.nav.shelved(p) != Some(k) && !(sfbase::page_over_all(sfbase::app.nav.top())) =>
       last.v = sfbase::app.nav.shows(k)
       _ => ()
     }

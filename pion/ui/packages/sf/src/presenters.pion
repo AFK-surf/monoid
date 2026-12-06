@@ -620,16 +620,24 @@ pub fn menu(items : Array[Option[MenuItem]], from~ : Beside, title? : String, al
 /// A link's menu (`href`), opened by `from`: optional leading actions `before` (e.g. open chat or service in-app, open
 /// in new window), followed by open in browser (for http/https addresses) and copy link. Its labels follow the native
 /// input mode (touch vs keyboard-and-mouse).
-pub fn link_menu_items(href : String, from~ : Beside, before? : Array[Option[MenuItem]], open : () -> Unit, copy : () -> Unit) -> Unit {
+pub fn link_menu_items(href : String, from~ : Beside, before? : Array[Option[MenuItem]], open_words? : String, opens? : Bool, open : () -> Unit, copy : () -> Unit) -> Unit {
   let before = match before { Some(__mbt_v) => __mbt_v, None => [] }
+  let open_words = open_words.unwrap_or("")
+  // (`opens`: whether it is offered to open, as the caller judged it; else a web address's, as it starts)
+  let opens = match opens {
+    Some(o) => o
+    None => href.starts_with("https://") || href.starts_with("http://")
+  }
 
   let touch = native_input() is .Finger
   let items : Array[Option[MenuItem]] = []
   for it in before {
     items.push(it)
   }
-  if href.starts_with("https://") || href.starts_with("http://") {
-    items.push(Some(menu_item_of(t(if touch { "common.link.open" } else { "desktop.contextMenu.openLink" }), open, icon="external")))
+  if opens {
+    // (`open_words`: what its open says where the caller says it, the words of what it opens in)
+    let words = if open_words != "" { open_words } else { t(if touch { "common.link.open" } else { "desktop.contextMenu.openLink" }) }
+    items.push(Some(menu_item_of(words, open, icon="external")))
   }
   items.push(Some(menu_item_of(t(if touch { "common.link.copy" } else { "desktop.contextMenu.copyLink" }), copy, icon="copy")))
   menu(items, from=from)

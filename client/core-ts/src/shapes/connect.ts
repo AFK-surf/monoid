@@ -230,6 +230,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["stationName", "String", { said: true }],
     ["connect", "Connect"],
     ["hubHosted", opt("bool"), { skipNone: true }],
+    ["offline", opt("bool"), { skipNone: true, doc: "Its station is down: the stations up know it of their connect directory (`connectDirectory`), never one the Hub runs." }],
   ], { doc: "A connect as a list shows it (the `connects` topic: 连接, the settings' row): what its row draws and nothing else.\nIts page is the `connect` topic's (ConnectView): each of a list's items had its sessions, and every session of its\nruntime on its station whole as one it could deliver into (1.5 MB of a workspace of real size, 2026-11-10), again\nas a session changed." }),
   ConnectView: struct([
     ["station", "String"],
@@ -244,6 +245,12 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["hubConnectorsAvailable", opt("bool"), { skipNone: true }],
     ["hubCanManage", opt("bool"), { skipNone: true }],
     ["hubCanResume", opt("bool"), { skipNone: true }],
+    ["offline", opt("bool"), { skipNone: true, doc: "Its station is down: what follows is the connect directory's, and its sessions are not known." }],
+    ["origin", opt("String"), { skipNone: true, doc: "Where it was made (an offline one's `<directoryId>@<origin>`, the id it keeps when taken over)." }],
+    ["directoryId", opt("String"), { skipNone: true }],
+    ["epoch", opt("i64"), { client: "I54", skipNone: true }],
+    ["canTakeover", opt("bool"), { skipNone: true, doc: "The viewer is an owner or admin and a full station is up to take it over." }],
+    ["targets", opt(vec("ConnectTarget")), { skipNone: true, doc: "The full stations up it may be taken over to." }],
     ["runtimeChanges", "bool", { default: true, doc: "Its station lets its runtime change (one from before keeps it on the runtime it was made with)." }],
     ["auto", opt("ConnectAuto"), { doc: "Its run chosen by how demanding a new conversation's first message is (station sessions/model-tiers.ts):\nabsent where its station takes none, or it has no decision model and none is on." }],
     ["defaultVisibility", opt("String"), { doc: "Whether its new conversations show in the lists (station sessions/visibility.ts): `show`, `hide` (kept\nin the hidden view) or `auto` (a decision model asked of each first message; offered where `auto` lists a model).\nA Comma connect's Workers' alone. Absent from a station before it, which offers no such setting." }],
@@ -252,6 +259,10 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["running", "i64", { client: "I54" }],
     ["changes", vec("ModeChange"), { doc: "The ways it could be switched to: every session in one, one each, and one waiting for an @ or not." }],
   ], { doc: "One connect's page (the `connect` topic): its sessions, the one it delivers into, the ways it could change. Those\nit could deliver into instead are `connectCandidates`', which only its choice of a session reads." }),
+  ConnectTarget: struct([
+    ["station", "String"],
+    ["stationName", "String", { said: true }],
+  ], { doc: "A full station up a connect may go to." }),
   ConnectAuto: struct([
     ["models", vec("ConnectAutoModel"), { doc: "The decision models its station verified now, one of which the automatic run asks." }],
     ["run", opt("ConnectAutoRun"), { doc: "Its own automatic run (`bind.auto`), each tier's model picked as `connect-tier:<id>:<tier>`." }],

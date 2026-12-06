@@ -1,0 +1,141 @@
+// Extended conversation parity tests for:
+// - station/test/conversation-settle.test.ts (true DB reopen startup repair, backfill_conversations_step + index plans)
+// - station/test/conversation-review-fixes.test.ts (Review #1 outer-tx join_thread hot path, Review #3 backfill_conversations_step)
+
+import "base_codec"
+import "builders_legacy"
+import "sql_db"
+import "station_store"
+
+fn conv_mk_thread(db : sql_db::Db, surface : String, ch : String, ts : String, title : Option[String], home : Option[String], at : Int64) -> Int64 {
+  br_run(
+    db,
+    "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,?4,'U1',?5,?6)",
+    [base_codec::json_str(surface), base_codec::json_str(ch), base_codec::json_str(ts), br_opt_text(title), sql_db::int64_to_json(at), br_opt_text(home)],
+  )
+  match db.first("SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3", [base_codec::json_str(surface), base_codec::json_str(ch), base_codec::json_str(ts)]) {
+    Ok(Some(r)) => br_i64(sql_db::row_val(r, "id"))
+    _ => panic("conv_mk_thread lookup failed")
+  }
+}
+
+test "parity(conversation-settle): true DB reopen startup repair and backfill_conversations_step" {
+  // 1. True file-backed DB close/reopen triggers startup repair_conversations via Store::open -> init_schema.
+  let dir = br_tmp_dir("conv-settle-reopen")
+  let path = dir + "/stillfail.db"
+  let s1 = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("open1: " + e.message) }
+  let t = conv_mk_thread(s1.db, "slack:T1", "C1", "500.1", Some("T"), None, 1000L)
+  mk_sess(s1.db, "r1:C1:500.1", "r1", 1000L)
+  mk_sess(s1.db, "r2:C1:500.1", "r2", 2000L)
+  mk_sess(s1.db, "r3:C1:500.1", "r3", 3000L)
+  debug_assert(s1.join_thread(t, "r1:C1:500.1", "r1", 1000L).is_ok(), "join r1")
+  debug_assert(s1.join_thread(t, "r2:C1:500.1", "r2", 2000L).is_ok(), "join r2")
+  debug_assert(s1.join_thread(t, "r3:C1:500.1", "r3", 3000L).is_ok(), "join r3")
+  let home = conv_mk_thread(s1.db, "chat", "CHAT", "500.99", Some("H"), Some("r1:C1:500.1"), 1000L)
+  debug_assert(s1.join_thread(home, "r1:C1:500.1", "ember", 1000L).is_ok(), "join h1")
+  debug_assert(s1.join_thread(home, "r2:C1:500.1", "ember", 2000L).is_ok(), "join h2")
+  debug_assert(s1.join_thread(home, "r3:C1:500.1", "ember", 3000L).is_ok(), "join h3")
+
+  // Simulate downgrade: r1 manually archived, r2 auto-archived, r3 live, home hidden.
+  br_run(s1.db, "UPDATE sessions SET archived_at = 5000, archived_by = 'manual' WHERE key = 'r1:C1:500.1'", [])
+  br_run(s1.db, "UPDATE sessions SET archived_at = 6000, archived_by = 'auto' WHERE key = 'r2:C1:500.1'", [])
+  br_run(s1.db, "UPDATE threads SET hidden_at = 5000, hidden_by = 'manual' WHERE id = ?1", [sql_db::int64_to_json(home)])
+  s1.close()
+
+  // Reopen triggers Store::open -> init_schema -> repair_conversations automatically.
+  let s2 = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("open2: " + e.message) }
+  debug_assert(station_store::conversation_of(s2.db, "r1:C1:500.1") is Ok("r1:C1:500.1"), "r1 detached")
+  debug_assert(
+    match s2.db.first("SELECT archived_by FROM sessions WHERE key = 'r1:C1:500.1'", []) {
+      Ok(Some(r)) => br_str(r, "archived_by") == "manual"
+      _ => false
+    },
+    "r1 stays manual archived",
+  )
+  debug_assert(station_store::conversation_of(s2.db, "r2:C1:500.1") is Ok("r2:C1:500.1"), "r2 becomes anchor")
+  debug_assert(station_store::conversation_of(s2.db, "r3:C1:500.1") is Ok("r2:C1:500.1"), "r3 follows r2")
+  debug_assert(
+    match s2.db.first("SELECT archived_at FROM sessions WHERE key = 'r2:C1:500.1'", []) {
+      Ok(Some(r)) => sql_db::is_json_null(sql_db::row_val(r, "archived_at"))
+      _ => false
+    },
+    "r2 auto-archive restored",
+  )
+  debug_assert(
+    match s2.db.first("SELECT home, hidden_at FROM threads WHERE id = ?1", [sql_db::int64_to_json(home)]) {
+      Ok(Some(r)) => br_str(r, "home") == "r2:C1:500.1" && sql_db::is_json_null(sql_db::row_val(r, "hidden_at"))
+      _ => false
+    },
+    "home re-homed to r2 and unhidden",
+  )
+
+  s2.close()
+  br_rm_dir(dir)
+
+  // 2. backfill_conversations_step execution + sessions_conv / sessions_conv_todo / sessions_conv_grouped index plans.
+  let db3 = conv_db()
+  let p_members = plan_text(db3, "SELECT key FROM sessions WHERE conv = ?1 UNION SELECT key FROM sessions WHERE key = ?1", [base_codec::json_str("a")])
+  debug_assert(p_members.contains("sessions_conv") && !p_members.contains("SCAN sessions"), "p_members=" + p_members)
+  let p_repair = plan_text(db3, "SELECT key, conv FROM sessions INDEXED BY sessions_conv WHERE conv IS NOT NULL", [])
+  debug_assert(p_repair.contains("sessions_conv"), "p_repair=" + p_repair)
+
+  let t6 = conv_mk_thread(db3, "slack:T1", "C1", "600.1", Some("T"), None, 1000L)
+  mk_sess(db3, "bf1:C1:600.1", "bf1", 1000L)
+  mk_sess(db3, "bf2:C1:600.1", "bf2", 2000L)
+  br_run(db3, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'bf1:C1:600.1','bf1',1000),(?1,'bf2:C1:600.1','bf2',2000)", [sql_db::int64_to_json(t6)])
+  debug_assert(station_store::conversation_of(db3, "bf2:C1:600.1") is Ok("bf2:C1:600.1"), "before backfill ungrouped")
+  debug_assert(
+    builders_legacy::backfill_conversations_step(db3, sql_db::int64_to_json(3000L), limit=32) is Ok(true),
+    "backfill_conversations_step done",
+  )
+  debug_assert(station_store::conversation_of(db3, "bf2:C1:600.1") is Ok("bf1:C1:600.1"), "after backfill grouped to bf1")
+  debug_assert(
+    br_count(db3, "SELECT COUNT(*) AS n FROM sessions INDEXED BY sessions_conv_todo WHERE scope = 'thread' AND conv IS NULL") == 0,
+    "sessions_conv_todo drained to 0",
+  )
+  debug_assert(
+    br_count(db3, "SELECT COUNT(*) AS n FROM sessions INDEXED BY sessions_conv_grouped WHERE conv IS NOT NULL AND conv != key") == 1,
+    "sessions_conv_grouped has exactly bf2",
+  )
+  db3.close()
+}
+
+test "parity(conversation-review-fixes): Review #1 outer-tx join_thread hot path and Review #3 backfill convergence" {
+  let s = match station_store::Store::open(":memory:") { Ok(st) => st; Err(e) => panic(e.message) }
+  mk_sess(s.db, "single-1", "cl", 100L, sc="all")
+  mk_sess(s.db, "cl:C1:10.1", "cl", 100L, sc="thread")
+  let t1 = conv_mk_thread(s.db, "slack:T1", "C1", "10.1", None, None, 100L)
+  let t2 = conv_mk_thread(s.db, "slack:T1", "C2", "99.9", None, None, 100L)
+  // Hot path: Store::join_thread works inside an outer db.tx (using savepoint, no nested BEGIN IMMEDIATE).
+  let tx_res = s.db.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    s.join_thread(t1, "single-1", "cl", 100L)?;
+    s.join_thread(t2, "cl:C1:10.1", "cl", 100L)
+  })
+  debug_assert(tx_res.is_ok(), "outer tx join_thread succeeded without nested BEGIN")
+
+  // Review #3: app session stays conv=NULL, lone thread session gets conv=key, pair shares anchor.
+  mk_sess(s.db, "chat:app1", "ember", 100L, sc="all")
+  mk_sess(s.db, "cl:C1:1.1", "cl", 100L, sc="thread")
+  mk_sess(s.db, "cl:C2:2.2", "cl", 100L, sc="thread")
+  mk_sess(s.db, "gpt:C2:2.2", "gpt", 200L, sc="thread")
+  let ta = conv_mk_thread(s.db, "slack:T1", "C1", "1.1", None, None, 100L)
+  let tb = conv_mk_thread(s.db, "slack:T1", "C2", "2.2", None, None, 100L)
+  br_run(s.db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'cl:C1:1.1','cl',100),(?2,'cl:C2:2.2','cl',100),(?2,'gpt:C2:2.2','gpt',200)", [sql_db::int64_to_json(ta), sql_db::int64_to_json(tb)])
+  debug_assert(builders_legacy::backfill_conversations_step(s.db, sql_db::int64_to_json(500L), limit=32) is Ok(true), "backfill done")
+  debug_assert(
+    match s.db.first("SELECT conv FROM sessions WHERE key = 'chat:app1'", []) {
+      Ok(Some(r)) => sql_db::is_json_null(sql_db::row_val(r, "conv"))
+      _ => false
+    },
+    "app session conv stays NULL",
+  )
+  debug_assert(
+    match s.db.first("SELECT conv FROM sessions WHERE key = 'cl:C1:1.1'", []) {
+      Ok(Some(r)) => br_str(r, "conv") == "cl:C1:1.1"
+      _ => false
+    },
+    "lone thread session gets conv=key",
+  )
+  debug_assert(station_store::conversation_of(s.db, "gpt:C2:2.2") is Ok("cl:C2:2.2"), "pair grouped")
+  s.close()
+}

@@ -44,6 +44,18 @@ pub fn sql_chat_drop_session() -> String {
   "DELETE FROM chat WHERE station = ? AND session = ?"
 }
 
+pub fn sql_chat_thread_for_move() -> String {
+  "SELECT thread FROM chat WHERE station = ? AND session = ? AND thread IS NOT NULL LIMIT 1"
+}
+
+/// The source thread before a move removes its row, including a row kept in the archive.
+pub fn chat_thread_for_move(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[Int]] {
+  match db.all(sql_chat_thread_for_move(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.length() > 0 { opt_col_int(rows[0], 0) } else { None })
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 fn opt_int_param(v : Option[Int]) -> base_codec::Json {
   match v {
     Some(n) => base_codec::json_int(n)

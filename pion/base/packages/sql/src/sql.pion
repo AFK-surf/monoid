@@ -22,6 +22,10 @@ pub struct Sql {
   mut generation : Int64
   mut occupied : Option[Int64]
   mut closed : Bool
+  mut soon_open : Bool
+  mut soon_ready : Option[Array[Bool]]
+  mut soon_losses : Int64
+  mut cancel_soon : Option[() -> Unit]
   /// Held read-only (a database another, newer program wrote): every `exec` and `run` is answered as done and never
   /// sent, so nothing is written through this handle; reads go as ever.
   mut read_only : Bool
@@ -40,7 +44,7 @@ pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: name == ":memory:", on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: name == ":memory:", on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -61,7 +65,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: false, on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: false, on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -77,6 +81,7 @@ pub fn Sql::is_closed(self : Sql) -> Bool {
 
 /// Hold this handle read-only from now (or writable again): see `read_only`.
 pub fn Sql::set_read_only(self : Sql, read_only : Bool) -> Unit {
+  if read_only { let _ = self.flush_soon() }
   self.read_only = read_only
 }
 
@@ -117,6 +122,17 @@ pub fn Sql::in_transaction(self : Sql) -> SqlResult[Bool] {
 }
 
 pub fn Sql::exec(self : Sql, sql : String) -> SqlResult[Unit] {
+  // An explicit transaction or DDL has its own boundaries.
+  match self.flush_soon() {
+    SqlResult::Ok(_) => {
+      if sql == "ROLLBACK" && !self.read_only { self.soon_losses += 1L }
+      self.exec_now(sql)
+    }
+    SqlResult::Err(e) => SqlResult::Err(e)
+  }
+}
+
+fn Sql::exec_now(self : Sql, sql : String) -> SqlResult[Unit] {
   if self.read_only {
     return SqlResult::Ok(())
   }
@@ -137,6 +153,20 @@ pub fn Sql::exec(self : Sql, sql : String) -> SqlResult[Unit] {
 }
 
 pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Int] {
+  match self.run_now(sql, params) {
+    SqlResult::Ok(n) =>
+    match self.flush_soon() {
+      SqlResult::Ok(_) => SqlResult::Ok(n)
+      SqlResult::Err(e) => SqlResult::Err(e)
+    }
+    SqlResult::Err(e) => {
+      if self.soon_open { self.rollback_soon() }
+      SqlResult::Err(e)
+    }
+  }
+}
+
+fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json]) -> SqlResult[Int] {
   if self.read_only {
     return SqlResult::Ok(0)
   }
@@ -223,6 +253,7 @@ pub fn Sql::close(self : Sql) -> Unit {
   if self.closed {
     return
   }
+  let _ = self.flush_soon()
   self.closed = true
   self.on_failure = None
   let _ = self.shell.ask("sql.close", base_codec::json_obj([("id", base_codec::json_int(self.id))]))

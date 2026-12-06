@@ -262,9 +262,10 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit) -> Resul
       scope(w, fn(rs : Scope) -> Unit {
         spawn(rs, fn() -> Unit { reader(w, path, box, done_box, writer, stop, ready) })
         if ready.recv() == Some(true) {
-          spawn(rs, fn() -> Unit { recover_grants(w,path,stop) })
+          let actor = VaultActor::{ reads: box, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()) }
+          spawn(rs, fn() -> Unit { recover_grants(w, actor, stop) })
           started.store(1)
-          run(VaultActor::{ reads: box, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()) })
+          run(actor)
         }
         host_runtime::cancel(stop)
       })

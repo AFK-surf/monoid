@@ -314,3 +314,10 @@ test "runtime: lock.open over a lock-signer that is there but not read makes no 
   lr_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/lock") == 0, "nothing sent")
   lr_must(h.fetches_of(IT_ORIGIN + "/.well-known/stillfail-grant-keys") == 0, "nothing asked")
 }
+
+test "R2 parity: an empty station lock is a successful GET with an explicit null head" {
+  let path = "/lock?after=4"
+  lr_must(e2e_lock_head_null(200, path, "{\"head\":null}".to_bytes()), "the station explicitly has no lock")
+  lr_must(!e2e_lock_head_null(200, path, "{}".to_bytes()), "a missing head does not prove that the station has no lock")
+  lr_must(!e2e_lock_head_null(503, path, "{\"head\":null}".to_bytes()), "a refusal does not prove that the station has no lock")
+}

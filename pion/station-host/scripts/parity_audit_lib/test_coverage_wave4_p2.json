@@ -180,13 +180,17 @@
         {
           "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
           "test": "proposals resolve, project rename/merge, project_manage actions and preset clones"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preset-projects.test.ts",
+          "test": "blackbox HTTP: GET/PUT /preset-projects validate, merge by rev/at, isolate per user/workspace, and follow project rename"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "full HTTP/API matrix for newSession preset_projects application, disabled-feature 403, and R3 regression edge cases"
+        "newSession preset_projects auto-application, disabled-feature 403, and remaining R3 regression edge cases"
       ],
-      "notes": "Core preset_projects merge/rename watermark semantics verified in preset_projects_test.pion."
+      "notes": "Core preset_projects merge/rename watermark semantics and real-binary HTTP GET/PUT /preset-projects validation, rev/at LWW merge, null reset, per-user/workspace isolation, and POST /projects/rename propagation verified."
     },
     {
       "ts_file": "station/test/presets-carried.test.ts",
