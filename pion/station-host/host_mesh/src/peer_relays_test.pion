@@ -1,0 +1,164 @@
+import "base_codec"
+import "host_shim"
+import "station_cloud"
+import "station_mesh"
+
+// Parity tests for `station/test/peer-relays.test.ts` and `host_mesh/src/peer_relays.pion`:
+// endpoint-level `iroh.disabledRelays` live policy shared across RPC (`ask_start`) and HTTP/TCP
+// (`tunnel`), ways/roster live updates without closing healthy connections, peer departure cleanup,
+// inbound peer arrival, failed policy blocking + retry, mid-flight ways-change re-application,
+// and legacy-endpoint fallback to per-dial `disabledRelays`.
+
+fn pr_two_ws_cloud(w2_peers_json : String) -> String {
+  "{\"origin\":\"https://app.still.fail\",\"station\":\"st-a\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"name\":\"alpha\"," +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\",\"" + WR_R2 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\",\"" + WR_R2 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-b\",\"name\":\"beta\",\"ips\":[]},{\"id\":\"st-both\",\"name\":\"both\",\"ips\":[]}],\"revocations\":[]," +
+  "\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"W2\",\"name\":\"alpha\",\"grant_keys\":{\"keys\":[]},\"peers\":" + w2_peers_json + ",\"revocations\":[]}]}"
+}
+
+fn pr_make_plane(w2_peers_json : String = "[{\"id\":\"st-c\",\"name\":\"gamma\",\"ips\":[]},{\"id\":\"st-both\",\"name\":\"both\",\"ips\":[]}]") -> (Plane, FrontLink) {
+  let front = FrontLink::new("/nonexistent/front.sock", 1)
+  let p = wr_plane(pr_two_ws_cloud(w2_peers_json), front=Some(front))
+  p.net.endpoint = 1L
+  // W1 adds own relay and disables still.fail's ("ours"); W2 leaves all relays enabled.
+  match p.ways.set_relays("w1", [WR_OWN], Some("Ada"), 1000L) { Ok(_) => (); Err(e) => panic(e) }
+  match p.ways.set_way("w1", "ours", false, 2000L) { Ok(_) => (); Err(e) => panic(e) }
+  (p, front)
+}
+
+fn pr_writes(front : FrontLink) -> Array[String] {
+  front.held
+}
+
+fn pr_find_serial(p : Plane, peer : String) -> Int64 {
+  for s in p.ways_sync.peer_relays.by_serial.keys() {
+    if p.ways_sync.peer_relays.by_serial.get(s) == Some(peer) { return s }
+  }
+  0L
+}
+
+fn pr_desc_req() -> base_codec::Json {
+  base_codec::json_obj([("method", base_codec::json_str("describe"))])
+}
+
+test "peer-relays parity: each station held to its disabled relays before dial and dial omits disabledRelays" {
+  let (p, front) = pr_make_plane()
+  let rq = ReplyQueue::new(16)
+  // Ask st-b in w1: must issue disabledRelays(st-b, [R1, R2], public=true) BEFORE connect.
+  match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, WR_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let w0 = pr_writes(front)
+  debug_assert(w0.length() == 1, "only disabledRelays issued before policy resolves")
+  debug_assert(w0[0].contains("\"op\":\"disabledRelays\"") && w0[0].contains("\"peer\":\"st-b\"") && w0[0].contains(WR_R1) && w0[0].contains(WR_R2) && w0[0].contains("\"public\":true"), "w1 disables ours + public")
+  let s_b = pr_find_serial(p, "st-b")
+  debug_assert(s_b != 0L, "serial tracked for st-b")
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s_b, error: "", json: "{}", bytes: None }, WR_SECS), "completed st-b policy")
+  let w1 = pr_writes(front)
+  debug_assert(w1.length() == 2, "connect issued immediately after policy")
+  debug_assert(w1[1].contains("\"op\":\"connect\"") && w1[1].contains(WR_OWN) && !w1[1].contains("disabledRelays"), "connect uses w1 relays and omits disabledRelays")
+
+  // Ask st-c in w2: W2 turns nothing off -> fast-path dials immediately without disabledRelays and tracks st-c in held.
+  match p.ask_start(Some("w2"), "st-c", pr_desc_req(), None, None, Reply::{ queue: rq, token: 2L, wake: 0L }, 1000L, WR_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let w2 = pr_writes(front)
+  debug_assert(w2.length() == 3 && w2[2].contains("\"op\":\"connect\"") && w2[2].contains(WR_R1) && !w2[2].contains("disabledRelays"), "st-c dialed without disabledRelays")
+  debug_assert(p.ways_sync.peer_relays.held.contains("st-c"), "st-c tracked in held for live updates")
+}
+
+test "peer-relays parity: shared peer across two workspaces uses intersection for RPC and HTTP tunnel and updates live" {
+  let (p, front) = pr_make_plane()
+  let rq = ReplyQueue::new(16)
+  // Concurrent RPC (w1, w2) and HTTP tunnel (w1) to st-both: intersection is empty -> fast-path dials without disabledRelays.
+  match p.ask_start(Some("w1"), "st-both", pr_desc_req(), None, None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  match p.ask_start(Some("w2"), "st-both", pr_desc_req(), None, None, Reply::{ queue: rq, token: 2L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  p.tunnel("w1", "st-both", 8080, 0, -1L, None, 1000L, WR_SECS)
+  let w1 = pr_writes(front)
+  debug_assert(w1.length() == 3, "all 3 waiters dialed immediately with empty intersection")
+  for i in 0..<3 {
+    debug_assert(w1[i].contains("\"op\":\"connect\"") && !w1[i].contains("disabledRelays"), "connect omits disabledRelays")
+  }
+  // W2 disables R1: live sync updates st-both to [R1], public=false without closing existing active exchanges/tunnels!
+  let active_before = p.net.active.length()
+  match p.ways.set_way("w2", WR_R1, false, 3000L) { Ok(_) => (); Err(e) => panic(e) }
+  p.sync_peer_relays(WR_SECS)
+  let w2 = pr_writes(front)
+  debug_assert(w2.length() == 4 && w2[3].contains("\"op\":\"disabledRelays\"") && w2[3].contains("\"peer\":\"st-both\"") && w2[3].contains(WR_R1) && w2[3].contains("\"public\":false"), "live update sends [R1], public=false")
+  debug_assert(p.net.active.length() == active_before, "healthy connections kept open during live policy update")
+}
+
+test "peer-relays parity: peer departure releases policy and inbound peer arrival is held" {
+  let (p, front) = pr_make_plane()
+  let rq = ReplyQueue::new(16)
+  match p.ways.set_way("w2", WR_R1, false, 2500L) { Ok(_) => (); Err(e) => panic(e) }
+  match p.ask_start(Some("w2"), "st-c", pr_desc_req(), None, None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s_c = pr_find_serial(p, "st-c")
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s_c, error: "", json: "{}", bytes: None }, WR_SECS), "held st-c")
+  debug_assert(p.ways_sync.peer_relays.held.contains("st-c"), "st-c tracked in held")
+
+  // Remove st-c from W2's roster: sync_peer_relays sends empty set and removes st-c from held on completion.
+  let _ = (p.client.store.fs.write_private_text)("/d/mesh/cloud.json", pr_two_ws_cloud("[{\"id\":\"st-both\",\"name\":\"both\",\"ips\":[]}]"))
+  let _ = p.client.store.reload()
+  p.client.store.peers_current = true
+  p.sync_peer_relays(WR_SECS)
+  let s_rel = pr_find_serial(p, "st-c")
+  debug_assert(s_rel != 0L, "release call issued for departed st-c")
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s_rel, error: "", json: "{}", bytes: None }, WR_SECS), "release completed")
+  debug_assert(!p.ways_sync.peer_relays.held.contains("st-c"), "st-c removed from held")
+
+  // Inbound peer st-b arrives: peer_relays_arrived holds it to w1's policy ([R1, R2], public=true).
+  let before_arr = front.held.length()
+  p.peer_relays_arrived("st-b", WR_SECS)
+  let w_arr = pr_writes(front)
+  debug_assert(w_arr.length() == before_arr + 1 && w_arr[before_arr].contains("\"op\":\"disabledRelays\"") && w_arr[before_arr].contains("\"peer\":\"st-b\"") && w_arr[before_arr].contains("\"public\":true"), "inbound peer held")
+}
+
+test "peer-relays parity: failed policy blocks dial and retries; mid-flight ways change re-applies before dial; legacy endpoint falls back" {
+  // 1) Failed policy prevents dial and next request retries.
+  let (p1, f1) = pr_make_plane()
+  let rq1 = ReplyQueue::new(16)
+  match p1.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq1, token: 1L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s_fail = pr_find_serial(p1, "st-b")
+  debug_assert(p1.peer_relays_completed(host_shim::ShellDone::{ id: s_fail, error: "policy unavailable", json: "", bytes: None }, WR_SECS), "failed policy handled")
+  debug_assert(f1.held.length() == 1, "no connect issued when policy failed")
+  match rq1.recv_timeout(0L) {
+    Ok(Some(rep)) => debug_assert(rep.unreached && rep.result.is_err(), "caller notified of policy failure")
+    _ => panic("expected failure reply")
+  }
+  // Retry succeeds and dials.
+  match p1.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq1, token: 2L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s_ok = pr_find_serial(p1, "st-b")
+  debug_assert(p1.peer_relays_completed(host_shim::ShellDone::{ id: s_ok, error: "", json: "{}", bytes: None }, WR_SECS), "retry policy succeeded")
+  let w1 = pr_writes(f1)
+  debug_assert(w1.length() == 3 && w1[2].contains("\"op\":\"connect\""), "connect issued after retry")
+
+  // 2) Ways change while first policy is in flight: re-applied before waiting dial is released!
+  let (p2, f2) = pr_make_plane()
+  let rq2 = ReplyQueue::new(16)
+  match p2.ways.set_relays("w2", [WR_OWN], Some("Ada"), 1000L) { Ok(_) => (); Err(e) => panic(e) }
+  match p2.ways.set_way("w2", WR_R1, false, 2500L) { Ok(_) => (); Err(e) => panic(e) }
+  match p2.ask_start(Some("w2"), "st-c", pr_desc_req(), None, None, Reply::{ queue: rq2, token: 1L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s_first = pr_find_serial(p2, "st-c")
+  // Change w2 ways again (also disable R2) before s_first completes!
+  match p2.ways.set_way("w2", WR_R2, false, 3000L) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(p2.peer_relays_completed(host_shim::ShellDone::{ id: s_first, error: "", json: "{}", bytes: None }, WR_SECS), "first policy done")
+  let w2a = pr_writes(f2)
+  debug_assert(w2a.length() == 2 && w2a[1].contains("\"op\":\"disabledRelays\"") && w2a[1].contains(WR_R2), "second disabledRelays issued before connect")
+  let s_second = pr_find_serial(p2, "st-c")
+  debug_assert(p2.peer_relays_completed(host_shim::ShellDone::{ id: s_second, error: "", json: "{}", bytes: None }, WR_SECS), "second policy done")
+  let w2b = pr_writes(f2)
+  debug_assert(w2b.length() == 3 && w2b[2].contains("\"op\":\"connect\"") && !w2b[2].contains("disabledRelays"), "connect released only after second policy")
+
+  // 3) Legacy endpoint returning "no operation": supported flips false and dial falls back to per-dial disabledRelays.
+  let (p3, f3) = pr_make_plane()
+  let rq3 = ReplyQueue::new(16)
+  match p3.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq3, token: 1L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s_leg = pr_find_serial(p3, "st-b")
+  debug_assert(p3.peer_relays_completed(host_shim::ShellDone::{ id: s_leg, error: "no operation: disabledRelays", json: "", bytes: None }, WR_SECS), "legacy error handled")
+  debug_assert(!p3.ways_sync.peer_relays.supported, "supported flipped false")
+  let w3 = pr_writes(f3)
+  debug_assert(w3.length() == 2 && w3[1].contains("\"op\":\"connect\"") && w3[1].contains("\"disabledRelays\"") && w3[1].contains(WR_R1), "legacy fallback passes disabledRelays on connect")
+}

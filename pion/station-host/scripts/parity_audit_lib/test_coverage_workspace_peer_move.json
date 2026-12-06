@@ -390,13 +390,31 @@
         {
           "file": "pion/station-host/host_mesh/src/ways_relays_test.pion",
           "test": "peer-relays parity: multi-workspace dial_addr applies per-workspace disabled relays and bind_relays keeps union of active relays"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_relays_test.pion",
+          "test": "peer-relays parity: each station held to its disabled relays before dial and dial omits disabledRelays"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_relays_test.pion",
+          "test": "peer-relays parity: shared peer across two workspaces uses intersection for RPC and HTTP tunnel and updates live"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_relays_test.pion",
+          "test": "peer-relays parity: peer departure releases policy and inbound peer arrival is held"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_relays_test.pion",
+          "test": "peer-relays parity: failed policy blocks dial and retries; mid-flight ways change re-applies before dial; legacy endpoint falls back"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Endpoint-level iroh.set_disabled_relays live policy update across open connections without closing healthy connections, and legacy-endpoint fallback close (production gap: host_mesh/src/ways_relays.pion passes per-dial disabledRelays in stationAddr)"
+      "bugs_fixed": [
+        "host_mesh::PeerRelays (peer_relays.pion + front_link.pion) enforces endpoint-level iroh.disabledRelays live policy across RPC (ask_start) and HTTP/TCP (tunnel), updates live without closing healthy connections, releases departed peers, holds inbound peers, blocks dials on policy failure, re-applies on mid-flight ways changes, and falls back to per-dial disabledRelays on legacy endpoints"
       ],
-      "notes": "Relay token distribution, ways_fingerprint roundtrip, single- and multi-workspace dial_addr disabledRelays & bind_relays union verified in host_mesh/src/ways_relays_test.pion; endpoint-level set_disabled_relays live policy remains a production gap."
+      "missing_assertions": [
+        "meshScope candidate resolution on peer RPC/HTTP dials (peer-relays.test.ts:158-176) and legacy-endpoint pooled-connection close on relay disable (peer-relays.test.ts:87-104)"
+      ],
+      "notes": "Endpoint-level iroh.disabledRelays live policy implemented in host_mesh/src/peer_relays.pion and verified in peer_relays_test.pion; narrowed to meshScope dial candidate wiring and legacy pooled-connection close."
     },
     {
       "ts_file": "station/test/peer-streams.test.ts",
