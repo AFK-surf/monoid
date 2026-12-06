@@ -358,7 +358,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       }
       // (what its station answers, held of the authorization before: asked again under this one, as
       // `station/sync.ts` `#refetchProtectedInUse` does; nothing is sent while the station may not be read)
-      if is_station_read_topic(st.name) {
+      if is_station_read_topic(st.name) || st.name == "otherPresets" {
         self.topic_shown(st)
       }
     }

@@ -621,6 +621,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.search_stamps.clear()
   self.workspace_marks.changed(station, [])
   self.chat_move_reads.remove(station)
+  self.other_presets_reads.remove(station)
   self.drive_transfers.reads.remove(station)
   self.profile_pace_reads.remove(station)
   match self.software_batches.get(station) {

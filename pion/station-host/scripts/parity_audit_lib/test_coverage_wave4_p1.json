@@ -17,13 +17,17 @@
         {
           "file": "pion/station/packages/packed/src/packed_test.pion",
           "test": "answer_table validates frames and encodes exact hex"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/unarchive_test.pion",
+          "test": "parity(packed-stream): restore_transcript and packed_read_segments enforce checksum, offsets, and frame size"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/packed-stream.test.ts:12-104 (bounded read-byte counter inside 4 MiB single-frame zstd archive, truncated checksum rejection in restoreFile preserving .zst, multi-frame offset slicing and wrong-size frame rejection)"
+        "station/test/packed-stream.test.ts:12-41 (bounded mid-frame read-byte counter inside a 4 MiB single-frame zstd archive)"
       ],
-      "notes": "packed_test.pion covers seek table encoding/decoding and frame validation; streaming read-budget and restoreFile assertions remain deferred."
+      "notes": "packed_test.pion covers seek table encoding/decoding and frame validation; host_upkeep/src/unarchive_test.pion verifies truncated checksum rejection in restore_transcript and transcript_io::packed_read_segments (preserving .zst), multi-frame offset slicing, early stop, and wrong-size frame rejection; mid-frame 4 MiB single-frame read-budget counter remains deferred."
     },
     {
       "ts_file": "station/test/page-letter-index.test.ts",
@@ -57,15 +61,19 @@
         {
           "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
           "test": "parity(parts): in-memory state carries over to next process via handover file and settles cleanly"
+        },
+        {
+          "file": "pion/station-host/host_http/src/http_test.pion",
+          "test": "parity(parts): Routes dispatches dynamically added routes, 503 before ready, 404/405, and 200 after mount"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/mcp.pion: gated feedback_send/feedback_reply inside mcp_indirect_decl by remoting.feedback so disabled conditional tools cannot leak schemas via station_tool"
       ],
       "missing_assertions": [
-        "station/test/parts.test.ts:21-43,69-79 (dynamic HTTP route 503/404/200 dispatch & overview duplicate-key refusal on live Admin router)"
+        "station/test/parts.test.ts:21-43,69-79 (Node dynamic StationParts.overview duplicate-key throw and lazy Admin({ agents: () => side }) router; Pion wires subsystems statically)"
       ],
-      "notes": "Verified read-only viewer gating (own_mark/reads_posted), subsystem tool visibility, conditional feedback_send/feedback_reply gating (including mcp_indirect_decl fix), unique overview fields, and handover carry/takeUp/settle; live HTTP 503/404/200 router dispatch remains partial."
+      "notes": "Verified read-only viewer gating (own_mark/reads_posted), subsystem tool visibility, conditional feedback_send/feedback_reply gating (including mcp_indirect_decl fix), unique overview fields, host_http::Routes dynamic mount/503/404/405/200 dispatch, and handover carry/takeUp/settle; Node dynamic StationParts plugin registry remains partial."
     },
     {
       "ts_file": "station/test/passwords.test.ts",
@@ -162,16 +170,18 @@
           "test": "parity(pending-existence): 2000 pending messages stops after 1 row, never reads body columns, and merges multi-session pending order"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/workspace_tools.pion + turns.pion: added station_store::has_pending_db, passed it directly into returning_sessions_in_with SAVEPOINT snapshot so back_in_workspace_plan excludes orphan deliveries without snapshot tear, and replaced unindexed UNION ALL in turns.pion"
+      ],
       "missing_assertions": [
         "station/test/pending-existence.test.ts:64-88,104-107 (Store.sessionsWithPending production API & bounded single-session visit count)",
-        "station/test/pending-existence.test.ts:111-253 (Hub backIn/leftWorkspace/takeUp/goOn workspace-rejoin orchestration)"
+        "station/test/pending-existence.test.ts:178-253 (Hub leftWorkspace/takeUp/goOn orchestration)"
       ],
-      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows via sqlite3_stmt_status, zero body-column reads, join semantics, and sorted unique multi-session pending enumeration."
+      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows via sqlite3_stmt_status, zero body-column reads, join semantics, single-snapshot WAL back_in_workspace_with rejoin filtering (running/message/letter only, excluding orphans/offline/other-ws), and sorted unique multi-session pending enumeration."
     },
     {
       "ts_file": "station/test/pending-handed-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
@@ -182,11 +192,11 @@
           "test": "parity(pending-handed-bounded): 40 vs 4000 backlog vm_steps invariance and combined message+letter timestamp merge ordering"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/pending-handed-bounded.test.ts:122-134 (calling a single production pending_handed entry point asserting full merged list, limit=3, and limit=0)"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/session_actions.pion: added station_store::pending_handed_db and mark_handed_delivered_db (bounded 1000-token capture + per-token markDelivered) and wired into production drop_pending so 1006 pending leaves 6 and orphan-only deliveries return false"
       ],
-      "notes": "Verified production PENDING_HANDED_MESSAGES_SQL and PENDING_HANDED_LETTERS_SQL EXPLAIN QUERY PLAN (no SCAN, no TEMP B-TREE), 40 vs 4000 row sqlite3_stmt_status vm_steps invariance with 0 fullscan steps, orphan/delivered exclusion, and limit=0 on both queries; unified production pending_handed merged entry with limit=3 remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: verified production PENDING_HANDED_MESSAGES_SQL and PENDING_HANDED_LETTERS_SQL EXPLAIN QUERY PLAN (no SCAN, no TEMP B-TREE), 40 vs 4000 row sqlite3_stmt_status vm_steps invariance with 0 fullscan steps, production station_store::pending_handed_db full merged list + limit=3 + limit=0 + orphan/delivered exclusion, and bounded 1000-token drop_pending (1006 -> 6 -> 0)."
     },
     {
       "ts_file": "station/test/people-at-unused.test.ts",

@@ -119,7 +119,7 @@ fn main() -> Unit {
   }
   let src_fn = source(arg)
   let tree = fn(root : view::View) -> Unit {
-    // Only forward the 3 fixture-scoped env keys read directly via `ui::env(...)` inside
+    // Only forward the fixture-scoped env keys read directly via `ui::env(...)` inside
     // `sffixture` so `src_fn()` evaluates lazily after `Tester::tree`'s `reset_globals()`
     // without leaking arbitrary shell `MBUI_*` variables into deterministic renders.
     let h = hostapi::host()
@@ -134,7 +134,8 @@ fn main() -> Unit {
     }
     h.env = fn(name : String) -> String {
       match name {
-        "MBUI_DARK" | "MBUI_GLASS_MATERIAL" | "MBUI_MOTION_AT" => native_env(name)
+        // (MBUI_LOCALE: the words' language a film is drawn in, sf::language's when no core said one)
+        "MBUI_DARK" | "MBUI_GLASS_MATERIAL" | "MBUI_MOTION_AT" | "MBUI_LOCALE" => native_env(name)
         _ => ""
       }
     }

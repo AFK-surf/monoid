@@ -2220,6 +2220,11 @@ export interface PrefsView {
 	 */
 	screenGamepadMouse?: string;
 	/**
+	 * What a finger held still does on a station's screen driven as a trackpad: `on`, let go there it right-clicks and
+	 * held on it opens the menu there (moved, it drags); or (none) the left button pressed at once, as a drag.
+	 */
+	screenHoldMenu?: string;
+	/**
 	 * The most frames a second a station's screen is asked to send this device: 120, 90, 60, 30 or 15, or
 	 * (none) as many as the station and the link give.
 	 */

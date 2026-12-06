@@ -290,6 +290,14 @@ fn ms_assert_dims(f : Option[base_codec::MediaFacts], want : Option[(Int, Int)],
   }
 }
 
+fn ms_assert_file_and_bytes_dims(dir : String, name : String, content : Bytes, want : Option[(Int, Int)]) -> Unit {
+  let file_facts = ms_read_facts_file(dir, name, content)
+  ms_assert_dims(file_facts, want, name)
+  // Cross-check against the client-core in-memory byte-slice reader (`station/test/media-size.test.ts:29-31`).
+  let bytes_facts = base_codec::media_facts_bytes(content)
+  ms_assert_dims(bytes_facts, want, name + " (in-memory)")
+}
+
 fn ms_assert_facts(
   f : Option[base_codec::MediaFacts],
   want : Option[(Int, Int, Option[Int64], Option[Int64])],
@@ -310,16 +318,16 @@ test "parity(media-size): pictures and films are measured as shown including >64
   let dir = station_sys::tmpdir() + "/media-size-p-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
 
-  ms_assert_dims(ms_read_facts_file(dir, "screenshot.jpg", ms_jpeg(1140, 2616, [])), Some((1140, 2616)), "screenshot.jpg")
-  ms_assert_dims(ms_read_facts_file(dir, "photo.jpg", ms_jpeg(4032, 3024, ms_exif(6, true, 0))), Some((3024, 4032)), "photo.jpg")
-  ms_assert_dims(ms_read_facts_file(dir, "photo-mm.jpg", ms_jpeg(4032, 3024, ms_exif(8, false, 0))), Some((3024, 4032)), "photo-mm.jpg")
-  ms_assert_dims(ms_read_facts_file(dir, "photo-thumb.jpg", ms_jpeg(4032, 3024, ms_exif(6, true, 70000))), Some((3024, 4032)), "photo-thumb.jpg")
-  ms_assert_dims(ms_read_facts_file(dir, "recording.mp4", ms_film(1140, 2616, true, 0, 0, false, false, None, false, None)), Some((1140, 2616)), "recording.mp4")
-  ms_assert_dims(ms_read_facts_file(dir, "sideways.mp4", ms_film(1920, 1080, false, 90, 0, false, false, None, false, None)), Some((1080, 1920)), "sideways.mp4")
-  ms_assert_dims(ms_read_facts_file(dir, "sideways-v1.mov", ms_film(1920, 1080, false, 270, 1, false, false, None, false, None)), Some((1080, 1920)), "sideways-v1.mov")
-  ms_assert_dims(ms_read_facts_file(dir, "with-sound.mp4", ms_film(640, 360, false, 0, 0, true, true, None, false, None)), Some((640, 360)), "with-sound.mp4")
-  ms_assert_dims(ms_read_facts_file(dir, "sound.m4a", ms_film(0, 0, false, 0, 0, false, false, None, false, None)), None, "sound.m4a")
-  ms_assert_dims(ms_read_facts_file(dir, "notes.txt", "plain text".to_bytes()), None, "notes.txt")
+  ms_assert_file_and_bytes_dims(dir, "screenshot.jpg", ms_jpeg(1140, 2616, []), Some((1140, 2616)))
+  ms_assert_file_and_bytes_dims(dir, "photo.jpg", ms_jpeg(4032, 3024, ms_exif(6, true, 0)), Some((3024, 4032)))
+  ms_assert_file_and_bytes_dims(dir, "photo-mm.jpg", ms_jpeg(4032, 3024, ms_exif(8, false, 0)), Some((3024, 4032)))
+  ms_assert_file_and_bytes_dims(dir, "photo-thumb.jpg", ms_jpeg(4032, 3024, ms_exif(6, true, 70000)), Some((3024, 4032)))
+  ms_assert_file_and_bytes_dims(dir, "recording.mp4", ms_film(1140, 2616, true, 0, 0, false, false, None, false, None), Some((1140, 2616)))
+  ms_assert_file_and_bytes_dims(dir, "sideways.mp4", ms_film(1920, 1080, false, 90, 0, false, false, None, false, None), Some((1080, 1920)))
+  ms_assert_file_and_bytes_dims(dir, "sideways-v1.mov", ms_film(1920, 1080, false, 270, 1, false, false, None, false, None), Some((1080, 1920)))
+  ms_assert_file_and_bytes_dims(dir, "with-sound.mp4", ms_film(640, 360, false, 0, 0, true, true, None, false, None), Some((640, 360)))
+  ms_assert_file_and_bytes_dims(dir, "sound.m4a", ms_film(0, 0, false, 0, 0, false, false, None, false, None), None)
+  ms_assert_file_and_bytes_dims(dir, "notes.txt", "plain text".to_bytes(), None)
 
   // Second test: a film's length (duration ms) and frames are read from its header with its size.
   ms_assert_facts(ms_read_facts_file(dir, "clip.mp4", ms_film(1920, 1080, false, 0, 0, false, false, Some(12500L), false, Some(375L))), Some((1920, 1080, Some(12500L), Some(375L))), "clip.mp4")

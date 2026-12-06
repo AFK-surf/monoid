@@ -25,6 +25,12 @@ import "view"
 //    bezel, refraction and adaptive ink as `glass_floating()` says.
 
 ///|
+/// `v` as the scene's instance buffer holds it (single precision), what a drawn instance's slot reads back.
+fn as_stored(v : Double) -> Double {
+  v.to_float().to_double()
+}
+
+///|
 fn float_control_tester(kind : String, dark : Bool, solid : Bool) -> ui::Tester {
   presenters_reset()
   let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, dark=dark, platform=0, loc="src/controls/glass_float_controls_wbtest.mbt:14:11-14:76@ui")
@@ -65,7 +71,7 @@ test "pick_bar_node and float_button_node use single-layer liquid glass with sha
         let said = mbt_compat::arr_map(insts, fn(a) {
           (a[7], (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11]), a[13], a[21], a[14] < 0.0)
         })
-        { let __mbt_aa_1 = (dark, said); let __mbt_aa_2 = (dark, [(want.blur, want.tint, want.bezel, want.refraction, want.adaptive)]); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:60") } }
+        { let __mbt_aa_1 = (dark, said); let __mbt_aa_2 = (dark, [(as_stored(want.blur), want.tint, as_stored(want.bezel), as_stored(want.refraction), want.adaptive)]); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:60") } }
         { let __mbt_aa_3 = (dark, want.blur, want.tint & 0xFFL, want.bezel, want.refraction, want.adaptive); let __mbt_aa_4 = (dark, 1.2, 0x67L, 20.0, 28.0, true); if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:64") } }
       } else {
         let want = glass::liquid_popover_pill_glass(solid=panel_ground())
@@ -155,7 +161,7 @@ test "float_pill_group_node: one capsule of glass_floating() liquid glass round 
       let said = mbt_compat::arr_map(mbt_compat::arr_filter(t
         .drawn_instances(), fn(a) { a.length() > 22 && a[5] == 6.0 }), fn(a) { (a[2], a[3], a[4], a[7], (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11]), a[13], a[21], a[14] < 0.0) })
 
-      { let __mbt_aa_13 = (at, glass.length(), said); let __mbt_aa_14 = (at, 1, [(36.0, 104.0, 18.0, want.blur, want.tint, want.bezel, want.refraction, want.adaptive)]); if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:178") } }
+      { let __mbt_aa_13 = (at, glass.length(), said); let __mbt_aa_14 = (at, 1, [(36.0, 104.0, 18.0, as_stored(want.blur), want.tint, as_stored(want.bezel), as_stored(want.refraction), want.adaptive)]); if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:178") } }
       { let __mbt_aa_15 = (at, mbt_compat::arr_map(outside_shadows(t), fn(s) { (s.0, s.1, s.2) })); let __mbt_aa_16 = (at, [glass_control_shadow()]); if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:182") } }
       // each button 32 round, 2 in from the capsule's edge, concentric with it
       let (gx, gy, _, _) = (glass[0].0, glass[0].1, glass[0].2, glass[0].3)
@@ -329,7 +335,7 @@ test "pick_bar_desk_node: 30pt liquid_bar_pill_glass capsule matching composer-t
         (a[7], (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11]), a[13], a[21], a[14] < 0.0)
       })
 
-      { let __mbt_aa_45 = (at, said); let __mbt_aa_46 = (at, [(want.blur, want.tint, want.bezel, want.refraction, want.adaptive)]); if !(__mbt_aa_45 == __mbt_aa_46) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:377") } }
+      { let __mbt_aa_45 = (at, said); let __mbt_aa_46 = (at, [(as_stored(want.blur), want.tint, as_stored(want.bezel), as_stored(want.refraction), want.adaptive)]); if !(__mbt_aa_45 == __mbt_aa_46) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:377") } }
       { let __mbt_aa_47 = (at, want.blur, want.bezel, want.refraction, want.adaptive); let __mbt_aa_48 = (at, 1.2, 14.0, 20.0, false); if !(__mbt_aa_47 == __mbt_aa_48) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:381") } }
       { let __mbt_aa_49 = (at, has_host, glass.length(), liquid.length(), has_outside_shadow(t)); let __mbt_aa_50 = (at, true, 1, 1, true); if !(__mbt_aa_49 == __mbt_aa_50) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:385") } }
       { let __mbt_aa_51 = (liquid[0].3 - 30.0).abs() < 0.5; let __mbt_aa_52 : String = "\{at}: height=\{mbt_compat::double_to_string(liquid[0].3)}"; if !(__mbt_aa_51) { panic("assertion failed at glass_float_controls_wbtest.mbt:386: " + __mbt_aa_52) } }

@@ -757,7 +757,6 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     }
   }
   let role = self.ws_view_role(ws, true)
-  let moves : Map[String, base_codec::Json] = Map::new()
   let mut projects = false
   let mut writable = false
   let interrupted : Array[base_codec::Json] = []
@@ -774,18 +773,13 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online || opening, link, read }
     ins.push(shown)
     let state = shown.list_state()
-    if i < states.length() {
-      let row = if opening { present::cj_without(states[i], "offline") } else { states[i] }
-      states[i] = present::cj_with(row, "state", base_codec::json_str(state))
+    if opening && i < states.length() {
+      states[i] = present::cj_without(states[i], "offline")
     }
     let part = parts.get(b.address).unwrap_or(base_codec::Json::Null)
     if !rigs.contains(b.id) && store::station_has_capability(part, "projects") {
       projects = true
       writable = writable || (state == "online" && role != "viewer")
-    }
-    let mv = present::cj_at(part, "move")
-    if present::cj_arr(mv, "failed").length() > 0 {
-      moves.set(b.address, mv)
     }
     let restart = present::cj_at(part, "interrupted")
     let count = present::pt_u64(base_codec::json_get(restart, "count")).unwrap_or(0.0)
@@ -810,7 +804,7 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
       ]))
     }
   }
-  let mut out = self.with_chats_moves(v, ws, moves, host)
+  let mut out = v
   if projects {
     out = present::cj_with(out, "projects", base_codec::json_bool(true))
   }
@@ -843,7 +837,12 @@ fn ClientCore::chats_listed(self : ClientCore, station : String) -> Bool {
 
 /// Each row of the list whose station's overview says its chat's move failed (`move.failed`), not let be and not
 /// moving now, with that (`moveFailed`, `views::move_failed_row`); the list as it is where no station's did.
-fn ClientCore::with_chats_moves(self : ClientCore, v : base_codec::Json, ws : String, moves : Map[String, base_codec::Json], host : TopicHost) -> base_codec::Json {
+fn ClientCore::with_chats_moves(self : ClientCore, v : base_codec::Json, ws : String, parts : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let moves : Map[String, base_codec::Json] = Map::new()
+  for part in parts {
+    let (station, moving) = part
+    if present::cj_arr(moving, "failed").length() > 0 { moves.set(station, moving) }
+  }
   if moves.keys().length() == 0 {
     return v
   }

@@ -211,26 +211,33 @@ pub fn with_extension(path : String, ext : String) -> String {
   path.slice(0,slash) + (if ext == "" { stem } else { stem + "." + ext })
 }
 
+fn restore_transcript_body(path : String, decompress : (String, String) -> Result[Unit,String]) -> Result[Unit,String] {
+  let source = path + ".zst"
+  if stat(source).kind == 0 || stat(path).kind != 0 { return Ok(()) }
+  let temp = with_extension(path,"jsonl.restoring")
+  let _ = station_sys::unlink(temp)
+  let result = fn() -> Result[Unit,String] {
+    decompress(source,temp)?
+    let _ = station_sys::chmod(temp,384)
+    if !station_sys::rename(temp,path) { return Err("cannot put back " + path) }
+    let parent = parent_of(path)
+    if upkeep_sync(parent.as_cstr()) != 0 { return Err("cannot sync " + parent) }
+    if !station_sys::unlink(source) && stat(source).kind != 0 { return Err("cannot remove " + source) }
+    Ok(())
+  }()
+  let _ = station_sys::unlink(temp)
+  result
+}
+
 // A transcript put away as `<file>.zst` written back whole where it was (archive.ts `restoreFile`): never over a newer
 // one the runtime wrote, its copy removed only once the transcript is in place. Whole zstd frames and Node's segmented
 // ones (a seek table in a skippable frame) alike, every frame's checksum checked.
 pub fn restore_transcript(w : World, t : host_runtime::CancelToken, path : String) -> Result[Unit,String] {
   with_file_lock(w,t,with_extension(path,"jsonl.archive-lock"),30000,fn() -> Result[Unit,String] {
-    let source = path + ".zst"
-    if stat(source).kind == 0 || stat(path).kind != 0 { return Ok(()) }
-    let temp = with_extension(path,"jsonl.restoring")
-    let _ = station_sys::unlink(temp)
-    let result = fn() -> Result[Unit,String] {
+    restore_transcript_body(path,fn(source : String, temp : String) -> Result[Unit,String] {
       let _ = command(w,t,["zstd","-q","-d","-f","-o",temp,"--",source],600000)?
-      let _ = station_sys::chmod(temp,384)
-      if !station_sys::rename(temp,path) { return Err("cannot put back " + path) }
-      let parent = parent_of(path)
-      if upkeep_sync(parent.as_cstr()) != 0 { return Err("cannot sync " + parent) }
-      if !station_sys::unlink(source) && stat(source).kind != 0 { return Err("cannot remove " + source) }
       Ok(())
-    }()
-    let _ = station_sys::unlink(temp)
-    result
+    })
   })
 }
 

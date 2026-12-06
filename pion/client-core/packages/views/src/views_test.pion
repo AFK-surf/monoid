@@ -1015,7 +1015,8 @@ test "project_chat: messages, tool folding, cards, image tokens without bytes, o
   assert(j_bool(opts[1], "recommended"))
   let dec5 = match base_codec::json_get(m5, "decision") { Some(d) => d; None => panic("missing decision") }
   assert(j_bool(dec5, "resolved"))
-  assert_eq(j_str(dec5, "answeredBy"), "alice@example.com")
+  assert(j_str(dec5, "text").contains("alice@example.com"))
+  assert(base_codec::json_get(dec5, "answeredBy").is_none())
   assert_eq(j_str(dec5, "chosen"), "Best")
 
   let att0 = j_arr(m5, "attachments")[0]

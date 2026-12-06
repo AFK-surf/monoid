@@ -104,17 +104,27 @@
         {
           "file": "pion/station-host/host_upkeep/src/gpu_sample_test.pion",
           "test": "Linux DRM cards keep discrete AMD measurements and skip integrated graphics"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/gpu_sample_test.pion",
+          "test": "parity(load): Windows identifies discrete AMD controllers along with NVIDIA readings and skips integrated graphics"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+          "test": "parity(load): unknown or out-of-range memory is never reported as available in parse_machine_stats or load_summary"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/load.test.ts:10-48,145-271 (1-minute CPU rolling average, Windows AMD+NVIDIA enumeration, unknown memory floor, and nvidia-smi spawn failure recovery)"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_jobs/src/load.pion: fixed parse_machine_stats so unknown/out-of-range memory (totalmem<=0, freemem>totalmem, or memoryKnown:false) never reports available_bytes."
       ],
-      "notes": "NVIDIA/Apple/Intel-Mac/Linux-DRM GPU parsers are covered in host_upkeep/src/gpu_sample_test.pion; CPU rolling average and Windows/memory harness remain."
+      "missing_assertions": [
+        "station/test/load.test.ts:10-35,47-108,229-271 (1-minute CpuWindow rolling average and Gpus async 10s cache/nvidia-smi spawn failure recovery)"
+      ],
+      "notes": "NVIDIA/Apple/Intel-Mac/Linux-DRM/Windows-AMD GPU parsers and unknown memory floor in parse_machine_stats/measure/load_summary are verified; 1-minute CpuWindow and async Gpus 10s cache/spawn-failure harness remain."
     },
     {
       "ts_file": "station/test/local-status.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
@@ -141,17 +151,24 @@
           "test": "parity(local-status): station_status counts busy, warm, waiting, total each once and lists tasks with need and 50-task cap"
         },
         {
+          "file": "pion/station-host/host_main/src/local_status_parity_test.pion",
+          "test": "parity(local-status): WaitingTracker maintains top-limit via O(1) PK seeks and re-seeds only on truncated shrink or same-tick floor swap"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion",
+          "test": "parity(local-status): session rename, archive, and manual unarchive all invalidate StatusProcesses for WaitingTracker"
+        },
+        {
           "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
           "test": "parity(local-status): WAITING_FOR_PEOPLE and WAITING_FOR_PERSON_OF EXPLAIN QUERY PLAN, bounded vm_steps, and 400-delivered parity"
         }
       ],
       "bugs_fixed": [
-        "Fixed host_http/src/server.pion + host_main/{main,rig}.pion + host_sessions/{actor,member_events}.pion to wire session/turn and cloud roster notifications to LocalStatus, support GET /v1/status?watch=1 500ms-debounced NDJSON streaming (single status() per burst, chunked c.response delivery with slow-reader coalescing, immediate EOF fd reclamation), and return application/json + no-store + trailing newline on GET /v1/status"
+        "Fixed host_http/src/server.pion + host_main/{main,rig}.pion + host_sessions/{actor,member_events}.pion to wire session/turn and cloud roster notifications to LocalStatus, support GET /v1/status?watch=1 500ms-debounced NDJSON streaming (single status() per burst, chunked c.response delivery with slow-reader coalescing, immediate EOF fd reclamation), and return application/json + no-store + trailing newline on GET /v1/status",
+        "Added host_main/src/waiting_tracker.pion (WaitingTracker O(1) incremental single-key cache via WAITING_FOR_PEOPLE_SQL + WAITING_FOR_PERSON_OF_SQL) and wired it into host_main/src/{diagnostics,main}.pion and host_sessions/src/{status_procs,member_events,actor}.pion"
       ],
-      "missing_assertions": [
-        "station/test/local-status.test.ts:285-286 (WaitingTracker O(1) incremental single-key waiting cache avoiding full WAITING_FOR_PEOPLE_SQL reload on unrelated updates)"
-      ],
-      "notes": "StatusProcesses live warm/running snapshot (notifying status watch on change), host_main::station_status_with_state busy/warm/waiting/total/need & TASKS_MOST=50 cap, WAITING_FOR_PEOPLE/WAITING_FOR_PERSON_OF EXPLAIN QUERY PLAN & bounded vm_steps, 400-delivered parity, and live Unix status.sock blackbox HTTP E2E verified; incremental WaitingTracker single-key cache remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: WaitingTracker O(1) incremental cache wired into LocalStatus production path and verified across routine updates, title refresh, truncated shrink re-seed, markDelivered/deliveredThere displacement, same-tick floor swap, archive/delete/expiry, and station_status_with_state alongside Unix status.sock blackbox E2E and bounded SQLite EXPLAIN checks."
     },
     {
       "ts_file": "station/test/log-export.test.ts",
@@ -235,13 +252,29 @@
         {
           "file": "pion/station-host/host_sessions/src/media_marks_parity_test.pion",
           "test": "parity(long-chat): Codex contextCompaction item/completed triggers compacted while started and agentMessage do not"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/long_chat_parity_test.pion",
+          "test": "parity(long-chat): compacted mid-turn in long chat steers once immediately and does not repeat on next turn"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/long_chat_parity_test.pion",
+          "test": "parity(long-chat): compacted when steer refused defers to next prompt once and does not repeat"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/long_chat_parity_test.pion",
+          "test": "parity(long-chat): short chat is not told to read back when compacted"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_context_test.pion",
+          "test": "a conversation begun anew after its context was cleared is told so, afresh where asked, its long chat read back"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/long-chat.test.ts:27-106 (mid-turn steer injection on compaction in >LONG_CHAT thread, unsteerable next-prompt fallback, short-chat suppression, and cleared-conversation read-back prompt)"
+        "station/test/long-chat.test.ts:27-94 (shipping host wiring: host_sessions/src/codex.pion:112-119 drops notification-only item/completed without request id, and bridge_common.pion:134 -> actor.pion:883 -> turns.pion:406 only posts a chat notice without mid-turn steer or one-shot next-prompt long-chat injection)"
       ],
-      "notes": "Codex contextCompaction detection verified on parse_codex::compacted; actor-level steer/prompt injection requires fake-agent harness."
+      "notes": "parse_codex::compacted, sessions_actors::ActorRunHandlers::real() compaction steer/defer/short-chat state machine, and session_context_test.pion cleared-conversation long-chat read-back are verified; shipping host_sessions codex notification + mid-turn steer/next-prompt wiring remains partial."
     },
     {
       "ts_file": "station/test/loopback.test.ts",
@@ -346,18 +379,20 @@
         {
           "file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion",
           "test": "parity(manual-archive-mention): conversation peers restore together, left_at clears on mention, and single-session connect restores on mention in new channel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion",
+          "test": "parity(manual-archive-mention): manual unarchive follow-up, both connect arrival orders, entries_edits index EQP, dual-connect order, and still.fail chat refusal"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/connects_live.pion: fixed manual-archive & manual-hidden mention routing so mentions restore the session/conversation/home thread/left_at (ignoring pre-archive replays) with strict verified-workspace isolation on both UPDATE sessions and UPDATE threads (skipping sibling conv restore when workspace cannot be determined), while unmentioned messages record entries + deferred_files without waking."
       ],
       "missing_assertions": [
-        "Manual unarchive follow-up delivery and both connect arrival orders (station/test/manual-archive-mention.test.ts:112-125, 127-152)",
-        "Quoted-message edit preservation before deferred fetch and entries_edits EXPLAIN QUERY PLAN (station/test/manual-archive-mention.test.ts:154-211)",
-        "Dual-connect delivery when a non-mentioned connect receives first before the mentioned connect (station/test/manual-archive-mention.test.ts:375-399)",
-        "Cold workspace restore barrier before chat_history fetch and direct sayIn refusal on manually archived still.fail chat (station/test/manual-archive-mention.test.ts:419-472)"
+        "Quoted-message edit preservation before deferred fetch (station/test/manual-archive-mention.test.ts:154-197)",
+        "Cold workspace restore barrier before chat_history fetch (station/test/manual-archive-mention.test.ts:419-453)"
       ],
-      "notes": "Core manual-archive mention restoration bug fixed in connects_live.pion and verified on real SQLite across thread, conversation, auto-vs-manual, left_at, duplicate, and single-session cases."
+      "notes": "Manual-archive mention restoration, manual unarchive follow-up, both connect arrival orders, entries_edits EXPLAIN QUERY PLAN, dual-connect non-mentioned-first conversation restore, and direct delivery::recipients refusal on manually archived still.fail chat verified on real SQLite."
     },
     {
       "ts_file": "station/test/many-threads-bounded.test.ts",
@@ -445,7 +480,7 @@
     },
     {
       "ts_file": "station/test/media-size.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/media_marks_parity_test.pion",
@@ -457,10 +492,8 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/media-size.test.ts:29-31 Client-side in-memory mediaSize() cross-check against station file read"
-      ],
-      "notes": "All 17 station-side file-read cases of station/test/media-size.test.ts ported against production base_codec::media_facts_read via station_sys::file_open_ro_under_nofollow; client-side in-memory mediaSize() cross-check (lines 29-31) remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 17 cases of station/test/media-size.test.ts verified against production base_codec::media_facts_read via station_sys::file_open_ro_under_nofollow and cross-checked against in-memory base_codec::media_facts_bytes."
     },
     {
       "ts_file": "station/test/message-page-read.test.ts",
@@ -659,13 +692,24 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/multi_account_parity_test.pion",
           "test": "parity(multi-account): pick_profile subset selection rotates on cap/spent, pins single profile, and selects healthy full-pool account"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion",
+          "test": "parity(multi-account): configure persists profile subset, preserves subset on repick, pins single profile, and resets on null"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion",
+          "test": "parity(multi-account): handle_connect_inbound local connect.bind.profiles honors normalized runtime and enabled intersection (hub.ts:3044-3057,3076)"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/multi-account.test.ts:12-221 (Hub newSession/configure profile subset persistence, connect.bind.profiles session creation, non-leaking spend/goesOnWith enforcement, and cross-runtime model fallback)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/configure.pion: aligned repick with TS accounts.ts:1366-1368 & lifecycle.ts:407,436 so repick alone preserves unpinned multi-profile subsets and explicit single-profile + repick pins that profile cleanly.",
+        "pion/station-host/host_sessions/src/connects_live.pion + model_tiers.pion: local connect inbound now reads connect.bind.profiles from config.json (local_connect_bind + tier_pick/inbound_run) even when hub_description is omitted."
       ],
-      "notes": "pick_profile subset input selection (cap-aware rotation, spent failover, single-profile pin, full-pool healthy selection) and AccountCooldowns verified on station_drivers::pick_profile."
+      "missing_assertions": [
+        "station/test/multi-account.test.ts:29-43,97-221 (Accounts.spend/goesOnWith/refillsAt runtime rotation and cross-runtime model fallback)"
+      ],
+      "notes": "pick_profile subset selection, configure.pion subset/repick/single+repick/pin/null persistence, and local config.json connect.bind.profiles session creation verified on real SQLite; Accounts.spend/goesOnWith/refillsAt and cross-runtime model fallback remain partial."
     }
   ]
 }

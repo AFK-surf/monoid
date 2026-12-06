@@ -230,6 +230,7 @@ pub struct ClientCore {
   pub mut cloud_origin : String
   pub presets_held : Array[views::PresetRecord]
   pub other_presets_held : Array[views::PresetRecord]
+  other_presets_reads : Map[String, OtherPresetsRead]
   pub stars_held : Array[views::StarEntry]
   pub board_drafts_held : Array[views::BoardDraftRecord]
   /// The publication of the person's progress choice in this run (`views/progress.ts` `#seq`), from 1.
@@ -558,6 +559,7 @@ pub fn ClientCore::new(
     cloud_origin: "https://app.still.fail",
     presets_held: [],
     other_presets_held: [],
+    other_presets_reads: Map::new(),
     stars_held: [],
     board_drafts_held: [],
     progress_seq: 1L,

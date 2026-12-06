@@ -24,7 +24,7 @@ import "view"
 // 按键's, an entry of their own by the keyboard (pengxiao, 2026-11-12: 「常用键就不应该放控制中心，应该是个单独入口」).
 
 ///|
-/// What 控制中心 holds in `v`: 快捷操作, tiles each there only where it applies (全屏, 粘贴, 发送文件, 静音, 麦克风, 触控板, 在新窗口打开),
+/// What 控制中心 holds in `v`: 快捷操作, tiles each there only where it applies (全屏, 粘贴, 发送文件, 静音, 麦克风, 触控板, 手势说明, 在新窗口打开),
 /// a toggle lit while on; 画面, a row each for 画质, 帧率 and (where the station changes them) 缩放 and 分辨率, its choice at
 /// its end, pressed its choices beside it; then 连接 (a step further in: the view's figures), who else is on it, 结束其他查看
 /// and 断开. `from` what opened it; `done` closes it.
@@ -73,6 +73,10 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
     // (touch's: with a mouse it is the screen's pointer; a simulator is touched where it is)
     if sf::soft_keyboard() && s.driving() && !s.simulator() {
       ts.push("pad")
+    }
+    // (a touch screen's: what a hand does on it, and 长按右键 where it drives it as a trackpad, a step further in)
+    if sf::soft_keyboard() {
+      ts.push("gestures")
     }
     if window {
       ts.push("window")
@@ -133,6 +137,11 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
                 pad_chosen(s, u, on)
               })
             }
+            "gestures" =>
+            quick_tile_node(row, fn() { sf::t("web-pages.screen.gestures") }, fn() { "info" }, fn() { false }, fn() {
+              done()
+              gestures_panel_open(s, from)
+            })
             _ =>
             quick_tile_node(row, fn() { sf::t("web-pages.screen.window") }, fn() { "external" }, fn() { false }, fn() {
               done()
@@ -279,10 +288,11 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
     }, loc="src/sfpages/screen_center_node.mbt:338:5-350:7@stillfail")
     // (断开 a group of its own, the last, a line over it)
     sf::panel_rule_node(g, loc="src/sfpages/screen_center_node.mbt:352:5-352:27@stillfail")
+    // (the panel's last: at its foot)
     sf::panel_row_node(g, fn() { sf::t("web-pages.screen.leave") }, fn() {
       done()
       close()
-    }, icon=fn() { "close" }, danger=true, loc="src/sfpages/screen_center_node.mbt:353:5-356:43@stillfail")
+    }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/screen_center_node.mbt:353:5-356:43@stillfail")
   }, loc="src/sfpages/screen_center_node.mbt:335:3-357:5@stillfail")
 }
 
@@ -307,8 +317,13 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
         Option::None => None
       }
     }
+    let scale = fn() {
+      state() |> ignore
+      s.scale()
+    }
     g.show(fn() { resolution() is Some(_) }, fn(r) {
-      center_choice_node(r, "web-pages.screen.resolution", fn() {
+      // (the last when no scale follows it)
+      center_choice_node(r, last=fn() { scale() is None }, "web-pages.screen.resolution", fn() {
         match resolution() {
           Some(((w, h), _, _, _)) => "\{w}×\{h}"
           None => ""
@@ -346,12 +361,9 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
         }
       })
     }, loc="src/sfpages/screen_center_node.mbt:381:5-426:7@stillfail")
-    let scale = fn() {
-      state() |> ignore
-      s.scale()
-    }
     g.show(fn() { scale() is Some(_) }, fn(sc) {
-      center_choice_node(sc, "web-pages.screen.scale", fn() {
+      // (the panel's last: at its foot)
+      center_choice_node(sc, last=fn() { true }, "web-pages.screen.scale", fn() {
         match scale() {
           Some((percent, _, _)) => "\{percent}%"
           Option::None => ""
@@ -416,7 +428,7 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
 /// start, what is chosen now (`value`) at its end before a chevron; pressed, its `choices` through the presenters
 /// (@sf.pick) beside it (a sheet on 小屏), the one `chosen` checked, each with what it means under it; `choose` given the
 /// key of the one chosen.
-fn center_choice_node(parent : view::View, name : String, value : () -> String, choices : () -> Array[sf::Choice], chosen : () -> String, choose : (String) -> Unit) -> Unit {
+fn center_choice_node(parent : view::View, name : String, value : () -> String, choices : () -> Array[sf::Choice], chosen : () -> String, choose : (String) -> Unit, last? : () -> Bool) -> Unit {
   sf::panel_row_opens_node(parent, fn() { sf::t(name) }, fn(from) {
     let beside : sf::Beside = match from {
       sf::Anchor::Node(r) => .Node(r)
@@ -424,7 +436,7 @@ fn center_choice_node(parent : view::View, name : String, value : () -> String, 
       .Unanchored => return
     }
     sf::pick(sf::t(name), signals::untracked(choices), signals::untracked(chosen), choose, from=beside, search=false)
-  }, note=value, made=fn(row) { sf::menu_drag_button(row, count=fn() { choices().length() }) |> ignore }, loc="src/sfpages/screen_center_node.mbt:518:3-525:106@stillfail")
+  }, note=value, made=fn(row) { sf::menu_drag_button(row, count=fn() { choices().length() }) |> ignore }, last?=last, loc="src/sfpages/screen_center_node.mbt:518:3-525:106@stillfail")
 }
 
 ///|
@@ -490,11 +502,12 @@ fn key_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 }
 
 ///|
-/// `count` tiles in `parent`, `per` to a row, 8 apart, in by a panel row's padding, each made by `tile` in its row; the
+/// `count` tiles in `parent`, `per` to a row, 8 apart, on the panel's words' line, each made by `tile` in its row; the
 /// last row's left as wide as the others (`gap`).
 fn tiles_node(parent : view::View, count : Int, per : Int, gap : ui::Style, tile : (view::View, Int) -> Unit) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { tiles_box }, loc="src/sfpages/screen_center_node.mbt:601:5-601:42@stillfail")
+    // (on the panel's words' line, as its rows' and switches' words are; a row's padding in outside a panel)
+    sf::style_node(b, fn() { tiles_box.then(sf::panel_words_in_or_node(b, sf::text_in)) }, loc="src/sfpages/screen_center_node.mbt:601:5-601:42@stillfail")
     for r in 0..<(mbt_compat::div_checked_i32((count + per - 1), per)) {
       b.box(fn(row) {
         sf::style_node(row, fn() { tiles_row }, loc="src/sfpages/screen_center_node.mbt:604:9-604:48@stillfail")

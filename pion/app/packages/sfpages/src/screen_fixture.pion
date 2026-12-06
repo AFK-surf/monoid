@@ -24,6 +24,8 @@ import "ui"
 //   screen-connecting                   nothing said yet
 //   screen-live, -live-dark             live, driven, 李雷 also on it (the landscape one: the same, its window sideways)
 //   screen-trackpad, -trackpad-command  driven as a trackpad, the pointer moved right; ⌘ held on the keys row
+//   screen-trackpad-desktop (-dark)     a desktop driven as a trackpad, its pointer the trackpad's, moved right (a hold
+//                                       on the stage lifts it: 手势说明's pictures)
 //   screen-full, -full-tools            全屏; its tools opened
 //   screen-agent-driving, -dark         an agent drives it, this view only looks (接管)
 //   screen-agent-paused                 taken over: the agent waits
@@ -144,7 +146,7 @@ pub fn open_screen_fixture(mode : String) -> Unit {
   // what the person did there before the picture (ScreenViewerTest's taps)
   let u = screen_ui(screen_key(at.station, at.screen))
   match m {
-    "screen-trackpad" | "screen-trackpad-command" => {
+    "screen-trackpad" | "screen-trackpad-command" | "screen-trackpad-desktop" => {
       // a finger moved right, slowly (ScreenViewerTest: the pointer near 0.66 of the frame)
       u.pad.x = 0.66
       u.pad.placed = true
@@ -212,6 +214,16 @@ pub fn screen_fixture_stream(params : mbt_compat::MbtJson, on_value : (mbt_compa
     live(true, true, if m == "screen-live" { ["李雷"] } else { [] }, Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
     "screen-trackpad" | "screen-trackpad-command" =>
     live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
+    "screen-trackpad-desktop" => {
+      live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
+      let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None) {
+        mbt_compat::MbtJson::Object(o) => o.copy()
+        _ => mbt_compat::ordered_map_new()
+      }
+      st.set("kind", mbt_compat::MbtJson::String("desktop"))
+      st.set("title", mbt_compat::MbtJson::String("Willow 的屏幕"))
+      on_value(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+    }
     "screen-agent-driving" =>
     live(false, true, [agent, "Bob"], Some([agent]), Some(true), Some("只看 · \{agent} 正在控制 · Bob 也在查看"), Option::None, Option::None, Option::None)
     "screen-agent-paused" =>

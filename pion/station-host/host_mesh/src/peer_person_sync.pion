@@ -51,15 +51,17 @@ struct PersonSync {
   replies : ReplyQueue
   mut serial : Int64
   mut dirty : Bool
+  mut draining : Bool
   busy_keys : Map[String, Bool]
   level : Map[String, String]
   retries : Map[String, (Int64, Int64)]
   jobs : Map[String, PersonJob]
+  rig_jobs : Map[String, Bool]
   pending : Map[Int64, (String, PersonStep)]
 }
 
 fn PersonSync::new() -> PersonSync {
-  PersonSync::{ replies: ReplyQueue::new(128), serial: 0L, dirty: true, busy_keys: Map::new(), level: Map::new(), retries: Map::new(), jobs: Map::new(), pending: Map::new() }
+  PersonSync::{ replies: ReplyQueue::new(128), serial: 0L, dirty: true, draining: false, busy_keys: Map::new(), level: Map::new(), retries: Map::new(), jobs: Map::new(), rig_jobs: Map::new(), pending: Map::new() }
 }
 
 // ── answering ──
@@ -340,6 +342,7 @@ fn Plane::persons_issue(self : Plane, key : String, step : PersonStep, req : bas
     Ok(_) => self.lock_sync.persons.pending.set(token, (key, step))
     Err((why, _)) if why == PEER_TRANSPORT_BUSY => {
       let _ = self.lock_sync.persons.jobs.remove(key)
+      let _ = self.lock_sync.persons.rig_jobs.remove(key)
       self.lock_sync.persons.busy_keys.set(key, true)
     }
     Err(_) => self.persons_fail(key, now)
@@ -348,6 +351,7 @@ fn Plane::persons_issue(self : Plane, key : String, step : PersonStep, req : bas
 
 fn Plane::persons_fail(self : Plane, key : String, now : Int64) -> Unit {
   let _ = self.lock_sync.persons.jobs.remove(key)
+  let _ = self.lock_sync.persons.rig_jobs.remove(key)
   let _ = self.lock_sync.persons.busy_keys.remove(key)
   let wait = match self.lock_sync.persons.retries.get(key) {
     Some((w, _)) => if w * 2L > PERSON_SYNC_RETRY_MOST_MS { PERSON_SYNC_RETRY_MOST_MS } else { w * 2L }
@@ -363,6 +367,7 @@ fn Plane::persons_next(self : Plane, key : String, now : Int64, secs : Int64) ->
   let job = match self.lock_sync.persons.jobs.get(key) { Some(j) => j; None => return }
   if job.steps.length() == 0 {
     let _ = self.lock_sync.persons.jobs.remove(key)
+    let _ = self.lock_sync.persons.rig_jobs.remove(key)
     let _ = self.lock_sync.persons.retries.remove(key)
     self.lock_sync.persons.level.set(key, job.word)
     self.lock_sync.persons.dirty = true
@@ -557,6 +562,9 @@ fn Plane::persons_kept(self : Plane, key : String, result : Result[PeerAnswer, S
 }
 
 fn Plane::drain_persons_replies(self : Plane, now : Int64, secs : Int64) -> Unit {
+  if self.lock_sync.persons.draining { return }
+  self.lock_sync.persons.draining = true
+  let mut any_done = false
   while true {
     let reply = match self.lock_sync.persons.replies.recv_timeout(0L) { Ok(Some(r)) => r; _ => break }
     let (key, step) = match self.lock_sync.persons.pending.get(reply.token) { Some(p) => { let _ = self.lock_sync.persons.pending.remove(reply.token); p }; None => continue }
@@ -565,13 +573,16 @@ fn Plane::drain_persons_replies(self : Plane, now : Int64, secs : Int64) -> Unit
       Get(g, _) if g == "" => self.persons_kept(key, reply.result, now, secs)
       _ => self.persons_answered(key, step, reply.result, now, secs)
     }
+    if !self.lock_sync.persons.jobs.contains(key) { any_done = true }
   }
+  self.lock_sync.persons.draining = false
+  if any_done && self.lock_sync.persons.dirty { self.sync_persons_look(now, secs) }
 }
 
 // Each station of each workspace this one is in (and the vouched rigs of one whose chain moved), brought level where
 // what is heard there moved since it last was.
 fn Plane::sync_persons_look(self : Plane, now : Int64, secs : Int64) -> Unit {
-  self.drain_persons_replies(now, secs)
+  if !self.lock_sync.persons.draining { self.drain_persons_replies(now, secs) }
   let store = self.client.store
   // (none asked before the endpoint listens: looked at again once it does, `mark_lock_sync_dirty`)
   if self.net.endpoint < 0L || !store.peers_current || store.removed() {
@@ -593,18 +604,28 @@ fn Plane::sync_persons_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     let (ws, roster) = t
     let word = persons_word(store, ws, now_d)
     let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
-    let peers : Array[String] = []
-    for p in roster { let id = station_common::json_str_field(p, "id").unwrap_or(""); if id != "" && id != self.client.key.id { peers.push(id) } }
+    let peers : Array[(String, Bool)] = []
+    let seen_peers : Map[String, Bool] = Map::new()
+    for p in roster {
+      let id = station_common::json_str_field(p, "id").unwrap_or("")
+      if id != "" && id != self.client.key.id && !seen_peers.contains(id) { seen_peers.set(id, true); peers.push((id, false)) }
+    }
     let moved = match store.chain(ws=ws_opt) { Some(kl) => match kl.state { Some(s) => s.moved is Some(_); None => false }; None => false }
-    let mut rigs = 0
-    if moved { for r in vouched_rigs_in_ws(store, ws, ws_opt, secs) { if rigs < PERSON_SYNC_RIGS_MOST && !peers.contains(r) { peers.push(r); rigs = rigs + 1 } } }
-    for peer in peers {
+    if moved {
+      for r in vouched_rigs_in_ws(store, ws, ws_opt, secs) {
+        if r != "" && r != self.client.key.id && !seen_peers.contains(r) { seen_peers.set(r, true); peers.push((r, true)) }
+      }
+    }
+    for item in peers {
+      let (peer, is_rig) = item
       let key = ws + "|" + peer
       active.set(key, true)
       if self.lock_sync.persons.jobs.contains(key) || self.lock_sync.persons.level.get(key) == Some(word) || self.lock_sync.persons.busy_keys.contains(key) { continue }
       match self.lock_sync.persons.retries.get(key) { Some((_, due)) if now < due => continue; _ => () }
+      if is_rig && self.lock_sync.persons.rig_jobs.length() >= PERSON_SYNC_RIGS_MOST { capped = true; continue }
       if self.lock_sync.persons.jobs.length() >= PERSON_SYNC_MAX_INFLIGHT { capped = true; continue }
       self.lock_sync.persons.jobs.set(key, PersonJob::{ ws: ws, peer: peer, word: word, steps: [], progress: 0, passes_left: 0, single: false, incomplete: [] })
+      if is_rig { self.lock_sync.persons.rig_jobs.set(key, true) }
       self.persons_issue(key, PersonStep::Get("", base_codec::json_null()), base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]), now, secs)
     }
   }

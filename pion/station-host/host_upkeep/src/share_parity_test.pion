@@ -257,5 +257,12 @@ test "share parity (PR #10298 & adopt): slow host slotClaim falls back after 3s,
   debug_assert(sharing.slots.borrowed_held.contains("s-adopted") && sharing.next > before_adopt, "adopted slot registered and renewed")
   let agy_port = share_portable(share_json("{\"id\":\"ag\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"directQuota\":true,\"agyFastReset\":true}"))
   debug_assert((base_codec::json_get(agy_port, "directQuota") is Some(Bool(true))) && (base_codec::json_get(agy_port, "agyFastReset") is Some(Bool(true))), "share_portable preserves agyFastReset alongside directQuota")
+  // Host reachability tracking: unreached LendUp marks host unreachable, reachable answer clears it.
+  let h_reach = ShareHandle::{ input: Channel::new(1), peers: host_mesh::PeerQueue::new(), answers: sharing.answers, roster_latch: host_mesh::RosterLatch::new(), roster_pending: AtomicInt::new(0), seen: sharing.seen, agy: sharing.agy, copilot_exchanger: sharing.copilot_exchanger, local_active: sharing.local_active, slots_view: sharing.slots_view, slot_freed: sharing.slot_freed, skill_watch: None }
+  debug_assert(!h_reach.is_host_unreachable("st-host"), "host starts reachable")
+  sharing.note_host_reachability("st-host", true)
+  debug_assert(h_reach.is_host_unreachable("st-host"), "unreached marks host unreachable")
+  sharing.note_host_reachability("st-host", false)
+  debug_assert(!h_reach.is_host_unreachable("st-host"), "reachable answer clears unreachable")
   let _ = remove_tree_under_root("/tmp", root)
 }
