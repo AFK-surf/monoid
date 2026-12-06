@@ -68,6 +68,7 @@ fn topic_policy_known(name : String, _params : mbt_compat::MbtJson) -> Bool {
     "profilePace" => true
     "stationMove" => true
     "net" => true
+    "hubNet" => true
     "way" => true
     "threads" => true
     "thread" => true
@@ -107,6 +108,7 @@ fn topic_policy_known(name : String, _params : mbt_compat::MbtJson) -> Bool {
     "history" => true
     "agentCard" => true
     "stationNet" => true
+    "hub" => true
     "stationDiag" => true
     "status" => true
     "notices" => true
@@ -221,7 +223,7 @@ pub fn topic_policy_lasting_by(name : String, params : mbt_compat::MbtJson, poli
     return false
   }
   match name {
-    "workspace" | "chats" | "stations" | "profiles" | "connects" | "stationNet" | "archive" | "longJobs" | "usage" | "stationUpdates" | "changelog" | "screens" | "terminals" => true
+    "workspace" | "chats" | "stations" | "profiles" | "connects" | "stationNet" | "hub" | "archive" | "longJobs" | "usage" | "stationUpdates" | "changelog" | "screens" | "terminals" => true
     _ => false
   }
 }
@@ -254,7 +256,7 @@ pub fn topic_policy_keep_by(name : String, params : mbt_compat::MbtJson, views :
     "jobLog" => if policy { 8 } else { 0 }
     "chat" => if views { 8 } else { 4 }
     "chatFeedback" => if policy { 8 } else { 0 }
-    "workspace" | "chats" | "stations" | "profiles" | "connects" | "stationNet" | "archive" | "longJobs" | "usage" | "stationUpdates" | "changelog" | "screens" | "terminals" =>
+    "workspace" | "chats" | "stations" | "profiles" | "connects" | "stationNet" | "hub" | "archive" | "longJobs" | "usage" | "stationUpdates" | "changelog" | "screens" | "terminals" =>
     if topic_policy_typed(params) {
       0
     } else {

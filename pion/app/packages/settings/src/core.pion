@@ -120,6 +120,8 @@ pub enum Route {
   Vault
   Stations
   StationsOverview
+  // the workspace's Monoid Hub on a page of its own (sfpages' hub_page.pion)
+  Hub
   Station(String)
   Profiles(String)
   ProfilesOverview
@@ -422,6 +424,13 @@ pub fn stations_of(core : Core, here : Here) -> Read {
 }
 
 ///|
+/// The workspace's Monoid Hub as its own row and page show it (`hub` topic, `HubView`): null where it has none, or safe
+/// mode keeps it off the Hub.
+pub fn hub_of(core : Core, workspace : String) -> Read {
+  (core.topic)("hub", ({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("scope", str(workspace))]; mbt_compat::ordered_map_from_array(pairs) })).get()
+}
+
+///|
 /// Whether the viewer is one of the workspace's owners or admins; None until the workspace is read (Settings.kt
 /// managerOf).
 pub fn manager_of(core : Core, here : Here) -> Option[Bool] {
@@ -614,7 +623,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Memories | .McpServers | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Memories | .McpServers | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|
@@ -638,6 +647,7 @@ pub fn route_of(name : String) -> Option[Route] {
     "plugin-bitwarden-connect" | "plugin-bitwarden-connected" => Some(.Plugin("bitwarden"))
     "stations" => Some(.Stations)
     "stations-overview" => Some(.StationsOverview)
+    "hub" => Some(.Hub)
     "profiles" => Some(.Profiles(""))
     "profiles-overview" => Some(.ProfilesOverview)
     "profiles-manage" => Some(.ProfilesManage(""))

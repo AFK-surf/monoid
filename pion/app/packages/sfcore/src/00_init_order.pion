@@ -135,7 +135,9 @@ pub let trace_switches : Array[String] = [// (#5227: what the places of the bar 
   "MBUI_START_PAGE", // (PR-B2b extended read-only/delta topic retention: `jobLog`/`chatFeedback` delta keep=8,
   // `profilesOverview`/`presets`/`otherPresets`/`releases`/`fonts` showKept; `workspaces` stays LIVE and
   // unconditional `sensitive` cap is never gated by this switch. A trace without it keeps the pre-B2b retention table)
-  "MBUI_TOPIC_POLICY"]
+  "MBUI_TOPIC_POLICY", // (the workspace's Monoid Hub on a row of its own on the stations' list and their sidebar, `hub {scope}`,
+  // sfpages hub_page.pion; a trace without it asks nothing of it, as its run's app did)
+  "MBUI_HUB"]
 
 // origin: vault_oauth.mbt:8:1:103:122
 let oauth_login : signals::Ref[Option[(hostapi::BrowserLogin, (String) -> Unit, (Result[String, String]) -> Unit)]] = mbt_compat::ref_new(Option::None)

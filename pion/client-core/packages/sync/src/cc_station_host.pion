@@ -182,7 +182,9 @@ pub fn host_moving_topic(name : String) -> Bool {
   name == "stationsWhole" ||
   name == "fleet" ||
   name == "stationNet" ||
-  name == "stationDiag"
+  name == "stationDiag" ||
+  // (the Hub's own row, sampled with the ways: `cc_topics_hub.pion`)
+  name == "hub"
 }
 
 /// A topic shown or let go of (here or by the runtime's own subscriptions): the streams and the ways' reads follow it.
@@ -332,6 +334,8 @@ fn ClientCore::way_sample(self : ClientCore, st : String) -> Unit {
 /// Each station's way read while what shows it is shown: begun with a read at once, every `NET_EVERY_MS` after; stopped
 /// once nothing shows it (`#sampleNet`, `#unsampleNet`).
 fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
+  // (the workspace's Hub on its own row, sampled as the stations' ways are: `cc_topics_hub.pion`)
+  self.hub_samplers_again()
   let sts = self.host_stations()
   for i in 0..<sts.length() {
     let st = sts[i]

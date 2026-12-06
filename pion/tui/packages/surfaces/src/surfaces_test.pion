@@ -308,6 +308,17 @@ fn supply_page(view : Surface, ctx : SurfaceContext) -> Surface {
 
 fn settings_samples(settings : Settings) -> Unit {
   match settings.route {
+    Route::Hub => {
+      settings.receive("hub", decode(
+        "{\"host\":\"hub.example.com\",\"online\":true,\"reconnecting\":false,\"routedStations\":1,\"routedStationIds\":[\"example/station-a\"],\"net\":{\"rtt\":{\"text\":\"42 ms\",\"level\":\"ok\"},\"down\":\"18 KB/s\",\"up\":\"4.1 KB/s\"}}"
+      )) |> ignore
+      settings.receive("stations", decode(
+        "[{\"id\":\"station-a\",\"station\":\"example/station-a\",\"name\":\"Station A\",\"online\":true,\"stateText\":\"Online\"},{\"id\":\"station-b\",\"station\":\"example/station-b\",\"name\":\"Station B\",\"online\":true}]"
+      )) |> ignore
+      settings.receive("connects", decode(
+        "{\"items\":[{\"station\":\"hub\",\"stationName\":\"Monoid Hub\",\"hubHosted\":true,\"connect\":{\"id\":\"c-slack\",\"name\":\"Slack on call\",\"placeText\":\"Slack\"}}]}"
+      )) |> ignore
+    }
     Route::StationsOverview | Route::Stations | Route::Archiving | Route::Backup | Route::Memories |
     Route::LocalStation | Route::StationMove(_) | Route::McpServers | Route::AutoDecisions => {
       settings.receive("stations", decode(
@@ -387,7 +398,7 @@ test "all 53 settings routes and 18 page bindings match the manifest at both siz
       }
     }
   }
-  require(pages == 18 && route_count == 53, "manifest size changed: update the surfaces binding and route list")
+  require(pages == 18 && route_count == 54, "manifest size changed: update the surfaces binding and route list")
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {
@@ -449,6 +460,36 @@ test "fleet and usage snapshots include live projection fields" {
   let usage = scene_roundtrip(Surface::Configuration(usage_scene(ctx)), 140, 42)
   require(fleet.contains("4 active chats") && fleet.contains("Station A"), "fleet lost station data")
   require(usage.contains("Daily spending") && usage.contains("$14.10"), "usage lost its daily series")
+}
+
+test "the Hub page shows its link once, only the stations it reaches and the connects it runs" {
+  let ctx = test_context(140, 42).settings
+  let hub = Settings::new(Route::Hub, ctx)
+  settings_samples(hub)
+  let shown = scene_roundtrip(Surface::Configuration(hub), 140, 42)
+  require(shown.contains("hub.example.com") && shown.contains("42 ms") && shown.contains("Online"), "Hub lost its state")
+  require(shown.contains("Station A") && !shown.contains("Station B"), "Hub listed a station it does not reach")
+  require(shown.contains("Slack on call"), "Hub lost the connects it runs")
+  let gone = Settings::new(Route::Hub, ctx)
+  gone.receive("hub", decode("null")) |> ignore
+  require(scene_roundtrip(Surface::Configuration(gone), 140, 42).contains("No Monoid Hub"), "a workspace without a Hub said nothing")
+}
+
+test "the stations list reads the Hub and links to it only while the workspace has one" {
+  let ctx = test_context(140, 42).settings
+  let mut reads_hub = false
+  for effect in Route::Stations.reads(ctx) {
+    if effect is SurfaceEffect::Subscribe("hub", _) { reads_hub = true }
+  }
+  require(reads_hub, "the stations list never hears of the Hub")
+  let with_hub = Settings::new(Route::Stations, ctx)
+  settings_samples(with_hub)
+  with_hub.receive("hub", decode("{\"host\":\"hub.example.com\",\"online\":true}")) |> ignore
+  require(scene_roundtrip(Surface::Configuration(with_hub), 140, 42).contains("Monoid Hub"), "no Hub link while there is a Hub")
+  let without = Settings::new(Route::Stations, ctx)
+  settings_samples(without)
+  without.receive("hub", decode("null")) |> ignore
+  require(!scene_roundtrip(Surface::Configuration(without), 140, 42).contains("Monoid Hub"), "a Hub link without a Hub")
 }
 
 test "screen and job links use Core routes and stop requires a second key" {

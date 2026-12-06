@@ -67,6 +67,45 @@ fn stations_to(rows : Array[DetailRow], value : base_codec::Json, route : String
   }
 }
 
+/// The workspace's Monoid Hub as the app's Hub page shows it: its state and its own link's figures once, the stations
+/// it reaches (`routedStationIds`) and the connects it runs; a workspace without one says so.
+fn hub_rows(rows : Array[DetailRow], hub : base_codec::Json, stations : base_codec::Json, connects : base_codec::Json) -> Unit {
+  if !(hub is base_codec::Json::Obj(_)) {
+    rows.push(setting_info("hub", "No Monoid Hub", "This workspace has no Monoid Hub now: it is off, or safe mode keeps every station direct.", []))
+    return
+  }
+  let routed = integer(get(hub, "routedStations"), 0)
+  let state = if flag(hub, "reconnecting") { "Reconnecting" } else if flag(hub, "online") { "Online" } else { "Offline" }
+  let net = get(hub, "net")
+  let lines : Array[String] = ["Stations  " + routed.to_string() + " through the Hub"]
+  let rtt = field(get(net, "rtt"), "text")
+  if rtt != "" { lines.push("Round trip  " + rtt) }
+  let loss = field(get(net, "loss"), "text")
+  if loss != "" { lines.push("Loss  " + loss) }
+  for item in scalar_lines(net, [("down", "Down"), ("up", "Up"), ("total", "Total")]) { lines.push(item) }
+  rows.push(setting_info("hub", field(hub, "host"), state, lines))
+  let ids : Array[String] = []
+  for id in array(get(hub, "routedStationIds")) { ids.push(text(id)) }
+  for station in collection(stations, "items") {
+    let id = first(station, ["station", "address", "id"])
+    if id == "" || !ids.contains(id) { continue }
+    rows.push(DetailRow::{
+      id, label: (if flag(station, "online") { "* " } else { "- " }) + field(station, "name"),
+      note: first(station, ["stateText", "summary"]), lines: [],
+      open: Some(preference("Station", [("station", str(id))])),
+    })
+  }
+  for item in array(get(connects, "items")) {
+    if !flag(item, "hubHosted") { continue }
+    let connect = get(item, "connect")
+    let id = field(connect, "id")
+    rows.push(DetailRow::{
+      id: "connect:" + id, label: first(connect, ["name", "title", "kind", "id"]), note: first(connect, ["placeText", "stateText"]),
+      lines: [], open: Some(preference("Connect", [("station", str(field(item, "station"))), ("id", str(id))])),
+    })
+  }
+}
+
 fn fleet_rows(value : base_codec::Json, usage : base_codec::Json) -> Array[DetailRow] {
   let lines = scalar_lines(value, [("at", "As of"), ("chatsText", "Active chats"), ("where", "Station activity"), ("tasksText", "Remote tasks")])
   let rows : Array[DetailRow] = []
@@ -233,6 +272,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     }
     Route::Stations => {
       rows.push(setting_link(Route::StationsOverview, []))
+      if self.data("hub") is base_codec::Json::Obj(_) { rows.push(setting_link(Route::Hub, [])) }
       stations_to(rows, stations, "Station", false)
       for update in array(get(self.data("stationUpdates"), "items")) {
         let id = field(update, "station")
@@ -247,6 +287,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       append_rows(rows, fleet_rows(self.data("fleet"), self.data("usage")))
       stations_to(rows, stations, "Station", false)
     }
+    Route::Hub => hub_rows(rows, self.data("hub"), stations, self.data("connects"))
     Route::Station(station) => {
       let data = self.data("station")
       let args = [("station", str(station))]

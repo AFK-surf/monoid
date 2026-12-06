@@ -1287,3 +1287,38 @@ test "hub wire refreshes a sleeping roster after reconnect without waking the st
   hub_must(hub_test_status(out, 2) == 200, "the passive request succeeds after a wake elsewhere")
   h.stop()
 }
+
+test "hub wire says the workspace's Hub for its own row: reconnecting, then up with its stations and figures" {
+  let h = FakeHub::new()
+  hub_must(h.pool.hub_status("z").is_none(), "a workspace routed to no Hub has no Hub row")
+  let before = match h.pool.hub_status("a") {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("a routed workspace has a Hub row")
+  }
+  hub_must(before.contains("\"host\":\"hub.example.com\"") && before.contains("\"online\":false") &&
+    before.contains("\"reconnecting\":true") && before.contains("\"net\":null"), "no link yet: on its way: " + before)
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.rt.advance(40)
+  h.welcome()
+  let up = match h.pool.hub_status("a") {
+    Some(j) => j
+    None => panic("still routed")
+  }
+  let text = base_codec::json_stringify(up)
+  hub_must(text.contains("\"online\":true") && text.contains("\"reconnecting\":false") && text.contains("\"routedStations\":1"),
+    "up, reaching the one station online: " + text)
+  hub_must(text.contains("\"routedStationIds\":[\"a/station\"]"), "by its address: " + text)
+  let net = match base_codec::json_get(up, "net") {
+    Some(n) => base_codec::json_stringify(n)
+    None => panic("its figures")
+  }
+  hub_must(net.contains("\"path\":\"hub\"") && net.contains("\"relay\":\"hub.example.com\"") && !net.contains("\"p2p\""),
+    "its own figures, no station's P2P: " + net)
+  let other = match h.pool.hub_status("b") {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("b is routed too")
+  }
+  hub_must(other.contains("\"routedStations\":0"), "another workspace's stations are its own: " + other)
+  h.stop()
+}

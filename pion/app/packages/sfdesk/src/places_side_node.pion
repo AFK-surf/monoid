@@ -61,6 +61,12 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         // (a card as the stations' are: 6 above the first of them, a run of its own, with the room of its one line kept)
         out.push(PlaceLine::{ key: "ov", data: Option::None, more: listed.length() > 0 })
       }
+      // (the workspace's Monoid Hub on a row of its own while it has one: its round trip said here once, never on each
+      // station's row)
+      match if (sfbase::hub_enabled.v)() { settings::hub_of(core, w.id).value } else { Option::None } {
+        h if (match h { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => out.push(PlaceLine::{ key: "hb", data: h, more: false })
+        _ => ()
+      }
       for i, st in listed {
         let prefix = if settings::is_this_machine(Some(st)) { "m/" } else { "s/" }
         out.push(PlaceLine::{ key: prefix + settings::text(Some(st), "station"), data: Some(st), more: i + 1 < listed.length() })
@@ -85,6 +91,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     let chosen = signals::computed(fn(_) {
       match place_route(src, w, "stations") {
         Some(.StationsOverview) => Some("ov")
+        Some(.Hub) => Some("hb")
         Some(.Station(a)) => Some(a)
         _ => Option::None
       }
@@ -115,6 +122,15 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, fn() { summed.get() }, loc="src/sfdesk/places_side_node.mbt:113:49-113:92@stillfail") }, loc="src/sfdesk/places_side_node.mbt:113:15-113:95@stillfail")
           }, loc="src/sfdesk/places_side_node.mbt:112:13-114:15@stillfail")
         }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.mbt:100:9-118:10@stillfail")
+      } else if made_as == 7 {
+        let hub_label = fn() { sf::t("web-pages.stations.hub.title") }
+        let online = fn() { settings::flag(data(), "online") }
+        sf::nav_item_node(line, list_at, fn() { lit("hb") }, hub_label, fn(_) {
+          sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::Hub)
+          sfbase::show_chosen()
+        }, fn(m) { sfpages::hub_mark_node(m, sf::nav_mark_side, online) }, fn(t) { sf::nav_title_node(t, hub_label, away=fn() { !online() }) }, end=fn(e) { sfpages::hub_state_node(e, data) }, lines=fn(ls) {
+          sf::list_row_line_node(ls, fn(r) { sfpages::hub_line_node(r, data, side=true) })
+        }, keep_lines=1, more=more)
       } else if made_as == 0 {
         sf::list_heading_node(line, fn() { sf::t("web-pages.devices.title") }, list_at, loc="src/sfdesk/places_side_node.mbt:120:9-120:88@stillfail")
       } else if made_as == 4 {
@@ -424,6 +440,8 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
 fn stations_line_shape(key : String) -> Int {
   if key == "ov" {
     6
+  } else if key == "hb" {
+    7
   } else if key == "dh" {
     0
   } else if key == "rh" {

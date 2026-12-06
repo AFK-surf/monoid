@@ -17,6 +17,7 @@ pub enum Route {
   Vault
   Stations
   StationsOverview
+  Hub
   Station(String)
   Profiles(String)
   ProfilesOverview
@@ -74,6 +75,7 @@ pub fn Route::name(self : Route) -> String {
     Route::Vault => "Vault"
     Route::Stations => "Stations"
     Route::StationsOverview => "StationsOverview"
+    Route::Hub => "Hub"
     Route::Station(_) => "Station"
     Route::Profiles(_) => "Profiles"
     Route::ProfilesOverview => "ProfilesOverview"
@@ -143,6 +145,7 @@ pub fn Route::title(self : Route) -> String {
     Route::Vault => "Vault"
     Route::Stations => "Stations"
     Route::StationsOverview => "Station fleet"
+    Route::Hub => "Monoid Hub"
     Route::Station(_) => "Station"
     Route::Profiles(_) => "Model accounts"
     Route::ProfilesOverview => "Account pools"
@@ -195,7 +198,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
     Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::Permissions => SettingsPrototype::Doc
-    Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview |
+    Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
     Route::Memory(_) | Route::Usage | Route::Archive | Route::Plugins | Route::Plugin(_) |
@@ -277,8 +280,9 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("vaultItems", [("workspace", str(ws)), ("vault", str(vault))]),
       topic("vaultUses", [("workspace", str(ws)), ("vault", str(vault)), ("item", str(item))]),
     ]
-    Route::Stations => [area_topic("stations", ws), area_topic("stationUpdates", ws)]
+    Route::Stations => [area_topic("stations", ws), area_topic("stationUpdates", ws), area_topic("hub", ws)]
     Route::StationsOverview => [area_topic("stations", ws), area_topic("fleet", ws), topic("usage", [("scope", str(ws)), ("days", num(7))])]
+    Route::Hub => [area_topic("hub", ws), area_topic("stations", ws), topic("connects", [("scope", str(ws)), ("mine", yes(false))])]
     Route::Station(station) => [
       topic("station", [("scope", str(ws)), ("station", str(station))]),
       station_topic("stationResources", station), station_part(ctx, station, "updates"),
@@ -656,6 +660,7 @@ pub fn route_from_params(params : base_codec::Json) -> Option[Route] {
     "Vault" => Some(Route::Vault)
     "Stations" => Some(Route::Stations)
     "StationsOverview" => Some(Route::StationsOverview)
+    "Hub" => Some(Route::Hub)
     "Station" => Some(Route::Station(station))
     "Profiles" => Some(Route::Profiles(station))
     "ProfilesOverview" => Some(Route::ProfilesOverview)
