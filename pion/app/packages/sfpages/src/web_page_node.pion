@@ -192,22 +192,13 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
       // (⟳: what the page asks to leave by asked again: sfbase's web_page_reloaded)
       sf::bar_key_node(row, fn() { "refresh" }, fn() { sf::t("web-main.preview.reload") }, fn() { sfbase::web_page_reloaded(at) }, tips=tips) |> ignore
       web_address_node(row, s, part)
-      // 在系统浏览器中打开: where it is now, the first to leave the bar short of room (its ⋯ then)
-      let system_slot : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-      row.box(fn(slot) {
-        slot.drops(.Is(1)) |> ignore
-        system_slot.v = Some(slot)
-        sf::bar_key_node(slot, fn() { "arrow-up-right" }, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() { web_open_in_system(view) }, tips=tips) |> ignore
-      })
-      |> ignore
+      // ⋯: 在系统浏览器中打开 (where it is now) and 复制链接, the bar's one key past its address but the window's
       row.box(fn(slot) {
         sf::bar_key_node(slot, fn() { "more" }, fn() { sf::t("web-main.menu.more") }, fn() {
-          let lines : Array[Option[sf::MenuItem]] = []
-          match system_slot.v {
-            Some(k) if k.left_out() => lines.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { web_open_in_system(view) }, icon="arrow-up-right")))
-            _ => ()
-          }
-          lines.push(Some(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(signals::untracked(fn() { view.page_at().0 }), said=sf::t("common.link.copied")) }, icon="copy")))
+          let lines : Array[Option[sf::MenuItem]] = [
+            Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { web_open_in_system(view) }, icon="arrow-up-right")),
+            Some(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(signals::untracked(fn() { view.page_at().0 }), said=sf::t("common.link.copied")) }, icon="copy")),
+          ]
           sf::menu(lines, from=.Node(slot))
         }, tips=tips)
         |> ignore

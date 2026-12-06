@@ -130,6 +130,16 @@ test "web page: an http(s) link opens in the app's browser, still.fail's in the 
     wpt_check(wpt_opened(t) == 1, at + ": one browser's view")
     wpt_check(t.holes().length() > 0, at + ": its view drawn")
     wpt_check(t.audit() == [], at + ": audit " + t.audit().join("; "))
+    // 在系统浏览器中打开 in its ⋯ alone (with 复制链接), never a key of the bar's
+    wpt_check(t.query(.Button, label=sf::t("web-pages.webPage.openInSystem")) is Option::None, at + ": no 在系统浏览器中打开 key on the bar")
+    t.click(.Button, label=sf::t("web-main.menu.more"))
+    wpt_settle(t)
+    wpt_check(t.query(.MenuItem, label=sf::t("web-pages.webPage.openInSystem")) is Some(_), at + ": ⋯ offers 在系统浏览器中打开")
+    wpt_check(t.query(.MenuItem, label=sf::t("common.link.copy")) is Some(_), at + ": ⋯ offers 复制链接")
+    t.click(.MenuItem, label=sf::t("web-pages.webPage.openInSystem"))
+    wpt_settle(t)
+    wpt_check(t.opened() == [wpt_url], at + ": the system's, where the page is: " + t.opened().join(","))
+    wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()) && wpt_opened(t) == 1, at + ": the page kept")
     // still.fail's own link: in the app, as the core says it
     sfbase::open_link("https://app.still.fail/w/ws1/s/st1/chats/s-c2")
     wpt_settle(t)
@@ -139,12 +149,12 @@ test "web page: an http(s) link opens in the app's browser, still.fail's in the 
     sfbase::open_link("mailto:a@example.com")
     sfbase::open_link("slack://channel?id=1")
     wpt_settle(t)
-    wpt_check(t.opened() == ["mailto:a@example.com", "slack://channel?id=1"], at + ": the system's: " + t.opened().join(","))
+    wpt_check(t.opened() == [wpt_url, "mailto:a@example.com", "slack://channel?id=1"], at + ": the system's: " + t.opened().join(","))
     // a scheme that runs or reads something here: nowhere, said so
     for href in ["javascript:alert(document.cookie)", "file:///etc/passwd", "data:text/html,<script>1</script>", "blob:https://x/1", " vbscript:x"] {
       sfbase::open_link(href)
       wpt_settle(t)
-      wpt_check(t.opened().length() == 2, at + ": not the system's: " + href)
+      wpt_check(t.opened().length() == 3, at + ": not the system's: " + href)
       wpt_check(sfbase::toast_words() == sf::t("web-pages.webPage.refused"), at + ": said refused: " + href)
     }
     wpt_check(wpt_opened(t) == 1, at + ": never a browser's view for those")
