@@ -85,57 +85,72 @@ pub fn first_sentence(text : String) -> String {
   station_common::truncate_utf16(sb.to_string(), 160)
 }
 
-/// Construct the `station_tool` meta-tool declaration for undeclared tools (`mcp.ts:145-162`).
-pub fn indirect_tool(rest : Array[ToolDecl]) -> ToolDecl {
+/// Construct the `station_tool` meta-tool declaration for undeclared tools (`mcp.ts:217-245`).
+/// Picks the fullest form (`full`, `named`, or `countOnly`) that fits within `room` bytes.
+pub fn indirect_tool(rest : Array[ToolDecl], room : Int = 2147483647) -> ToolDecl {
+  let args_prop = base_codec::json_obj([
+    ("type", base_codec::json_str("object")),
+    ("description", base_codec::json_str("The tool's arguments, as its parameters say.")),
+  ])
+  let count_only = fn() -> ToolDecl {
+    let desc = "Call a station tool not declared to you (" + rest.length().to_string() + " of them, the station's and its MCP servers'), by name. Call it with no name first to list them with what each does, then with only name to read one's description and parameters, then with name and arguments to run it."
+    let schema = base_codec::json_obj([
+      ("type", base_codec::json_str("object")),
+      ("properties", base_codec::json_obj([
+        ("name", base_codec::json_obj([("type", base_codec::json_str("string"))])),
+        ("arguments", args_prop),
+      ])),
+    ])
+    make_tool_decl(INDIRECT_TOOL, desc, schema)
+  }
+  if room <= 0 { return count_only() }
+
   let lines = StringBuilder::new()
+  let comma_names = StringBuilder::new()
   let names : Array[base_codec::Json] = []
   for i in 0..<rest.length() {
     if i > 0 {
       lines.write_byte(10 as Byte)
+      comma_names.write_string(", ")
     }
     lines.write_string(rest[i].name)
     lines.write_string(": ")
     lines.write_string(first_sentence(rest[i].description))
+    comma_names.write_string(rest[i].name)
     names.push(base_codec::json_str(rest[i].name))
   }
-  let desc = "Call a station tool not declared to you, by name. First call it with only name to read that tool's description and parameters, then with name and arguments to run it. The tools:\n" + lines.to_string()
-  let schema = base_codec::json_obj(
-    [
-      ("type", base_codec::json_str("object")),
-      (
-        "properties",
-        base_codec::json_obj(
-          [
-            (
-              "name",
-              base_codec::json_obj(
-                [("type", base_codec::json_str("string")), ("enum", base_codec::json_arr(names))],
-              ),
-            ),
-            (
-              "arguments",
-              base_codec::json_obj(
-                [
-                  ("type", base_codec::json_str("object")),
-                  (
-                    "description",
-                    base_codec::json_str("The tool's arguments, as its parameters say."),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-      ("required", base_codec::json_arr([base_codec::json_str("name")])),
-    ],
-  )
-  make_tool_decl(INDIRECT_TOOL, desc, schema)
+  let full_desc = "Call a station tool not declared to you, by name. First call it with only name to read that tool's description and parameters, then with name and arguments to run it. The tools:\n" + lines.to_string()
+  let full_schema = base_codec::json_obj([
+    ("type", base_codec::json_str("object")),
+    ("properties", base_codec::json_obj([
+      ("name", base_codec::json_obj([("type", base_codec::json_str("string")), ("enum", base_codec::json_arr(names))])),
+      ("arguments", args_prop),
+    ])),
+    ("required", base_codec::json_arr([base_codec::json_str("name")])),
+  ])
+  let full = make_tool_decl(INDIRECT_TOOL, full_desc, full_schema)
+  if room == 2147483647 || tool_weight(full) <= room {
+    return full
+  }
+  let named_desc = "Call a station tool not declared to you, by name. Call it with no name to list them with what each does, with only name to read one's description and parameters, then with name and arguments to run it. The tools: " + comma_names.to_string()
+  let named_schema = base_codec::json_obj([
+    ("type", base_codec::json_str("object")),
+    ("properties", base_codec::json_obj([
+      ("name", base_codec::json_obj([("type", base_codec::json_str("string")), ("enum", base_codec::json_arr(names))])),
+      ("arguments", args_prop),
+    ])),
+  ])
+  let named = make_tool_decl(INDIRECT_TOOL, named_desc, named_schema)
+  if tool_weight(named) <= room {
+    return named
+  }
+  count_only()
 }
 
 pub struct FittedResult {
   pub declared : Array[ToolDecl]
   pub indirect : Array[ToolDecl]
+  pub room : Int
 }
 
 struct FittedEntry {
@@ -237,7 +252,9 @@ pub fn fitted(tools : Array[ToolDecl], budget : Int) -> FittedResult {
       None => ()
     }
   }
+  let core_weight = out_weight
   let prio_names = priority_tools()
+  let prio_entries : Array[FittedEntry] = []
   let queue : Array[FittedEntry] = []
   let mut left_entry_sum = 0
   for i in 0..<prio_names.length() {
@@ -249,7 +266,9 @@ pub fn fitted(tools : Array[ToolDecl], budget : Int) -> FittedResult {
             let t = bucket[j]
             let eb = indirect_entry_bytes(t)
             left_entry_sum += eb
-            queue.push(FittedEntry::{ tool: t, weight: tool_weight(t), entry_bytes: eb })
+            let fe = FittedEntry::{ tool: t, weight: tool_weight(t), entry_bytes: eb }
+            prio_entries.push(fe)
+            queue.push(fe)
           }
         }
         None => ()
@@ -295,14 +314,44 @@ pub fn fitted(tools : Array[ToolDecl], budget : Int) -> FittedResult {
       indirect.push(e.tool)
     }
   }
-  // Preserve original visible order in `declared` (matches `visible.filter(t => out.includes(t))`).
+  let final_ind_w = if left_count == 0 { 0 } else { base_empty + left_entry_sum + (left_count - 1) * 3 }
+  if out_weight + final_ind_w <= budget {
+    // Preserve original visible order in `declared` (matches `visible.filter(t => out.includes(t))`).
+    let declared : Array[ToolDecl] = []
+    for i in 0..<visible.length() {
+      if out_names.get(visible[i].name).unwrap_or(false) {
+        declared.push(visible[i])
+      }
+    }
+    return FittedResult::{ declared: declared, indirect: indirect, room: budget - out_weight }
+  }
+  // Overflow fallback (#8727 / FB-66): keep CORE + PRIORITY tools that fit beside the compact countOnly `station_tool`.
+  let queue_decls : Array[ToolDecl] = []
+  for i in 0..<queue.length() { queue_decls.push(queue[i].tool) }
+  let least = tool_weight(indirect_tool(queue_decls, room=0))
+  let kept_names : Map[String, Bool] = Map::new()
+  for i in 0..<core_names.length() { kept_names.set(core_names[i], true) }
+  let mut kept_weight = core_weight
+  for i in 0..<prio_entries.length() {
+    let pe = prio_entries[i]
+    if kept_weight + pe.weight + least <= budget {
+      kept_names.set(pe.tool.name, true)
+      kept_weight += pe.weight
+    }
+  }
   let declared : Array[ToolDecl] = []
   for i in 0..<visible.length() {
-    if out_names.get(visible[i].name).unwrap_or(false) {
+    if kept_names.get(visible[i].name).unwrap_or(false) {
       declared.push(visible[i])
     }
   }
-  FittedResult::{ declared: declared, indirect: indirect }
+  let left : Array[ToolDecl] = []
+  for i in 0..<queue.length() {
+    if !kept_names.get(queue[i].tool.name).unwrap_or(false) {
+      left.push(queue[i].tool)
+    }
+  }
+  FittedResult::{ declared: declared, indirect: left, room: budget - kept_weight }
 }
 
 /// Check if `s` matches `/^-?\d+(\.\d+)?$/`.
