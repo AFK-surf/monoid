@@ -273,7 +273,7 @@
     },
     {
       "ts_file": "station/test/compress.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/reader_serve/src/reader_serve_test.pion",
@@ -282,13 +282,21 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-compress.test.ts",
           "test": "blackbox HTTP: compress (zstd whole JSON negotiation, threshold, media bypass, and SSE stream)"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/member_zstd_stream_parity_test.pion",
+          "test": "parity(compress): is_zstd_compressible_type admits batch-lines+json and rejects problem+json and media"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/member_zstd_stream_parity_test.pion",
+          "test": "parity(compress): streaming batch-lines+json flushes line-by-line, finishes once on EOF (and empty), and omits trailer on cancel"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Streaming application/vnd.stillfail.batch-lines+json line-by-line zstd flush and cancel/error incomplete-frame trailer assertions"
+      "bugs_fixed": [
+        "host_mesh/src/member_zstd.pion: added application/vnd.stillfail.batch-lines+json to is_zstd_compressible_type so streaming /batch responses negotiate zstd compression while application/problem+json and media stay uncompressed"
       ],
-      "notes": "Real member-door zstd compression negotiation (>=512B JSON compressed with content-encoding:zstd and no content-length, gzip-only/absent/small/image-png bypass, and live zstd SSE GET /events stream) verified on stillfail-station-pion in blackbox-http-compress.test.ts."
+      "missing_assertions": [],
+      "notes": "Whole JSON zstd negotiation (>=512B, content-encoding:zstd, no content-length, gzip/absent/small/image-png bypass, SSE stream) plus streaming application/vnd.stillfail.batch-lines+json line-by-line zstd flush, >4x ratio, normal/empty EOF finish, and cancel incomplete-frame trailer omission all verified against real libstillfail_shell.a."
     },
     {
       "ts_file": "station/test/computer.test.ts",
