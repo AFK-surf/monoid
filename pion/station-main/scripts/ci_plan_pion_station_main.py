@@ -105,6 +105,11 @@ STATION_I18N_EXACT = frozenset({
     "client/i18n/catalog/en/station.json",
     "client/i18n/catalog/ja/station.json",
     "client/i18n/catalog/ko/station.json",
+    "client/i18n/catalog/zh/station.refused.json",
+    "client/i18n/catalog/zh-TW/station.refused.json",
+    "client/i18n/catalog/en/station.refused.json",
+    "client/i18n/catalog/ja/station.refused.json",
+    "client/i18n/catalog/ko/station.refused.json",
     "client/i18n/brand.ts",
 })
 

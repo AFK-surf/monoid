@@ -566,11 +566,11 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
               })
             })
           }
-          UploadOut::Refused(status, body) => failed(upload_refused_error(self.lang, status, body), false)
+          UploadOut::Refused(status, body) => failed(upload_refused_error(self.lang, status, body, origin=self.cloud_origin), false)
           UploadOut::Failed(status, body) =>
           failed(
             if status > 0 {
-              station_http_error(self.lang, status, body)
+              station_http_error(self.lang, status, body, origin=self.cloud_origin)
             } else {
               protocol::CoreError::{ code: "upload", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
             },

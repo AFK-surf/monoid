@@ -1166,7 +1166,7 @@ fn ClientCore::bring_lock_k(
                 if reply.status >= 200 && reply.status < 300 {
                   base_codec::json_obj([("head", match base_codec::json_get(data, "head") { Some(h) => h; None => base_codec::json_null() })])
                 } else {
-                  let e = station_http_error(self.lang, reply.status, reply.body)
+                  let e = station_http_error(self.lang, reply.status, reply.body, origin=self.cloud_origin)
                   base_codec::json_obj([
                     ("error", base_codec::json_str(e.message)),
                     ("code", base_codec::json_str(e.code)),

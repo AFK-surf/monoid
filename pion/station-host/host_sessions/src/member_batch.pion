@@ -39,24 +39,24 @@ fn Remoting::batch_line(self : Remoting, w : World, names : Map[String, String],
   let path = if at < 0 { path_query } else { path_query.slice(0, at) }
   let query = if at < 0 { "" } else { path_query.slice(at + 1, path_query.length()) }
   let ask = host_mesh::member_batch_read(batch.ask, path_query)
-  let r = if !member_batch_path(path) { said(400,"not read in a batch: " + path) }
+  let r = if !member_batch_path(path) { generic(400,"not read in a batch: " + path) }
   else {
     match member_refused(w,self.data,self.db,ask) {
       Some(r) => r
-      None => member_read(w,self.db,self.data,names,ask,path,query).unwrap_or(said(404,"no route GET " + path))
+      None => member_read(w,self.db,self.data,names,ask,path,query).unwrap_or(no_route("GET",path,"no route GET " + path))
     }
   }
   "{\"status\":" + r.status.to_string() + ",\"body\":" + r.body + "}"
 }
 
 fn Remoting::batch_open(self : Remoting, w : World, names : Map[String, String], ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
-  if ask.body.length() > 1000000 { return Some(said(413,"request too large")) }
+  if ask.body.length() > 1000000 { return Some(generic(413,"request too large")) }
   let paths : Array[String] = []
   match base_codec::json_get(ask.json(), "gets") {
     Some(Arr(gets)) if gets.length() <= 64 => {
-      for item in gets { match item { Str(path) => paths.push(path); _ => return Some(said(400,"gets: at most 64 paths to read")) } }
+      for item in gets { match item { Str(path) => paths.push(path); _ => return Some(generic(400,"gets: at most 64 paths to read")) } }
     }
-    _ => return Some(said(400,"gets: at most 64 paths to read"))
+    _ => return Some(generic(400,"gets: at most 64 paths to read"))
   }
   let batch = MemberBatch::{ ask, paths, at: 0 }
   let kind = member_batch_type(ask.headers)

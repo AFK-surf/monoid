@@ -76,7 +76,7 @@ fn MemberConnects::relayed(self : MemberConnects, r : RelayWrite) -> Unit {
   if self.box.send(Request::ConnectsDone(ConnectsDone::{token:self.token,status:200,body:"{}",overview:"",changed:false,reconnect:"",clear_binding:"",relay:Some(r)})) { wake() }
 }
 
-fn MemberConnects::refused(self : MemberConnects, r : Refusal) -> Unit { self.told(r.status,base_codec::json_obj([("error",base_codec::json_str(r.words))]),"",false,"") }
+fn MemberConnects::refused(self : MemberConnects, r : Refusal) -> Unit { self.told(r.status,station_ops::refusal_json(r.words,r.code),"",false,"") }
 
 struct ConnectsDoor {
   data : String

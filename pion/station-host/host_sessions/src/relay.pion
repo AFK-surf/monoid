@@ -200,7 +200,7 @@ fn relay_vias(w : World, job : MemberConnects, asker : Asker, id : String) -> Re
 }
 
 fn pick_refused(asker : Asker, input : base_codec::Json) -> Option[Refusal] {
-  if jtext(prop(input,"link")).trim() == "" && (jtext(prop(input,"connect")).trim() == "" || jtext(prop(input,"channel")).trim() == "") { Some(refusal(400,asker.tr("station.relay.pick",[]))) } else { None }
+  if jtext(prop(input,"link")).trim() == "" && (jtext(prop(input,"connect")).trim() == "" || jtext(prop(input,"channel")).trim() == "") { Some(refusal_coded(400,asker.tr("station.relay.pick",[]),"station.relay.pick")) } else { None }
 }
 
 // GET /threads/:id/relay/people?connect=&channel= (or ?link=): who the note can mention there.

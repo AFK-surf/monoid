@@ -101,7 +101,7 @@ fn ClientCore::projects_ask_k(
           if reply.status >= 200 && reply.status < 300 {
             k(Ok(said))
           } else {
-            k(Err((station_http_error(lang, reply.status, reply.body), reply.status, said)))
+            k(Err((station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin), reply.status, said)))
           }
         }
       }

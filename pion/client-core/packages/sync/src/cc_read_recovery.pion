@@ -630,7 +630,7 @@ fn ClientCore::pump_read_thread_k(
                 host_failure(lang, text)
               }
             }
-            effect::Exit::Succeeded(reply) => station_http_error(lang, reply.status, reply.body)
+            effect::Exit::Succeeded(reply) => station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)
           }
           self.settle_read_waiters_up_to(rk, target, Err(fail_err))
           // Preserve any higher `queued_target` that arrived while `target` was in flight!

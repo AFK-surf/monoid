@@ -237,7 +237,7 @@ fn ClientCore::read_entries_page_k(
             base_codec::JsonParseResult::Err(_) => Err(protocol::CoreError::{ code: "bad_response", message: "malformed_thread_entries" })
           }
         } else {
-          Err(station_http_error(lang, reply.status, reply.body))
+          Err(station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin))
         }
       }
       k(res)

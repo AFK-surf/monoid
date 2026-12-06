@@ -287,7 +287,7 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
             _ => h.refused = Some((0, host_failure(self.lang, "bad_response")))
           }
         } else {
-          h.refused = Some((r.status, station_http_error(self.lang, r.status, r.body)))
+          h.refused = Some((r.status, station_http_error(self.lang, r.status, r.body, origin=self.cloud_origin)))
         }
       }
       effect::Exit::Failed(e) => h.refused = Some((0, host_failure(self.lang, effect_error_text(e))))

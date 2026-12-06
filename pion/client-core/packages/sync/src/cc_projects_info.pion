@@ -269,9 +269,10 @@ fn ClientCore::projects_info_persist(self : ClientCore, ws : String, st : Projec
   }
 }
 
-/// Whether a station's refusal says it is from before the route (`fromBeforeRoute`: a 404 of `no route …`).
+/// Whether a station's refusal says it is from before the route (`fromBeforeRoute`: a 404 of `no route …`, or of the
+/// code that says so, `station_no_route`).
 fn projects_before_route(status : Int, said : base_codec::Json) -> Bool {
-  status == 404 && (match base_codec::json_get(said, "error") { Some(base_codec::Json::Str(e)) => e.starts_with("no route "); _ => false })
+  station_no_route(status, base_codec::json_stringify(said).to_bytes())
 }
 
 /// `fetchProjectsInfo`: station `st`'s `GET /projects/info` read and kept, a read begun before a write of the person's

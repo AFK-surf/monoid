@@ -297,7 +297,7 @@ fn ClientCore::handle_station_usage_failure(
       cur_slot.inflight_req_id = 0L
       cur_slot.retry_attempt = 0
       let _ = self.db.run(store::sql_station_doc_delete(), params=[base_codec::json_str(st), base_codec::json_str("usage")])
-      let err = station_http_error(self.lang, status, base_codec::json_stringify(body_json).to_bytes())
+      let err = station_http_error(self.lang, status, base_codec::json_stringify(body_json).to_bytes(), origin=self.cloud_origin)
       self.station_usage.errors.set(st, (status, err.message, self.station_gen(st)))
       self.notify_usage_consumers(st)
       return

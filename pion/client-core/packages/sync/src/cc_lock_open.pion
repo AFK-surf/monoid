@@ -410,7 +410,7 @@ enum GenesisSaid {
   Uncertain(base_codec::Json)
 }
 
-fn genesis_said(said : StationSaid, gh : String, lang : String) -> GenesisSaid {
+fn genesis_said(said : StationSaid, gh : String, lang : String, origin : String) -> GenesisSaid {
   match said {
     StationSaid::Answered(status, data) =>
     if status >= 200 && status < 300 {
@@ -423,7 +423,7 @@ fn genesis_said(said : StationSaid, gh : String, lang : String) -> GenesisSaid {
         None => GenesisSaid::Uncertain(base_codec::json_null())
       }
     } else {
-      let e = station_http_error(lang, status, base_codec::json_stringify(data).to_bytes())
+      let e = station_http_error(lang, status, base_codec::json_stringify(data).to_bytes(), origin=origin)
       let definite = e.code == "lock_refused" || e.code == "lock_station" || e.code == "forbidden" || e.code == "invalid_params" ||
       (status >= 400 && status < 500 && status != 408 && status != 429)
       if definite { GenesisSaid::Refused(e.message) } else { GenesisSaid::Uncertain(base_codec::json_obj([("error", base_codec::json_str(e.message))])) }
@@ -657,7 +657,7 @@ fn ClientCore::bring_genesis_k(
   for i in 0..<stations.length() {
     let id = stations[i].0
     self.lock_station_ask_k(ws, id, "POST", "/lock", payload, fn(said : StationSaid) -> Unit {
-      let o = genesis_said(said, gh, self.lang)
+      let o = genesis_said(said, gh, self.lang, self.cloud_origin)
       match o {
         GenesisSaid::Pinned(h) => pinned.set(id, h)
         GenesisSaid::Refused(e) => pinned.set(id, base_codec::json_obj([("error", base_codec::json_str(e))]))

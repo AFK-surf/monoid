@@ -110,14 +110,14 @@ fn LocalOutbox::dispatch_inline_upload(
   let bytes = msg.text.to_bytes()
   // (the same key each time it is tried: the station goes on from what it has of it)
   let key = crypto::sha256_hex(("inline-upload\n" + msg.station + "\n" + msg.client_key + "\n" + upload_id).to_bytes()).slice(0, 24)
-  let failed = fn(code : String, hint : String) -> Unit {
+  let failed = fn(code : String, hint : String, coded : Option[base_codec::Json]) -> Unit {
     self.in_flight_threads.remove(fk)
-    self.mark_message_transient_failed(msg, code, hint)
+    self.mark_message_transient_failed(msg, code, hint, error_code=coded)
   }
   let refused = fn(status : Int, body : Bytes) -> Unit {
     self.send_failed(msg.station, msg.client_key)
     self.in_flight_threads.remove(fk)
-    let (code, recovery) = parse_station_error(body, status)
+    let (code, recovery) = parse_station_error(body, status, self.lang, self.origin)
     let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
     let burst = sql::Burst::new(self.db)
     let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
@@ -188,12 +188,12 @@ fn LocalOutbox::dispatch_inline_upload(
       UploadOut::Refused(status, body) => refused(status, body)
       UploadOut::Failed(status, body) =>
       if status > 0 {
-        let (code, hint) = parse_station_error(body, status)
-        failed(code, hint)
+        let (code, hint) = parse_station_error(body, status, self.lang, self.origin)
+        failed(code, hint, station_error_code(body))
       } else {
-        failed("upload", network_error_hint(msg.station))
+        failed("upload", network_error_hint(msg.station), None)
       }
-      UploadOut::Unreached => failed("network_error", network_error_hint(msg.station))
+      UploadOut::Unreached => failed("network_error", network_error_hint(msg.station), None)
     }
   })
 }
@@ -210,11 +210,11 @@ pub let UPLOAD_OLD_STATION : String = "upload_old_station"
 
 /// A file's refusal in the person's words: one too big for a station from before parts said so (`#wholeUpload`'s
 /// `station.core.uploadOldStation`), else as its station said it.
-pub fn upload_refused_error(lang : String, status : Int, body : Bytes) -> protocol::CoreError {
+pub fn upload_refused_error(lang : String, status : Int, body : Bytes, origin~ : String = "") -> protocol::CoreError {
   if status == 413 && bytes_to_str(body) == UPLOAD_OLD_STATION {
     return protocol::CoreError::{ code: "http_413", message: i18n::tr(lang, "station.core.uploadOldStation") }
   }
-  station_http_error(lang, status, body)
+  station_http_error(lang, status, body, origin=origin)
 }
 
 pub enum UploadOut {

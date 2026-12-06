@@ -64,7 +64,7 @@ fn ClientCore::read_memory_doc(self : ClientCore, st : String) -> Unit {
             None => ()
           }
           let body = base_codec::json_stringify(said).to_bytes()
-          let e = station_http_error(self.lang, status, body)
+          let e = station_http_error(self.lang, status, body, origin=self.cloud_origin)
           self.memory_docs.held.set(st, MemoryDoc::{ said: None, refused: Some(e), gen: self.station_gen(st) })
         }
         self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "memory" && topic_text(t, "station") == st })

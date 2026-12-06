@@ -31,16 +31,20 @@ fn InferJob::run(self : InferJob, w : World) -> Unit {
           match reply.recv_timeout(60000L) { Ok(Some(r)) => self.ask.answer(r.status,"application/json",r.body); _ => self.ask.answer(503,"application/json",said_body("station is stopping")) }
         }
         Err(problem) => {
+          let key = "station.title." + problem
           let asked = TITLE_ASKED.lock()
           if asked.get(self.thread) == Some(id) { let _ = asked.remove(self.thread) }
           TITLE_ASKED.unlock()
-          self.ask.answer(if problem == "changed" { 409 } else { 400 },"application/json",said_body(words(w,self.data,self.lang,"station.title." + problem)))
+          self.ask.answer(if problem == "changed" { 409 } else { 400 },"application/json",coded_body(words(w,self.data,self.lang,key),key))
         }
       }
     }
     Intent(selection,ts,author) => match self.intent(w,db,selection,ts,author) {
       Ok(answer) => self.ask.answer(200,"application/json",base_codec::json_stringify(answer))
-      Err(problem) => self.ask.answer(400,"application/json",said_body(words(w,self.data,self.lang,"station.intent." + problem)))
+      Err(problem) => {
+        let key = "station.intent." + problem
+        self.ask.answer(400,"application/json",coded_body(words(w,self.data,self.lang,key),key))
+      }
     }
   }
   db.close()

@@ -154,7 +154,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     match self.station_events(st) {
       Some(ev) =>
       match ev.overview_refused {
-        Some((status, body)) => return Some(protocol::CoreEvent::Err(id, station_http_error(self.lang, status, body)))
+        Some((status, body)) => return Some(protocol::CoreEvent::Err(id, station_http_error(self.lang, status, body, origin=self.cloud_origin)))
         None => return Some(protocol::CoreEvent::Waiting(id))
       }
       None => return Some(protocol::CoreEvent::Waiting(id))

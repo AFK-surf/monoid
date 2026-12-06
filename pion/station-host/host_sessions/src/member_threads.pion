@@ -11,16 +11,16 @@ import "station_store"
 // `GET /threads/:id` reads it.
 
 fn thread_view(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, id : Int64) -> host_http::Reply {
-  member_read_view(w,db,owner.data,owner.names,ask.viewer,ask.headers,"/threads/" + id.to_string(),"").unwrap_or(said(404,"unknown thread " + id.to_string()))
+  member_read_view(w,db,owner.data,owner.names,ask.viewer,ask.headers,"/threads/" + id.to_string(),"").unwrap_or(coded(404,"unknown thread " + id.to_string(),"station.refused.chat.gone"))
 }
 
 // `{session, title}`: the conversation's own chat, made where it has none (lifecycle.ts `ensureConversationChat`): named
 // as given (its first 80 characters) or as its anchor session is, with every member of the conversation still in its
 // birth thread, the anchor first.
 fn open_conversation_chat(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEvents, ask : host_mesh::MemberAsk) -> host_http::Reply {
-  let i = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(f)) => base_codec::json_obj(f); Ok(_) => base_codec::json_obj([]); Err(_) => return said(400,"invalid JSON") }
+  let i = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(f)) => base_codec::json_obj(f); Ok(_) => base_codec::json_obj([]); Err(_) => return generic(400,"invalid JSON") }
   let key = match base_codec::json_get(i,"session") { Some(Str(k)) => k; _ => "" }
-  if key == "" || !session_here(db,key) || !session_seen(db,ask.viewer,key) { return said(404,"unknown session " + key) }
+  if key == "" || !session_here(db,key) || !session_seen(db,ask.viewer,key) { return coded(404,"unknown session " + key,"station.refused.chat.gone") }
   let given = match base_codec::json_get(i,"title") { Some(Str(t)) => head_chars(jscase::trim(t),80); _ => "" }
   let anchor = match sql_db::conversation_of(db,key) { Ok(a) => a; Err(e) => return said(500,e.message) }
   let made = db.tx(fn(t : sql_db::Db) -> Result[(Int64,Bool),sql_db::SqlError] {
@@ -65,9 +65,9 @@ fn join_chat(t : sql_db::Db, thread : Int64, session : String, now : Int64) -> R
 // `{session}` brought into chat `raw` of the station's pages (lifecycle.ts `addToThread`): one of the chat's workspace.
 fn add_to_chat(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEvents, ask : host_mesh::MemberAsk, raw : String) -> host_http::Reply {
   let (id,surface) = match thread_named(db,raw) { Ok(t) => t; Err(r) => return r }
-  let i = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(f)) => base_codec::json_obj(f); Ok(_) => base_codec::json_obj([]); Err(_) => return said(400,"invalid JSON") }
+  let i = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(f)) => base_codec::json_obj(f); Ok(_) => base_codec::json_obj([]); Err(_) => return generic(400,"invalid JSON") }
   let key = match base_codec::json_get(i,"session") { Some(Str(k)) => k; _ => "" }
-  if key == "" || !session_here(db,key) || !session_seen(db,ask.viewer,key) { return said(404,"unknown session " + key) }
+  if key == "" || !session_here(db,key) || !session_seen(db,ask.viewer,key) { return coded(404,"unknown session " + key,"station.refused.chat.gone") }
   if surface != "chat" { return said(400,"no still.fail chat " + id.to_string()) }
   let tid = sql_db::int64_to_json(id)
   // (its first member's workspace, as `wsOf` takes it: a session of none, or gone, the home workspace's; no check on a
@@ -94,7 +94,7 @@ fn add_to_chat(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEve
 // this route here.
 fn dev_inject(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   if env_get(w,"STILLFAIL_DEV") != Some("1") || !ask.viewer.manages() { return None }
-  let i = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(f)) => base_codec::json_obj(f); Ok(_) => base_codec::json_obj([]); Err(_) => return Some(said(400,"invalid JSON")) }
+  let i = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(f)) => base_codec::json_obj(f); Ok(_) => base_codec::json_obj([]); Err(_) => return Some(generic(400,"invalid JSON")) }
   let said_of = fn(k : String) -> String { match base_codec::json_get(i,k) { None | Some(Null) => ""; Some(Str(v)) => v; Some(v) => base_codec::json_stringify(v) } }
   let connect = said_of("connect")
   let cfg = disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())

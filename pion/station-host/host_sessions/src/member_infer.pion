@@ -86,19 +86,19 @@ fn seen_members(db : sql_db::Db, viewer : host_mesh::Viewer, thread : Int64) -> 
 // The routes, on the sessions actor: what they ask checked, the model asked on the wait pool (None: answered there).
 fn member_infer(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, raw : String, title : Bool) -> Option[host_http::Reply] {
   let lang = ask_lang(ask)
-  let thread = match thread_number(raw) { Some(n) => n; None => return Some(said(404,"unknown thread " + raw)) }
+  let thread = match thread_number(raw) { Some(n) => n; None => return Some(coded(404,"unknown thread " + raw,"station.refused.chat.gone")) }
   let row = match db.first("SELECT surface FROM threads WHERE id=?1",[sql_db::int64_to_json(thread)]) {
     Ok(Some(r)) => r
-    Ok(None) => return Some(said(404,"unknown thread " + raw))
+    Ok(None) => return Some(coded(404,"unknown thread " + raw,"station.refused.chat.gone"))
     Err(e) => return Some(said(500,e.message))
   }
   let kind = if title {
-    if text_column(row,"surface") != "chat" { return Some(said(400,words(w,owner.data,lang,"station.admin.renameOnlyStillfail"))) }
+    if text_column(row,"surface") != "chat" { return Some(coded(400,words(w,owner.data,lang,"station.admin.renameOnlyStillfail"),"station.admin.renameOnlyStillfail")) }
     InferKind::Title(title_revision(thread),new_id_plain())
   } else {
     let i = ask.json()
     let selection = said_text(prop(i,"selection")).trim()
-    if selection == "" { return Some(said(400,words(w,owner.data,lang,"station.intent.empty"))) }
+    if selection == "" { return Some(coded(400,words(w,owner.data,lang,"station.intent.empty"),"station.intent.empty")) }
     InferKind::Intent(selection,field(i,"messageTs"),field(i,"author"))
   }
   // (the latest request of the chat's title named once it is taken, the one before it kept if the pool refuses it)
@@ -140,7 +140,7 @@ fn keep_title(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEven
   TITLE_ASKED.unlock()
   let there = match db.first("SELECT 1 AS x FROM threads WHERE id=?1",[sql_db::int64_to_json(done.thread)]) { Ok(Some(_)) => true; _ => false }
   if !latest || title_revision(done.thread) != done.revision || !there {
-    let _ = done.reply.send(said(409,words(w,owner.data,done.lang,"station.title.changed")))
+    let _ = done.reply.send(coded(409,words(w,owner.data,done.lang,"station.title.changed"),"station.title.changed"))
     return
   }
   let wrote = db.run("UPDATE threads SET title = NULL, auto_title = ?1, auto_title_n = (SELECT COALESCE(MAX(n), 0) FROM entries WHERE thread = ?2), auto_title_changes = auto_title_changes + CASE WHEN auto_title IS NULL THEN 0 ELSE 1 END WHERE id = ?2",[base_codec::json_str(done.title),sql_db::int64_to_json(done.thread)])

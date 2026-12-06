@@ -737,7 +737,7 @@ pub fn thread_of(
   let id = readops_core::js_text(readops_core::json_val_or_null(args, "id"))
   let n = match parse_i64(id) {
     Some(v) => v
-    None => return Err(readops_core::refused(404, "unknown thread " + id))
+    None => return Err(readops_core::refused_coded(404, "unknown thread " + id, "station.refused.chat.gone"))
   }
   let exists = match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [n]) {
     Ok(Some(_)) => true
@@ -745,14 +745,14 @@ pub fn thread_of(
     Err(e) => return Err(e)
   }
   if !exists {
-    return Err(readops_core::refused(404, "unknown thread " + id))
+    return Err(readops_core::refused_coded(404, "unknown thread " + id, "station.refused.chat.gone"))
   }
   let visible = match sees_thread_of(db, viewer, n) {
     Ok(b) => b
     Err(e) => return Err(e)
   }
   if !visible {
-    return Err(readops_core::refused(404, "unknown thread " + id))
+    return Err(readops_core::refused_coded(404, "unknown thread " + id, "station.refused.chat.gone"))
   }
   let email = match readops_core::json_val(viewer, "email") {
     Some(base_codec::Json::Str(e)) => e
@@ -763,7 +763,7 @@ pub fn thread_of(
     Err(e) => return Err(e)
   }
   if listed.length() == 0 {
-    return Err(readops_core::refused(404, "unknown thread " + readops_core::js_text(n)))
+    return Err(readops_core::refused_coded(404, "unknown thread " + readops_core::js_text(n), "station.refused.chat.gone"))
   }
   let found = listed[0]
   let known = readops_core::Known::of(client, data, sep, ask)
@@ -867,7 +867,7 @@ pub fn session_page(
   match readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [base_codec::json_str(key)]) {
     Ok(Some(row)) => {
       if !readops_chats::sees(viewer, readops_core::field(row, "ws")) {
-        return Err(readops_core::refused(404, "unknown session " + key))
+        return Err(readops_core::refused_coded(404, "unknown session " + key, "station.refused.chat.gone"))
       }
     }
     Ok(None) => ()

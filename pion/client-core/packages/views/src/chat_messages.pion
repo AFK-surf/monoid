@@ -100,7 +100,7 @@ fn sanitize_attachments(raw : base_codec::Json) -> Array[base_codec::Json] {
 
 /// A message not gone yet as a chat's page draws it (`Outgoing`): its id (`ck` where it has none), words, files without
 /// their bytes, quotes, state and times in words.
-pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_offset_min : Int, lang : String) -> base_codec::Json {
+pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_offset_min : Int, lang : String, origin~ : String = "") -> base_codec::Json {
   let ob_id = match j_opt_str(item, "id") {
     Some(s) => s
     None => ck
@@ -126,7 +126,16 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
       ]),
     ),
   ]
-  push_opt_str(ob_fields, "error", j_opt_str(item, "error"))
+  // (a failure kept as its station's code, `errorCode`, is said in the language now in place of the words it was kept with,
+  // and the code is not part of what is shown: `notice-code.ts` `errorSaid`)
+  let error = match base_codec::json_get(item, "errorCode") {
+    Some(coded) => match code_words(coded, lang, origin) {
+      Some(w) => Some(w)
+      None => j_opt_str(item, "error")
+    }
+    _ => j_opt_str(item, "error")
+  }
+  push_opt_str(ob_fields, "error", error)
   base_codec::json_obj(ob_fields)
 }
 

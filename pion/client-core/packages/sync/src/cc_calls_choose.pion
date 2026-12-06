@@ -174,7 +174,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
         }
         k(Ok(parsed))
       } else {
-        k(Err(station_http_error(lang, reply.status, reply.body)))
+        k(Err(station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)))
       }
     }
     fk(effect::Exit::Succeeded(()))

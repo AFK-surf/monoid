@@ -52,7 +52,7 @@ fn ClientCore::read_station_presets(self : ClientCore, st : String) -> Unit {
           return
         }
         let body = base_codec::json_stringify(said).to_bytes()
-        self.station_presets_refused.set(st, (station_http_error(self.lang, status, body), self.station_gen(st)))
+        self.station_presets_refused.set(st, (station_http_error(self.lang, status, body, origin=self.cloud_origin), self.station_gen(st)))
         match self.station_presets.get(st) {
           Some(_) => {
             self.station_presets.remove(st)
@@ -286,9 +286,10 @@ fn ClientCore::stars_reached(self : ClientCore, address : String) -> Bool {
   self.station_transport_of(address).is_some()
 }
 
-/// Whether a refusal says the station has no such route: one from before it (`fromBeforeRoute`).
-fn stars_from_before(e : protocol::CoreError, status : Int) -> Bool {
-  status == 404 && e.message.starts_with("no route ")
+/// Whether a refusal says the station has no such route: one from before it (`fromBeforeRoute`), by its code or its
+/// words (`station_no_route`); `said` is the refusal's body.
+fn stars_from_before(status : Int, said : base_codec::Json) -> Bool {
+  station_no_route(status, base_codec::json_stringify(said).to_bytes())
 }
 
 /// `carryStars`: the person's starred models carried to station `address`: its own read and the newer of each kept,
@@ -305,7 +306,7 @@ fn ClientCore::carry_stars(self : ClientCore, address : String) -> Unit {
       StationGot::Answered(status, said) =>
       if status < 200 || status >= 300 {
         // (one from before keeps none: owed nothing)
-        let before = stars_from_before(self.station_refusal(status, said), status)
+        let before = stars_from_before(status, said)
         if before {
           self.stars_mark(ws, id, "metStars", true)
         }

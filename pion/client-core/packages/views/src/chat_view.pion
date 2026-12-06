@@ -1038,7 +1038,7 @@ pub fn project_chat(
         }
       }
     }
-    for item in settled.kept { outbox_out.push(outgoing_shown(item, j_str(item, "clientKey"), now_ms, utc_offset_min, lang)) }
+    for item in settled.kept { outbox_out.push(outgoing_shown(item, j_str(item, "clientKey"), now_ms, utc_offset_min, lang, origin=notice_ctx.origin)) }
   }
 
   let chat_doc = match chat_meta {
