@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_sessions"
+import "host_upkeep"
 
 // Verifies that `host_sessions::probe_agy_proxy_version` (shared with `agy-upstream-proxy` CLI)
 // keeps its deadline in force until the child actually exits — even when a fake `agy` closes stdout
@@ -111,7 +112,22 @@ pub fn test_agy_version_probe_deadline(w : World, base : String) -> Result[Unit,
 
   // 6. Per-profile agyFastReset launch gate (off by default -> on -> toggled off again) + zero Node dependency:
   //    binds a live 0600 <data>/run/mcp.sock in-process (zero python3, zero sleep polling).
-  let gate_data = root + "/gate-data"
+  //    Keep the socket path well under macOS's 104-byte sockaddr_un.sun_path limit when TMPDIR is long.
+  let default_gate_data = root + "/gate-data"
+  let short_gate_tmp = (default_gate_data + "/run/mcp.sock").length() >= 96
+  let gate_data = if short_gate_tmp {
+    "/tmp/sf-agy-" + getpid().to_string() + "-" + clock_monotonic_us().to_string()
+  } else {
+    default_gate_data
+  }
+  let gate_res = test_agy_launch_gate(w, root, gate_data)
+  if short_gate_tmp {
+    let _ = host_upkeep::remove_tree_under_root("/tmp", gate_data)
+  }
+  gate_res
+}
+
+fn test_agy_launch_gate(w : World, root : String, gate_data : String) -> Result[Unit, String] {
   let gate_assets = root + "/gate-assets"
   let gate_bin = root + "/gate-bin"
   let gate_tok_dir = gate_data + "/homes/ag/agy/.gemini/antigravity-cli"
