@@ -22,6 +22,7 @@ pub struct ConnectInboundEvent {
   pub explicit_model : String
   pub ack : Option[Channel[Bool]]
   pub files_json : String
+  pub quoted : String
 }
 
 fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Bytes) {
@@ -76,7 +77,7 @@ fn run_slack_worker(
   let mut backoff = 500L
   while !host_runtime::cancelled(stop) {
     // 1. auth.test with botToken
-    let auth_res = http_request_cancel(
+    let auth_res = http_request_head_cancel(
       w,
       stop,
       "POST",
@@ -90,13 +91,16 @@ fn run_slack_worker(
     )
     if host_runtime::cancelled(stop) { break }
     let (team_id, team_name, bot_uid, auth_user) = match auth_res {
-      Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-        Ok(j) if j_bool(j, "ok", false) => (j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"))
-        _ => {
-          let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("auth.test failed"))
-          sleep_cancellable(w, stop, backoff)
-          backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
-          continue
+      Ok((st, body, resp_headers)) if st >= 200 && st < 300 => {
+        let _ = slack_record_date_header(cfg.id, resp_headers, clock_now_ms(w))
+        match base_codec::json_parse(body) {
+          Ok(j) if j_bool(j, "ok", false) => (j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"))
+          _ => {
+            let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("auth.test failed"))
+            sleep_cancellable(w, stop, backoff)
+            backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+            continue
+          }
         }
       }
       _ => {
@@ -188,6 +192,7 @@ fn run_slack_worker(
                 bind_profile: cfg.bind_profile,
                 explicit_runtime: "", explicit_model: "", ack: None,
                 files_json: "",
+                quoted: "",
               }
               let _ = inbound.send(move ev_item)
             }
@@ -248,6 +253,7 @@ fn run_slack_worker(
                 explicit_model: exp_m,
                 ack: None,
                 files_json,
+                quoted: "",
               }
               let _ = inbound.send(move ev_item)
             } else if etype == "message" && subtype == "message_changed" {
@@ -262,6 +268,7 @@ fn run_slack_worker(
                   surface: "slack:" + (if ev_team != "" { ev_team } else { team_id }), channel: j_str(ev, "channel"),
                   thread_ts: if tts != "" { tts } else { ts }, message_ts: ts, author: j_str(changed, "user"), text: j_str(changed, "text"),
                   attachments: None, is_mention: false, bind_runtime: cfg.bind_runtime, bind_profile: cfg.bind_profile, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
+                  quoted: "",
                 }
                 let _ = inbound.send(move edit)
               }
@@ -408,25 +415,7 @@ fn run_feishu_worker(
                           }, fallback)
                         } else { false }
                         let thread_ts = feishu_inbound_thread_ts(data_dir, cfg.id, parsed.chat_id, parsed.message_id, msg_thread_id, root_id, parsed.p2p, is_topic_group, cfg.feishu_threads, cfg.feishu_direct_threads, parsed.addressed, parsed.fresh)
-                        let tenant = j_str(hdr, "tenant_key")
-                        let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
-                        let ev_item = ConnectInboundEvent::{
-                          kind: "feishu",
-                          connect_id: cfg.id,
-                          workspace: cfg.workspace,
-                          surface: surface,
-                          channel: parsed.chat_id,
-                          thread_ts: thread_ts,
-                          message_ts: parsed.message_id,
-                          author: if parsed.user != "" { parsed.user } else { "feishu-user" },
-                          text: parsed.text,
-                          attachments: None,
-                          is_mention: parsed.addressed,
-                          bind_runtime: cfg.bind_runtime,
-                          bind_profile: cfg.bind_profile,
-                          explicit_runtime: "", explicit_model: "", ack: None,
-                          files_json: feishu_inbound_files_json(msg, parsed.message_id),
-                        }
+                        let ev_item = feishu_build_inbound_event(cfg, hdr, msg, parsed, thread_ts)
                         match parsed.parent_id {
                           Some(pid) if pid != "" => feishu_record_inbound_parent(cfg.id, parsed.message_id, pid)
                           _ => ()
@@ -741,7 +730,7 @@ pub fn connect_worker_fingerprint(data : String, cfg : LiveConnectConfig) -> Str
 
 // What tells the sessions actor a pause it asked for is done (`Pause`).
 fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
-  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:""}
+  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:"", quoted: "" }
 }
 
 // The connects the registry lists now, by id.
@@ -867,4 +856,35 @@ struct CommaRun {
   bridge : Option[CommaBridge]
   host : Option[CommaHostInfo]
   stop : host_runtime::CancelToken
+}
+
+fn feishu_build_inbound_event(
+  cfg : LiveConnectConfig,
+  hdr : base_codec::Json,
+  msg : base_codec::Json,
+  parsed : station_connects::FeishuInbound,
+  thread_ts : String,
+) -> ConnectInboundEvent {
+  let tenant = j_str(hdr, "tenant_key")
+  let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
+  ConnectInboundEvent::{
+    kind: "feishu",
+    connect_id: cfg.id,
+    workspace: cfg.workspace,
+    surface: surface,
+    channel: parsed.chat_id,
+    thread_ts: thread_ts,
+    message_ts: parsed.message_id,
+    author: if parsed.user != "" { parsed.user } else { "feishu-user" },
+    text: parsed.text,
+    attachments: None,
+    is_mention: parsed.addressed,
+    bind_runtime: cfg.bind_runtime,
+    bind_profile: cfg.bind_profile,
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: None,
+    files_json: feishu_inbound_files_json(msg, parsed.message_id),
+    quoted: parsed.parent_id.unwrap_or(""),
+  }
 }

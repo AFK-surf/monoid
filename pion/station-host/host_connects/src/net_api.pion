@@ -559,6 +559,36 @@ fn is_valid_slack_method(m : String) -> Bool {
   true
 }
 
+fn slack_api_call_with(
+  connect_id : String,
+  url : String,
+  bot_token : String,
+  body : String,
+  now_ms : () -> Int64,
+  do_http : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String, String), String],
+) -> Result[String, String] {
+  let (status, resp, resp_headers) = match do_http(
+    "POST",
+    url,
+    [
+      ("Authorization", "Bearer " + bot_token),
+      ("Content-Type", "application/x-www-form-urlencoded"),
+    ],
+    body,
+    15000,
+  ) {
+    Ok(r) => r
+    Err(_) => return Err("Slack API request failed")
+  }
+  // Sample local clock AFTER the HTTP response arrives (matching Node `station/src/slack/web.ts:65`)
+  // so request latency does not bias the Slack clock offset earlier.
+  let _ = slack_record_date_header(connect_id, resp_headers, now_ms())
+  if status < 200 || status >= 300 {
+    return Err("Slack API returned HTTP " + status.to_string())
+  }
+  Ok(resp)
+}
+
 pub fn slack_api_call(
   w : World,
   data : String,
@@ -592,7 +622,9 @@ pub fn slack_api_call(
     Ok(r) => r
     Err(_) => return Err("Slack API request failed")
   }
-  let _ = slack_record_http_date(connect_id, date_hdr, clock_now_ms(w))
+  let now = clock_now_ms(w)
+  let _ = slack_record_http_date(connect_id, date_hdr, now)
+  if date_hdr != "" { let _ = slack_record_date_header(connect_id, "Date: " + date_hdr + "\n", now) }
   let resp = resp_bytes.to_string()
   if status < 200 || status >= 300 {
     return Err("Slack API returned HTTP " + status.to_string())
