@@ -25,12 +25,12 @@ fn mv_st() -> String { lw_pub_hex(mv_st_seed()) }
 fn mv_st2() -> String { lw_pub_hex(mv_st2_seed()) }
 
 /// A workspace genesis naming `stations` (alice owner, bob member).
-fn mv_genesis(k : LwKeys, stations : Array[String]) -> form::Json {
+fn mv_genesis(k : LwKeys, stations : Array[String], ws : String = LW_WS) -> form::Json {
   let sts : Array[form::Json] = []
   for i in 0..<stations.length() {
     sts.push(form::Json::Obj([("key", lw_s(stations[i])), ("name", lw_s("Station " + i.to_string()))]))
   }
-  lw_entry(k.a1_sign, LW_WS, 0, None, 0.0, "genesis", form::Json::Obj([
+  lw_entry(k.a1_sign, ws, 0, None, 0.0, "genesis", form::Json::Obj([
     ("owner", lw_s("u-alice")),
     ("origins", form::Json::Arr([lw_s("https://app.still.fail")])),
     ("rp_id", lw_s("app.still.fail")),
@@ -57,9 +57,9 @@ struct MvFixture {
   root : String
 }
 
-fn mv_open_body() -> form::Json {
+fn mv_open_body(ws : String = LW_WS) -> form::Json {
   form::Json::Obj([
-    ("ws", lw_s(LW_WS)),
+    ("ws", lw_s(ws)),
     ("kind", lw_s("open")),
     ("origins", form::Json::Arr([lw_s("https://app.still.fail")])),
     ("rp_id", lw_s("app.still.fail")),

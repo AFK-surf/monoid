@@ -26,6 +26,9 @@ fn ClientCore::adb_lends(self : ClientCore) -> Bool {
 /// read once given, and again as another account is mounted.
 pub fn ClientCore::set_adb_host(self : ClientCore, host : KeptHost) -> Unit {
   self.adb.host = Some(host)
+  self.adb.on_known = false
+  self.adb.on_missing = false
+  self.adb.known = false
   self.adb_load_revoked()
   self.adb_load_kept()
 }
@@ -122,6 +125,14 @@ fn ClientCore::adb_cap_valid(self : ClientCore, st : String, cap : (String, Int6
   self.adb_owner_at(st) == Some(cap.0) && self.adb_gen_of(st) == cap.1
 }
 
+fn ClientCore::adb_cap_error(self : ClientCore, st : String, cap : (String, Int64)) -> Option[protocol::CoreError] {
+  if self.adb_cap_valid(st, cap) {
+    None
+  } else {
+    Some(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
+  }
+}
+
 /// `st`'s grants where what they were taken under stands (`get`).
 fn ClientCore::adb_bucket(self : ClientCore, st : String) -> Option[AdbBucket] {
   match self.adb.buckets.get(st) {
@@ -161,21 +172,46 @@ fn ClientCore::adb_read_json_k(
   }
 }
 
-fn ClientCore::adb_write_json(self : ClientCore, key : String, v : base_codec::Json) -> Unit {
-  match self.adb.host {
-    Some(h) => (h.set_k)(key, base_codec::json_stringify(v).to_bytes(), fn(_r : Result[Unit, String]) -> Unit { () })
-    None => ()
+/// Save one fresh snapshot per key after the last write finishes. An error leaves the snapshot due
+/// for the next change or successful reload, without retrying a failing host in a loop.
+fn ClientCore::adb_write_kept(
+  self : ClientCore,
+  key : String,
+  writes : AdbKeptWrite,
+  may : () -> Bool,
+  snapshot : () -> base_codec::Json,
+) -> Unit {
+  writes.dirty = true
+  if writes.writing || !may() {
+    return
   }
+  let host = match self.adb.host { Some(h) => h; None => return }
+  let bytes = base_codec::json_stringify(snapshot()).to_bytes()
+  writes.writing = true
+  writes.dirty = false
+  (host.set_k)(key, bytes, fn(result : Result[Unit, String]) -> Unit {
+    writes.writing = false
+    match result {
+      Ok(_) => if writes.dirty { self.adb_write_kept(key, writes, may, snapshot) }
+      Err(_) => writes.dirty = true
+    }
+  })
 }
 
 /// What was taken back here, as kept (`REVOKED_KEY`).
 fn ClientCore::adb_load_revoked(self : ClientCore) -> Unit {
   self.adb.revoked_known = false
+  self.adb.revoked_load_seq += 1
+  let seq = self.adb.revoked_load_seq
+  self.adb_sync()
   self.adb_read_json_k(ADB_REVOKED_KEY, fn(kept : Result[Option[base_codec::Json], String]) -> Unit {
+    if self.adb.revoked_load_seq != seq {
+      return
+    }
     let fields = match kept {
       Ok(Some(base_codec::Json::Obj(xs))) => xs
       Ok(None) => []
-      _ => return
+      _ => { self.adb_sync(); return }
     }
     let disk : Array[(String, Int64)] = []
     for field in fields {
@@ -183,7 +219,7 @@ fn ClientCore::adb_load_revoked(self : ClientCore) -> Unit {
       match value {
         base_codec::Json::Num(n, _) if id.length() > 0 && n >= 0.0 && n <= 9007199254740991.0 && n == n.floor() =>
         disk.push((id, n.to_int64()))
-        _ => return
+        _ => { self.adb_sync(); return }
       }
     }
     for item in disk {
@@ -193,91 +229,111 @@ fn ClientCore::adb_load_revoked(self : ClientCore) -> Unit {
       }
     }
     self.adb.revoked_known = true
-    if self.adb.revoked_dirty {
+    if self.adb.revoked_write.dirty {
       self.adb_keep_revoked()
     }
+    self.adb_infer_on()
     self.adb_sync()
   })
 }
 
-/// The grants and the switch as kept on the device (`GRANTS_KEY`, `ON_KEY`), read as `Adb` is made: what a station said
-/// since it started wins over what was kept; another account's written back as it was; one read while an authorization
-/// boundary went by stamps nothing with the generation after it, read anew where its account is still the one here.
+/// A missing switch can be inferred only from a whole grant and revoke read.
+fn ClientCore::adb_infer_on(self : ClientCore) -> Unit {
+  if self.adb.on_missing && !self.adb.switched && self.adb.known && self.adb.revoked_known {
+    self.adb.on_missing = false
+    self.adb.on = self.adb_wanted().length() > 0
+    self.adb_keep_on()
+  }
+}
+
+/// Read the switch independently of the grants. A valid switch remains in force if the grants cannot be read.
+fn ClientCore::adb_apply_kept_switch(self : ClientCore, kept : Result[Option[base_codec::Json], String]) -> Unit {
+  self.adb.on_missing = false
+  match kept {
+    Ok(Some(base_codec::Json::Bool(on))) => {
+      self.adb.on_known = true
+      if !self.adb.switched && !self.adb.on_write.writing && !self.adb.on_write.dirty {
+        self.adb.on = on
+      }
+    }
+    Ok(None) => {
+      self.adb.on_known = true
+      self.adb.on_missing = true
+    }
+    _ => self.adb.on_known = false
+  }
+  if self.adb.on_write.dirty {
+    self.adb_keep_on()
+  }
+}
+
+/// Read the whole grants record before allowing a write. Legacy arrays carry no account and are kept opaque.
 fn ClientCore::adb_load_kept(self : ClientCore) -> Unit {
+  self.adb.known = false
   let boundaries = self.adb.boundaries
   self.adb.load_seq += 1
   let seq = self.adb.load_seq
   self.adb_read_json_k(ADB_GRANTS_KEY, fn(kept : Result[Option[base_codec::Json], String]) -> Unit {
     self.adb_read_json_k(ADB_ON_KEY, fn(on : Result[Option[base_codec::Json], String]) -> Unit {
-      // (a later read out, or the account let go of since: this one's word is not what is kept now)
       if self.adb.load_seq != seq {
         return
       }
-      // A read error or an unknown disk format cannot establish ownership of any saved grant.
-      let fields = match kept {
-        Ok(Some(base_codec::Json::Obj(xs))) => xs
-        Ok(None) => []
-        _ => {
-          self.adb.known = false
-          self.adb_sync()
-          return
-        }
-      }
-      let rows : Array[(String, String, Array[base_codec::Json], base_codec::Json)] = []
-      for field in fields {
-        let (st, raw) = field
-        match (adb_str(raw, "sub"), base_codec::json_get(raw, "grants")) {
-          (Some(sub), Some(base_codec::Json::Arr(list))) if sub.length() > 0 && adb_ws_of(st).is_some() => {
-            for grant in list {
-              if adb_str(grant, "id").unwrap_or("").length() == 0 {
-                self.adb.known = false
-                self.adb_sync()
-                return
-              }
-            }
-            rows.push((st, sub, list, raw))
-          }
-          _ => {
-            self.adb.known = false
-            self.adb_sync()
-            return
-          }
-        }
-      }
-      // (split by the account mounted as it lands: another's kept as it was read)
-      self.adb.others.clear()
-      self.adb.mine_kept.clear()
-      let mine = self.membership.effective_sub()
-      for row in rows {
-        let (st, sub, list, raw) = row
-        if self.membership.is_unauthenticated() || sub != mine {
-          self.adb.others.set(st, raw)
-          continue
-        }
-        self.adb.mine_kept.set(st, raw)
-        self.adb_hydrate(st, sub, list, boundaries)
-      }
-      // (switched before it was read: as switched)
-      if !self.adb.switched {
-        match on {
-          Ok(Some(base_codec::Json::Bool(b))) => self.adb.on = b
-          Ok(None) => {
-            // (a core from before the switch: on where a grant lent the phone, so an update does not end its lending)
-            self.adb.on = self.adb_wanted().length() > 0
-            self.adb_keep_on()
-          }
-          _ => ()
-        }
-      }
-      self.adb.known = true
-      // (what was asked to be written while it was read: written now, over what was read)
-      if self.adb.dirty {
-        self.adb.dirty = false
+      self.adb_apply_kept_switch(on)
+      self.adb.known = self.adb_take_kept_grants(kept, boundaries)
+      if self.adb.known && self.adb.grants_write.dirty {
         self.adb_keep()
       }
+      self.adb_infer_on()
       self.adb_sync()
     })
   })
+}
+
+fn ClientCore::adb_take_kept_grants(self : ClientCore, kept : Result[Option[base_codec::Json], String], boundaries : Int) -> Bool {
+  let fields = match kept {
+    Ok(Some(base_codec::Json::Obj(xs))) => xs
+    Ok(None) => []
+    _ => return false
+  }
+  let mine = self.membership.effective_sub()
+  let mine_rows : Array[(String, Array[base_codec::Json], base_codec::Json)] = []
+  let other_rows : Array[(String, base_codec::Json)] = []
+  for field in fields {
+    let (st, raw) = field
+    if adb_ws_of(st).is_none() {
+      return false
+    }
+    match raw {
+      base_codec::Json::Arr(_) => other_rows.push((st, raw))
+      _ =>
+      match (adb_str(raw, "sub"), base_codec::json_get(raw, "grants")) {
+        (Some(sub), Some(base_codec::Json::Arr(list))) if sub.length() > 0 => {
+          for grant in list {
+            if adb_str(grant, "id").unwrap_or("").length() == 0 {
+              return false
+            }
+          }
+          if self.membership.is_unauthenticated() || sub != mine {
+            other_rows.push((st, raw))
+          } else {
+            mine_rows.push((st, list, raw))
+          }
+        }
+        _ => return false
+      }
+    }
+  }
+  self.adb.others.clear()
+  for row in other_rows {
+    self.adb.others.set(row.0, row.1)
+  }
+  self.adb.mine_kept.clear()
+  for row in mine_rows {
+    let (st, list, raw) = row
+    self.adb.mine_kept.set(st, raw)
+    self.adb_hydrate(st, mine, list, boundaries)
+  }
+  true
 }
 
 /// One station's grants as kept (`hydratePersisted`).
@@ -308,11 +364,12 @@ fn ClientCore::adb_hydrate(self : ClientCore, st : String, sub : String, list : 
 /// The grants as they stand kept on the device (`#keep`): the live ones and the requests waiting, each station's under
 /// its account; another account's as it was read.
 fn ClientCore::adb_keep(self : ClientCore) -> Unit {
-  // (what is kept not read yet: never written over, another account's with it)
-  if !self.adb.known {
-    self.adb.dirty = true
-    return
-  }
+  self.adb_write_kept(ADB_GRANTS_KEY, self.adb.grants_write, fn() -> Bool { self.adb.known }, fn() -> base_codec::Json {
+    self.adb_grants_snapshot()
+  })
+}
+
+fn ClientCore::adb_grants_snapshot(self : ClientCore) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   let order : Array[String] = []
   let lists : Map[String, Array[base_codec::Json]] = Map::new()
@@ -323,6 +380,11 @@ fn ClientCore::adb_keep(self : ClientCore) -> Unit {
     let st = match adb_str(g, "station") {
       Some(s) => s
       None => continue
+    }
+    // An unowned legacy row has no account that could authorize replacing it.
+    match self.adb.others.get(st) {
+      Some(base_codec::Json::Arr(_)) => continue
+      _ => ()
     }
     let sub = match self.adb_bucket(st) {
       Some(b) => b.sub
@@ -384,20 +446,23 @@ fn ClientCore::adb_keep(self : ClientCore) -> Unit {
       }
     }
   }
-  self.adb_write_json(ADB_GRANTS_KEY, base_codec::json_obj(out))
+  base_codec::json_obj(out)
 }
 
 fn ClientCore::adb_keep_on(self : ClientCore) -> Unit {
-  self.adb_write_json(ADB_ON_KEY, base_codec::json_bool(self.adb.on))
+  self.adb_write_kept(ADB_ON_KEY, self.adb.on_write, fn() -> Bool { self.adb.on_known }, fn() -> base_codec::Json {
+    base_codec::json_bool(self.adb.on)
+  })
 }
 
 /// What was taken back, those ended let go (`#keepRevoked`).
 fn ClientCore::adb_keep_revoked(self : ClientCore) -> Unit {
-  self.adb.revoked_dirty = true
-  if !self.adb.revoked_known || self.adb.revoked_writing {
-    return
-  }
-  let host = match self.adb.host { Some(h) => h; None => return }
+  self.adb_write_kept(ADB_REVOKED_KEY, self.adb.revoked_write, fn() -> Bool { self.adb.revoked_known }, fn() -> base_codec::Json {
+    self.adb_revokes_snapshot()
+  })
+}
+
+fn ClientCore::adb_revokes_snapshot(self : ClientCore) -> base_codec::Json {
   let now = self.rt.now() / 1000L
   let ids = self.adb.revoked.keys()
   let out : Array[(String, base_codec::Json)] = []
@@ -407,15 +472,7 @@ fn ClientCore::adb_keep_revoked(self : ClientCore) -> Unit {
       None => ()
     }
   }
-  self.adb.revoked_dirty = false
-  self.adb.revoked_writing = true
-  (host.set_k)(ADB_REVOKED_KEY, base_codec::json_stringify(base_codec::json_obj(out)).to_bytes(), fn(written : Result[Unit, String]) -> Unit {
-    self.adb.revoked_writing = false
-    match written {
-      Ok(_) => if self.adb.revoked_dirty { self.adb_keep_revoked() }
-      Err(_) => self.adb.revoked_dirty = true
-    }
-  })
+  base_codec::json_obj(out)
 }
 
 // ── what the stations say ──
@@ -724,6 +781,9 @@ fn ClientCore::adb_wanted(self : ClientCore) -> Array[String] {
 /// A grant live but unsigned, on a station that can carry a signature, of an account whose lock this device is on
 /// (`#toConfirm`).
 fn ClientCore::adb_to_confirm(self : ClientCore, g : base_codec::Json) -> Bool {
+  if self.adb.host.is_some() && !self.adb.revoked_known {
+    return false
+  }
   let id = match adb_str(g, "id") { Some(x) => x; None => return false }
   let st = match adb_str(g, "station") { Some(s) => s; None => return false }
   let unsigned = match base_codec::json_get(g, "signed") {
@@ -812,6 +872,11 @@ fn ClientCore::adb_ask_k(
   let body = base_codec::json_stringify(base_codec::json_obj([("adb", base_codec::json_obj(fields))])).to_bytes()
   let headers = [("accept", "application/json"), ("content-type", "application/json"), ("stillfail-lang", lang)]
   let _ = self.rt.fork_quiet_named("adb:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !stands() {
+      fk(effect::Exit::Succeeded(()))
+      k(Err((stale(), false)))
+      return
+    }
     (tr.request_k)("POST", "/adb", headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       if !stands() {

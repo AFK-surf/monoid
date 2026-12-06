@@ -640,3 +640,164 @@ test "adb: what is kept is never written over before it was read; read again for
   let again = ad_t(kept.kv.get(ADB_GRANTS_KEY))
   ad_must(again.contains("\"b2\"") && again.contains("\"told\"") && again.contains("u-alice"), "alice's kept as it was beside bob's: " + again)
 }
+
+test "adb R2 disk: a reload fences live writes, and a legacy row does not hide owned grants" {
+  let rt = effect::Runtime::new()
+  let disk = AdKept::new()
+  let st = LwStation::new(rt)
+  let (core, _) = ad_core(rt, "adb-r2-reload", lw_seed(218), st, disk)
+  let legacy = LW_WS + "/legacy"
+  let owned = LW_WS + "/owned"
+  let raw = "{\"" + legacy + "\":[{\"id\":\"unowned\"}],\"" + owned +
+  "\":{\"sub\":\"u-alice\",\"grants\":[{\"id\":\"owned\",\"status\":\"pending\",\"at\":2}]}}"
+  disk.kv.set(ADB_GRANTS_KEY, raw)
+  disk.hold = true
+  let _ = core.auth.bump_all()
+  core.station_memory_told(ad_station(), "adb-grant", ad_grant("live", "chat", "pending", 3, []))
+  ad_must(disk.kv.get(ADB_GRANTS_KEY) == Some(raw), "a reload must hold writes until the grants were read")
+  disk.release()
+  let _ = rt.run_ready()
+  let current = ad_value(core)
+  ad_must(ad_rows(current).length() == 2, "the legacy row cannot hide owned grants or enter their account")
+  let saved = ad_json(ad_t(disk.kv.get(ADB_GRANTS_KEY)))
+  ad_must(base_codec::json_stringify(ad_j(base_codec::json_get(saved, legacy))) == "[{\"id\":\"unowned\"}]",
+    "a live write preserves the unowned row")
+  ad_must(base_codec::json_get(saved, ad_station()).is_some(), "a live write resumes after the whole read")
+  disk.kv.set(ADB_GRANTS_KEY, "{")
+  disk.kv.set(ADB_ON_KEY, "true")
+  core.set_adb_host(disk.host())
+  ad_must(ad_bool(ad_value(core), "on") && !ad_bool(ad_value(core), "known"),
+    "bad grants must not hide an independently valid switch")
+  ad_must(disk.kv.get(ADB_GRANTS_KEY) == Some("{"), "bad grants stay byte-identical")
+  core.stop()
+}
+
+test "adb R2 disk: a stale revoke read cannot enable confirmation or infer the missing switch" {
+  let rt = effect::Runtime::new()
+  let disk = AdKept::new()
+  let st = LwStation::new(rt)
+  let (core, person) = ad_core(rt, "adb-r2-revoke-reload", lw_seed(219), st, disk)
+  let old : Array[(Result[Option[Bytes], String]) -> Unit] = []
+  let host = disk.host()
+  disk.kv.remove(ADB_ON_KEY)
+  core.set_adb_host(KeptHost::{
+    ..host,
+    get_k: fn(key : String, done : (Result[Option[Bytes], String]) -> Unit) -> Unit {
+      if key == ADB_REVOKED_KEY { old.push(done) } else { (host.get_k)(key, done) }
+    },
+  })
+  ad_must(!disk.kv.contains(ADB_ON_KEY), "do not infer a switch while the revoke read waits")
+  let address = ad_station()
+  let live = ad_grant("unsigned-grant", "chat", "granted", 3, [
+    ("scope", base_codec::json_str("hour")),
+    ("exp", base_codec::json_int64(rt.now() / 1000L + 500L)),
+  ])
+  core.station_memory_told(address, "adb-grant", live)
+  disk.kv.set(ADB_REVOKED_KEY, "{")
+  core.set_adb_host(host)
+  (old[0])(Ok(None))
+  let _ = lw_call(core, 19, "adb.personalConfirm", "{}")
+  let _ = rt.run_ready()
+  ad_must(person.asked.length() == 0, "an old read must not enable confirmation after an unreadable newer read")
+  ad_must(!disk.kv.contains(ADB_ON_KEY), "do not infer a switch over unavailable revocations")
+  ad_must(disk.kv.get(ADB_REVOKED_KEY) == Some("{"), "keep the unreadable revocations byte-identical")
+  disk.kv.set(ADB_REVOKED_KEY, "{}")
+  core.set_adb_host(host)
+  ad_must(disk.kv.get(ADB_ON_KEY) == Some("false"), "infer the missing switch once both records were read")
+  person.hold_unseal = true
+  let _ = lw_call(core, 20, "adb.personalConfirm", "{}")
+  let _ = rt.run_ready()
+  ad_must(person.asked.length() == 1 && person.unseal_held.length() == 1, "a whole revoke reload permits confirmation again")
+  let signed_before = person.signs
+  disk.kv.set(ADB_REVOKED_KEY, "{")
+  core.set_adb_host(host)
+  let answer = person.unseal_held[0]
+  person.unseal_held.clear()
+  answer()
+  let _ = rt.run_ready()
+  ad_must(lw_err(lw_frame(lw_frames(core), 20)) == "auth_stale" && person.signs == signed_before,
+    "a revoke reload during confirmation stops signing")
+  core.stop()
+}
+
+test "adb R2 disk: failed queued writes use the latest snapshot for each key" {
+  let rt = effect::Runtime::new()
+  let disk = AdKept::new()
+  disk.kv.set(ADB_ON_KEY, "true")
+  let (core, _) = ad_core(rt, "adb-r2-serial", lw_seed(220), LwStation::new(rt), disk)
+  let host = disk.host()
+  let grants : Array[(Bytes, (Result[Unit, String]) -> Unit)] = []
+  let switches : Array[(Bytes, (Result[Unit, String]) -> Unit)] = []
+  core.set_adb_host(KeptHost::{
+    ..host,
+    set_k: fn(key : String, bytes : Bytes, done : (Result[Unit, String]) -> Unit) -> Unit {
+      match key {
+        ADB_GRANTS_KEY => grants.push((bytes, done))
+        ADB_ON_KEY => switches.push((bytes, done))
+        _ => (host.set_k)(key, bytes, done)
+      }
+    },
+  })
+  for id in ["one", "two"] {
+    core.station_memory_told(ad_station(), "adb-grant", ad_grant(id, id, "pending", 4, []))
+  }
+  for i in 1..<3 {
+    let _ = lw_call(core, i, "adb.on", "{\"on\":false}")
+  }
+  ad_must(grants.length() == 1, "only one grants snapshot may be in flight")
+  ad_must(switches.length() == 1, "only one switch write may be in flight")
+  (grants[0].1)(Err("disk busy"))
+  (switches[0].1)(Ok(()))
+  ad_must(switches.length() == 2, "the switch written while busy follows the first")
+  ad_must(grants.length() == 1, "a failed grants write does not retry in a loop")
+  core.set_adb_host(core.adb.host.unwrap_or(host))
+  ad_must(grants.length() == 2, "a successful reload retries the failed grants write")
+  let latest = bytes_to_str(grants[1].0)
+  ad_must(latest.contains("\"one\"") && latest.contains("\"two\""), "the retry uses the newest snapshot")
+  (host.set_k)(ADB_GRANTS_KEY, grants[1].0, grants[1].1)
+  (host.set_k)(ADB_ON_KEY, switches[1].0, switches[1].1)
+  ad_must(disk.kv.get(ADB_ON_KEY) == Some("false"), "the last switch stands on disk")
+  core.stop()
+}
+
+test "adb R2 signing: workspace changes before or during approval fence decisions and revokes" {
+  let rt = effect::Runtime::new()
+  let station = LwStation::new(rt)
+  let (core, person) = ad_core(rt, "adb-r2-sign-fence", lw_seed(222), station, AdKept::new())
+  let address = ad_station()
+  let prefix = "{\"station\":\"" + address + "\",\"request\":"
+  let _ = lw_call(core, 20, "adb.decide", prefix + "\"delayed\",\"scope\":\"hour\"}")
+  let _ = rt.run_ready()
+  let _ = core.auth.bump_workspace(LW_WS)
+  core.station_memory_told(address, "adb-grant", ad_grant("delayed", "delayed", "pending", 1, []))
+  ad_answer(station, 200, "{\"grants\":[],\"signs\":true}", first=true)
+  ad_must(lw_err(lw_frame(lw_frames(core), 20)) == "auth_stale" && person.asked.length() == 0,
+    "a stale decision stops before asking even when the current grant has the same id")
+  for op in ["decide", "revoke"] {
+    let status = if op == "decide" { "pending" } else { "granted" }
+    core.station_memory_told(address, "adb-grant", ad_grant(op, op, status, 2, []))
+    person.hold_unseal = true
+    let id = if op == "decide" { 21 } else { 22 }
+    let scope_field = if op == "decide" { ",\"scope\":\"hour\"" } else { "" }
+    let _ = lw_call(core, id, "adb." + op, prefix + "\"" + op + "\"" + scope_field + "}")
+    let _ = rt.run_ready()
+    ad_must(person.unseal_held.length() == 1, "the user's approval is in flight for " + op)
+    let before = person.signs
+    let _ = core.auth.bump_workspace(LW_WS)
+    let answer = person.unseal_held[0]
+    person.unseal_held.clear()
+    answer()
+    let _ = rt.run_ready()
+    ad_must(lw_err(lw_frame(lw_frames(core), id)) == "auth_stale", "an obsolete approval returns auth_stale for " + op)
+    ad_must(person.signs == before, "an obsolete approval cannot sign for " + op)
+  }
+  let before = station.seen.length()
+  let _ = lw_call(core, 23, "adb.revoke", prefix + "\"unsigned\"}")
+  let _ = core.auth.bump_workspace(LW_WS)
+  let _ = rt.run_ready()
+  for j in before..<station.seen.length() {
+    ad_must(!station.seen[j].contains("\"op\":\"revoke\""), "a queued revoke whose workspace changed never goes on the wire")
+  }
+  ad_must(lw_err(lw_frame(lw_frames(core), 23)) == "auth_stale", "a revoked send capability settles the queued call")
+  core.stop()
+}

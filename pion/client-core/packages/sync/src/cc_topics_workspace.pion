@@ -119,7 +119,7 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
       let rows : Array[base_codec::Json] = []
       let marks : Map[String, base_codec::Json] = Map::new()
       let clock = self.station_clock()
-      let safe_guard = self.choose_guard(ws_scope)
+      let security : Map[String, (Option[(Array[String], Array[String], Bool)], Bool)] = Map::new()
       let items = match j { base_codec::Json::Arr(xs) => xs; _ => [] }
       for row in items {
         let st = j_str(row, "station")
@@ -146,7 +146,15 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
           }
           None => ()
         }
-        rows.push(self.station_row_security(shaped, st, safe_guard, role == "owner", clock))
+        let (safe_guard, owner) = match security.get(ws) {
+          Some(held) => held
+          None => {
+            let policy = (self.choose_guard(ws), self.choose_role(ws) == "owner")
+            security.set(ws, policy)
+            policy
+          }
+        }
+        rows.push(self.station_row_security(shaped, st, safe_guard, owner, clock))
       }
       return Some(protocol::CoreEvent::Value(id, base_codec::json_arr(rows), None))
     }
@@ -179,7 +187,10 @@ fn ClientCore::station_row_security(
   let message = match self.station_links.get(station) { Some(seen) => seen.message; None => None }
   let summary = i18n::tr(clock.lang, "core-views.station.lock_short")
   let blocked = if cause == Some("lock") {
-    message.unwrap_or(summary)
+    match message {
+      Some(text) if text.length() > 0 => text
+      _ => summary
+    }
   } else if unprotected && self.station_legacy_lock_wait(station, cause, message) {
     i18n::tr(clock.lang, "core-logic.mesh.lock_station.waiting")
   } else {

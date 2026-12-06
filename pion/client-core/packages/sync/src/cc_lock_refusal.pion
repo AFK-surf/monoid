@@ -356,9 +356,8 @@ fn ClientCore::station_outdated_for_lock(self : ClientCore, ws : String, id : St
     Some(link) if link.old == Some("station") => return true
     _ => ()
   }
-  match self.lock_writes.drafts.get(ws) {
-    Some(draft) if draft.probes.get(id) == Some("old") => return true
-    _ => ()
+  if self.lock_probe_old(ws, id) {
+    return true
   }
   let floor = if moved { MOVED_FROM_BUILD } else { OLDEST_STATION }
   match build_of(version) {
