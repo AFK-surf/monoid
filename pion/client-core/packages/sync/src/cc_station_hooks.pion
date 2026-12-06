@@ -330,6 +330,7 @@ fn ClientCore::wire_station_hooks(
       batch_sessions.set(ids[i], true)
     }
     self.refresh_chat_rows_and_fleet_for_station(st, ids.length() == 0, changed)
+    self.refresh_chats_after_station_rows(st, changed)
     let ep = self.account_epoch
     let run_ep = self.run_epoch
     self.rt.after(0, fn() -> Unit {

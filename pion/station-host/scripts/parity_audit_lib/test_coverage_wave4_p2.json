@@ -404,13 +404,17 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_residual_test.pion",
           "test": "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real machine_stats, and priority validation"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-profile-quota-hours.test.ts",
+          "test": "blackbox HTTP: GET /profiles/pace scopes by workspace, projects profile_quota_hours, and serves v2 unchanged + delta"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
         "hourly quota snapshot transactional write, 192h pruning, and Antigravity account pace bucketing"
       ],
-      "notes": "Pace v1/v2 hour and quarter bucketing verified in profiles_residual_test.pion."
+      "notes": "Pace v1/v2 hour and quarter bucketing, real-binary HTTP GET /profiles/pace workspace scoping (withheld exclusion), seeded profile_quota_hours projection, and v2 rev/sinceRev unchanged + incremental delta verified; transactional write/192h pruning and AGY bucketing remain partial."
     },
     {
       "ts_file": "station/test/profiles-service.test.ts",
@@ -419,13 +423,17 @@
         {
           "file": "pion/station-host/host_upkeep/src/share_test.pion",
           "test": "logins that cannot be shared say why"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-profiles-service.test.ts",
+          "test": "blackbox HTTP: service profiles preserve runtime:null in /overview and dispatch check/quota to service adapter"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "ServiceRegistry adapter dispatch for checkProfile/checkQuota/signInFiles, checkConfig runtime-forbid validation, and runtimeCompatible legacy header backfill"
+        "checkConfig runtime-forbid validation, signInFiles adapter dispatch, and runtimeCompatible legacy header backfill"
       ],
-      "notes": "Service profile share refusal verified in host_upkeep/src/share_test.pion; adapter registry and legacy header compat remain partial."
+      "notes": "Service profile share refusal and real-binary HTTP GET /overview runtime:null preservation + POST /profiles/:id/check & /quota service adapter dispatch verified; checkConfig validation and legacy header backfill remain partial."
     },
     {
       "ts_file": "station/test/progress-prefs.test.ts",

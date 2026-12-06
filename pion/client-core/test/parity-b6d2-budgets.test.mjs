@@ -316,6 +316,149 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
   }
 });
 
+test("real-size output decoration is repeatable for every ASKED variant", async () => {
+  const corpus = loadCorpus();
+  const { asked, first, values, types, shapes } = corpus;
+  const root = new URL("../../../", import.meta.url);
+  const source = "client/core-ts/test/real-size-asked.ts";
+  const file = new URL(source, root);
+  // The core CI checkout leaves the TypeScript tests in Git's tree, outside its sparse worktree.
+  const reference = fs.existsSync(file)
+    ? fs.readFileSync(file, "utf8")
+    : execFileSync("git", ["show", "HEAD:" + source], { cwd: root, encoding: "utf8" });
+  const exactNames = reference.split("export const ASKED:")[1].split("\n};")[0];
+  const cacheSpans = { modelCache: "d7", "modelCache/h6": "h6" };
+  assert.deepEqual([...Object.keys(asked), ...Object.keys(cacheSpans)].sort(),
+    [...exactNames.matchAll(/^  "([^"]+)": \{ topic:/gm)].map(m => m[1]).sort());
+  assert.deepEqual(new Set(Object.keys(first)), new Set(Object.keys(asked)));
+  const decorate = (op, value) => rpc(op, { value, now, lang: "zh", offsetMin: 0 });
+
+  // The byte-budget corpus substitutes text even in enum fields. Restore only that
+  // vocabulary using the production schema so the typed pass exercises populated rows.
+  const names = new Set();
+  const namesIn = ty => {
+    if (typeof ty === "string") names.add(ty);
+    else if ("tuple" in ty) ty.tuple.forEach(namesIn);
+    else namesIn(ty.opt ?? ty.vec ?? ty.map);
+  };
+  Object.values(types).forEach(namesIn);
+  for (const shape of Object.values(shapes)) {
+    if (shape.kind === "struct") shape.fields.forEach(field => namesIn(field.ty));
+    if (shape.kind === "tagged") Object.values(shape.variants).forEach(namesIn);
+  }
+  const words = await rpc("present.enumWords", { names: [...names] });
+  const restoreWords = (ty, value) => {
+    if (value === null || value === undefined || ty === undefined) return value;
+    if (typeof ty !== "string") {
+      if ("opt" in ty) return restoreWords(ty.opt, value);
+      if ("vec" in ty && Array.isArray(value)) return value.map(item => restoreWords(ty.vec, item));
+      if ("tuple" in ty && Array.isArray(value)) return value.map((item, index) => restoreWords(ty.tuple[index], item));
+      if ("map" in ty && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, restoreWords(ty.map, item)]));
+      }
+      return value;
+    }
+    const allowed = words[ty];
+    if (allowed && typeof value === "string" && !allowed.includes(value)) {
+      return allowed.find(word => word.length === value.length) ?? allowed[0];
+    }
+    const shape = shapes[ty];
+    if (typeof value !== "object" || !shape) return value;
+    if (shape.kind === "tagged") {
+      const variant = shape.variants[value[shape.tag]];
+      return { ...value, [shape.content]: restoreWords(variant, value[shape.content]) };
+    }
+    if (shape.kind !== "struct") return value;
+    const out = { ...value };
+    for (const field of shape.fields) {
+      if (Object.hasOwn(out, field.name)) out[field.name] = restoreWords(field.ty, out[field.name]);
+    }
+    return out;
+  };
+
+  const output = async (name, value, ty = types[name]) => {
+    const timed = await decorate("present.times", value);
+    if (ty === undefined) return timed;
+    if (typeof ty === "string") {
+      const shaped = await rpc("present.asShaped", { shape: ty, value: timed });
+      assert.ok(shaped !== null, `${name} conforms to ${ty}`);
+      return shaped;
+    }
+    const shaped = await rpc("conform", { ty, value: timed });
+    assert.ok("ok" in shaped && shaped.ok !== null, `${name} conforms`);
+    return shaped.ok;
+  };
+  for (const [name, index] of Object.entries(first)) {
+    const once = await output(name, restoreWords(types[name], values[index]));
+    assertCorpusShape(name, once, corpus);
+    assert.deepEqual(await output(name, once), once, name);
+    if (asked[name].topic === "chat" && asked[name].compact === true) {
+      assert.ok(once.agents.some(agent => agent.hasJobs), name);
+      assert.deepEqual(await decorate("present.compactChat", once), once, name);
+    }
+  }
+
+  // Main added these queries after the byte-budget corpus was captured. Use the
+  // station pace projector with the same hour and quarter windows as real-size.ts.
+  const models = [
+    ["claude", "claude-opus-5-5"], ["claude", "claude-fable-5-2[1m]"], ["claude", "claude-sonnet-5-5"],
+    ["agy", "claude-opus-5-5"], ["agy", "gemini-4-neon"], ["agy", "gemini-4-hydrogen-high"],
+    ["codex", "gpt-6.2-sol"], ["codex", "gpt-6.1-terra"], ["kiro", "claude-sonnet-5-5"],
+    ["grok", "grok-5-code"], ["cursor", "composer-2"], ["devin", "swe-2"],
+    ["hermes", "anthropic/claude-opus-5.5"], ["pi", "openrouter/kimi-k3"],
+  ];
+  const buckets = (last, length, stationIndex) => Array.from({ length }, (_, offset) => {
+    const at = last - offset;
+    return models.filter((_, i) => i < 3 || i % 4 !== stationIndex % 4).map(([runtime, model], i) => ({
+      at, runtime, model, totalIn: 2400000 + i * 10000, cacheRead: 2000000 - (i + offset) * 1000,
+      cont: 32, drop: 3, dropHot: 1, dropTtl: 1, dropSwitch: 1,
+      expTok: 2880000, lostTok: 240000, ...(i % 7 === 6 ? {} : { penaltyUsd: 0.93 }),
+    }));
+  }).flat();
+  const addresses = Array.from({ length: 6 }, (_, i) => `ws/cache-${i}`);
+  const hour = Math.floor(now / 3600000);
+  const quarter = Math.floor(now / 900000);
+  const pace = Object.fromEntries(addresses.map((address, i) => [address, {
+    cacheHours: buckets(hour, 193, i),
+    cacheQuarters: buckets(quarter, quarter - (hour - 8) * 4 + 1, i),
+  }]));
+  for (const [name, span] of Object.entries(cacheSpans)) {
+    const value = await rpc("model.caches", { stations: addresses, pace, now, span, lang: "zh" });
+    const once = await output(name, value, "ModelCacheView");
+    assert.equal(once.rows.length, 12, name);
+    assert.equal(once.hidden, models.length - once.rows.length, name);
+    assert.equal(once.rows.filter(row => row.trend.length > 0).length, 8, name);
+    assert.deepEqual(await output(name, once, "ModelCacheView"), once, name);
+  }
+
+  // The wire job shape omits startedAt. Re-reading it as a station job loses elapsed time.
+  // Exercise each case without relying on the synthetic corpus's redacted enum words.
+  const twice = {
+    "chat": [5, " · 5 小时"],
+    "chat six pages": [5, " · 5 小时"],
+    "job": [20, "运行中 · 20 小时 · 20 条通知"],
+  };
+  for (const [name, [hours, expected]] of Object.entries(twice)) {
+    const value = values[first[name]];
+    const job = name === "job" ? value : value.agents[0].jobs[0];
+    assert.ok(job && ("port" in job) === (name !== "job"), name);
+    const once = await decorate("present.job", { ...job, state: "running", startedAt: now - hours * 3600000 });
+    const again = await decorate("present.job", once);
+    if (name === "job") {
+      assert.equal(once.detail, expected);
+      assert.equal(again.detail, "运行中 · 0 秒 · 20 条通知");
+    } else {
+      assert.equal(once.meta[1].text, expected);
+      assert.equal(again.meta[1].text, " · 0 秒");
+    }
+  }
+
+  // A peek is a projection of a station entry. Its wire shape carries no source entries.
+  const peek = values[first.messagePeek];
+  assert.equal(typeof peek.text, "string");
+  assert.equal(await decorate("present.messagePeek", peek), null);
+});
+
 function cleanProfiles({ machineLogins, manages, ...profile }) {
   for (const k of ["items", "profiles"]) {
     if (Array.isArray(profile[k])) profile[k] = profile[k].map(({ login, ...row }) => row);
@@ -1372,6 +1515,26 @@ async function listFixture(label, places, per, shown) {
 const listTopic = { topic: "chats", scope: workspace };
 const listItems = value => value.days.flatMap(day => day.items);
 
+test("a cold SQLite chat keeps future runtime data and shows the application update notice", async () => {
+  const { sql, row, call } = await listFixture("cold-unknown-runtime", ["maple"], 1, 10);
+  try {
+    sql.run("UPDATE workspace SET json=json_set(json, '$.stations[0].online', json('true')) WHERE id=?", [workspace]);
+    const chat = row(0);
+    const agents = [...chat.agents, { key: "future-agent", runtime: "nova", process: "cold" }];
+    sql.run("UPDATE chat SET json=? WHERE station=? AND id=?", [JSON.stringify({ ...chat, agents }), station, chat.id]);
+    await call("budget.open", { workspace, station, sub: "s1", email, openAccount: true });
+    const frame = (await call("core.wire", { msg: { id: 926, subscribe: listTopic } })).ok;
+    assert.ok(frame.value, JSON.stringify(frame));
+    assert.deepEqual(listItems(frame.value).map(item => item.agents.map(a => a.runtime)), [["claude"]]);
+    assert.equal(frame.value.trouble.state, "incompatible");
+    assert.match(frame.value.trouble.text, /nova/);
+    const detail = (await call("core.wire", { msg: { id: 927, subscribe: { topic: "chat", station, thread: chat.thread } } })).ok;
+    assert.ok(detail.value);
+    assert.deepEqual(detail.value.agents.map(a => a.session.runtime), ["claude"]);
+    assert.deepEqual(JSON.parse(sql.all("SELECT json FROM chat WHERE station=? AND id=?", [station, chat.id])[0][0]).agents, agents);
+  } finally { sql.close(); }
+});
+
 test("one chat changes only its own row text, indexed window and station counts", async () => {
   const { sql, row, call } = await listFixture("changed-list", ["maple","b","c","d","e","f"], 60, 30);
   try {
@@ -1671,4 +1834,140 @@ test("station writes keep the rowid, derive state and watch, and alternate the c
       assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, 3, "run", 0]);
     }
   } finally { sql.close(); }
+});
+
+test("project and tag search find an item beyond the first page through the wire", async () => {
+  const { sql, call, row } = await listFixture("project-search", ["maple"], 0, 30);
+  try {
+    const chats = Array.from({ length: 1000 }, (_, i) => {
+      const name = i === 995 ? "needle-page2" : "item-" + String(i).padStart(4, "0");
+      return { ...row(i), project: name + "-project", tags: [name + "-tag-abcdefghijklmnopqrstuvwxyz"] };
+    });
+    assert.equal((await call("budget.snapshot", { chats })).ok, chats.length);
+    let id = 900;
+    for (const [topic, name] of [
+      ["projects", "needle-page2-project"],
+      ["tags", "needle-page2-tag-abcdefghijklmnopqrstuvwxyz"],
+    ]) {
+      const read = async (query = {}) => (await call("core.wire", { msg: { id: id++, subscribe: { topic, scope: workspace, ...query } } })).ok.value;
+      const first = await read();
+      assert.equal(first.total, chats.length);
+      assert.ok(first.nextCursor);
+      assert.ok(!first.items.some(item => item.name === name));
+      const match = await read({ q: "NEEDLE-PAGE2" });
+      assert.equal(match.total, 1);
+      assert.deepEqual(match.items.map(item => item.name), [name]);
+    }
+  } finally {
+    sql.close();
+  }
+});
+
+test("a failed chat by a colleague counts in projects, tag groups and through a pending pin", async () => {
+  const { sql, call, row } = await listFixture("project-failed", ["maple"], 0, 30);
+  try {
+    const project = "monoid";
+    const tags = ["ops"];
+    const failed = { ...row(0), project, tags, agents: [{ key: "failed", runtime: "claude", process: "cold", lastTurn: { endedAt: now, outcome: "failed" } }] };
+    const running = { ...row(1), project, tags, mine: true, agents: [{ key: "running", runtime: "claude", process: "running" }] };
+    const unread = { ...row(2), project, tags, mine: true, unread: true, agents: [] };
+    assert.equal((await call("budget.snapshot", { chats: [failed, running, unread] })).ok, 3);
+    let id = 910;
+    const subscribe = async sub => (await call("core.wire", { msg: { id: id++, subscribe: { scope: workspace, ...sub } } })).ok.value;
+    const group = async (extra = {}) => {
+      const view = await subscribe({ topic: "chats", filter: "all", groupBy: "project", ...extra });
+      return view.groups.find(item => item.key === "project:monoid");
+    };
+    const counts = ({ runningCount, alertCount, unreadCount }) => [runningCount, alertCount, unreadCount];
+    assert.deepEqual(counts(await group()), [1, 1, 1]);
+    assert.deepEqual(counts(await group({ tag: "ops" })), [1, 1, 1]);
+    const projects = await subscribe({ topic: "projects" });
+    assert.deepEqual(counts(projects.items.find(item => item.name === project)), [1, 1, 1]);
+    await call("core.wire", { msg: { id: id++, call: "chat.pin", params: { station, session: failed.session, pinned: true } } });
+    const overlaid = await group();
+    assert.equal(overlaid.items.find(item => item.id === failed.id).pinned, true);
+    assert.deepEqual(counts(overlaid), [1, 1, 1]);
+  } finally {
+    sql.close();
+  }
+});
+
+test("a project note shrinks and expands under 4 KiB with all 24 refs reachable", async () => {
+  const { sql, call } = await listFixture("project-note-frames", ["maple"], 0, 30);
+  try {
+    const name = "deployment-notes";
+    const refs = Array.from({ length: 24 }, (_, i) => `https://example.com/issues/${1000 + i}?ref=project-detail-budget-test-${i}`);
+    const long = "测".repeat(2000);
+    const storeNote = (note, updatedAt) => sql.run(
+      "INSERT OR REPLACE INTO workspace_pref(workspace, key, json) VALUES (?, 'choice:projectsInfo', ?)",
+      [workspace, JSON.stringify({ [name]: { note, refs, updatedAt } })],
+    );
+    const detail = { topic: "project", scope: workspace, name };
+    const subscribe = async (id, cursor) => (await call("core.wire", { msg: { id, subscribe: { ...detail, ...(cursor ? { cursor } : {}) } } })).ok;
+    const reconstruct = async (first, id) => {
+      let note = "";
+      const links = [];
+      let frame = first;
+      while (frame) {
+        bar("project detail page", frame, 4096);
+        note += frame.value.note ?? "";
+        links.push(...frame.value.refs);
+        const cursor = frame.value.nextCursor;
+        if (!cursor) break;
+        assert.ok(id < 960, "note pagination terminates");
+        frame = await subscribe(id++, cursor);
+      }
+      return [note, links];
+    };
+    const changed = async () => {
+      const frames = (await call("core.refreshTopic", { topic: "project" })).ok;
+      const frame = frames.find(item => item.id === 930);
+      assert.ok(frame);
+      bar("project detail update", frame, 4096);
+    };
+    storeNote(long, 100);
+    const initial = await subscribe(930);
+    assert.ok(initial.value.nextCursor.startsWith("n:"));
+    storeNote("短", 200);
+    await changed();
+    assert.deepEqual(await reconstruct(await subscribe(931), 932), ["短", refs]);
+    storeNote(long, 300);
+    await changed();
+    assert.deepEqual(await reconstruct(await subscribe(941), 942), [long, refs]);
+    storeNote("😀", 400);
+    const stale = await subscribe(960, "n:1");
+    assert.equal(Object.hasOwn(stale.value, "note"), false);
+    assert.deepEqual(stale.value.refs, refs);
+  } finally {
+    sql.close();
+  }
+});
+
+test("legacy long project and tag names paginate and an off-window ask updates its group", async () => {
+  const { sql, call, row } = await listFixture("legacy-project-names", ["maple"], 0, 30);
+  try {
+    const chats = Array.from({ length: 60 }, (_, i) => ({ ...row(i), project: "docs", mine: true }));
+    for (const [index, letter] of ["A", "B"].entries()) {
+      const name = letter.repeat(20000);
+      chats[index] = { ...chats[index], project: name, tags: [name] };
+    }
+    assert.equal((await call("budget.snapshot", { chats })).ok, chats.length);
+    let id = 990;
+    const subscribe = async sub => (await call("core.wire", { msg: { id: id++, subscribe: { scope: workspace, ...sub } } })).ok;
+    for (const topic of ["projects", "tags"]) {
+      const first = await subscribe({ topic });
+      bar(topic + " with legacy names", first, 32768);
+      assert.ok(first.value.nextCursor);
+    }
+    const grouped = { topic: "chats", filter: "all", groupBy: "project" };
+    const docs = frame => frame.value.groups.find(group => group.key === "project:docs");
+    const before = docs(await subscribe(grouped));
+    assert.equal(before.askingCount, 0);
+    assert.ok(!before.items.some(item => item.id === chats[55].id));
+    const changed = { ...chats[55], need: { seq: 1, message: { text: "Please confirm" } } };
+    await call("budget.snapshot", { chats: [changed] });
+    assert.equal(docs(await subscribe(grouped)).askingCount, 1);
+  } finally {
+    sql.close();
+  }
 });

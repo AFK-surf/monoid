@@ -62,9 +62,9 @@ fn ClientCore::composer_call_gate(self : ClientCore, id : Int64, call_name : Str
 fn ClientCore::call_chat_place(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   // 1:1 with `client/core-ts/src/core/calls.ts:743-751`, `station/topics.ts:710-760`, & `data.ts:1776`:
   // 256-entry bounded in-memory LRU (caching `None` too) + SQLite `workspace_pref(ws, "place:<st>/<th>")` restart persistence.
-  let st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
-    None => self.station
+  let st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   let th = match proto_int(params, "thread") {
     Some(t) => t
@@ -83,9 +83,9 @@ fn ClientCore::call_chat_place(self : ClientCore, req : protocol::CoreRequest, i
 /// `chat.window`.
 fn ClientCore::call_chat_window(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   // 1:1 with `client/core-ts/src/core/calls.ts:787-796`: `rows` required, clamped to `[1, 200]`.
-  let st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
-    None => self.station
+  let st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   let raw_rows = match proto_int(params, "rows") {
     Some(r) => r
@@ -328,7 +328,10 @@ fn ClientCore::call_composer_take(self : ClientCore, req : protocol::CoreRequest
     Some(k) => k
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key" }))
   }
-  let st_opt = proto_str(params, "station")
+  let st_opt = match proto_str(params, "station") {
+    Some("") => None
+    other => other
+  }
   // (a new chat's files go up to the station its message goes to now: `#toward`)
   let down = match st_opt {
     Some(st) => {
@@ -367,9 +370,9 @@ fn ClientCore::call_composer_add(self : ClientCore, req : protocol::CoreRequest,
     Some(k) => k
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key" }))
   }
-  let st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
-    None => self.station
+  let st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   let files = match base_codec::json_get(params, "files") {
     Some(base_codec::Json::Arr(xs)) => xs
@@ -444,6 +447,10 @@ fn ClientCore::call_composer_mode(self : ClientCore, req : protocol::CoreRequest
     Some(f) => f
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
   }
+  let st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
   let mode = match proto_str(params, "mode") { Some(m) => m; None => "path" }
   // (named by its path with its content held: switched to a file, it goes up of that, `#held`; once: what went up
   // before is taken)
@@ -453,9 +460,9 @@ fn ClientCore::call_composer_mode(self : ClientCore, req : protocol::CoreRequest
       // (to a file: one of its station's drive staged there, once: one staged before keeps what came of it; or waiting
       // with the draft, composer_stage.pion)
       if mode == "file" {
-        let st = match proto_str(params, "station") {
-          Some(s) if s.length() > 0 => s
-          _ => {
+        let eff_st = match proto_str(params, "station") {
+          Some(_) => st
+          None => {
             let mut from_ref = ""
             match self.composers.file_of(fid) {
               Some(cf) => match cf.ref_ {
@@ -469,7 +476,7 @@ fn ClientCore::call_composer_mode(self : ClientCore, req : protocol::CoreRequest
             } else {
               match draft_at_key(key) {
                 Some((kst, _)) if !is_fresh_key(key) => kst
-                _ => self.station
+                _ => st
               }
             }
           }
@@ -482,7 +489,7 @@ fn ClientCore::call_composer_mode(self : ClientCore, req : protocol::CoreRequest
           None => if held {
             self.composer_held_go(key, fid)
           } else {
-            self.composer_stage_due(key, st, self.composer_waits_for(key, st))
+            self.composer_stage_due(key, eff_st, self.composer_waits_for(key, eff_st))
           }
         }
       }
