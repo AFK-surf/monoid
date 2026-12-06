@@ -281,11 +281,16 @@ Windows), a person's edit from a page (`PUT /memory`, host_sessions `member_memo
 door's `memory.level`, `memory.kept` and the peer `memory.get` (host_main `admin_memory_skills.pion`) answered on that thread.
 
 What of this machine the station uses (station/src/resources/watch.ts) is host_upkeep's process watch
-(`process_watch*.pion`, its own thread): looked at only while a page asks, each process put to a chat, the agents or
-the station; `GET /parts/route/resources` waits on it through `Handler::Later`. A member's `POST
-/resources/processes/:pid/end` (usage.ts `resourceRoutes`) is checked against `resourceChats` for them on the sessions
-actor, then ended on the watch's thread (`ProcessWatchHandle::end`: SIGTERM to a chat's process, never an agent's
-runner, SIGKILL `KILL_AFTER_MS` later where the same is still there).
+(`process_watch*.pion`, its own thread): full resource figures are looked at only while a page asks, each process put to
+a chat, the agents or the station (using bounded `runner_name_sessions` over `sandbox_name_rows` + `sandbox_name_dirty`
+for live runners and `session_directory_arguments` for workspace arguments); `GET /parts/route/resources` waits on it
+through `Handler::Later`. A member's `POST /resources/processes/:pid/end` (usage.ts `resourceRoutes`) is checked against
+`resourceChats` for them on the sessions actor, then ended on the watch's thread (`ProcessWatchHandle::end`: SIGTERM to
+a chat's process, never an agent's runner, SIGKILL `KILL_AFTER_MS` later where the same is still there). On startup the
+watch thread immediately resumes any PIDs a prior station paused in `<data>/run/paused-commands.json` (`SIGCONT`) and
+unlinks the file; on Linux it also samples job/agent command units every `OOM_WATCH_MS` (10 s, bounded by `OOM_FRESH_MS`
+30 s freshness) and follows `/dev/kmsg` so kernel OOM kills are attributed to the owning agent (`Request::StationNotice`)
+or remote task (`add_job_notice`).
 
 Members' routes Node serves through its parts (host_sessions `member_ops.pion`): `GET /usage/calls/:session` and `GET
 /usage/workload` read on the sessions actor's connection (`answer_read`, their cursors checked as usage.ts
