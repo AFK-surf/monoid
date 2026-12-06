@@ -196,6 +196,10 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
           if reply.status == 304 {
             match held {
               Some((_, Some(_), Some(answer))) => {
+                match base_codec::json_get(answer, "serves") {
+                  Some(base_codec::Json::Arr(_)) => self.prereg_serves(ws, id, mv_strings(base_codec::json_get(answer, "serves")).contains("device-keys"))
+                  _ => ()
+                }
                 landed_now(PersonAsked::Answer(answer, n))
                 return
               }
@@ -221,6 +225,10 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
             }
             if n >= was_n {
               rd.tags.set(key, (n, tag, match tag { Some(_) => Some(j); None => None }))
+            }
+            match base_codec::json_get(j, "serves") {
+              Some(base_codec::Json::Arr(_)) => self.prereg_serves(ws, id, mv_strings(base_codec::json_get(j, "serves")).contains("device-keys"))
+              _ => ()
             }
             landed_now(PersonAsked::Answer(j, n))
           } else if proto_str(j, "code") == Some("lock_unconfirmed") {

@@ -87,6 +87,9 @@ struct PersonalState {
   handled : Map[String, Bool]
   tries : Map[String, Int]
   again : Map[String, String]
+  /// Whether the cloud was asked this run whether the person has a lock, for a read the Hub's stations left
+  /// unasked (`#cloudHintsChecked`): a hint alone, once.
+  mut cloud_hinted : Bool
   /// The failed rows of what this device signed (`#pending`, `pendingAs`: `#letBe`'s), kept as the TypeScript core keeps
   /// them.
   pending : Array[base_codec::Json]
@@ -145,6 +148,7 @@ fn PersonalState::new() -> PersonalState {
     handled: Map::new(),
     tries: Map::new(),
     again: Map::new(),
+    cloud_hinted: false,
     pending: [],
     pins: 0,
     blocked: None,

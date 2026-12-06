@@ -67,14 +67,36 @@ fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit) 
   })
 }
 
-/// The stations' one mesh brought up once the account is known (relays named), so that its trusted devices can be
-/// dialled for a new device's approval and it can be dialled for one, while the app is open (`hooks.lockPair`).
+/// The stations' one mesh brought up once the account is known (relays named) and this device may approve others
+/// (`ClientCore::may_approve_devices`: a member of its person's own lock, or a device a workspace lock in safe mode
+/// names), so it can be dialled for a new device's approval while the app is open (`hooks.lockPair`). Run again as the
+/// lock moves (`drain.pion`): a device that comes to approve is warmed then. Its id read of its base key alone first
+/// (`identity_k`), so the judgement never needs the mesh it decides on.
 fn keep_pair_mesh(sess : RuntimeSession) -> Unit {
   if sess.stopped || sess.core.device_kind != "app" || pair_relays(sess, trying=false).length() == 0 {
     return
   }
-  retune_station_mesh(sess)
-  station_mesh_of(sess).warm()
+  let sm = station_mesh_of(sess)
+  // (up or coming up already: homed on what is named now, nothing judged again)
+  if sm.now().is_some() || sm.is_making() {
+    retune_station_mesh(sess)
+    return
+  }
+  let gen = sess.session_gen
+  sm.identity_k(fn(ex : effect::Exit[sync::StationIdentity]) -> Unit {
+    if sess.stopped || sess.session_gen != gen {
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(id) => publish_mesh_device_id(sess, id.device_id)
+      _ => ()
+    }
+    if !sess.core.may_approve_devices() {
+      return
+    }
+    retune_station_mesh(sess)
+    sm.warm()
+  })
 }
 
 /// The new device's way to a trusted device (`dialer.open`), through the pairing endpoint.

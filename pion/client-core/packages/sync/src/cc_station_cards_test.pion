@@ -219,7 +219,11 @@ test "stationNet: Hub reading with live P2P carries P2P RTT and packet loss; war
   let core = mlc_core(rt, st)
   let station = OPS_WS + "/st1"
   let mut warmed = 0
-  core.set_station_p2p_warmer(station, fn() -> Unit { warmed += 1 })
+  let mut released = 0
+  core.set_station_p2p_warmer(station, fn() -> (() -> Unit) {
+    warmed += 1
+    fn() -> Unit { released += 1 }
+  })
   let readings : Array[base_codec::Json] = [
     scd_json("{\"path\":\"hub\",\"relay\":\"hub.monoid.build\",\"rttMs\":801.0,\"rxBytes\":1000,\"txBytes\":500,\"packets\":null,\"today\":[5000,60],\"p2p\":{\"path\":\"direct\",\"relay\":null,\"rttMs\":23.0,\"rxBytes\":100,\"txBytes\":50,\"packets\":{\"path\":\"direct\",\"sent\":0,\"lost\":0}}}"),
   ]
@@ -242,8 +246,11 @@ test "stationNet: Hub reading with live P2P carries P2P RTT and packet loss; war
   scd_must(warmed == 1, "station detail warms p2p once")
   rt.advance(4000)
   scd_must(warmed == 1, "station detail does not re-warm on every sample tick")
-  // Leaving and re-opening station detail re-arms the warmer.
+  scd_must(released == 0, "held while the detail page is open")
+  // Leaving the detail page lets its hold go (the link then let go of idle); re-opening warms and holds again.
   let _ = core.handle_wire("{\"id\":4,\"unsubscribe\":true}")
+  rt.advance(2000)
+  scd_must(released == 1, "leaving station detail lets the hold go")
   let _ = scd_sub(core, 5, "station", ",\"scope\":\"" + OPS_WS + "\"")
   scd_must(warmed == 2, "reopening station detail warms again")
 }
@@ -255,7 +262,11 @@ test "station P2P warm-up covers detail-before-Hub arrival order and stationDiag
   let station = OPS_WS + "/st1"
   let mut hub_online = false
   let mut warmed = 0
-  core.set_station_p2p_warmer(station, fn() -> Unit { warmed += 1 })
+  let mut released = 0
+  core.set_station_p2p_warmer(station, fn() -> (() -> Unit) {
+    warmed += 1
+    fn() -> Unit { released += 1 }
+  })
   core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] {
     if hub_online { Some((Some("hub"), Some("hub.monoid.build"))) } else { None }
   })
@@ -273,7 +284,7 @@ test "station P2P warm-up covers detail-before-Hub arrival order and stationDiag
   // Closing detail and opening stationDiag triggers warm-up as well.
   let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
   let _ = scd_sub(core, 2, "stationDiag", "")
-  scd_must(warmed == 2, "stationDiag warms p2p when Hub is online")
+  scd_must(warmed == 2 && released == 1, "stationDiag warms p2p when Hub is online, the detail page's hold let go")
 }
 
 test "station.preview R2: a call cancelled says nothing more and counts nothing of what lands after; its stop let go of" {

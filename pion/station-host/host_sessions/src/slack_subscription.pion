@@ -1,0 +1,33 @@
+import "base_codec"
+
+// Slack app stop-event & agent_view manifest upgrade (`station/src/slack/apps.ts` `withStopEvent`),
+// wired into `connects_calls.pion` when enabling Socket Mode on a Slack app manifest.
+
+/// Adds `agent_session_stopped` to `settings.event_subscriptions.bot_events` and `features.agent_view`
+/// if missing, preserving custom events and `display_information.name` (`apps.ts` `withStopEvent`).
+/// Returns `None` if both are already present.
+fn with_stop_event(manifest : base_codec::Json) -> Option[base_codec::Json] {
+  if !is_obj(manifest) { return None }
+  let events = string_items(at_path(manifest, ["settings", "event_subscriptions", "bot_events"]))
+  let has_stop = events.contains("agent_session_stopped")
+  let has_view = is_obj(at_path(manifest, ["features", "agent_view"]))
+  if has_stop && has_view { return None }
+  let mut next = manifest
+  if !has_stop {
+    let updated_events = events.copy()
+    updated_events.push("agent_session_stopped")
+    next = with_at(next, ["settings", "event_subscriptions"], fn(s : base_codec::Json) -> base_codec::Json {
+      with_key(s, "bot_events", slack_apps_strs(updated_events))
+    })
+  }
+  if !has_view {
+    let desc = match at_path(next, ["display_information", "description"]) {
+      Str(d) if d.trim() != "" => d
+      _ => "A coding agent in your threads (still.fail)"
+    }
+    next = with_at(next, ["features"], fn(f : base_codec::Json) -> base_codec::Json {
+      with_key(f, "agent_view", base_codec::json_obj([("agent_description", base_codec::json_str(desc))]))
+    })
+  }
+  Some(next)
+}

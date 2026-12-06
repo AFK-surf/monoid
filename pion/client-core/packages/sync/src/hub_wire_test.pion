@@ -634,12 +634,15 @@ test "hub wire accepts plaintext only on a parsed loopback host" {
   }
 }
 
-test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_p2p" {
+test "hub wire reports Hub way/net with inner P2P reading, drives on demand and holds a warmed P2P link while shown" {
   let h = FakeHub::new()
   let mut p2p_reading : Option[base_codec::Json] = None
   let mut warm_calls = 0
   let mut measure_calls = 0
   let warm_done : Array[(effect::Exit[Unit]) -> Unit] = []
+  let on_demand : Array[Bool] = []
+  let mut standby = false
+  let mut holds = 0
   let wrapped = HubWrappedStation::new(
     h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
@@ -654,7 +657,21 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
       measure_calls += 1
       k(effect::Exit::Succeeded(()))
     }),
+    mesh_on_demand=Some(fn(on : Bool) -> Unit {
+      if on_demand.length() == 0 || on_demand[on_demand.length() - 1] != on {
+        on_demand.push(on)
+      }
+    }),
+    mesh_standby=Some(fn() -> Bool { standby }),
+    mesh_hold_k=Some(fn(_reason : String, body : ((effect::Exit[Unit]) -> Unit) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      holds += 1
+      body(fn(ex : effect::Exit[Unit]) -> Unit {
+        holds -= 1
+        k(ex)
+      })
+    }),
   )
+  hub_must(on_demand == [false], "no Hub yet: the P2P link is not on demand")
   // Before Hub connects, way/net delegate to mesh.
   hub_must(wrapped.way() == Some((Some("direct"), None)), "pre-hub way delegates")
   hub_must(wrapped.net().is_none(), "pre-hub net is none")
@@ -674,11 +691,20 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
   }
   hub_must(hub_only.contains("\"path\":\"hub\"") && hub_only.contains("\"relay\":\"hub.example.com\"") && !hub_only.contains("\"p2p\""),
     "hub net before p2p: " + hub_only)
-  // warm_p2p deduplicates concurrent calls.
-  wrapped.warm_p2p()
-  wrapped.warm_p2p()
+  hub_must(on_demand == [false, true], "the Hub carrying it puts its P2P link on demand: " + on_demand.length().to_string())
+  // A link let go of idle while the Hub carries it stands by, measured as nothing.
+  standby = true
+  let stood = match wrapped.net() {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("expected hub net")
+  }
+  hub_must(stood.contains("\"p2p\":{\"path\":\"standby\"") && stood.contains("\"standby\":true") && stood.contains("\"rttMs\":null"),
+    "standby p2p beside the Hub: " + stood)
+  standby = false
+  // The detail page's warm-up holds the link until it is let go of (its task interrupted, the hold given back).
+  let release = wrapped.warm_p2p()
   h.drain()
-  hub_must(warm_calls == 1 && warm_done.length() == 1, "warm_p2p runs once while in flight")
+  hub_must(warm_calls == 1 && warm_done.length() == 1 && holds == 1, "warmed and held while shown")
   p2p_reading = Some(hub_test_json("{\"path\":\"direct\",\"relay\":null,\"rttMs\":21.0,\"rxBytes\":100,\"txBytes\":50,\"packets\":null,\"today\":[4096,2048]}"))
   (warm_done[0])(effect::Exit::Succeeded(()))
   h.drain()
@@ -694,9 +720,10 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
     Some(base_codec::Json::Null) => ()
     _ => panic("Hub net must keep its own today=null instead of swapping to P2P today: " + with_p2p)
   }
-  wrapped.warm_p2p()
+  hub_must(holds == 1, "still held after the warm-up landed")
+  release()
   h.drain()
-  hub_must(warm_calls == 1, "warm_p2p skips when p2p already present")
+  hub_must(holds == 0 && warm_calls == 1, "the page closed: the hold given back")
   // measure_k warms P2P first when Hub is active and P2P is absent.
   p2p_reading = None
   let mut measured = false
@@ -730,7 +757,9 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
   hub_must(warm_calls == 4 && measure_calls == 1, "measure_k started warm before interrupt")
   (warm_done[3])(effect::Exit::Interrupted)
   hub_must(interrupted && measure_calls == 1, "measure_k propagates warm interrupt")
+  // The Hub gone: the P2P link carries everything again and is never let go of meanwhile.
   h.stop()
+  hub_must(on_demand[on_demand.length() - 1] == false, "Hub down: off demand")
 }
 
 test "Hub connector negotiation gates control calls and filters status by workspace" {
@@ -979,5 +1008,61 @@ test "Hub connector verify and reconnect answer null through ClientCore" {
   h.control("{\"type\":\"connect.reconnect.ok\",\"id\":\"" + j_str(reconnect, "id") + "\",\"revision\":18}")
   let reconnected = core.drain_pending_wire_events()
   hub_must(reconnected.length() == 1 && reconnected[0].0 == "{\"id\":2,\"ok\":null}", "reconnect answers null")
+  h.stop()
+}
+
+test "hub wire: an /events stream fallen back to the P2P link while the Hub lost the station ends once the Hub serves it again" {
+  let h = FakeHub::new()
+  let on_demand : Array[Bool] = []
+  let mesh_ended : Array[String] = []
+  let wrapped = HubWrappedStation::new(
+    h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
+    h.station.mesh_transport, h.station.mesh_streams,
+    StationEventStream::{
+      open_live_k: None,
+      // (the P2P link's stream: open until cut short)
+      open_k: fn(_path : String, _h : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        effect::never_k(fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => mesh_ended.push("interrupted")
+            _ => mesh_ended.push("other")
+          }
+          k(ex)
+        })
+      },
+    },
+    mesh_on_demand=Some(fn(on : Bool) -> Unit {
+      if on_demand.length() == 0 || on_demand[on_demand.length() - 1] != on {
+        on_demand.push(on)
+      }
+    }),
+  )
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.rt.advance(40)
+  h.welcome()
+  hub_must(on_demand[on_demand.length() - 1], "the Hub serves it: on demand")
+  // the Hub loses the station: its stream opens on the P2P link, off demand
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\"}")
+  hub_must(!on_demand[on_demand.length() - 1], "the Hub lost it: off demand")
+  let ended : Array[String] = []
+  let _ = h.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (wrapped.event_stream().open_k)("/events?since=7", [], fn(_ : Array[(String, String)]) -> Unit {}, fn(_ : Bytes) -> Unit {}, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => ended.push("ended")
+        _ => ended.push("other")
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  hub_must(ended.length() == 0 && mesh_ended.length() == 0, "the stream runs on the P2P link")
+  // the Hub serves it again: the P2P stream cut short (its stream given back), the events' stream ended to open anew
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\"}")
+  h.drain()
+  hub_must(mesh_ended == ["interrupted"], "the P2P stream cut short")
+  hub_must(ended == ["ended"], "the events' stream ended, to be opened anew over the Hub")
+  hub_must(on_demand[on_demand.length() - 1], "on demand again")
   h.stop()
 }
