@@ -371,3 +371,146 @@ test "b6b2b own for all: an older first device is passed over only when it is no
     lw_must(w.h.asked.length() == 0 && w.s1.count("GET /lock/devices") > 0, "both branches use station presence without a confirmation prompt")
   }
 }
+
+// lock-own-for-all.test.ts:202. A bound workspace still needs the approver's announced personal key.
+test "b6b2b own for all: a device publishes its key after the workspace binds" {
+  let w = ol_world("b6b2b-already-bound", true)
+  let keys = lw_keys()
+  let me = lw_pub_hex(keys.a1_base)
+  let peer_id = lw_pub_hex(lw_seed(29))
+  let peer_key = lw_seed(945)
+  let own_genesis = pp_genesis(w.h.seed, keys.a1_base, keys.a1_sign)
+  let peer_entry = lw_entry(w.h.seed, "person:u-alice", 1, Some(lw_hash(own_genesis)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(peer_key))), ("id", lw_s(peer_id)), ("label", lw_s("Phone")),
+    ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+  ]))
+  let personal = [own_genesis, peer_entry]
+  w.h.id = Some(ed25519_key_id(w.h.seed))
+  pl_pin(w.core, personal)
+  let genesis = lw_genesis(keys, LW_WS)
+  let s2 = lw_entry(keys.a2_sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "device",
+    b6b2b_ws_device(peer_id, "u-alice", keys.a2_sign, "Phone", Some(ed25519_key_id(peer_key))))
+  let binding = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(s2)), 2.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(own_genesis))),
+  ]))
+  let bound = [genesis, s2, binding]
+  let peer = pr_world("b6b2b-already-bound-peer", peer_key, true)
+  let _ = peer.core.set_device_identity(peer_id, Some(ed25519_key_id(keys.a2_sign)))
+  match peer.core.apply_lock_chain(bound, lw_hash(genesis)) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  for st in [peer.s1, peer.s2, w.s1, w.s2] {
+    st.routes.set("GET /lock/person", (200, pr_chains([personal])))
+    st.routes.set("GET /lock?after=2", (200, rd_chain_answer(bound)))
+    st.routes.set("POST /lock", (200, "{}"))
+  }
+  let _ = peer.read()
+  pt_settle(peer.rt)
+  lw_must(peer.core.personal_standing() == "outside" && peer.core.personal_root().is_none(), "the peer has not verified a voucher's key")
+  match w.core.apply_lock_chain([s2, binding], lw_hash(genesis)) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = b6b1_me(w.core)
+  pt_settle(w.rt)
+  let _ = w.read()
+  pt_settle(w.rt)
+  let _ = ol_cloud_takes(w, 12)
+  pt_settle(w.rt)
+  let verified = w.core.lock_kept_entries()
+  let own = b6b2b_standing_of(own_standings_of(verified, "u-alice", 3.0), me)
+  lw_must(own.said == Some(ed25519_key_id(w.h.seed)), "the workspace's original signer publishes the personal key after the binding")
+  for st in [peer.s1, peer.s2] {
+    st.routes.set("GET /lock?after=2", (200, rd_chain_answer(verified)))
+    st.routes.set("GET /lock?after=3", (200, rd_chain_answer(verified)))
+  }
+  let latest = verified[verified.length() - 1]
+  peer.core.workspace_lock_told("u-alice", LW_WS, lock_head_json(lock_entry_seq(latest), lw_hash(latest), lw_hash(genesis)))
+  pt_settle(peer.rt)
+  let _ = peer.read()
+  pt_settle(peer.rt)
+  lw_must(peer.core.personal_standing() == "member" && peer.core.personal_root() == Some(lw_hash(own_genesis)), "the endorsed peer pins the same chain after the announcement")
+  lw_must(w.h.asked.length() == 0 && peer.h.asked.length() == 0, "neither device asks again for approval")
+}
+
+// lock-own-for-all.test.ts:456. The workspace owner vouches for Carol's first device.
+test "b6b2b own for all: a member brings the devices vouched for by its first app" {
+  let sub = "u-carol"
+  let email = "carol@example.com"
+  let keys = pt_keys()
+  let devices = [lw_pub_hex(lw_seed(811)), lw_pub_hex(lw_seed(812)), lw_pub_hex(lw_seed(813))]
+  let signers = [lw_seed(814), lw_seed(815), lw_seed(816)]
+  let personal = [lw_seed(817), lw_seed(818), lw_seed(819)]
+  let gen = pt_genesis(keys, LW_WS, [(sub, email, "member")])
+  let chain = [gen]
+  for i in 0..<devices.length() {
+    let voucher = if i == 0 { keys.a1_sign } else { signers[i - 1] }
+    b6b2b_ws_append(chain, voucher, "device", b6b2b_ws_device(devices[i], sub, signers[i], "App", None))
+  }
+  for i in 1..<devices.length() {
+    let said = Some(ed25519_key_id(personal[i]))
+    b6b2b_ws_append(chain, signers[i], "device", b6b2b_ws_device(devices[i], sub, signers[i], "App", said))
+  }
+  let w = pr_world("b6b2b-own-member", personal[0], true, sub=sub, email=email, role="member")
+  w.h.id = None
+  let _ = w.core.set_device_identity(devices[0], Some(ed25519_key_id(signers[0])))
+  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(mesh::ed25519_sign(signers[0], words).1) }))
+  let came = base_codec::json_obj([("sub", base_codec::json_str(sub)), ("device", base_codec::json_str(devices[0])), ("last_seen", base_codec::json_int(1))])
+  let presence = base_codec::json_stringify(base_codec::json_obj([("devices", base_codec::json_arr([came]))]))
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+    station.routes.set("GET /lock?after=5", (200, rd_chain_answer(chain)))
+    station.routes.set("GET /lock?after=999999999", (200, "{\"takes\":[\"person\"]}"))
+    station.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+    station.routes.set("GET /lock/devices", (200, presence))
+    station.routes.set("POST /lock", (200, "{}"))
+    station.routes.set("POST /lock/person", (200, "{}"))
+  }
+  match w.core.apply_lock_chain(chain, lw_hash(gen)) {
+    Ok(_) => ()
+    Err(e) => panic("the workspace chain verifies: " + e)
+  }
+  let _ = b6b1_me(w.core)
+  let _ = w.read()
+  pt_settle(w.rt)
+  let cloud_paths : Array[String] = []
+  for request in w.cloud.asked {
+    cloud_paths.push(request.1 + " " + request.2)
+  }
+  lw_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "POST" && w.cloud.asked[w.cloud.next].2 == PERSONAL_LOCK_PATH,
+    "the first trusted member device starts the lock: " + cloud_paths.join(" | ") + "; station " + w.s1.seen.join(" | "))
+  let _ = ol_cloud_takes(w, 12)
+  pt_settle(w.rt)
+  let own = w.core.person_lock_kept_entries()
+  let own_json = base_codec::json_stringify(base_codec::json_arr(own))
+  lw_must(own.length() == 3 && w.h.asked.length() == 0, "all three member devices join quietly")
+  for i in 0..<devices.length() {
+    lw_must(own_json.contains(devices[i]) && own_json.contains(ed25519_key_id(signers[i])), "the signed log preserves the workspace signer on each device")
+  }
+  let log : Array[form::Json] = []
+  for entry in own {
+    log.push(codec_to_form(entry))
+  }
+  let current_chain = w.core.lock_kept_entries()
+  let head = lock_entry_seq(current_chain[current_chain.length() - 1])
+  lw_must(head > 5, "the first device publishes its personal key in the workspace")
+  for i in 1..<devices.length() {
+    let peer = pr_world("b6b2b-own-member-" + i.to_string(), personal[i], true, sub=sub, email=email, role="member")
+    let _ = peer.core.set_device_identity(devices[i], Some(ed25519_key_id(signers[i])))
+    for station in [peer.s1, peer.s2] {
+      station.routes.set("GET /lock?after=" + head.to_string(), (200, rd_chain_answer(current_chain)))
+      station.routes.set("GET /lock/person", (200, pr_chains([log])))
+    }
+    match peer.core.apply_lock_chain(current_chain, lw_hash(gen)) {
+      Ok(_) => ()
+      Err(e) => panic("the workspace chain verifies on the vouched device: " + e)
+    }
+    let _ = b6b1_me(peer.core)
+    let _ = peer.read()
+    pt_settle(peer.rt)
+    lw_must(peer.core.personal_standing() == "member" && peer.core.person_lock_kept_entries().length() == own.length(),
+      "each device pins the lock signed by its verified ancestor: " + peer.core.personal_standing() + ", station " + peer.s1.seen.join(" | "))
+    lw_must(peer.h.asked.length() == 0 && pair_jtrue(b6b1_me(peer.core), "confirmed"), "both devices are trusted without approval")
+  }
+}
