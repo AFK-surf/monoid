@@ -3,11 +3,13 @@
 // station's own connects moved to another before it goes down for maintenance (`connect.drain`, station_page's ⋯).
 // Never of a connect the Hub runs: the core gives none of those `offline`.
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 ///|
@@ -132,7 +134,7 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
   let kind = settings::text(cv, "kind")
   let slack = kind == "slack"
   let targets = takeover_targets(item)
-  let picked = signals::signal(match mbt_compat::arr_get(targets, 0) { Some(t) => t.0; None => "" })
+  let picked = signals::signal(match collections::arr_get(targets, 0) { Some(t) => t.0; None => "" })
   // (the directory says no domain of a Feishu app: Feishu or Lark picked here, never taken for one unasked)
   let domain = signals::signal(if kind == "lark" { "lark" } else { "" })
   let rotate = signals::signal(false)
@@ -140,7 +142,7 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
   let error = signals::signal("")
   let app = ui::Field::new()
   let secret = ui::Field::new()
-  let typed = fn(f : ui::Field) { mbt_compat::str_trim(f.text(), chars=" \t\n") }
+  let typed = fn(f : ui::Field) { utf16::trim(f.text(), chars=" \t\n") }
   let credentials = fn() {
     if slack {
       settings::obj([("botToken", settings::str(typed(secret))), ("appToken", settings::str(typed(app)))])
@@ -180,7 +182,7 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
       sf::field_node(v, fn() { sf::t("web-pages.connect.takeover.platform") }, fn(f) {
         sf::select_node(f, fn() { domain.get() }, fn() {
           let ways = [("feishu", hub_kind_name("feishu")), ("lark", "Lark")]
-          if domain.get() == "" { mbt_compat::arr_concat([("", sf::t("web-pages.connect.takeover.platformPick"))], ways) } else { ways }
+          if domain.get() == "" { collections::arr_concat([("", sf::t("web-pages.connect.takeover.platformPick"))], ways) } else { ways }
         }, fn(d) { domain.set(d) }, label=fn() { sf::t("web-pages.connect.takeover.platform") })
       })
     }
@@ -267,7 +269,7 @@ pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[mbt
   let address = settings::text(s, "station")
   let targets = drain_targets(core, here, address)
   let connects = drain_connects(s)
-  let picked = signals::signal(match mbt_compat::arr_get(targets, 0) { Some(t) => t.0; None => "" })
+  let picked = signals::signal(match collections::arr_get(targets, 0) { Some(t) => t.0; None => "" })
   let busy = signals::signal(false)
   let error = signals::signal("")
   let failed : signals::Signal[Array[String]] = signals::signal([])

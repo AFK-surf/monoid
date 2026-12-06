@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "sf"
 import "signals"
 import "view"
@@ -41,7 +40,7 @@ pub fn window_held_node(n : view::View, p : Page, back_label : () -> String, on_
   })
   |> ignore
   guard !phone && bar else { return }
-  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   n.box(fn(layer) {
     layer.over(.Is(true)) |> ignore

@@ -1,3 +1,4 @@
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -61,8 +62,8 @@ fn bw_save_item_tester(
               if settings::text(Some(it), "id") == "it1" {
                 match it {
                   mbt_compat::MbtJson::Object(m) => {
-                    let copy = mbt_compat::ordered_map_new()
-                    let iter = mbt_compat::ordered_map_iter_lazy(m)
+                    let copy = collections::ordered_map_new()
+                    let iter = collections::ordered_map_iter_lazy(m)
                     while true {
                       match (iter.next)() {
                         Some((k, jv)) => copy.set(k, jv)
@@ -217,7 +218,7 @@ test "bitwarden save on VaultItem: hidden when disconnected, on web, or for file
     }
   }
   // Layout audit on dialog
-  let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
   if !faults.is_empty() {
     panic("dialog audit faults: " + faults.join(" | "))
   }
@@ -317,7 +318,7 @@ test "bitwarden on a secret_save approval card: one 存入, Bitwarden a place in
   t.tap(cx + cw / 2.0, cy + ch / 2.0)
   t.run_for(ui::move_most_ms)
   if t.query(.MenuItemRadio, label="Bitwarden") is Option::None {
-    let seen = mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(n) { !n.hidden && n.label != "" }), fn(n) { n.label })
+    let seen = collections::arr_map(collections::arr_filter(t.semantics(), fn(n) { !n.hidden && n.label != "" }), fn(n) { n.label })
     panic("no Bitwarden in 存到's menu: " + seen.join(" | "))
   }
   t.click(.MenuItemRadio, label="Bitwarden")
@@ -376,7 +377,7 @@ test "secret_save cards keep where it was last chosen: Bitwarden picked on one c
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let t = bw_save_item_tester(bw_save_pw_topic(true, true, true), calls, w=720.0, h=1000.0, mount)
   let choosers = fn(label : String) {
-    mbt_compat::arr_filter(t.semantics(), fn(n) { !n.hidden && n.role == view::Role::Button && n.label == label })
+    collections::arr_filter(t.semantics(), fn(n) { !n.hidden && n.role == view::Role::Button && n.label == label })
   }
   if choosers("Bitwarden").length() != 0 {
     panic("nothing chosen yet: both cards go to the vault")
@@ -389,7 +390,7 @@ test "secret_save cards keep where it was last chosen: Bitwarden picked on one c
   if choosers("Bitwarden").length() != 2 {
     panic("Bitwarden chosen on one card is where the other asked in the workspace goes too")
   }
-  let kept = mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
+  let kept = collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
   if kept.length() != 1 || settings::text(settings::field(Some(kept[0].1), "saveTo"), rig_workspace.id) != "bitwarden:" {
     panic("expected the choice kept on the device: prefs.set {saveTo: {<ws>: \"bitwarden:\"}}")
   }
@@ -399,7 +400,7 @@ test "secret_save cards keep where it was last chosen: Bitwarden picked on one c
   t.run_for(ui::move_most_ms)
   t.click(.MenuItemRadio, label="密钥")
   t.run_for(ui::move_most_ms)
-  let kept2 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
+  let kept2 = collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
   if kept2.length() != 2 || settings::field(settings::field(Some(kept2[1].1), "saveTo"), rig_workspace.id) != Some(mbt_compat::MbtJson::Null) {
     panic("expected the vault chosen again kept as none chosen")
   }
@@ -447,7 +448,7 @@ test "bitwarden save review fixes: initial URI normalization, Bitwarden in 存�
   if t.query(.Button, label="保存到 Bitwarden") is Some(_) {
     panic("no button of its own for Bitwarden on the card")
   }
-  let card_faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
+  let card_faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
   if !card_faults.is_empty() {
     panic("secret_save card audit faults: " + card_faults.join(" | "))
   }

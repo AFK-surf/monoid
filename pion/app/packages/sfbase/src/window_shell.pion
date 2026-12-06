@@ -72,7 +72,7 @@ pub fn window_shell_of(wid : Int) -> Int {
   if wid == 0 {
     0
   } else {
-    mbt_compat::ordered_map_get_mapkey(window_shells, wid).unwrap_or(0)
+    collections::ordered_map_get_mapkey(window_shells, wid).unwrap_or(0)
   }
 }
 
@@ -95,7 +95,7 @@ fn shell_use(sid : Int) -> Unit {
     shell_slots.set(from, saved)
   }
   shell_in.v = sid
-  match mbt_compat::ordered_map_get_mapkey(shell_slots, sid) {
+  match collections::ordered_map_get_mapkey(shell_slots, sid) {
     Some(put) => {
       shell_slots.remove(sid)
       for p in put {
@@ -142,7 +142,7 @@ fn shell_enter(sid : Int) -> () -> Unit {
     return signals::reactive_context_noop_leave
   }
   shell_use(sid)
-  match mbt_compat::ordered_map_get_mapkey(shell_leaves, now) {
+  match collections::ordered_map_get_mapkey(shell_leaves, now) {
     Some(leave) => leave
     Option::None => {
       let leave = fn() {
@@ -165,7 +165,7 @@ fn shell_capture() -> () -> (() -> Unit) {
   if sid == 0 {
     return shell_enter_first
   }
-  match mbt_compat::ordered_map_get_mapkey(shell_enters, sid) {
+  match collections::ordered_map_get_mapkey(shell_enters, sid) {
     Some(e) => e
     Option::None => {
       let e = fn() { shell_enter(sid) }
@@ -195,7 +195,7 @@ fn shell_gen_of(sid : Int) -> Int {
   if sid == 0 {
     0
   } else {
-    mbt_compat::ordered_map_get_mapkey(shell_gens, sid).unwrap_or(-1)
+    collections::ordered_map_get_mapkey(shell_gens, sid).unwrap_or(-1)
   }
 }
 
@@ -212,7 +212,7 @@ fn window_shell_inherit(wid : Int) -> Unit {
 /// Window `wid` closed (@ui.when_window_closed): its shell let go of where it was its own (the windows of a page alone
 /// opened from it the first window's from then on), the process host handed to another shell where it was the host.
 fn window_shell_gone(wid : Int) -> Unit {
-  match mbt_compat::ordered_map_get_mapkey(window_shells, wid) {
+  match collections::ordered_map_get_mapkey(window_shells, wid) {
     Some(sid) if sid == wid => {
       if shell_in.v == sid {
         shell_use(0)
@@ -436,13 +436,13 @@ pub fn window_workspace_to(ws : String, write : (String) -> Unit) -> Bool {
 ///|
 /// The prefs' `workspace` set to `ws` (where the app opens next), as window_workspace_to's `write` is for a source.
 pub fn workspace_pref_set(src : Source, ws : String) -> Unit {
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(ws))])), answer_unread)
+  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(ws))])), answer_unread)
 }
 
 ///|
 /// What a workspace's own window is opened for (ui::window_open_spec's `what`, read back by window_shell_workspace).
 pub fn window_shell_what(ws : String) -> String {
-  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspaceWindow", mbt_compat::MbtJson::String(ws))])).stringify()
+  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceWindow", mbt_compat::MbtJson::String(ws))])).stringify()
 }
 
 ///|
@@ -513,9 +513,9 @@ pub fn tab_workspace_begin() -> Unit {
 /// Whether every account's workspaces were read whole (`loaded`, no `error`): only then is a workspace the tab kept and
 /// not among them gone, not one a failed read left out for now.
 pub fn workspaces_read_whole(src : Source) -> Bool {
-  match src.topic("workspaces", mbt_compat::ordered_map_new()).get().value {
+  match src.topic("workspaces", collections::ordered_map_new()).get().value {
     Some(mbt_compat::MbtJson::Array(accounts)) if !accounts.is_empty() =>
-    mbt_compat::arr_iter(accounts).all(fn(a) { settings::flag(Some(a), "loaded") && settings::field(Some(a), "error") is Option::None })
+    collections::arr_iter(accounts).all(fn(a) { settings::flag(Some(a), "loaded") && settings::field(Some(a), "error") is Option::None })
     _ => false
   }
 }

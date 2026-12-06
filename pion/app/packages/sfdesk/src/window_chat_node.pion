@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -52,7 +51,7 @@ fn chat_window_bar_ends() -> ChatBarEnds {
 pub fn chat_window_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
   let own = src.owned_by(p)
   // (its tips over all of it, the window's own)
-  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   // (the chat's own reader, held while the window shows it: the first window's page holds its own the while, so none
   // is asked again as it moves)

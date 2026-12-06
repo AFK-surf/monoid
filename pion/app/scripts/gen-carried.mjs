@@ -97,7 +97,7 @@ function readTable(line, ident, packed) {
     const [text] = unquote(line, pre.length);
     return text === "" ? [] : text.split("\u{1e}").map((e) => e.split("\u{1f}"));
   }
-  const pre = `let ${ident} : collections::OrderedMap[String, String] = mbt_compat::ordered_map_from_array([`;
+  const pre = `let ${ident} : collections::OrderedMap[String, String] = collections::ordered_map_from_array([`;
   const entries = [];
   let i = pre.length;
   while (line[i] === "(") {
@@ -112,7 +112,7 @@ function readTable(line, ident, packed) {
 
 function writeTable(ident, packed, entries) {
   if (packed) return `let ${ident}_packed : String = "${entries.map(([k, v]) => body(k) + "\\u{1f}" + body(v)).join("\\u{1e}")}"`;
-  return `let ${ident} : collections::OrderedMap[String, String] = mbt_compat::ordered_map_from_array([${entries
+  return `let ${ident} : collections::OrderedMap[String, String] = collections::ordered_map_from_array([${entries
     .map(([k, v]) => `("${body(k)}", "${body(v)}")`)
     .join(", ")}])`;
 }

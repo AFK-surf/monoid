@@ -1,3 +1,4 @@
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -91,7 +92,7 @@ pub fn live_watch_texts() -> mbt_compat::MbtJson {
   for k in keys {
     pairs.push((k, mbt_compat::MbtJson::String(sf::t(k))))
   }
-  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(pairs))
+  mbt_compat::MbtJson::Object(collections::ordered_map_from_array(pairs))
 }
 
 ///|
@@ -116,7 +117,7 @@ pub fn live_watch_toggle(src : Source, r : ChatRef) -> Unit {
     return
   }
   if live_watch_is(r.station, r.session) {
-    let params = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("clear", mbt_compat::MbtJson::True)]))
+    let params = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("clear", mbt_compat::MbtJson::True)]))
     ui::haptic(ui::Haptic::Confirm)
     ui::native_call("watch.set", mbt_compat::json_to_codec(params), on_got=fn(res) {
       match res {
@@ -144,7 +145,7 @@ pub fn live_watch_toggle(src : Source, r : ChatRef) -> Unit {
     ("title", mbt_compat::MbtJson::String(r.title)),
     ("texts", live_watch_texts()),
   ]
-  let params = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(pairs))
+  let params = mbt_compat::MbtJson::Object(collections::ordered_map_from_array(pairs))
   ui::haptic(ui::Haptic::Confirm)
   ui::native_call("watch.set", mbt_compat::json_to_codec(params), on_got=fn(res) {
     match res {

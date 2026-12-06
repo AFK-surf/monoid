@@ -1,3 +1,6 @@
+import "collections"
+import "signals"
+
 // The workspace's Monoid Hub as a row of its own, on the stations' list and in the wide sidebar, and its own page
 // (`Route::Hub`), all of the core's `hub` topic (`HubView`). One Hub link carries every station of the workspace, so its
 // round trip is said here once; a station's row says its own P2P link's, else that the Hub carries it
@@ -81,7 +84,7 @@ pub fn hub_net_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJson]
     // (read out whole: Hub hub.monoid.build 699 ms)
     x.says(.By(fn() {
       let path = settings::text(settings::field(hub(), "net"), "path")
-      let words = mbt_compat::arr_filter([path, settings::text(rtt(), "text")], fn(w) { w != "" }).join(" ")
+      let words = collections::arr_filter([path, settings::text(rtt(), "text")], fn(w) { w != "" }).join(" ")
       if words == "" { Option::None } else { Some(view::said(.Image, label=words)) }
     }))
     |> ignore
@@ -176,20 +179,20 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
     match settings::stations_of(core, here()).value {
       // (those the Hub reaches now alone, by their addresses: a station up on its own way is no Hub's)
       Some(mbt_compat::MbtJson::Array(a)) => {
-        let routed = mbt_compat::arr_map(settings::items(hub(), "routedStationIds"), fn(x) {
+        let routed = collections::arr_map(settings::items(hub(), "routedStationIds"), fn(x) {
           match x {
             mbt_compat::MbtJson::String(s) => s
             _ => ""
           }
         })
-        mbt_compat::arr_filter(a, fn(st) { settings::flag(Some(st), "online") && routed.contains(settings::text(Some(st), "station")) })
+        collections::arr_filter(a, fn(st) { settings::flag(Some(st), "online") && routed.contains(settings::text(Some(st), "station")) })
       }
       _ => []
     }
   })
   let connects = signals::computed(fn(_) {
-    let read = (core.topic)("connects", ({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("mine", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(pairs) })).get()
-    mbt_compat::arr_filter(settings::items(read.value, "items"), fn(it) { settings::flag(Some(it), "hubHosted") || settings::text(Some(it), "station") == "hub" })
+    let read = (core.topic)("connects", ({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("mine", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(pairs) })).get()
+    collections::arr_filter(settings::items(read.value, "items"), fn(it) { settings::flag(Some(it), "hubHosted") || settings::text(Some(it), "station") == "hub" })
   })
   sf::page_node(v, hub_title, fn() {
     match read().value {

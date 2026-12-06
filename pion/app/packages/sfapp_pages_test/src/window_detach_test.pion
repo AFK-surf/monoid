@@ -1,9 +1,10 @@
-import "mbt_compat"
+import "collections"
 import "sf"
 import "sfapp"
 import "sfapptest"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // One live view of each thing at a time (sfbase's window.pion): a drive's film played, its text read and a web
@@ -34,8 +35,8 @@ fn wd_desk_drive(mode : String, fps : Double, w? : Double, platform? : Int) -> u
 ///|
 /// The words window `wid` shows now (0 the first).
 fn wd_win_words(t : ui::Tester, wid : Int) -> Array[String] {
-  let out = mbt_compat::ref_new([])
-  t.in_window(wid, fn() { out.v = mbt_compat::arr_map(t.words(), fn(w) { w.0 }) })
+  let out = signals::ref_new([])
+  t.in_window(wid, fn() { out.v = collections::arr_map(t.words(), fn(w) { w.0 }) })
   out.v
 }
 
@@ -51,7 +52,7 @@ fn wd_reveal(t : ui::Tester, wid : Int) -> Unit {
 ///|
 /// Whether window `wid` has a button `label`.
 fn wd_has_button(t : ui::Tester, wid : Int, label : String) -> Bool {
-  let has = mbt_compat::ref_new(false)
+  let has = signals::ref_new(false)
   t.in_window(wid, fn() { has.v = t.query(.Button, label=label) is Some(_) })
   has.v
 }
@@ -70,7 +71,7 @@ fn wd_listed(a : Array[String]) -> String {
 ///|
 /// Button `label` pressed in window `wid`: whether there was one.
 fn wd_press_in(t : ui::Tester, wid : Int, label : String) -> Bool {
-  let pressed = mbt_compat::ref_new(false)
+  let pressed = signals::ref_new(false)
   t.in_window(wid, fn() {
     match t.query(.Button, label=label) {
       Some(b) => {
@@ -86,7 +87,7 @@ fn wd_press_in(t : ui::Tester, wid : Int, label : String) -> Bool {
 ///|
 /// How many times the host was told to close a native view.
 fn wd_closed_views(t : ui::Tester) -> Int {
-  mbt_compat::arr_filter(t.views(), fn(l) { l.starts_with("close ") }).length()
+  collections::arr_filter(t.views(), fn(l) { l.starts_with("close ") }).length()
 }
 
 ///|
@@ -206,7 +207,7 @@ test "大屏, at 60, 120, 24 and 7 frames a second: a drive's text read sent to 
 ///|
 /// The site view of service `job`'s page on ws1/st1, by its id (none: -1).
 fn wd_site_of(job : String) -> Int {
-  match mbt_compat::ordered_map_get_mapkey(sfbase::service_pages, sfbase::service_key("ws1/st1", job)) {
+  match collections::ordered_map_get_mapkey(sfbase::service_pages, sfbase::service_key("ws1/st1", job)) {
     Some(p) =>
     match p.site {
       Some(v) => v.id()
@@ -231,7 +232,7 @@ test "小屏 on a desktop: a web service's page of its own sent to a window of i
   t.run_for(ui::move_most_ms)
   let site = wd_site_of("j-web")
   if site < 0 { panic("no site view: \{wd_listed(t.views())}") }
-  let opened = fn() { mbt_compat::arr_filter(t.views(), fn(v) { v.starts_with("open \{site} ") }).length() }
+  let opened = fn() { collections::arr_filter(t.views(), fn(v) { v.starts_with("open \{site} ") }).length() }
   let holes_here = t.holes().length()
   t.click(.Button, label=sf::t("web-pages.screen.window"))
   t.run_for(ui::move_most_ms)
@@ -240,7 +241,7 @@ test "小屏 on a desktop: a web service's page of its own sent to a window of i
   if !what.contains("\"role\":\"service\"") { panic(what) }
   if wd_site_of("j-web") != site || opened() != 1 || t.views().contains("close \{site}") { panic("not the same site view: \{wd_listed(t.views())}") }
   if !wd_held_here(t) { panic("no word of its window here: \{wd_listed(wd_win_words(t, 0))}") }
-  let there = mbt_compat::ref_new(0)
+  let there = signals::ref_new(0)
   t.in_window(wid, fn() { there.v = t.holes().length() })
   if there.v == 0 { panic("its page not drawn in the window") }
   if t.holes().length() > holes_here { panic("its page drawn here too") }
@@ -274,7 +275,7 @@ test "小屏 on Windows: a web service's page in a window of its own has one 移
   let wid = t.windows_beside()[0].0
   t.set_window_inset_of(wid, true)
   t.run_for(ui::move_most_ms)
-  let got = mbt_compat::ref_new((0, -1.0, [], []))
+  let got = signals::ref_new((0, -1.0, [], []))
   t.in_window(wid, fn() {
     let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
     let before_min = match t.query(.Button, label=sf::t("desktop.menu.minimize")) {
@@ -369,7 +370,7 @@ test "大屏 on a Mac and on Windows: a drive's text read and its film played in
       t.set_window_inset_of(wid, platform == 3)
       t.run_for(ui::move_most_ms)
       wd_reveal(t, wid)
-      let got = mbt_compat::ref_new((0, false, [], [], 0.0))
+      let got = signals::ref_new((0, false, [], [], 0.0))
       t.in_window(wid, fn() {
         let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
         // (where it stands from the window's minimize: one key and the gap between them before it on Windows)
@@ -390,7 +391,7 @@ test "大屏 on a Mac and on Windows: a drive's text read and its film played in
         t.set_window_inset_of(wid, false)
         t.run_for(ui::move_most_ms)
         wd_reveal(t, wid)
-        let n = mbt_compat::ref_new(0)
+        let n = signals::ref_new(0)
         t.in_window(wid, fn() { n.v = t.all(.Button, label=sf::t("web-pages.window.backToMain")).length() })
         if n.v != 1 { panic("\{at}: \{n.v} 移回主窗口 with the system's buttons") }
         t.set_window_inset_of(wid, true)

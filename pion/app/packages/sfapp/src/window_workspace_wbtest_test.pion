@@ -1,3 +1,4 @@
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -32,13 +33,13 @@ fn wsw_tester(src : sfbase::Source, fps : Double, platform? : Int) -> ui::Tester
 ///|
 /// The workspaces of the made-up core, in the order of the rail: their ids and names.
 fn wsw_all(src : sfbase::Source) -> Array[(String, String)] {
-  mbt_compat::arr_map(sfbase::workspace_in_view(src).1, fn(w) { (w.id, w.name) })
+  collections::arr_map(sfbase::workspace_in_view(src).1, fn(w) { (w.id, w.name) })
 }
 
 ///|
 /// The prefs' `workspaceWindows` as the last prefs.set of it said them ("" none said).
 fn wsw_kept(calls : Array[(String, String)]) -> String {
-  match mbt_compat::arr_last(mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("workspaceWindows") })) {
+  match collections::arr_last(collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("workspaceWindows") })) {
     Some(c) => c.1
     None => ""
   }
@@ -47,7 +48,7 @@ fn wsw_kept(calls : Array[(String, String)]) -> String {
 ///|
 /// Whether window `wid` has a button or a menu row `label`.
 fn wsw_has(t : ui::Tester, wid : Int, label : String) -> Bool {
-  let has = mbt_compat::ref_new(false)
+  let has = signals::ref_new(false)
   t.in_window(wid, fn() { has.v = t.query(.Button, label=label) is Some(_) || t.query(.MenuItem, label=label) is Some(_) })
   has.v
 }
@@ -55,7 +56,7 @@ fn wsw_has(t : ui::Tester, wid : Int, label : String) -> Bool {
 ///|
 /// The centre of what is labelled `label` in window `wid` pressed (a button or a menu's row): whether there was one.
 fn wsw_press(t : ui::Tester, wid : Int, label : String) -> Bool {
-  let pressed = mbt_compat::ref_new(false)
+  let pressed = signals::ref_new(false)
   t.in_window(wid, fn() {
     match t.query(.Button, label=label) {
       Some(b) => {
@@ -86,11 +87,11 @@ test "大屏, at 60 and 120 frames a second: the workspace in view sent to a win
     let all = wsw_all(src)
     if all.length() < 2 { panic("\{at}: \{all.length()} workspaces") }
     let first = ws_seen(t, src, 0).0
-    let (other, other_name) = match mbt_compat::arr_iter(all).find_first(fn(w) { w.0 != first }) {
+    let (other, other_name) = match collections::arr_iter(all).find_first(fn(w) { w.0 != first }) {
       Some(w) => w
       None => panic("\{at}: no other workspace")
     }
-    let first_name = match mbt_compat::arr_iter(all).find_first(fn(w) { w.0 == first }) {
+    let first_name = match collections::arr_iter(all).find_first(fn(w) { w.0 == first }) {
       Some(w) => w.1
       None => ""
     }
@@ -121,7 +122,7 @@ test "大屏, at 60 and 120 frames a second: the workspace in view sent to a win
     let fronted = t.window_ids_fronted().length()
     if !wsw_press(t, 0, marked) { panic("\{at}: its key not pressed") }
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
-    if t.window_ids_fronted().length() == fronted || mbt_compat::arr_last(t.window_ids_fronted()) != Some(wid) { panic("\{at}: its window not brought to the front") }
+    if t.window_ids_fronted().length() == fronted || collections::arr_last(t.window_ids_fronted()) != Some(wid) { panic("\{at}: its window not brought to the front") }
     if ws_seen(t, src, 0).0 != other { panic("\{at}: the first switched to it") }
     // its window's own key of the other workspace: the first to the front, nothing switched there
     t.in_window(wid, fn() { sfbase::switch_workspace_to(src, other) })
@@ -150,7 +151,7 @@ test "大屏 on Windows, at 60 and 120 frames a second: a workspace's own window
     let src = ws_calls(sffixture::fixture("home"), calls)
     let t = wsw_tester(src, fps, platform=3)
     let first = ws_seen(t, src, 0).0
-    let other = match mbt_compat::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
+    let other = match collections::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
       Some(w) => w.0
       None => panic("\{at}: no other workspace")
     }
@@ -161,7 +162,7 @@ test "大屏 on Windows, at 60 and 120 frames a second: a workspace's own window
     let wid = t.windows_beside()[0].0
     t.set_window_inset_of(wid, true)
     t.run_for(ui::move_most_ms)
-    let docks = mbt_compat::ref_new(0)
+    let docks = signals::ref_new(0)
     t.in_window(wid, fn() { docks.v = t.all(.Button, label=sf::t("web-pages.window.backToMain")).length() })
     if docks.v != 1 { panic("\{at}: \{docks.v} 移回主窗口 in its window") }
     if !wsw_press(t, wid, sf::t("web-pages.window.backToMain")) { panic("\{at}: not pressed") }
@@ -193,7 +194,7 @@ test "大屏, at 60 and 120 frames a second: every workspace in a window of its 
     let src = ws_calls(sffixture::fixture("home"), calls)
     let t = wsw_tester(src, fps)
     let first = ws_seen(t, src, 0).0
-    let others = mbt_compat::arr_filter(wsw_all(src), fn(w) { w.0 != first })
+    let others = collections::arr_filter(wsw_all(src), fn(w) { w.0 != first })
     for w in others {
       sfbase::workspace_window_open(w.0) |> ignore
       t.run_for(ui::move_most_ms)
@@ -215,7 +216,7 @@ test "大屏, at 60 and 120 frames a second: every workspace in a window of its 
     let fronted = t.window_ids_fronted().length()
     if !wsw_press(t, 0, sf::t("web-pages.window.jump")) { panic("\{at}: 跳转到窗口 not pressed") }
     t.run_for(ui::move_most_ms)
-    if t.window_ids_fronted().length() == fronted || mbt_compat::arr_last(t.window_ids_fronted()) != Some(held_wid) { panic("\{at}: its window not to the front") }
+    if t.window_ids_fronted().length() == fronted || collections::arr_last(t.window_ids_fronted()) != Some(held_wid) { panic("\{at}: its window not to the front") }
     if !wsw_press(t, 0, sf::t("web-pages.window.takeBack")) { panic("\{at}: 移回此处 not pressed") }
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
     if sfbase::workspace_window_of(held) is Some(_) { panic("\{at}: still in a window") }
@@ -237,7 +238,7 @@ test "大屏, at 60 and 120 frames a second: a notice's chat, a link's and one o
     let src = ws_calls(sffixture::fixture("home"), calls)
     let t = wsw_tester(src, fps)
     let first = ws_seen(t, src, 0).0
-    let other = match mbt_compat::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
+    let other = match collections::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
       Some(w) => w.0
       None => panic("\{at}: no other workspace")
     }
@@ -274,11 +275,11 @@ test "大屏, at 60 and 120 frames a second: a notice's chat, a link's and one o
 test "大屏: the first window closed while a workspace's own window is open is hidden, its loops handed to that one; shown again from the Dock, its own again; closed alone, the run ends" {
   new_run()
   let calls : Array[(String, String)] = []
-  let said = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("counted", mbt_compat::MbtJson::True), ("traced", mbt_compat::MbtJson::True)]))
+  let said = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("counted", mbt_compat::MbtJson::True), ("traced", mbt_compat::MbtJson::True)]))
   let src = ws_calls(sffixture::fixture("home"), calls, said=said)
   let t = wsw_tester(src, 60.0)
   let first = ws_seen(t, src, 0).0
-  let other = match mbt_compat::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
+  let other = match collections::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
     Some(w) => w.0
     None => panic("no other workspace")
   }
@@ -290,10 +291,10 @@ test "大屏: the first window closed while a workspace's own window is open is 
   t.run_for(ui::move_most_ms)
   if !t.window_lifecycle().contains("window_hide:0") { panic("the first not hidden: \{t.window_lifecycle().join(",")}") }
   if !sfbase::process_host_is(wid) || sfbase::process_host_is(0) { panic("the loops not handed to the workspace's window") }
-  let shown = mbt_compat::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length()
+  let shown = collections::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length()
   t.in_window(wid, fn() { sfbase::open_setting("about") })
   t.run_for(ui::move_most_ms)
-  if mbt_compat::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length() == shown { panic("the workspace's window, the host now, tells nothing of what it shows") }
+  if collections::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length() == shown { panic("the workspace's window, the host now, tells nothing of what it shows") }
   // the Dock's icon: the first back, its loops its own
   t.reopen_app()
   t.run_for(ui::move_most_ms)
@@ -313,7 +314,7 @@ test "大屏 on Windows: the first window's × with a workspace's own window ope
   let src = ws_calls(sffixture::fixture("home"), calls)
   let t = wsw_tester(src, 60.0, platform=3)
   let first = ws_seen(t, src, 0).0
-  let other = match mbt_compat::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
+  let other = match collections::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
     Some(w) => w.0
     None => panic("no other workspace")
   }
@@ -342,7 +343,7 @@ test "大屏: what a workspace's own window asked answered after it closed is le
   let src = ws_calls(sffixture::fixture("home"), calls, held=held)
   let t = wsw_tester(src, 60.0)
   let first = ws_seen(t, src, 0).0
-  let other = match mbt_compat::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
+  let other = match collections::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
     Some(w) => w.0
     None => panic("no other workspace")
   }
@@ -365,11 +366,11 @@ test "大屏: the workspaces the prefs keep in windows of their own open again a
   let calls : Array[(String, String)] = []
   let all = wsw_all(sffixture::fixture("home"))
   new_run()
-  let other = match mbt_compat::arr_last(all) {
+  let other = match collections::arr_last(all) {
     Some(w) => w.0
     None => panic("no workspace")
   }
-  let said = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspaceWindows", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("gone"), mbt_compat::MbtJson::String(other)]))]))
+  let said = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceWindows", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("gone"), mbt_compat::MbtJson::String(other)]))]))
   let src = ws_calls(sffixture::fixture("home"), calls, said=said)
   let t = wsw_tester(src, 60.0)
   t.run_for(ui::move_most_ms)
@@ -447,7 +448,7 @@ fn wsw_workspaces_as(base : sfbase::Source, failing : signals::Signal[Bool], out
       guard failing.get() else { return got }
       match got.value {
         Some(mbt_compat::MbtJson::Array(accounts)) => {
-          let failed = mbt_compat::arr_map(accounts, fn(a) {
+          let failed = collections::arr_map(accounts, fn(a) {
             match a {
               mbt_compat::MbtJson::Object(m) => {
                 let m = m.copy()
@@ -550,7 +551,7 @@ test "大屏: a notice's item of a chat in a window of its own brings that chat'
   let target = sfbase::LinkTarget::{ ..sfbase::link_target(mbt_compat::MbtJson::Null), opens: "item", workspace: ws, station: "st1", session: r.session }
   t.in_window(0, fn() { if !sfbase::open_target(src, target, true, Some(10.0), notice=true) { panic("setup: item was declined") } })
   t.run_for(ui::move_most_ms)
-  let last = mbt_compat::arr_last(t.window_ids_fronted()).unwrap_or(-1)
+  let last = collections::arr_last(t.window_ids_fronted()).unwrap_or(-1)
   if last != chat { panic("last front=\{last}, workspace=\{work}, dedicated chat=\{chat}") }
 }
 
@@ -598,7 +599,7 @@ test "大屏: back to an entry of a workspace in a window of its own brings it i
   t.run_for(ui::move_most_ms)
   guard sfbase::workspace_window_of(first) is Some(wid) else { panic("setup: no detached workspace") }
   let before = sfbase::history_tops().0
-  if mbt_compat::arr_last(before) != Some(page) { panic("setup: Back did not point to chat") }
+  if collections::arr_last(before) != Some(page) { panic("setup: Back did not point to chat") }
   guard sfbase::history_back_step(src) is Some(back) else { panic("setup: no Back action") }
   back()
   t.run_for(ui::move_most_ms)
@@ -622,7 +623,7 @@ test "大屏: back to an entry of a workspace in a window of its own whose root 
   t.run_for(ui::move_most_ms)
   guard sfbase::workspace_window_of(first) is Some(wid) else { panic("setup: no owner") }
   let previous = sfbase::history_tops()
-  if mbt_compat::arr_last(previous.0) != Some(sfbase::Page::Files) { panic("setup: Files not the back destination") }
+  if collections::arr_last(previous.0) != Some(sfbase::Page::Files) { panic("setup: Files not the back destination") }
   guard sfbase::history_back_step(src) is Some(back) else { panic("setup: no back") }
   back()
   t.run_for(ui::move_most_ms)
