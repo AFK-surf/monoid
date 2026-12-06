@@ -756,7 +756,7 @@ fn attach_loopback_transport(sess : RuntimeSession) -> Bool {
 }
 
 fn runtime_not_beta(sess : RuntimeSession, sub : String, seq : Int64) -> Unit {
-  match sess.core.accept_account_me(sync::empty_account_me(sub), session_now(sess, sub).unwrap_or(""), req_seq=seq, now_ms=pion_core_wall_now_ms(), tombstone=true) {
+  match sess.core.accept_account_me(sync::empty_account_me(sub), session_now(sess, sub).unwrap_or(""), req_seq=seq, now_ms=pion_core_wall_now_ms(), tombstone=true, beta_refused=true) {
     Ok(true) => {
       emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
       let _ = reconcile_station_autodial(sess)

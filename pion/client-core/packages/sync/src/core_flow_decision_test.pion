@@ -1,0 +1,57 @@
+import "base_codec"
+import "effect"
+import "sql"
+
+fn flow_decision_row(core : ClientCore, station : String, row : String) -> Unit {
+  let payload = match base_codec::json_parse(row) {
+    base_codec::JsonParseResult::Ok(value) => value
+    _ => panic("invalid chat row fixture")
+  }
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[String] {
+    upsert_chat_in_burst(b, station, payload)
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(error) => panic(error.to_string())
+  }
+}
+
+test "core-flows: a decision is answered with its quote and dismissed for its sequence" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  let row = #|{"id":"k1","session":"k1","thread":7,"decision":{"seq":4,"options":[{"label":"Yes","recommended":true},{"label":"Hold"}],"message":{"seq":4,"ts":"9.000004","text":"Merge it?","authorName":"Example"},"before":[]}}
+  flow_decision_row(core, addr, row)
+  let target = "{\"station\":\"" + addr + "\",\"thread\":7,\"seq\":"
+  let _ = ch_refused(core, 1, "decision.answer", target + "3,\"option\":\"Hold\"}")
+  let _ = ch_refused(core, 2, "decision.answer", target + "4,\"option\":\"Unknown\"}")
+  let _ = ch_ok(core, 3, "decision.answer", target + "4,\"option\":\"Hold\"}")
+  let _ = rt.run_ready()
+  let body = flow_request_body(station, "/threads/7/messages")
+  ch_must(ch_s(body, "text") == "Hold" &&
+    ch_s(body, "quotes") == "[{\"author\":\"Example\",\"text\":\"Merge it?\",\"comment\":\"\",\"role\":\"agent\",\"ts\":\"9.000004\"}]",
+    "the answer quotes the exact question and sends the chosen words: " + ch_s(body, "quotes"))
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":5}")
+  let _ = rt.run_ready()
+  let _ = ch_call(core, 4, "decision.dismiss", target + "4}")
+  let _ = rt.run_ready()
+  ch_must(station.body_of("PUT", "/threads/7/dismissed") == "{\"n\":4}", "dismiss the exact sequence on the station")
+  station.answer("PUT", "/threads/7/dismissed", 200, "{}")
+  let _ = rt.run_ready()
+  let _ = ch_ok(core, 5, "decision.reply", target + "4,\"text\":\"\",\"attachments\":[{\"name\":\"test.png\",\"path\":\"uploads/test.png\",\"size\":12}],\"quotes\":[{\"author\":\"Viewer\",\"text\":\"See this\",\"comment\":\"\",\"role\":\"person\"}]}")
+  let _ = rt.run_ready()
+  let attached = flow_request_body(station, "/threads/7/messages")
+  ch_must(ch_s(attached, "attachments").contains("uploads/test.png") && ch_s(attached, "quotes").contains("9.000004") &&
+    ch_s(attached, "quotes").contains("See this"), "a file and extra quote go with the question")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":6}")
+  let _ = rt.run_ready()
+  let card = #|{"id":"k1","session":"k1","thread":7,"card":{"seq":6,"card":{"type":"text","placeholder":"example"},"message":{"seq":6,"ts":"9.000006","text":"Name?","authorName":"Example"},"before":[]}}
+  flow_decision_row(core, addr, card)
+  let _ = ch_refused(core, 6, "decision.answer", target + "6,\"option\":\"example\"}")
+  let _ = ch_refused(core, 7, "decision.reply", target + "5,\"text\":\"Example\"}")
+  let _ = ch_ok(core, 8, "decision.reply", target + "6,\"text\":\" Example \"}")
+  let _ = rt.run_ready()
+  let answer = flow_request_body(station, "/threads/7/messages")
+  ch_must(ch_s(answer, "text") == "Example" && ch_s(answer, "quotes").contains("9.000006") &&
+    station.count("POST", "/threads/7/messages") == 3, "text cards trim the reply and reject stale or option responses")
+}

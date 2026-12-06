@@ -283,3 +283,89 @@ test "core-flows: model effort defaults and saved speed are independent of picke
   ch_must(newer_agents.length() == 1 && cj_string(newer_agents[0], "fastText").is_none(), "the composer drops Fast after the agent moves to the API account")
   ch_must(cj_string(ch_pick(core, 6, addr, session), "fastText").is_none(), "the picker follows the same account change")
 }
+
+test "core-flows: a connect offers a runtime change only where its station can save it" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  let overview = ch_ov1()
+  let suffix = #|,"connects":[{"id":"c1","name":"Example","kind":"comma","mode":"multi-session","enabled":true,"bind":{"model":"claude-opus-5-5","runtime":"claude"},"connection":{"state":"connected"}}]}
+  let old = overview.slice(0, overview.length() - 1) + suffix
+  ch_overview(core, "st1", old)
+  let scope_name = "connect:c1"
+  let fixed = ch_pick(core, 1, addr, scope_name)
+  ch_must(ch_s(fixed, "runtimeFixed") == "true" && !ch_s(fixed, "options").contains("gpt-6-astra") &&
+    present::cj_arr(fixed, "runtimes").length() == 0, "an older station offers only the connect's own runtime")
+  ch_overview(core, "st1", old.replace("\"connects\":", "\"connectRuntimeChange\":true,\"connects\":"))
+  let available = ch_pick(core, 2, addr, scope_name)
+  ch_must(ch_s(available, "runtimeFixed") == "false" && ch_s(available, "options").contains("gpt-6-astra"), "a capable station offers the other runtime")
+  let _ = ch_ok(core, 3, "pick.set", flow_pick_params(scope_name, ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\""))
+  let _ = ch_call(core, 4, "pick.save", flow_pick_params(scope_name))
+  let _ = rt.run_ready()
+  let put = station.body_of("PUT", "/connects/c1")
+  ch_must(put.contains("\"bind\":{") && put.contains("\"model\":\"gpt-6-astra\"") && put.contains("\"effort\":\"\"") &&
+    put.contains("\"profile\":null") && put.contains("\"runtime\":\"codex\""), "the station receives the new runtime in the bind")
+  station.answer("PUT", "/connects/c1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_later(core, 4), "error") == "absent", "the connect save succeeds")
+}
+
+test "core-flows: remembering two context sizes preserves each usable configuration" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  let overview = ch_ov1()
+  let windows = #|,"contextCaps":{"runtimes":["claude","codex"],"least":100000,"windows":{"claude-opus-5-5":1000000}}}
+  ch_overview(core, "st1", overview.slice(0, overview.length() - 1) + windows)
+  let fields = ",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":\"high\",\"context\":"
+  let _ = ch_ok(core, 1, "pick.save", flow_pick_params("new", fields + "300000"))
+  let _ = flow_pick_create(core, station, 11)
+  let _ = flow_pick_create(core, station, 12)
+  let _ = ch_ok(core, 2, "pick.save", flow_pick_params("new", fields + "null"))
+  let _ = flow_pick_create(core, station, 13)
+  let _ = ch_ok(core, 3, "pick.save", flow_pick_params("new", fields + "500000"))
+  let _ = flow_pick_create(core, station, 14)
+  let _ = flow_pick_create(core, station, 15)
+  let _ = flow_pick_create(core, station, 16)
+  let capped = windows.replace("1000000", "400000")
+  ch_overview(core, "st1", overview.slice(0, overview.length() - 1) + capped)
+  let combos = present::cj_arr(ch_pick(core, 20, addr, "new"), "combos")
+  ch_must(combos.length() == 2 && ch_s(combos[0], "context") == "300000" && ch_s(combos[0], "text").contains("300K") &&
+    cj_string(combos[1], "model") == Some("claude-opus-5-5") && ch_s(combos[1], "context") == "null",
+    "the frequent list drops an unavailable window and keeps default and 300K independently: " + base_codec::json_stringify(base_codec::json_arr(combos)))
+  let _ = ch_ok(core, 21, "pick.save", flow_pick_params("new", fields + "300000"))
+  let selected = present::cj_arr(ch_pick(core, 22, addr, "new"), "combos")
+  ch_must(selected.length() == 2 && ch_s(selected[0], "selected") == "true" && ch_s(selected[1], "selected") == "false", "the chosen context alone is selected")
+}
+
+test "core-flows: forgetting one configuration preserves the star and counts that configuration from one" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  let model = ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":"
+  let high = model + "\"high\""
+  let medium = model + "\"medium\""
+  let _ = ch_ok(core, 1, "pick.save", flow_pick_params("new", high))
+  for id in [31, 32, 33] { let _ = flow_pick_create(core, station, id) }
+  let _ = ch_ok(core, 2, "pick.save", flow_pick_params("new", medium))
+  for id in [34, 35] { let _ = flow_pick_create(core, station, id) }
+  let _ = ch_ok(core, 3, "pick.like", flow_pick_params("new", ",\"model\":\"gpt-6-astra\",\"liked\":true"))
+  let before = ch_pick(core, 4, addr, "new")
+  let combos = present::cj_arr(before, "combos")
+  ch_must(combos.length() == 2 && ch_s(combos[0], "effort") == "high" && ch_s(combos[1], "effort") == "medium", "both configurations are ranked by use")
+  let usual = ch_pref(core, "choice:usual:gpt-6-astra")
+  let _ = ch_ok(core, 5, "pick.forget", flow_pick_params("new", high))
+  let after = ch_pick(core, 6, addr, "new")
+  let kept = present::cj_arr(after, "combos")
+  ch_must(kept.length() == 1 && ch_s(kept[0], "effort") == "medium" && ch_s(after, "liked").contains("gpt-6-astra") &&
+    ch_pref(core, "choice:usual:gpt-6-astra") == usual, "forget removes only the selected configuration")
+  let _ = ch_ok(core, 7, "pick.forget", flow_pick_params("new", model + "\"low\""))
+  ch_must(ch_s(ch_pick(core, 8, addr, "new"), "combos") == ch_s(after, "combos"), "forgetting an absent configuration changes nothing")
+  let _ = ch_ok(core, 9, "pick.save", flow_pick_params("new", high))
+  let _ = flow_pick_create(core, station, 36)
+  let again = present::cj_arr(ch_pick(core, 10, addr, "new"), "combos")
+  ch_must(again.length() == 2 && ch_s(again[0], "effort") == "medium" && ch_s(again[1], "effort") == "high", "reusing the forgotten configuration starts its count again")
+}

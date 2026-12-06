@@ -1,0 +1,56 @@
+test "core-flows: cloud list events only read changed or newly added workspaces" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_open(h, sess, stations=false)
+  let me_url = IT_ORIGIN + "/v1/me"
+  let old_url = IT_ORIGIN + "/v1/workspaces/" + IT_WS1
+  let new_url = IT_ORIGIN + "/v1/workspaces/" + IT_WS2
+  let sessions_url = IT_ORIGIN + "/v1/auth/sessions"
+  send(h, sess, #|{"id":601,"subscribe":{"topic":"workspaces"}}
+  )
+  let auth_sessions = h.fetches_of(sessions_url)
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  runtime_integration_must(h.fetches_of(me_url) == 1 && h.fetches_of(old_url) == 1 && h.fetches_of(new_url) == 0,
+    "the list and changed workspace events schedule one account read and one workspace read")
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  runtime_integration_must(h.fetches_of(me_url) == 0 && h.fetches_of(old_url) == 0 && h.fetches_of(sessions_url) == auth_sessions,
+    "neither response re-asks the account, workspace, or login sessions")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  runtime_integration_must(h.fetches_of(me_url) == 1 && h.fetches_of(old_url) == 0, "a bare list event begins with the account")
+  answer_me(h, [IT_WS1, IT_WS2])
+  runtime_integration_must(h.fetches_of(new_url) == 1 && h.fetches_of(old_url) == 0 && h.fetches_of(sessions_url) == auth_sessions,
+    "the newly listed workspace is the only extra read")
+  answer_workspace(h, IT_WS2, [])
+  send(h, sess, #|{"id":602,"subscribe":{"topic":"workspaces"}}
+  )
+  runtime_integration_must(emitted("\"id\":602,\"value\":") == 1 && emitted(IT_WS2) > 0, "the UI receives the new workspace")
+}
+
+test "core-flows: a beta account refusal is on its workspace list and clears after admission" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  let denied = match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(call) => call
+    None => panic("no account read from the cloud events connection")
+  }
+  h.reply(denied, 403, "{\"error\":\"not_beta\"}")
+  pion_rt_test_emitted_clear()
+  send(h, sess, #|{"id":603,"subscribe":{"topic":"workspaces"}}
+  )
+  runtime_integration_must(emitted("\"blocked\":") == 1 && emitted("\"code\":\"not_beta\"") == 1 &&
+    emitted("\"workspaces\":[]") == 1, "the first workspace frame explains the beta refusal")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(call) => h.reply(call, 200, me_json("u-a", [IT_WS1]).replace("\"sub\":\"u-a\"", "\"sub\":\"u-a\",\"beta\":true"))
+    None => panic("no account refresh after the list event")
+  }
+  answer_workspace(h, IT_WS1, [])
+  pion_rt_test_emitted_clear()
+  send(h, sess, #|{"id":604,"subscribe":{"topic":"workspaces"}}
+  )
+  runtime_integration_must(emitted("\"beta\":true") == 1 && emitted(IT_WS1) == 1 && emitted("\"blocked\":") == 0,
+    "the admitted account shows its workspace and its beta entitlement")
+}
