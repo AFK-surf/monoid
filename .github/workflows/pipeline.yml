@@ -681,7 +681,7 @@ jobs:
       - name: Get or build the Apple native parts
         env:
           GH_TOKEN: ${{ github.token }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_list }}
         run: |
@@ -756,7 +756,7 @@ jobs:
       - name: Get or build the Mac's reader
         env:
           GH_TOKEN: ${{ github.token }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_reader_list }}
         run: |
@@ -831,7 +831,7 @@ jobs:
       - name: Get or build the Mac's station shell (shell-apple-station)
         env:
           GH_TOKEN: ${{ github.token }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_shell_station_list }}
         run: |
@@ -901,7 +901,7 @@ jobs:
       - name: Get or build the Mac's Pion station (station-pion)
         env:
           GH_TOKEN: ${{ github.token }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_station_pion_list }}
         run: |
@@ -1294,7 +1294,7 @@ jobs:
       - uses: ./.github/actions/node
       - name: Copy what the store lacks from the release
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           # (the release's assets listed once by its API, not a HEAD a part)
           GH_TOKEN: ${{ github.token }}
         run: node scripts/native.ts store-sync

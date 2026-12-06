@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
 import { releaseType, sharedRelease } from "../src/install.ts";
-import { VERSIONED, groupReads, latestDownload, parseRanges, serveRelease, upstreamRelease, type ReleaseBucket } from "../src/releases.ts";
+import { VERSIONED, cachedRelease, groupReads, latestDownload, parseRanges, serveRelease, upstreamRelease, type ReleaseBucket } from "../src/releases.ts";
 
 // The releases bucket's files at /releases/<file>: whole, or the ranges asked for (one, or many as
 // multipart/byteranges, as the desktop app's updater asks for what changed between two zips).
@@ -501,5 +501,69 @@ test("upstreamRelease cancels unread response bodies on non-200/206/416 answers"
     assert.equal(cancelled, 3);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("natives/ archives are immutable and cached at the edge via cachedRelease", async () => {
+  const nativeFile = "natives/mesh-linux-x64-7979c3db5ac303694108e8a9.tar.gz";
+  assert.ok(VERSIONED.test(nativeFile));
+  const h = await harness();
+  try {
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: Uint8Array | string): Promise<unknown> };
+    await bucket.put(nativeFile, "native-bytes");
+    const got = await h.fetch(`/releases/${nativeFile}`);
+    assert.equal(got.status, 200);
+    assert.equal(got.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(await got.text(), "native-bytes");
+
+    // Direct cachedRelease unit test with a mock Cache API
+    const store = new Map<string, Response>();
+    const prevCaches = (globalThis as { caches?: unknown }).caches;
+    let loads = 0;
+    const waited: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void waited.push(p) };
+    (globalThis as { caches?: unknown }).caches = {
+      default: {
+        async match(req: Request) {
+          return store.get(req.url)?.clone();
+        },
+        async put(req: Request, res: Response) {
+          store.set(req.url, res.clone());
+        },
+      },
+    };
+    try {
+      const req = new Request(`https://app.monoid.build/releases/${nativeFile}`);
+      const r1 = await cachedRelease(req, ctx, nativeFile, async () => {
+        loads++;
+        return new Response("payload", { status: 200, headers: { "cache-control": "public, max-age=31536000, immutable" } });
+      });
+      await Promise.all(waited);
+      assert.equal(await r1.text(), "payload");
+      assert.equal(loads, 1);
+
+      const r2 = await cachedRelease(req, ctx, nativeFile, async () => {
+        loads++;
+        return new Response("fresh", { status: 200 });
+      });
+      assert.equal(await r2.text(), "payload");
+      assert.equal(loads, 1, "second GET served from edge cache");
+
+      // Mutable feeds bypass cache
+      const feedReq = new Request("https://app.monoid.build/releases/station.json");
+      await cachedRelease(feedReq, ctx, "station.json", async () => {
+        loads++;
+        return new Response("{}", { status: 200 });
+      });
+      await cachedRelease(feedReq, ctx, "station.json", async () => {
+        loads++;
+        return new Response("{}", { status: 200 });
+      });
+      assert.equal(loads, 3, "mutable feed never cached");
+    } finally {
+      (globalThis as { caches?: unknown }).caches = prevCaches;
+    }
+  } finally {
+    await h.close();
   }
 });

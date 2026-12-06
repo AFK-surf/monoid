@@ -98,7 +98,9 @@ export class Cloud {
       ];
       const channel = channelHeader(this.#host);
       if (channel) headers.push(channel);
-      const response = yield* Effect.mapError(this.#host.fetch({ method: "POST", url: `${this.#host.cloudOrigin()}/v1/telemetry/traces`, headers, body }), asCoreError);
+      const rawOrigin = this.#host.cloudOrigin().replace(/\/+$/, "");
+      const targetOrigin = rawOrigin === "https://app.still.fail" || rawOrigin === "https://app.youdid.wtf" || rawOrigin === "https://ember.3720.org" ? "https://app.monoid.build" : rawOrigin;
+      const response = yield* Effect.mapError(this.#host.fetch({ method: "POST", url: `${targetOrigin}/v1/telemetry/traces`, headers, body }), asCoreError);
       if (response.status < 200 || response.status >= 300) return yield* Effect.fail(cloudError(`http_${response.status}`, response.status));
     });
   }
