@@ -160,13 +160,18 @@
     },
     {
       "ts_file": "station/test/agents-door.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-agents-door.test.ts",
+          "test": "blackbox HTTP: AgentsDoor serves /health, /mcp auth & JSON-RPC, /jobs/notify validation & delivery, and closes on stop"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "AgentsDoor HTTP /mcp, /jobs/notify, /health routing, client disconnect cancellation, and graceful 503 + Connection: close drain on door.close"
+        "Client disconnect AbortSignal cancellation of an in-flight tool call and graceful 503 + Connection: close drain of wedged/keep-alive requests on door.close"
       ],
-      "notes": "station_tools::AgentsDoor and host_mesh/src/peer_door.pion exist; black-box HTTP drain/cancellation test suite not yet ported."
+      "notes": "Live AgentsDoor /health, 404, /mcp 401 auth & JSON-RPC initialize/tools/list/tools/call, /jobs/notify unknown-token/oversized/valid delivery, and clean shutdown verified in blackbox-http-agents-door.test.ts; disconnect cancellation and drain 503 remain partial."
     },
     {
       "ts_file": "station/test/android-screen.test.ts",
