@@ -327,7 +327,9 @@ test("real-size output decoration is repeatable for every ASKED variant", async 
     ? fs.readFileSync(file, "utf8")
     : execFileSync("git", ["show", "HEAD:" + source], { cwd: root, encoding: "utf8" });
   const exactNames = reference.split("export const ASKED:")[1].split("\n};")[0];
-  assert.deepEqual(Object.keys(asked), [...exactNames.matchAll(/^  "([^"]+)": \{ topic:/gm)].map(m => m[1]));
+  const cacheSpans = { modelCache: "d7", "modelCache/h6": "h6" };
+  assert.deepEqual([...Object.keys(asked), ...Object.keys(cacheSpans)].sort(),
+    [...exactNames.matchAll(/^  "([^"]+)": \{ topic:/gm)].map(m => m[1]).sort());
   assert.deepEqual(new Set(Object.keys(first)), new Set(Object.keys(asked)));
   const decorate = (op, value) => rpc(op, { value, now, lang: "zh", offsetMin: 0 });
 
@@ -374,9 +376,8 @@ test("real-size output decoration is repeatable for every ASKED variant", async 
     return out;
   };
 
-  const output = async (name, value) => {
+  const output = async (name, value, ty = types[name]) => {
     const timed = await decorate("present.times", value);
-    const ty = types[name];
     if (ty === undefined) return timed;
     if (typeof ty === "string") {
       const shaped = await rpc("present.asShaped", { shape: ty, value: timed });
@@ -395,6 +396,39 @@ test("real-size output decoration is repeatable for every ASKED variant", async 
       assert.ok(once.agents.some(agent => agent.hasJobs), name);
       assert.deepEqual(await decorate("present.compactChat", once), once, name);
     }
+  }
+
+  // Main added these queries after the byte-budget corpus was captured. Use the
+  // station pace projector with the same hour and quarter windows as real-size.ts.
+  const models = [
+    ["claude", "claude-opus-5-5"], ["claude", "claude-fable-5-2[1m]"], ["claude", "claude-sonnet-5-5"],
+    ["agy", "claude-opus-5-5"], ["agy", "gemini-4-neon"], ["agy", "gemini-4-hydrogen-high"],
+    ["codex", "gpt-6.2-sol"], ["codex", "gpt-6.1-terra"], ["kiro", "claude-sonnet-5-5"],
+    ["grok", "grok-5-code"], ["cursor", "composer-2"], ["devin", "swe-2"],
+    ["hermes", "anthropic/claude-opus-5.5"], ["pi", "openrouter/kimi-k3"],
+  ];
+  const buckets = (last, length, stationIndex) => Array.from({ length }, (_, offset) => {
+    const at = last - offset;
+    return models.filter((_, i) => i < 3 || i % 4 !== stationIndex % 4).map(([runtime, model], i) => ({
+      at, runtime, model, totalIn: 2400000 + i * 10000, cacheRead: 2000000 - (i + offset) * 1000,
+      cont: 32, drop: 3, dropHot: 1, dropTtl: 1, dropSwitch: 1,
+      expTok: 2880000, lostTok: 240000, ...(i % 7 === 6 ? {} : { penaltyUsd: 0.93 }),
+    }));
+  }).flat();
+  const addresses = Array.from({ length: 6 }, (_, i) => `ws/cache-${i}`);
+  const hour = Math.floor(now / 3600000);
+  const quarter = Math.floor(now / 900000);
+  const pace = Object.fromEntries(addresses.map((address, i) => [address, {
+    cacheHours: buckets(hour, 193, i),
+    cacheQuarters: buckets(quarter, quarter - (hour - 8) * 4 + 1, i),
+  }]));
+  for (const [name, span] of Object.entries(cacheSpans)) {
+    const value = await rpc("model.caches", { stations: addresses, pace, now, span, lang: "zh" });
+    const once = await output(name, value, "ModelCacheView");
+    assert.equal(once.rows.length, 12, name);
+    assert.equal(once.hidden, models.length - once.rows.length, name);
+    assert.equal(once.rows.filter(row => row.trend.length > 0).length, 8, name);
+    assert.deepEqual(await output(name, once, "ModelCacheView"), once, name);
   }
 
   // The wire job shape omits startedAt. Re-reading it as a station job loses elapsed time.
