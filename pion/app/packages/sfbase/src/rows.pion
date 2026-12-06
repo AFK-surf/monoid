@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "utf16"
@@ -48,7 +48,7 @@ pub fn chats_live_query(src : Source, scope_ : String, q : ListQuery) -> Bool {
 ///|
 /// List `filter` of workspace `scope` as it is asked of the core (chats_params): what a replay of a run from before the
 /// list's rows were what they draw reads a chat's whole row out of (sfreplay's source.mbt).
-pub fn chats_asked(scope_ : String, filter : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn chats_asked(scope_ : String, filter : String) -> collections::OrderedMap[String, codec::Json] {
   chats_params(scope_, filter)
 }
 
@@ -57,13 +57,13 @@ pub fn chats_asked(scope_ : String, filter : String) -> collections::OrderedMap[
 /// the core sends is no part of it: its window, told the core before it is asked (chats_told_before) and raised as it is
 /// scrolled near its foot (chats_grow), so that more of its rows come as the rows added, never the list whole again as
 /// another topic (a `limit` of 50 more each time was, 2026-11-11).
-fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("mine", (if (filter == "mine") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[String, codec::Json] {
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("mine", (if (filter == "mine") { codec::Json::True } else { codec::Json::False }))])
   if filter == "watching" {
-    params.set("watching", mbt_compat::MbtJson::True)
+    params.set("watching", codec::Json::True)
   }
   if filter == "hidden" {
-    params.set("hidden", mbt_compat::MbtJson::True)
+    params.set("hidden", codec::Json::True)
   }
   params
 }
@@ -71,22 +71,22 @@ fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[Str
 ///|
 /// Topic parameters for `chats` with a full `ListQuery`. Default `ListQuery` produces the exact same keys as
 /// `chats_params(scope, filter)` (never emitting `groupBy` unless `group_by == "project"`).
-pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::OrderedMap[String, codec::Json] {
   let params = chats_params(scope_, q.filter)
   if q.group_by == "project" {
-    params.set("groupBy", mbt_compat::MbtJson::String("project"))
+    params.set("groupBy", codec::Json::String("project"))
   }
   match q.project {
     ProjectFilter::All => ()
-    .Unclassified => params.set("unclassified", mbt_compat::MbtJson::True)
-    .Named(name) => params.set("project", mbt_compat::MbtJson::String(name))
+    .Unclassified => params.set("unclassified", codec::Json::True)
+    .Named(name) => params.set("project", codec::Json::String(name))
   }
   match q.tag {
-    Some(t) if t != "" => params.set("tag", mbt_compat::MbtJson::String(t))
+    Some(t) if t != "" => params.set("tag", codec::Json::String(t))
     _ => ()
   }
   if q.unread {
-    params.set("unread", mbt_compat::MbtJson::True)
+    params.set("unread", codec::Json::True)
   }
   params
 }
@@ -109,13 +109,13 @@ pub fn chats_query_cache_key(scope_ : String, q : ListQuery) -> String {
 /// made once and read again after: what reads the list reads it many times a frame (each row's binding, the bar, the
 /// list: 19-33 times a frame on Home, each a map made and written out as JSON), and what is read is the same each
 /// time. Never written into by what reads it.
-fn chats_asked_said(scope_ : String, filter : String) -> (collections::OrderedMap[String, mbt_compat::MbtJson], String) {
+fn chats_asked_said(scope_ : String, filter : String) -> (collections::OrderedMap[String, codec::Json], String) {
   chats_asked_said_query(scope_, default_list_query(filter))
 }
 
 ///|
 /// Bounded cached `(params, topic_key)` for `chats_params_query`.
-fn chats_asked_said_query(scope_ : String, q : ListQuery) -> (collections::OrderedMap[String, mbt_compat::MbtJson], String) {
+fn chats_asked_said_query(scope_ : String, q : ListQuery) -> (collections::OrderedMap[String, codec::Json], String) {
   let ck = chats_query_cache_key(scope_, q)
   match collections::ordered_map_get_mapkey(chats_asked_kept, ck) {
     Some(k) => k
@@ -236,11 +236,11 @@ pub fn chats_window_asked_query(scope_ : String, q : ListQuery) -> Int {
 
 ///|
 /// A chat list's key among windows_asked: its workspace, filter, groupBy, project, unclassified, and tag as asked.
-fn list_window_key(p : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
-  let on = fn(k : String) { if collections::ordered_map_get_mapkey(p, k) is Some(mbt_compat::MbtJson::True) { "1" } else { "0" } }
-  let j = Some(mbt_compat::MbtJson::Object(p))
+fn list_window_key(p : collections::OrderedMap[String, codec::Json]) -> String {
+  let on = fn(k : String) { if collections::ordered_map_get_mapkey(p, k) is Some(codec::Json::True) { "1" } else { "0" } }
+  let j = Some(codec::Json::Object(p))
   let proj = match collections::ordered_map_get_mapkey(p, "project") {
-    Some(mbt_compat::MbtJson::String(s)) => "p:" + s
+    Some(codec::Json::String(s)) => "p:" + s
     _ => ""
   }
   settings::text(j, "scope") +
@@ -265,12 +265,12 @@ fn list_window_key(p : collections::OrderedMap[String, mbt_compat::MbtJson]) -> 
 /// (let go of, a core started again) starts from what it shows; one the core still holds keeps what it showed (the
 /// core's window only grows while it holds it). Before a chat, how many of its last messages it opens on (`chat.window`,
 /// chat_first_window), grown from there by its page (`chat.older`).
-pub fn chats_told_before(name : String, topic : mbt_compat::MbtJson) -> Array[(String, mbt_compat::MbtJson)] {
+pub fn chats_told_before(name : String, topic : codec::Json) -> Array[(String, codec::Json)] {
   if name == "chat" {
     return chat_told_before(topic)
   }
-  guard name == "chats" && topic is mbt_compat::MbtJson::Object(t) else { return [] }
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  guard name == "chats" && topic is codec::Json::Object(t) else { return [] }
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   for k in ["scope", "mine", "watching", "hidden", "unread", "groupBy", "project", "unclassified", "tag"] {
     match collections::ordered_map_get_mapkey(t, k) {
       Some(v) => params.set(k, v)
@@ -282,20 +282,20 @@ pub fn chats_told_before(name : String, topic : mbt_compat::MbtJson) -> Array[(S
   if rows <= 0 {
     return []
   }
-  params.set("rows", mbt_compat::MbtJson::Number(rows.to_double(), Option::None))
-  [("chats.window", mbt_compat::MbtJson::Object(params))]
+  params.set("rows", codec::Json::Number(rows.to_double(), Option::None))
+  [("chats.window", codec::Json::Object(params))]
 }
 
 ///|
 /// What the core is told before chat `topic` is asked: how many of its last messages it opens on (`chat.window`), by
 /// the chat as the topic names it (its station, and its session or thread).
-fn chat_told_before(topic : mbt_compat::MbtJson) -> Array[(String, mbt_compat::MbtJson)] {
-  let (t, station) = match (match topic { mbt_compat::MbtJson::Object(t) => match collections::ordered_map_get_mapkey(t, "station") { Option::Some(station) => match station { String(_) => Option::Some((t, station)), _ => Option::None }, _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_1) => __mbt_gv_1, Option::None => { return [] } }
+fn chat_told_before(topic : codec::Json) -> Array[(String, codec::Json)] {
+  let (t, station) = match (match topic { codec::Json::Object(t) => match collections::ordered_map_get_mapkey(t, "station") { Option::Some(station) => match station { String(_) => Option::Some((t, station)), _ => Option::None }, _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_1) => __mbt_gv_1, Option::None => { return [] } }
   let rows = chat_first_window(window_tall.v)
   if rows <= 0 {
     return []
   }
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", station)])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", station)])
   for k in ["session", "thread"] {
     match collections::ordered_map_get_mapkey(t, k) {
       Option::Some(v) => params.set(k, v)
@@ -303,8 +303,8 @@ fn chat_told_before(topic : mbt_compat::MbtJson) -> Array[(String, mbt_compat::M
     }
   }
   guard params.length() > 1 else { return [] }
-  params.set("rows", mbt_compat::MbtJson::Number(rows.to_double(), Option::None))
-  [("chat.window", mbt_compat::MbtJson::Object(params))]
+  params.set("rows", codec::Json::Number(rows.to_double(), Option::None))
+  [("chat.window", codec::Json::Object(params))]
 }
 
 ///|
@@ -318,7 +318,7 @@ pub fn chats_more(src : Source, scope_ : String, filter : String) -> Int {
 pub fn chats_more_query(src : Source, scope_ : String, q : ListQuery) -> Int {
   let (params, said) = chats_asked_said_query(scope_, q)
   match settings::field(src.topic_said("chats", params, said).get().value, "more") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+    Some(codec::Json::Number(n, _)) => n.to_int()
     _ => 0
   }
 }
@@ -333,8 +333,8 @@ fn chats_window_at_least_query(src : Source, scope_ : String, q : ListQuery, row
     return
   }
   windows_asked.set(key, rows)
-  params.set("rows", mbt_compat::MbtJson::Number(rows.to_double(), Option::None))
-  (src.call)("chats.window", mbt_compat::MbtJson::Object(params), answer_unread)
+  params.set("rows", codec::Json::Number(rows.to_double(), Option::None))
+  (src.call)("chats.window", codec::Json::Object(params), answer_unread)
 }
 
 ///|
@@ -384,7 +384,7 @@ pub fn chats_topic(src : Source, scope_ : String) -> Topic {
 /// What workspace `ws`'s chats' list opens on as it is filtered and grouped (Home's, the wide frame's sidebar's), asked
 /// of `ask` (opens_answered's): asks `"prefs"` and `"all"` in parallel, and as soon as `"prefs"` is answered asks the
 /// active filtered/grouped query in parallel with `"all"` (no extra serial round-trip when filtered or project-grouped).
-pub fn list_opens(src : Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
+pub fn list_opens(src : Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> TopicState) -> Bool {
   let prefs_ok = opens_answered(ask("prefs", collections::ordered_map_new()))
   let base_ok = opens_answered(ask("chats", chats_params(ws, "all")))
   if !prefs_ok {
@@ -397,7 +397,7 @@ pub fn list_opens(src : Source, ws : String, ask : (String, collections::Ordered
 ///|
 /// What is read of workspace `ws`'s chats beside the rows of a list (chats_topic's: all of its chats, its stations'
 /// trouble, its glyph), asked of `ask` as list_opens.
-pub fn chats_all_opens(_src : Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
+pub fn chats_all_opens(_src : Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> TopicState) -> Bool {
   opens_answered(ask("chats", chats_params(ws, "all")))
 }
 
@@ -413,7 +413,7 @@ pub fn chat_windows_reset() -> Unit {
 /// The chats' list as chats_read made it, and each row with the JSON it was read from (made_again).
 struct ChatsRead {
   view : ChatsView
-  read : Array[(mbt_compat::MbtJson, ChatItem)]
+  read : Array[(codec::Json, ChatItem)]
 }
 
 ///|
@@ -429,7 +429,7 @@ struct ChatsRead {
 
 ///|
 /// A row's key in the list, as the core keys them (client/core-ts collections.ts: `station` and `id`).
-fn chat_row_key(r : mbt_compat::MbtJson) -> String {
+fn chat_row_key(r : codec::Json) -> String {
   settings::text(Some(r), "station") + "\u{1}" + settings::text(Some(r), "id")
 }
 
@@ -441,7 +441,7 @@ pub fn set_filter_of(src : Source, ws : String, f : String) -> Unit {
     return
   }
   app.filters.put(ws, f)
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_474_40 : Array[(String, mbt_compat::MbtJson)] = [("listFilter", mbt_compat::MbtJson::Object(({ let __mbt_pairs_474_69 : Array[(String, mbt_compat::MbtJson)] = [(ws, mbt_compat::MbtJson::String(f))]; collections::ordered_map_from_array(__mbt_pairs_474_69) })))]; collections::ordered_map_from_array(__mbt_pairs_474_40) })), answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_474_40 : Array[(String, codec::Json)] = [("listFilter", codec::Json::Object(({ let __mbt_pairs_474_69 : Array[(String, codec::Json)] = [(ws, codec::Json::String(f))]; collections::ordered_map_from_array(__mbt_pairs_474_69) })))]; collections::ordered_map_from_array(__mbt_pairs_474_40) })), answer_unread)
 }
 
 ///|
@@ -452,7 +452,7 @@ pub fn filter_of(src : Source, ws : String) -> String {
     Option::None => {
       let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
       match settings::field(settings::field(prefs, "listFilter"), ws) {
-        Some(mbt_compat::MbtJson::String(f)) => f
+        Some(codec::Json::String(f)) => f
         _ =>
         if settings::flag(prefs, "onlyWatching") {
           "watching"
@@ -810,7 +810,7 @@ pub fn stations_at_glance(src : Source, ws : String) -> (sf::GlyphCounts, String
 fn stations_at_glance_now(src : Source, ws : String) -> (sf::GlyphCounts, String) {
   let chats = chats_topic(src, ws)
   let g = settings::field(chats.value, "glyph")
-  let status = src.topic("status", ({ let __mbt_pairs_845_36 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_845_36) })).get().value
+  let status = src.topic("status", ({ let __mbt_pairs_845_36 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_845_36) })).get().value
   let asleep = settings::flag(g, "asleep")
   let glyph : sf::GlyphCounts = sf::GlyphCounts::{
     online: count(g, "online"),
@@ -823,7 +823,7 @@ fn stations_at_glance_now(src : Source, ws : String) -> (sf::GlyphCounts, String
   let said = if asleep && settings::text(status, "text") != "" { settings::text(status, "text") } else { settings::text(g, "label") }
   let words = match settings::field(chats.value, "trouble") {
     _ if said == "" => ""
-    trouble if (match trouble { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => sf::t("android-chat.home.stations.trouble", args=[("said", said), ("trouble", settings::text(trouble, "text"))])
+    trouble if (match trouble { Some(codec::Json::Object(_)) => true, _ => false }) => sf::t("android-chat.home.stations.trouble", args=[("said", said), ("trouble", settings::text(trouble, "text"))])
     _ => sf::t("android-chat.home.stations", args=[("said", said)])
   }
   (glyph, words)
@@ -837,8 +837,8 @@ pub fn seq_key(station : String, thread : Double, seq : Double) -> String {
 
 ///|
 /// What is left up long in workspace `ws` as it is asked (the `longJobs` topic): one ask wherever it is read.
-pub fn long_jobs_asked(ws : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  ({ let __mbt_pairs_873_3 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_873_3) })
+pub fn long_jobs_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let __mbt_pairs_873_3 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_873_3) })
 }
 
 ///|
@@ -867,9 +867,9 @@ pub fn long_jobs_read(v : view::View, src : Source, workspace : () -> Option[Wor
 /// How one left up long (a row of the `longJobs` topic) is stopped: the core's call, its params and what they name
 /// (for `core_doing`): a job's `job.stop`, a simulator's or a view's as its `stop` says (`screen.close`,
 /// `screen.endView`).
-pub fn long_stop(station : String, job : Option[mbt_compat::MbtJson]) -> (String, mbt_compat::MbtJson, Array[(String, String)]) {
+pub fn long_stop(station : String, job : Option[codec::Json]) -> (String, codec::Json, Array[(String, String)]) {
   match settings::field(job, "stop") {
-    stop if (match stop { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => {
+    stop if (match stop { Some(codec::Json::Object(_)) => true, _ => false }) => {
       let on : Array[(String, String)] = [("station", station)]
       if settings::text(stop, "screen") != "" {
         on.push(("screen", settings::text(stop, "screen")))
@@ -880,15 +880,15 @@ pub fn long_stop(station : String, job : Option[mbt_compat::MbtJson]) -> (String
       if settings::text(stop, "view") != "" {
         on.push(("view", settings::text(stop, "view")))
       }
-      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       for kv in on {
-        m.set(kv.0, mbt_compat::MbtJson::String(kv.1))
+        m.set(kv.0, codec::Json::String(kv.1))
       }
-      (settings::text(stop, "call"), mbt_compat::MbtJson::Object(m), on)
+      (settings::text(stop, "call"), codec::Json::Object(m), on)
     }
     _ => {
       let id = settings::text(job, "id")
-      ("job.stop", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(id))])), [("station", station), ("id", id)])
+      ("job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])), [("station", station), ("id", id)])
     }
   }
 }
@@ -897,15 +897,15 @@ pub fn long_stop(station : String, job : Option[mbt_compat::MbtJson]) -> (String
 /// Whether those left up long light the rail's bell (the `longJobs` topic's `lit`: one it has not shown yet, and the
 /// bell lit by them).
 pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
-  settings::flag(src.topic("longJobs", ({ let __mbt_pairs_935_30 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_935_30) })).get().value, "lit")
+  settings::flag(src.topic("longJobs", ({ let __mbt_pairs_935_30 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_935_30) })).get().value, "lit")
 }
 
 ///|
 /// The bell has shown those left up long: kept, so they no longer light it (`prefs.set {jobsSeen}` with the
 /// `longJobs` topic's `ids`).
 pub fn long_jobs_seen(src : Source, w : Workspace) -> Unit {
-  let ids = settings::field(src.topic("longJobs", ({ let __mbt_pairs_942_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_942_41) })).get().value, "ids").unwrap_or(mbt_compat::MbtJson::Array([]))
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let ids = settings::field(src.topic("longJobs", ({ let __mbt_pairs_942_41 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_942_41) })).get().value, "ids").unwrap_or(codec::Json::Array([]))
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   m.set(w.id, ids)
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_945_40 : Array[(String, mbt_compat::MbtJson)] = [("jobsSeen", mbt_compat::MbtJson::Object(m))]; collections::ordered_map_from_array(__mbt_pairs_945_40) })), answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_945_40 : Array[(String, codec::Json)] = [("jobsSeen", codec::Json::Object(m))]; collections::ordered_map_from_array(__mbt_pairs_945_40) })), answer_unread)
 }

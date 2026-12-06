@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "signals"
 
@@ -226,7 +227,7 @@ test "大屏: the chat's window opened under one account shows nothing of it onc
   let was = sfbase::workspace_explicit_owner_of("ws1").unwrap_or("")
   if was == "" { panic("the fixture's workspace has no owner") }
   // another account signed in, the workspace its: nothing of the first's shown there, said so, a way to close it
-  let other = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String(was + "-other"))]))), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1"))]))])), ("loaded", mbt_compat::MbtJson::True)]))])
+  let other = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String(was + "-other"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1"))]))])), ("loaded", codec::Json::True)]))])
   sfbase::workspace_owners_sync_json(Some(other))
   t.run_for(ui::move_most_ms)
   if cw_finds(t, wid, "做完了：") { panic("the old account's chat still shown") }

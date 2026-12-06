@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -19,23 +19,23 @@ test "a row's mark comes as the core says its chat needs handling (需要处理)
   let first_id = signals::ref_new("")
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
-    guard name == "chats" && tp.value is Some(mbt_compat::MbtJson::Object(v)) else { return tp }
+    guard name == "chats" && tp.value is Some(codec::Json::Object(v)) else { return tp }
     let days = settings::items(tp.value, "days").copy()
-    guard days.length() > 0 && days[0] is mbt_compat::MbtJson::Object(d) else { return tp }
+    guard days.length() > 0 && days[0] is codec::Json::Object(d) else { return tp }
     let rows = settings::items(Some(days[0]), "items").copy()
-    guard rows.length() > 0 && rows[0] is mbt_compat::MbtJson::Object(r) else { return tp }
+    guard rows.length() > 0 && rows[0] is codec::Json::Object(r) else { return tp }
     first_id.v = settings::text(Some(rows[0]), "title")
     let r = r.copy()
-    r.set("tone", mbt_compat::MbtJson::String(tone.get()))
-    r.set("state", mbt_compat::MbtJson::String(""))
-    r.set("unread", mbt_compat::MbtJson::False)
-    rows[0] = mbt_compat::MbtJson::Object(r)
+    r.set("tone", codec::Json::String(tone.get()))
+    r.set("state", codec::Json::String(""))
+    r.set("unread", codec::Json::False)
+    rows[0] = codec::Json::Object(r)
     let d = d.copy()
-    d.set("items", mbt_compat::MbtJson::Array(rows))
-    days[0] = mbt_compat::MbtJson::Object(d)
+    d.set("items", codec::Json::Array(rows))
+    days[0] = codec::Json::Object(d)
     let o = v.copy()
-    o.set("days", mbt_compat::MbtJson::Array(days))
-    { let __mbt_su_b_2 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_2.error, version: tp.version + changes.get() } }
+    o.set("days", codec::Json::Array(days))
+    { let __mbt_su_b_2 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_2.error, version: tp.version + changes.get() } }
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/row_mark_wbtest.mbt:34:11-34:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -68,22 +68,22 @@ test "a row's mark come while a page covers Home (工作中 as a chat opened ove
     let base = sffixture::fixture("home")
     let src : sfbase::Source = { let __mbt_su_b_8 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let tp = base.topic(name, params).get().snapshot()
-      guard name == "chats" && tp.value is Some(mbt_compat::MbtJson::Object(v)) else { return tp }
+      guard name == "chats" && tp.value is Some(codec::Json::Object(v)) else { return tp }
       let days = settings::items(tp.value, "days").copy()
-      guard days.length() > 0 && days[0] is mbt_compat::MbtJson::Object(d) else { return tp }
+      guard days.length() > 0 && days[0] is codec::Json::Object(d) else { return tp }
       let rows = settings::items(Some(days[0]), "items").copy()
-      guard rows.length() > 0 && rows[0] is mbt_compat::MbtJson::Object(r) else { return tp }
+      guard rows.length() > 0 && rows[0] is codec::Json::Object(r) else { return tp }
       let r = r.copy()
-      r.set("tone", mbt_compat::MbtJson::String(tone.get()))
-      r.set("state", mbt_compat::MbtJson::String(""))
-      r.set("unread", mbt_compat::MbtJson::False)
-      rows[0] = mbt_compat::MbtJson::Object(r)
+      r.set("tone", codec::Json::String(tone.get()))
+      r.set("state", codec::Json::String(""))
+      r.set("unread", codec::Json::False)
+      rows[0] = codec::Json::Object(r)
       let d = d.copy()
-      d.set("items", mbt_compat::MbtJson::Array(rows))
-      days[0] = mbt_compat::MbtJson::Object(d)
+      d.set("items", codec::Json::Array(rows))
+      days[0] = codec::Json::Object(d)
       let o = v.copy()
-      o.set("days", mbt_compat::MbtJson::Array(days))
-      { let __mbt_su_b_9 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_9.error, version: tp.version + changes.get() } }
+      o.set("days", codec::Json::Array(days))
+      { let __mbt_su_b_9 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_9.error, version: tp.version + changes.get() } }
     }, topic_key: __mbt_su_b_8.topic_key, topic_keyed: __mbt_su_b_8.topic_keyed, topic_scope: __mbt_su_b_8.topic_scope, topic_alive: __mbt_su_b_8.topic_alive, topic_lease_own: __mbt_su_b_8.topic_lease_own, waits: __mbt_su_b_8.waits, generation: __mbt_su_b_8.generation, call: __mbt_su_b_8.call, call_bytes: __mbt_su_b_8.call_bytes, read_bytes: __mbt_su_b_8.read_bytes, read_going: __mbt_su_b_8.read_going, stream: __mbt_su_b_8.stream, cancel: __mbt_su_b_8.cancel, sign_in: __mbt_su_b_8.sign_in, signing_in: __mbt_su_b_8.signing_in, sign_in_step: __mbt_su_b_8.sign_in_step, picture: __mbt_su_b_8.picture, picture_waits: __mbt_su_b_8.picture_waits, fatal: __mbt_su_b_8.fatal, file: __mbt_su_b_8.file, poster: __mbt_su_b_8.poster, draft_picture: __mbt_su_b_8.draft_picture, images: __mbt_su_b_8.images, now: __mbt_su_b_8.now, leave: __mbt_su_b_8.leave, release: __mbt_su_b_8.release, refresh: __mbt_su_b_8.refresh, read_only: __mbt_su_b_8.read_only, reads_ahead: __mbt_su_b_8.reads_ahead, asks_devices: __mbt_su_b_8.asks_devices, asks_outline: __mbt_su_b_8.asks_outline, switches_ahead: __mbt_su_b_8.switches_ahead, asks_station_updates: __mbt_su_b_8.asks_station_updates, asks_station_move: __mbt_su_b_8.asks_station_move, asks_station_workspaces: __mbt_su_b_8.asks_station_workspaces, asks_terminals: __mbt_su_b_8.asks_terminals, asks_agent_rates: __mbt_su_b_8.asks_agent_rates, swr_views: __mbt_su_b_8.swr_views, gates_opens: __mbt_su_b_8.gates_opens } }
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/row_mark_wbtest.mbt:85:13-85:102@stillfail")
     t.run_for(ui::move_most_ms)
@@ -103,7 +103,7 @@ test "a row's mark come while a page covers Home (工作中 as a chat opened ove
     // (their ink as the theme is now: amber by day, #f2b01e at night, told again in place as the theme changes)
     // (the theme the system's, its night come while the chats show: bar_moment_wbtest's bar_theme_switch_drawlist)
     { let __mbt_aa_18 = row_mark_inked(t, day_ink); let __mbt_aa_19 = 1; let __mbt_aa_20 : String = "the brightest spoke by day, over \{said}"; if !(__mbt_aa_18 == __mbt_aa_19) { panic("assert_eq failed at row_mark_wbtest.mbt:102" + ": " + __mbt_aa_20) } }
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("appearance", mbt_compat::MbtJson::String("system"))])), sfbase::answer_unread)
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("system"))])), sfbase::answer_unread)
     t.set_dark(true)
     t.draw()
     t.run_for(ui::move_most_ms)

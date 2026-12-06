@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -150,7 +150,7 @@ pub fn files_tab_node(v : view::View, src : sfbase::Source, ws : String, chat : 
         None => ftab_places_node(b, src, ws, scope_, stations)
         Some(at) => {
           let st = fn() {
-            ftab_station_in(stations(), at.station).unwrap_or(sfbase::dv_station(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(at.station))]))))
+            ftab_station_in(stations(), at.station).unwrap_or(sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station))]))))
           }
           ftab_folder_node(b, src, ws, chat, scope_, at, st, tips)
         }

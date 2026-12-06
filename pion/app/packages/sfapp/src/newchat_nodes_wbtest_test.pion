@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -276,30 +276,30 @@ test "wide new-chat composer keeps choosers, attach and send on one footer row w
       return tv
     }
     match tv.value {
-      Some(mbt_compat::MbtJson::Object(root)) => {
-        let next_root : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+      Some(codec::Json::Object(root)) => {
+        let next_root : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
         root.each(fn(k, v) { next_root.set(k, v) })
         match collections::ordered_map_get_mapkey(next_root, "pick") {
-          Some(mbt_compat::MbtJson::Object(pick)) => {
-            let next_pick : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+          Some(codec::Json::Object(pick)) => {
+            let next_pick : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
             pick.each(fn(k, v) { next_pick.set(k, v) })
-            next_pick.set("modelText", mbt_compat::MbtJson::String(long_name))
-            next_pick.set("modelShort", mbt_compat::MbtJson::String(""))
+            next_pick.set("modelText", codec::Json::String(long_name))
+            next_pick.set("modelShort", codec::Json::String(""))
             match collections::ordered_map_get_mapkey(next_pick, "valueOption") {
-              Some(mbt_compat::MbtJson::Object(vo)) => {
-                let next_vo : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+              Some(codec::Json::Object(vo)) => {
+                let next_vo : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
                 vo.each(fn(k, v) { next_vo.set(k, v) })
-                next_vo.set("name", mbt_compat::MbtJson::String(long_name))
-                next_vo.set("shortName", mbt_compat::MbtJson::String(""))
-                next_pick.set("valueOption", mbt_compat::MbtJson::Object(next_vo))
+                next_vo.set("name", codec::Json::String(long_name))
+                next_vo.set("shortName", codec::Json::String(""))
+                next_pick.set("valueOption", codec::Json::Object(next_vo))
               }
               _ => ()
             }
-            next_root.set("pick", mbt_compat::MbtJson::Object(next_pick))
+            next_root.set("pick", codec::Json::Object(next_pick))
           }
           _ => ()
         }
-        { let __mbt_su_b_73 : sfbase::Topic = tv; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(next_root)), error: __mbt_su_b_73.error, version: __mbt_su_b_73.version } }
+        { let __mbt_su_b_73 : sfbase::Topic = tv; sfbase::Topic::{ value: Some(codec::Json::Object(next_root)), error: __mbt_su_b_73.error, version: __mbt_su_b_73.version } }
       }
       _ => tv
     }

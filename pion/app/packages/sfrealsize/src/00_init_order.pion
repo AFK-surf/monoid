@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
@@ -12,7 +12,7 @@ let put_raw : Array[(String, String)] = []
 let fixture_names : collections::OrderedMap[String, String] = collections::ordered_map_from_array([("ws", "ws1"), ("ws/maple", "ws1/st1"), ("ws/willow", "ws1/st2"), ("ws/studio", "ws1/st3"), ("ws/cedar", "ws1/st4"), ("ws/ash", "ws1/ash"), ("k-maple-0", "s-c1"), ("claude-maple-0", "cc"), ("codex-maple-0", "cx")])
 
 // origin: real_size.mbt:58:1:67:154
-let table : signals::Ref[Option[collections::OrderedMap[String, Array[(collections::OrderedMap[String, mbt_compat::MbtJson], mbt_compat::MbtJson)]]]] = signals::ref_new(Option::None)
+let table : signals::Ref[Option[collections::OrderedMap[String, Array[(collections::OrderedMap[String, codec::Json], codec::Json)]]]] = signals::ref_new(Option::None)
 
 // origin: real_size.mbt:113:1:30:30
 let naming : Array[String] = ["topic", "scope", "station", "session", "key", "workspace", "id", "thread", "query", "exclude", "limit", "days"]

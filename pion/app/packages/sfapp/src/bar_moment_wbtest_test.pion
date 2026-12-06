@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
 import "hostapi"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -292,7 +292,7 @@ fn bar_theme_switch_drawlist(start_dark : Bool, end_dark : Bool, switch_theme : 
   new_run()
   let src = sffixture::fixture(if start_dark { "home-dark" } else { "home" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, dark=start_dark, loc="src/sfapp/bar_moment_wbtest.mbt:291:11-291:117@stillfail")
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("appearance", mbt_compat::MbtJson::String("system"))])), sfbase::answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("system"))])), sfbase::answer_unread)
   t.draw()
   t.run_for(ui::move_most_ms)
   if switch_theme {

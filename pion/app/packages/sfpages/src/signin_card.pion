@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -176,7 +176,7 @@ fn signin_bitwarden_turn(id : String) -> Int {
 ///|
 /// The Bitwarden plugin as `v` says it (the `passwords` topic, or a list `password.signinFill` answered): its server,
 /// account, folder and unlock (`unlockEpoch`, which the core counts up at each lock).
-fn signin_bitwarden_vault(v : Option[mbt_compat::MbtJson]) -> String {
+fn signin_bitwarden_vault(v : Option[codec::Json]) -> String {
   settings::text(v, "serverUrl") + "\n" + settings::text(v, "email") + "\n" + settings::text(v, "folderName") + "\n" + settings::number(v, "unlockEpoch").to_int().to_string()
 }
 
@@ -184,7 +184,7 @@ fn signin_bitwarden_vault(v : Option[mbt_compat::MbtJson]) -> String {
 /// The Bitwarden plugin of `station`'s workspace now, as `core`'s `passwords` topic says it (signin_bitwarden_vault):
 /// "" while it is off or let go of, None while the topic is not read yet.
 fn signin_bitwarden_now(core : settings::Core, station : String) -> Option[String] {
-  let view = (core.topic)("passwords", ({ let p : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(settings::workspace_of(station)))]; collections::ordered_map_from_array(p) })).get().value
+  let view = (core.topic)("passwords", ({ let p : Array[(String, codec::Json)] = [("workspace", settings::str(settings::workspace_of(station)))]; collections::ordered_map_from_array(p) })).get().value
   match view {
     Option::None => Option::None
     Some(_) => Some(if settings::flag(view, "enabled") && settings::flag(view, "connected") { signin_bitwarden_vault(view) } else { "" })
@@ -234,7 +234,7 @@ fn signin_bitwarden_may(core : settings::Core, station : String, id : String) ->
 /// plugin is otherwise now (one read before a lock, a lock and unlock, another vault or folder): then what the card
 /// holds of it let go of, and false. While the topic is not read yet it is held all the same, to be shown or let go of
 /// as the topic's first value says (signin_foot_node).
-fn signin_bitwarden_took(core : settings::Core, station : String, id : String, v : mbt_compat::MbtJson) -> Bool {
+fn signin_bitwarden_took(core : settings::Core, station : String, id : String, v : codec::Json) -> Bool {
   let read = signin_bitwarden_vault(Some(v))
   match signin_bitwarden_now(core, station) {
     Some(now) if now != read => {
@@ -325,13 +325,13 @@ fn signin_start(core : settings::Core, station : String, ask : sfbase::SignInAsk
 
 fn signin_op_all_logins(listed : String) -> Array[hostapi::PasswordLogin] {
   let out : Array[hostapi::PasswordLogin] = []
-  let v = match mbt_compat::mbt_json_parse(listed) { Ok(__mbt_ok_181) => __mbt_ok_181, Err(_) => return out }
-  guard v is mbt_compat::MbtJson::Array(items) else { return out }
+  let v = match codec::parse_json(listed) { Ok(__mbt_ok_181) => __mbt_ok_181, Err(_) => return out }
+  guard v is codec::Json::Array(items) else { return out }
   for it in items {
-    guard it is mbt_compat::MbtJson::Object(o) else { continue }
+    guard it is codec::Json::Object(o) else { continue }
     let str = fn(k : String) {
       match collections::ordered_map_get_mapkey(o, k) {
-        Some(mbt_compat::MbtJson::String(s)) => s
+        Some(codec::Json::String(s)) => s
         _ => ""
       }
     }
@@ -340,13 +340,13 @@ fn signin_op_all_logins(listed : String) -> Array[hostapi::PasswordLogin] {
       continue
     }
     let username = match collections::ordered_map_get_mapkey(o, "additional_information") {
-      Some(mbt_compat::MbtJson::String(s)) => s
+      Some(codec::Json::String(s)) => s
       _ => ""
     }
     let vault = match collections::ordered_map_get_mapkey(o, "vault") {
-      Some(mbt_compat::MbtJson::Object(vo)) =>
+      Some(codec::Json::Object(vo)) =>
       match collections::ordered_map_get_mapkey(vo, "id") {
-        Some(mbt_compat::MbtJson::String(s)) => s
+        Some(codec::Json::String(s)) => s
         _ => ""
       }
       _ => ""
@@ -568,7 +568,7 @@ fn signin_bitwarden_manual(core : settings::Core, station : String, session : St
   run.manual_req_seq = run.manual_req_seq + 1
   let seq = run.manual_req_seq
   run.manual_loading.set(true)
-  let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(settings::workspace_of(station))), ("station", settings::str(station)), ("session", settings::str(session)), ("id", settings::str(ask.id)), ("site", settings::str(ask.origin)), ("keep", (if signin_keep.get(ask.id).unwrap_or(true) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("manual", mbt_compat::MbtJson::True)]
+  let params : Array[(String, codec::Json)] = [("workspace", settings::str(settings::workspace_of(station))), ("station", settings::str(station)), ("session", settings::str(session)), ("id", settings::str(ask.id)), ("site", settings::str(ask.origin)), ("keep", (if signin_keep.get(ask.id).unwrap_or(true) { codec::Json::True } else { codec::Json::False })), ("manual", codec::Json::True)]
   (core.call)("password.signinFill", settings::obj(params), fn(r) {
     // (an answer of an ask let go of, or of one before the latest, is taken no more)
     match signin_runs.get(ask.id) {
@@ -603,7 +603,7 @@ fn signin_bitwarden_manual(core : settings::Core, station : String, session : St
 
 ///|
 /// The logins a Bitwarden answer lists (`choices`), as the card holds them.
-fn signin_bitwarden_logins(v : mbt_compat::MbtJson) -> Array[hostapi::PasswordLogin] {
+fn signin_bitwarden_logins(v : codec::Json) -> Array[hostapi::PasswordLogin] {
   collections::arr_map(settings::items(Some(v), "choices"), fn(c) {
     ({ let __mbt_asc_1 : hostapi::PasswordLogin = hostapi::PasswordLogin::{ id: settings::text(Some(c), "id"), title: settings::text(Some(c), "name"), username: settings::text(Some(c), "username"), vault: "" }; __mbt_asc_1 })
   })
@@ -792,7 +792,7 @@ fn signin_bitwarden_on(core : settings::Core, station : String, ask : sfbase::Si
   if ask.farview || !is_canonical_ascii_origin(ask.origin) || ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() {
     return false
   }
-  let view = (core.topic)("passwords", ({ let __mbt_pairs_655_40 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(settings::workspace_of(station)))]; collections::ordered_map_from_array(__mbt_pairs_655_40) })).get().value
+  let view = (core.topic)("passwords", ({ let __mbt_pairs_655_40 : Array[(String, codec::Json)] = [("workspace", settings::str(settings::workspace_of(station)))]; collections::ordered_map_from_array(__mbt_pairs_655_40) })).get().value
   settings::flag(view, "enabled") && settings::flag(view, "connected")
 }
 
@@ -811,13 +811,13 @@ fn signin_bitwarden(core : settings::Core, station : String, session : String, a
   signin_stop(ask.id)
   signin_steps.put(ask.id, "bitwarden")
   let turn = signin_bitwarden_turn(ask.id)
-  let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(settings::workspace_of(station))), ("station", settings::str(station)), ("session", settings::str(session)), ("id", settings::str(ask.id)), ("site", settings::str(ask.origin)), ("keep", (if signin_keep.get(ask.id).unwrap_or(true) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]
+  let params : Array[(String, codec::Json)] = [("workspace", settings::str(settings::workspace_of(station))), ("station", settings::str(station)), ("session", settings::str(session)), ("id", settings::str(ask.id)), ("site", settings::str(ask.origin)), ("keep", (if signin_keep.get(ask.id).unwrap_or(true) { codec::Json::True } else { codec::Json::False }))]
   if manual {
-    params.push(("manual", mbt_compat::MbtJson::True))
+    params.push(("manual", codec::Json::True))
   }
   if item != "" {
     params.push(("itemId", settings::str(item)))
-    params.push(("confirmed", mbt_compat::MbtJson::True))
+    params.push(("confirmed", codec::Json::True))
     params.push(("account", settings::str(account)))
     params.push(("expect", settings::str(expect)))
   }
@@ -1000,24 +1000,24 @@ fn signin_send(core : settings::Core, station : String, ask : sfbase::SignInAsk,
       return
     }
   }
-  let login : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let login : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if username != "" {
-    login.set("username", mbt_compat::MbtJson::String(username))
+    login.set("username", codec::Json::String(username))
   }
   if password != "" {
-    login.set("password", mbt_compat::MbtJson::String(password))
+    login.set("password", codec::Json::String(password))
   }
   if code != "" {
-    login.set("code", mbt_compat::MbtJson::String(code))
+    login.set("code", codec::Json::String(code))
   }
   signin_stop(ask.id)
   signin_steps.put(ask.id, "sending")
   // (the login an object: the core's doing keeps no copy of it)
-  let fields : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(ask.id)), ("login", mbt_compat::MbtJson::Object(login)), ("keep", (if signin_keep.get(ask.id).unwrap_or(true) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+  let fields : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(ask.id)), ("login", codec::Json::Object(login)), ("keep", (if signin_keep.get(ask.id).unwrap_or(true) { codec::Json::True } else { codec::Json::False }))])
   if manual_op {
-    fields.set("origin", mbt_compat::MbtJson::String(ask.origin))
+    fields.set("origin", codec::Json::String(ask.origin))
   }
-  let params : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(fields)
+  let params : codec::Json = codec::Json::Object(fields)
   (core.call)("signin.fill", params, fn(r) {
     match r {
       Ok(_) => signin_steps.remove(ask.id, loc="src/sfpages/signin_card.mbt:872:16-872:43@stillfail")
@@ -1032,7 +1032,7 @@ fn signin_self(core : settings::Core, station : String, ask : sfbase::SignInAsk,
   if !done {
     (core.open_screen)(station, ask.screen)
   }
-  (core.call)("signin.self", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(ask.id)), ("done", (if done { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])), fn(r) {
+  (core.call)("signin.self", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(ask.id)), ("done", (if done { codec::Json::True } else { codec::Json::False }))])), fn(r) {
     match r {
       Err(e) => (core.say)(sf::t("android-misc.signin.failed", args=[("why", settings::error_text(e))]))
       Ok(_) => ()
@@ -1050,7 +1050,7 @@ fn signin_deny(core : settings::Core, station : String, ask : sfbase::SignInAsk)
   signin_stop(ask.id)
   signin_bitwarden_used.remove(ask.id, loc="src/sfpages/signin_card.mbt:900:3-900:39@stillfail")
   signin_steps.put(ask.id, "denying")
-  (core.call)("signin.deny", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(ask.id))])), fn(r) {
+  (core.call)("signin.deny", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(ask.id))])), fn(r) {
     match r {
       Ok(_) => ()
       Err(e) => {

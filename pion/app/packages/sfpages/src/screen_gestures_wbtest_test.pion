@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "ui"
@@ -232,7 +232,7 @@ test "长按右键 on: called off or made only looking while held, nothing sent 
   let from = r.inputs().length()
   r.t.press_at(px, py)
   r.t.run_for(screen_hold_ms + 50.0)
-  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
   { if r.ui().grab.untracked().0 { panic("only looking, still lifted") } }
   r.t.run_for(screen_menu_hold_ms)
   r.t.release(px, py)
@@ -426,7 +426,7 @@ test "长按右键 is kept on this device: chosen, the core told screenHoldMenu 
   { let p = collections::arr_last(r.told("prefs.set")); if settings::text(p, "screenHoldMenu") != "on" { panic("not told on") } }
   r.tap_label(tr("web-pages.screen.holdMenu"))
   r.t.draw()
-  { let p = collections::arr_last(r.told("prefs.set")); if !(settings::field(p, "screenHoldMenu") is Some(mbt_compat::MbtJson::Null)) { panic("not told off") } }
+  { let p = collections::arr_last(r.told("prefs.set")); if !(settings::field(p, "screenHoldMenu") is Some(codec::Json::Null)) { panic("not told off") } }
   shut(r)
   { if r.t.find(tr("web-pages.screen.quick")) is Some(_) { shut(r) } }
   screen_done(r.t)
@@ -440,7 +440,7 @@ test "长按右键 is kept on this device: chosen, the core told screenHoldMenu 
 ///|
 test "only looking, 手势说明 says what moves the picture here alone: the zoom and the map, nothing that drives it" {
   let r = screen_rig()
-  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
   r.config()
   r.frame(1000.0)
   r.t.run_for(screen_double_tap_ms)

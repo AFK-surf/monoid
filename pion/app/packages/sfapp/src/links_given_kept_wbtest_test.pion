@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sfbase"
@@ -68,7 +68,7 @@ test "kept as a host keeps it: an invitation's link, what it leads to, then join
 ///|
 test "kept as a host keeps it: an invitation that cannot be used, why" {
   let calls : Array[Made] = []
-  let t = links_core(calls, "home", invitation=Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("gone")), ("message", mbt_compat::MbtJson::String("邀请已过期"))]))), as_host=true)
+  let t = links_core(calls, "home", invitation=Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("gone")), ("message", codec::Json::String("邀请已过期"))]))), as_host=true)
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/invite#tok2\"}")
   t.frame()
   t.run_for(ui::move_most_ms)

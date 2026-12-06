@@ -1,12 +1,12 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
 import "ui"
 import "view"
 
-fn hub_params(ws : String, id : String, fields : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
+fn hub_params(ws : String, id : String, fields : Array[(String, codec::Json)]) -> codec::Json {
   let args = [("workspace", settings::str(ws)), ("id", settings::str(id))]
   args.extend(fields)
   settings::obj(args)
@@ -14,7 +14,7 @@ fn hub_params(ws : String, id : String, fields : Array[(String, mbt_compat::MbtJ
 
 fn hub_choice_stations(core : settings::Core, here : settings::Here, online : Bool) -> Array[(String, String)] {
   let all = match settings::stations_of(core, here).value {
-    Some(mbt_compat::MbtJson::Array(rows)) => rows
+    Some(codec::Json::Array(rows)) => rows
     _ => []
   }
   let out : Array[(String, String)] = []
@@ -28,7 +28,7 @@ fn hub_choice_stations(core : settings::Core, here : settings::Here, online : Bo
   out
 }
 
-fn hub_connect_head(h : view::View, core : settings::Core, cv : () -> Option[mbt_compat::MbtJson], stint : () -> Int) -> Unit {
+fn hub_connect_head(h : view::View, core : settings::Core, cv : () -> Option[codec::Json], stint : () -> Int) -> Unit {
   sf::own_head_node(h, fn(m, side) { cd_avatar_node(m, core, cv, side, stint) }, fn() { settings::text(cv(), "name") },
     lines=fn() { [settings::text(cv(), "placeText"), "Monoid Hub"] },
     state=fn(st) {
@@ -40,7 +40,7 @@ fn hub_action_button(parent : view::View, title : String, go : () -> Unit) -> Un
   sf::button_node(parent, fn() { title }, go) |> ignore
 }
 
-fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[mbt_compat::MbtJson], on_back : () -> Unit) -> Unit {
+fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[codec::Json], on_back : () -> Unit) -> Unit {
   let current = fn() { settings::field(item(), "connect") }
   let pending = fn() { settings::flag(current(), "hubTransferPending") }
   b.pick(fn() {
@@ -53,7 +53,7 @@ fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> set
         g.pick(pending, fn(p, resume) {
           let ws = fn() { here().workspace }
           let cid = fn() { settings::text(current(), "id") }
-          let start = fn(title : String, lead : String, operation : String, extra : Array[(String, mbt_compat::MbtJson)], navigate : Bool) {
+          let start = fn(title : String, lead : String, operation : String, extra : Array[(String, codec::Json)], navigate : Bool) {
             let params = [("station", settings::str(station))]
             params.extend(extra)
             hub_action_dialog(core, title, lead, operation, fn() {
@@ -87,11 +87,11 @@ fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> set
   })
 }
 
-fn hub_connect_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[mbt_compat::MbtJson], on_back : () -> Unit) -> Unit {
+fn hub_connect_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json], on_back : () -> Unit) -> Unit {
   let cv = fn() { settings::field(item(), "connect") }
   let id = fn() { settings::text(cv(), "id") }
-  let revision = fn() { settings::field(item(), "revision").unwrap_or(mbt_compat::MbtJson::Null) }
-  let act = fn(op : String, config : mbt_compat::MbtJson, message : String) {
+  let revision = fn() { settings::field(item(), "revision").unwrap_or(codec::Json::Null) }
+  let act = fn(op : String, config : codec::Json, message : String) {
     let params = hub_params(here().workspace, id(), [("revision", revision()), ("config", config)])
     (core.call)(op, params, fn(r) {
       match r { Ok(_) => { if message != "" { (core.say)(message) } }; Err(e) => (core.say)(settings::error_text(e)) }
@@ -123,8 +123,8 @@ fn hub_connect_node(b : view::View, core : settings::Core, here : () -> settings
         act("connect.hubUpsert", settings::obj([("enabled", hub_bool(on))]), "")
       })
       sf::link_row_node(admin, fn() { sf::t("web-pages.connect.hub.edit") }, fn() { hub_edit_dialog(core, here(), item()) })
-      sf::link_row_node(admin, fn() { sf::t("web-pages.connect.hub.verify") }, fn() { act("connect.hubVerify", mbt_compat::MbtJson::Null, sf::t("web-pages.connect.hub.verified")) })
-      sf::link_row_node(admin, fn() { sf::t("web-pages.connect.reconnect") }, fn() { act("connect.hubReconnect", mbt_compat::MbtJson::Null, sf::t("web-pages.connect.reconnected")) })
+      sf::link_row_node(admin, fn() { sf::t("web-pages.connect.hub.verify") }, fn() { act("connect.hubVerify", codec::Json::Null, sf::t("web-pages.connect.hub.verified")) })
+      sf::link_row_node(admin, fn() { sf::t("web-pages.connect.reconnect") }, fn() { act("connect.hubReconnect", codec::Json::Null, sf::t("web-pages.connect.reconnected")) })
       sf::link_row_node(admin, fn() { sf::t("web-pages.connect.hub.moveOut") }, fn() {
         hub_move_out_dialog(core, here(), id(), revision(), on_back)
       })
@@ -138,8 +138,8 @@ fn hub_connect_node(b : view::View, core : settings::Core, here : () -> settings
 }
 
 fn hub_action_dialog(
-  core : settings::Core, title : String, lead : String, op : String, params : () -> mbt_compat::MbtJson,
-  valid : () -> Bool, fields : (view::View) -> Unit, done : (mbt_compat::MbtJson) -> Unit,
+  core : settings::Core, title : String, lead : String, op : String, params : () -> codec::Json,
+  valid : () -> Bool, fields : (view::View) -> Unit, done : (codec::Json) -> Unit,
 ) -> Unit {
   let busy = signals::signal(false)
   let error = signals::signal("")
@@ -165,7 +165,7 @@ fn hub_action_dialog(
   })
 }
 
-fn hub_move_out_dialog(core : settings::Core, here : settings::Here, id : String, revision : mbt_compat::MbtJson, on_back : () -> Unit) -> Unit {
+fn hub_move_out_dialog(core : settings::Core, here : settings::Here, id : String, revision : codec::Json, on_back : () -> Unit) -> Unit {
   let picked = signals::signal("")
   let choices = fn() { hub_choice_stations(core, here, true) }
   hub_action_dialog(core, sf::t("web-pages.connect.hub.moveOut"), sf::t("web-pages.connect.hub.moveOutLead"), "connect.hubMoveOut", fn() {
@@ -203,15 +203,15 @@ fn hub_routing_body(v : view::View, core : settings::Core, here : settings::Here
   })
 }
 
-fn hub_bool(on : Bool) -> mbt_compat::MbtJson {
-  if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }
+fn hub_bool(on : Bool) -> codec::Json {
+  if on { codec::Json::True } else { codec::Json::False }
 }
 
-fn hub_routing_fields(auto : Bool, picked : Array[String]) -> Array[(String, mbt_compat::MbtJson)] {
-  [("autoStation", hub_bool(auto)), ("allowlist", mbt_compat::MbtJson::Array(collections::arr_map(picked, settings::str)))]
+fn hub_routing_fields(auto : Bool, picked : Array[String]) -> Array[(String, codec::Json)] {
+  [("autoStation", hub_bool(auto)), ("allowlist", codec::Json::Array(collections::arr_map(picked, settings::str)))]
 }
 
-fn hub_routing_dialog(core : settings::Core, here : settings::Here, item : Option[mbt_compat::MbtJson], id : String, revision : mbt_compat::MbtJson) -> Unit {
+fn hub_routing_dialog(core : settings::Core, here : settings::Here, item : Option[codec::Json], id : String, revision : codec::Json) -> Unit {
   let auto = signals::signal(settings::flag(item, "autoStation"))
   let picked = signals::signal(settings::strings(item, "allowlist"))
   hub_action_dialog(core, sf::t("common.save"), sf::t("web-pages.connect.hub.allowlist"), "connect.hubUpsert", fn() {

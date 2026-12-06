@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sfapp"
 import "sfapptest"
@@ -37,7 +37,7 @@ test "the stations' newer releases, in a wide window and a phone's: their key sa
     ignore(read())
     t.frame()
     let listed = settings::items(read(), "items")
-    { let __mbt_aa_1 = listed.length() > 0; let __mbt_aa_2 : String = "\{at}: \{match (read()) { Some(__mbt_dbg_o_0) => repr_some(mbt_compat::mbt_json_debug(__mbt_dbg_o_0)), None => "None" }}"; if !(__mbt_aa_1) { panic("assertion failed at station_updates_test.mbt:26: " + __mbt_aa_2) } }
+    { let __mbt_aa_1 = listed.length() > 0; let __mbt_aa_2 : String = "\{at}: \{match (read()) { Some(__mbt_dbg_o_0) => repr_some(__mbt_dbg_o_0.stringify()), None => "None" }}"; if !(__mbt_aa_1) { panic("assertion failed at station_updates_test.mbt:26: " + __mbt_aa_2) } }
     // (those to press: one under way is not counted)
     let waiting = collections::arr_filter(listed, fn(s) { settings::text(Some(s), "state") != "updating" }).length()
     let label = "\{waiting} 台 station 有新版本"
@@ -132,11 +132,11 @@ test "全部更新 updates every updatable station at once, skips those already 
     sfapp::new_run()
     let base = sffixture::fixture("home-station-updates")
     let calls : Array[sfapptest::Made] = []
-    let in_flight : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+    let in_flight : signals::Signal[Array[codec::Json]] = signals::signal([])
     let src : sfbase::Source = { let __mbt_su_b_43 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "doing" {
         let cur = in_flight.get()
-        sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array(cur))]))), error: Option::None, version: cur.length() }
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array(cur))]))), error: Option::None, version: cur.length() }
       } else {
         (base.topic_read)(name, params)
       }
@@ -144,7 +144,7 @@ test "全部更新 updates every updatable station at once, skips those already 
       calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
       if name == "software.update" {
         let next = in_flight.get().copy()
-        next.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("params", params), ("stage", mbt_compat::MbtJson::String("running"))])))
+        next.push(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params), ("stage", codec::Json::String("running"))])))
         in_flight.set(next)
       } else {
         (base.call)(name, params, done)
@@ -186,19 +186,19 @@ test "combined app and station dialog updates stations first, preserves barrier 
   sfapp::new_run()
   let base = sffixture::fixture("station-updates-app")
   let calls : Array[sfapptest::Made] = []
-  let in_flight : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+  let in_flight : signals::Signal[Array[codec::Json]] = signals::signal([])
   let remove_in_flight = fn(station : String) {
     in_flight.set(collections::arr_filter(in_flight.get(), fn(d) { settings::text(settings::field(Some(d), "params"), "station") != station }))
   }
   let src : sfbase::Source = { let __mbt_su_b_58 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "doing" {
       let cur = in_flight.get()
-      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array(cur))]))), error: Option::None, version: cur.length() }
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array(cur))]))), error: Option::None, version: cur.length() }
     } else {
       (base.topic_read)(name, params)
     }
   }, topic_key: __mbt_su_b_58.topic_key, topic_keyed: __mbt_su_b_58.topic_keyed, topic_scope: __mbt_su_b_58.topic_scope, topic_alive: __mbt_su_b_58.topic_alive, topic_lease_own: __mbt_su_b_58.topic_lease_own, waits: __mbt_su_b_58.waits, generation: __mbt_su_b_58.generation, call: fn(name, params, done) {
-    let wrapped = fn(r : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) {
+    let wrapped = fn(r : Result[codec::Json, codec::Json]) {
       if name == "software.update" {
         remove_in_flight(settings::text(Some(params), "station"))
       }
@@ -207,7 +207,7 @@ test "combined app and station dialog updates stations first, preserves barrier 
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: wrapped })
     if name == "software.update" {
       let next = in_flight.get().copy()
-      next.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("params", params), ("stage", mbt_compat::MbtJson::String("running"))])))
+      next.push(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params), ("stage", codec::Json::String("running"))])))
       in_flight.set(next)
     } else {
       (base.call)(name, params, done)
@@ -230,7 +230,7 @@ test "combined app and station dialog updates stations first, preserves barrier 
   { let __mbt_aa_66 = collections::opt_unwrap(t.query(.Button, label="全部更新")).disabled; if !(__mbt_aa_66) { panic("assertion failed at station_updates_test.mbt:224: expected true") } }
   { let __mbt_aa_67 = collections::opt_unwrap(t.query(.Button, label="重启更新")).disabled; if !(__mbt_aa_67) { panic("assertion failed at station_updates_test.mbt:225: expected true") } }
   // (P1 #2: S2 fails and leaves in_flight while S1 is still in flight — button must stay disabled)
-  (asked[1].done)(Err(mbt_compat::MbtJson::String("timeout")))
+  (asked[1].done)(Err(codec::Json::String("timeout")))
   t.frame()
   { let __mbt_aa_68 = !t.update_asked().contains("apply"); let __mbt_aa_69 : String = "\{repr_array(collections::arr_map(t.update_asked(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_68) { panic("assertion failed at station_updates_test.mbt:229: " + __mbt_aa_69) } }
   { let __mbt_aa_70 = collections::opt_unwrap(t.query(.Button, label="全部更新")).disabled; if !(__mbt_aa_70) { panic("assertion failed at station_updates_test.mbt:230: expected true") } }
@@ -249,7 +249,7 @@ test "combined app and station dialog updates stations first, preserves barrier 
   { let __mbt_aa_78 = collections::opt_unwrap(t.query(.Button, label="全部更新")).disabled; if !(__mbt_aa_78) { panic("assertion failed at station_updates_test.mbt:243: expected true") } }
   { let __mbt_aa_79 = collections::opt_unwrap(t.query(.Button, label="重启更新")).disabled; if !(__mbt_aa_79) { panic("assertion failed at station_updates_test.mbt:244: expected true") } }
   // (S1 settles — all station updates are now done, so app update fires once)
-  (asked[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  (asked[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.frame()
   { let __mbt_aa_80 = t.update_asked().contains("apply"); let __mbt_aa_81 : String = "\{repr_array(collections::arr_map(t.update_asked(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_80) { panic("assertion failed at station_updates_test.mbt:248: " + __mbt_aa_81) } }
 }
@@ -259,19 +259,19 @@ test "全部更新 waits for station updates already started from individual row
   sfapp::new_run()
   let base = sffixture::fixture("station-updates-app")
   let calls : Array[sfapptest::Made] = []
-  let in_flight : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+  let in_flight : signals::Signal[Array[codec::Json]] = signals::signal([])
   let remove_in_flight = fn(station : String) {
     in_flight.set(collections::arr_filter(in_flight.get(), fn(d) { settings::text(settings::field(Some(d), "params"), "station") != station }))
   }
   let src : sfbase::Source = { let __mbt_su_b_82 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "doing" {
       let cur = in_flight.get()
-      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array(cur))]))), error: Option::None, version: cur.length() }
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array(cur))]))), error: Option::None, version: cur.length() }
     } else {
       (base.topic_read)(name, params)
     }
   }, topic_key: __mbt_su_b_82.topic_key, topic_keyed: __mbt_su_b_82.topic_keyed, topic_scope: __mbt_su_b_82.topic_scope, topic_alive: __mbt_su_b_82.topic_alive, topic_lease_own: __mbt_su_b_82.topic_lease_own, waits: __mbt_su_b_82.waits, generation: __mbt_su_b_82.generation, call: fn(name, params, done) {
-    let wrapped = fn(r : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) {
+    let wrapped = fn(r : Result[codec::Json, codec::Json]) {
       if name == "software.update" {
         remove_in_flight(settings::text(Some(params), "station"))
       }
@@ -280,7 +280,7 @@ test "全部更新 waits for station updates already started from individual row
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: wrapped })
     if name == "software.update" {
       let next = in_flight.get().copy()
-      next.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("params", params), ("stage", mbt_compat::MbtJson::String("running"))])))
+      next.push(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params), ("stage", codec::Json::String("running"))])))
       in_flight.set(next)
     } else {
       (base.call)(name, params, done)
@@ -302,10 +302,10 @@ test "全部更新 waits for station updates already started from individual row
   t.frame()
   { let __mbt_aa_85 = !t.update_asked().contains("apply"); let __mbt_aa_86 : String = "\{repr_array(collections::arr_map(t.update_asked(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_85) { panic("assertion failed at station_updates_test.mbt:301: " + __mbt_aa_86) } }
   { let __mbt_aa_87 = collections::opt_unwrap(t.query(.Button, label="全部更新")).disabled; if !(__mbt_aa_87) { panic("assertion failed at station_updates_test.mbt:302: expected true") } }
-  (asked[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  (asked[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.frame()
   { let __mbt_aa_88 = !t.update_asked().contains("apply"); let __mbt_aa_89 : String = "\{repr_array(collections::arr_map(t.update_asked(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_88) { panic("assertion failed at station_updates_test.mbt:305: " + __mbt_aa_89) } }
-  (asked[1].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  (asked[1].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.frame()
   { let __mbt_aa_90 = t.update_asked().contains("apply"); let __mbt_aa_91 : String = "\{repr_array(collections::arr_map(t.update_asked(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_90) { panic("assertion failed at station_updates_test.mbt:308: " + __mbt_aa_91) } }
 }

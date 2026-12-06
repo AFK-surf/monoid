@@ -149,6 +149,9 @@ struct ChatPut {
 /// and notifies `tell_row` only when an unarchived row actually changed in SQLite.
 fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
   self.rows_told_chat_writes += put.chat_writes.to_int64()
+  if put.archived && (put.changed || put.chat_writes > 0) {
+    self.rows_told_archived_touched = true
+  }
   if put.changed && !put.archived {
     self.tell_row(put.id, put.before, Some(put.after))
   }
@@ -170,6 +173,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told.clear()
   self.rows_told_at.clear()
   self.rows_told_untracked = false
+  self.rows_told_archived_touched = false
   self.rows_told_chat_writes = 0L
   self.rows_told_chat_gen = match self.chat_gen_of {
     Some(f) => f()
@@ -210,6 +214,7 @@ fn StationEvents::tell_rows_gone(self : StationEvents, b : sql::Burst, cond : St
 fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let gen_before = self.rows_told_chat_gen
   let untracked = self.rows_told_untracked
+  let archived_touched = self.rows_told_archived_touched
   let tracked_writes = self.rows_told_chat_writes
   let gen_after = match self.chat_gen_of {
     Some(f) => f()
@@ -224,6 +229,8 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   if !untracked && gen_before >= 0L && observed_writes > 0L && observed_writes == tracked_writes {
     let scb = self.on_search_rows_committed
     scb(self.station, rows, gen_before, gen_after)
+    let ocb = self.on_opened_rows_committed
+    ocb(self.station, rows, gen_before, gen_after, archived_touched)
   }
   if rows.length() == 0 {
     return

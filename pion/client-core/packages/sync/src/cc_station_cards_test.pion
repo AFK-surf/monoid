@@ -376,3 +376,69 @@ test "hub: the workspace's Hub on its own row, null with no Hub, its figures as 
   core.way_samplers_again()
   scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_none(), "not sampled once nothing shows it")
 }
+
+test "hub: real HubClientPool sampler ticks rates only while shown, preserves same-moment reading, and drops on EOF/safe mode" {
+  let h = FakeHub::new(workspace=OPS_WS)
+  let st = HeldStation::new()
+  let core = mlc_core(h.rt, st)
+  core.set_hub_connector_pool(Some(h.pool), fn() {})
+  // Nothing samples the Hub link while no subscription shows it.
+  scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_none(), "no Hub sampler before subscribe")
+  scd_must(h.pool.watchers.get("hub-row:" + OPS_WS).is_none(), "no pool watcher before subscribe")
+
+  // Bring the Hub link up with one online station.
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.rt.advance(40)
+  h.handshake()
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + OPS_WS + "\",\"workspace\":\"" + OPS_WS + "\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  // Subscribe to `hub`: initial reading shows host, online, routedStationIds, rtt, path.
+  let first = scd_hub_sub(core, 10)
+  scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_some(), "sampler starts on subscribe")
+  scd_must(h.pool.watchers.get("hub-row:" + OPS_WS).is_some(), "pool watcher registered while shown")
+  scd_must(first.contains("\"host\":\"hub.example.com\"") && first.contains("\"online\":true") &&
+    first.contains("\"reconnecting\":false") && first.contains("\"routedStations\":1") &&
+    first.contains("\"routedStationIds\":[\"" + OPS_WS + "/station\"]") &&
+    first.contains("\"path\":\"Hub hub.example.com\"") &&
+    first.contains("\"connectorsAvailable\":false") && first.contains("\"connectsCount\":0"),
+    "initial live Hub sample: " + first)
+
+  // A presence re-sample at the exact same timestamp keeps the last reading without spurious rate samples.
+  let samples_before = match core.hub_connects.hub_samples.get(OPS_WS) { Some(xs) => xs.length(); None => 0 }
+  core.hub_sample(OPS_WS)
+  let samples_same_ms = match core.hub_connects.hub_samples.get(OPS_WS) { Some(xs) => xs.length(); None => 0 }
+  scd_must(samples_same_ms == samples_before, "same-moment re-sample adds no rate sample")
+
+  // Deliver payload bytes over the Hub link and advance by NET_EVERY_MS -> real sampler computes rxBps & rttHistory.
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(4096)))
+  h.rt.advance(NET_EVERY_MS)
+  let after_tick = scd_hub_sub(core, 11)
+  scd_must(after_tick.contains("KB/s\"") || after_tick.contains("B/s\""), "real sampler computes down rate: " + after_tick)
+  scd_must(after_tick.contains("\"rttHistory\":["), "real sampler keeps rttHistory: " + after_tick)
+
+  // Hub WebSocket drops -> transitions immediately via watcher to reconnecting with no net figures.
+  let gone = h.receive
+  h.receive = 0L
+  h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  h.drain()
+  let after_eof = scd_hub_sub(core, 12)
+  scd_must(after_eof.contains("\"online\":false") && after_eof.contains("\"reconnecting\":true") &&
+    after_eof.contains("\"routedStations\":0") && !after_eof.contains("\"rtt\""),
+    "EOF updates Hub row to reconnecting: " + after_eof)
+
+  // Removing workspace from Hub routes (safe mode) returns null immediately.
+  h.pool.configure(Map::new())
+  core.hub_sample(OPS_WS)
+  let no_hub = scd_hub_sub(core, 13)
+  scd_must(no_hub.contains("\"value\":null"), "unrouted/safe mode clears Hub row to null: " + no_hub)
+
+  // Unsubscribe stops sampling and removes the pool watcher.
+  for id in [10, 11, 12, 13] {
+    let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  }
+  core.way_samplers_again()
+  scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_none(), "sampler cleared on unsubscribe")
+  scd_must(h.pool.watchers.get("hub-row:" + OPS_WS).is_none(), "pool watcher removed on unsubscribe")
+  h.stop()
+}

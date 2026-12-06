@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "ui"
 
@@ -13,7 +13,7 @@ import "ui"
 fn keys_hold_rig(fps : Double) -> ScreenRig {
   let r = screen_rig()
   r.t.set_frame_period(1000.0 / fps)
-  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
   r.config()
   r.frame(1000.0)
   r.tap_label(tr("android-misc.screen.keyboard"))
@@ -174,7 +174,7 @@ test "an arrow held stops at once as the view stops driving (只看), and as its
   // held again, then only looking: nothing more
   r.t.press_at(x, y)
   r.t.run_for(100.0)
-  r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+  r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
   r.t.draw()
   let after = r.inputs().length()
   r.t.run_for(1000.0)

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -27,7 +27,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
   let stint = match stint { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
 
   let ws = fn() { here().workspace }
-  let topic = fn() { (core.topic)("lock", ({ let __mbt_pairs_27_43 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_27_43) })).get() }
+  let topic = fn() { (core.topic)("lock", ({ let __mbt_pairs_27_43 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_27_43) })).get() }
   let lock = fn() { topic().value }
   // (the viewer's own devices and the other members, each by its key and where it stands: one computed each for what
   // their blocks read)
@@ -94,7 +94,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "waiting" =>
       // (read the first time: the page as it is while the lock is off, the commonest, in its bones)
       sf::waiting_node(b, fn(s) {
-        lock_off_node(s, core.quiet(), ws, fn() { Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("available", mbt_compat::MbtJson::True)]))) })
+        lock_off_node(s, core.quiet(), ws, fn() { Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True)]))) })
         signing_node(s)
       }, error=fn() {
         match topic().error {
@@ -167,7 +167,7 @@ fn own_step_node(b : view::View, core : settings::Core, here : () -> settings::H
 /// person alone, to another owner who and the way out (`rootText`), to that person the button that turns it on again as
 /// it was (`onAgainText`: `lock.open`, with nothing to choose, so no page of its own), at the card's foot, concentric
 /// with it.
-fn lock_off_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn lock_off_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(parent, fn(k) {
     sf::status_banner_line_node(k, fn() { false }, fn() { sf::t("web-pages.security.off") }, loc="src/sfpages/security.mbt:196:5-196:93@stillfail")
     sf::icon_points_node(k, fn(p) {
@@ -234,7 +234,7 @@ fn signing_node(parent : view::View) -> Unit {
 ///|
 /// On (On): its state with how many sign and what it protects (a line of its own under it), what that means, and
 /// where this device does not sign, why.
-fn lock_on_node(parent : view::View, lock : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn lock_on_node(parent : view::View, lock : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(parent, fn(k) {
     sf::status_banner_line_node(k, fn() { true }, fn() { sf::t("web-pages.security.on") }, loc="src/sfpages/security.mbt:273:5-273:91@stillfail")
     sf::words_node(k, fn() {
@@ -256,7 +256,7 @@ fn lock_on_node(parent : view::View, lock : () -> Option[mbt_compat::MbtJson]) -
 ///|
 /// This device's own pairing, where it waits or was let in without signing: what is so, then the steps (the waiting
 /// page's: lock_wait_node's pair_steps_node), last on the card, in its foot corner.
-fn pair_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn pair_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() {
       sf::t(if settings::flag(settings::field(lock(), "me"), "unsigned") {
@@ -283,7 +283,7 @@ fn pair_node(parent : view::View, core : settings::Core, ws : () -> String, lock
 /// Let in by its person's own lock that does not say this device's signer (the core's `me.confirmText`): 将此设备设为
 /// 受信任设备, why in the core's words (`me.stateText`), and 验证 (`lock.confirmSigner`, the person asked once) last on
 /// the card, in its foot corner, concentric with it, a ring on it while that goes; no approval (none would help).
-fn confirm_signer_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn confirm_signer_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
   let me = fn() { settings::field(lock(), "me") }
   let label = fn() { settings::text(me(), "confirmText") }
   sf::page_card_node(parent, fn(k) {
@@ -305,7 +305,7 @@ fn confirm_signer_node(parent : view::View, core : settings::Core, ws : () -> St
 ///|
 /// A web page left out that nobody can approve here (the core's `me.needsAppText`): in the pair's place, 请先安装客户端
 /// and the core's words, with no button that asks (nobody could answer it).
-fn needs_app_node(parent : view::View, lock : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn needs_app_node(parent : view::View, lock : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() { sf::t("web-pages.security.needsAppTitle") }, fn() { sec_state_lines }, loc="src/sfpages/security.mbt:368:5-368:100@stillfail") |> ignore
     sf::words_node(k, fn() { settings::text(settings::field(lock(), "me"), "needsAppText") }, fn() { sec_said }, loc="src/sfpages/security.mbt:369:5-369:93@stillfail") |> ignore
@@ -316,7 +316,7 @@ fn needs_app_node(parent : view::View, lock : () -> Option[mbt_compat::MbtJson])
 /// Made its person's only trusted device (`lock.restartOwn`) while the workspace binds the lock of before (the core's
 /// `me.reboundText`): in the pair's place, 等待批准 and whom to ask to take them out and add them again, with no button
 /// (no approval lets it in till then).
-fn rebound_node(parent : view::View, lock : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn rebound_node(parent : view::View, lock : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() { sf::t("web-pages.security.waitingTitle") }, fn() { sec_state_lines }, loc="src/sfpages/security.mbt:379:5-379:99@stillfail") |> ignore
     sf::words_node(k, fn() { settings::text(settings::field(lock(), "me"), "reboundText") }, fn() { sec_said }, loc="src/sfpages/security.mbt:380:5-380:92@stillfail") |> ignore
@@ -327,7 +327,7 @@ fn rebound_node(parent : view::View, lock : () -> Option[mbt_compat::MbtJson]) -
 /// Its person's own lock begun anew on another device (the core's `me.forgetText`): in the pair's place, what happened
 /// (`replacedTitleText`), what that means (`replacedNoteText`), and 是我做的，继续 (`lock.forgetOwn`) last on the card,
 /// in its foot corner, concentric with it, a ring on it while that goes; after it, the pair's steps ask to join.
-fn replaced_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn replaced_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
   let me = fn() { settings::field(lock(), "me") }
   let label = fn() { settings::text(me(), "forgetText") }
   sf::page_card_node(parent, fn(k) {
@@ -351,9 +351,9 @@ fn replaced_node(parent : view::View, core : settings::Core, ws : () -> String, 
 /// blocks (`out`, after what is there): its title a heading, then each line it waits for a block of its own by where it
 /// stands (the core's lines have no ids: six at most and how many more), a row a piece of the section's card; none while
 /// there is none. (It finishes by itself, asking nobody: client/core-ts AGENTS.md, so no button of the person's ask.)
-fn upgrade_keys(l : Option[mbt_compat::MbtJson], out : Array[String]) -> Unit {
+fn upgrade_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   let u = settings::field(l, "upgrade")
-  guard u is Some(mbt_compat::MbtJson::Object(_)) else { return }
+  guard u is Some(codec::Json::Object(_)) else { return }
   out.push("upgrade")
   for i, _ in settings::items(u, "lines") {
     out.push(upgrade_key + i.to_string())
@@ -366,17 +366,17 @@ fn upgrade_keys(l : Option[mbt_compat::MbtJson], out : Array[String]) -> Unit {
 
 ///|
 /// How many pieces the upgrade's card is made of: its lines.
-fn upgrade_pieces(u : Option[mbt_compat::MbtJson]) -> Int {
+fn upgrade_pieces(u : Option[codec::Json]) -> Int {
   settings::items(u, "lines").length()
 }
 
 ///|
 /// The upgrade's line `i` as `lock` says it now, a piece of the section's card (which by where it stands among the card's
 /// pieces now), as a change not in effect is (pending_node).
-fn upgrade_line_node(parent : view::View, core : settings::Core, lock : () -> Option[mbt_compat::MbtJson], i : Int) -> Unit {
+fn upgrade_line_node(parent : view::View, core : settings::Core, lock : () -> Option[codec::Json], i : Int) -> Unit {
   // (where it stands and what it says, as the core says them; gone, as they last were, while its block makes its way
   // out)
-  let last : signals::Ref[(sf::CardPiece, Option[mbt_compat::MbtJson])] = signals::ref_new((sf::CardPiece::CardWhole, Option::None))
+  let last : signals::Ref[(sf::CardPiece, Option[codec::Json])] = signals::ref_new((sf::CardPiece::CardWhole, Option::None))
   let now = fn() {
     let u = settings::field(lock(), "upgrade")
     let lines = settings::items(u, "lines")
@@ -396,7 +396,7 @@ fn upgrade_line_node(parent : view::View, core : settings::Core, lock : () -> Op
 /// a station's, under it, 更新 where the core says this person may update it from here (as the station's own page offers
 /// its update: `software.update` of its own software, `upgrade_update`), a ring while that is asked, and, once its
 /// update is under way, how much of it is in as its own page draws it (station_node's `software_end_node`).
-fn sec_upgrade_line_node(parent : view::View, core : settings::Core, lv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn sec_upgrade_line_node(parent : view::View, core : settings::Core, lv : () -> Option[codec::Json]) -> Unit {
   let station = fn() { settings::text(lv(), "station") }
   let sending : signals::Signal[Bool] = signals::signal(false)
   let updating = fn() { settings::flag(lv(), "updating") }
@@ -405,7 +405,7 @@ fn sec_upgrade_line_node(parent : view::View, core : settings::Core, lv : () -> 
   }
   let percent = fn() -> Option[Double] {
     match settings::field(lv(), "percent") {
-      Some(mbt_compat::MbtJson::Number(p, _)) => Some(p / 100.0)
+      Some(codec::Json::Number(p, _)) => Some(p / 100.0)
       _ => Option::None
     }
   }
@@ -452,7 +452,7 @@ fn upgrade_update(core : settings::Core, station : String, sending : signals::Si
 /// device made that no station took yet (the core's `pending`, oldest first, of the workspace's lock and the person's
 /// own alike) a block of its own by its id, a row a piece of the section's card (a block is a row: apps/mbui/AGENTS.md),
 /// so one going leaves the others where they are; none while there are none.
-fn pending_keys(l : Option[mbt_compat::MbtJson], out : Array[String]) -> Unit {
+fn pending_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   let rows = settings::items(l, "pending")
   if rows.length() > 0 {
     out.push("pending")
@@ -469,10 +469,10 @@ fn pending_keys(l : Option[mbt_compat::MbtJson], out : Array[String]) -> Unit {
 ///|
 /// The pending change `id` as `lock` says it now, a piece of the section's card (which piece by where it stands among
 /// them now: the top, one between, the foot, the whole card), the rows 12 apart wide (sec_rows').
-fn pending_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[mbt_compat::MbtJson], id : String) -> Unit {
+fn pending_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json], id : String) -> Unit {
   // (where it stands and what it says, as the core says them; gone, as they last were, while its block makes its way
   // out)
-  let last : signals::Ref[(sf::CardPiece, Option[mbt_compat::MbtJson])] = signals::ref_new((sf::CardPiece::CardWhole, Option::None))
+  let last : signals::Ref[(sf::CardPiece, Option[codec::Json])] = signals::ref_new((sf::CardPiece::CardWhole, Option::None))
   let now = fn() {
     let rows = settings::items(lock(), "pending")
     for j, r in rows {
@@ -494,7 +494,7 @@ fn pending_node(parent : view::View, core : settings::Core, ws : () -> String, l
 /// sentence whole on as many lines as it takes, why it failed under it where the core says; a failed one's
 /// `dismissText` drops it (`lock.pendingDismiss`), on a line of its own under its words. A waiting one does nothing
 /// pressed: it is taken by itself as a station takes it.
-fn sec_pending_node(parent : view::View, core : settings::Core, ws : () -> String, pv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn sec_pending_node(parent : view::View, core : settings::Core, ws : () -> String, pv : () -> Option[codec::Json]) -> Unit {
   let id = fn() { settings::text(pv(), "id") }
   let failed = fn() { settings::text(pv(), "state") == "failed" }
   let dropping = fn() { settings::is_doing(core, ["lock.pendingDismiss"], [("workspace", ws()), ("id", id())]) }
@@ -556,7 +556,7 @@ fn mixed_brands_node(parent : view::View) -> Unit {
 ///|
 /// A list of the page's as `list` says it now, each by its key (`key`), and where each stands among them: one computed
 /// for what each of their blocks reads.
-fn sec_keyed_at(list : () -> Array[mbt_compat::MbtJson], key : (mbt_compat::MbtJson) -> String) -> () -> (Array[mbt_compat::MbtJson], collections::OrderedMap[String, Int]) {
+fn sec_keyed_at(list : () -> Array[codec::Json], key : (codec::Json) -> String) -> () -> (Array[codec::Json], collections::OrderedMap[String, Int]) {
   let c = signals::computed(fn(_) {
     let all = list()
     let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
@@ -574,10 +574,10 @@ fn sec_keyed_at(list : () -> Array[mbt_compat::MbtJson], key : (mbt_compat::MbtJ
 /// where it stands; gone, as it last was while its block makes its way out. `foot`: wide, the section's room under the
 /// card where it is its foot (card_piece_node's); `under`: what is under the piece in its block instead, by the piece it
 /// is now (the viewer's devices': that room but where the web's note keeps it, sec_web_note_node).
-fn sec_piece_node(b : view::View, at : () -> (Array[mbt_compat::MbtJson], collections::OrderedMap[String, Int]), id : String, foot? : Bool, under? : (view::View, () -> sf::CardPiece) -> Unit, make : (view::View, () -> Option[mbt_compat::MbtJson], () -> Int) -> Unit) -> Unit {
+fn sec_piece_node(b : view::View, at : () -> (Array[codec::Json], collections::OrderedMap[String, Int]), id : String, foot? : Bool, under? : (view::View, () -> sf::CardPiece) -> Unit, make : (view::View, () -> Option[codec::Json], () -> Int) -> Unit) -> Unit {
   let foot = match foot { Some(__mbt_v) => __mbt_v, None => true }
 
-  let last : signals::Ref[Option[(sf::CardPiece, mbt_compat::MbtJson, Int)]] = signals::ref_new(Option::None)
+  let last : signals::Ref[Option[(sf::CardPiece, codec::Json, Int)]] = signals::ref_new(Option::None)
   let now = fn() {
     let (all, places) = at()
     match collections::ordered_map_get_mapkey(places, id) {
@@ -602,16 +602,16 @@ fn sec_piece_node(b : view::View, at : () -> (Array[mbt_compat::MbtJson], collec
 ///|
 /// A member's devices (`mv`, the core's `LockPerson`), whatever app each is, this one first, then the most lately used
 /// (the core's `byUse`; its groups by app are for the pages of before).
-fn sec_devices_of(mv : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
-  let all : Array[(Int, mbt_compat::MbtJson)] = []
+fn sec_devices_of(mv : Option[codec::Json]) -> Array[codec::Json] {
+  let all : Array[(Int, codec::Json)] = []
   for g in settings::items(mv, "groups") {
     for d in settings::items(Some(g), "devices") {
       all.push((all.length(), d))
     }
   }
-  let seen = fn(d : mbt_compat::MbtJson) {
+  let seen = fn(d : codec::Json) {
     match settings::field(Some(d), "lastSeen") {
-      Some(mbt_compat::MbtJson::Number(n, _)) => n
+      Some(codec::Json::Number(n, _)) => n
       _ => -1.0
     }
   }
@@ -632,7 +632,7 @@ fn sec_devices_of(mv : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson
 
 ///|
 /// The viewer's own devices as the lock (`l`) says them now (sec_devices_of's order).
-fn sec_mine_devices(l : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn sec_mine_devices(l : Option[codec::Json]) -> Array[codec::Json] {
   match collections::arr_iter(settings::items(l, "members")).find_first(fn(m) { settings::flag(Some(m), "you") }) {
     Some(m) => sec_devices_of(Some(m))
     None => []
@@ -641,13 +641,13 @@ fn sec_mine_devices(l : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJso
 
 ///|
 /// The lock's (`l`) other members, as it lists them.
-fn sec_others(l : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn sec_others(l : Option[codec::Json]) -> Array[codec::Json] {
   collections::arr_filter(settings::items(l, "members"), fn(m) { !settings::flag(Some(m), "you") })
 }
 
 ///|
 /// Whether the web's note shows under the viewer's devices (lock `l`): this device a web page, or one of theirs.
-fn sec_web_noted(l : Option[mbt_compat::MbtJson], mine : Array[mbt_compat::MbtJson]) -> Bool {
+fn sec_web_noted(l : Option[codec::Json], mine : Array[codec::Json]) -> Bool {
   if !settings::flag(l, "canSign") {
     return true
   }
@@ -662,7 +662,7 @@ fn sec_web_noted(l : Option[mbt_compat::MbtJson], mine : Array[mbt_compat::MbtJs
 ///|
 /// 我的设备, as the page's list's blocks (`out`): its heading and each of the viewer's devices a block by its id where
 /// they have any; the web's note where it shows (sec_web_noted), with their devices or alone.
-fn mine_keys(l : Option[mbt_compat::MbtJson], out : Array[String]) -> Unit {
+fn mine_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   let mine = sec_mine_devices(l)
   let noted = sec_web_noted(l, mine)
   if mine.length() > 0 {
@@ -679,7 +679,7 @@ fn mine_keys(l : Option[mbt_compat::MbtJson], out : Array[String]) -> Unit {
 ///|
 /// 其他成员, as the page's list's blocks (`out`): its heading and each of the lock's other members a block by who they
 /// are; none while there are none.
-fn others_keys(l : Option[mbt_compat::MbtJson], out : Array[String]) -> Unit {
+fn others_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   let others = sec_others(l)
   if others.length() > 0 {
     out.push("members")
@@ -692,7 +692,7 @@ fn others_keys(l : Option[mbt_compat::MbtJson], out : Array[String]) -> Unit {
 ///|
 /// Station, as the page's list's blocks (`out`): its heading, then each station a block by its id, or that there are
 /// none.
-fn station_keys(l : Option[mbt_compat::MbtJson], out : Array[String]) -> Unit {
+fn station_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   out.push("stations")
   let stations = settings::items(l, "stations")
   if stations.length() == 0 {
@@ -726,7 +726,7 @@ fn sec_web_note_node(b : view::View) -> Unit {
 /// whether it is trusted under it, the days a web page has left at its end in amber where it is to be renewed soon. One
 /// of the viewer's own that this device may do something about (`menu`: 续期 where it signs, `can_renew`, a web page's;
 /// 移除, asked first, another of their own) opens a menu of those beside it, a ring at its end while one goes.
-fn sec_device_row_node(row : view::View, core : settings::Core, ws : () -> String, d : () -> Option[mbt_compat::MbtJson], can_renew : () -> Bool, menu? : Bool) -> Unit {
+fn sec_device_row_node(row : view::View, core : settings::Core, ws : () -> String, d : () -> Option[codec::Json], can_renew : () -> Bool, menu? : Bool) -> Unit {
   let menu = match menu { Some(__mbt_v) => __mbt_v, None => false }
 
   let id = fn() { settings::text(d(), "id") }
@@ -777,7 +777,7 @@ fn sec_device_row_node(row : view::View, core : settings::Core, ws : () -> Strin
 /// Another member in the lock, `m` as it is now, a row of their card in `row`: their picture and name, their devices
 /// counted under it, their role at its end; pressed where they have any, their devices in a panel beside it
 /// (sec_member_panel: theirs alone to change, so nothing to press there).
-fn sec_member_row_node(row : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[mbt_compat::MbtJson], m : () -> Option[mbt_compat::MbtJson], stint : () -> Int) -> Unit {
+fn sec_member_row_node(row : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json], m : () -> Option[codec::Json], stint : () -> Int) -> Unit {
   let sub = fn() { settings::text(m(), "sub") }
   let email = fn() { settings::text(m(), "email") }
   let name = fn() { settings::text(m(), "nameText") }
@@ -793,7 +793,7 @@ fn sec_member_row_node(row : view::View, core : settings::Core, ws : () -> Strin
   row.pick(fn() { devices() > 0 }, fn(r, any) {
     sf::link_row_opens_node(r, name, fn(at) {
       let (who, called, about, was) = signals::untracked(fn() {
-        (sub(), name(), email() + " · " + settings::text(m(), "roleText"), m().unwrap_or(mbt_compat::MbtJson::Null))
+        (sub(), name(), email() + " · " + settings::text(m(), "roleText"), m().unwrap_or(codec::Json::Null))
       })
       sec_member_panel(core, ws, lock, who, was, called, about, .Node(at))
     }, note=under, value=fn() { settings::text(m(), "roleText") }, lead=.LeadMade(fn(l) { ws_avatar_node(l, core, email, name, fn() { settings::text(m(), "picture") }, stint) }), face=true, goes=any, chevron=any, loc="src/sfpages/security.mbt:945:5-960:6@stillfail")
@@ -806,10 +806,10 @@ fn sec_member_row_node(row : view::View, core : settings::Core, ws : () -> Strin
 /// a row each of their devices as the
 /// lock says them now, nothing to press (a person's devices are theirs alone to change: owners and admins take the
 /// member out, on the workspace's page); closed once they are no longer in the lock, what it showed last kept as it goes.
-fn sec_member_panel(core : settings::Core, ws : () -> String, lock : () -> Option[mbt_compat::MbtJson], sub : String, was : mbt_compat::MbtJson, name : String, about : String, from : sf::Anchor) -> Unit {
+fn sec_member_panel(core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json], sub : String, was : codec::Json, name : String, about : String, from : sf::Anchor) -> Unit {
   sf::panel_nodes(sf::t("web-pages.security.memberDevicesTitle"), from=from, fn(v, close) {
     let now = fn() { collections::arr_iter(settings::items(lock(), "members")).find_first(fn(x) { settings::text(Some(x), "sub") == sub }) }
-    let last : signals::Ref[mbt_compat::MbtJson] = signals::ref_new(was)
+    let last : signals::Ref[codec::Json] = signals::ref_new(was)
     let shown = fn() {
       match now() {
         Some(x) => {
@@ -836,7 +836,7 @@ fn sec_member_panel(core : settings::Core, ws : () -> String, lock : () -> Optio
 
 ///|
 /// `a`'s each by where it stands (a list's rows keyed by their place: each made again only as what is there changes).
-fn indexed(a : Array[mbt_compat::MbtJson]) -> Array[(Int, mbt_compat::MbtJson)] {
+fn indexed(a : Array[codec::Json]) -> Array[(Int, codec::Json)] {
   collections::arr_mapi(a, fn(i, x) { (i, x) })
 }
 
@@ -845,7 +845,7 @@ fn indexed(a : Array[mbt_compat::MbtJson]) -> Array[(Int, mbt_compat::MbtJson)] 
 /// where it stands among them): whether the lock protects it and its mark before its name (sec_station_lead), why it
 /// is not under it where it is not; 受保护 at its end, or 保护 (where the owner's signing device can:
 /// in the card's corner on its first row, asked first, a ring on it while it goes), or 不受保护 in amber.
-fn sec_station_row_node(row : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[mbt_compat::MbtJson], sv : () -> Option[mbt_compat::MbtJson], at : () -> Int, stint : () -> Int) -> Unit {
+fn sec_station_row_node(row : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json], sv : () -> Option[codec::Json], at : () -> Int, stint : () -> Int) -> Unit {
   let id = fn() { settings::text(sv(), "id") }
   let name = fn() { settings::text(sv(), "name") }
   let guarded = fn() { settings::flag(sv(), "protected") }
@@ -943,7 +943,7 @@ fn turn_off_node(parent : view::View, core : settings::Core, ws : () -> String, 
 /// (`lock.open`); back to 安全 once it is on. Read the first time, a draft made up in its bones.
 pub fn security_open_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let ws = fn() { here().workspace }
-  let topic = fn() { (core.topic)("lockDraft", ({ let __mbt_pairs_1147_48 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_1147_48) })).get() }
+  let topic = fn() { (core.topic)("lockDraft", ({ let __mbt_pairs_1147_48 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_1147_48) })).get() }
   let draft = fn() { topic().value }
   let read = fn() { !(draft() is None || settings::flag(draft(), "loading")) }
   sf::page_node(v, fn() { sf::t("web-pages.security.openTitle") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.openLead") }, fn() { if read() { ["members", "devices", "stations", "foot"] } else { ["waiting"] } }, fn(b, key) {
@@ -967,14 +967,14 @@ pub fn security_open_node(v : view::View, core : settings::Core, here : () -> se
 ///|
 /// A block of what turning the lock on would sign (`draft`, the core's `lockDraft`, as it is now), by its key: its
 /// members, the devices, the stations (each ticked in or out), 签名并开启 at its foot.
-fn open_block_node(parent : view::View, core : settings::Core, ws : () -> String, draft : () -> Option[mbt_compat::MbtJson], key : String) -> Unit {
+fn open_block_node(parent : view::View, core : settings::Core, ws : () -> String, draft : () -> Option[codec::Json], key : String) -> Unit {
   let toggle = fn(id : String) {
     settings::act(core, sf::t("web-pages.security.turnOn"), "lock.toggle", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("id", settings::str(id))]))
   }
   // (each a row ticked in or out, a card's choice row (choice_row_node: round as its place on the card says, at every
   // width) with its tick before its name (check_mark_node: in from the card's corner as the ladder says), the row
   // pressed turns it, but where it is fixed, its tick dimmed then)
-  let checks = fn(g : view::View, list : () -> Array[mbt_compat::MbtJson], name : String, note : (Option[mbt_compat::MbtJson]) -> String) {
+  let checks = fn(g : view::View, list : () -> Array[codec::Json], name : String, note : (Option[codec::Json]) -> String) {
     g.each(fn() { indexed(list()) }, fn(e) { e.0 }, fn(row, e) {
       let sv = fn() { Some(e.get().1) }
       let fixed = fn() { settings::flag(sv(), "fixed") }
@@ -1042,11 +1042,11 @@ pub fn remove_dialog(core : settings::Core, ws : String, device : String, name :
 ///|
 /// What turning the lock on would sign, made up, for what its page shows while it is read (open_blocks in its bones):
 /// three people, two devices, two stations.
-fn open_sample() -> mbt_compat::MbtJson {
-  let line = fn(i : Int, name : Int, note : Int) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("sample" + i.to_string())), ("nameText", mbt_compat::MbtJson::String(sf::sample_words(name))), ("name", mbt_compat::MbtJson::String(sf::sample_words(name))), ("email", mbt_compat::MbtJson::String(sf::sample_words(note))), ("howText", mbt_compat::MbtJson::String(sf::sample_words(note))), ("roleText", mbt_compat::MbtJson::String(sf::sample_words(2)))]))
+fn open_sample() -> codec::Json {
+  let line = fn(i : Int, name : Int, note : Int) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + i.to_string())), ("nameText", codec::Json::String(sf::sample_words(name))), ("name", codec::Json::String(sf::sample_words(name))), ("email", codec::Json::String(sf::sample_words(note))), ("howText", codec::Json::String(sf::sample_words(note))), ("roleText", codec::Json::String(sf::sample_words(2)))]))
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("members", mbt_compat::MbtJson::Array([line(0, 3, 12), line(1, 4, 14), line(2, 3, 10)])), ("devices", mbt_compat::MbtJson::Array([line(3, 6, 9), line(4, 5, 11)])), ("stations", mbt_compat::MbtJson::Array([line(5, 4, 0), line(6, 5, 0)]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("members", codec::Json::Array([line(0, 3, 12), line(1, 4, 14), line(2, 3, 10)])), ("devices", codec::Json::Array([line(3, 6, 9), line(4, 5, 11)])), ("stations", codec::Json::Array([line(5, 4, 0), line(6, 5, 0)]))]))
 }
 
 ///|

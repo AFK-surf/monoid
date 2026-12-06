@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "ui"
@@ -20,7 +20,7 @@ pub fn language_said(src : Source) -> Unit {
 
 ///|
 /// The language and product named by a prefs value already read.
-pub fn language_from_prefs(prefs : Option[mbt_compat::MbtJson]) -> Unit {
+pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
   sf::set_language(if prefs is Some(_) { Some(settings::text(prefs, "lang")) } else { Option::None })
   // and the product the words name, its cloud's (still.fail, monoid)
   sf::set_product(settings::text(prefs, "product"))
@@ -31,7 +31,7 @@ pub fn language_from_prefs(prefs : Option[mbt_compat::MbtJson]) -> Unit {
 /// Experimental switches on this device (实验性功能: `board`, `selectionIntent`, `cmdQuote`), told their signals as the
 /// kept choices change and as the app's tree is made, before any page of nodes; turning `board` off puts away any
 /// active board state and returns Home to the ordinary chat list.
-pub fn features_from_prefs(prefs : Option[mbt_compat::MbtJson]) -> Unit {
+pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
   let bd = settings::feature_from(prefs, "board")
   if bd != board_told.v {
     let was_on = board_told.v
@@ -220,7 +220,7 @@ fn glass_material_of(chosen : String) -> ui::GlassMaterial {
 /// What the prefs say of how the app looks and moves (`prefs`, as read), with the system dark or not (`system_dark`):
 /// motion, haptics, the experimental switches, light or dark and the accent, told as the frame (appearance) and the
 /// app's tree tell them, before any page of nodes is made and laid out in what they were before; whether dark.
-pub fn appearance_from_prefs(prefs : Option[mbt_compat::MbtJson], system_dark : Bool) -> Bool {
+pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) -> Bool {
   // motion as this device is set (the prefs' `motion`: reduce, full), else as the system's
   ui::set_motion_chosen(match settings::text(prefs, "motion") {
     "reduce" => Some(true)
@@ -397,7 +397,7 @@ pub fn attend(src : Source, workspace : String, new_chat : Bool) -> Unit {
   attention.src = Some(src)
   if !src.read_only && cellular_pending.v is Some(on) {
     cellular_pending.v = Option::None
-    (src.call)("client.network", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cellular", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])), answer_unread)
+    (src.call)("client.network", codec::Json::Object(collections::ordered_map_from_array([("cellular", (if on { codec::Json::True } else { codec::Json::False }))])), answer_unread)
   }
   // (the first window's own, as the host says of it alone: the app's where it tells its windows apart from none)
   let visible = ui::window_visible_of(0)
@@ -414,11 +414,11 @@ pub fn attend(src : Source, workspace : String, new_chat : Bool) -> Unit {
   attention.focused = focused
   attention.workspace = workspace
   attention.new_chat = new_chat
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("visible", (if visible { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("focused", (if focused { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("workspace", mbt_compat::MbtJson::String(workspace))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("visible", (if visible { codec::Json::True } else { codec::Json::False })), ("focused", (if focused { codec::Json::True } else { codec::Json::False })), ("workspace", codec::Json::String(workspace))])
   if new_chat {
-    params.set("newChat", mbt_compat::MbtJson::String(workspace))
+    params.set("newChat", codec::Json::String(workspace))
   }
-  (src.call)("client.focus", mbt_compat::MbtJson::Object(params), answer_unread)
+  (src.call)("client.focus", codec::Json::Object(params), answer_unread)
 }
 
 ///|
@@ -426,19 +426,19 @@ pub fn attend(src : Source, workspace : String, new_chat : Bool) -> Unit {
 /// UI of one window tells it (no `window`), any other's with its id (`window`), so that each window's attention and the
 /// chat it shows are kept apart (the core's Attend by window: client/core-ts attend.ts), the window let go of as it
 /// closes (focus_window_closed). Never with Source.readonly.
-pub fn focus_said(src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn focus_said(src : Source, params : collections::OrderedMap[String, codec::Json]) -> Unit {
   focus_said_of(src, ui::current_window_id(), params)
 }
 
 ///|
 /// focus_said's, said by window `wid` (0 the first) whichever window's tree tells it.
-pub fn focus_said_of(src : Source, wid : Int, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn focus_said_of(src : Source, wid : Int, params : collections::OrderedMap[String, codec::Json]) -> Unit {
   guard !src.read_only else { return }
   if wid > 0 {
-    params.set("window", mbt_compat::MbtJson::Number(wid.to_double(), Option::None))
+    params.set("window", codec::Json::Number(wid.to_double(), Option::None))
     focus_windows.set(wid, src)
   }
-  (src.call)("client.focus", mbt_compat::MbtJson::Object(params), answer_unread)
+  (src.call)("client.focus", codec::Json::Object(params), answer_unread)
 }
 
 ///|
@@ -454,7 +454,7 @@ pub fn attend_window(src : Source, wid : Int, workspace : String) -> Unit {
     return
   }
   window_attention.set(wid, (visible, focused, workspace))
-  focus_said_of(src, wid, collections::ordered_map_from_array([("visible", (if visible { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("focused", (if focused { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("workspace", mbt_compat::MbtJson::String(workspace))]))
+  focus_said_of(src, wid, collections::ordered_map_from_array([("visible", (if visible { codec::Json::True } else { codec::Json::False })), ("focused", (if focused { codec::Json::True } else { codec::Json::False })), ("workspace", codec::Json::String(workspace))]))
 }
 
 ///|
@@ -465,7 +465,7 @@ fn focus_window_closed(wid : Int) -> Unit {
   guard collections::ordered_map_get_mapkey(focus_windows, wid) is Some(src) else { return }
   focus_windows.remove(wid)
   guard !src.read_only else { return }
-  (src.call)("client.focus", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("window", mbt_compat::MbtJson::Number(wid.to_double(), Option::None)), ("closed", mbt_compat::MbtJson::True)])), answer_unread)
+  (src.call)("client.focus", codec::Json::Object(collections::ordered_map_from_array([("window", codec::Json::Number(wid.to_double(), Option::None)), ("closed", codec::Json::True)])), answer_unread)
 }
 
 ///|
@@ -488,7 +488,7 @@ fn focus_window_closed(wid : Int) -> Unit {
 /// {away}`, client/core-ts src/wake.ts), and a newer build is asked for again (onStart's checkUpdates); the default
 /// network changed, every link it had is taken for dead (NetworkWatch: `client.wake {away: 0, network: true}`).
 fn system_said(json : String) -> Unit {
-  if (match mbt_compat::mbt_json_parse(json) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => mbt_compat::MbtJson::Null }) is mbt_compat::MbtJson::Object(m) && collections::ordered_map_get_mapkey(m, "url_failed") is Some(mbt_compat::MbtJson::True) {
+  if (match codec::parse_json(json) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => codec::Json::Null }) is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) {
     toast_later(sf::t("android-misc.link.cantOpen"))
   }
   let said = hostapi::system_said(json)
@@ -526,12 +526,12 @@ fn system_said(json : String) -> Unit {
   }
   if cellular_pending.v is Some(on) {
     cellular_pending.v = Option::None
-    (src.call)("client.network", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cellular", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])), answer_unread)
+    (src.call)("client.network", codec::Json::Object(collections::ordered_map_from_array([("cellular", (if on { codec::Json::True } else { codec::Json::False }))])), answer_unread)
   }
   for s in said {
     match s {
       .Shown(away) => {
-        (src.call)("client.wake", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("away", mbt_compat::MbtJson::Number(away, Option::None))])), answer_unread)
+        (src.call)("client.wake", codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(away, Option::None))])), answer_unread)
         update_check(src, false)
       }
       // 检查更新 from the menu bar (menu_bar.mbt)
@@ -547,7 +547,7 @@ fn system_said(json : String) -> Unit {
       hostapi::SystemSaid::Network =>
       (src.call)(
         "client.wake",
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("away", mbt_compat::MbtJson::Number(0.0, Option::None)), ("network", mbt_compat::MbtJson::True)])),
+        codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True)])),
         fn(_) { },
       )
       _ => ()
@@ -589,14 +589,14 @@ pub fn app_link(url : String) -> String {
 // moved to 00_init_order.pion: workspace_order_cache
 
 ///|
-fn ordered_workspaces(all : Array[Workspace], prefs : Option[mbt_compat::MbtJson]) -> Array[Workspace] {
-  guard settings::field(prefs, "workspaceOrder") is Some(mbt_compat::MbtJson::Array(order)) && !order.is_empty() else { return all }
+fn ordered_workspaces(all : Array[Workspace], prefs : Option[codec::Json]) -> Array[Workspace] {
+  guard settings::field(prefs, "workspaceOrder") is Some(codec::Json::Array(order)) && !order.is_empty() else { return all }
   if workspace_order_cache.v is Some((memberships, choice, sorted)) &&
   physical_equal(all, memberships) && physical_equal(order, choice) { return sorted }
   let remaining = collections::ordered_map_from_array(collections::arr_map(all, fn(w) { (w.id, w) }))
   let sorted : Array[Workspace] = []
   for entry in order {
-    if entry is mbt_compat::MbtJson::String(id) && collections::ordered_map_get_mapkey(remaining, id) is Option::Some(w) {
+    if entry is codec::Json::String(id) && collections::ordered_map_get_mapkey(remaining, id) is Option::Some(w) {
       sorted.push(w)
       remaining.remove(id)
     }
@@ -638,7 +638,7 @@ pub fn workspace_in_view(src : Source) -> (Option[Workspace], Array[Workspace], 
   }
   let hidden = settings::field(prefs.value, "hiddenWorkspaces")
   let visible = match hidden {
-    Some(mbt_compat::MbtJson::Object(m)) if !m.is_empty() => collections::arr_filter(all, fn(w) { w.id == kept || !settings::flag(hidden, w.id) })
+    Some(codec::Json::Object(m)) if !m.is_empty() => collections::arr_filter(all, fn(w) { w.id == kept || !settings::flag(hidden, w.id) })
     _ => all
   }
   // If the last visible membership disappeared, keep one workspace reachable.
@@ -671,10 +671,10 @@ pub fn workspace_in_view(src : Source) -> (Option[Workspace], Array[Workspace], 
 pub fn badge_frame(c : ui::Ctx, src : Source) -> Unit {
   let marks = src.topic("workspaceMarks", marks_asked()).get().value
   let badge = match settings::field(marks, "badge") {
-    Some(mbt_compat::MbtJson::Number(_, _)) => count(marks, "badge")
+    Some(codec::Json::Number(_, _)) => count(marks, "badge")
     _ =>
     match settings::field(marks, "workspaces") {
-      Some(mbt_compat::MbtJson::Object(m)) => collections::ordered_map_values_iter(m).fold(init=0, fn(n, x) { n + count(Some(x), "alert") + count(Some(x), "wait") })
+      Some(codec::Json::Object(m)) => collections::ordered_map_values_iter(m).fold(init=0, fn(n, x) { n + count(Some(x), "alert") + count(Some(x), "wait") })
       _ => 0
     }
   }
@@ -744,7 +744,7 @@ pub fn move_workspace_told(src : Source, id : String, onto : String, done : (Boo
   // Keep the slots of accounts that have not answered yet when another account is reordered.
   let order : Array[String] = []
   for entry in settings::items(src.topic("prefs", collections::ordered_map_new()).get().value, "workspaceOrder") {
-    if entry is mbt_compat::MbtJson::String(key) && !order.contains(key) { order.push(key) }
+    if entry is codec::Json::String(key) && !order.contains(key) { order.push(key) }
   }
   for w in all {
     if !order.contains(w.id) { order.push(w.id) }
@@ -752,7 +752,7 @@ pub fn move_workspace_told(src : Source, id : String, onto : String, done : (Boo
   guard collections::arr_search(order, id) is Option::Some(from) && collections::arr_search(order, onto) is Option::Some(to) && from != to else { return done(false) }
   let next = collections::arr_filter(order, fn(key) { key != id })
   collections::arr_insert(next, to, id)
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceOrder", mbt_compat::MbtJson::Array(collections::arr_map(next, fn(w) { mbt_compat::MbtJson::String(w) })))])), fn(result) {
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspaceOrder", codec::Json::Array(collections::arr_map(next, fn(w) { codec::Json::String(w) })))])), fn(result) {
     if result is Err(e) { toast_later(sf::t("android-chat.save.failed", args=[("error", error_words(e))])) }
     done(result is Ok(_))
   })

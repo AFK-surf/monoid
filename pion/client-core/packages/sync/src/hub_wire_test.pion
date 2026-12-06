@@ -1320,5 +1320,30 @@ test "hub wire says the workspace's Hub for its own row: reconnecting, then up w
     None => panic("b is routed too")
   }
   hub_must(other.contains("\"routedStations\":0"), "another workspace's stations are its own: " + other)
+  // Station goes offline in roster: Hub stays online, offline station is not counted.
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\",\"mode\":\"resident\"}")
+  let after_offline = match h.pool.hub_status("a") {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("still routed while station offline")
+  }
+  hub_must(after_offline.contains("\"online\":true") && after_offline.contains("\"routedStations\":0") &&
+    after_offline.contains("\"routedStationIds\":[]"), "offline station in roster is not counted: " + after_offline)
+  // Hub WebSocket drops while a reconnect probe is armed: offline, reconnecting, net null, 0 routed.
+  let gone = h.receive
+  h.receive = 0L
+  h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  h.drain()
+  let down = match h.pool.hub_status("a") {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("routed workspace keeps reconnecting status on EOF")
+  }
+  hub_must(down.contains("\"online\":false") && down.contains("\"reconnecting\":true") &&
+    down.contains("\"net\":null") && down.contains("\"routedStations\":0") &&
+    down.contains("\"routedStationIds\":[]"), "EOF drops Hub link to reconnecting: " + down)
+  // Safe mode (or workspace leaving Hub routes): no Hub row.
+  let only_b : Map[String, String] = Map::new()
+  only_b.set("b", "wss://hub.example.com/v1/hub/ws")
+  h.pool.configure(only_b)
+  hub_must(h.pool.hub_status("a").is_none(), "removing workspace from Hub routes (safe mode) clears Hub row")
   h.stop()
 }

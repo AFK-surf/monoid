@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -26,61 +26,61 @@ fn keyed_chat(calls : Array[Made], status? : String, mode? : String, watch? : St
 
   new_run()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name.starts_with("composer.") {
       (base.call)(name, params, done)
     } else {
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
-  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     match tp.value {
-      Some(mbt_compat::MbtJson::Object(m)) if name == "prefs" && focus_keys.length() > 0 => {
+      Some(codec::Json::Object(m)) if name == "prefs" && focus_keys.length() > 0 => {
         let o = m.copy()
         match collections::ordered_map_get_mapkey(m, "keymap") {
-          Some(mbt_compat::MbtJson::Object(km)) => {
+          Some(codec::Json::Object(km)) => {
             let kmo = km.copy()
-            kmo.set("actions", mbt_compat::MbtJson::Array(collections::arr_map(settings::items(Some(mbt_compat::MbtJson::Object(km)), "actions"), fn(a) {
+            kmo.set("actions", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(km)), "actions"), fn(a) {
               match a {
-                mbt_compat::MbtJson::Object(am) if settings::text(Some(a), "action") == "composer.focus" => {
+                codec::Json::Object(am) if settings::text(Some(a), "action") == "composer.focus" => {
                   let w = am.copy()
-                  w.set("keys", mbt_compat::MbtJson::Array(collections::arr_map(focus_keys, fn(p) { mbt_compat::MbtJson::String(p.0) })))
-                  w.set("labels", mbt_compat::MbtJson::Array(collections::arr_map(focus_keys, fn(p) { mbt_compat::MbtJson::String(p.1) })))
-                  mbt_compat::MbtJson::Object(w)
+                  w.set("keys", codec::Json::Array(collections::arr_map(focus_keys, fn(p) { codec::Json::String(p.0) })))
+                  w.set("labels", codec::Json::Array(collections::arr_map(focus_keys, fn(p) { codec::Json::String(p.1) })))
+                  codec::Json::Object(w)
                 }
                 _ => a
               }
             })))
-            o.set("keymap", mbt_compat::MbtJson::Object(kmo))
+            o.set("keymap", codec::Json::Object(kmo))
           }
           _ => ()
         }
-        { let __mbt_su_b_4 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_4.error, version: __mbt_su_b_4.version } }
+        { let __mbt_su_b_4 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_4.error, version: __mbt_su_b_4.version } }
       }
-      Some(mbt_compat::MbtJson::Object(m)) if name == "chat" && newer => {
+      Some(codec::Json::Object(m)) if name == "chat" && newer => {
         let o = m.copy()
-        o.set("newer", mbt_compat::MbtJson::True)
-        { let __mbt_su_b_5 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_5.error, version: __mbt_su_b_5.version } }
+        o.set("newer", codec::Json::True)
+        { let __mbt_su_b_5 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_5.error, version: __mbt_su_b_5.version } }
       }
-      Some(mbt_compat::MbtJson::Object(m)) if name == "chat" && watch != "" => {
+      Some(codec::Json::Object(m)) if name == "chat" && watch != "" => {
         let o = m.copy()
-        o.set("watch", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ask", mbt_compat::MbtJson::String(watch))])))
-        { let __mbt_su_b_6 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_6.error, version: __mbt_su_b_6.version } }
+        o.set("watch", codec::Json::Object(collections::ordered_map_from_array([("ask", codec::Json::String(watch))])))
+        { let __mbt_su_b_6 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_6.error, version: __mbt_su_b_6.version } }
       }
-      Some(mbt_compat::MbtJson::Object(m)) if name == "chat" && status != "idle" => {
+      Some(codec::Json::Object(m)) if name == "chat" && status != "idle" => {
         let o = m.copy()
-        o.set("agents", mbt_compat::MbtJson::Array(collections::arr_map(settings::items(Some(mbt_compat::MbtJson::Object(m)), "agents"), fn(a) {
+        o.set("agents", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(m)), "agents"), fn(a) {
           match a {
-            mbt_compat::MbtJson::Object(am) => {
+            codec::Json::Object(am) => {
               let w = am.copy()
-              w.set("status", mbt_compat::MbtJson::String(status))
-              mbt_compat::MbtJson::Object(w)
+              w.set("status", codec::Json::String(status))
+              codec::Json::Object(w)
             }
             _ => a
           }
         })))
-        { let __mbt_su_b_7 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_7.error, version: __mbt_su_b_7.version } }
+        { let __mbt_su_b_7 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_7.error, version: __mbt_su_b_7.version } }
       }
       _ => tp
     }
@@ -172,7 +172,7 @@ test "⌘⇧E puts the chat in the archive (chat.archive), says so by its title 
   let made = named(calls, "chat.archive")
   { let __mbt_aa_48 = made.length(); let __mbt_aa_49 = 1; if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at chat_keys_wbtest.mbt:170") } }
   { let __mbt_aa_50 = settings::text(Some(made[0].params), "session"); let __mbt_aa_51 = "s-c1"; if !(__mbt_aa_50 == __mbt_aa_51) { panic("assert_eq failed at chat_keys_wbtest.mbt:171") } }
-  { let __mbt_aa_52 = settings::field(Some(made[0].params), "archived") is Some(mbt_compat::MbtJson::True); if !(__mbt_aa_52) { panic("assertion failed at chat_keys_wbtest.mbt:172: expected true") } }
+  { let __mbt_aa_52 = settings::field(Some(made[0].params), "archived") is Some(codec::Json::True); if !(__mbt_aa_52) { panic("assertion failed at chat_keys_wbtest.mbt:172: expected true") } }
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_53 = sfbase::app.toast.get().words; let __mbt_aa_54 = "已归档「整理发布清单」"; if !(__mbt_aa_53 == __mbt_aa_54) { panic("assert_eq failed at chat_keys_wbtest.mbt:174") } }
   // (no longer the chat in front: on to its neighbour in the list, or the list)

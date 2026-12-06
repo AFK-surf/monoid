@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 
 // Unit tests for selected-text share image layout, Markdown context extraction, pagination, and QR encoding.
@@ -79,7 +79,7 @@ test "excerpt layout: 100k-char selection stays bounded O(N) and ZWJ emoji stays
 ///|
 test "excerpt layout: extracts inline and paragraph context from Markdown AST" {
   let raw = "提到，他的一些博士生很焦虑，担心 OpenAI 或 Anthropic 可能已经在内部做出了他们手里的题。\n\n陶哲轩：理想情况下，科技公司应该在让机器自动生成证明之前，就和数学界合作。\n\n但现在的问题是，科技公司和数学界的根本激励完全不同。"
-  let m = sfbase::message_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::String("m1")), ("text", mbt_compat::MbtJson::String(raw)), ("md", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("提到，他的一些博士生很焦虑，担心 OpenAI 或 Anthropic 可能已经在内部做出了他们手里的题。")])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("陶哲轩：理想情况下，科技公司应该在让机器自动生成证明之前，就和数学界合作。")])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("但现在的问题是，科技公司和数学界的根本激励完全不同。")])])]))])))
+  let m = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::String("m1")), ("text", codec::Json::String(raw)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("提到，他的一些博士生很焦虑，担心 OpenAI 或 Anthropic 可能已经在内部做出了他们手里的题。")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("陶哲轩：理想情况下，科技公司应该在让机器自动生成证明之前，就和数学界合作。")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("但现在的问题是，科技公司和数学界的根本激励完全不同。")])])]))])))
   let paras = message_plain_paragraphs(m)
   { let __mbt_aa_39 = paras.length(); let __mbt_aa_40 = 3; if !(__mbt_aa_39 == __mbt_aa_40) { panic("assert_eq failed at share_excerpt_wbtest.mbt:88") } }
   let payload = build_excerpt_payload(paras, "ropic 可能已经在内部做出了他们手里的题。\n陶哲轩：理想情况下，科技公司应该在让机器自动生成证明之前，就和数学界合作。\n但现在的问题是，科技公司和数学界的根本激励", "提到，他的一些博士生很焦虑，担心 OpenAI 或 Anth", false, "整理陶哲轩访谈：AI 证明与数学界合作要点", "2026.11.27")

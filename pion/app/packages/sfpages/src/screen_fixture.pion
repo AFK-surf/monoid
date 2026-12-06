@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -86,7 +86,7 @@ fn screen_fix_mode_of(screen : String) -> String {
 pub fn screen_fix_others(others : Array[String]) -> Unit {
   match screen_fix_heard.v {
     Some(said) =>
-    said(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", screen_fix_state("live", true, true, others, "", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None))])), Option::None)
+    said(codec::Json::Object(collections::ordered_map_from_array([("state", screen_fix_state("live", true, true, others, "", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None))])), Option::None)
     Option::None => ()
   }
 }
@@ -168,12 +168,12 @@ pub fn open_screen_fixture(mode : String) -> Unit {
 ///|
 /// What the fixture's core says of `screen.view` for the mode: its state, its config and a frame; for an ended mode its
 /// answer after.
-pub fn screen_fixture_stream(params : mbt_compat::MbtJson, on_value : (mbt_compat::MbtJson, Option[Bytes]) -> Unit, done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Int {
+pub fn screen_fixture_stream(params : codec::Json, on_value : (codec::Json, Option[Bytes]) -> Unit, done : (Result[codec::Json, codec::Json]) -> Unit) -> Int {
   screen_fix_heard.v = Some(on_value)
   let asked = match params {
-    mbt_compat::MbtJson::Object(o) =>
+    codec::Json::Object(o) =>
     match collections::ordered_map_get_mapkey(o, "screen") {
-      Some(mbt_compat::MbtJson::String(sc)) => sc
+      Some(codec::Json::String(sc)) => sc
       _ => ""
     }
     _ => ""
@@ -184,21 +184,21 @@ pub fn screen_fixture_stream(params : mbt_compat::MbtJson, on_value : (mbt_compa
     screen_fix_mode.v
   }
   let agent = "Agent「修登录」"
-  let drop : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("folder", mbt_compat::MbtJson::String("/Users/alice/Downloads")), ("reveal", mbt_compat::MbtJson::True)]))
-  let live = fn(control : Bool, may : Bool, others : Array[String], controllers : Option[Array[String]], take_over : Option[Bool], line : Option[String], access : Option[mbt_compat::MbtJson], clipboard : Option[Array[String]], drop : Option[mbt_compat::MbtJson]) {
+  let drop : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("folder", codec::Json::String("/Users/alice/Downloads")), ("reveal", codec::Json::True)]))
+  let live = fn(control : Bool, may : Bool, others : Array[String], controllers : Option[Array[String]], take_over : Option[Bool], line : Option[String], access : Option[codec::Json], clipboard : Option[Array[String]], drop : Option[codec::Json]) {
     let (jpeg, fw, fh) = screen_fix_frame()
-    on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", screen_fix_state("live", control, may, others, "", controllers, take_over, line, access, clipboard, drop))])), Option::None)
-    on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(fw, Option::None)), ("height", mbt_compat::MbtJson::Number(fh, Option::None))])))])), Option::None)
-    on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))])))])), Some(jpeg))
+    on_value(codec::Json::Object(collections::ordered_map_from_array([("state", screen_fix_state("live", control, may, others, "", controllers, take_over, line, access, clipboard, drop))])), Option::None)
+    on_value(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(fw, Option::None)), ("height", codec::Json::Number(fh, Option::None))])))])), Option::None)
+    on_value(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))])))])), Some(jpeg))
   }
-  let over = fn(phase : String, message : String, access : Option[mbt_compat::MbtJson]) {
-    on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", screen_fix_state(phase, true, true, [], message, Option::None, Option::None, Option::None, access, Option::None, Option::None))])), Option::None)
-    done(Ok(mbt_compat::MbtJson::Null))
+  let over = fn(phase : String, message : String, access : Option[codec::Json]) {
+    on_value(codec::Json::Object(collections::ordered_map_from_array([("state", screen_fix_state(phase, true, true, [], message, Option::None, Option::None, Option::None, access, Option::None, Option::None))])), Option::None)
+    done(Ok(codec::Json::Null))
   }
   match m {
     "screen-audio" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("audioConfig", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("pcm_s16le")), ("sampleRate", mbt_compat::MbtJson::Number(Double::from_bits(0x40E7700000000000UL.reinterpret_as_int64()), Option::None)), ("channels", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])), Option::None)
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("audioConfig", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("pcm_s16le")), ("sampleRate", codec::Json::Number(Double::from_bits(0x40E7700000000000UL.reinterpret_as_int64()), Option::None)), ("channels", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])), Option::None)
     }
     "screen-connecting" => ()
     "screen-live" | "screen-full" | "screen-full-tools" =>
@@ -208,12 +208,12 @@ pub fn screen_fixture_stream(params : mbt_compat::MbtJson, on_value : (mbt_compa
     "screen-trackpad-desktop" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None) {
-        mbt_compat::MbtJson::Object(o) => o.copy()
+        codec::Json::Object(o) => o.copy()
         _ => collections::ordered_map_new()
       }
-      st.set("kind", mbt_compat::MbtJson::String("desktop"))
-      st.set("title", mbt_compat::MbtJson::String("Willow 的屏幕"))
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      st.set("kind", codec::Json::String("desktop"))
+      st.set("title", codec::Json::String("Willow 的屏幕"))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     "screen-agent-driving" =>
     live(false, true, [agent, "Bob"], Some([agent]), Some(true), Some("只看 · \{agent} 正在控制 · Bob 也在查看"), Option::None, Option::None, Option::None)
@@ -225,30 +225,30 @@ pub fn screen_fixture_stream(params : mbt_compat::MbtJson, on_value : (mbt_compa
     // screens at rest are screen-agent-driving's and screen-live's (the picture comes after the take)
     "screen-taken" | "screen-took" => {
       let taken = m == "screen-taken"
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", screen_fix_state("live", taken, true, ["李雷"], "", Some(if taken { [] } else { ["李雷"] }), Some(!taken), Some(if taken { "控制 · 李雷也在看" } else { "只看 · 李雷 正在控制" }), Option::None, Option::None, Option::None))])), Option::None)
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", screen_fix_state("live", taken, true, ["李雷"], "", Some(if taken { [] } else { ["李雷"] }), Some(!taken), Some(if taken { "控制 · 李雷也在看" } else { "只看 · 李雷 正在控制" }), Option::None, Option::None, Option::None))])), Option::None)
       let st = match
       screen_fix_state("live", !taken, true, ["李雷"], "", Some(if taken { ["李雷"] } else { [] }), Some(taken), Some(if taken { "只看 · 李雷 正在控制" } else { "控制 · 李雷也在看" }), Option::None, Option::None, Option::None) {
-        mbt_compat::MbtJson::Object(m) => m.copy()
+        codec::Json::Object(m) => m.copy()
         _ => collections::ordered_map_new()
       }
       if taken {
-        st.set("watchOnly", mbt_compat::MbtJson::Number(1.0, Option::None))
-        st.set("taken", mbt_compat::MbtJson::Number(1.0, Option::None))
-        st.set("takenBy", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("李雷")]))
+        st.set("watchOnly", codec::Json::Number(1.0, Option::None))
+        st.set("taken", codec::Json::Number(1.0, Option::None))
+        st.set("takenBy", codec::Json::Array([codec::Json::String("李雷")]))
       } else {
-        st.set("took", mbt_compat::MbtJson::Number(1.0, Option::None))
-        st.set("tookFrom", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("李雷")]))
+        st.set("took", codec::Json::Number(1.0, Option::None))
+        st.set("tookFrom", codec::Json::Array([codec::Json::String("李雷")]))
       }
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None))])))])), Option::None)
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))])))])), Some(screen_fix_jpeg()))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None))])))])), Option::None)
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))])))])), Some(screen_fix_jpeg()))
     }
     "screen-read-only" => live(false, false, ["李雷"], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
     "screen-not-drivable" =>
-    live(false, true, [], Option::None, Option::None, Option::None, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("capture", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::False), ("message", mbt_compat::MbtJson::String("在 辅助功能 里打开 stillfail-station")), ("app", mbt_compat::MbtJson::String("stillfail-station"))]))), Option::None, Option::None)
+    live(false, true, [], Option::None, Option::None, Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("capture", codec::Json::True), ("control", codec::Json::False), ("message", codec::Json::String("在 辅助功能 里打开 stillfail-station")), ("app", codec::Json::String("stillfail-station"))]))), Option::None, Option::None)
     "screen-reconnecting" => {
       live(true, true, ["李雷"], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", screen_fix_state("reconnecting", true, true, ["李雷"], "和 station 的连接断了，正在重新连接…", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None))])), Option::None)
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", screen_fix_state("reconnecting", true, true, ["李雷"], "和 station 的连接断了，正在重新连接…", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None))])), Option::None)
     }
     "screen-ended" => {
       live(true, true, ["李雷"], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
@@ -257,69 +257,69 @@ pub fn screen_fixture_stream(params : mbt_compat::MbtJson, on_value : (mbt_compa
     "screen-outdated" => over("outdated", "这台 station 的版本还不能共享屏幕，更新后再试", Option::None)
     "screen-gone" => over("gone", "这个标签页已经关了", Option::None)
     "screen-denied" =>
-    over("denied", "station 现在录不了屏", Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("capture", mbt_compat::MbtJson::False), ("control", mbt_compat::MbtJson::False), ("message", mbt_compat::MbtJson::String("在 系统设置 › 隐私与安全性 › 屏幕录制 里打开 stillfail-station")), ("app", mbt_compat::MbtJson::String("stillfail-station"))]))))
+    over("denied", "station 现在录不了屏", Some(codec::Json::Object(collections::ordered_map_from_array([("capture", codec::Json::False), ("control", codec::Json::False), ("message", codec::Json::String("在 系统设置 › 隐私与安全性 › 屏幕录制 里打开 stillfail-station")), ("app", codec::Json::String("stillfail-station"))]))))
     "screen-gone-said-once" => over("gone", "此屏幕已不存在", Option::None)
-    "screen-failed" => done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("station 不在线"))]))))
+    "screen-failed" => done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("station 不在线"))]))))
     "screen-clipboard-driving" =>
     live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
     "screen-clipboard-old-station" => live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
     "screen-center" | "screen-stats" | "screen-keys" | "screen-center-mic" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop)) {
-        mbt_compat::MbtJson::Object(m) => m.copy()
+        codec::Json::Object(m) => m.copy()
         _ => collections::ordered_map_new()
       }
-      st.set("title", mbt_compat::MbtJson::String("Windows 桌面"))
-      st.set("kind", mbt_compat::MbtJson::String("desktop"))
-      st.set("codec", mbt_compat::MbtJson::String("h264"))
-      st.set("width", mbt_compat::MbtJson::Number(1920.0, Option::None))
-      st.set("height", mbt_compat::MbtJson::Number(1080.0, Option::None))
-      st.set("scale", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("percent", mbt_compat::MbtJson::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None)), ("recommended", mbt_compat::MbtJson::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None)), ("steps", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4065E00000000000UL.reinterpret_as_int64()), Option::None)]))])))
-      st.set("resolution", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x40AE000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x40A0E00000000000UL.reinterpret_as_int64()), Option::None)), ("modes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x40AE000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x40A0E00000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4096800000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None))]))]))])))
-      st.set("gamepad", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("native", mbt_compat::MbtJson::True), ("driver", mbt_compat::MbtJson::String("vigembus")), ("mouse", mbt_compat::MbtJson::False)])))
-      st.set("latency", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Number(Double::from_bits(0x4047000000000000UL.reinterpret_as_int64()), Option::None)), ("before", mbt_compat::MbtJson::Number(Double::from_bits(0x4026000000000000UL.reinterpret_as_int64()), Option::None))])))
-      st.set("video", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("capture", mbt_compat::MbtJson::String("Windows.Graphics.Capture")), ("encoder", mbt_compat::MbtJson::String("NVENC")), ("hardware", mbt_compat::MbtJson::True)])))
+      st.set("title", codec::Json::String("Windows 桌面"))
+      st.set("kind", codec::Json::String("desktop"))
+      st.set("codec", codec::Json::String("h264"))
+      st.set("width", codec::Json::Number(1920.0, Option::None))
+      st.set("height", codec::Json::Number(1080.0, Option::None))
+      st.set("scale", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None)), ("recommended", codec::Json::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None)), ("steps", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4065E00000000000UL.reinterpret_as_int64()), Option::None)]))])))
+      st.set("resolution", codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x40AE000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x40A0E00000000000UL.reinterpret_as_int64()), Option::None)), ("modes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x40AE000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x40A0E00000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4096800000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None))]))]))])))
+      st.set("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::True), ("driver", codec::Json::String("vigembus")), ("mouse", codec::Json::False)])))
+      st.set("latency", codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Number(Double::from_bits(0x4047000000000000UL.reinterpret_as_int64()), Option::None)), ("before", codec::Json::Number(Double::from_bits(0x4026000000000000UL.reinterpret_as_int64()), Option::None))])))
+      st.set("video", codec::Json::Object(collections::ordered_map_from_array([("capture", codec::Json::String("Windows.Graphics.Capture")), ("encoder", codec::Json::String("NVENC")), ("hardware", codec::Json::True)])))
       if m == "screen-center-mic" {
         st.set("mic", screen_fix_mic)
       }
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     "screen-simulator" | "screen-simulator-center" | "screen-simulator-logs" | "screen-simulator-apps" | "screen-simulator-device" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None) {
-        mbt_compat::MbtJson::Object(m) => m.copy()
+        codec::Json::Object(m) => m.copy()
         _ => collections::ordered_map_new()
       }
       // (远程's own simulator by its own name, as its list and its tab name it)
-      st.set("title", mbt_compat::MbtJson::String(if asked == "sim:iphone" { "iPhone 17 Pro" } else { "iPhone Duo · iOS 27.1" }))
-      st.set("model", mbt_compat::MbtJson::String(if asked == "sim:iphone" { "iPhone 17 Pro" } else { "iPhone Duo" }))
-      st.set("kind", mbt_compat::MbtJson::String("simulator"))
-      st.set("debug", mbt_compat::MbtJson::True)
-      st.set("poses", mbt_compat::MbtJson::True)
-      st.set("panels", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(466.0, Option::None)), ("height", mbt_compat::MbtJson::Number(678.0, Option::None)), ("corners", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(0.022, Option::None), mbt_compat::MbtJson::Number(0.1622, Option::None), mbt_compat::MbtJson::Number(0.1622, Option::None), mbt_compat::MbtJson::Number(0.022, Option::None)]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(1252.0, Option::None)), ("height", mbt_compat::MbtJson::Number(1780.0, Option::None)), ("corners", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(0.1024, Option::None), mbt_compat::MbtJson::Number(0.1024, Option::None), mbt_compat::MbtJson::Number(0.1024, Option::None), mbt_compat::MbtJson::Number(0.1024, Option::None)]))]))]))
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      st.set("title", codec::Json::String(if asked == "sim:iphone" { "iPhone 17 Pro" } else { "iPhone Duo · iOS 27.1" }))
+      st.set("model", codec::Json::String(if asked == "sim:iphone" { "iPhone 17 Pro" } else { "iPhone Duo" }))
+      st.set("kind", codec::Json::String("simulator"))
+      st.set("debug", codec::Json::True)
+      st.set("poses", codec::Json::True)
+      st.set("panels", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(466.0, Option::None)), ("height", codec::Json::Number(678.0, Option::None)), ("corners", codec::Json::Array([codec::Json::Number(0.022, Option::None), codec::Json::Number(0.1622, Option::None), codec::Json::Number(0.1622, Option::None), codec::Json::Number(0.022, Option::None)]))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(1252.0, Option::None)), ("height", codec::Json::Number(1780.0, Option::None)), ("corners", codec::Json::Array([codec::Json::Number(0.1024, Option::None), codec::Json::Number(0.1024, Option::None), codec::Json::Number(0.1024, Option::None), codec::Json::Number(0.1024, Option::None)]))]))]))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     // (an Android device: its volume read by the station, a slider in 音量's panel)
     // (an Android device: its volume read by the station, a slider in 音量's panel)
     "screen-android" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None) {
-        mbt_compat::MbtJson::Object(m) => m.copy()
+        codec::Json::Object(m) => m.copy()
         _ => collections::ordered_map_new()
       }
-      st.set("title", mbt_compat::MbtJson::String("Pixel 9 · Android 16"))
-      st.set("kind", mbt_compat::MbtJson::String("simulator"))
-      st.set("volume", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("level", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("max", mbt_compat::MbtJson::Number(Double::from_bits(0x402E000000000000UL.reinterpret_as_int64()), Option::None))])))
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      st.set("title", codec::Json::String("Pixel 9 · Android 16"))
+      st.set("kind", codec::Json::String("simulator"))
+      st.set("volume", codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("max", codec::Json::Number(Double::from_bits(0x402E000000000000UL.reinterpret_as_int64()), Option::None))])))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     "screen-login-fill" | "screen-login-pick" | "screen-login-said" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop)) {
-        mbt_compat::MbtJson::Object(m) => m.copy()
+        codec::Json::Object(m) => m.copy()
         _ => collections::ordered_map_new()
       }
-      st.set("login", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("host", mbt_compat::MbtJson::String("github.com")), ("field", mbt_compat::MbtJson::String("password"))])))
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      st.set("login", codec::Json::Object(collections::ordered_map_from_array([("host", codec::Json::String("github.com")), ("field", codec::Json::String("password"))])))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
       screen_fix_one_password()
       if m == "screen-login-pick" {
         match collections::ordered_map_get_mapkey(screens_open, screen_key(screen_fix_at.station, screen_fix_at.screen)) {
@@ -340,38 +340,38 @@ pub fn screen_fixture_stream(params : mbt_compat::MbtJson, on_value : (mbt_compa
     "screen-windows" | "screen-window" | "screen-mic-active" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop)) {
-        mbt_compat::MbtJson::Object(o) => o.copy()
+        codec::Json::Object(o) => o.copy()
         _ => collections::ordered_map_new()
       }
-      st.set("kind", mbt_compat::MbtJson::String("desktop"))
-      st.set("title", mbt_compat::MbtJson::String("Willow 的屏幕"))
-      st.set("windows", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("app", mbt_compat::MbtJson::String("访达")), ("title", mbt_compat::MbtJson::String("下载"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x406AC00000000000UL.reinterpret_as_int64()), Option::None)), ("app", mbt_compat::MbtJson::String("Google Chrome")), ("title", mbt_compat::MbtJson::String("still.fail — 发布清单"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x4073100000000000UL.reinterpret_as_int64()), Option::None)), ("app", mbt_compat::MbtJson::String("终端")), ("title", mbt_compat::MbtJson::String("~/still.fail — zsh"))]))]))
+      st.set("kind", codec::Json::String("desktop"))
+      st.set("title", codec::Json::String("Willow 的屏幕"))
+      st.set("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("访达")), ("title", codec::Json::String("下载"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x406AC00000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("Google Chrome")), ("title", codec::Json::String("still.fail — 发布清单"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4073100000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("终端")), ("title", codec::Json::String("~/still.fail — zsh"))]))]))
       if m == "screen-window" {
-        st.set("window", mbt_compat::MbtJson::Number(214.0, Option::None))
+        st.set("window", codec::Json::Number(214.0, Option::None))
       }
       if m == "screen-mic-active" {
         st.set("mic", screen_fix_mic)
       }
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     "screen-new-tab" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop)) {
-        mbt_compat::MbtJson::Object(o) => o.copy()
+        codec::Json::Object(o) => o.copy()
         _ => collections::ordered_map_new()
       }
-      st.set("kind", mbt_compat::MbtJson::String("browser"))
-      st.set("openUrl", mbt_compat::MbtJson::True)
-      st.set("userTab", mbt_compat::MbtJson::True)
-      st.set("address", mbt_compat::MbtJson::String(""))
-      st.set("title", mbt_compat::MbtJson::String("新标签页"))
-      st.set("line", mbt_compat::MbtJson::String("控制"))
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      st.set("kind", codec::Json::String("browser"))
+      st.set("openUrl", codec::Json::True)
+      st.set("userTab", codec::Json::True)
+      st.set("address", codec::Json::String(""))
+      st.set("title", codec::Json::String("新标签页"))
+      st.set("line", codec::Json::String("控制"))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     "screen-pages" | "screen-user-pages" | "screen-user-tabs" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop)) {
-        mbt_compat::MbtJson::Object(o) => o.copy()
+        codec::Json::Object(o) => o.copy()
         _ => collections::ordered_map_new()
       }
       let (user, address, title, line) = match asked {
@@ -385,40 +385,40 @@ pub fn screen_fixture_stream(params : mbt_compat::MbtJson, on_value : (mbt_compa
           (false, "https://console.anthropic.com/login", "Sign in · Anthropic", "console.anthropic.com · 控制")
         }
       }
-      st.set("kind", mbt_compat::MbtJson::String("browser"))
-      st.set("openUrl", mbt_compat::MbtJson::True)
-      st.set("userTab", (if user { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-      st.set("address", mbt_compat::MbtJson::String(address))
-      st.set("title", mbt_compat::MbtJson::String(title))
-      st.set("line", mbt_compat::MbtJson::String(line))
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      st.set("kind", codec::Json::String("browser"))
+      st.set("openUrl", codec::Json::True)
+      st.set("userTab", (if user { codec::Json::True } else { codec::Json::False }))
+      st.set("address", codec::Json::String(address))
+      st.set("title", codec::Json::String(title))
+      st.set("line", codec::Json::String(line))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     "screen-browser-agent-driving" | "screen-browser-unnamed-agent" => {
       let who = if m == "screen-browser-unnamed-agent" { "Agent" } else { agent }
       live(false, true, [who], Some([who]), Some(true), Some("只看 · \{who} 正在控制"), Option::None, Option::None, Option::None)
       let st = match screen_fix_state("live", false, true, [who], "", Some([who]), Some(true), Some("只看 · \{who} 正在控制"), Option::None, Option::None, Option::None) {
-        mbt_compat::MbtJson::Object(o) => o.copy()
+        codec::Json::Object(o) => o.copy()
         _ => collections::ordered_map_new()
       }
-      st.set("kind", mbt_compat::MbtJson::String("browser"))
-      st.set("address", mbt_compat::MbtJson::String("https://accounts.google.com/v3/signin/identifier"))
-      st.set("title", mbt_compat::MbtJson::String("Sign in - Google Accounts"))
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      st.set("kind", codec::Json::String("browser"))
+      st.set("address", codec::Json::String("https://accounts.google.com/v3/signin/identifier"))
+      st.set("title", codec::Json::String("Sign in - Google Accounts"))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     "screen-passkey" => {
       ui::fake_passkey_asks.clear()
       ui::fake_passkey.v = Some(fn(_, _, _, _) { "0\u{1f}0909\u{1f}abcdef\u{1f}070707\u{1f}05\u{1f}\u{1f}" })
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop)) {
-        mbt_compat::MbtJson::Object(o) => o.copy()
+        codec::Json::Object(o) => o.copy()
         _ => collections::ordered_map_new()
       }
-      st.set("kind", mbt_compat::MbtJson::String("browser"))
-      st.set("openUrl", mbt_compat::MbtJson::True)
-      st.set("address", mbt_compat::MbtJson::String("https://accounts.google.com/v3/signin/challenge/pk"))
-      st.set("title", mbt_compat::MbtJson::String("Welcome - Google Accounts"))
-      st.set("passkey", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("1")), ("host", mbt_compat::MbtJson::String("accounts.google.com")), ("rpId", mbt_compat::MbtJson::String("google.com")), ("clientData", mbt_compat::MbtJson::String("{\"type\":\"webauthn.get\",\"challenge\":\"dGVzdC1jaGFsbGVuZ2U\",\"origin\":\"https://accounts.google.com\",\"crossOrigin\":false}")), ("allow", mbt_compat::MbtJson::Array([])), ("userVerification", mbt_compat::MbtJson::String("preferred"))])))
-      on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(st))])), Option::None)
+      st.set("kind", codec::Json::String("browser"))
+      st.set("openUrl", codec::Json::True)
+      st.set("address", codec::Json::String("https://accounts.google.com/v3/signin/challenge/pk"))
+      st.set("title", codec::Json::String("Welcome - Google Accounts"))
+      st.set("passkey", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("1")), ("host", codec::Json::String("accounts.google.com")), ("rpId", codec::Json::String("google.com")), ("clientData", codec::Json::String("{\"type\":\"webauthn.get\",\"challenge\":\"dGVzdC1jaGFsbGVuZ2U\",\"origin\":\"https://accounts.google.com\",\"crossOrigin\":false}")), ("allow", codec::Json::Array([])), ("userVerification", codec::Json::String("preferred"))])))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     _ => ()
   }
@@ -432,22 +432,22 @@ pub fn screen_fixture_stream(params : mbt_compat::MbtJson, on_value : (mbt_compa
 
 ///|
 /// A ScreenViewState as the fixture says it (ScreenViewerTest's `state`).
-fn screen_fix_state(phase : String, control : Bool, may : Bool, others : Array[String], message : String, controllers : Option[Array[String]], take_over : Option[Bool], line : Option[String], access : Option[mbt_compat::MbtJson], clipboard : Option[Array[String]], drop : Option[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("phase", mbt_compat::MbtJson::String(phase)), ("title", mbt_compat::MbtJson::String("still.fail — Chrome")), ("kind", mbt_compat::MbtJson::String("browser")), ("control", (if control { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("may", (if may { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("others", mbt_compat::MbtJson::Array(collections::arr_map(others, mbt_compat::MbtJson::string))), ("line", mbt_compat::MbtJson::String(match line {
+fn screen_fix_state(phase : String, control : Bool, may : Bool, others : Array[String], message : String, controllers : Option[Array[String]], take_over : Option[Bool], line : Option[String], access : Option[codec::Json], clipboard : Option[Array[String]], drop : Option[codec::Json]) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("phase", codec::Json::String(phase)), ("title", codec::Json::String("still.fail — Chrome")), ("kind", codec::Json::String("browser")), ("control", (if control { codec::Json::True } else { codec::Json::False })), ("may", (if may { codec::Json::True } else { codec::Json::False })), ("others", codec::Json::Array(collections::arr_map(others, codec::Json::string))), ("line", codec::Json::String(match line {
     Some(l) => l
     Option::None =>
     (if control { "控制" } else { "只看" }) +
     (if others.is_empty() { "" } else { " · " + others.join("、") + "也在看" })
-  })), ("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(1280.0, Option::None)), ("height", mbt_compat::MbtJson::Number(720.0, Option::None))])
+  })), ("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(720.0, Option::None))])
   if message != "" {
-    m.set("message", mbt_compat::MbtJson::String(message))
+    m.set("message", codec::Json::String(message))
   }
   match controllers {
-    Some(cs) => m.set("controllers", mbt_compat::MbtJson::Array(collections::arr_map(cs, mbt_compat::MbtJson::string)))
+    Some(cs) => m.set("controllers", codec::Json::Array(collections::arr_map(cs, codec::Json::string)))
     Option::None => ()
   }
   match take_over {
-    Some(b) => m.set("takeOver", (if b { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+    Some(b) => m.set("takeOver", (if b { codec::Json::True } else { codec::Json::False }))
     Option::None => ()
   }
   match access {
@@ -455,14 +455,14 @@ fn screen_fix_state(phase : String, control : Bool, may : Bool, others : Array[S
     Option::None => ()
   }
   match clipboard {
-    Some(cs) => m.set("clipboard", mbt_compat::MbtJson::Array(collections::arr_map(cs, mbt_compat::MbtJson::string)))
+    Some(cs) => m.set("clipboard", codec::Json::Array(collections::arr_map(cs, codec::Json::string)))
     Option::None => ()
   }
   match drop {
     Some(d) => m.set("drop", d)
     Option::None => ()
   }
-  mbt_compat::MbtJson::Object(m)
+  codec::Json::Object(m)
 }
 
 ///|

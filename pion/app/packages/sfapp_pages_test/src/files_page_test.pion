@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -57,7 +57,7 @@ test "a wide folder initially shows the files' details; a chosen columns view is
   { let __mbt_aa_5 = t.find("2 个文件夹 · 6 个文件") is Some(_); let __mbt_aa_6 : String = "the count excludes hidden files"; if !(__mbt_aa_5) { panic("assertion failed at files_page_test.mbt:39: " + __mbt_aa_6) } }
   t.click(.Radio, label="分栏")
   t.frame()
-  { let __mbt_aa_7 = settings::text(collections::opt_map(collections::ordered_map_get_mapkey(sffixture::fix_browse.prefs, "driveViews"), fn(m) { mbt_compat::MbtJson::Object(m) }), "page"); let __mbt_aa_8 = "columns"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at files_page_test.mbt:42") } }
+  { let __mbt_aa_7 = settings::text(collections::opt_map(collections::ordered_map_get_mapkey(sffixture::fix_browse.prefs, "driveViews"), fn(m) { codec::Json::Object(m) }), "page"); let __mbt_aa_8 = "columns"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at files_page_test.mbt:42") } }
   let (x, y) = rightmost(t, "设计稿")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
@@ -183,11 +183,11 @@ test "文件's page wide with a finger and with a mouse: its ways, its heads; a 
 test "a folder opened in the columns while its station has not said what it holds: the columns stay where they were" {
   sfapp::new_run()
   let src = sffixture::fixture("home")
-  sffixture::fix_browse_prefs_set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("page", mbt_compat::MbtJson::String("columns"))])))]))) |> ignore
+  sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String("columns"))])))]))) |> ignore
   // (设计稿 never read: as a station slow to answer)
   let held : sfbase::Source = { let __mbt_su_b_56 : sfbase::Source = src; sfbase::Source::{ topic_read: fn(name, params) {
     match collections::ordered_map_get_mapkey(params, "path") {
-      Some(mbt_compat::MbtJson::String(p)) if name == "drive" && p == "设计稿" => sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      Some(codec::Json::String(p)) if name == "drive" && p == "设计稿" => sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
       _ => src.topic(name, params).get().snapshot()
     }
   }, topic_key: __mbt_su_b_56.topic_key, topic_keyed: __mbt_su_b_56.topic_keyed, topic_scope: __mbt_su_b_56.topic_scope, topic_alive: __mbt_su_b_56.topic_alive, topic_lease_own: __mbt_su_b_56.topic_lease_own, waits: __mbt_su_b_56.waits, generation: __mbt_su_b_56.generation, call: __mbt_su_b_56.call, call_bytes: __mbt_su_b_56.call_bytes, read_bytes: __mbt_su_b_56.read_bytes, read_going: __mbt_su_b_56.read_going, stream: __mbt_su_b_56.stream, cancel: __mbt_su_b_56.cancel, sign_in: __mbt_su_b_56.sign_in, signing_in: __mbt_su_b_56.signing_in, sign_in_step: __mbt_su_b_56.sign_in_step, picture: __mbt_su_b_56.picture, picture_waits: __mbt_su_b_56.picture_waits, fatal: __mbt_su_b_56.fatal, file: __mbt_su_b_56.file, poster: __mbt_su_b_56.poster, draft_picture: __mbt_su_b_56.draft_picture, images: __mbt_su_b_56.images, now: __mbt_su_b_56.now, leave: __mbt_su_b_56.leave, release: __mbt_su_b_56.release, refresh: __mbt_su_b_56.refresh, read_only: __mbt_su_b_56.read_only, reads_ahead: __mbt_su_b_56.reads_ahead, asks_devices: __mbt_su_b_56.asks_devices, asks_outline: __mbt_su_b_56.asks_outline, switches_ahead: __mbt_su_b_56.switches_ahead, asks_station_updates: __mbt_su_b_56.asks_station_updates, asks_station_move: __mbt_su_b_56.asks_station_move, asks_station_workspaces: __mbt_su_b_56.asks_station_workspaces, asks_terminals: __mbt_su_b_56.asks_terminals, asks_agent_rates: __mbt_su_b_56.asks_agent_rates, swr_views: __mbt_su_b_56.swr_views, gates_opens: __mbt_su_b_56.gates_opens } }
@@ -251,7 +251,7 @@ test "a narrow folder's ⋯: the order and hidden files, its path, 收藏; chose
   }
   t.tap_text("按大小排列")
   t.draw()
-  { let __mbt_aa_75 = settings::text(collections::opt_map(collections::ordered_map_get_mapkey(sffixture::fix_browse.prefs, "driveViews"), fn(m) { mbt_compat::MbtJson::Object(m) }), "sort"); let __mbt_aa_76 = "size"; if !(__mbt_aa_75 == __mbt_aa_76) { panic("assert_eq failed at files_page_test.mbt:239") } }
+  { let __mbt_aa_75 = settings::text(collections::opt_map(collections::ordered_map_get_mapkey(sffixture::fix_browse.prefs, "driveViews"), fn(m) { codec::Json::Object(m) }), "sort"); let __mbt_aa_76 = "size"; if !(__mbt_aa_75 == __mbt_aa_76) { panic("assert_eq failed at files_page_test.mbt:239") } }
 }
 
 ///|
@@ -823,16 +823,16 @@ test "folder error card: wide, narrow, 320px 1.3x, and English render cleanly wi
     sfapp::new_run()
     sf::set_language(lang)
     let base = sffixture::fixture("drive-failed")
-    let refreshed : Array[mbt_compat::MbtJson] = []
+    let refreshed : Array[codec::Json] = []
     let src : sfbase::Source = { let __mbt_su_b_244 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let got = base.topic(name, params).get().snapshot()
       if name == "prefs" && lang == Some("en") {
-        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = match got.value {
-          Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+        let o : collections::OrderedMap[String, codec::Json] = match got.value {
+          Some(codec::Json::Object(m)) => m.copy()
           _ => collections::ordered_map_new()
         }
-        o.set("lang", mbt_compat::MbtJson::String("en"))
-        { let __mbt_su_b_245 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_245.error, version: __mbt_su_b_245.version } }
+        o.set("lang", codec::Json::String("en"))
+        { let __mbt_su_b_245 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_245.error, version: __mbt_su_b_245.version } }
       } else {
         got
       }
@@ -880,8 +880,8 @@ test "folder error card: wide, narrow, 320px 1.3x, and English render cleanly wi
 test "folder error card: Retry button disables while refresh is in flight and prevents duplicate calls" {
   sfapp::new_run()
   let base = sffixture::fixture("drive-failed")
-  let refreshed : Array[mbt_compat::MbtJson] = []
-  let pending : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+  let refreshed : Array[codec::Json] = []
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let src : sfbase::Source = { let __mbt_su_b_265 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_265.topic_read, topic_key: __mbt_su_b_265.topic_key, topic_keyed: __mbt_su_b_265.topic_keyed, topic_scope: __mbt_su_b_265.topic_scope, topic_alive: __mbt_su_b_265.topic_alive, topic_lease_own: __mbt_su_b_265.topic_lease_own, waits: __mbt_su_b_265.waits, generation: __mbt_su_b_265.generation, call: fn(name, params, done) {
     if name == "drive.refresh" {
       refreshed.push(params)
@@ -904,7 +904,7 @@ test "folder error card: Retry button disables while refresh is in flight and pr
   t.tap(rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0)
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_273 = refreshed.length(); let __mbt_aa_274 = 1; let __mbt_aa_275 : String = "busy Retry ignores second press"; if !(__mbt_aa_273 == __mbt_aa_274) { panic("assert_eq failed at files_page_test.mbt:898" + ": " + __mbt_aa_275) } }
-  (pending[0])(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  (pending[0])(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_276 = t.get(.Button, label=retry_label).disabled; let __mbt_aa_277 : String = "Retry re-enabled after call settles"; if __mbt_aa_276 { panic("assertion failed at files_page_test.mbt:901: " + __mbt_aa_277) } }
 }
@@ -913,12 +913,12 @@ test "folder error card: Retry button disables while refresh is in flight and pr
 test "stale folder error shows a compact retry card above the kept rows without hiding them" {
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  let refreshed : Array[mbt_compat::MbtJson] = []
+  let refreshed : Array[codec::Json] = []
   let stale_why = "station 暂时不可达，请稍后再试"
   let src : sfbase::Source = { let __mbt_su_b_278 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = base.topic(name, params).get().snapshot()
     if name == "drive" {
-      { let __mbt_su_b_279 : sfbase::Topic = t; sfbase::Topic::{ value: __mbt_su_b_279.value, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String(stale_why))]))), version: __mbt_su_b_279.version } }
+      { let __mbt_su_b_279 : sfbase::Topic = t; sfbase::Topic::{ value: __mbt_su_b_279.value, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(stale_why))]))), version: __mbt_su_b_279.version } }
     } else {
       t
     }
@@ -946,12 +946,12 @@ test "stale folder error shows a compact retry card above the kept rows without 
 test "columns view folder error renders a single card with Retry inside the failed column (not duplicated in the head)" {
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  let refreshed : Array[mbt_compat::MbtJson] = []
+  let refreshed : Array[codec::Json] = []
   let why = "这台 Mac 尚未允许 still.fail Helper 访问「设计稿」。"
   let src : sfbase::Source = { let __mbt_su_b_293 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match collections::ordered_map_get_mapkey(params, "path") {
-      Some(mbt_compat::MbtJson::String(p)) if name == "drive" && p == "设计稿" =>
-      sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String(why))]))), version: 1 }
+      Some(codec::Json::String(p)) if name == "drive" && p == "设计稿" =>
+      sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))), version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
   }, topic_key: __mbt_su_b_293.topic_key, topic_keyed: __mbt_su_b_293.topic_keyed, topic_scope: __mbt_su_b_293.topic_scope, topic_alive: __mbt_su_b_293.topic_alive, topic_lease_own: __mbt_su_b_293.topic_lease_own, waits: __mbt_su_b_293.waits, generation: __mbt_su_b_293.generation, call: fn(name, params, done) {
@@ -984,13 +984,13 @@ test "columns view folder error renders a single card with Retry inside the fail
 test "columns view stale folder error shows one compact card above kept rows without hiding them" {
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  let refreshed : Array[mbt_compat::MbtJson] = []
+  let refreshed : Array[codec::Json] = []
   let stale_why = "station 暂时不可达，请稍后再试"
   let src : sfbase::Source = { let __mbt_su_b_309 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = base.topic(name, params).get().snapshot()
     match collections::ordered_map_get_mapkey(params, "path") {
-      Some(mbt_compat::MbtJson::String(p)) if name == "drive" && p == "设计稿" =>
-      { let __mbt_su_b_310 : sfbase::Topic = t; sfbase::Topic::{ value: __mbt_su_b_310.value, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String(stale_why))]))), version: __mbt_su_b_310.version } }
+      Some(codec::Json::String(p)) if name == "drive" && p == "设计稿" =>
+      { let __mbt_su_b_310 : sfbase::Topic = t; sfbase::Topic::{ value: __mbt_su_b_310.value, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(stale_why))]))), version: __mbt_su_b_310.version } }
       _ => t
     }
   }, topic_key: __mbt_su_b_309.topic_key, topic_keyed: __mbt_su_b_309.topic_keyed, topic_scope: __mbt_su_b_309.topic_scope, topic_alive: __mbt_su_b_309.topic_alive, topic_lease_own: __mbt_su_b_309.topic_lease_own, waits: __mbt_su_b_309.waits, generation: __mbt_su_b_309.generation, call: fn(name, params, done) {
@@ -1025,16 +1025,16 @@ test "tree view expanded subfolder error and stale error show inline Retry and k
   for stale in [false, true] {
     sfapp::new_run()
     let base = sffixture::fixture("home")
-    let refreshed : Array[mbt_compat::MbtJson] = []
+    let refreshed : Array[codec::Json] = []
     let why = "这台 Mac 尚未允许 still.fail Helper 访问「设计稿」。"
     let src : sfbase::Source = { let __mbt_su_b_328 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let t = base.topic(name, params).get().snapshot()
       match collections::ordered_map_get_mapkey(params, "path") {
-        Some(mbt_compat::MbtJson::String(p)) if name == "drive" && p == "设计稿" =>
+        Some(codec::Json::String(p)) if name == "drive" && p == "设计稿" =>
         if stale {
-          { let __mbt_su_b_329 : sfbase::Topic = t; sfbase::Topic::{ value: __mbt_su_b_329.value, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String(why))]))), version: __mbt_su_b_329.version } }
+          { let __mbt_su_b_329 : sfbase::Topic = t; sfbase::Topic::{ value: __mbt_su_b_329.value, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))), version: __mbt_su_b_329.version } }
         } else {
-          sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String(why))]))), version: 1 }
+          sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))), version: 1 }
         }
         _ => t
       }
@@ -1047,10 +1047,10 @@ test "tree view expanded subfolder error and stale error show inline Retry and k
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/files_page_test.mbt:1055:13-1055:103@stillfail")
     sfbase::app.nav.replace(.Files)
     sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
-    sffixture::fix_browse_prefs_set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("page", mbt_compat::MbtJson::String("tree"))])))]))) |> ignore
+    sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String("tree"))])))]))) |> ignore
     t.run_for(ui::move_most_ms)
     for open in ["会议记录", "设计稿"] {
-      sffixture::fix_browse_do(Option::None, "", "drive.browse", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("act", mbt_compat::MbtJson::String("tree")), ("owner", mbt_compat::MbtJson::String("page")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String(sffixture::fix_docs)), ("path", mbt_compat::MbtJson::String("")), ("folder", mbt_compat::MbtJson::String(open)), ("open", mbt_compat::MbtJson::True)])))
+      sffixture::fix_browse_do(Option::None, "", "drive.browse", codec::Json::Object(collections::ordered_map_from_array([("act", codec::Json::String("tree")), ("owner", codec::Json::String("page")), ("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String(sffixture::fix_docs)), ("path", codec::Json::String("")), ("folder", codec::Json::String(open)), ("open", codec::Json::True)])))
       |> ignore
     }
     t.run_for(ui::row_size_ms)
@@ -1072,12 +1072,12 @@ test "folder picker error panel shows Retry button and recovers after permission
   sfapp::new_run()
   let base = sffixture::fixture("home")
   let calls : signals::Ref[Int] = signals::ref_new(0)
-  let pending : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let src : sfbase::Source = { let __mbt_su_b_343 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_343.topic_read, topic_key: __mbt_su_b_343.topic_key, topic_keyed: __mbt_su_b_343.topic_keyed, topic_scope: __mbt_su_b_343.topic_scope, topic_alive: __mbt_su_b_343.topic_alive, topic_lease_own: __mbt_su_b_343.topic_lease_own, waits: __mbt_su_b_343.waits, generation: __mbt_su_b_343.generation, call: fn(name, params, done) {
     if name == "drive.folders" {
       calls.v += 1
       if calls.v == 1 {
-        done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("permission")), ("message", mbt_compat::MbtJson::String("denied"))]))))
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("permission")), ("message", codec::Json::String("denied"))]))))
       } else {
         pending.push(done)
       }
@@ -1103,7 +1103,7 @@ test "folder picker error panel shows Retry button and recovers after permission
   { let __mbt_aa_356 = calls.v; let __mbt_aa_357 = 2; let __mbt_aa_358 : String = "picker Retry re-calls drive.folders"; if !(__mbt_aa_356 == __mbt_aa_357) { panic("assert_eq failed at files_page_test.mbt:1125" + ": " + __mbt_aa_358) } }
   { let __mbt_aa_359 = t.get(.Button, label=sf::t("web-pages.drive.retry")).disabled; let __mbt_aa_360 = true; let __mbt_aa_361 : String = "picker Retry disabled while asking"; if !(__mbt_aa_359 == __mbt_aa_360) { panic("assert_eq failed at files_page_test.mbt:1126" + ": " + __mbt_aa_361) } }
   // Resolving retry with normal folder listing clears the error panel.
-  (base.call)("drive.folders", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1"))])), fn(r) {
+  (base.call)("drive.folders", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])), fn(r) {
     for d in pending {
       d(r)
     }
@@ -1122,7 +1122,7 @@ test "preview pane failure shows reason and Retry button and recovers on retry" 
     if name == "drive.read" {
       reads.v += 1
       if reads.v == 1 {
-        done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String(why))]))))
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))))
       } else {
         (base.read_bytes)(name, params, done)
       }

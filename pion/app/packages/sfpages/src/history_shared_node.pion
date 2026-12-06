@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "utf16"
@@ -11,7 +11,7 @@ import "utf16"
 
 ///|
 /// Whether agent `a` works now, or waits to (its status running or queued): its turn can be stopped.
-pub fn history_working(a : Option[mbt_compat::MbtJson]) -> Bool {
+pub fn history_working(a : Option[codec::Json]) -> Bool {
   match settings::text(a, "status") {
     "running" | "queued" => true
     _ => false
@@ -48,7 +48,7 @@ pub fn history_station_name(src : sfbase::Source, station : String, said : Strin
 /// head's), each as it is read by: its card, its station's machine, its figures, the stations' rows its station is
 /// named and marked from; and where they show what the core has under way (`doing`: 中屏 and 大屏's context line),
 /// that. What 详情 pressed asks first.
-pub fn history_details_asks(station : String, key : String, doing? : Bool) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
+pub fn history_details_asks(station : String, key : String, doing? : Bool) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   let doing = match doing { Some(__mbt_v) => __mbt_v, None => false }
 
   let asks = [

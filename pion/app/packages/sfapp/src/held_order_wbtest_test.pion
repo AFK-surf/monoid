@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 
 // The chats' list held while a finger is on it (sfbase rows.mbt held_order): made again only as something comes, not
@@ -9,9 +9,9 @@ import "sfbase"
 /// A view of one day's chats, by their ids, in this order.
 fn held_view(ids : Array[String]) -> sfbase::ChatsView {
   let items = collections::arr_map(ids, fn(id) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_8_18 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("s")), ("id", mbt_compat::MbtJson::String(id)), ("session", mbt_compat::MbtJson::String(id)), ("title", mbt_compat::MbtJson::String(id))]; collections::ordered_map_from_array(__mbt_pairs_8_18) }))
+    codec::Json::Object(({ let __mbt_pairs_8_18 : Array[(String, codec::Json)] = [("station", codec::Json::String("s")), ("id", codec::Json::String(id)), ("session", codec::Json::String(id)), ("title", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_8_18) }))
   })
-  sfbase::chats_view_made(mbt_compat::MbtJson::Object(({ let __mbt_pairs_10_40 : Array[(String, mbt_compat::MbtJson)] = [("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_10_76 : Array[(String, mbt_compat::MbtJson)] = [("label", mbt_compat::MbtJson::String("今天")), ("items", mbt_compat::MbtJson::Array(items))]; collections::ordered_map_from_array(__mbt_pairs_10_76) }))]))]; collections::ordered_map_from_array(__mbt_pairs_10_40) })))
+  sfbase::chats_view_made(codec::Json::Object(({ let __mbt_pairs_10_40 : Array[(String, codec::Json)] = [("days", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_10_76 : Array[(String, codec::Json)] = [("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))]; collections::ordered_map_from_array(__mbt_pairs_10_76) }))]))]; collections::ordered_map_from_array(__mbt_pairs_10_40) })))
 }
 
 ///|
@@ -27,16 +27,16 @@ fn held_ids(days : Array[sfbase::ChatDay]) -> Array[String] {
 
 ///|
 /// A day of chats given whole, in this order.
-fn held_rows(items : Array[mbt_compat::MbtJson]) -> sfbase::ChatsView {
-  sfbase::chats_view_made(mbt_compat::MbtJson::Object(({ let __mbt_pairs_27_40 : Array[(String, mbt_compat::MbtJson)] = [("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_27_76 : Array[(String, mbt_compat::MbtJson)] = [("label", mbt_compat::MbtJson::String("今天")), ("items", mbt_compat::MbtJson::Array(items))]; collections::ordered_map_from_array(__mbt_pairs_27_76) }))]))]; collections::ordered_map_from_array(__mbt_pairs_27_40) })))
+fn held_rows(items : Array[codec::Json]) -> sfbase::ChatsView {
+  sfbase::chats_view_made(codec::Json::Object(({ let __mbt_pairs_27_40 : Array[(String, codec::Json)] = [("days", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_27_76 : Array[(String, codec::Json)] = [("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))]; collections::ordered_map_from_array(__mbt_pairs_27_76) }))]))]; collections::ordered_map_from_array(__mbt_pairs_27_40) })))
 }
 
 ///|
 /// Chat `id`, its last message `seq` said by the viewer (`mine`) or by someone else.
-fn held_row(id : String, seq : Int, mine : Bool) -> mbt_compat::MbtJson {
-  let by = mbt_compat::MbtJson::Object(({ let __mbt_pairs_33_25 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("person")), ("name", mbt_compat::MbtJson::String(if mine { "你" } else { "小王" })), ("mine", (if mine { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]; collections::ordered_map_from_array(__mbt_pairs_33_25) }))
-  let last = mbt_compat::MbtJson::Object(({ let __mbt_pairs_34_27 : Array[(String, mbt_compat::MbtJson)] = [("seq", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("preview", mbt_compat::MbtJson::String("…")), ("by", by)]; collections::ordered_map_from_array(__mbt_pairs_34_27) }))
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_35_16 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("s")), ("id", mbt_compat::MbtJson::String(id)), ("session", mbt_compat::MbtJson::String(id)), ("title", mbt_compat::MbtJson::String(id)), ("last", last)]; collections::ordered_map_from_array(__mbt_pairs_35_16) }))
+fn held_row(id : String, seq : Int, mine : Bool) -> codec::Json {
+  let by = codec::Json::Object(({ let __mbt_pairs_33_25 : Array[(String, codec::Json)] = [("kind", codec::Json::String("person")), ("name", codec::Json::String(if mine { "你" } else { "小王" })), ("mine", (if mine { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_33_25) }))
+  let last = codec::Json::Object(({ let __mbt_pairs_34_27 : Array[(String, codec::Json)] = [("seq", codec::Json::Number(seq.to_double(), Option::None)), ("preview", codec::Json::String("…")), ("by", by)]; collections::ordered_map_from_array(__mbt_pairs_34_27) }))
+  codec::Json::Object(({ let __mbt_pairs_35_16 : Array[(String, codec::Json)] = [("station", codec::Json::String("s")), ("id", codec::Json::String(id)), ("session", codec::Json::String(id)), ("title", codec::Json::String(id)), ("last", last)]; collections::ordered_map_from_array(__mbt_pairs_35_16) }))
 }
 
 ///|

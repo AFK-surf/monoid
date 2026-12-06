@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -19,27 +19,27 @@ import "ui"
 /// The rail as the core says it is drawn (prefs `railView`: core-ts rail.ts railView): every place, its words and kind,
 /// the kinds the panel that adds them groups them by, the default, the rail of a workspace with none of its own (`all`)
 /// and each one's own (`by`).
-fn rail_view(src : sfbase::Source) -> Option[mbt_compat::MbtJson] {
+fn rail_view(src : sfbase::Source) -> Option[codec::Json] {
   settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "railView")
 }
 
 ///|
 /// Workspace `ws`'s rail (railView's `by` its own, else `all`): its places in order (`items`), those left out
 /// (`hidden`), whether it is other than the default (`changed`).
-fn rail_of(src : sfbase::Source, ws : String) -> Option[mbt_compat::MbtJson] {
+fn rail_of(src : sfbase::Source, ws : String) -> Option[codec::Json] {
   let v = rail_view(src)
   match settings::field(settings::field(v, "by"), ws) {
-    own if (match own { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => own
+    own if (match own { Some(codec::Json::Object(_)) => true, _ => false }) => own
     _ => settings::field(v, "all")
   }
 }
 
 ///|
 /// A list of words (a JSON array of strings).
-fn words_in(a : Array[mbt_compat::MbtJson]) -> Array[String] {
+fn words_in(a : Array[codec::Json]) -> Array[String] {
   collections::arr_filter_map(a, fn(x) {
     match x {
-      mbt_compat::MbtJson::String(s) => Some(s)
+      codec::Json::String(s) => Some(s)
       _ => Option::None
     }
   })
@@ -454,7 +454,7 @@ fn rail_go_told(src : sfbase::Source, w : sfbase::Workspace, place : String, tel
         sfbase::app.filters.put(w.id, f)
         // (kept once, whichever build asked: Ctx::tell)
         tell("rail/list-filter", fn() {
-          (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_450_48 : Array[(String, mbt_compat::MbtJson)] = [("listFilter", mbt_compat::MbtJson::Object(({ let __mbt_pairs_450_77 : Array[(String, mbt_compat::MbtJson)] = [(w.id, mbt_compat::MbtJson::String(f))]; collections::ordered_map_from_array(__mbt_pairs_450_77) })))]; collections::ordered_map_from_array(__mbt_pairs_450_48) })), sfbase::answer_unread)
+          (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_450_48 : Array[(String, codec::Json)] = [("listFilter", codec::Json::Object(({ let __mbt_pairs_450_77 : Array[(String, codec::Json)] = [(w.id, codec::Json::String(f))]; collections::ordered_map_from_array(__mbt_pairs_450_77) })))]; collections::ordered_map_from_array(__mbt_pairs_450_48) })), sfbase::answer_unread)
         })
       }
       // the chats again: the chat last open stays open beside the list
@@ -498,11 +498,11 @@ fn rail_keep(src : sfbase::Source, ws : String, items : Array[String]) -> Unit {
 ///|
 /// The rail as it starts (its menu's 侧边条恢复默认): the core's default, 看板 after 对话 again.
 fn rail_reset(src : sfbase::Source, ws : String) -> Unit {
-  let said : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("rails", mbt_compat::MbtJson::Object(({ let __mbt_pairs_491_27 : Array[(String, mbt_compat::MbtJson)] = [(ws, mbt_compat::MbtJson::Array(settings::items(rail_view(src), "default")))]; collections::ordered_map_from_array(__mbt_pairs_491_27) })))])
+  let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("rails", codec::Json::Object(({ let __mbt_pairs_491_27 : Array[(String, codec::Json)] = [(ws, codec::Json::Array(settings::items(rail_view(src), "default")))]; collections::ordered_map_from_array(__mbt_pairs_491_27) })))])
   if sfbase::board_feature.get() {
-    said.set("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_494_37 : Array[(String, mbt_compat::MbtJson)] = [(board_rail_key(ws), mbt_compat::MbtJson::Null)]; collections::ordered_map_from_array(__mbt_pairs_494_37) })))
+    said.set("sidebars", codec::Json::Object(({ let __mbt_pairs_494_37 : Array[(String, codec::Json)] = [(board_rail_key(ws), codec::Json::Null)]; collections::ordered_map_from_array(__mbt_pairs_494_37) })))
   }
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(said), sfbase::answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(said), sfbase::answer_unread)
 }
 
 ///|
@@ -642,7 +642,7 @@ pub fn rail_stations_label(src : sfbase::Source, ws : String) -> String {
 /// What the stations' place says on hover as the topics say it now (rail_stations_label's getter).
 fn rail_stations_label_now(src : sfbase::Source, ws : String) -> String {
   let chats = sfbase::chats_topic(src, ws).value
-  let status = src.topic("status", ({ let __mbt_pairs_637_36 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_637_36) })).get().value
+  let status = src.topic("status", ({ let __mbt_pairs_637_36 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_637_36) })).get().value
   let trouble = settings::text(settings::field(chats, "trouble"), "text")
   let waiting = if settings::text(status, "state") != "" { settings::text(status, "text") } else { "" }
   let summary = settings::text(settings::field(chats, "glyph"), "summary")
@@ -659,16 +659,16 @@ fn rail_stations_label_now(src : sfbase::Source, ws : String) -> String {
 
 ///|
 /// The rail kept as rail_keep keeps it, its answer told to `answered`.
-fn rail_keep_told(src : sfbase::Source, ws : String, items : Array[String], answered : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
+fn rail_keep_told(src : sfbase::Source, ws : String, items : Array[String], answered : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   let rest = collections::arr_filter(items, fn(i) { i != "board" })
-  let said : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("rails", mbt_compat::MbtJson::Object(({ let __mbt_pairs_656_58 : Array[(String, mbt_compat::MbtJson)] = [(ws, mbt_compat::MbtJson::Array(collections::arr_map(rest, fn(i) { mbt_compat::MbtJson::String(i) })))]; collections::ordered_map_from_array(__mbt_pairs_656_58) })))])
+  let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("rails", codec::Json::Object(({ let __mbt_pairs_656_58 : Array[(String, codec::Json)] = [(ws, codec::Json::Array(collections::arr_map(rest, fn(i) { codec::Json::String(i) })))]; collections::ordered_map_from_array(__mbt_pairs_656_58) })))])
   if sfbase::board_feature.get() {
     let at = match collections::arr_search_by(items, fn(i) { i == "board" }) {
-      Some(i) if i == board_rail_default(rest) => mbt_compat::MbtJson::Null
-      Some(i) => mbt_compat::MbtJson::String(i.to_string())
-      None => mbt_compat::MbtJson::String("closed")
+      Some(i) if i == board_rail_default(rest) => codec::Json::Null
+      Some(i) => codec::Json::String(i.to_string())
+      None => codec::Json::String("closed")
     }
-    said.set("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_663_37 : Array[(String, mbt_compat::MbtJson)] = [(board_rail_key(ws), at)]; collections::ordered_map_from_array(__mbt_pairs_663_37) })))
+    said.set("sidebars", codec::Json::Object(({ let __mbt_pairs_663_37 : Array[(String, codec::Json)] = [(board_rail_key(ws), at)]; collections::ordered_map_from_array(__mbt_pairs_663_37) })))
   }
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(said), answered)
+  (src.call)("prefs.set", codec::Json::Object(said), answered)
 }

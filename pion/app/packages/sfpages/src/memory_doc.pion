@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -128,9 +128,9 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
 /// A memory's page's body (`m`, as the core reads it, as it changes) in node `v`: `skill` "" the global memory, `at` the
 /// part first shown. Its head, its pills and its text: the layers of one document, one block of the page, 16 under its
 /// head and 20 under its pills; a skill no longer there, said so.
-fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m : () -> Option[codec::Json]) -> Unit {
   let key = "memory-doc/" + address + "/" + skill
-  let kv = fn() -> Option[mbt_compat::MbtJson] {
+  let kv = fn() -> Option[codec::Json] {
     if skill == "" {
       Option::None
     } else {
@@ -225,7 +225,7 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
 
 ///|
 /// A skill's card (memory_doc's head): what kind it is and when it is read, as `kv` says it now.
-fn doc_skill_card_node(k : view::View, kv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn doc_skill_card_node(k : view::View, kv : () -> Option[codec::Json]) -> Unit {
   k.box(fn(w) {
     sf::style_node(w, fn() { md_when_box }, loc="src/sfpages/memory_doc.mbt:282:5-282:44@stillfail")
     sf::words_node(w, fn() { settings::text(kv(), "kindText") + " · " + sf::t("web-main.memory.when") }, fn() { md_when_head }, loc="src/sfpages/memory_doc.mbt:283:5-283:118@stillfail") |> ignore
@@ -301,10 +301,10 @@ fn md_page_at(k : String) -> Int {
 ///|
 /// A memory made up, for what its page shows while it is read (doc_page in its bones): the global memory's parts, or
 /// skill `skill`'s pages, each of a few paragraphs.
-fn doc_sample(skill : String) -> mbt_compat::MbtJson {
+fn doc_sample(skill : String) -> codec::Json {
   let words = collections::arr_map([24, 40, 16, 32], sf::sample_words).join("\n\n")
-  let parts = mbt_compat::MbtJson::Array(collections::arr_map([4, 6, 5], fn(n) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_360_20 : Array[(String, mbt_compat::MbtJson)] = [("title", mbt_compat::MbtJson::String(sf::sample_words(n))), ("label", mbt_compat::MbtJson::String(sf::sample_words(n))), ("note", mbt_compat::MbtJson::String(sf::sample_words(3))), ("size", mbt_compat::MbtJson::String(sf::sample_words(3))), ("text", mbt_compat::MbtJson::String(words))]; collections::ordered_map_from_array(__mbt_pairs_360_20) }))
+  let parts = codec::Json::Array(collections::arr_map([4, 6, 5], fn(n) {
+    codec::Json::Object(({ let __mbt_pairs_360_20 : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(n))), ("label", codec::Json::String(sf::sample_words(n))), ("note", codec::Json::String(sf::sample_words(3))), ("size", codec::Json::String(sf::sample_words(3))), ("text", codec::Json::String(words))]; collections::ordered_map_from_array(__mbt_pairs_360_20) }))
   }))
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("global", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("size", mbt_compat::MbtJson::String(sf::sample_words(3))), ("sections", parts)]))), ("skills", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(skill)), ("kindText", mbt_compat::MbtJson::String(sf::sample_words(4))), ("whenText", mbt_compat::MbtJson::String(sf::sample_words(16))), ("pages", parts)]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::String(sf::sample_words(3))), ("sections", parts)]))), ("skills", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(skill)), ("kindText", codec::Json::String(sf::sample_words(4))), ("whenText", codec::Json::String(sf::sample_words(16))), ("pages", parts)]))]))]))
 }

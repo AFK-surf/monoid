@@ -1,20 +1,20 @@
-import "mbt_compat"
+import "codec"
 import "cellbuf"
 import "input"
 import "richtext"
 import "widgets"
 
-fn options_of(message : mbt_compat::MbtJson) -> Array[mbt_compat::MbtJson] {
+fn options_of(message : codec::Json) -> Array[codec::Json] {
   let options = list(field(message, "card"), "options")
   if options.length() > 0 { options } else { list(message, "options") }
 }
 
-fn message_card(message : mbt_compat::MbtJson) -> String {
+fn message_card(message : codec::Json) -> String {
   let kind = words(field(message, "card"), "type")
   if kind == "" && options_of(message).length() > 0 { "options" } else { kind }
 }
 
-fn card_waits(message : mbt_compat::MbtJson, viewer : String) -> Bool {
+fn card_waits(message : codec::Json, viewer : String) -> Bool {
   let card = field(message, "card")
   let assignee = words(card, "assignee")
   !flag(field(message, "decision"), "resolved") &&
@@ -22,29 +22,29 @@ fn card_waits(message : mbt_compat::MbtJson, viewer : String) -> Bool {
   (message_card(message) == "options" || message_card(message) == "text" || message_card(message) == "login" || special_card(card) != "")
 }
 
-fn special_card(card : mbt_compat::MbtJson) -> String {
+fn special_card(card : codec::Json) -> String {
   for name in ["vaultAsk", "passwordAsk", "rigAsk", "signinAsk", "phoneAsk"] {
-    if !(field(card, name) is mbt_compat::MbtJson::Null) { return name }
+    if !(field(card, name) is codec::Json::Null) { return name }
   }
   ""
 }
 
-fn Workbench::message_for(self : Workbench, seq : Int64) -> mbt_compat::MbtJson {
+fn Workbench::message_for(self : Workbench, seq : Int64) -> codec::Json {
   for message in list(self.chat, "messages") { if number(message, "seq") == seq { return message } }
-  mbt_compat::MbtJson::Null
+  codec::Json::Null
 }
 
-fn option_label(i : Int, option : mbt_compat::MbtJson) -> String {
+fn option_label(i : Int, option : codec::Json) -> String {
   (i + 1).to_string() + "  " + words(option, "label") + (if flag(option, "recommended") { "  + 推荐" } else { "" })
 }
 
-fn Workbench::decision_params(self : Workbench, message : mbt_compat::MbtJson) -> Array[(String, mbt_compat::MbtJson)] {
+fn Workbench::decision_params(self : Workbench, message : codec::Json) -> Array[(String, codec::Json)] {
   guard self.target is Some(target) else { return [] }
   let thread = number(message, "thread")
   [("station", str(target.station)), ("thread", int(thread)), ("seq", field(message, "seq"))]
 }
 
-fn Workbench::answer_option(self : Workbench, message : mbt_compat::MbtJson, index : Int) -> Array[Action] {
+fn Workbench::answer_option(self : Workbench, message : codec::Json, index : Int) -> Array[Action] {
   if !card_waits(message, self.viewer) { return [] }
   if special_card(field(message, "card")) != "" { return self.open_card(message) }
   let options = options_of(message)
@@ -56,14 +56,14 @@ fn Workbench::answer_option(self : Workbench, message : mbt_compat::MbtJson, ind
   [call(if flag(options[index], "closes") { "decision.close" } else { "decision.answer" }, params)]
 }
 
-fn Workbench::login_parts(self : Workbench, message : mbt_compat::MbtJson) -> (String, String, mbt_compat::MbtJson) {
+fn Workbench::login_parts(self : Workbench, message : codec::Json) -> (String, String, codec::Json) {
   let card = field(message, "card")
   let station = first(words(card, "station"), match self.target { Some(target) => target.station; None => "" })
   let id = words(card, "login")
-  (station, id, self.login.get(station + "\n" + id).unwrap_or(mbt_compat::MbtJson::Null))
+  (station, id, self.login.get(station + "\n" + id).unwrap_or(codec::Json::Null))
 }
 
-fn Workbench::open_card(self : Workbench, message : mbt_compat::MbtJson) -> Array[Action] {
+fn Workbench::open_card(self : Workbench, message : codec::Json) -> Array[Action] {
   if !card_waits(message, self.viewer) { return [] }
   let card = field(message, "card")
   match special_card(card) {
@@ -84,7 +84,7 @@ pub fn Workbench::mask_card_input(self : Workbench, seq : Int64, masked : Bool) 
   if let Overlay::Card(active) = self.overlay { if active == seq { self.field.masked = masked } }
 }
 
-fn Workbench::card_key(self : Workbench, message : mbt_compat::MbtJson, key : Int, mods : Int, event : input::Event) -> Array[Action] {
+fn Workbench::card_key(self : Workbench, message : codec::Json, key : Int, mods : Int, event : input::Event) -> Array[Action] {
   if !card_waits(message, self.viewer) { self.overlay = Overlay::None; self.field.text = ""; return [] }
   if mods != 0 && !(key == 99 && mods == 4 && message_card(message) == "login") { self.field.handle(event); return [] }
   match message_card(message) {
@@ -108,7 +108,7 @@ fn Workbench::card_key(self : Workbench, message : mbt_compat::MbtJson, key : In
     }
     "login" => {
       let (station, id, login) = self.login_parts(message)
-      if !(login is mbt_compat::MbtJson::Null) && flag(login, "active") {
+      if !(login is codec::Json::Null) && flag(login, "active") {
         let code = words(login, "code")
         let url = words(login, "url")
         if key == 99 && mods == 4 && code != "" { return [Action::CopyOsc52(code)] }
@@ -133,7 +133,7 @@ fn Workbench::card_key(self : Workbench, message : mbt_compat::MbtJson, key : In
   []
 }
 
-fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : cellbuf::Rect, message : mbt_compat::MbtJson) -> Unit {
+fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : cellbuf::Rect, message : codec::Json) -> Unit {
   let theme = self.theme
   match message_card(message) {
     "options" => {
@@ -160,7 +160,7 @@ fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
   }
 }
 
-fn Workbench::draw_login(self : Workbench, screen : cellbuf::ScreenBuf, area : cellbuf::Rect, message : mbt_compat::MbtJson) -> Unit {
+fn Workbench::draw_login(self : Workbench, screen : cellbuf::ScreenBuf, area : cellbuf::Rect, message : codec::Json) -> Unit {
   let (_, _, login) = self.login_parts(message)
   let theme = self.theme
   let code = words(login, "code")

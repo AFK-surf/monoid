@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -57,7 +57,7 @@ fn badge_kind(core : settings::Core, kind : String) -> Bool {
 /// What the badge counts changed (`prefs.set {badgeKinds: {kind: on}}`): shown at once.
 fn set_badge_kind(core : settings::Core, kind : String, on : Bool) -> Unit {
   badge_chosen.put(kind, on)
-  (core.call)("prefs.set", settings::obj([("badgeKinds", settings::obj([(kind, (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))]), fn(r) {
+  (core.call)("prefs.set", settings::obj([("badgeKinds", settings::obj([(kind, (if on { codec::Json::True } else { codec::Json::False }))]))]), fn(r) {
     match r {
       Ok(_) => ()
       Err(e) => {
@@ -79,7 +79,7 @@ fn set_badge_kind(core : settings::Core, kind : String, on : Bool) -> Unit {
 ///|
 /// Whether `kind` comes as a banner now: notifications on, and the kind's own as the core keeps it (`kinds`, each said:
 /// attend.ts kindsOf) or as it was just chosen here; a done turn's unless off.
-fn kind_banner(notify : Option[mbt_compat::MbtJson], kind : String) -> Bool {
+fn kind_banner(notify : Option[codec::Json], kind : String) -> Bool {
   if !settings::flag(notify, "on") {
     return false
   }
@@ -88,15 +88,15 @@ fn kind_banner(notify : Option[mbt_compat::MbtJson], kind : String) -> Bool {
     Option::None => settings::field(settings::field(notify, "kinds"), kind)
   }
   match now {
-    Some(mbt_compat::MbtJson::String(v)) => v != "off"
-    Some(mbt_compat::MbtJson::True) => true
+    Some(codec::Json::String(v)) => v != "off"
+    Some(codec::Json::True) => true
     _ => false
   }
 }
 
 ///|
 /// A done turn's banner: off, while away, or always (the core's `kinds.done`, or as just chosen here).
-fn done_banner(notify : Option[mbt_compat::MbtJson]) -> String {
+fn done_banner(notify : Option[codec::Json]) -> String {
   match kinds_chosen.get("done") {
     Option::Some(String(v)) => v
     _ => settings::text(settings::field(notify, "kinds"), "done")
@@ -105,7 +105,7 @@ fn done_banner(notify : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// The kinds changed (`notify.set` `kinds`): shown at once, the core's word taken back if it fails.
-fn set_kind(core : settings::Core, kind : String, value : mbt_compat::MbtJson) -> Unit {
+fn set_kind(core : settings::Core, kind : String, value : codec::Json) -> Unit {
   kinds_chosen.put(kind, value)
   (core.call)("notify.set", settings::obj([("kinds", settings::obj([(kind, value)]))]), fn(r) {
     match r {
@@ -164,7 +164,7 @@ pub fn notify_node(v : view::View, core : settings::Core, here : () -> settings:
     match key {
       "waiting" =>
       sf::waiting_node(b, fn(s) {
-        let sample = fn() -> Option[mbt_compat::MbtJson] { Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("permission", mbt_compat::MbtJson::String("granted"))]))) }
+        let sample = fn() -> Option[codec::Json] { Some(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("permission", codec::Json::String("granted"))]))) }
         for k in ["preview", "ways", "kinds", "more"] {
           notify_block_node(s, core.quiet(), here, sample, stint, page_w, k)
         }
@@ -183,7 +183,7 @@ pub fn notify_node(v : view::View, core : settings::Core, here : () -> settings:
 /// One of 通知's blocks (`key`) as nodes in `b`, from `notify` (the core's view of how this device is told) as it
 /// changes: the preview (as wide as the page `page_w` wide leaves its blocks), the ways of telling, the kinds told of,
 /// each workspace heard of or not, the rest.
-fn notify_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify : () -> Option[mbt_compat::MbtJson], stint : () -> Int, page_w : () -> Double, key : String) -> Unit {
+fn notify_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify : () -> Option[codec::Json], stint : () -> Int, page_w : () -> Double, key : String) -> Unit {
   let pending = fn() { settings::is_doing(core, ["notify.set"], []) || settings::notify_switched.get() is Some(_) }
   let on = fn() {
     match settings::notify_switched.get() {
@@ -247,7 +247,7 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
           let icon = fn() { settings::text(wv(), "icon") }
           row.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(r, marked) {
             sf::switch_row_node(r, name, fn() { settings::flag(wv(), "on") }, fn(now) {
-              settings::act(core, signals::untracked(name), "notify.set", settings::obj([("workspaces", settings::obj([(settings::text(signals::untracked(wv), "id"), (if now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))]))
+              settings::act(core, signals::untracked(name), "notify.set", settings::obj([("workspaces", settings::obj([(settings::text(signals::untracked(wv), "id"), (if now { codec::Json::True } else { codec::Json::False }))]))]))
             }, disabled=fn() { !on() }, in_words=true, lead?=if marked {
               Some(fn(l) { sf::station_mark_node(l, emoji, icon, profile_ws_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/notifications.mbt:306:32-306:122@stillfail") })
             } else {
@@ -265,7 +265,7 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
       sf::page_card_node(sec, fn(k) {
         let preview = fn() { settings::flag(notify(), "preview") || settings::field(notify(), "preview") is Option::None }
         sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.preview") }, preview, fn(now) {
-          settings::act(core, sf::t("web-pages.notifications.preview"), "notify.set", settings::obj([("preview", (if now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+          settings::act(core, sf::t("web-pages.notifications.preview"), "notify.set", settings::obj([("preview", (if now { codec::Json::True } else { codec::Json::False }))]))
         }, note=fn() { sf::t("web-pages.notifications.previewNote") }, disabled=fn() { !on() }, in_words=true, loc="src/sfpages/notifications.mbt:322:11-332:12@stillfail")
         if ui::platform() == 0 {
           sf::words_node(k, fn() { sf::t("web-pages.notifications.sound", args=[("name", sf::product())]) }, fn() {
@@ -293,7 +293,7 @@ fn notice_look() -> sf::NoticeLook {
 /// The preview (Preview) as nodes: the banner of the kind looked at (the one opened, else the first that comes as a
 /// banner; the latest that came of it, else a sample; its words hidden where the settings say so) where one comes, the
 /// app's icon with what it carries now (IconMark), as they change.
-fn notify_preview_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify : () -> Option[mbt_compat::MbtJson], on : () -> Bool, page_w : () -> Double) -> Unit {
+fn notify_preview_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify : () -> Option[codec::Json], on : () -> Bool, page_w : () -> Double) -> Unit {
   let kind = fn() {
     let open = kind_open.get()
     if notify_kinds.contains(open) {
@@ -312,7 +312,7 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
   let latest = fn() {
     let k = kind()
 
-    collections::arr_iter(collections::arr_rev(settings::items((core.topic)("notices", ({ let __mbt_pairs_384_35 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_384_35) })).get().value, "items")))
+    collections::arr_iter(collections::arr_rev(settings::items((core.topic)("notices", ({ let __mbt_pairs_384_35 : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_384_35) })).get().value, "items")))
     .find_first(fn(n) {
       let nk = settings::text(Some(n), "kind")
       let eff = if nk == "block" { "wait" } else { nk }
@@ -376,7 +376,7 @@ fn app_icon_name() -> String {
 ///|
 /// A kind of thing that happens (KindRow) as nodes: what tells of it in a line, opened (kind_open), each way on or off (a
 /// done turn's banner: off, while away, always; the services left up long: the bell's alone), as they change.
-fn kind_row_node(k : view::View, core : settings::Core, notify : () -> Option[mbt_compat::MbtJson], on : () -> Bool, kind : String) -> Unit {
+fn kind_row_node(k : view::View, core : settings::Core, notify : () -> Option[codec::Json], on : () -> Bool, kind : String) -> Unit {
   let bell = kind == "services"
   let banner_only = kind == "billed"
   let badge = fn(kind : String) { badge_kind(core, kind) }
@@ -426,7 +426,7 @@ fn kind_row_node(k : view::View, core : settings::Core, notify : () -> Option[mb
     } else {
       way_switch_node(w, fn() { sf::t("web-pages.notifications.ways.banner") }, fn() { kind_banner(notify(), kind) }, fn() {
         !on()
-      }, fn(v) { set_kind(core, kind, (if v { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })) })
+      }, fn(v) { set_kind(core, kind, (if v { codec::Json::True } else { codec::Json::False })) })
     }
     // 计入红点: whether the app's icon counts it (off while the badge is), where the system shows the app's number
     if !bell && !banner_only && ui::badge_shown() {

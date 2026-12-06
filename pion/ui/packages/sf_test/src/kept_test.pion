@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 
 ///|
 /// The real core's answers to its pure calls that this package's blackbox tests ask, kept: they have no core. Each line
@@ -15,24 +15,24 @@ import "mbt_compat"
 ///|
 /// As the app's kept answers (apps/mbui/src/sfkept/answer.mbt) answer `markdown`; one not kept here, or another of the
 /// core's pure calls, is said on the output (`kept-answers-ask`, scripts/check.sh) and an error.
-fn kept_answer(name : String, params : mbt_compat::MbtJson, _bytes : Option[Bytes]) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]] {
-  let not_kept = fn(ask : mbt_compat::MbtJson) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]] {
+fn kept_answer(name : String, params : codec::Json, _bytes : Option[Bytes]) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
+  let not_kept = fn(ask : codec::Json) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
     halt::println(("kept-answers-ask " + ask.stringify()).to_string())
-    Some(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_kept")), ("message", mbt_compat::MbtJson::String("the core's answer to \{name} is not kept: libs/ui/AGENTS.md"))]))))
+    Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_kept")), ("message", codec::Json::String("the core's answer to \{name} is not kept: libs/ui/AGENTS.md"))]))))
   }
   match name {
     "markdown" => {
       let text = match params {
-        mbt_compat::MbtJson::Object(m) if collections::ordered_map_get_mapkey(m, "text") is Some(mbt_compat::MbtJson::String(s)) => s
+        codec::Json::Object(m) if collections::ordered_map_get_mapkey(m, "text") is Some(codec::Json::String(s)) => s
         _ => ""
       }
       match collections::ordered_map_get_mapkey(kept_markdown, text) {
-        Some(md) => Some(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("md", md)])), Option::None)))
-        Option::None => not_kept(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("markdown")), ("text", mbt_compat::MbtJson::String(text))])))
+        Some(md) => Some(Ok((codec::Json::Object(collections::ordered_map_from_array([("md", md)])), Option::None)))
+        Option::None => not_kept(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("markdown")), ("text", codec::Json::String(text))])))
       }
     }
     "code.ink" | "reader.book" | "reader.text" | "reader.search" | "ref.words" =>
-    not_kept(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("params", params)])))
+    not_kept(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params)])))
     _ => Option::None
   }
 }

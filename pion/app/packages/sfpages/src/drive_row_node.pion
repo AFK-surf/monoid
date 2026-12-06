@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -408,7 +408,7 @@ fn read_share_node(parent : view::View, src : sfbase::Source, station : String, 
     if !shown() {
       return 0.0
     }
-    let place = src.topic("drivePlace", ({ let __mbt_pairs_450_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path))]; collections::ordered_map_from_array(__mbt_pairs_450_41) })).get().value
+    let place = src.topic("drivePlace", ({ let __mbt_pairs_450_41 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(__mbt_pairs_450_41) })).get().value
     let of = settings::number(place, "of")
     if of <= 0.0 {
       return 0.0

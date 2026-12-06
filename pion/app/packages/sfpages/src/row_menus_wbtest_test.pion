@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -110,7 +110,7 @@ test "an account's row: its menu opens its page and copies its name" {
 
 ///|
 /// 已归档 drawn alone over the settings' made-up core, `w` wide, pointed at with a mouse; `calls` told each call it makes.
-fn archive_tester(w : Double, calls : Array[(String, mbt_compat::MbtJson)]) -> ui::Tester {
+fn archive_tester(w : Double, calls : Array[(String, codec::Json)]) -> ui::Tester {
   sfbase::reset()
   reset()
   settings::reset()
@@ -154,7 +154,7 @@ fn archive_tester(w : Double, calls : Array[(String, mbt_compat::MbtJson)]) -> u
 test "an archived chat's row: its menu opens it and restores it; 删除 after a line, in red, only where it may be" {
   for w in [390.0, 1280.0] {
     let at = "\{dmath::format_double_shortest(w)}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = archive_tester(w, calls)
     // (one that may not be deleted: no 删除, and no line left at the menu's end)
     (match right_click_words(t, "周会纪要") { Ok(__mbt_ok_153) => __mbt_ok_153, Err(__mbt_err_154) => panic((__mbt_err_154).to_string()) })
@@ -176,6 +176,6 @@ test "an archived chat's row: its menu opens it and restores it; 删除 after a 
     let restores = collections::arr_filter(calls, fn(c) { c.0 == "chat.archive" })
     { let __mbt_aa_29 = restores.length(); let __mbt_aa_30 = 1; let __mbt_aa_31 : String = at; if !(__mbt_aa_29 == __mbt_aa_30) { panic("assert_eq failed at row_menus_wbtest.mbt:176" + ": " + __mbt_aa_31) } }
     { let __mbt_aa_32 = settings::text(Some(restores[0].1), "session"); let __mbt_aa_33 = "s-a1"; let __mbt_aa_34 : String = at; if !(__mbt_aa_32 == __mbt_aa_33) { panic("assert_eq failed at row_menus_wbtest.mbt:177" + ": " + __mbt_aa_34) } }
-    { let __mbt_aa_35 = settings::field(Some(restores[0].1), "archived") is Some(mbt_compat::MbtJson::False); let __mbt_aa_36 : String = at; if !(__mbt_aa_35) { panic("assertion failed at row_menus_wbtest.mbt:178: " + __mbt_aa_36) } }
+    { let __mbt_aa_35 = settings::field(Some(restores[0].1), "archived") is Some(codec::Json::False); let __mbt_aa_36 : String = at; if !(__mbt_aa_35) { panic("assertion failed at row_menus_wbtest.mbt:178: " + __mbt_aa_36) } }
   }
 }

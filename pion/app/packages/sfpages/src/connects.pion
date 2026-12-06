@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -77,7 +77,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
   // actions, its list)
   let stations_now = signals::computed(fn(_) {
     match settings::stations_of(core, here()).value {
-      Some(mbt_compat::MbtJson::Array(a)) => if only == "" { a } else { collections::arr_filter(a, fn(x) { settings::text(Some(x), "station") == only }) }
+      Some(codec::Json::Array(a)) => if only == "" { a } else { collections::arr_filter(a, fn(x) { settings::text(Some(x), "station") == only }) }
       _ => []
     }
   }, same=jsons_same, loc="src/sfpages/connects.mbt:88:22-96:4@stillfail")
@@ -87,7 +87,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
   let shown = fn() { shown_now.get() }
   let wait = fn() { settings::field(view(), "wait") }
   let loading = fn() { wait() is Option::None || settings::flag(wait(), "reading") }
-  let station_of = fn(address : String) -> Option[mbt_compat::MbtJson] {
+  let station_of = fn(address : String) -> Option[codec::Json] {
     for s in stations() {
       if settings::text(Some(s), "station") == address {
         return Some(s)
@@ -97,7 +97,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
   }
   // the Slack apps the viewer made that no connect has taken yet, each on its station (the connects' `slackApps`: every
   // station's, said with it), with that station's row (its name and whether it is up; till that is read, its name)
-  let waiting_now : signals::Computed[Array[(mbt_compat::MbtJson, mbt_compat::MbtJson)]] = signals::computed(fn(_) {
+  let waiting_now : signals::Computed[Array[(codec::Json, codec::Json)]] = signals::computed(fn(_) {
     collections::arr_filter_map(settings::items(view(), "slackApps"), fn(x) {
       let address = settings::text(Some(x), "station")
       if only != "" && address != only {
@@ -105,9 +105,9 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
       }
       let s = match station_of(address) {
         Some(s) => s
-        Option::None => mbt_compat::MbtJson::Object(({ let __mbt_pairs_124_30 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address)), ("name", mbt_compat::MbtJson::String(settings::text(Some(x), "stationName")))]; collections::ordered_map_from_array(__mbt_pairs_124_30) }))
+        Option::None => codec::Json::Object(({ let __mbt_pairs_124_30 : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("name", codec::Json::String(settings::text(Some(x), "stationName")))]; collections::ordered_map_from_array(__mbt_pairs_124_30) }))
       }
-      Some((settings::field(Some(x), "app").unwrap_or(mbt_compat::MbtJson::Null), s))
+      Some((settings::field(Some(x), "app").unwrap_or(codec::Json::Null), s))
     })
   }, same=fn(a, b) { jsons_same(collections::arr_map(a, fn(x) { x.0 }), collections::arr_map(b, fn(x) { x.0 })) && jsons_same(collections::arr_map(a, fn(x) { x.1 }), collections::arr_map(b, fn(x) { x.1 })) }, loc="src/sfpages/connects.mbt:116:62-128:137@stillfail")
   let waiting = fn() { waiting_now.get() }
@@ -123,7 +123,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
       settings::flag(view(), "noProfile") && !hub_create()
     } else {
       match settings::station_part(core, here(), only, "profiles") {
-        Some(mbt_compat::MbtJson::Array(a)) => a.length() == 0
+        Some(codec::Json::Array(a)) => a.length() == 0
         _ => false
       }
     }
@@ -245,8 +245,8 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
 ///|
 /// What 连接 reads of its list for its filter (`mine`: the viewer's alone), as it reads it and as its filter pressed
 /// asks it ahead (connects_node).
-fn connects_ask(here : settings::Here, mine : Bool) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
-  ("connects", ({ let __mbt_pairs_275_16 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here.workspace)), ("mine", (if mine { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]; collections::ordered_map_from_array(__mbt_pairs_275_16) }))
+fn connects_ask(here : settings::Here, mine : Bool) -> (String, collections::OrderedMap[String, codec::Json]) {
+  ("connects", ({ let __mbt_pairs_275_16 : Array[(String, codec::Json)] = [("scope", settings::str(here.workspace)), ("mine", (if mine { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_275_16) }))
 }
 
 ///|
@@ -259,7 +259,7 @@ fn connects_shown_at(only : String) -> String {
 ///|
 /// The blocks of 连接's list (a block is a row), each by its key ("c/<station>/<connect>") in one unified
 /// compact grouped card across narrow and wide layouts.
-fn connects_list_keys(shown : Array[mbt_compat::MbtJson]) -> Array[String] {
+fn connects_list_keys(shown : Array[codec::Json]) -> Array[String] {
   let out : Array[String] = []
   for row in connects_list_rows(shown) {
     let (address, keys) = row
@@ -273,8 +273,8 @@ fn connects_list_keys(shown : Array[mbt_compat::MbtJson]) -> Array[String] {
 ///|
 /// The connects `shown` by station, in the order they come: each station's address and its connects, each by its key
 /// (its id, "#<at>" where it has none) with its row.
-fn connects_list_rows(shown : Array[mbt_compat::MbtJson]) -> Array[(String, Array[(String, mbt_compat::MbtJson)])] {
-  let out : Array[(String, Array[(String, mbt_compat::MbtJson)])] = []
+fn connects_list_rows(shown : Array[codec::Json]) -> Array[(String, Array[(String, codec::Json)])] {
+  let out : Array[(String, Array[(String, codec::Json)])] = []
   for x in shown {
     let address = settings::text(Some(x), "station")
     let mut found : Option[Int] = Option::None
@@ -304,7 +304,7 @@ fn connects_list_rows(shown : Array[mbt_compat::MbtJson]) -> Array[(String, Arra
 struct ConnectPlace {
   address : String
   station_name : String
-  connect : Option[mbt_compat::MbtJson]
+  connect : Option[codec::Json]
   /// Its station is down: the connect as the stations up know it (the core's `offline`).
   offline : Bool
   piece : sf::CardPiece
@@ -327,7 +327,7 @@ impl Eq for ConnectPlace {
 ///|
 /// Where each of the connects `shown` stands on 连接's unified card, by its block's key ("c/<station>/<connect>":
 /// connects_list_keys'), worked out in one walk of them.
-fn connects_placed(shown : Array[mbt_compat::MbtJson]) -> collections::OrderedMap[String, ConnectPlace] {
+fn connects_placed(shown : Array[codec::Json]) -> collections::OrderedMap[String, ConnectPlace] {
   let rows = connects_list_rows(shown)
   let mut all = 0
   for row in rows {
@@ -359,7 +359,7 @@ fn connects_placed(shown : Array[mbt_compat::MbtJson]) -> collections::OrderedMa
 ///|
 /// Block `key` of 连接's unified card (connects_list_keys'): a connect's compact row, a piece of the single
 /// grouped card, as `placed` has it now (as it was last, while it goes), each told on only as it changes.
-fn connects_row_block(b : view::View, core : settings::Core, only : String, placed : signals::Computed[collections::OrderedMap[String, ConnectPlace]], station_of : (String) -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, stint : () -> Int, row_lit : sf::CardRowLit, key : String) -> Unit {
+fn connects_row_block(b : view::View, core : settings::Core, only : String, placed : signals::Computed[collections::OrderedMap[String, ConnectPlace]], station_of : (String) -> Option[codec::Json], tips : sf::TipLayer, stint : () -> Int, row_lit : sf::CardRowLit, key : String) -> Unit {
   let held : signals::Computed[Option[ConnectPlace]] = signals::computed(fn(last) {
     match collections::ordered_map_get_mapkey(placed.get(), key) {
       Some(p) => Some(p)
@@ -391,7 +391,7 @@ fn connects_row_block(b : view::View, core : settings::Core, only : String, plac
 fn connects_sample_node(v : view::View, core : settings::Core, only : String, count : Int, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let name = sf::sample_words(4)
   let shown = collections::arr_map(collections::array_slice_clamp([8, 6, 10], 0, count), fn(n) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_442_18 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("sample")), ("stationName", mbt_compat::MbtJson::String(name)), ("connect", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("sample" + n.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n))), ("modeShort", mbt_compat::MbtJson::String(sf::sample_words(3))), ("modeText", mbt_compat::MbtJson::String(sf::sample_words(4))), ("runtimeText", mbt_compat::MbtJson::String(sf::sample_words(3)))])))]; collections::ordered_map_from_array(__mbt_pairs_442_18) }))
+    codec::Json::Object(({ let __mbt_pairs_442_18 : Array[(String, codec::Json)] = [("station", codec::Json::String("sample")), ("stationName", codec::Json::String(name)), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + n.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("modeShort", codec::Json::String(sf::sample_words(3))), ("modeText", codec::Json::String(sf::sample_words(4))), ("runtimeText", codec::Json::String(sf::sample_words(3)))])))]; collections::ordered_map_from_array(__mbt_pairs_442_18) }))
   })
   let n = shown.length()
   v.each(fn() { collections::arr_makei(n, fn(i) { i }) }, fn(i) { i }, fn(row, i) {
@@ -410,7 +410,7 @@ fn connects_sample_node(v : view::View, core : settings::Core, only : String, co
 /// only one at once, else one picked first; None while none is online.
 pub fn connects_add(src : sfbase::Source, core : settings::Core, here : settings::Here) -> Option[(sf::Beside) -> Unit] {
   let online = match settings::stations_of(core, here).value {
-    Some(mbt_compat::MbtJson::Array(a)) => collections::arr_filter(a, fn(s) { settings::flag(Some(s), "online") })
+    Some(codec::Json::Array(a)) => collections::arr_filter(a, fn(s) { settings::flag(Some(s), "online") })
     _ => []
   }
   if online.length() == 0 {
@@ -434,7 +434,7 @@ pub fn connects_add(src : sfbase::Source, core : settings::Core, here : settings
 /// Adding one, `label` its words: on the one station online at once, else on one picked from a menu by it (which
 /// station?), in the new connect's dialog (`targets`, as they are as it is pressed). `primary`: the first one's (a
 /// solid button, its menu in its middle); otherwise the responsive header action button.
-fn cn_add_node(parent : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, targets : () -> Array[mbt_compat::MbtJson], label : () -> String, primary : Bool) -> Unit {
+fn cn_add_node(parent : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, targets : () -> Array[codec::Json], label : () -> String, primary : Bool) -> Unit {
   // (pressed: the button itself what its menu goes by)
   let press = fn(b : view::View) {
     let h = signals::untracked(here)
@@ -466,11 +466,11 @@ fn cn_add_node(parent : view::View, src : sfbase::Source, core : settings::Core,
 ///   workspace, and right-aligned compact status (error/busy/offline text + dot, or online session count + green dot).
 /// - Line 2 (flush left under icon, no `·`): Slot 1 station mark + name (when `only == ""`), Slot 2 runtime + bound
 ///   model as separate nodes, Slot 3 wide owner (`row_end_facts_node`) + quiet modeShort (full modeText in `says`/`tips`).
-fn cn_row_node(r : view::View, core : settings::Core, only : String, station : String, station_name : () -> String, s : () -> Option[mbt_compat::MbtJson], cv : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, stint : () -> Int, sample? : Bool, lit? : sf::CardRowLit, key? : String, down? : () -> Bool) -> Unit {
+fn cn_row_node(r : view::View, core : settings::Core, only : String, station : String, station_name : () -> String, s : () -> Option[codec::Json], cv : () -> Option[codec::Json], tips : sf::TipLayer, stint : () -> Int, sample? : Bool, lit? : sf::CardRowLit, key? : String, down? : () -> Bool) -> Unit {
   let sample = match sample { Some(__mbt_v) => __mbt_v, None => false }
   let key = match key { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let said = fn(of : (Option[mbt_compat::MbtJson]) -> String) {
+  let said = fn(of : (Option[codec::Json]) -> String) {
     let now = signals::computed(fn(_) { of(cv()) }, loc="src/sfpages/connects.mbt:557:15-557:52@stillfail")
     fn() { now.get() }
   }
@@ -699,7 +699,7 @@ fn cn_kind_node(parent : view::View, kind : () -> String, size : Double) -> Unit
 ///|
 /// Its station (cloud.css.ts stationTag: 1 by 8 in, a corner of 6 on the neutral ground, the meta's 12 in 500 muted;
 /// its mark 11 before its name), as `s` says it now.
-fn cn_station_tag_node(parent : view::View, name : () -> String, s : () -> Option[mbt_compat::MbtJson], stint : () -> Int) -> Unit {
+fn cn_station_tag_node(parent : view::View, name : () -> String, s : () -> Option[codec::Json], stint : () -> Int) -> Unit {
   parent.box(fn(t) {
     sf::style_node(t, fn() { cn_tag }, loc="src/sfpages/connects.mbt:795:5-795:39@stillfail")
     sfbase::station_mark_at_node(t, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Inline, stint=stint, loc="src/sfpages/connects.mbt:796:5-796:140@stillfail")
@@ -712,9 +712,9 @@ fn cn_station_tag_node(parent : view::View, name : () -> String, s : () -> Optio
 /// Who added it (`by`, as it is now): their picture 16 and name (theirs said as the viewer's), 6 apart, the meta's 12,
 /// who they are by their id over it while it is pointed at (but this machine's own, in `tips`); none said, so in the
 /// subtle ink.
-fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, stint : () -> Int) -> Unit {
+fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[codec::Json], tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let shown = fn() { settings::field(by(), "shown") }
-  parent.pick(fn() { shown() is Some(mbt_compat::MbtJson::Object(_)) }, fn(p, said) {
+  parent.pick(fn() { shown() is Some(codec::Json::Object(_)) }, fn(p, said) {
     if !said {
       sf::words_node(p, fn() { sf::t("web-main.owner.none") }, fn() { cn_owner_none }, loc="src/sfpages/connects.mbt:810:7-810:87@stillfail") |> ignore
       return
@@ -745,7 +745,7 @@ fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[m
 /// A Slack app made and not connected yet (WaitingApp), `a` and its station `s` as they are now: Slack's mark, its
 /// name and workspace, where it stands; its station's tag (wide); 继续 while its station is online (else that it is
 /// not), dropped from under ⋯ (asked first).
-fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, a : () -> mbt_compat::MbtJson, s : () -> mbt_compat::MbtJson, tips : sf::TipLayer, stint : () -> Int) -> Unit {
+fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, a : () -> codec::Json, s : () -> codec::Json, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let av = fn() { Some(a()) }
   let sv = fn() { Some(s()) }
   let station = fn() { settings::text(sv(), "station") }
@@ -1070,13 +1070,13 @@ pub fn mine_filter_shown(key : String) -> Bool {
 
 ///|
 /// The same JSON: the same reference (the core's deltas keep what they do not touch), else said the same.
-fn json_same(a : mbt_compat::MbtJson, b : mbt_compat::MbtJson) -> Bool {
+fn json_same(a : codec::Json, b : codec::Json) -> Bool {
   physical_equal(a, b) || a == b
 }
 
 ///|
 /// The same list of JSON, each as json_same says: a list worked out anew of what did not change tells nothing on.
-fn jsons_same(a : Array[mbt_compat::MbtJson], b : Array[mbt_compat::MbtJson]) -> Bool {
+fn jsons_same(a : Array[codec::Json], b : Array[codec::Json]) -> Bool {
   if physical_equal(a, b) {
     return true
   }
@@ -1094,7 +1094,7 @@ fn jsons_same(a : Array[mbt_compat::MbtJson], b : Array[mbt_compat::MbtJson]) ->
 ///|
 /// The same JSON where there is one: the same reference (the core's deltas keep what they do not touch), else said the
 /// same.
-fn json_opt_same(a : Option[mbt_compat::MbtJson], b : Option[mbt_compat::MbtJson]) -> Bool {
+fn json_opt_same(a : Option[codec::Json], b : Option[codec::Json]) -> Bool {
   match (a, b) {
     (Some(x), Some(y)) => physical_equal(x, y) || x == y
     (None, None) => true

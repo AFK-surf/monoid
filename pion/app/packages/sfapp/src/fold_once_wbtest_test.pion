@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
@@ -204,10 +204,10 @@ fn fold_steady_tester(inset : Bool, corner : Double, scale : Double, zoom_str : 
     let st = base.topic(name, params).get().snapshot()
     if name == "prefs" && zoom_str != "100" {
       match st.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
+        Some(codec::Json::Object(m)) => {
           let m2 = m.copy()
-          m2.set("windowZoom", mbt_compat::MbtJson::String(zoom_str))
-          { let __mbt_su_b_35 : sfbase::Topic = st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_35.error, version: __mbt_su_b_35.version } }
+          m2.set("windowZoom", codec::Json::String(zoom_str))
+          { let __mbt_su_b_35 : sfbase::Topic = st; sfbase::Topic::{ value: Some(codec::Json::Object(m2)), error: __mbt_su_b_35.error, version: __mbt_su_b_35.version } }
         }
         _ => st
       }

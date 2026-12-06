@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "settings"
 import "sfbase"
@@ -50,7 +50,7 @@ fn message_link_card(src : sfbase::Source, station : String, agent : () -> Strin
 /// What link `l`'s card shows is read for `scope` (`name` with `params`) as peek_read reads it: from the moment the
 /// pointer comes onto it (`warm` then given what it has read, as that changes), let go of once neither it nor its card
 /// is there, and as its link goes.
-fn link_card_reads(l : sf::LinkOf, src : sfbase::Source, scope_ : String, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], came? : () -> Unit, warm? : (Option[mbt_compat::MbtJson]) -> Unit) -> Unit {
+fn link_card_reads(l : sf::LinkOf, src : sfbase::Source, scope_ : String, name : String, params : collections::OrderedMap[String, codec::Json], came? : () -> Unit, warm? : (Option[codec::Json]) -> Unit) -> Unit {
   let came = match came { Some(__mbt_v) => __mbt_v, None => fn() { } }
   let warm = match warm { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
@@ -216,7 +216,7 @@ fn service_link_hover_card(l : sf::LinkOf, src : sfbase::Source, href : String, 
 ///|
 /// The state a service's pill is coloured as (@sfbase.peek_state_colours'), by its tone as the core says it: up, green;
 /// restarting, amber; failed, red; else (stopped, ended, not yet said) quiet.
-fn service_state(job : Option[mbt_compat::MbtJson]) -> String {
+fn service_state(job : Option[codec::Json]) -> String {
   match settings::text(job, "tone") {
     "up" | "live" => "open"
     "restart" => "pending"
@@ -228,7 +228,7 @@ fn service_state(job : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// What a service's line says after its word (its `meta` past the word: how long it has been up, as 已运行 3 小时; how
 /// often it restarted; when it stopped), without the ` · ` before it; "" where it says nothing more.
-fn service_since(job : Option[mbt_compat::MbtJson]) -> String {
+fn service_since(job : Option[codec::Json]) -> String {
   let parts = collections::arr_filter(settings::items(job, "meta"), fn(p) { settings::text(Some(p), "kind") != "word" })
   let s = collections::arr_map(parts, fn(p) { settings::text(Some(p), "text") }).join("").trim()
   let s = if s.starts_with("·") { utf16::exact_view(s, start=1).trim() } else { s }
@@ -238,7 +238,7 @@ fn service_since(job : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// A service's facts on its card: the command that runs it, and when it last wrote output, each where the core says one.
-fn service_facts(job : Option[mbt_compat::MbtJson]) -> Array[sfbase::PeekFact] {
+fn service_facts(job : Option[codec::Json]) -> Array[sfbase::PeekFact] {
   let out : Array[sfbase::PeekFact] = []
   let command = settings::text(job, "command")
   if command != "" {

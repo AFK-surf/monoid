@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfbase"
@@ -67,7 +67,7 @@ test "a picture returning to its chat message thumbnail keeps its rounded corner
       v.grow(.Is(1.0), loc="src/sfapp/preview_close_corners_wbtest.mbt:59:9-59:24@stillfail") |> ignore
       v.box(fn(col) {
         col.over(.Is(true), loc="src/sfapp/preview_close_corners_wbtest.mbt:61:11-61:29@stillfail").width(.Is(Some(300.0)), loc="src/sfapp/preview_close_corners_wbtest.mbt:61:11-61:52@stillfail") |> ignore
-        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() { [a] }, false)
+        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
       }, loc="src/sfapp/preview_close_corners_wbtest.mbt:60:9-63:11@stillfail")
       |> ignore
       sfbase::viewer_node(v, src, fn() { v.window() })
@@ -149,7 +149,7 @@ test "a picture returning to a message thumbnail inside a rounded card keeps the
           .corners(.Is(Some(corners)), loc="src/sfapp/preview_close_corners_wbtest.mbt:151:13-155:40@stillfail")
           .clips(.Is(true), loc="src/sfapp/preview_close_corners_wbtest.mbt:151:13-156:29@stillfail")
           |> ignore
-          sfpages::message_files_of_node(card, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() {
+          sfpages::message_files_of_node(card, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() {
             [a]
           }, false)
         }, loc="src/sfapp/preview_close_corners_wbtest.mbt:150:11-161:13@stillfail")

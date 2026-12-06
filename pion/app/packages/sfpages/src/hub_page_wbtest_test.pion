@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -10,8 +10,8 @@ import "ui"
 // A station's row says one network figure (`sl_net_figure`): a station the Hub carries its own P2P link's (its loss
 // first, else its round trip), else that the Hub carries it; never the Hub's own round trip, which is the Hub's row's.
 
-fn hub_test_json(s : String) -> Option[mbt_compat::MbtJson] {
-  match mbt_compat::mbt_json_parse(s) {
+fn hub_test_json(s : String) -> Option[codec::Json] {
+  match codec::parse_json(s) {
     Ok(j) => Some(j)
     Err(_) => panic("bad json: " + s)
   }
@@ -39,24 +39,24 @@ test "a station's row: its own P2P figure where the Hub carries it, Hub where no
   hub_must(lossy.0 == "丢包 12%" && lossy.1 == "red", "its loss before its round trip")
 }
 
-fn hub_obj(pairs : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array(pairs))
+fn hub_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
 }
 
-fn hub_str(s : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::String(s)
+fn hub_str(s : String) -> codec::Json {
+  codec::Json::String(s)
 }
 
 /// The made-up workspace: Willow, Cedar and Birch the Hub carries (P2P 23 ms, P2P 412 ms, no P2P link up), Pine on its
 /// own way (38 ms), Maple down.
-fn hub_test_stations() -> Array[mbt_compat::MbtJson] {
+fn hub_test_stations() -> Array[codec::Json] {
   let one = fn(id : String, name : String, online : Bool) {
-    hub_obj([("station", hub_str("ws1/" + id)), ("id", hub_str(id)), ("name", hub_str(name)), ("online", if online { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }), ("summary", hub_str(name + " 的说明"))])
+    hub_obj([("station", hub_str("ws1/" + id)), ("id", hub_str(id)), ("name", hub_str(name)), ("online", if online { codec::Json::True } else { codec::Json::False }), ("summary", hub_str(name + " 的说明"))])
   }
   [one("willow", "Willow", true), one("cedar", "Cedar", true), one("birch", "Birch", true), one("pine", "Pine", true), one("maple", "Maple", false)]
 }
 
-fn hub_test_net(address : String) -> Option[mbt_compat::MbtJson] {
+fn hub_test_net(address : String) -> Option[codec::Json] {
   let hub = "\"path\":\"Hub hub.example.com\",\"via\":\"direct\",\"rtt\":{\"text\":\"699 ms\",\"level\":\"amber\"},\"rttHistory\":[],\"down\":\"0 B/s\",\"up\":\"0 B/s\",\"total\":\"\",\"lan\":[],\"hub\":true"
   match address {
     "ws1/willow" => hub_test_json("{" + hub + ",\"p2p\":{\"path\":\"直连\",\"via\":\"direct\",\"rtt\":{\"text\":\"23 ms\",\"level\":\"ok\"}}}")
@@ -67,13 +67,13 @@ fn hub_test_net(address : String) -> Option[mbt_compat::MbtJson] {
   }
 }
 
-fn hub_test_view(online : Bool) -> Option[mbt_compat::MbtJson] {
+fn hub_test_view(online : Bool) -> Option[codec::Json] {
   hub_test_json("{\"host\":\"hub.example.com\",\"online\":" + (if online { "true" } else { "false" }) + ",\"reconnecting\":false,\"routedStations\":3,\"routedStationIds\":[\"ws1/birch\",\"ws1/cedar\",\"ws1/willow\"],\"connectorsAvailable\":true,\"connectsCount\":1,\"net\":{\"path\":\"Hub hub.example.com\",\"via\":\"direct\",\"rtt\":{\"text\":\"699 ms\",\"level\":\"amber\"},\"rttHistory\":[699],\"down\":\"18 KB/s\",\"up\":\"4.1 KB/s\",\"total\":\"本次共 ↓ 2.4 MB · ↑ 610 KB\",\"lan\":[]}}")
 }
 
 /// A page of the made-up core (the stations' list, or the Hub's page) in a phone's window `w` wide at words `scale`,
 /// the workspace's Hub `hub` (none: `null`).
-fn hub_test_open(w : Double, scale : Double, hub : Option[mbt_compat::MbtJson], page : Int) -> ui::Tester {
+fn hub_test_open(w : Double, scale : Double, hub : Option[codec::Json], page : Int) -> ui::Tester {
   sfbase::reset()
   reset()
   settings::reset()
@@ -83,13 +83,13 @@ fn hub_test_open(w : Double, scale : Double, hub : Option[mbt_compat::MbtJson], 
   let stations = hub_test_stations()
   let src = sfbase::made_source(topic=fn(name, params) {
     match name {
-      "stations" => Some(mbt_compat::MbtJson::Array(stations))
-      "stationNet" => hub_test_net(settings::text(Some(mbt_compat::MbtJson::Object(params)), "station"))
-      "hub" => Some(hub.unwrap_or(mbt_compat::MbtJson::Null))
+      "stations" => Some(codec::Json::Array(stations))
+      "stationNet" => hub_test_net(settings::text(Some(codec::Json::Object(params)), "station"))
+      "hub" => Some(hub.unwrap_or(codec::Json::Null))
       "connects" => hub_test_json("{\"items\":[{\"station\":\"hub\",\"stationName\":\"Monoid Hub\",\"hubHosted\":true,\"connect\":{\"id\":\"c-slack\",\"name\":\"Slack 值班\",\"placeText\":\"Slack\"}}]}")
       "workspace" => Some(hub_obj([("role", hub_str("owner"))]))
-      "rigs" => Some(hub_obj([("rigs", mbt_compat::MbtJson::Array([]))]))
-      "devices" => Some(hub_obj([("devices", mbt_compat::MbtJson::Array([]))]))
+      "rigs" => Some(hub_obj([("rigs", codec::Json::Array([]))]))
+      "devices" => Some(hub_obj([("devices", codec::Json::Array([]))]))
       _ => Option::None
     }
   })
@@ -159,7 +159,7 @@ test "the Hub's page: its head once, its figures, the stations it reaches alone,
     hub_must(t.find("Slack 值班") is Some(_), at + ": the connects it runs")
     hub_must(collections::arr_filter(t.boxes_held(), fn(b) { b.text == "hub.example.com" }).length() == 1, at + ": its host once")
   }
-  let gone = hub_test_open(390.0, 1.0, Some(mbt_compat::MbtJson::Null), 1)
+  let gone = hub_test_open(390.0, 1.0, Some(codec::Json::Null), 1)
   hub_must(gone.find("这个 workspace 现在没有 Monoid Hub：已关闭，或安全模式让各台 station 只走直连。回到 Station 列表查看各台 station。") is Some(_), "gone: said")
   hub_must(gone.find("Willow") is Option::None, "gone: nothing of it")
 }

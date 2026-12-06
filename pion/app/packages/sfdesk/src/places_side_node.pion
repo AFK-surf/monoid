@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -55,7 +55,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       // (the workspace's Monoid Hub on a row of its own while it has one: its round trip said here once, never on each
       // station's row)
       match if (sfbase::hub_enabled.v)() { settings::hub_of(core, w.id).value } else { Option::None } {
-        h if (match h { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => out.push(PlaceLine::{ key: "hb", data: h, more: false })
+        h if (match h { Some(codec::Json::Object(_)) => true, _ => false }) => out.push(PlaceLine::{ key: "hb", data: h, more: false })
         _ => ()
       }
       for i, st in listed {
@@ -102,7 +102,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let made_as = stations_line_shape(signals::untracked(key))
       if made_as == 6 {
         let summed = signals::computed(fn(_) {
-          sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=src.topic("workspace", ({ let __mbt_pairs_96_44 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_96_44) })).get().value)
+          sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=src.topic("workspace", ({ let __mbt_pairs_96_44 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_96_44) })).get().value)
         }, loc="src/sfdesk/places_side_node.mbt:92:22-98:11@stillfail")
         let ov_label = fn() { sf::t("web-pages.stations.overview.title") }
         sf::nav_item_node(line, list_at, fn() { lit("ov") }, ov_label, fn(_) {
@@ -149,7 +149,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           m.pick(fn() { settings::device_icon(data()) }, fn(k, icon) {
             sf::icon_node(k, icon, sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.mbt:179:15-179:89@stillfail") |> ignore
           }, loc="src/sfdesk/places_side_node.mbt:178:13-180:15@stillfail")
-        }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { settings::field(data(), "online") is Some(mbt_compat::MbtJson::False) }, loc="src/sfdesk/places_side_node.mbt:182:19-182:125@stillfail") }, lines=fn(ls) {
+        }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { settings::field(data(), "online") is Some(codec::Json::False) }, loc="src/sfdesk/places_side_node.mbt:182:19-182:125@stillfail") }, lines=fn(ls) {
           sf::list_row_line_node(ls, fn(r) { sf::nav_meta_node(r, fn() { settings::device_said(data()) }, loc="src/sfdesk/places_side_node.mbt:184:48-184:108@stillfail") }, loc="src/sfdesk/places_side_node.mbt:184:13-184:111@stillfail")
         }, keep_lines=1, loc="src/sfdesk/places_side_node.mbt:168:9-187:10@stillfail")
       }
@@ -164,7 +164,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
 #derive(Eq)
 struct PlaceLine {
   key : String
-  data : Option[mbt_compat::MbtJson]
+  data : Option[codec::Json]
   more : Bool
 }
 
@@ -186,7 +186,7 @@ struct ProfileStationInfo {
 /// kind and machine logins offered.
 fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt) -> Unit {
   place_side_node(s, src, tips, at, "profiles", band_add=false, fn(q, core, w, here, list_at, action) {
-    let topic_state = fn() { src.topic("profiles", ({ let __mbt_pairs_220_52 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_220_52) })).get() }
+    let topic_state = fn() { src.topic("profiles", ({ let __mbt_pairs_220_52 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_220_52) })).get() }
     let topic = fn() { topic_state().value }
     let stations_map = signals::computed(fn(_) {
       let out : collections::OrderedMap[String, ProfileStationInfo] = collections::ordered_map_new()
@@ -241,7 +241,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       key_order.set(Some(next))
       (src.call)(
         "profiles.reorder",
-        mbt_compat::MbtJson::Object(({ let __mbt_pairs_278_22 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(w.id)), ("keys", mbt_compat::MbtJson::Array(collections::arr_map(next, mbt_compat::MbtJson::string)))]; collections::ordered_map_from_array(__mbt_pairs_278_22) })),
+        codec::Json::Object(({ let __mbt_pairs_278_22 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id)), ("keys", codec::Json::Array(collections::arr_map(next, codec::Json::string)))]; collections::ordered_map_from_array(__mbt_pairs_278_22) })),
         fn(res) {
           match res {
             Ok(_) => ()
@@ -263,8 +263,8 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // computed once at sidebar level with digits normalized to `'8'` and shared text-measurement caching so
     // same-digit-width refreshes (e.g. `48% -> 47%`) produce an equal map and trigger zero row fanout or reflow.
     let quota_groups = signals::computed(fn(_) {
-      let by_quotas : collections::OrderedMap[String, Array[Option[mbt_compat::MbtJson]]] = collections::ordered_map_new()
-      let put = fn(k : String, quota : Option[mbt_compat::MbtJson]) {
+      let by_quotas : collections::OrderedMap[String, Array[Option[codec::Json]]] = collections::ordered_map_new()
+      let put = fn(k : String, quota : Option[codec::Json]) {
         if !sfbase::has_quota(quota) {
           return
         }
@@ -303,14 +303,14 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }
       }
       if action() is Some(_) {
-        out.push(PlaceLine::{ key: "add", data: Some((if (all.length() > 0) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), more: false })
+        out.push(PlaceLine::{ key: "add", data: Some((if (all.length() > 0) { codec::Json::True } else { codec::Json::False })), more: false })
       }
       let mut group = ""
       for i, e in all {
         let g = settings::text(Some(e), "group")
         if g != group {
           group = g
-          out.push(PlaceLine::{ key: "h/" + g, data: Some(mbt_compat::MbtJson::String(settings::text(Some(e), "groupTitle"))), more: false })
+          out.push(PlaceLine::{ key: "h/" + g, data: Some(codec::Json::String(settings::text(Some(e), "groupTitle"))), more: false })
         }
         let more = i + 1 < all.length() && settings::text(Some(all[i + 1]), "group") == g
         let prefix = if g == "key" { "pk/" } else { "p/" }
@@ -321,9 +321,9 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         if o.1.length() == 0 {
           continue
         }
-        out.push(PlaceLine::{ key: "mh/" + station, data: Some(mbt_compat::MbtJson::String(settings::text(Some(o.0), "name"))), more: false })
+        out.push(PlaceLine::{ key: "mh/" + station, data: Some(codec::Json::String(settings::text(Some(o.0), "name"))), more: false })
         for j, l in o.1 {
-          let row : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(({ let __mbt_pairs_366_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("login", l)]; collections::ordered_map_from_array(__mbt_pairs_366_41) }))
+          let row : codec::Json = codec::Json::Object(({ let __mbt_pairs_366_41 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("login", l)]; collections::ordered_map_from_array(__mbt_pairs_366_41) }))
           out.push(PlaceLine::{ key: "m/" + station + "/" + settings::text(Some(l), "runtime"), data: Some(row), more: j + 1 < o.1.length() })
         }
       }
@@ -373,7 +373,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           }, loc="src/sfdesk/places_side_node.mbt:429:13-431:15@stillfail")
         }, more=more, loc="src/sfdesk/places_side_node.mbt:417:9-434:10@stillfail")
       } else if made_as == 6 {
-        let has_above = fn() { data() == Some(mbt_compat::MbtJson::True) }
+        let has_above = fn() { data() == Some(codec::Json::True) }
         line.show(has_above, at_once=true, fn(sep_wrap) {
           sep_wrap.padding(.Is((0.0, 6.0, 0.0, 6.0)), loc="src/sfdesk/places_side_node.mbt:438:11-438:53@stillfail") |> ignore
           sep_wrap.box(fn(sep) { sf::style_node(sep, fn() { sf::rule_line }, loc="src/sfdesk/places_side_node.mbt:439:34-439:77@stillfail") }, loc="src/sfdesk/places_side_node.mbt:439:11-439:80@stillfail") |> ignore
@@ -475,11 +475,11 @@ fn profiles_line_shape(key : String) -> Int {
 
 ///|
 /// Reorders `key` group rows according to an optimistic `order` list of keys, keeping all other groups intact.
-fn apply_key_order(rows : Array[mbt_compat::MbtJson], key_of : (mbt_compat::MbtJson) -> String, order : Option[Array[String]]) -> Array[mbt_compat::MbtJson] {
+fn apply_key_order(rows : Array[codec::Json], key_of : (codec::Json) -> String, order : Option[Array[String]]) -> Array[codec::Json] {
   match order {
     Option::None => rows
     Some(wanted) => {
-      let by : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+      let by : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       for r in rows {
         if settings::text(Some(r), "group") == "key" {
           by.set(key_of(r), r)
@@ -488,7 +488,7 @@ fn apply_key_order(rows : Array[mbt_compat::MbtJson], key_of : (mbt_compat::MbtJ
       if by.length() == 0 {
         return rows
       }
-      let ordered_keys : Array[mbt_compat::MbtJson] = []
+      let ordered_keys : Array[codec::Json] = []
       let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       for k in wanted {
         match collections::ordered_map_get_mapkey(by, k) {
@@ -504,7 +504,7 @@ fn apply_key_order(rows : Array[mbt_compat::MbtJson], key_of : (mbt_compat::MbtJ
           ordered_keys.push(r)
         }
       }
-      let out : Array[mbt_compat::MbtJson] = []
+      let out : Array[codec::Json] = []
       let mut ki = 0
       for r in rows {
         if settings::text(Some(r), "group") == "key" {
@@ -538,7 +538,7 @@ fn profiles_overview_label() -> String {
 ///|
 /// Which kind of account a profile's entry `e` is, for provider-group quota alignment (`nav_quota_compact_node`):
 /// its group, a key's its provider (else its kind).
-fn profile_kind(e : Option[mbt_compat::MbtJson]) -> String {
+fn profile_kind(e : Option[codec::Json]) -> String {
   let g = settings::text(e, "group")
   if g != "key" {
     g
@@ -555,7 +555,7 @@ fn profile_kind(e : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Which kind of account a station's own login `l` is (profile_kind's): Codex's ChatGPT's, else its runtime's.
-fn offer_kind(l : Option[mbt_compat::MbtJson]) -> String {
+fn offer_kind(l : Option[codec::Json]) -> String {
   let rt = settings::text(l, "runtime")
   if rt == "codex" {
     "chatgpt"
@@ -582,7 +582,7 @@ fn profiles_side_quota_room_w(laid_w : () -> Double, list_at : sf::ListAt) -> ()
 /// allowance's group-aligned micro-capsules across its foot where it has windows. Pressed, its page in the pane once
 /// what it shows is answered, the pane as it was meanwhile, what it asked handed to that page (sfbase's
 /// account_open.mbt).
-fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, list_at : sf::ListAt, e : () -> Option[mbt_compat::MbtJson], more : () -> Bool, lit : (String) -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, station_of : (String) -> Option[ProfileStationInfo], room_w : () -> Double, is_key_shape? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
+fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, list_at : sf::ListAt, e : () -> Option[codec::Json], more : () -> Bool, lit : (String) -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, station_of : (String) -> Option[ProfileStationInfo], room_w : () -> Double, is_key_shape? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
   let is_key_shape = match is_key_shape { Some(__mbt_v) => __mbt_v, None => false }
 
   // (each part of it it shows worked out once as the row's account changes, told on only as it comes out otherwise:
@@ -779,7 +779,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
 /// as a profile's row has it (the same chips), so an account not added yet shows what is left of its week as well.
 /// Pressed, a new profile of it once what that shows is answered, the screen as it was meanwhile, as the page's own
 /// choice of a station opens it (sfpages' open_new_profile).
-fn machine_side_row_node(line : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, tips : sf::TipLayer, list_at : sf::ListAt, row : () -> Option[mbt_compat::MbtJson], more : () -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, room_w : () -> Double) -> Unit {
+fn machine_side_row_node(line : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, tips : sf::TipLayer, list_at : sf::ListAt, row : () -> Option[codec::Json], more : () -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, room_w : () -> Double) -> Unit {
   let l = fn() { settings::field(row(), "login") }
   let station = fn() { settings::text(row(), "station") }
   // (what it shows worked out once as its login changes, told on only as each comes out otherwise)
@@ -929,9 +929,9 @@ fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[Pla
 
 ///|
 /// A heading line's words, as its line holds them (place_list_node's `data`: its words alone).
-fn heading_words(d : Option[mbt_compat::MbtJson]) -> String {
+fn heading_words(d : Option[codec::Json]) -> String {
   match d {
-    Some(mbt_compat::MbtJson::String(s)) => s
+    Some(codec::Json::String(s)) => s
     _ => ""
   }
 }

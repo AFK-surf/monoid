@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -53,7 +53,7 @@ test "an answer taller than the window out of the avatar, the list at its end: r
   let first = "列表改成虚拟列表"
   let more = collections::arr_makei(30, fn(i) { "第 \{i + 1} 段，接着往下讲。" }).join("\n\n")
   sffixture::fix_later(1.0, fn() {
-    sffixture::fix_chat("s-c1").sent.push(sffixture::msg(170, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), sffixture::long_reply + "\n\n" + more, "刚刚", ({ let __mbt_pairs_46_115 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("long170")), ("said", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_46_115) })))
+    sffixture::fix_chat("s-c1").sent.push(sffixture::msg(170, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), sffixture::long_reply + "\n\n" + more, "刚刚", ({ let __mbt_pairs_46_115 : Array[(String, codec::Json)] = [("ts", codec::Json::String("long170")), ("said", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_46_115) })))
   })
   sffixture::fix_clock_set(clock, clock.v + 1.0)
   t.draw()

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -105,7 +105,7 @@ test "a link's card is read as the pointer comes onto it and let go of once it h
 
 ///|
 /// A chat's link's card alone, with the core's reading of links, for what `said` says of a message.
-fn chat_card_tester(href : String, linked : Option[sfbase::LinkedChat], said : (collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson]) -> ui::Tester {
+fn chat_card_tester(href : String, linked : Option[sfbase::LinkedChat], said : (collections::OrderedMap[String, codec::Json]) -> Option[codec::Json]) -> ui::Tester {
   sfbase::reset()
   let made = sffixture::fixture("rich-chat")
   let src : sfbase::Source = { let __mbt_su_b_13 : sfbase::Source = made; sfbase::Source::{ topic_read: fn(name, params) {
@@ -137,7 +137,7 @@ test "a link to one message of a chat: its card says that message, who said it a
   let asked : Array[(Double, Double)] = []
   let t = chat_card_tester("https://app.still.fail/o/ws1/st1/s-c2?message=2", Option::None, fn(params) {
     match (collections::ordered_map_get_mapkey(params, "thread"), collections::ordered_map_get_mapkey(params, "seq")) {
-      (Some(mbt_compat::MbtJson::Number(thread, _)), Some(mbt_compat::MbtJson::Number(seq, _))) => if !asked.contains((thread, seq)) { asked.push((thread, seq)) }
+      (Some(codec::Json::Number(thread, _)), Some(codec::Json::Number(seq, _))) => if !asked.contains((thread, seq)) { asked.push((thread, seq)) }
       _ => ()
     }
     Some(sffixture::fixture_message_peek())
@@ -154,7 +154,7 @@ test "a link to one message of a chat: its card says that message, who said it a
 ///|
 test "a link to a chat alone reads no message; one archived or gone says so" {
   let asked = signals::ref_new(0)
-  let ask = fn(_ : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+  let ask = fn(_ : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
     asked.v += 1
     Option::None
   }
@@ -170,7 +170,7 @@ test "a link to a chat alone reads no message; one archived or gone says so" {
   { let __mbt_aa_26 = t.find("已归档") is Some(_); if !(__mbt_aa_26) { panic("assertion failed at peek_read_wbtest.mbt:181: expected true") } }
   { let __mbt_aa_27 = t.find("列表按天分组做好了") is Some(_); if !(__mbt_aa_27) { panic("assertion failed at peek_read_wbtest.mbt:182: expected true") } }
   // no such message: said so, not left in its bones
-  let t = chat_card_tester("https://app.still.fail/o/ws1/st1/s-c2?message=999", Option::None, fn(_) { Some(mbt_compat::MbtJson::Null) })
+  let t = chat_card_tester("https://app.still.fail/o/ws1/st1/s-c2?message=999", Option::None, fn(_) { Some(codec::Json::Null) })
   t.draw()
   t.draw()
   { let __mbt_aa_28 = t.find(sf::t("web-main.chatRef.previewMessageGone")) is Some(_); if !(__mbt_aa_28) { panic("assertion failed at peek_read_wbtest.mbt:187: expected true") } }
@@ -182,7 +182,7 @@ test "archived chat link holds chatPeek only when chatRow misses, and releases i
   let held : Array[String] = []
   let left : Array[String] = []
   let made = sffixture::fixture("rich-chat")
-  let archived_row : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("s-arch")), ("session", mbt_compat::MbtJson::String("s-arch")), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("title", mbt_compat::MbtJson::String("归档子会话")), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("claude")), ("agentText", mbt_compat::MbtJson::String("Claude Code · Opus 5.5"))]))])), ("last", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("preview", mbt_compat::MbtJson::String("已完成归档评审"))]))), ("unread", mbt_compat::MbtJson::False), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Maple")), ("archived", mbt_compat::MbtJson::True), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("lastActiveAt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ago", mbt_compat::MbtJson::String("3 小时前")), ("full", mbt_compat::MbtJson::String("11/28 07:00"))])))])))]))
+  let archived_row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("s-arch")), ("session", codec::Json::String("s-arch")), ("thread", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("title", codec::Json::String("归档子会话")), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("agentText", codec::Json::String("Claude Code · Opus 5.5"))]))])), ("last", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("preview", codec::Json::String("已完成归档评审"))]))), ("unread", codec::Json::False), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Maple")), ("archived", codec::Json::True), ("time", codec::Json::Object(collections::ordered_map_from_array([("lastActiveAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String("3 小时前")), ("full", codec::Json::String("11/28 07:00"))])))])))]))
   let src : sfbase::Source = { let __mbt_su_b_29 : sfbase::Source = made; sfbase::Source::{ topic_read: fn(name, params) {
     if (name == "chatRow" || name == "chatPeek") && !held.contains(name) {
       held.push(name)
@@ -324,7 +324,7 @@ fn file_card_refresh_case(intermediate : Bool) -> Unit {
   { let __mbt_aa_51 = sent[0].contains("\"path\":\"src/a.ts\""); if !(__mbt_aa_51) { panic("assertion failed at peek_read_wbtest.mbt:365: expected true") } }
   { let __mbt_aa_52 = sent[0].contains("\"line\":12"); if !(__mbt_aa_52) { panic("assertion failed at peek_read_wbtest.mbt:366: expected true") } }
   t.frame_at(entered + hover_open_ms)
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("dir")), ("name", mbt_compat::MbtJson::String("a.ts")), ("path", mbt_compat::MbtJson::String("src/a.ts")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("before-entry")]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("dir")), ("name", codec::Json::String("a.ts")), ("path", codec::Json::String("src/a.ts")), ("entries", codec::Json::Array([codec::Json::String("before-entry")]))])))])))
   t.frame()
   { let __mbt_aa_53 = t.find("before-entry") is Some(_); if !(__mbt_aa_53) { panic("assertion failed at peek_read_wbtest.mbt:370: expected true") } }
   t.move_to(700.0, 700.0)
@@ -335,11 +335,11 @@ fn file_card_refresh_case(intermediate : Bool) -> Unit {
   { let __mbt_aa_56 = sent[1].contains("\"id\":1") && sent[1].contains("\"unsubscribe\":true"); if !(__mbt_aa_56) { panic("assertion failed at peek_read_wbtest.mbt:376: expected true") } }
   { let __mbt_aa_57 = sent[2].contains("\"id\":2") && sent[2].contains("\"subscribe\""); if !(__mbt_aa_57) { panic("assertion failed at peek_read_wbtest.mbt:377: expected true") } }
   { let __mbt_aa_58 = t.find("before-entry") is Some(_); let __mbt_aa_59 : String = "the card stays open with its old value while refreshing"; if !(__mbt_aa_58) { panic("assertion failed at peek_read_wbtest.mbt:378: " + __mbt_aa_59) } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("dir")), ("name", mbt_compat::MbtJson::String("a.ts")), ("path", mbt_compat::MbtJson::String("src/a.ts")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("late-entry")]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("dir")), ("name", codec::Json::String("a.ts")), ("path", codec::Json::String("src/a.ts")), ("entries", codec::Json::Array([codec::Json::String("late-entry")]))])))])))
   t.frame()
   { let __mbt_aa_60 = t.find("before-entry") is Some(_); if !(__mbt_aa_60) { panic("assertion failed at peek_read_wbtest.mbt:381: expected true") } }
   { let __mbt_aa_61 = t.find("late-entry") is Option::None; if !(__mbt_aa_61) { panic("assertion failed at peek_read_wbtest.mbt:382: expected true") } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("dir")), ("name", mbt_compat::MbtJson::String("a.ts")), ("path", mbt_compat::MbtJson::String("src/a.ts")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("after-entry")]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("dir")), ("name", codec::Json::String("a.ts")), ("path", codec::Json::String("src/a.ts")), ("entries", codec::Json::Array([codec::Json::String("after-entry")]))])))])))
   t.frame()
   { let __mbt_aa_62 = t.find("after-entry") is Some(_); if !(__mbt_aa_62) { panic("assertion failed at peek_read_wbtest.mbt:385: expected true") } }
   let left = t.time()

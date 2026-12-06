@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -13,16 +13,16 @@ import "view"
 ///|
 fn row_client_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
-  let params_for = fn(name : String, p : collections::OrderedMap[String, mbt_compat::MbtJson]) { sfbase::core_topic_params(name, p) }
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let params_for = fn(name : String, p : collections::OrderedMap[String, codec::Json]) { sfbase::core_topic_params(name, p) }
+  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, collections::OrderedMap[String, codec::Json]) -> String = fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json], String, Array[String]) -> Option[signals::KeyedList[String, codec::Json]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     if name != "chat" { return (base.topic_read)(name, params) }
     let sub = client.follow_topic(name, params=params_for(name, params))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
+  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, codec::Json]) -> Bool = fn(name, params) {
     if name == "chat" { client.follow_topic(name, params=params_for(name, params)).waiting } else { false }
-  }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
+  }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, codec::Json], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
-    if name == "chat" { client.leave_topic(name, params=params_for(name, params)) } }; let __mbt_su_f_7 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { if name == "chat" { client.release_topic(name, params=params_for(name, params)) } }; sfbase::Source::{ ..__mbt_su_b_1, topic_key: __mbt_su_f_2, topic_keyed: __mbt_su_f_3, topic_read: __mbt_su_f_4, waits: __mbt_su_f_5, leave: __mbt_su_f_6, release: __mbt_su_f_7 } }
+    if name == "chat" { client.leave_topic(name, params=params_for(name, params)) } }; let __mbt_su_f_7 : (String, collections::OrderedMap[String, codec::Json]) -> Unit = fn(name, params) { if name == "chat" { client.release_topic(name, params=params_for(name, params)) } }; sfbase::Source::{ ..__mbt_su_b_1, topic_key: __mbt_su_f_2, topic_keyed: __mbt_su_f_3, topic_read: __mbt_su_f_4, waits: __mbt_su_f_5, leave: __mbt_su_f_6, release: __mbt_su_f_7 } }
 }
 
 ///|
@@ -108,7 +108,7 @@ fn opening_owned_row(release_row : Bool) -> Unit {
   { let __mbt_aa_35 = collections::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_36 = 1; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at chat_owner_wbtest.mbt:106") } }
   { let __mbt_aa_37 = collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_38 = 1; if !(__mbt_aa_37 == __mbt_aa_38) { panic("assert_eq failed at chat_owner_wbtest.mbt:107") } }
   let ended = collections::arr_filter(sent, fn(s) {
-    let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_13) => Some(__mbt_ok_13), Err(_) => None }
+    let message = match codec::parse_json(s) { Ok(__mbt_ok_13) => Some(__mbt_ok_13), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
   { let __mbt_aa_39 = ended.length(); let __mbt_aa_40 = 1; let __mbt_aa_41 : String = "the original subscription was released once"; if !(__mbt_aa_39 == __mbt_aa_40) { panic("assert_eq failed at chat_owner_wbtest.mbt:112" + ": " + __mbt_aa_41) } }

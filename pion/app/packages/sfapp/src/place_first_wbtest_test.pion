@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -112,7 +112,7 @@ test "stations: the first list after a wait or an empty list appears in place" {
     let base = sffixture::fixture("settings")
     let src : sfbase::Source = { let __mbt_su_b_15 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "stations" && !ready.get() {
-        sfbase::Topic::{ value: if empty { Some(mbt_compat::MbtJson::Array([])) } else { Option::None }, error: Option::None, version: 0 }
+        sfbase::Topic::{ value: if empty { Some(codec::Json::Array([])) } else { Option::None }, error: Option::None, version: 0 }
       } else {
         base.topic(name, params).get().snapshot()
       }
@@ -143,10 +143,10 @@ test "stations: a station added to a list already shown opens its place" {
     let answer = base.topic(name, params).get().snapshot()
     if name == "stations" && added.get() {
       match answer.value {
-        Some(mbt_compat::MbtJson::Array(rows)) => {
+        Some(codec::Json::Array(rows)) => {
           let rows = rows.copy()
-          collections::arr_insert(rows, 0, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/new")), ("name", mbt_compat::MbtJson::String("Cedar")), ("online", mbt_compat::MbtJson::False)])))
-          { let __mbt_su_b_23 : sfbase::Topic = answer; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(rows)), error: __mbt_su_b_23.error, version: answer.version + 1 } }
+          collections::arr_insert(rows, 0, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/new")), ("name", codec::Json::String("Cedar")), ("online", codec::Json::False)])))
+          { let __mbt_su_b_23 : sfbase::Topic = answer; sfbase::Topic::{ value: Some(codec::Json::Array(rows)), error: __mbt_su_b_23.error, version: answer.version + 1 } }
         }
         _ => answer
       }

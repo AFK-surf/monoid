@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sfdesk"
@@ -17,7 +17,7 @@ import "ui"
 ///|
 /// Home on 小屏 (390 by 844, touch) over the home fixture's chats, with `long` what is left up long; the calls asked of
 /// the core into `calls`, each answered by `answer` (none: not answered).
-fn open_jobs_tester(long : mbt_compat::MbtJson, calls? : Array[(String, mbt_compat::MbtJson)], answers? : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit], w? : Double, words? : Double) -> ui::Tester {
+fn open_jobs_tester(long : codec::Json, calls? : Array[(String, codec::Json)], answers? : Array[(Result[codec::Json, codec::Json]) -> Unit], w? : Double, words? : Double) -> ui::Tester {
   let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
   let answers = match answers { Some(__mbt_v) => __mbt_v, None => [] }
   let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
@@ -46,27 +46,27 @@ fn open_jobs_tester(long : mbt_compat::MbtJson, calls? : Array[(String, mbt_comp
 ///|
 /// What is left up long in a workspace others are members of: the viewer's service, the others' (a colleague's service
 /// and task, a shared simulator, a colleague's view of a screen), as the core sends them.
-fn open_jobs_shared() -> mbt_compat::MbtJson {
+fn open_jobs_shared() -> codec::Json {
   let mine = sffixture::long_job()
   let theirs = match sffixture::long_job() {
-    mbt_compat::MbtJson::Object(m) => m.copy()
+    codec::Json::Object(m) => m.copy()
     _ => collections::ordered_map_new()
   }
-  theirs.set("id", mbt_compat::MbtJson::String("j-ana"))
-  theirs.set("name", mbt_compat::MbtJson::String("ana-preview"))
-  theirs.set("whereText", mbt_compat::MbtJson::String("Willow · Ana 的发布"))
-  theirs.set("chat", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("s-ana")), ("title", mbt_compat::MbtJson::String("Ana 的发布")), ("archived", mbt_compat::MbtJson::False)])))
+  theirs.set("id", codec::Json::String("j-ana"))
+  theirs.set("name", codec::Json::String("ana-preview"))
+  theirs.set("whereText", codec::Json::String("Willow · Ana 的发布"))
+  theirs.set("chat", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("s-ana")), ("title", codec::Json::String("Ana 的发布")), ("archived", codec::Json::False)])))
   let task = match sffixture::long_job() {
-    mbt_compat::MbtJson::Object(m) => m.copy()
+    codec::Json::Object(m) => m.copy()
     _ => collections::ordered_map_new()
   }
-  task.set("id", mbt_compat::MbtJson::String("j-task"))
-  task.set("name", mbt_compat::MbtJson::String("e2e soak"))
-  task.set("service", mbt_compat::MbtJson::False)
-  task.set("port", mbt_compat::MbtJson::Null)
-  task.set("whereText", mbt_compat::MbtJson::String("Willow · 不属于任何对话"))
+  task.set("id", codec::Json::String("j-task"))
+  task.set("name", codec::Json::String("e2e soak"))
+  task.set("service", codec::Json::False)
+  task.set("port", codec::Json::Null)
+  task.set("whereText", codec::Json::String("Willow · 不属于任何对话"))
   task.remove("chat")
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("groups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("services")), ("head", mbt_compat::MbtJson::String("长时间运行的网页服务 · 1")), ("jobs", mbt_compat::MbtJson::Array([mine]))]))])), ("lit", mbt_compat::MbtJson::True), ("ids", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws1/st1/j-web")])), ("otherGroups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("services")), ("head", mbt_compat::MbtJson::String("长时间运行的网页服务 · 1")), ("jobs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(theirs)]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("jobs")), ("head", mbt_compat::MbtJson::String("长时间运行的后台任务 · 1")), ("jobs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(task)]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("simulators")), ("head", mbt_compat::MbtJson::String("长时间开着的模拟器 · 1")), ("jobs", mbt_compat::MbtJson::Array([sffixture::long_screen("screen:simulator:A", "Demo iPhone · iOS 27.2", "Willow · iOS 模拟器", "5 小时", "screen.close", "simulator:A", "", "关闭")]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("views")), ("head", mbt_compat::MbtJson::String("长时间开着的远程连接 · 1")), ("jobs", mbt_compat::MbtJson::Array([sffixture::long_screen("view:desktop/v1", "Willow 的桌面", "Willow · Ana · iPhone", "2 小时", "screen.endView", "desktop", "v1", "断开")]))]))])), ("otherCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("otherText", mbt_compat::MbtJson::String("其他运行中 · 4"))]))
+  codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("services")), ("head", codec::Json::String("长时间运行的网页服务 · 1")), ("jobs", codec::Json::Array([mine]))]))])), ("lit", codec::Json::True), ("ids", codec::Json::Array([codec::Json::String("ws1/st1/j-web")])), ("otherGroups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("services")), ("head", codec::Json::String("长时间运行的网页服务 · 1")), ("jobs", codec::Json::Array([codec::Json::Object(theirs)]))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("jobs")), ("head", codec::Json::String("长时间运行的后台任务 · 1")), ("jobs", codec::Json::Array([codec::Json::Object(task)]))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("simulators")), ("head", codec::Json::String("长时间开着的模拟器 · 1")), ("jobs", codec::Json::Array([sffixture::long_screen("screen:simulator:A", "Demo iPhone · iOS 27.2", "Willow · iOS 模拟器", "5 小时", "screen.close", "simulator:A", "", "关闭")]))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("views")), ("head", codec::Json::String("长时间开着的远程连接 · 1")), ("jobs", codec::Json::Array([sffixture::long_screen("view:desktop/v1", "Willow 的桌面", "Willow · Ana · iPhone", "2 小时", "screen.endView", "desktop", "v1", "断开")]))]))])), ("otherCount", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("otherText", codec::Json::String("其他运行中 · 4"))]))
 }
 
 ///|
@@ -100,24 +100,24 @@ test "小屏 the bell: lit by the viewer's own not looked at yet, never by the o
     Some(w) => {
 
       let others_only = match open_jobs_shared() {
-        mbt_compat::MbtJson::Object(m) => {
+        codec::Json::Object(m) => {
           let o = m.copy()
-          o.set("groups", mbt_compat::MbtJson::Array([]))
-          o.set("lit", mbt_compat::MbtJson::False)
-          o.set("ids", mbt_compat::MbtJson::Array([]))
-          mbt_compat::MbtJson::Object(o)
+          o.set("groups", codec::Json::Array([]))
+          o.set("lit", codec::Json::False)
+          o.set("ids", codec::Json::Array([]))
+          codec::Json::Object(o)
         }
-        _ => mbt_compat::MbtJson::Null
+        _ => codec::Json::Null
       }
       // (no chat waiting on the viewer and no station in trouble: what is left up long alone lights it or not)
-      let lit_of = fn(long : mbt_compat::MbtJson) {
+      let lit_of = fn(long : codec::Json) {
         let base = sffixture::fixture("home")
         let src : sfbase::Source = { let __mbt_su_b_8 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
           let got = base.topic(name, params).get().snapshot()
           if name == "longJobs" {
             sfbase::Topic::{ ..got, value: Some(long) }
           } else if name == "workspaceMarks" {
-            { let __mbt_su_b_9 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(collections::ordered_map_new()))]))), error: __mbt_su_b_9.error, version: __mbt_su_b_9.version } }
+            { let __mbt_su_b_9 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_new()))]))), error: __mbt_su_b_9.error, version: __mbt_su_b_9.version } }
           } else {
             got
           }
@@ -138,7 +138,7 @@ test "小屏 the bell's sheet: the viewer's own kept as looked at as it opens; w
   open_bell(t)
   let seen = collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" && settings::field(Some(c.1), "jobsSeen") is Some(_) })
   { let __mbt_aa_12 = seen.length(); let __mbt_aa_13 = 1; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at open_jobs_wbtest.mbt:150") } }
-  { let __mbt_aa_14 = settings::field(settings::field(Some(seen[0].1), "jobsSeen"), "ws1"); let __mbt_aa_15 = Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws1/st1/j-web")])); if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at open_jobs_wbtest.mbt:151") } }
+  { let __mbt_aa_14 = settings::field(settings::field(Some(seen[0].1), "jobsSeen"), "ws1"); let __mbt_aa_15 = Some(codec::Json::Array([codec::Json::String("ws1/st1/j-web")])); if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at open_jobs_wbtest.mbt:151") } }
   // (the viewer's own, then the others' fold, folded)
   match t.find("Willow · 整理发布清单 · 3 小时") {
     Some((_, own_y)) => {
@@ -203,13 +203,13 @@ test "小屏 the bell's sheet: a simulator leads to its screen, a service to its
 ///|
 test "小屏 the bell's sheet: a task run for a chat leads to that chat, on its own station" {
   let job = match sffixture::long_job() {
-    mbt_compat::MbtJson::Object(m) => m.copy()
+    codec::Json::Object(m) => m.copy()
     _ => collections::ordered_map_new()
   }
-  job.set("service", mbt_compat::MbtJson::False)
-  job.set("chat", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("s-elsewhere")), ("title", mbt_compat::MbtJson::String("修登录")), ("archived", mbt_compat::MbtJson::False), ("station", mbt_compat::MbtJson::String("ws1/st2"))])))
-  job.set("whereText", mbt_compat::MbtJson::String("Studio · 修登录 · 来自 Willow"))
-  let t = open_jobs_tester(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("groups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("jobs")), ("head", mbt_compat::MbtJson::String("长时间运行的后台任务 · 1")), ("jobs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(job)]))]))])), ("lit", mbt_compat::MbtJson::False), ("ids", mbt_compat::MbtJson::Array([]))])))
+  job.set("service", codec::Json::False)
+  job.set("chat", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("s-elsewhere")), ("title", codec::Json::String("修登录")), ("archived", codec::Json::False), ("station", codec::Json::String("ws1/st2"))])))
+  job.set("whereText", codec::Json::String("Studio · 修登录 · 来自 Willow"))
+  let t = open_jobs_tester(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("jobs")), ("head", codec::Json::String("长时间运行的后台任务 · 1")), ("jobs", codec::Json::Array([codec::Json::Object(job)]))]))])), ("lit", codec::Json::False), ("ids", codec::Json::Array([]))])))
   open_bell(t)
   t.tap_text("Studio · 修登录 · 来自 Willow · 3 小时")
   t.run_for(ui::move_most_ms)
@@ -240,7 +240,7 @@ test "小屏 the bell's sheet: a stop takes its row out at once, back where it c
       { let __mbt_aa_48 = t.find("其他运行中 · 3") is Some(_); let __mbt_aa_49 : String = collections::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_48) { panic("assertion failed at open_jobs_wbtest.mbt:238: " + __mbt_aa_49) } }
       { let __mbt_aa_50 = sfbase::app.nav.depth(); let __mbt_aa_51 = 1; if !(__mbt_aa_50 == __mbt_aa_51) { panic("assert_eq failed at open_jobs_wbtest.mbt:239") } }
       // (not done: listed again)
-      answers[0](Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("http_500")), ("message", mbt_compat::MbtJson::String("no"))]))))
+      answers[0](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_500")), ("message", codec::Json::String("no"))]))))
       t.run_for(ui::move_most_ms)
       { let __mbt_aa_52 = t.find("Demo iPhone · iOS 27.2") is Some(_); if !(__mbt_aa_52) { panic("assertion failed at open_jobs_wbtest.mbt:243: expected true") } }
       { let __mbt_aa_53 = t.find("其他运行中 · 4") is Some(_); if !(__mbt_aa_53) { panic("assertion failed at open_jobs_wbtest.mbt:244: expected true") } }
@@ -251,11 +251,11 @@ test "小屏 the bell's sheet: a stop takes its row out at once, back where it c
 
 ///|
 test "小屏 the bell's sheet: a group of five, three shown, the rest under 还有 2 个 until it is pressed" {
-  let jobs : Array[mbt_compat::MbtJson] = []
+  let jobs : Array[codec::Json] = []
   for i in 0..<5 {
     jobs.push(sffixture::long_screen("screen:simulator:" + i.to_string(), "模拟器 " + i.to_string(), "Willow · iOS 模拟器", "5 小时", "screen.close", "simulator:" + i.to_string(), "", "关闭"))
   }
-  let t = open_jobs_tester(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("groups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("simulators")), ("head", mbt_compat::MbtJson::String("长时间开着的模拟器 · 5")), ("jobs", mbt_compat::MbtJson::Array(jobs))]))])), ("lit", mbt_compat::MbtJson::True)])))
+  let t = open_jobs_tester(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("simulators")), ("head", codec::Json::String("长时间开着的模拟器 · 5")), ("jobs", codec::Json::Array(jobs))]))])), ("lit", codec::Json::True)])))
   open_bell(t)
   { let __mbt_aa_54 = t.find("模拟器 2") is Some(_); if !(__mbt_aa_54) { panic("assertion failed at open_jobs_wbtest.mbt:257: expected true") } }
   { let __mbt_aa_55 = t.find("模拟器 3") is Option::None; if !(__mbt_aa_55) { panic("assertion failed at open_jobs_wbtest.mbt:258: expected true") } }
@@ -268,18 +268,18 @@ test "小屏 the bell's sheet: a group of five, three shown, the rest under 还�
 ///|
 test "小屏 the bell's sheet at 320 wide, words at 1.3: a long name cut short on its line, its stop whole at its end, nothing faulted" {
   let job = match sffixture::long_job() {
-    mbt_compat::MbtJson::Object(m) => m.copy()
+    codec::Json::Object(m) => m.copy()
     _ => collections::ordered_map_new()
   }
-  job.set("name", mbt_compat::MbtJson::String("CFT local stack for mail mode screenshots and the rest of a long name"))
-  job.set("whereText", mbt_compat::MbtJson::String("tokyo-mac-studio-0-vm · Review 邮件权限 PR #5033 · and more of where it is"))
+  job.set("name", codec::Json::String("CFT local stack for mail mode screenshots and the rest of a long name"))
+  job.set("whereText", codec::Json::String("tokyo-mac-studio-0-vm · Review 邮件权限 PR #5033 · and more of where it is"))
   let long = match open_jobs_shared() {
-    mbt_compat::MbtJson::Object(m) => {
+    codec::Json::Object(m) => {
       let o = m.copy()
-      o.set("groups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("services")), ("head", mbt_compat::MbtJson::String("长时间运行的网页服务 · 1")), ("jobs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(job)]))]))]))
-      mbt_compat::MbtJson::Object(o)
+      o.set("groups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("services")), ("head", codec::Json::String("长时间运行的网页服务 · 1")), ("jobs", codec::Json::Array([codec::Json::Object(job)]))]))]))
+      codec::Json::Object(o)
     }
-    _ => mbt_compat::MbtJson::Null
+    _ => codec::Json::Null
   }
   let t = open_jobs_tester(long, w=320.0, words=1.3)
   open_bell(t)

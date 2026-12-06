@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "sfapptest"
 import "sfrealsize"
 import "utf16"
@@ -20,12 +20,12 @@ test "a chat's row changed on Home wakes its own row alone, not every row the li
     Some(at) => {
 
       // (the list's first chat: its day, its key)
-      if sfrealsize::real_size_value(ways[at].0, ways[at].1) is Some(mbt_compat::MbtJson::Object(v)) &&
-      collections::ordered_map_get_mapkey(v, "days") is Some(mbt_compat::MbtJson::Array(days)) &&
-      collections::arr_get(days, 0) is Some(mbt_compat::MbtJson::Object(day)) &&
+      if sfrealsize::real_size_value(ways[at].0, ways[at].1) is Some(codec::Json::Object(v)) &&
+      collections::ordered_map_get_mapkey(v, "days") is Some(codec::Json::Array(days)) &&
+      collections::arr_get(days, 0) is Some(codec::Json::Object(day)) &&
       collections::ordered_map_get_mapkey(day, "daysAgo") is Some(ago) &&
-      collections::ordered_map_get_mapkey(day, "items") is Some(mbt_compat::MbtJson::Array(items)) &&
-      collections::arr_get(items, 0) is Some(mbt_compat::MbtJson::Object(item)) &&
+      collections::ordered_map_get_mapkey(day, "items") is Some(codec::Json::Array(items)) &&
+      collections::arr_get(items, 0) is Some(codec::Json::Object(item)) &&
       collections::ordered_map_get_mapkey(item, "station") is Some(station) &&
       collections::ordered_map_get_mapkey(item, "id") is Some(id) {
 
@@ -41,8 +41,8 @@ test "a chat's row changed on Home wakes its own row alone, not every row the li
         })
         { let __mbt_aa_3 = rows >= 30; let __mbt_aa_4 : String = "\{rows} rows"; if !(__mbt_aa_3) { panic("assertion failed at home_row_one_test.mbt:36: " + __mbt_aa_4) } }
         let said = "新的标题 42"
-        let words : mbt_compat::MbtJson = mbt_compat::MbtJson::String(said)
-        let delta : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("days")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("daysAgo")])), ("patch", ago), ("ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("items")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("station"), mbt_compat::MbtJson::String("id")])), ("patch", mbt_compat::MbtJson::Array([station, id])), ("ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("title")])), ("set", words)]))]))]))]))]))])
+        let words : codec::Json = codec::Json::String(said)
+        let delta : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("days")])), ("key", codec::Json::Array([codec::Json::String("daysAgo")])), ("patch", ago), ("ops", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("items")])), ("key", codec::Json::Array([codec::Json::String("station"), codec::Json::String("id")])), ("patch", codec::Json::Array([station, id])), ("ops", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("title")])), ("set", words)]))]))]))]))]))])
         t.set_fanout_limit(8)
         let f = real_size_change_frame(t, fn() { c.put(at, delta) })
         let faults = t.fanout_faults()

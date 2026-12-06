@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "signals"
 import "ui"
@@ -41,19 +41,19 @@ test "记忆: the station's own skills folded open and shut again" {
 }
 
 ///|
-fn memory_many_json(n_skills : Int) -> mbt_compat::MbtJson {
-  let skills : Array[mbt_compat::MbtJson] = []
+fn memory_many_json(n_skills : Int) -> codec::Json {
+  let skills : Array[codec::Json] = []
   for i in 0..<n_skills {
     let grp = if i < 2 { "project" } else { "skill" }
-    let diff : Array[mbt_compat::MbtJson] = if i % 4 == 0 {
-      [mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("@"), mbt_compat::MbtJson::String("@@ -1,2 +1,2 @@")]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("-"), mbt_compat::MbtJson::String("旧规则 \{i}")]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("+"), mbt_compat::MbtJson::String("新规则 \{i}")])]
+    let diff : Array[codec::Json] = if i % 4 == 0 {
+      [codec::Json::Array([codec::Json::String("@"), codec::Json::String("@@ -1,2 +1,2 @@")]), codec::Json::Array([codec::Json::String("-"), codec::Json::String("旧规则 \{i}")]), codec::Json::Array([codec::Json::String("+"), codec::Json::String("新规则 \{i}")])]
     } else {
       []
     }
-    skills.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("skill-\{i}")), ("group", mbt_compat::MbtJson::String(grp)), ("line", mbt_compat::MbtJson::String("说明行 \{i}")), ("size", mbt_compat::MbtJson::String("4 KB")), ("whenChanged", mbt_compat::MbtJson::String(if i % 4 == 0 { "今天" } else { "" })), ("diff", mbt_compat::MbtJson::Array(diff)), ("pages", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("")), ("label", mbt_compat::MbtJson::String("总览")), ("text", mbt_compat::MbtJson::String("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]))]))])))
+    skills.push(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("skill-\{i}")), ("group", codec::Json::String(grp)), ("line", codec::Json::String("说明行 \{i}")), ("size", codec::Json::String("4 KB")), ("whenChanged", codec::Json::String(if i % 4 == 0 { "今天" } else { "" })), ("diff", codec::Json::Array(diff)), ("pages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("")), ("label", codec::Json::String("总览")), ("text", codec::Json::String("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]))]))])))
   }
-  skills.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("builtin-alpha")), ("group", mbt_compat::MbtJson::String("builtin")), ("line", mbt_compat::MbtJson::String("内置说明")), ("size", mbt_compat::MbtJson::String("2 KB")), ("pages", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("")), ("label", mbt_compat::MbtJson::String("总览")), ("text", mbt_compat::MbtJson::String("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]))]))])))
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("global", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("size", mbt_compat::MbtJson::String("12 KB")), ("sections", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("总原则")), ("text", mbt_compat::MbtJson::String("- 第一条规则\n- 第二条规则")), ("note", mbt_compat::MbtJson::String("6 KB"))]))]))]))), ("skills", mbt_compat::MbtJson::Array(skills))]))
+  skills.push(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("builtin-alpha")), ("group", codec::Json::String("builtin")), ("line", codec::Json::String("内置说明")), ("size", codec::Json::String("2 KB")), ("pages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("")), ("label", codec::Json::String("总览")), ("text", codec::Json::String("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]))]))])))
+  codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::String("12 KB")), ("sections", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("总原则")), ("text", codec::Json::String("- 第一条规则\n- 第二条规则")), ("note", codec::Json::String("6 KB"))]))]))]))), ("skills", codec::Json::Array(skills))]))
 }
 
 ///|
@@ -127,15 +127,15 @@ test "记忆: opening with 24 vs 60 skills with diffs builds O(viewport) nodes, 
 
 ///|
 test "记忆: duplicate skill names with #suffix, global section 0 fallback diff, and plain-to-diff live refresh" {
-  let make_payload = fn(with_diff : Bool) -> mbt_compat::MbtJson {
-    let foo_diff : Array[mbt_compat::MbtJson] = if with_diff {
-      [mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("-"), mbt_compat::MbtJson::String("旧内容")]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("+"), mbt_compat::MbtJson::String("新内容")])]
+  let make_payload = fn(with_diff : Bool) -> codec::Json {
+    let foo_diff : Array[codec::Json] = if with_diff {
+      [codec::Json::Array([codec::Json::String("-"), codec::Json::String("旧内容")]), codec::Json::Array([codec::Json::String("+"), codec::Json::String("新内容")])]
     } else {
       []
     }
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("global", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("size", mbt_compat::MbtJson::String("4 KB")), ("whenChanged", mbt_compat::MbtJson::String("刚刚")), ("diff", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("-"), mbt_compat::MbtJson::String("全局旧行")]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("+"), mbt_compat::MbtJson::String("全局新行")])])), ("sections", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("开头")), ("text", mbt_compat::MbtJson::String("全局摘要")), ("note", mbt_compat::MbtJson::String("1 KB"))]))]))]))), ("skills", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("foo#1")), ("group", mbt_compat::MbtJson::String("skill")), ("line", mbt_compat::MbtJson::String("带井号")), ("size", mbt_compat::MbtJson::String("1 KB"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("foo")), ("group", mbt_compat::MbtJson::String("skill")), ("line", mbt_compat::MbtJson::String("第一个")), ("size", mbt_compat::MbtJson::String("1 KB")), ("diff", mbt_compat::MbtJson::Array(foo_diff))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("foo")), ("group", mbt_compat::MbtJson::String("skill")), ("line", mbt_compat::MbtJson::String("第二个")), ("size", mbt_compat::MbtJson::String("1 KB"))]))]))]))
+    codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::String("4 KB")), ("whenChanged", codec::Json::String("刚刚")), ("diff", codec::Json::Array([codec::Json::Array([codec::Json::String("-"), codec::Json::String("全局旧行")]), codec::Json::Array([codec::Json::String("+"), codec::Json::String("全局新行")])])), ("sections", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("开头")), ("text", codec::Json::String("全局摘要")), ("note", codec::Json::String("1 KB"))]))]))]))), ("skills", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("foo#1")), ("group", codec::Json::String("skill")), ("line", codec::Json::String("带井号")), ("size", codec::Json::String("1 KB"))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("foo")), ("group", codec::Json::String("skill")), ("line", codec::Json::String("第一个")), ("size", codec::Json::String("1 KB")), ("diff", codec::Json::Array(foo_diff))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("foo")), ("group", codec::Json::String("skill")), ("line", codec::Json::String("第二个")), ("size", codec::Json::String("1 KB"))]))]))]))
   }
-  let payload : signals::Signal[mbt_compat::MbtJson] = signals::signal(make_payload(false))
+  let payload : signals::Signal[codec::Json] = signals::signal(make_payload(false))
   let t = setting_tester(.Memories, 390.0, platform=2, h=844.0, over=fn(base) {
     { let __mbt_su_b_54 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "memory" {
@@ -171,7 +171,7 @@ test "记忆: duplicate skill names with #suffix, global section 0 fallback diff
 ///|
 /// 记忆 with no global memory yet, the viewer a member of `role`.
 fn memory_none_tester(w : Double, platform : Int, role : String) -> ui::Tester {
-  let none : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("global", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::String("MEMORY.md")), ("text", mbt_compat::MbtJson::String("")), ("size", mbt_compat::MbtJson::String("0 B")), ("sections", mbt_compat::MbtJson::Array([]))]))), ("skills", mbt_compat::MbtJson::Array([]))]))
+  let none : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("MEMORY.md")), ("text", codec::Json::String("")), ("size", codec::Json::String("0 B")), ("sections", codec::Json::Array([]))]))), ("skills", codec::Json::Array([]))]))
   setting_tester(.Memories, w, platform=platform, over=fn(base) {
     { let __mbt_su_b_81 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "memory" {
@@ -179,10 +179,10 @@ fn memory_none_tester(w : Double, platform : Int, role : String) -> ui::Tester {
       } else if name == "workspace" {
         let read = (base.topic_read)(name, params)
         match read.value {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let v = m.copy()
-            v.set("role", mbt_compat::MbtJson::String(role))
-            { let __mbt_su_b_82 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_82.error, version: __mbt_su_b_82.version } }
+            v.set("role", codec::Json::String(role))
+            { let __mbt_su_b_82 : sfbase::Topic = read; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_82.error, version: __mbt_su_b_82.version } }
           }
           _ => read
         }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "signals"
 import "ui"
 
@@ -10,9 +10,9 @@ import "ui"
 
 ///|
 /// The core's reading of a table, its head `head` and its rows `rows` (each cell its words alone), and its Markdown.
-fn tw_table(head : Array[String], rows : Array[Array[String]]) -> (String, mbt_compat::MbtJson) {
-  let cell = fn(s : String) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("td"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(s)])]) }
-  let line = fn(cs : Array[String]) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("tr"), mbt_compat::MbtJson::Array(collections::arr_map(cs, cell))]) }
+fn tw_table(head : Array[String], rows : Array[Array[String]]) -> (String, codec::Json) {
+  let cell = fn(s : String) { codec::Json::Array([codec::Json::String("td"), codec::Json::Array([codec::Json::String(s)])]) }
+  let line = fn(cs : Array[String]) { codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(collections::arr_map(cs, cell))]) }
   let md_line = fn(cs : Array[String]) { "| " + cs.join(" | ") + " |" }
   let md = [md_line(head), md_line(collections::arr_map(head, fn(_) { "---" }))]
   for r in rows {
@@ -22,12 +22,12 @@ fn tw_table(head : Array[String], rows : Array[Array[String]]) -> (String, mbt_c
   for r in rows {
     all.push(line(r))
   }
-  (md.join("\n"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("table"), mbt_compat::MbtJson::Array(all)])]))
+  (md.join("\n"), codec::Json::Array([codec::Json::Array([codec::Json::String("table"), codec::Json::Array(all)])]))
 }
 
 ///|
 /// A table of four columns and a head over three rows, as a chat's agent writes one.
-fn tw_four() -> (String, mbt_compat::MbtJson) {
+fn tw_four() -> (String, codec::Json) {
   tw_table(["模型", "输入", "输出", "备注"], [["Opus 5.5", "$15", "$75", "最强的推理与写代码"], ["Sonnet 5.5", "$3", "$15", "日常的大多数事"], ["Haiku 5.5", "$0.8", "$4", "快而便宜，适合分类与摘要"]])
 }
 
@@ -106,11 +106,11 @@ test "a table of four columns made with a finger: the nodes it makes and the bin
 test "a table's cell with no link, its words told anew with one: tapped on its link, where it leads told; before, nothing" {
   let led : Array[String] = []
   let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=400.0, platform=2, loc="src/controls/table_node_widths_wbtest.mbt:106:12-106:87@ui")
-  let s = fn(w : String) { mbt_compat::MbtJson::String(w) }
-  let el = fn(name : String, kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s(name), mbt_compat::MbtJson::Array(kids)]) }
-  let plain = mbt_compat::MbtJson::Array([el("table", [el("tr", [el("td", [s("名")]), el("td", [s("址")])]), el("tr", [el("td", [s("文档")]), el("td", [s("见链接处")])])])])
-  let link = mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array([s("链接")]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("href", s("https://still.fail"))]; collections::ordered_map_from_array(pairs) }))])
-  let linked = mbt_compat::MbtJson::Array([el("table", [el("tr", [el("td", [s("名")]), el("td", [s("址")])]), el("tr", [el("td", [s("文档")]), el("td", [s("见"), link, s("处")])])])])
+  let s = fn(w : String) { codec::Json::String(w) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
+  let plain = codec::Json::Array([el("table", [el("tr", [el("td", [s("名")]), el("td", [s("址")])]), el("tr", [el("td", [s("文档")]), el("td", [s("见链接处")])])])])
+  let link = codec::Json::Array([s("a"), codec::Json::Array([s("链接")]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("href", s("https://still.fail"))]; collections::ordered_map_from_array(pairs) }))])
+  let linked = codec::Json::Array([el("table", [el("tr", [el("td", [s("名")]), el("td", [s("址")])]), el("tr", [el("td", [s("文档")]), el("td", [s("见"), link, s("处")])])])])
   let tree = signals::signal(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)

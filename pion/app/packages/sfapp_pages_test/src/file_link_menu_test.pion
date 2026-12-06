@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfapp"
@@ -18,7 +18,7 @@ fn file_link_menu(platform : Int, saved : String) -> ui::Tester {
   let base = sffixture::fixture("chat-file-links")
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     if name == "download.saved" {
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::String(saved))]))))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::String(saved))]))))
     } else {
       (base.call)(name, params, done)
     }

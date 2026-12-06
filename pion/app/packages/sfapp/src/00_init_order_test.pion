@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -972,7 +972,7 @@ let kbd_h : Double = 336.0
 let ns_screens : Array[(Int, Bool)] = [(2, false), (0, false), (0, true)]
 
 // origin: notices_wbtest.mbt:66:1:23:38
-let a_notice : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("n7")), ("kind", mbt_compat::MbtJson::String("wait")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("stationId", mbt_compat::MbtJson::String("st1")), ("session", mbt_compat::MbtJson::String("s-c2")), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("title", mbt_compat::MbtJson::String("首页的列表改成按天分组")), ("body", mbt_compat::MbtJson::String("待你决定 · 分组的标题用相对日期还是具体日期？")), ("tag", mbt_compat::MbtJson::String("ws1/st1/s-c2")), ("url", mbt_compat::MbtJson::String("/o/ws1/st1/s-c2?message=2")), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x427A0C4506C00000UL.reinterpret_as_int64()), Option::None))]))
+let a_notice : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("n7")), ("kind", codec::Json::String("wait")), ("station", codec::Json::String("ws1/st1")), ("workspace", codec::Json::String("ws1")), ("stationId", codec::Json::String("st1")), ("session", codec::Json::String("s-c2")), ("thread", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("seq", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("title", codec::Json::String("首页的列表改成按天分组")), ("body", codec::Json::String("待你决定 · 分组的标题用相对日期还是具体日期？")), ("tag", codec::Json::String("ws1/st1/s-c2")), ("url", codec::Json::String("/o/ws1/st1/s-c2?message=2")), ("at", codec::Json::Number(Double::from_bits(0x427A0C4506C00000UL.reinterpret_as_int64()), Option::None))]))
 
 // origin: notices_wbtest.mbt:490:1:31:31
 let notify_late_ms : Double = 500.0

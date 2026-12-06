@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "utf16"
@@ -539,30 +539,30 @@ pub fn plan_excerpt_cards(payload : ExcerptPayload, requested : ExcerptMode) -> 
 // ── Markdown AST plain-text extraction & context matching ──────────────────
 
 ///|
-fn excerpt_md_span(j : mbt_compat::MbtJson, text : String) -> Option[String] {
+fn excerpt_md_span(j : codec::Json, text : String) -> Option[String] {
   match j {
-    mbt_compat::MbtJson::String(s) => Some(s)
-    __mbt_mc_5 => match __mbt_mc_5 { mbt_compat::MbtJson::Array(__mbt_ap_4) => if __mbt_ap_4.length() == 2 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; match (__mbt_el_6, __mbt_el_7) { (mbt_compat::MbtJson::Number(__mbt_pb_a_2, _), mbt_compat::MbtJson::Number(__mbt_pb_b_3, _)) => if ({ let a = __mbt_pb_a_2; let b = __mbt_pb_b_3; a >= 0.0 && b >= a && b <= utf16::len(text).to_double() }) { { let a = __mbt_pb_a_2; let b = __mbt_pb_b_3; Some(utf16::clamped_view(text, start=a.to_int(), end=b.to_int())) } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } }
+    codec::Json::String(s) => Some(s)
+    __mbt_mc_5 => match __mbt_mc_5 { codec::Json::Array(__mbt_ap_4) => if __mbt_ap_4.length() == 2 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; match (__mbt_el_6, __mbt_el_7) { (codec::Json::Number(__mbt_pb_a_2, _), codec::Json::Number(__mbt_pb_b_3, _)) => if ({ let a = __mbt_pb_a_2; let b = __mbt_pb_b_3; a >= 0.0 && b >= a && b <= utf16::len(text).to_double() }) { { let a = __mbt_pb_a_2; let b = __mbt_pb_b_3; Some(utf16::clamped_view(text, start=a.to_int(), end=b.to_int())) } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } }
   }
 }
 
 ///|
-fn excerpt_md_inlines(nodes : Array[mbt_compat::MbtJson], text : String, out : StringBuilder) -> Unit {
+fn excerpt_md_inlines(nodes : Array[codec::Json], text : String, out : StringBuilder) -> Unit {
   for j in nodes {
     if excerpt_md_span(j, text) is Some(w) {
       out.write_string(w)
       continue
     }
     match j {
-      mbt_compat::MbtJson::Array(a) if a.length() >= 1 => {
+      codec::Json::Array(a) if a.length() >= 1 => {
         let name = match a[0] {
-          mbt_compat::MbtJson::String(s) => s
+          codec::Json::String(s) => s
           _ => ""
         }
-        let (kids, attrs) = if a.length() > 1 && a[1] is mbt_compat::MbtJson::Array(ch) {
-          (ch, if a.length() > 2 { a[2] } else { mbt_compat::MbtJson::Null })
+        let (kids, attrs) = if a.length() > 1 && a[1] is codec::Json::Array(ch) {
+          (ch, if a.length() > 2 { a[2] } else { codec::Json::Null })
         } else {
-          ([], if a.length() > 1 { a[1] } else { mbt_compat::MbtJson::Null })
+          ([], if a.length() > 1 { a[1] } else { codec::Json::Null })
         }
         let attr_str = fn(k : String) -> String {
           match settings::field(Some(attrs), k) {
@@ -588,18 +588,18 @@ fn excerpt_md_inlines(nodes : Array[mbt_compat::MbtJson], text : String, out : S
 }
 
 ///|
-fn excerpt_md_blocks(nodes : Array[mbt_compat::MbtJson], text : String, paras : Array[String]) -> Unit {
+fn excerpt_md_blocks(nodes : Array[codec::Json], text : String, paras : Array[String]) -> Unit {
   for j in nodes {
     match j {
-      mbt_compat::MbtJson::Array(a) if a.length() >= 1 => {
+      codec::Json::Array(a) if a.length() >= 1 => {
         let name = match a[0] {
-          mbt_compat::MbtJson::String(s) => s
+          codec::Json::String(s) => s
           _ => ""
         }
-        let (kids, attrs) = if a.length() > 1 && a[1] is mbt_compat::MbtJson::Array(ch) {
-          (ch, if a.length() > 2 { a[2] } else { mbt_compat::MbtJson::Null })
+        let (kids, attrs) = if a.length() > 1 && a[1] is codec::Json::Array(ch) {
+          (ch, if a.length() > 2 { a[2] } else { codec::Json::Null })
         } else {
-          ([], if a.length() > 1 { a[1] } else { mbt_compat::MbtJson::Null })
+          ([], if a.length() > 1 { a[1] } else { codec::Json::Null })
         }
         match name {
           "p" | "h" => {
@@ -659,7 +659,7 @@ fn excerpt_md_blocks(nodes : Array[mbt_compat::MbtJson], text : String, paras : 
 /// Extracts plain-text paragraphs from a message's parsed Markdown AST, falling back to its raw text.
 pub fn message_plain_paragraphs(m : sfbase::Message) -> Array[String] {
   match m.md {
-    Some(mbt_compat::MbtJson::Array(blocks)) => {
+    Some(codec::Json::Array(blocks)) => {
       let paras : Array[String] = []
       excerpt_md_blocks(blocks, m.text, paras)
       if !paras.is_empty() {

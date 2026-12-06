@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 
 // What is not yet everyone's, as the core says it (client/core-ts/src/features.ts): the app keeps no registry and no
 // rule of its own. The device's own features are the prefs' `features` (each on or off as the core worked it out of the
@@ -18,8 +18,8 @@ fn features_reset() -> Unit {
 
 ///|
 /// Whether the device's own feature `id` is on, as the prefs' `features` say (and as a switch pressed here a moment ago).
-pub fn feature_from(prefs : Option[mbt_compat::MbtJson], id : String) -> Bool {
-  let said = field(field(prefs, "features"), id) is Some(mbt_compat::MbtJson::True)
+pub fn feature_from(prefs : Option[codec::Json], id : String) -> Bool {
+  let said = field(field(prefs, "features"), id) is Some(codec::Json::True)
   match experimental_chosen.get(id) {
     Option::Some(v) => {
       if v == said && prefs is Some(_) {
@@ -33,13 +33,13 @@ pub fn feature_from(prefs : Option[mbt_compat::MbtJson], id : String) -> Bool {
 
 ///|
 /// The items of 设置 › 实验性功能 on this channel, in the core's order, each on or off (`experimentalItems`).
-pub fn experimental_items_from(prefs : Option[mbt_compat::MbtJson]) -> Array[(String, Bool)] {
+pub fn experimental_items_from(prefs : Option[codec::Json]) -> Array[(String, Bool)] {
   let out : Array[(String, Bool)] = []
   match field(prefs, "experimentalItems") {
-    Some(mbt_compat::MbtJson::Array(said)) =>
+    Some(codec::Json::Array(said)) =>
     { for item in said {
       match field(Some(item), "id") {
-        Some(mbt_compat::MbtJson::String(id)) => out.push((id, feature_from(prefs, id)))
+        Some(codec::Json::String(id)) => out.push((id, feature_from(prefs, id)))
         _ => ()
       }
     } }
@@ -62,11 +62,11 @@ pub fn experimental_on(core : Core, id : String) -> Bool {
 /// Whether station `s` (a station as the core shapes it, its `overview` in it) advertises `id` in its overview's
 /// `features` (graduated capabilities like `"terminal"` and `"projects"`, to distinguish updated stations from older
 /// stable ones).
-pub fn station_capability(s : Option[mbt_compat::MbtJson], id : String) -> Bool {
+pub fn station_capability(s : Option[codec::Json], id : String) -> Bool {
   match field(field(s, "overview"), "features") {
-    Some(mbt_compat::MbtJson::Array(ids)) => {
+    Some(codec::Json::Array(ids)) => {
       for x in ids {
-        if x is mbt_compat::MbtJson::String(i) && i == id {
+        if x is codec::Json::String(i) && i == id {
           return true
         }
       }
@@ -82,7 +82,7 @@ pub fn set_experimental(core : Core, id : String, on : Bool) -> Unit {
   experimental_chosen.put(id, on)
   (core.call)(
     "prefs.set",
-    obj([("experimental", obj([(id, if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::Null })]))]),
+    obj([("experimental", obj([(id, if on { codec::Json::True } else { codec::Json::Null })]))]),
     fn(r) {
       match r {
         Ok(_) => ()

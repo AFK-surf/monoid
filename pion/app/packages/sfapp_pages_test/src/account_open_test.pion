@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sfapp"
 import "sfbase"
@@ -60,16 +60,16 @@ fn account_open_frames(t : ui::Tester, words : String, shown : String) -> (Int, 
 ///|
 /// How the client asked topic `name` with `params` of the made-up core in `heard` (round_trip_again's): how many times it
 /// was subscribed to, and how many of those it let go.
-fn asked_held(heard : Array[String], name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Int) {
-  let want : collections::OrderedMap[String, mbt_compat::MbtJson] = params.copy()
-  want.set("topic", mbt_compat::MbtJson::String(name))
+fn asked_held(heard : Array[String], name : String, params : collections::OrderedMap[String, codec::Json]) -> (Int, Int) {
+  let want : collections::OrderedMap[String, codec::Json] = params.copy()
+  want.set("topic", codec::Json::String(name))
   let ids : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let mut asked = 0
   let mut let_go = 0
   for h in heard {
     guard h.starts_with("out ") else { continue }
-    let j = match mbt_compat::mbt_json_parse(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => continue }
-    guard j is mbt_compat::MbtJson::Object(m) && collections::ordered_map_get_mapkey(m, "id") is Some(mbt_compat::MbtJson::Number(n, _)) else { continue }
+    let j = match codec::parse_json(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => continue }
+    guard j is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::Number(n, _)) else { continue }
     let id = n.to_int()
     match (collections::ordered_map_get_mapkey(m, "subscribe"), collections::ordered_map_get_mapkey(m, "unsubscribe")) {
       (Some(.Object(t)), _) if t.length() == want.length() && collections::ordered_map_iter_lazy(want).all(fn(kv) { collections::ordered_map_get_mapkey(t, kv.0) == Some(kv.1) }) => {
@@ -115,12 +115,12 @@ test "an account's page opened from its list draws no bones in any frame, whethe
 /// What a switch waits for in rounds (sfbase's switch_answered with `then`), on Willow (the fixture's ws1/st1): its
 /// logins first; then each login under way's own (`machineLogin`), its id said only by the first answer; with `three`,
 /// then its screens, asked only once those are answered.
-fn rounds_then(three : Bool) -> (((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
+fn rounds_then(three : Bool) -> (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   fn(read) {
-    let out : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []
+    let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []
     for l in settings::items(read(rounds_first), "logins") {
       if settings::flag(Some(l), "active") {
-        out.push(("machineLogin", ({ let __mbt_pairs_111_35 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String(settings::text(Some(l), "id")))]; collections::ordered_map_from_array(__mbt_pairs_111_35) })))
+        out.push(("machineLogin", ({ let __mbt_pairs_111_35 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String(settings::text(Some(l), "id")))]; collections::ordered_map_from_array(__mbt_pairs_111_35) })))
       }
     }
     if three && out.length() > 0 && collections::arr_iter(out).all(fn(a) { read(a) is Some(_) }) {
@@ -169,7 +169,7 @@ fn rounds_pressed(t : ui::Tester, src : sfbase::Source, three : Bool, switched :
 ///|
 /// How often each of the rounds' asks was subscribed to in `heard` and let go: logins, the login under way's, screens.
 fn rounds_asked(heard : Array[String]) -> Array[(Int, Int)] {
-  [asked_held(heard, rounds_first.0, rounds_first.1), asked_held(heard, "machineLogin", ({ let __mbt_pairs_164_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String("login-2"))]; collections::ordered_map_from_array(__mbt_pairs_164_39) })), asked_held(heard, rounds_last.0, rounds_last.1)]
+  [asked_held(heard, rounds_first.0, rounds_first.1), asked_held(heard, "machineLogin", ({ let __mbt_pairs_164_39 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("login-2"))]; collections::ordered_map_from_array(__mbt_pairs_164_39) })), asked_held(heard, rounds_last.0, rounds_last.1)]
 }
 
 ///|
@@ -211,7 +211,7 @@ test "a switch waiting in rounds, all of it answered already: switched in the pr
   let (t, src) = rounds_tester(pace, heard)
   let held = [
     src.lease_topic(rounds_first.0, rounds_first.1),
-    src.lease_topic("machineLogin", ({ let __mbt_pairs_208_37 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String("login-2"))]; collections::ordered_map_from_array(__mbt_pairs_208_37) })),
+    src.lease_topic("machineLogin", ({ let __mbt_pairs_208_37 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("login-2"))]; collections::ordered_map_from_array(__mbt_pairs_208_37) })),
     src.lease_topic(rounds_last.0, rounds_last.1),
   ]
   t.run_for(rounds_late * 2.0)

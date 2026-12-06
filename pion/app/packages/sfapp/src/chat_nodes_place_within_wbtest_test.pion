@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -100,7 +100,7 @@ fn place_within_paras(n : Int, said : String) -> Array[String] {
 test "a message gone to on a chat's page made as nodes, 小屏 and 大屏: what is read in it as far under the bar whether it is joined to the one before or apart from it, as the list's first row's, and it where the core is told the reader is" {
   for s in [("小屏", 390.0, 844.0, 2), ("大屏", 1280.0, 800.0, 0)] {
     let (name, w, h, platform) = s
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let (t, _) = chat_nodes_calling(w, h, platform, calls)
     // (two of the viewer's own: one joined to the one before it, one apart from it, the notice before it)
     place_within_go(t, 7.0)
@@ -138,7 +138,7 @@ test "a message gone to on a chat's page made as nodes, 小屏 and 大屏: what 
 test "a message gone to on a chat's page made as nodes stands there while new messages arrive at the list's foot: the page before not asked, the one gone to not moved; moved by the reader, the page before asked and what it lit let go of" {
   for s in [("小屏", 390.0, 844.0, 2), ("大屏", 1280.0, 800.0, 0)] {
     let (name, w, h, platform) = s
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let came = signals::signal(0)
     let (t, _) = chat_nodes_calling(w, h, platform, calls, came=came)
     place_within_go(t, 2.0)

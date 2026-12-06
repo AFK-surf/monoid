@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "settings"
 import "sf"
 import "ui"
@@ -67,7 +67,7 @@ pub fn vector_faces(data : Bytes) -> Array[Bytes] {
 ///|
 /// 思源黑体 had from the core where a picture wants it (call each frame, with the prefs: its files are the list's), the
 /// pictures drawn again once it is here.
-fn vector_cjk_had(src : Source, prefs : Option[mbt_compat::MbtJson]) -> Unit {
+fn vector_cjk_had(src : Source, prefs : Option[codec::Json]) -> Unit {
   guard vector_cjk.get() is .CjkWanted else { return }
   let list = settings::items(settings::field(prefs, "faces"), "list")
   let mut found : Option[Int] = Option::None

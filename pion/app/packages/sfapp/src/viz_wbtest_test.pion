@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
 import "hostapi"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -18,8 +18,8 @@ import "view"
 ///|
 /// A number as a line of the fake host's says it.
 fn test_num(s : String) -> Double {
-  match (match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_458) => Some(__mbt_ok_458), Err(_) => None }) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
+  match (match codec::parse_json(s) { Ok(__mbt_ok_458) => Some(__mbt_ok_458), Err(_) => None }) {
+    Some(codec::Json::Number(n, _)) => n
     _ => 0.0
   }
 }
@@ -281,11 +281,11 @@ test "what a visualization's widget keeps is kept, given back as it is shown aga
   t.view_says(page, "{\"vizMessage\":true,\"type\":\"state\",\"state\":{\"seen\":true}}")
   t.frame()
   let l = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::viz_loads, sfbase::viz_id("ws1/st1", "s-c1", "work/s-c1/release.html")))
-  { let __mbt_aa_48 = l.state.get(); let __mbt_aa_49 = Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seen", mbt_compat::MbtJson::True)]))); if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at viz_wbtest.mbt:295") } }
+  { let __mbt_aa_48 = l.state.get(); let __mbt_aa_49 = Some(codec::Json::Object(collections::ordered_map_from_array([("seen", codec::Json::True)]))); if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at viz_wbtest.mbt:295") } }
   let big = utf16::str_repeat("x", 17000)
   t.view_says(page, "{\"vizMessage\":true,\"type\":\"state\",\"state\":\"" + big + "\"}")
   t.frame()
-  { let __mbt_aa_50 = l.state.get(); let __mbt_aa_51 = Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seen", mbt_compat::MbtJson::True)]))); if !(__mbt_aa_50 == __mbt_aa_51) { panic("assert_eq failed at viz_wbtest.mbt:299") } }
+  { let __mbt_aa_50 = l.state.get(); let __mbt_aa_51 = Some(codec::Json::Object(collections::ordered_map_from_array([("seen", codec::Json::True)]))); if !(__mbt_aa_50 == __mbt_aa_51) { panic("assert_eq failed at viz_wbtest.mbt:299") } }
 }
 
 ///|
@@ -369,7 +369,7 @@ test "beside: the visualization as a page of its own, served from here with what
   let site = sites[0]
   // (said to the site's view: the pages in the chat under it take what is said to any view)
   let ask = fn(e : String) {
-    let said = mbt_compat::MbtJson::Object(({ let __mbt_pairs_383_29 : Array[(String, mbt_compat::MbtJson)] = [("site", mbt_compat::MbtJson::Object(({ let __mbt_pairs_384_28 : Array[(String, mbt_compat::MbtJson)] = [("view", mbt_compat::MbtJson::Number(site.to_double(), Option::None)), ("event", mbt_compat::MbtJson::String(e))]; collections::ordered_map_from_array(__mbt_pairs_384_28) })))]; collections::ordered_map_from_array(__mbt_pairs_383_29) }))
+    let said = codec::Json::Object(({ let __mbt_pairs_383_29 : Array[(String, codec::Json)] = [("site", codec::Json::Object(({ let __mbt_pairs_384_28 : Array[(String, codec::Json)] = [("view", codec::Json::Number(site.to_double(), Option::None)), ("event", codec::Json::String(e))]; collections::ordered_map_from_array(__mbt_pairs_384_28) })))]; collections::ordered_map_from_array(__mbt_pairs_383_29) }))
     t.view_said(said.stringify()) |> ignore
   }
   ask("{\"req\":1,\"method\":\"GET\",\"path\":\"/\",\"headers\":[],\"page\":true}")
@@ -381,7 +381,7 @@ test "beside: the visualization as a page of its own, served from here with what
   // what its widget keeps from there is kept too
   t.view_says(site, "{\"vizMessage\":true,\"type\":\"state\",\"state\":{\"n\":2}}")
   t.frame()
-  { let __mbt_aa_79 = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::viz_loads, sfbase::viz_id("ws1/st1", "s-c1", "work/s-c1/release.html"))).state.get(); let __mbt_aa_80 = Option::Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("n", mbt_compat::MbtJson::Number((2).to_double(), Option::None))]))); if !(__mbt_aa_79 == __mbt_aa_80) { panic("assert_eq failed at viz_wbtest.mbt:397") } }
+  { let __mbt_aa_79 = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::viz_loads, sfbase::viz_id("ws1/st1", "s-c1", "work/s-c1/release.html"))).state.get(); let __mbt_aa_80 = Option::Some(codec::Json::Object(collections::ordered_map_from_array([("n", codec::Json::Number((2).to_double(), Option::None))]))); if !(__mbt_aa_79 == __mbt_aa_80) { panic("assert_eq failed at viz_wbtest.mbt:397") } }
 }
 
 ///|
@@ -413,7 +413,7 @@ test "a mermaid chart is the app's own picture, no page for it; over the whole s
 
 ///|
 test "a visualization's document: a fragment in the stylesheet with its tokens and what it kept; a whole page as written" {
-  let doc = sfbase::viz_document("<p>hi</p>", Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("a", mbt_compat::MbtJson::String("<b>"))]))), true, 0xF7F6F3FFL)
+  let doc = sfbase::viz_document("<p>hi</p>", Some(codec::Json::Object(collections::ordered_map_from_array([("a", codec::Json::String("<b>"))]))), true, 0xF7F6F3FFL)
   { let __mbt_aa_91 = doc.starts_with("<!doctype html><html data-theme=\"dark\">"); if !(__mbt_aa_91) { panic("assertion failed at viz_wbtest.mbt:430: expected true") } }
   { let __mbt_aa_92 = doc.contains("--e-canvas:#26272b"); if !(__mbt_aa_92) { panic("assertion failed at viz_wbtest.mbt:431: expected true") } }
   { let __mbt_aa_93 = doc.contains("--e-line:#ececed1f"); if !(__mbt_aa_93) { panic("assertion failed at viz_wbtest.mbt:432: expected true") } }

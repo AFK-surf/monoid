@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -25,8 +25,8 @@ fn wire_subs(heard : Array[String]) -> Array[String] {
   for h in heard {
     guard h.starts_with("out ") else { continue }
     let text = utf16::exact_view(h, start=4)
-    let j = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_96) => __mbt_ok_96, Err(_) => continue }
-    guard j is mbt_compat::MbtJson::Object(m) && collections::ordered_map_get_mapkey(m, "id") is Some(mbt_compat::MbtJson::Number(n, _)) else { continue }
+    let j = match codec::parse_json(text) { Ok(__mbt_ok_96) => __mbt_ok_96, Err(_) => continue }
+    guard j is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::Number(n, _)) else { continue }
     match (collections::ordered_map_get_mapkey(m, "subscribe"), collections::ordered_map_get_mapkey(m, "unsubscribe")) {
       (Some(.Object(t)), _) =>
       match collections::ordered_map_get_mapkey(t, "topic") {
@@ -132,11 +132,11 @@ fn switch_core(late : (String) -> Double, heard : Array[String], three? : Bool) 
   let base = if three {
     { let __mbt_su_b_5 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let t = (base.topic_read)(name, params)
-      let o = match (if (name == "workspaces") { match t.value { Some(mbt_compat::MbtJson::Array(__mbt_arr_6)) => { let __mbt_ap_7 = __mbt_arr_6; if __mbt_ap_7.length() == 1 { let __mbt_el_8 = __mbt_ap_7[0]; match __mbt_el_8 { mbt_compat::MbtJson::Object(o) => Option::Some(o), _ => Option::None } } else { Option::None } }, _ => Option::None } } else { Option::None }) { Option::Some(__mbt_gv_9) => __mbt_gv_9, Option::None => { return t } }
+      let o = match (if (name == "workspaces") { match t.value { Some(codec::Json::Array(__mbt_arr_6)) => { let __mbt_ap_7 = __mbt_arr_6; if __mbt_ap_7.length() == 1 { let __mbt_el_8 = __mbt_ap_7[0]; match __mbt_el_8 { codec::Json::Object(o) => Option::Some(o), _ => Option::None } } else { Option::None } }, _ => Option::None } } else { Option::None }) { Option::Some(__mbt_gv_9) => __mbt_gv_9, Option::None => { return t } }
       guard collections::ordered_map_get_mapkey(o, "workspaces") is Option::Some(Array(list)) else { return t }
       let m = o.copy()
-      m.set("workspaces", mbt_compat::MbtJson::Array(({ let __mbt_sp_10 : Array[mbt_compat::MbtJson] = []; for __mbt_spe_11 in list { __mbt_sp_10.push(__mbt_spe_11) }; __mbt_sp_10.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws3")), ("name", mbt_compat::MbtJson::String("第三个")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))); __mbt_sp_10 })))
-      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(m)])), error: t.error, version: t.version }
+      m.set("workspaces", codec::Json::Array(({ let __mbt_sp_10 : Array[codec::Json] = []; for __mbt_spe_11 in list { __mbt_sp_10.push(__mbt_spe_11) }; __mbt_sp_10.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws3")), ("name", codec::Json::String("第三个")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))); __mbt_sp_10 })))
+      sfbase::Topic::{ value: Some(codec::Json::Array([codec::Json::Object(m)])), error: t.error, version: t.version }
     }, topic_key: __mbt_su_b_5.topic_key, topic_keyed: __mbt_su_b_5.topic_keyed, topic_scope: __mbt_su_b_5.topic_scope, topic_alive: __mbt_su_b_5.topic_alive, topic_lease_own: __mbt_su_b_5.topic_lease_own, waits: __mbt_su_b_5.waits, generation: __mbt_su_b_5.generation, call: __mbt_su_b_5.call, call_bytes: __mbt_su_b_5.call_bytes, read_bytes: __mbt_su_b_5.read_bytes, read_going: __mbt_su_b_5.read_going, stream: __mbt_su_b_5.stream, cancel: __mbt_su_b_5.cancel, sign_in: __mbt_su_b_5.sign_in, signing_in: __mbt_su_b_5.signing_in, sign_in_step: __mbt_su_b_5.sign_in_step, picture: __mbt_su_b_5.picture, picture_waits: __mbt_su_b_5.picture_waits, fatal: __mbt_su_b_5.fatal, file: __mbt_su_b_5.file, poster: __mbt_su_b_5.poster, draft_picture: __mbt_su_b_5.draft_picture, images: __mbt_su_b_5.images, now: __mbt_su_b_5.now, leave: __mbt_su_b_5.leave, release: __mbt_su_b_5.release, refresh: __mbt_su_b_5.refresh, read_only: __mbt_su_b_5.read_only, reads_ahead: __mbt_su_b_5.reads_ahead, asks_devices: __mbt_su_b_5.asks_devices, asks_outline: __mbt_su_b_5.asks_outline, switches_ahead: __mbt_su_b_5.switches_ahead, asks_station_updates: __mbt_su_b_5.asks_station_updates, asks_station_move: __mbt_su_b_5.asks_station_move, asks_station_workspaces: __mbt_su_b_5.asks_station_workspaces, asks_terminals: __mbt_su_b_5.asks_terminals, asks_agent_rates: __mbt_su_b_5.asks_agent_rates, swr_views: __mbt_su_b_5.swr_views, gates_opens: __mbt_su_b_5.gates_opens } }
   } else {
     base
@@ -212,10 +212,10 @@ fn wire_chats(heard : Array[String]) -> Array[String] {
   let out : Array[String] = []
   for h in heard {
     guard h.starts_with("out ") else { continue }
-    let j = match mbt_compat::mbt_json_parse(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_99) => __mbt_ok_99, Err(_) => continue }
-    guard j is mbt_compat::MbtJson::Object(m) && collections::ordered_map_get_mapkey(m, "id") is Some(mbt_compat::MbtJson::Number(n, _)) else { continue }
+    let j = match codec::parse_json(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_99) => __mbt_ok_99, Err(_) => continue }
+    guard j is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::Number(n, _)) else { continue }
     match (collections::ordered_map_get_mapkey(m, "subscribe"), collections::ordered_map_get_mapkey(m, "unsubscribe")) {
-      (Some(.Object(t)), _) if collections::ordered_map_get_mapkey(t, "topic") == Some(mbt_compat::MbtJson::String("chats")) => {
+      (Some(.Object(t)), _) if collections::ordered_map_get_mapkey(t, "topic") == Some(codec::Json::String("chats")) => {
         let scope_ = match collections::ordered_map_get_mapkey(t, "scope") {
           Some(.String(s)) => s
           _ => "?"

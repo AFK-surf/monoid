@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -17,14 +17,14 @@ import "view"
 ///|
 test "选中文本自动推测意图: off by default; when enabled, finger selection offers 推测意图 and opens the reply panel" {
   new_run()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src = sffixture::fixture("chat")
   let reply = "## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"
   let orig_call = src.call
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = src; sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, cb) {
     calls.push((name, params))
     if name == "chat.selectionIntent" {
-      cb(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reply", mbt_compat::MbtJson::String(reply))]))))
+      cb(Ok(codec::Json::Object(collections::ordered_map_from_array([("reply", codec::Json::String(reply))]))))
     } else {
       orig_call(name, params, cb)
     }
@@ -139,7 +139,7 @@ fn intent_failed_tester(message : String, calls : Array[String]) -> ui::Tester {
   let src : sfbase::Source = { let __mbt_su_b_46 : sfbase::Source = src; sfbase::Source::{ topic_read: __mbt_su_b_46.topic_read, topic_key: __mbt_su_b_46.topic_key, topic_keyed: __mbt_su_b_46.topic_keyed, topic_scope: __mbt_su_b_46.topic_scope, topic_alive: __mbt_su_b_46.topic_alive, topic_lease_own: __mbt_su_b_46.topic_lease_own, waits: __mbt_su_b_46.waits, generation: __mbt_su_b_46.generation, call: fn(name, params, cb) {
     if name == "chat.selectionIntent" {
       calls.push(name)
-      cb(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String(message))]))))
+      cb(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(message))]))))
     } else {
       orig_call(name, params, cb)
     }
@@ -384,13 +384,13 @@ fn check_poke_line(pieced : Bool) -> Unit {
     } else {
       "开始检查。" + utf16::str_repeat("先准备训练数据，核对每次运行的参数。", 8) + "打开目录 factory/ 查看配置。"
     }
-    let fields = [("text", mbt_compat::MbtJson::String(text))]
+    let fields = [("text", codec::Json::String(text))]
     if pieced {
-      let md : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4031000000000000UL.reinterpret_as_int64()), Option::None)])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4033000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x403B000000000000UL.reinterpret_as_int64()), Option::None)])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x403D000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4041000000000000UL.reinterpret_as_int64()), Option::None)]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("code"), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("content", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4041800000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4045800000000000UL.reinterpret_as_int64()), Option::None)]))]))]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4046000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4049000000000000UL.reinterpret_as_int64()), Option::None)])])])])
+      let md : codec::Json = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4031000000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4033000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x403B000000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x403D000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4041000000000000UL.reinterpret_as_int64()), Option::None)]), codec::Json::Array([codec::Json::String("code"), codec::Json::Object(collections::ordered_map_from_array([("content", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4041800000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4045800000000000UL.reinterpret_as_int64()), Option::None)]))]))]), codec::Json::Array([codec::Json::Number(Double::from_bits(0x4046000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4049000000000000UL.reinterpret_as_int64()), Option::None)])])])])
       fields.push(("md", md))
     } else {
       // Keep the message in one paragraph to exercise a later line within the same slice.
-      let md : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(utf16::len(text).to_double(), Option::None)])])])])
+      let md : codec::Json = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(utf16::len(text).to_double(), Option::None)])])])])
       fields.push(("md", md))
     }
     { let __mbt_su_b_147 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(with_chat_message(v, 8.0, fields)), error: __mbt_su_b_147.error, version: __mbt_su_b_147.version } }
@@ -457,16 +457,16 @@ test "Poke cards from adjacent Markdown blocks keep a gap and follow the first l
     let snap = base.topic(name, params).get().snapshot()
     guard name == "chat" && snap.value is Some(v) else { return snap }
     let text = "Prepare first.\n\nRead `code` here.\n\nThen finish."
-    let md : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x402C000000000000UL.reinterpret_as_int64()), Option::None)])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4030000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4035000000000000UL.reinterpret_as_int64()), Option::None)]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("code"), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("content", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4036000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x403A000000000000UL.reinterpret_as_int64()), Option::None)]))]))]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x403B000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4040800000000000UL.reinterpret_as_int64()), Option::None)])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4041800000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)])])])])
+    let md : codec::Json = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x402C000000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4030000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4035000000000000UL.reinterpret_as_int64()), Option::None)]), codec::Json::Array([codec::Json::String("code"), codec::Json::Object(collections::ordered_map_from_array([("content", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4036000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x403A000000000000UL.reinterpret_as_int64()), Option::None)]))]))]), codec::Json::Array([codec::Json::Number(Double::from_bits(0x403B000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4040800000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4041800000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)])])])])
     let messages = collections::arr_filter(settings::items(Some(v), "messages"), fn(m) {
       let seq = settings::number(Some(m), "seq")
       seq == 7.0 || seq == 8.0
     })
-    let thread = with_fields(v, [("messages", mbt_compat::MbtJson::Array(messages))])
-    { let __mbt_su_b_169 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(with_chat_message(thread, 8.0, [("text", mbt_compat::MbtJson::String(text)), ("md", md)])), error: __mbt_su_b_169.error, version: __mbt_su_b_169.version } }
+    let thread = with_fields(v, [("messages", codec::Json::Array(messages))])
+    { let __mbt_su_b_169 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(with_chat_message(thread, 8.0, [("text", codec::Json::String(text)), ("md", md)])), error: __mbt_su_b_169.error, version: __mbt_su_b_169.version } }
   }, topic_key: __mbt_su_b_168.topic_key, topic_keyed: __mbt_su_b_168.topic_keyed, topic_scope: __mbt_su_b_168.topic_scope, topic_alive: __mbt_su_b_168.topic_alive, topic_lease_own: __mbt_su_b_168.topic_lease_own, waits: __mbt_su_b_168.waits, generation: __mbt_su_b_168.generation, call: fn(name, params, cb) {
     if name == "chat.selectionIntent" {
-      cb(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reply", mbt_compat::MbtJson::String("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]))))
+      cb(Ok(codec::Json::Object(collections::ordered_map_from_array([("reply", codec::Json::String("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]))))
     } else {
       (base.call)(name, params, cb)
     }
@@ -524,16 +524,16 @@ fn poke_stack(h : Double) -> (ui::Tester, Array[Double], Array[Double]) {
     let snap = base.topic(name, params).get().snapshot()
     guard name == "chat" && snap.value is Some(v) else { return snap }
     let text = "First alpha.\n\nSecond beta.\n\nThird gamma."
-    let md : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x402C000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x403A000000000000UL.reinterpret_as_int64()), Option::None)])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None)])])])])
+    let md : codec::Json = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x402C000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x403A000000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None)])])])])
     let messages = collections::arr_filter(settings::items(Some(v), "messages"), fn(m) {
       let seq = settings::number(Some(m), "seq")
       seq == 7.0 || seq == 8.0
     })
-    let thread = with_fields(v, [("messages", mbt_compat::MbtJson::Array(messages))])
-    { let __mbt_su_b_196 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(with_chat_message(thread, 8.0, [("text", mbt_compat::MbtJson::String(text)), ("md", md)])), error: __mbt_su_b_196.error, version: __mbt_su_b_196.version } }
+    let thread = with_fields(v, [("messages", codec::Json::Array(messages))])
+    { let __mbt_su_b_196 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(with_chat_message(thread, 8.0, [("text", codec::Json::String(text)), ("md", md)])), error: __mbt_su_b_196.error, version: __mbt_su_b_196.version } }
   }, topic_key: __mbt_su_b_195.topic_key, topic_keyed: __mbt_su_b_195.topic_keyed, topic_scope: __mbt_su_b_195.topic_scope, topic_alive: __mbt_su_b_195.topic_alive, topic_lease_own: __mbt_su_b_195.topic_lease_own, waits: __mbt_su_b_195.waits, generation: __mbt_su_b_195.generation, call: fn(name, params, cb) {
     if name == "chat.selectionIntent" {
-      cb(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reply", mbt_compat::MbtJson::String("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]))))
+      cb(Ok(codec::Json::Object(collections::ordered_map_from_array([("reply", codec::Json::String("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]))))
     } else {
       (base.call)(name, params, cb)
     }

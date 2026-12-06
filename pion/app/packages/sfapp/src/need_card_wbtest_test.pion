@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -22,10 +22,10 @@ fn need_chat(calls : Array[Made], asking : signals::Signal[Bool]) -> ui::Tester 
       return sfbase::Topic::{ ..tp, value: Some(need) }
     }
     let gone = match need {
-      mbt_compat::MbtJson::Object(m) => {
+      codec::Json::Object(m) => {
         let o = m.copy()
         o.remove("stateAsk") |> ignore
-        mbt_compat::MbtJson::Object(o)
+        codec::Json::Object(o)
       }
       _ => need
     }

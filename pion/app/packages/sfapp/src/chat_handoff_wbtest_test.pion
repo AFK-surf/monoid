@@ -1,5 +1,4 @@
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -51,8 +50,8 @@ test "a chat whose station is away offers 在其他 station 接着做; Maple pic
   let p = Some(asked[0].params)
   { let __mbt_aa_9 = settings::text(p, "station"); let __mbt_aa_10 = "ws1/st2"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at chat_handoff_wbtest.mbt:47") } }
   { let __mbt_aa_11 = settings::text(p, "origin"); let __mbt_aa_12 = "st1"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at chat_handoff_wbtest.mbt:48") } }
-  { let __mbt_aa_13 = settings::number(p, "thread") > 0.0; let __mbt_aa_14 : String = "\{mbt_compat::mbt_json_debug(asked[0].params)}"; if !(__mbt_aa_13) { panic("assertion failed at chat_handoff_wbtest.mbt:49: " + __mbt_aa_14) } }
-  { let __mbt_aa_15 = settings::text(p, "key") != ""; let __mbt_aa_16 : String = "\{mbt_compat::mbt_json_debug(asked[0].params)}"; if !(__mbt_aa_15) { panic("assertion failed at chat_handoff_wbtest.mbt:50: " + __mbt_aa_16) } }
+  { let __mbt_aa_13 = settings::number(p, "thread") > 0.0; let __mbt_aa_14 : String = "\{asked[0].params.stringify()}"; if !(__mbt_aa_13) { panic("assertion failed at chat_handoff_wbtest.mbt:49: " + __mbt_aa_14) } }
+  { let __mbt_aa_15 = settings::text(p, "key") != ""; let __mbt_aa_16 : String = "\{asked[0].params.stringify()}"; if !(__mbt_aa_15) { panic("assertion failed at chat_handoff_wbtest.mbt:50: " + __mbt_aa_16) } }
   // (at work while Maple reads the backup: its words say so, 接着做 turning)
   { let __mbt_aa_17 = t.find("正在打开新对话，可能需要几十秒…") is Some(_); let __mbt_aa_18 : String = "\{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_17) { panic("assertion failed at chat_handoff_wbtest.mbt:52: " + __mbt_aa_18) } }
   { let __mbt_aa_20 = match sfbase::app.nav.top() { .Chat(__mbt_sp_19) => if (__mbt_sp_19.session == "s-c1") { true } else { false }, _ => false }; if !(__mbt_aa_20) { panic("assertion failed at chat_handoff_wbtest.mbt:53: expected true") } }

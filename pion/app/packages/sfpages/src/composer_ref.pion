@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -30,7 +30,7 @@ fn ref_panel_body(v : view::View, close : () -> Unit, src : sfbase::Source, key 
 
   let w = signals::untracked(fn() { sfbase::writing(src, key) })
   let now = fn() { collections::arr_iter(w.files.get()).find_first(fn(f) { settings::text(Some(f), "id") == id }) }
-  let last : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+  let last : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let file = fn() {
     match now() {
       Some(f) => {
@@ -106,10 +106,10 @@ fn ref_panel_body(v : view::View, close : () -> Unit, src : sfbase::Source, key 
 /// device's anyway (prefs `dropAs`).
 fn set_drops_as_files(src : sfbase::Source, key : String, on : Bool) -> Unit {
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
-  let own : mbt_compat::MbtJson = if on == (settings::text(prefs, "dropAs") == "file") { mbt_compat::MbtJson::Null } else { (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }) }
-  let files : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let own : codec::Json = if on == (settings::text(prefs, "dropAs") == "file") { codec::Json::Null } else { (if on { codec::Json::True } else { codec::Json::False }) }
+  let files : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   files.set(key, own)
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("dropFiles", mbt_compat::MbtJson::Object(files))])), sfbase::answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("dropFiles", codec::Json::Object(files))])), sfbase::answer_unread)
 }
 
 ///|

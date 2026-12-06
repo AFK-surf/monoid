@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -45,7 +45,7 @@ test "chats' pictures beyond their budget: the least lately asked for let go of,
   bounds_run()
   let images = ChatImages::new(budget=100)
   let asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-  let done : collections::OrderedMap[String, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = collections::ordered_map_new()
+  let done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
   let get = fn(id : String) {
     images.get("st", id, "mem:ci/" + id, fn(_, d) {
       asked.set(id, collections::ordered_map_get_mapkey(asked, id).unwrap_or(0) + 1)
@@ -53,14 +53,14 @@ test "chats' pictures beyond their budget: the least lately asked for let go of,
     })
   }
   get("a") |> ignore
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "a")))(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "a")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
   get("b") |> ignore
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "b")))(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "b")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
   { let __mbt_aa_1 = ui::has_image("mem:ci/a") && ui::has_image("mem:ci/b"); if !(__mbt_aa_1) { panic("assertion failed at memory_bounds_wbtest.mbt:53: expected true") } }
   // (a shown again: b is now the least lately asked for)
   { let __mbt_aa_2 = get("a"); let __mbt_aa_3 = "mem:ci/a"; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at memory_bounds_wbtest.mbt:55") } }
   get("c") |> ignore
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "c")))(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "c")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
   { let __mbt_aa_4 = ui::has_image("mem:ci/b"); let __mbt_aa_5 : String = "the least lately asked for let go of"; if __mbt_aa_4 { panic("assertion failed at memory_bounds_wbtest.mbt:58: " + __mbt_aa_5) } }
   { let __mbt_aa_6 = ui::has_image("mem:ci/a") && ui::has_image("mem:ci/c"); if !(__mbt_aa_6) { panic("assertion failed at memory_bounds_wbtest.mbt:59: expected true") } }
   { let __mbt_aa_7 = collections::ordered_map_get_mapkey(images.keys, "b") is Option::None; if !(__mbt_aa_7) { panic("assertion failed at memory_bounds_wbtest.mbt:60: expected true") } }
@@ -68,7 +68,7 @@ test "chats' pictures beyond their budget: the least lately asked for let go of,
   // (shown again: asked of the core again, and here again as it answers)
   { let __mbt_aa_10 = get("b"); let __mbt_aa_11 = ""; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at memory_bounds_wbtest.mbt:63") } }
   { let __mbt_aa_12 = collections::opt_unwrap(collections::ordered_map_get_mapkey(asked, "b")); let __mbt_aa_13 = 2; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at memory_bounds_wbtest.mbt:64") } }
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "b")))(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "b")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
   { let __mbt_aa_14 = get("b"); let __mbt_aa_15 = "mem:ci/b"; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at memory_bounds_wbtest.mbt:66") } }
   { let __mbt_aa_16 = ui::has_image("mem:ci/b"); if !(__mbt_aa_16) { panic("assertion failed at memory_bounds_wbtest.mbt:67: expected true") } }
   { let __mbt_aa_17 = ui::has_image("mem:ci/a"); let __mbt_aa_18 : String = "a, now the least lately asked for, let go of"; if __mbt_aa_17 { panic("assertion failed at memory_bounds_wbtest.mbt:68: " + __mbt_aa_18) } }
@@ -79,15 +79,15 @@ test "chats' pictures beyond their budget: the least lately asked for let go of,
 test "a chat's picture a node shows is never let go of for the budget, however long ago it was asked for" {
   bounds_run()
   let images = ChatImages::new(budget=100)
-  let done : collections::OrderedMap[String, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = collections::ordered_map_new()
+  let done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
   let get = fn(id : String) { images.get("st", id, "mem:ci/" + id, fn(_, d) { done.set(id, d) }) }
   get("a") |> ignore
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "a")))(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "a")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
   let stop = signals::effect(fn() { images.held_told("a") |> ignore }, loc="src/sfbase/memory_bounds_wbtest.mbt:80:14-80:71@stillfail")
   get("b") |> ignore
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "b")))(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "b")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
   get("c") |> ignore
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "c")))(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "c")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
   { let __mbt_aa_21 = ui::has_image("mem:ci/a"); let __mbt_aa_22 : String = "read by a node: kept"; if !(__mbt_aa_21) { panic("assertion failed at memory_bounds_wbtest.mbt:85: " + __mbt_aa_22) } }
   { let __mbt_aa_23 = ui::has_image("mem:ci/b"); if __mbt_aa_23 { panic("assertion failed at memory_bounds_wbtest.mbt:86: expected false") } }
   stop()
@@ -244,9 +244,9 @@ test "a mermaid chart a node shows is never let go of for the bound; let go of o
   mermaid_given.v = true
   let src = made_source(call=fn(name, _, done) {
     if name == "mermaid.chart" {
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("svg", mbt_compat::MbtJson::String("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))]))))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("svg", codec::Json::String("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")), ("width", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))]))))
     } else {
-      done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unknown_call")), ("message", mbt_compat::MbtJson::String(name))]))))
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unknown_call")), ("message", codec::Json::String(name))]))))
     }
   })
   let on = signals::signal(true)

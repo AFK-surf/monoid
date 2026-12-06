@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "headless"
-import "mbt_compat"
 import "motion"
 import "signals"
 import "text"
@@ -55,10 +55,10 @@ fn md_answer(text : String) -> signals::Signal[Int] {
 ///|
 /// The core's answer about `text` (`value`, its tree: words alone where it says none) kept (blocks_of) and told to all
 /// that read it (md_answer): what both an old view's markdown and a tree's reader do as it comes.
-fn md_answered_now(text : String, value : Option[mbt_compat::MbtJson]) -> Unit {
+fn md_answered_now(text : String, value : Option[codec::Json]) -> Unit {
   let ready = match value {
-    Some(mbt_compat::MbtJson::Array(_)) => value
-    _ => Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(text)])])]))
+    Some(codec::Json::Array(_)) => value
+    _ => Some(codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(text)])])]))
   }
   let blocks = blocks_of(text, ready)
   // (held by what reads it now, as long as it does: md_held)
@@ -123,7 +123,7 @@ fn md_ask(text : String) -> Unit {
 ///|
 /// The table `text` says (its Markdown, a table alone) as the core read it, followed (md_answer: as its answer comes);
 /// `tree`, as told where that says one (a made-up one's: nothing asked). None till it is read, or with no table.
-fn table_of(text : String, tree : Option[mbt_compat::MbtJson]) -> Option[MdTable] {
+fn table_of(text : String, tree : Option[codec::Json]) -> Option[MdTable] {
   if text == "" {
     return Option::None
   }
@@ -176,7 +176,7 @@ fn table_runs_look(code_scale? : Double, cjk? : Option[view::CjkOverride], code_
 /// side where it scrolls across. Its columns' widths from the room it is given as it is laid out (View::by_room), at
 /// the system's size of words.
 
-pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, tree? : () -> Option[mbt_compat::MbtJson], copy? : Bool, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], loc~ : String = "") -> Unit {
+pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, tree? : () -> Option[codec::Json], copy? : Bool, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], loc~ : String = "") -> Unit {
   let bleed = match bleed { Some(x) => x, None => 0.0 }
   let tree = match tree { Some(x) => x, None => fn() { Option::None } }
   let copy = match copy { Some(x) => x, None => true }

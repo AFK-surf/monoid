@@ -1,6 +1,6 @@
 import "cellbuf"
 import "input"
-import "mbt_compat"
+import "codec"
 import "richtext"
 import "widgets"
 
@@ -80,7 +80,7 @@ fn Workbench::overlay_key(self : Workbench, key : Int, mods : Int, event : input
         self.field.handle(event)
         if before != self.field.text {
           self.selection = 0
-          self.command_result = mbt_compat::MbtJson::Null
+          self.command_result = codec::Json::Null
           return [self.commands_request()]
         }
       }

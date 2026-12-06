@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -235,7 +235,7 @@ test "大屏, 中屏: the services' popover shows only web services (a service a
 ///|
 test "大屏, 中屏: background-only chat hides the web services pill and shows 后台任务 in 对话信息" {
   let bg_only = wide_bar_edit("chatJobs", fn(_) {
-    Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("hasJobs", mbt_compat::MbtJson::True), ("hasServices", mbt_compat::MbtJson::False), ("backgroundCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("jobs", mbt_compat::MbtJson::Array([])), ("alarm", mbt_compat::MbtJson::Null), ("serviceAlarm", mbt_compat::MbtJson::Null)])))
+    Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::False), ("backgroundCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::Null), ("serviceAlarm", codec::Json::Null)])))
   })
   for win in pops_windows {
     let calls : Array[Made] = []
@@ -258,7 +258,7 @@ test "大屏, 中屏: 归档 on a chat keeping watch asks first, in the core's w
     // (one Tester for both, 取消 first: it archives nothing and closes the question, so 归档 pressed again asks it as a
     // Tester made anew does)
     let calls : Array[Made] = []
-    let t = wide_bar_at(calls, w=win.1, over=wide_bar_both(wide_bar_chat_field("archivable", fn(_) { mbt_compat::MbtJson::True }), wide_bar_chat_field("watch", fn(_) { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ask", mbt_compat::MbtJson::String("它还在盯着 CI，归档后就不盯了。"))])) })))
+    let t = wide_bar_at(calls, w=win.1, over=wide_bar_both(wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), wide_bar_chat_field("watch", fn(_) { codec::Json::Object(collections::ordered_map_from_array([("ask", codec::Json::String("它还在盯着 CI，归档后就不盯了。"))])) })))
     for say in ["取消", "归档"] {
       pops_open(t, sf::t("web-pages.chat.archive")) |> ignore
       { let __mbt_aa_72 = t.find("它还在盯着 CI，归档后就不盯了。") is Some(_); let __mbt_aa_73 : String = win.0; if !(__mbt_aa_72) { panic("assertion failed at chat_pops_wbtest.mbt:244: " + __mbt_aa_73) } }

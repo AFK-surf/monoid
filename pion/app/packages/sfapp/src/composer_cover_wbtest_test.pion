@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -258,7 +258,7 @@ test "tall multiline composer taller than the viewport stays covered to its bott
   t.run_for(ui::move_most_ms)
   let draft = sfbase::writing(src, "ws1/st1:s-c1")
   for i in 0..<42 {
-    sfbase::writing_quote(src, draft, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String("其余的行按估计的高度占位")), ("ts", mbt_compat::MbtJson::String("ts\{i}"))])))
+    sfbase::writing_quote(src, draft, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("其余的行按估计的高度占位")), ("ts", codec::Json::String("ts\{i}"))])))
     t.run_for(ui::move_most_ms)
   }
   let (_, gy, _, gh) = composer_cover_glass_box(t)

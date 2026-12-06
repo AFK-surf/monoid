@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -66,20 +66,20 @@ pub fn new_chat_ask(what : String) -> Unit {
 ///|
 /// Workspace `ws`'s new chat as the core is asked it (`newChat`: where it starts, what it runs on, the stations it
 /// can): one ask wherever it is read.
-pub fn new_chat_asked(ws : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  ({ let __mbt_pairs_61_3 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_61_3) })
+pub fn new_chat_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let __mbt_pairs_61_3 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_61_3) })
 }
 
 ///|
 /// What workspace `ws`'s new chat opens on, asked of `ask` (sfbase's opens_answered): its view, or why it has none.
 /// While it is not, the page shows its stations as read (in their bones).
-pub fn new_chat_opens(ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+pub fn new_chat_opens(ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   sfbase::opens_answered(ask("newChat", new_chat_asked(ws)))
 }
 
 ///|
 /// A station's name as the page says it: "this machine" for one not named.
-fn new_station_words(station : Option[mbt_compat::MbtJson]) -> String {
+fn new_station_words(station : Option[codec::Json]) -> String {
   match settings::text(station, "name") {
     "" => sf::t("web-main.newChat.thisMachine")
     n => n
@@ -90,13 +90,13 @@ fn new_station_words(station : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Where a new chat starts and what it runs on, made up, for what shows while they are read (in their bones).
-fn new_sample_station() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("sample")), ("name", mbt_compat::MbtJson::String(sf::sample_words(4)))]))
+fn new_sample_station() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", codec::Json::String(sf::sample_words(4)))]))
 }
 
 ///|
-fn new_sample_view() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("claude")), ("model", mbt_compat::MbtJson::String("sample")), ("pick", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("claude")), ("model", mbt_compat::MbtJson::String("sample"))]))), ("valueOption", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sf::sample_words(6)))]))), ("efforts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("low")]))])))]))
+fn new_sample_view() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("sample")), ("pick", codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("sample"))]))), ("valueOption", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(6)))]))), ("efforts", codec::Json::Array([codec::Json::String("low")]))])))]))
 }
 
 ///|
@@ -119,7 +119,7 @@ fn take_asked(what : String) -> Bool {
 /// words taken, the chat made, what is written meanwhile on into its draft; then the message sent into it, once both
 /// are. The chat not made: the page the new chat again, its scene back (`back`), what was taken back in its composer,
 /// saying why; the message not taken in: back in the chat's composer.
-fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Option[mbt_compat::MbtJson], station : String, key : String, make : Bool, d : sfbase::Writing, rk : String, row : String, r : sfbase::ChatRef, carries : () -> Unit, leaves : () -> Unit, back : () -> Unit) -> Unit {
+fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Option[codec::Json], station : String, key : String, make : Bool, d : sfbase::Writing, rk : String, row : String, r : sfbase::ChatRef, carries : () -> Unit, leaves : () -> Unit, back : () -> Unit) -> Unit {
   let fresh = sfbase::fresh
   let draft = station + ":" + key
   let sig = sfbase::picked_sig(v)
@@ -140,7 +140,7 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
   sfbase::writing_starting(src, d, true)
   // what the core does, in order: the words taken, the chat made, what is written meanwhile on into its draft; then
   // the message sent into it, once both are
-  let taken : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+  let taken : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let made = signals::ref_new(!make)
   let sending = signals::ref_new(true)
   let toasted = signals::ref_new(false)
@@ -279,7 +279,7 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     return
   }
   if make {
-    (src.call)("newChat.create", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))])), fn(res) {
+    (src.call)("newChat.create", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), fn(res) {
       match res {
         Ok(_) => {
           made.v = true

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -13,34 +13,34 @@ import "utf16"
 
 ///|
 /// The fixture's chat with `e` (the core's Message `elsewhere`) after its last message.
-fn elsewhere_chat(e : mbt_compat::MbtJson) -> ui::Tester {
+fn elsewhere_chat(e : codec::Json) -> ui::Tester {
   let calls : Array[Made] = []
   fake_core(calls, over=fn(name, tp) {
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let all = settings::items(tp.value, "messages").copy()
     let last = all.length() - 1
     match all[last] {
-      mbt_compat::MbtJson::Object(lm) => {
+      codec::Json::Object(lm) => {
         let w = lm.copy()
-        w.set("elsewhere", mbt_compat::MbtJson::Array([e]))
-        all[last] = mbt_compat::MbtJson::Object(w)
+        w.set("elsewhere", codec::Json::Array([e]))
+        all[last] = codec::Json::Object(w)
       }
       _ => ()
     }
     let o = m.copy()
-    o.set("messages", mbt_compat::MbtJson::Array(all))
-    o.set("askClear", mbt_compat::MbtJson::False)
-    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
+    o.set("messages", codec::Json::Array(all))
+    o.set("askClear", codec::Json::False)
+    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
   })
 }
 
 ///|
-fn elsewhere_said(failed? : Bool, received? : Bool, url? : String) -> mbt_compat::MbtJson {
+fn elsewhere_said(failed? : Bool, received? : Bool, url? : String) -> codec::Json {
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => false }
   let received = match received { Some(__mbt_v) => __mbt_v, None => false }
   let url = match url { Some(__mbt_v) => __mbt_v, None => "" }
 
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("e9")), ("text", mbt_compat::MbtJson::String("安装包签名已经核对完了")), ("place", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("星火#发布")), ("surface", mbt_compat::MbtJson::String("slack:T1")), ("url", mbt_compat::MbtJson::String(url))]))), ("failed", (if failed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("received", (if received { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("by", sffixture::by_agent("anthropic", "claude", "s-c1"))]))
+  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e9")), ("text", codec::Json::String("安装包签名已经核对完了")), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("星火#发布")), ("surface", codec::Json::String("slack:T1")), ("url", codec::Json::String(url))]))), ("failed", (if failed { codec::Json::True } else { codec::Json::False })), ("received", (if received { codec::Json::True } else { codec::Json::False })), ("by", sffixture::by_agent("anthropic", "claude", "s-c1"))]))
 }
 
 ///|
@@ -109,10 +109,10 @@ test "the thread named after 发送到 pressed opens it where it has its link; w
 ///|
 test "its time pressed says when it was, and pressed again how long ago" {
   let said = match elsewhere_said() {
-    mbt_compat::MbtJson::Object(m) => {
+    codec::Json::Object(m) => {
       let o = m.copy()
       o.set("time", sffixture::ago("3 分钟前", "2026-11-11 21:04"))
-      mbt_compat::MbtJson::Object(o)
+      codec::Json::Object(o)
     }
     j => j
   }
@@ -149,7 +149,7 @@ test "its time pressed says when it was, and pressed again how long ago" {
 test "a Comma Task named after 发送到 pressed opens its app link on macOS/iOS/Android/Windows" {
   let web = "https://app.comma.surf/#/tasks/wsp_1/grp1_2/cnv_3"
   let app = "comma://task?workspace=wsp_1&group=grp1_2&task=cnv_3"
-  let said : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("e10")), ("text", mbt_compat::MbtJson::String("安装包签名已经核对完了")), ("place", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Comma")), ("surface", mbt_compat::MbtJson::String("comma")), ("url", mbt_compat::MbtJson::String(web)), ("app", mbt_compat::MbtJson::String(app))]))), ("failed", mbt_compat::MbtJson::False), ("received", mbt_compat::MbtJson::False), ("by", sffixture::by_agent("anthropic", "claude", "s-c1"))]))
+  let said : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e10")), ("text", codec::Json::String("安装包签名已经核对完了")), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Comma")), ("surface", codec::Json::String("comma")), ("url", codec::Json::String(web)), ("app", codec::Json::String(app))]))), ("failed", codec::Json::False), ("received", codec::Json::False), ("by", sffixture::by_agent("anthropic", "claude", "s-c1"))]))
   let t = elsewhere_chat(said)
   t.run_for(ui::move_most_ms)
   match t.find("Comma") {

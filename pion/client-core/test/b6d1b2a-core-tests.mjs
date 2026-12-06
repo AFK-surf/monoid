@@ -1111,4 +1111,97 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         "a language change does not look for writable cache keys in a forward read-only account");
     } finally { sql.close(); }
   });
+
+  test("chat #opened stays memoized across parent streaming and row updates on real SQLite, and invalidates on sub-chat edits", async () => {
+    const sql = openDb("chat-opened-memo-real.db");
+    const pion = getPion();
+    const workspace = "01J5N8Y2R4N7SZ6EM8KJQRXDC8";
+    const station = workspace + "/st";
+    const email = "lin@example.com";
+    const now = Date.UTC(2026, 9, 6, 12);
+    const opened = Array.from({ length: 10 }, (_, i) => ({
+      station: "st", session: `sub-${i}`, title: `Raw ${i}`, led: i % 2 === 0,
+    }));
+    const parentRow = (k) => ({
+      id: "parent-0", session: "parent-0", thread: 7, title: "Lead",
+      agents: [{ key: "parent-0", runtime: "claude", model: "claude-opus-5-5", process: "running" }],
+      last: { seq: k, text: `stream ${k}` }, unread: false, mine: true,
+      lastActiveAt: now + k * 100, opened,
+    });
+    const subRow = (i, title, archived) => ({
+      id: `sub-${i}`, session: `sub-${i}`, thread: (archived ? 200 : 100) + i, title,
+      agents: [{ key: `sub-${i}`, runtime: "claude", model: "claude-opus-5-5", ...(archived ? {} : { process: "running" }) }],
+      unread: false, mine: false, lastActiveAt: now - i * 1000,
+      ...(archived ? { archived: true, archivedAt: now - i * 1000 } : {}),
+    });
+    const isMovedSql = (q) => q.includes("WITH RECURSIVE opened_path(");
+    const isNamedManySql = (q) => q.includes("AS req_id, c.ord, c.title, c.thread, c.archived_mark FROM json_each(?1)");
+    const isRecordsManySql = (q) => q.includes("SELECT c.station, c.archived, c.id, c.json FROM json_each(?1)");
+    const isOpenedSql = (q) => isMovedSql(q) || isNamedManySql(q) || isRecordsManySql(q);
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+        user: { sub: "s1", email }, workspaces: [{ id: workspace, role: "owner" }],
+      })]);
+      sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({
+        id: workspace, rev: 1, name: "Example", role: "owner", stations: [{ id: "st", name: "Studio" }],
+      })]);
+      sql.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,7,1,1,?)", [station, JSON.stringify({
+        id: 7, surface: "ember", channel: "EMBER", threadTs: "7.0", title: "Lead", home: "parent-0", createdAt: now - 10, last: 1,
+      })]);
+      await pion.call(sql, "budget.open", { workspace, station, sub: "s1", email, openAccount: true, startMs: now });
+      await pion.call(sql, "budget.snapshot", {
+        chats: [
+          parentRow(1),
+          ...Array.from({ length: 5 }, (_, i) => subRow(i, `Active ${i}`, false)),
+          ...Array.from({ length: 5 }, (_, i) => subRow(i + 5, `Archived ${i + 5}`, true)),
+        ],
+      });
+      await pion.call(sql, "budget.entries", {
+        thread: 7, last: 1,
+        entries: [{ thread: 7, n: 1, ts: "7.1", kind: "message", authorKind: "agent", text: "stream 1", at: now }],
+      });
+      const initReads = [];
+      const observedInit = { ...sql, all(q, params) { initReads.push(q); return sql.all(q, params); } };
+      let current = (await pion.call(observedInit, "core.wire", { msg: { id: 70, subscribe: { topic: "chat", station, thread: 7 } } })).value;
+      assert.equal(current.opened.length, 10);
+      assert.equal(current.opened.find(x => x.session === "sub-0").title, "Active 0");
+      assert.equal(current.opened.find(x => x.session === "sub-0").stationName, "Studio");
+      assert.equal(current.opened.find(x => x.session === "sub-5").title, "Archived 5");
+      assert.ok(initReads.some(isMovedSql), "initial open runs real SQLite moved_stations_for");
+      assert.ok(initReads.some(isNamedManySql), "initial open runs real SQLite chat_named_many");
+
+      const streamReads = [];
+      const observedStream = { ...sql, all(q, params) { streamReads.push(q); return sql.all(q, params); } };
+      for (let k = 2; k <= 6; k++) {
+        await pion.call(observedStream, "budget.entries", {
+          thread: 7, last: k,
+          entries: [{ thread: 7, n: k, ts: `7.${k}`, kind: "message", authorKind: "agent", text: `stream ${k}`, at: now + k * 100 }],
+        });
+        await pion.call(observedStream, "budget.snapshot", { chats: [parentRow(k)] });
+        for (const f of await pion.call(observedStream, "budget.advance", { ms: 0 })) {
+          if (f.id === 70) current = f.value ?? await pion.call(sql, "collections.applyKeyed", { value: current, ops: f.delta });
+        }
+      }
+      assert.equal(streamReads.filter(isOpenedSql).length, 0, "streaming parent entries and row updates must run 0 #opened SQL queries on real SQLite");
+      assert.equal(current.opened.length, 10);
+
+      // Active sub-chat title update invalidates and recomputes on real SQLite.
+      const editReads = [];
+      const observedEdit = { ...sql, all(q, params) { editReads.push(q); return sql.all(q, params); } };
+      await pion.call(observedEdit, "budget.snapshot", { chats: [subRow(0, "Active 0 renamed", false)] });
+      for (const f of await pion.call(observedEdit, "budget.advance", { ms: 0 })) {
+        if (f.id === 70) current = f.value ?? await pion.call(sql, "collections.applyKeyed", { value: current, ops: f.delta });
+      }
+      assert.ok(editReads.some(isOpenedSql), "active sub-chat edit must recompute #opened on real SQLite");
+      assert.equal(current.opened.find(x => x.session === "sub-0").title, "Active 0 renamed");
+
+      // Archived sub-chat title update invalidates and recomputes on real SQLite.
+      await pion.call(sql, "budget.snapshot", { chats: [subRow(5, "Archived 5 renamed", true)] });
+      for (const f of await pion.call(sql, "budget.advance", { ms: 0 })) {
+        if (f.id === 70) current = f.value ?? await pion.call(sql, "collections.applyKeyed", { value: current, ops: f.delta });
+      }
+      assert.equal(current.opened.find(x => x.session === "sub-5").title, "Archived 5 renamed");
+    } finally { sql.close(); }
+  });
 }

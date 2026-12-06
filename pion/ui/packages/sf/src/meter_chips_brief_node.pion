@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "ui"
 import "utf16"
 import "view"
@@ -17,9 +17,9 @@ import "view"
 /// so on to none: nothing cut past knowing. What each is over it while it is pointed at (its name, how much of how
 /// much, a note), in the layer of tips the panel it is in is lent (panel_tips_lent; none outside a panel).
 
-pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[mbt_compat::MbtJson], loc~ : String = "") -> Unit {
+pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[codec::Json], loc~ : String = "") -> Unit {
   let tips = parent.lent(panel_tips_lent)
-  let low = fn(m : Option[mbt_compat::MbtJson]) { (match chip_str(m, "level") { "amber" | "red" => true, _ => false }) }
+  let low = fn(m : Option[codec::Json]) { (match chip_str(m, "level") { "amber" | "red" => true, _ => false }) }
   // (by the room it is given, those running low it has not the room for even at their narrowest left out, the last
   // first: what it shows of them is made by that room, View::by_room)
   let line = parent.by_room(loc=loc, fn(held, room) {
@@ -127,7 +127,7 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[mbt_comp
 
 ///|
 /// A meter's figure in brief: its figure with its unit's first letter, else what is left.
-fn meter_brief_figure(m : Option[mbt_compat::MbtJson]) -> String {
+fn meter_brief_figure(m : Option[codec::Json]) -> String {
   let unit = chip_str(m, "unit")
   if chip_str(m, "big") != "" {
     chip_str(m, "big") + (if unit == "%" || unit == "" { unit } else { utf16::clamped_view(unit, end=1) })
@@ -141,7 +141,7 @@ fn meter_brief_figure(m : Option[mbt_compat::MbtJson]) -> String {
 /// set (chip_text, the system's size of words applied), with what is round and between them (fill_chip_wide's): whole,
 /// or (`cut`) as narrow as it may be, its mark whole and its figure whole or cut to its first meter_brief_kept
 /// characters and an ellipsis, whichever is narrower.
-fn meter_brief_wide(v : view::View, m : mbt_compat::MbtJson, cut~ : Bool) -> Double {
+fn meter_brief_wide(v : view::View, m : codec::Json, cut~ : Bool) -> Double {
   let mark = chip_str(Some(m), "short")
   let words = meter_brief_figure(Some(m))
   let look = ui::style_words(chip_text)

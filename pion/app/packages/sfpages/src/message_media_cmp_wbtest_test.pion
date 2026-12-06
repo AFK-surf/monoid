@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -25,8 +25,8 @@ import "ui"
 struct CmpState {
   name : String
   a : sfbase::Attachment
-  answer : Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]]
-  coming : Option[mbt_compat::MbtJson]
+  answer : Option[Result[(codec::Json, Option[Bytes]), codec::Json]]
+  coming : Option[codec::Json]
   sent : String
 }
 
@@ -34,15 +34,15 @@ struct CmpState {
 fn cmp_picture(name : String, w : Double, h : Double, thumbhash? : String) -> sfbase::Attachment {
   let thumbhash = match thumbhash { Some(__mbt_v) => __mbt_v, None => "" }
 
-  sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("/w/uploads/" + name)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C81C8000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("ag")), ("width", mbt_compat::MbtJson::Number(w, Option::None)), ("height", mbt_compat::MbtJson::Number(h, Option::None)), ("thumbhash", mbt_compat::MbtJson::String(thumbhash)), ("duration", mbt_compat::MbtJson::Number(Double::from_bits(0x40E4820000000000UL.reinterpret_as_int64()), Option::None))])))
+  sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String("/w/uploads/" + name)), ("size", codec::Json::Number(Double::from_bits(0x40C81C8000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("ag")), ("width", codec::Json::Number(w, Option::None)), ("height", codec::Json::Number(h, Option::None)), ("thumbhash", codec::Json::String(thumbhash)), ("duration", codec::Json::Number(Double::from_bits(0x40E4820000000000UL.reinterpret_as_int64()), Option::None))])))
 }
 
 ///|
 /// Its picture come from its station, `w` × `h` (a PNG's head: what its size is read from).
-fn cmp_here_bytes(w : Int, h : Int) -> Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson] {
+fn cmp_here_bytes(w : Int, h : Int) -> Result[(codec::Json, Option[Bytes]), codec::Json] {
   let be = fn(n : Int) { [(n >> 24) & 0xFF, (n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF] }
   let head = collections::arr_concat(collections::arr_concat(collections::arr_concat([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], be(w)), be(h)), [8, 6, 0, 0, 0])
-  Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(collections::bytes_from_array(collections::arr_map(head, fn(i) { i.to_byte() })))))
+  Ok((codec::Json::Object(collections::ordered_map_new()), Some(collections::bytes_from_array(collections::arr_map(head, fn(i) { i.to_byte() })))))
 }
 
 ///|
@@ -52,21 +52,21 @@ fn cmp_states() -> Array[CmpState] {
     name: "coming",
     a: cmp_picture("coming.png", 800.0, 600.0),
     answer: Option::None,
-    coming: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x4041800000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))]))),
+    coming: Some(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4041800000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))]))),
     sent: "",
   }, CmpState::{
     name: "coming-bytes",
     a: cmp_picture("bytes.png", 800.0, 600.0),
     answer: Option::None,
-    coming: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x40E1170000000000UL.reinterpret_as_int64()), Option::None))]))),
+    coming: Some(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x40E1170000000000UL.reinterpret_as_int64()), Option::None))]))),
     sent: "",
   }, CmpState::{
     name: "unreached",
     a: cmp_picture("unreached.png", 800.0, 600.0),
-    answer: Some(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("mesh")), ("message", mbt_compat::MbtJson::String("unreachable"))])))),
+    answer: Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("mesh")), ("message", codec::Json::String("unreachable"))])))),
     coming: Option::None,
     sent: "",
-  }, CmpState::{ name: "none", a: cmp_picture("none.png", 800.0, 600.0), answer: Some(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Option::None))), coming: Option::None, sent: "" }, // (a tall one and a thin one as sent from here: their pictures of their own sizes, where a Tester's host decodes
+  }, CmpState::{ name: "none", a: cmp_picture("none.png", 800.0, 600.0), answer: Some(Ok((codec::Json::Object(collections::ordered_map_new()), Option::None))), coming: Option::None, sent: "" }, // (a tall one and a thin one as sent from here: their pictures of their own sizes, where a Tester's host decodes
   // any bytes a station sends as 400 × 300)
   CmpState::{
     name: "tall",

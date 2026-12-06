@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -263,11 +263,11 @@ fn message_said_node(parent : view::View, src : sfbase::Source, scope_ : String,
     s.pick(message, fn(b, m) {
       sf::style_node(b, fn() { sfbase::peek_card_part }, loc="src/sfpages/peeks_chat_node.mbt:311:7-311:57@stillfail")
       guard m is Some((station, thread, seq)) else { return }
-      let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("seq", mbt_compat::MbtJson::Number(seq, Option::None))])
+      let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])
       let read = sfbase::hold(src, scope_, "messagePeek", params)
-      let value = fn() -> Option[mbt_compat::MbtJson] {
+      let value = fn() -> Option[codec::Json] {
         match read.get().value {
-          v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => v
+          v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => v
           _ => Option::None
         }
       }
@@ -275,7 +275,7 @@ fn message_said_node(parent : view::View, src : sfbase::Source, scope_ : String,
       let shows = fn() {
         let r = read.get()
         match r.value {
-          Some(mbt_compat::MbtJson::Object(_)) => 2
+          Some(codec::Json::Object(_)) => 2
           Option::None if r.error is Option::None => 1
           _ => 0
         }

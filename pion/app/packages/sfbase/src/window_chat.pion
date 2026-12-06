@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -27,7 +27,7 @@ fn chat_window_title(r : ChatRef) -> String {
 
 ///|
 /// The chat a window of its own was started to show, as window_text says it (window_page's): None where it names none.
-fn chat_window_page(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Page] {
+fn chat_window_page(m : collections::OrderedMap[String, codec::Json]) -> Option[Page] {
   guard collections::ordered_map_get_mapkey(m, "chat") is Some(.Object(at)) else { return Option::None }
   guard collections::ordered_map_get_mapkey(at, "station") is Some(.String(station)) && station != "" else { return Option::None }
   guard collections::ordered_map_get_mapkey(at, "session") is Some(.String(session)) && session != "" else { return Option::None }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -34,14 +34,14 @@ fn model_pop(mode : String, font_scale? : Double) -> ui::Tester {
 ///|
 test "a new chat asks before borrowing and sends the request only on confirmation" {
   for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
-    let calls : Array[mbt_compat::MbtJson] = []
+    let calls : Array[codec::Json] = []
     let released : Array[String] = []
     let t = sfapptest::screen_in("newchat", win, "zh", source=Some(fn(base) {
       sffixture::new_fix.borrow = true
       { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
         if name == "pick.borrow" {
           calls.push(params)
-          done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
         } else {
           (base.call)(name, params, done)
         }
@@ -213,7 +213,7 @@ test "a model choice shows the speed fallback reported by the core" {
   let src : sfbase::Source = { let __mbt_su_b_78 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_78.topic_read, topic_key: __mbt_su_b_78.topic_key, topic_keyed: __mbt_su_b_78.topic_keyed, topic_scope: __mbt_su_b_78.topic_scope, topic_alive: __mbt_su_b_78.topic_alive, topic_lease_own: __mbt_su_b_78.topic_lease_own, waits: __mbt_su_b_78.waits, generation: __mbt_su_b_78.generation, call: fn(name, params, done) {
     (base.call)(name, params, fn(res) {
       match res {
-        Ok(_) if name == "pick.save" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("notice", mbt_compat::MbtJson::String("Ultrafast 不可用，已改用标准速度。"))]))))
+        Ok(_) if name == "pick.save" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("notice", codec::Json::String("Ultrafast 不可用，已改用标准速度。"))]))))
         _ => done(res)
       }
     })
@@ -291,7 +291,7 @@ test "a new chat's model panel opens where it stays: what the page has shown unt
 ///|
 /// A model pop of the fixture's `mode` whose calls are kept in `calls` (and answered by the fixture), with `liked`
 /// starred before it opens.
-fn model_pop_calls(mode : String, calls : Array[(String, mbt_compat::MbtJson)], liked? : Array[String]) -> ui::Tester {
+fn model_pop_calls(mode : String, calls : Array[(String, codec::Json)], liked? : Array[String]) -> ui::Tester {
   let liked = match liked { Some(__mbt_v) => __mbt_v, None => [] }
 
   let base = sfapp::fixture_app(mode)
@@ -347,10 +347,10 @@ test "wide, crowded, the panel gone up from its control: the configuration used 
   t.click(.Button, label="GPT-6 Astra · Medium")
   t.run_for(motion::presence_in_ms)
   let saves = collections::arr_filter(calls, fn(c) { c.0 == "pick.save" })
-  { let __mbt_aa_108 = saves.length(); let __mbt_aa_109 = 1; let __mbt_aa_110 : String = "\{repr_array(collections::arr_map(saves, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), mbt_compat::mbt_json_debug(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_108 == __mbt_aa_109) { panic("assert_eq failed at model_pop_test.mbt:341" + ": " + __mbt_aa_110) } }
+  { let __mbt_aa_108 = saves.length(); let __mbt_aa_109 = 1; let __mbt_aa_110 : String = "\{repr_array(collections::arr_map(saves, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), __mbt_dbg_x_0.1.stringify()]) }))}"; if !(__mbt_aa_108 == __mbt_aa_109) { panic("assert_eq failed at model_pop_test.mbt:341" + ": " + __mbt_aa_110) } }
   let p = Some(saves[0].1)
   { let __mbt_aa_111 = (settings::text(p, "model"), settings::text(p, "runtime"), settings::text(p, "effort")); let __mbt_aa_112 = ("gpt-6-astra", "codex", "medium"); if !(__mbt_aa_111 == __mbt_aa_112) { panic("assert_eq failed at model_pop_test.mbt:343") } }
-  { let __mbt_aa_113 = (settings::field(p, "fast"), settings::field(p, "context")); let __mbt_aa_114 = (Some(mbt_compat::MbtJson::Null), Some(mbt_compat::MbtJson::Null)); if !(__mbt_aa_113 == __mbt_aa_114) { panic("assert_eq failed at model_pop_test.mbt:344") } }
+  { let __mbt_aa_113 = (settings::field(p, "fast"), settings::field(p, "context")); let __mbt_aa_114 = (Some(codec::Json::Null), Some(codec::Json::Null)); if !(__mbt_aa_113 == __mbt_aa_114) { panic("assert_eq failed at model_pop_test.mbt:344") } }
 }
 
 ///|
@@ -381,10 +381,10 @@ test "a long frequent configuration gives the model name room first" {
       let snap = base.topic(topic, params).get().snapshot()
       if topic != "pick" { return snap }
       match snap.value {
-        Some(mbt_compat::MbtJson::Object(o)) => {
+        Some(codec::Json::Object(o)) => {
           let m = o.copy()
-          m.set("combos", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("model", mbt_compat::MbtJson::String("gpt-6")), ("runtime", mbt_compat::MbtJson::String("codex")), ("effort", mbt_compat::MbtJson::String("high")), ("name", mbt_compat::MbtJson::String(name)), ("text", mbt_compat::MbtJson::String(how)), ("selected", mbt_compat::MbtJson::False)]))]))
-          { let __mbt_su_b_116 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_116.error, version: __mbt_su_b_116.version } }
+          m.set("combos", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String("gpt-6")), ("runtime", codec::Json::String("codex")), ("effort", codec::Json::String("high")), ("name", codec::Json::String(name)), ("text", codec::Json::String(how)), ("selected", codec::Json::False)]))]))
+          { let __mbt_su_b_116 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_116.error, version: __mbt_su_b_116.version } }
         }
         _ => snap
       }
@@ -443,11 +443,11 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
   t.run_for(motion::presence_in_ms)
   { let __mbt_aa_144 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_145 : String = "its panel closed"; if !(__mbt_aa_144) { panic("assertion failed at model_pop_test.mbt:441: " + __mbt_aa_145) } }
   let saves = collections::arr_filter(calls, fn(c) { c.0 == "pick.save" })
-  { let __mbt_aa_146 = saves.length(); let __mbt_aa_147 = 1; let __mbt_aa_148 : String = "\{repr_array(collections::arr_map(saves, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), mbt_compat::mbt_json_debug(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_146 == __mbt_aa_147) { panic("assert_eq failed at model_pop_test.mbt:443" + ": " + __mbt_aa_148) } }
+  { let __mbt_aa_146 = saves.length(); let __mbt_aa_147 = 1; let __mbt_aa_148 : String = "\{repr_array(collections::arr_map(saves, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), __mbt_dbg_x_0.1.stringify()]) }))}"; if !(__mbt_aa_146 == __mbt_aa_147) { panic("assert_eq failed at model_pop_test.mbt:443" + ": " + __mbt_aa_148) } }
   let p = Some(saves[0].1)
   { let __mbt_aa_149 = (settings::text(p, "model"), settings::text(p, "runtime"), settings::text(p, "effort")); let __mbt_aa_150 = ("claude-opus-5-5", "claude", "high"); if !(__mbt_aa_149 == __mbt_aa_150) { panic("assert_eq failed at model_pop_test.mbt:445") } }
-  { let __mbt_aa_151 = settings::field(p, "fast"); let __mbt_aa_152 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_151 == __mbt_aa_152) { panic("assert_eq failed at model_pop_test.mbt:446") } }
-  { let __mbt_aa_153 = settings::field(p, "context"); let __mbt_aa_154 = Some(mbt_compat::MbtJson::Number(300000.0, Option::None)); if !(__mbt_aa_153 == __mbt_aa_154) { panic("assert_eq failed at model_pop_test.mbt:447") } }
+  { let __mbt_aa_151 = settings::field(p, "fast"); let __mbt_aa_152 = Some(codec::Json::Null); if !(__mbt_aa_151 == __mbt_aa_152) { panic("assert_eq failed at model_pop_test.mbt:446") } }
+  { let __mbt_aa_153 = settings::field(p, "context"); let __mbt_aa_154 = Some(codec::Json::Number(300000.0, Option::None)); if !(__mbt_aa_153 == __mbt_aa_154) { panic("assert_eq failed at model_pop_test.mbt:447") } }
   { let __mbt_aa_155 = (sffixture::new_fix.model, sffixture::new_fix.runtime, sffixture::new_fix.effort, sffixture::new_fix.context); let __mbt_aa_156 = ("claude-opus-5-5", "claude", "high", "300000"); if !(__mbt_aa_155 == __mbt_aa_156) { panic("assert_eq failed at model_pop_test.mbt:448") } }
   { let __mbt_aa_157 = collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }); if !(__mbt_aa_157 == []) { panic("assert_eq failed at model_pop_test.mbt:449") } }
 }
@@ -470,10 +470,10 @@ test "wide, few models: each configuration used most has what takes it out where
   t.click(.Button, label="从常用搭配移除 GPT-6 · Medium")
   t.run_for(ui::move_most_ms)
   let forgets = collections::arr_filter(calls, fn(c) { c.0 == "pick.forget" })
-  { let __mbt_aa_163 = forgets.length(); let __mbt_aa_164 = 1; let __mbt_aa_165 : String = "\{repr_array(collections::arr_map(forgets, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), mbt_compat::mbt_json_debug(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_163 == __mbt_aa_164) { panic("assert_eq failed at model_pop_test.mbt:473" + ": " + __mbt_aa_165) } }
+  { let __mbt_aa_163 = forgets.length(); let __mbt_aa_164 = 1; let __mbt_aa_165 : String = "\{repr_array(collections::arr_map(forgets, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), __mbt_dbg_x_0.1.stringify()]) }))}"; if !(__mbt_aa_163 == __mbt_aa_164) { panic("assert_eq failed at model_pop_test.mbt:473" + ": " + __mbt_aa_165) } }
   let p = Some(forgets[0].1)
   { let __mbt_aa_166 = (settings::text(p, "model"), settings::text(p, "runtime"), settings::text(p, "effort")); let __mbt_aa_167 = ("gpt-6", "codex", "medium"); if !(__mbt_aa_166 == __mbt_aa_167) { panic("assert_eq failed at model_pop_test.mbt:475") } }
-  { let __mbt_aa_168 = (settings::field(p, "fast"), settings::field(p, "context")); let __mbt_aa_169 = (Some(mbt_compat::MbtJson::Null), Some(mbt_compat::MbtJson::Null)); if !(__mbt_aa_168 == __mbt_aa_169) { panic("assert_eq failed at model_pop_test.mbt:476") } }
+  { let __mbt_aa_168 = (settings::field(p, "fast"), settings::field(p, "context")); let __mbt_aa_169 = (Some(codec::Json::Null), Some(codec::Json::Null)); if !(__mbt_aa_168 == __mbt_aa_169) { panic("assert_eq failed at model_pop_test.mbt:476") } }
   { let __mbt_aa_170 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_171 : String = "the panel closed"; if !(__mbt_aa_170) { panic("assertion failed at model_pop_test.mbt:477: " + __mbt_aa_171) } }
   // (taken out: gone from the panel, its words too, the next used most come in its place, the rest there)
   { let __mbt_aa_172 = t.query(.Button, label="从常用搭配移除 GPT-6 · Medium") is Option::None && t.query(.Button, label="GPT-6 · Medium") is Option::None; if !(__mbt_aa_172) { panic("assertion failed at model_pop_test.mbt:479: expected true") } }
@@ -506,13 +506,13 @@ test "wide, few models: the configuration it runs on pressed sends nothing; anot
   t.click(.Button, label="Opus 5.5 · High")
   t.run_for(motion::presence_in_ms)
   { let __mbt_aa_188 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_189 : String = "its panel closed"; if !(__mbt_aa_188) { panic("assertion failed at model_pop_test.mbt:508: " + __mbt_aa_189) } }
-  { let __mbt_aa_190 = collections::arr_filter(calls, fn(c) { c.0 == "pick.save" }).length(); let __mbt_aa_191 = 0; let __mbt_aa_192 : String = "\{repr_array(collections::arr_map(calls, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), mbt_compat::mbt_json_debug(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_190 == __mbt_aa_191) { panic("assert_eq failed at model_pop_test.mbt:509" + ": " + __mbt_aa_192) } }
+  { let __mbt_aa_190 = collections::arr_filter(calls, fn(c) { c.0 == "pick.save" }).length(); let __mbt_aa_191 = 0; let __mbt_aa_192 : String = "\{repr_array(collections::arr_map(calls, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), __mbt_dbg_x_0.1.stringify()]) }))}"; if !(__mbt_aa_190 == __mbt_aa_191) { panic("assert_eq failed at model_pop_test.mbt:509" + ": " + __mbt_aa_192) } }
   let t = model_pop_calls("newchat-model", calls)
   t.click(.Button, label="GPT-6 · Medium")
   t.run_for(motion::presence_in_ms)
   { let __mbt_aa_193 = (sffixture::new_fix.model, sffixture::new_fix.runtime, sffixture::new_fix.effort, sffixture::new_fix.context); let __mbt_aa_194 = ("gpt-6", "codex", "medium", ""); if !(__mbt_aa_193 == __mbt_aa_194) { panic("assert_eq failed at model_pop_test.mbt:513") } }
   let p = Some(collections::arr_filter(calls, fn(c) { c.0 == "pick.save" })[0].1)
-  { let __mbt_aa_195 = settings::field(p, "context"); let __mbt_aa_196 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_195 == __mbt_aa_196) { panic("assert_eq failed at model_pop_test.mbt:515") } }
+  { let __mbt_aa_195 = settings::field(p, "context"); let __mbt_aa_196 = Some(codec::Json::Null); if !(__mbt_aa_195 == __mbt_aa_196) { panic("assert_eq failed at model_pop_test.mbt:515") } }
   { let __mbt_aa_197 = collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }); if !(__mbt_aa_197 == []) { panic("assert_eq failed at model_pop_test.mbt:516") } }
 }
 
@@ -638,17 +638,17 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
     let snap = base.topic(name, params).get().snapshot()
     if name == "pick" {
       match snap.value {
-        Some(mbt_compat::MbtJson::Object(o)) => {
+        Some(codec::Json::Object(o)) => {
           let m = o.copy()
-          m.set("sidekicks", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("")), ("text", mbt_compat::MbtJson::String("无")), ("model", mbt_compat::MbtJson::String("claude-opus-5-5"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("swe-2-medium")), ("text", mbt_compat::MbtJson::String("SWE-2 · Medium")), ("model", mbt_compat::MbtJson::String("fusion-claude-opus-5-5-sidekick-swe-2-medium")), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("devin")), ("name", mbt_compat::MbtJson::String("Cognition"))])))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("swe-2-high")), ("text", mbt_compat::MbtJson::String("SWE-2 · High")), ("model", mbt_compat::MbtJson::String("fusion-claude-opus-5-5-sidekick-swe-2-high")), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("devin")), ("name", mbt_compat::MbtJson::String("Cognition"))])))]))]))
-          m.set("sidekickNow", mbt_compat::MbtJson::String(if sffixture::new_fix.model == "fusion-claude-opus-5-5-sidekick-swe-2-medium" {
+          m.set("sidekicks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("")), ("text", codec::Json::String("无")), ("model", codec::Json::String("claude-opus-5-5"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("swe-2-medium")), ("text", codec::Json::String("SWE-2 · Medium")), ("model", codec::Json::String("fusion-claude-opus-5-5-sidekick-swe-2-medium")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("devin")), ("name", codec::Json::String("Cognition"))])))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("swe-2-high")), ("text", codec::Json::String("SWE-2 · High")), ("model", codec::Json::String("fusion-claude-opus-5-5-sidekick-swe-2-high")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("devin")), ("name", codec::Json::String("Cognition"))])))]))]))
+          m.set("sidekickNow", codec::Json::String(if sffixture::new_fix.model == "fusion-claude-opus-5-5-sidekick-swe-2-medium" {
             "swe-2-medium"
           } else if sffixture::new_fix.model == "fusion-claude-opus-5-5-sidekick-swe-2-high" {
             "swe-2-high"
           } else {
             ""
           }))
-          { let __mbt_su_b_251 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_251.error, version: __mbt_su_b_251.version } }
+          { let __mbt_su_b_251 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_251.error, version: __mbt_su_b_251.version } }
         }
         _ => snap
       }
@@ -1034,7 +1034,7 @@ test "wide: when otherStations scope and search both appear, search sits on the 
 ///|
 test "wide: otherStations scope reverts checked radio and resting capsule when pick.set fails" {
   let base = sfapp::fixture_app("newchat-station-models-many")
-  let reply : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = signals::ref_new(Option::None)
+  let reply : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
   let src : sfbase::Source = { let __mbt_su_b_400 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_400.topic_read, topic_key: __mbt_su_b_400.topic_key, topic_keyed: __mbt_su_b_400.topic_keyed, topic_scope: __mbt_su_b_400.topic_scope, topic_alive: __mbt_su_b_400.topic_alive, topic_lease_own: __mbt_su_b_400.topic_lease_own, waits: __mbt_su_b_400.waits, generation: __mbt_su_b_400.generation, call: fn(name, params, done) {
     if name == "pick.set" {
       reply.v = Some(done)
@@ -1054,7 +1054,7 @@ test "wide: otherStations scope reverts checked radio and resting capsule when p
   { let __mbt_aa_405 = t.get(.Radio, label="所有 station").check; let __mbt_aa_406 = Some(view::Check::On); if !(__mbt_aa_405 == __mbt_aa_406) { panic("assert_eq failed at model_pop_test.mbt:1093") } }
   // Simulate async pick.set failure with otherStations topic unchanged (false): must revert cleanly.
   match reply.v {
-    Some(done) => done(Err(mbt_compat::MbtJson::String("network failed")))
+    Some(done) => done(Err(codec::Json::String("network failed")))
     Option::None => { let __mbt_aa_407 = "missing pick.set callback"; panic("abort: fail at model_pop_test.mbt:1097: " + __mbt_aa_407) }
   }
   t.run_for(ui::move_most_ms * 2.0)
@@ -1080,9 +1080,9 @@ test "wide: otherStations scope reverts checked radio and resting capsule when p
 ///|
 test "wide: rapid scope clicks (0 -> 1 -> 0) stay steady on 本机 when stale A topic arrives and pass through external updates after B settles" {
   let base = sfapp::fixture_app("newchat-station-models-many")
-  let queue : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let queue : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let src : sfbase::Source = { let __mbt_su_b_418 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_418.topic_read, topic_key: __mbt_su_b_418.topic_key, topic_keyed: __mbt_su_b_418.topic_keyed, topic_scope: __mbt_su_b_418.topic_scope, topic_alive: __mbt_su_b_418.topic_alive, topic_lease_own: __mbt_su_b_418.topic_lease_own, waits: __mbt_su_b_418.waits, generation: __mbt_su_b_418.generation, call: fn(name, params, done) {
-    if name == "pick.set" && params is mbt_compat::MbtJson::Object(m) && collections::ordered_map_contains_mapkey(m, "otherStations") {
+    if name == "pick.set" && params is codec::Json::Object(m) && collections::ordered_map_contains_mapkey(m, "otherStations") {
       queue.push((params, done))
     } else {
       (base.call)(name, params, done)
@@ -1149,9 +1149,9 @@ test "wide: rapid scope clicks (0 -> 1 -> 0) stay steady on 本机 when stale A 
 ///|
 test "wide: rapid scope clicks (0 -> 1 -> 0) revert to confirmed 所有 station when A succeeds and B fails" {
   let base = sfapp::fixture_app("newchat-station-models-many")
-  let queue : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let queue : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let src : sfbase::Source = { let __mbt_su_b_440 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_440.topic_read, topic_key: __mbt_su_b_440.topic_key, topic_keyed: __mbt_su_b_440.topic_keyed, topic_scope: __mbt_su_b_440.topic_scope, topic_alive: __mbt_su_b_440.topic_alive, topic_lease_own: __mbt_su_b_440.topic_lease_own, waits: __mbt_su_b_440.waits, generation: __mbt_su_b_440.generation, call: fn(name, params, done) {
-    if name == "pick.set" && params is mbt_compat::MbtJson::Object(m) && collections::ordered_map_contains_mapkey(m, "otherStations") {
+    if name == "pick.set" && params is codec::Json::Object(m) && collections::ordered_map_contains_mapkey(m, "otherStations") {
       queue.push((params, done))
     } else {
       (base.call)(name, params, done)
@@ -1172,7 +1172,7 @@ test "wide: rapid scope clicks (0 -> 1 -> 0) revert to confirmed 所有 station 
   t.run_for(ui::move_most_ms / 2.0)
   { let __mbt_aa_444 = t.get(.Radio, label="本机").check; let __mbt_aa_445 = Some(view::Check::On); if !(__mbt_aa_444 == __mbt_aa_445) { panic("assert_eq failed at model_pop_test.mbt:1220") } }
   // B fails -> pending clears and UI reverts to server-confirmed 所有 station.
-  (queue[1].1)(Err(mbt_compat::MbtJson::String("B failed")))
+  (queue[1].1)(Err(codec::Json::String("B failed")))
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_446 = t.get(.Radio, label="所有 station").check; let __mbt_aa_447 = Some(view::Check::On); let __mbt_aa_448 : String = "failed B must revert to confirmed 所有 station"; if !(__mbt_aa_446 == __mbt_aa_447) { panic("assert_eq failed at model_pop_test.mbt:1224" + ": " + __mbt_aa_448) } }
   { let __mbt_aa_449 = t.get(.Radio, label="本机").check; let __mbt_aa_450 = Some(view::Check::Off); if !(__mbt_aa_449 == __mbt_aa_450) { panic("assert_eq failed at model_pop_test.mbt:1225") } }
@@ -1199,9 +1199,9 @@ test "wide: synchronous read-only pick.set rejection keeps scope radio and resti
     let base = sfapp::fixture_app("newchat-station-models-many")
     let rejected = signals::ref_new(0)
     let src : sfbase::Source = { let __mbt_su_b_456 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_456.topic_read, topic_key: __mbt_su_b_456.topic_key, topic_keyed: __mbt_su_b_456.topic_keyed, topic_scope: __mbt_su_b_456.topic_scope, topic_alive: __mbt_su_b_456.topic_alive, topic_lease_own: __mbt_su_b_456.topic_lease_own, waits: __mbt_su_b_456.waits, generation: __mbt_su_b_456.generation, call: fn(name, params, done) {
-      if name == "pick.set" && params is mbt_compat::MbtJson::Object(m) && collections::ordered_map_contains_mapkey(m, "otherStations") {
+      if name == "pick.set" && params is codec::Json::Object(m) && collections::ordered_map_contains_mapkey(m, "otherStations") {
         rejected.v += 1
-        done(Err(mbt_compat::MbtJson::String("read-only")))
+        done(Err(codec::Json::String("read-only")))
       } else {
         (base.call)(name, params, done)
       }
@@ -1258,8 +1258,8 @@ test "wide: usualMost and keep_check keep model panel width steady across parame
         let cur_ctx = signals::ref_new("")
         let ver = signals::signal(1)
         let base = sfapp::fixture_app("newchat-providers-model")
-        let mk_opt = fn(id : String, name : String, family : String, maker : String, rts : Array[String], usual_text : String, usual_most : String, liked : Bool) -> mbt_compat::MbtJson {
-          mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("model", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("family", mbt_compat::MbtJson::String(family)), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(maker))]))), ("runtimes", mbt_compat::MbtJson::Array(collections::arr_map(rts, fn(r) { mbt_compat::MbtJson::String(r) }))), ("ids", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(id)])), ("availability", mbt_compat::MbtJson::String("here")), ("usualText", mbt_compat::MbtJson::String(usual_text)), ("usualMost", mbt_compat::MbtJson::String(usual_most)), ("liked", (if liked { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+        let mk_opt = fn(id : String, name : String, family : String, maker : String, rts : Array[String], usual_text : String, usual_most : String, liked : Bool) -> codec::Json {
+          codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String(id)), ("name", codec::Json::String(name)), ("family", codec::Json::String(family)), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(maker))]))), ("runtimes", codec::Json::Array(collections::arr_map(rts, fn(r) { codec::Json::String(r) }))), ("ids", codec::Json::Array([codec::Json::String(id)])), ("availability", codec::Json::String("here")), ("usualText", codec::Json::String(usual_text)), ("usualMost", codec::Json::String(usual_most)), ("liked", (if liked { codec::Json::True } else { codec::Json::False }))]))
         }
         { let __mbt_su_b_470 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
           settings::fixture_followed()
@@ -1283,37 +1283,37 @@ test "wide: usualMost and keep_check keep model panel width steady across parame
           } else {
             "CC · " + eff_w(cur_effort.v)
           }
-          let options : Array[mbt_compat::MbtJson] = [mk_opt("claude-fable-5-2", "Fable 5.2", "Fable", "anthropic", ["claude", "agy"], f52_now, f52_most, false), mk_opt("claude-fable-5-1", "Fable 5.1", "Fable", "anthropic", ["claude"], "CC", "CC · " + eff_w("max") + " · TUI · Fast", false), // Current option has history (tight `usualMost`) while live draft `usualText` grows; `otherStations: false`
+          let options : Array[codec::Json] = [mk_opt("claude-fable-5-2", "Fable 5.2", "Fable", "anthropic", ["claude", "agy"], f52_now, f52_most, false), mk_opt("claude-fable-5-1", "Fable 5.1", "Fable", "anthropic", ["claude"], "CC", "CC · " + eff_w("max") + " · TUI · Fast", false), // Current option has history (tight `usualMost`) while live draft `usualText` grows; `otherStations: false`
             // keeps `has_borrow=true`, verifying `triple_names_w` ignores hidden current `usualText`.
             mk_opt("claude-fable-5", "Fable 5 Long Current", "Fable", "anthropic", ["claude"], cur_draft_text, "CC · " + eff_w("low"), false), mk_opt("claude-opus-5-5", "Opus 5.5", "Opus", "anthropic", ["claude", "agy"], opus_now, opus_most, true), mk_opt("claude-opus-5", "Opus 5", "Opus", "anthropic", ["claude"], "CC", "CC · " + eff_w("max") + " · TUI · Fast", false), mk_opt("claude-opus-4-8", "Opus 4.8", "Opus", "anthropic", ["claude"], "CC", "CC · " + eff_w("max") + " · TUI · Fast", false), mk_opt("claude-opus-4-7", "Opus 4.7", "Opus", "anthropic", ["claude"], "CC", "CC · " + eff_w("max") + " · TUI · Fast", false), mk_opt("claude-sonnet-5", "Sonnet 5", "Sonnet", "anthropic", ["claude"], "CC", "CC · " + eff_w("max") + " · TUI · Fast", false), mk_opt("claude-sonnet-4-8", "Sonnet 4.8", "Sonnet", "anthropic", ["claude"], "CC", "CC · " + eff_w("max") + " · TUI · Fast", false), mk_opt("claude-haiku-5", "Haiku 5", "Haiku", "anthropic", ["claude"], "CC", "CC · " + eff_w("max") + " · TUI", false), mk_opt("gpt-6-astra", "GPT-6 Astra", "GPT", "openai", ["codex"], "Codex", "Codex · " + eff_w("max") + " · Fast", false), mk_opt("gemini-3-1-pro-preview", "Gemini 3.1 Pro Preview", "Gemini", "gemini", ["agy"], "AGY", "AGY", false), mk_opt("gemini-3-flash", "Gemini 3 Flash", "Gemini", "gemini", ["agy"], "AGY", "AGY", false)]
-          let draft : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("model", mbt_compat::MbtJson::String("claude-fable-5")), ("runtime", mbt_compat::MbtJson::String("claude")), ("effort", mbt_compat::MbtJson::String(cur_effort.v)), ("fast", (if cur_fast.v { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("speed", mbt_compat::MbtJson::String(if cur_fast.v { "fast" } else { "standard" }))])
-          if cur_tui.v { draft.set("tui", mbt_compat::MbtJson::True) }
-          if cur_ctx.v != "" { draft.set("context", mbt_compat::MbtJson::Number(500000.0, Option::None)) }
-          let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("options", mbt_compat::MbtJson::Array(options)), ("combos", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("model", mbt_compat::MbtJson::String("claude-fable-5")), ("runtime", mbt_compat::MbtJson::String("claude")), ("effort", mbt_compat::MbtJson::String("xhigh")), ("name", mbt_compat::MbtJson::String("Fable 5")), ("text", mbt_compat::MbtJson::String("CC · " + eff_w("xhigh"))), ("selected", (if (cur_effort.v == "xhigh" && !cur_tui.v && !cur_fast.v && cur_ctx.v == "") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))])), ("liked", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5")])), ("makers", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic")), ("title", mbt_compat::MbtJson::String("Anthropic")), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("openai")), ("title", mbt_compat::MbtJson::String("OpenAI")), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("gemini")), ("title", mbt_compat::MbtJson::String("Google")), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("runtimeFixed", mbt_compat::MbtJson::False), ("showRuntime", mbt_compat::MbtJson::True), ("otherStations", mbt_compat::MbtJson::False), ("value", mbt_compat::MbtJson::Object(draft)), ("valueOption", options[2]), ("draft", mbt_compat::MbtJson::Object(draft)), ("option", mbt_compat::MbtJson::String("claude-fable-5")), ("runtimes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude")])), ("efforts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("low"), mbt_compat::MbtJson::String("high"), mbt_compat::MbtJson::String("xhigh"), mbt_compat::MbtJson::String("max")])), ("claudeModeAvailable", mbt_compat::MbtJson::True), ("defaultTui", mbt_compat::MbtJson::False), ("fastAvailable", mbt_compat::MbtJson::True), ("fastPlan", mbt_compat::MbtJson::False), ("contexts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("")), ("text", mbt_compat::MbtJson::String(full_ctx()))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("500000")), ("text", mbt_compat::MbtJson::String("500K"))]))])), ("contextNow", mbt_compat::MbtJson::String(cur_ctx.v)), ("accounts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p1")), ("name", mbt_compat::MbtJson::String("Claude Max")), ("runtime", mbt_compat::MbtJson::String("claude"))]))])), ("who", mbt_compat::MbtJson::String(sf::t("web-main.model.selectAll"))), ("autoNote", mbt_compat::MbtJson::String("")), ("changed", mbt_compat::MbtJson::False), ("was", mbt_compat::MbtJson::Array([])), ("becomes", mbt_compat::MbtJson::Array([])), ("modelText", mbt_compat::MbtJson::String("Fable 5")), ("accountText", mbt_compat::MbtJson::String("")), ("accountNote", mbt_compat::MbtJson::String("")), ("accountWarn", mbt_compat::MbtJson::False), ("saveText", mbt_compat::MbtJson::String(""))]))
+          let draft : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("model", codec::Json::String("claude-fable-5")), ("runtime", codec::Json::String("claude")), ("effort", codec::Json::String(cur_effort.v)), ("fast", (if cur_fast.v { codec::Json::True } else { codec::Json::False })), ("speed", codec::Json::String(if cur_fast.v { "fast" } else { "standard" }))])
+          if cur_tui.v { draft.set("tui", codec::Json::True) }
+          if cur_ctx.v != "" { draft.set("context", codec::Json::Number(500000.0, Option::None)) }
+          let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("options", codec::Json::Array(options)), ("combos", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String("claude-fable-5")), ("runtime", codec::Json::String("claude")), ("effort", codec::Json::String("xhigh")), ("name", codec::Json::String("Fable 5")), ("text", codec::Json::String("CC · " + eff_w("xhigh"))), ("selected", (if (cur_effort.v == "xhigh" && !cur_tui.v && !cur_fast.v && cur_ctx.v == "") { codec::Json::True } else { codec::Json::False }))]))])), ("liked", codec::Json::Array([codec::Json::String("claude-opus-5-5")])), ("makers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("title", codec::Json::String("Anthropic")), ("count", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai")), ("title", codec::Json::String("OpenAI")), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("gemini")), ("title", codec::Json::String("Google")), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("runtimeFixed", codec::Json::False), ("showRuntime", codec::Json::True), ("otherStations", codec::Json::False), ("value", codec::Json::Object(draft)), ("valueOption", options[2]), ("draft", codec::Json::Object(draft)), ("option", codec::Json::String("claude-fable-5")), ("runtimes", codec::Json::Array([codec::Json::String("claude")])), ("efforts", codec::Json::Array([codec::Json::String("low"), codec::Json::String("high"), codec::Json::String("xhigh"), codec::Json::String("max")])), ("claudeModeAvailable", codec::Json::True), ("defaultTui", codec::Json::False), ("fastAvailable", codec::Json::True), ("fastPlan", codec::Json::False), ("contexts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("")), ("text", codec::Json::String(full_ctx()))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("500000")), ("text", codec::Json::String("500K"))]))])), ("contextNow", codec::Json::String(cur_ctx.v)), ("accounts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("name", codec::Json::String("Claude Max")), ("runtime", codec::Json::String("claude"))]))])), ("who", codec::Json::String(sf::t("web-main.model.selectAll"))), ("autoNote", codec::Json::String("")), ("changed", codec::Json::False), ("was", codec::Json::Array([])), ("becomes", codec::Json::Array([])), ("modelText", codec::Json::String("Fable 5")), ("accountText", codec::Json::String("")), ("accountNote", codec::Json::String("")), ("accountWarn", codec::Json::False), ("saveText", codec::Json::String(""))]))
           sfbase::Topic::{ value: Some(v), error: Option::None, version: cur_ver }
         }, topic_key: __mbt_su_b_470.topic_key, topic_keyed: __mbt_su_b_470.topic_keyed, topic_scope: __mbt_su_b_470.topic_scope, topic_alive: __mbt_su_b_470.topic_alive, topic_lease_own: __mbt_su_b_470.topic_lease_own, waits: __mbt_su_b_470.waits, generation: __mbt_su_b_470.generation, call: fn(name, params, done) {
           if name == "pick.save" {
             match settings::field(Some(params), "tui") {
-              Some(mbt_compat::MbtJson::True) => cur_tui.v = true
-              Some(mbt_compat::MbtJson::False) => cur_tui.v = false
+              Some(codec::Json::True) => cur_tui.v = true
+              Some(codec::Json::False) => cur_tui.v = false
               _ => ()
             }
             match settings::field(Some(params), "effort") {
-              Some(mbt_compat::MbtJson::String(e)) => cur_effort.v = e
+              Some(codec::Json::String(e)) => cur_effort.v = e
               _ => ()
             }
             match settings::field(Some(params), "fast") {
-              Some(mbt_compat::MbtJson::True) => cur_fast.v = true
-              Some(mbt_compat::MbtJson::False) => cur_fast.v = false
+              Some(codec::Json::True) => cur_fast.v = true
+              Some(codec::Json::False) => cur_fast.v = false
               _ => ()
             }
             match settings::field(Some(params), "context") {
-              Some(mbt_compat::MbtJson::String(c)) => cur_ctx.v = c
-              Some(mbt_compat::MbtJson::Null) => cur_ctx.v = ""
+              Some(codec::Json::String(c)) => cur_ctx.v = c
+              Some(codec::Json::Null) => cur_ctx.v = ""
               _ => ()
             }
             ver.set(ver.untracked() + 1)
-            done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("saved", mbt_compat::MbtJson::True)]))))
+            done(Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", codec::Json::True)]))))
           } else {
             (base.call)(name, params, done)
           }
@@ -1410,23 +1410,23 @@ test "wide: Runtime chip words_min_w and older-core fallback without usualMost k
     let cur_ver = ver.get()
     let eff_label = if cur_effort.v == "" { "" } else { sf::t("web-main.model.effortLevel." + cur_effort.v) }
     // Older core payload: omits `usualMost` completely; unrun option starts with empty `usualText` then gains effort.
-    let options : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("model", mbt_compat::MbtJson::String("claude-opus-4-6")), ("name", mbt_compat::MbtJson::String("Opus 4.6")), ("family", mbt_compat::MbtJson::String("Opus")), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic"))]))), ("runtimes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agy"), mbt_compat::MbtJson::String("claude")])), ("ids", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-4-6")])), ("availability", mbt_compat::MbtJson::String("here")), ("usualText", mbt_compat::MbtJson::String("")), ("liked", mbt_compat::MbtJson::False)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("model", mbt_compat::MbtJson::String("claude-sonnet-4-6")), ("name", mbt_compat::MbtJson::String("Sonnet 4.6")), ("family", mbt_compat::MbtJson::String("Sonnet")), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic"))]))), ("runtimes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude")])), ("ids", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-sonnet-4-6")])), ("availability", mbt_compat::MbtJson::String("here")), ("usualText", mbt_compat::MbtJson::String(eff_label)), ("liked", mbt_compat::MbtJson::True)]))]
-    let draft : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("model", mbt_compat::MbtJson::String("claude-opus-4-6")), ("runtime", mbt_compat::MbtJson::String(cur_rt.v))])
-    if cur_effort.v != "" { draft.set("effort", mbt_compat::MbtJson::String(cur_effort.v)) }
-    let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("options", mbt_compat::MbtJson::Array(options)), ("combos", mbt_compat::MbtJson::Array([])), ("liked", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-sonnet-4-6")])), ("makers", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic")), ("title", mbt_compat::MbtJson::String("Anthropic")), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("runtimeFixed", mbt_compat::MbtJson::False), ("showRuntime", mbt_compat::MbtJson::False), ("value", mbt_compat::MbtJson::Object(draft)), ("valueOption", options[0]), ("draft", mbt_compat::MbtJson::Object(draft)), ("option", mbt_compat::MbtJson::String("claude-opus-4-6")), ("runtimes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agy"), mbt_compat::MbtJson::String("claude")])), ("efforts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("low"), mbt_compat::MbtJson::String("high"), mbt_compat::MbtJson::String("max")])), ("claudeModeAvailable", mbt_compat::MbtJson::False), ("fastAvailable", mbt_compat::MbtJson::False), ("fastPlan", mbt_compat::MbtJson::False), ("contexts", mbt_compat::MbtJson::Array([])), ("contextNow", mbt_compat::MbtJson::String("")), ("accounts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p1")), ("name", mbt_compat::MbtJson::String("A1")), ("runtime", mbt_compat::MbtJson::String(cur_rt.v))]))])), ("who", mbt_compat::MbtJson::String(sf::t("web-main.model.selectAll"))), ("autoNote", mbt_compat::MbtJson::String("")), ("changed", mbt_compat::MbtJson::False), ("was", mbt_compat::MbtJson::Array([])), ("becomes", mbt_compat::MbtJson::Array([])), ("modelText", mbt_compat::MbtJson::String("Opus 4.6")), ("accountText", mbt_compat::MbtJson::String("")), ("accountNote", mbt_compat::MbtJson::String("")), ("accountWarn", mbt_compat::MbtJson::False), ("saveText", mbt_compat::MbtJson::String(""))]))
+    let options : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String("claude-opus-4-6")), ("name", codec::Json::String("Opus 4.6")), ("family", codec::Json::String("Opus")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))), ("runtimes", codec::Json::Array([codec::Json::String("agy"), codec::Json::String("claude")])), ("ids", codec::Json::Array([codec::Json::String("claude-opus-4-6")])), ("availability", codec::Json::String("here")), ("usualText", codec::Json::String("")), ("liked", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String("claude-sonnet-4-6")), ("name", codec::Json::String("Sonnet 4.6")), ("family", codec::Json::String("Sonnet")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))), ("runtimes", codec::Json::Array([codec::Json::String("claude")])), ("ids", codec::Json::Array([codec::Json::String("claude-sonnet-4-6")])), ("availability", codec::Json::String("here")), ("usualText", codec::Json::String(eff_label)), ("liked", codec::Json::True)]))]
+    let draft : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("model", codec::Json::String("claude-opus-4-6")), ("runtime", codec::Json::String(cur_rt.v))])
+    if cur_effort.v != "" { draft.set("effort", codec::Json::String(cur_effort.v)) }
+    let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("options", codec::Json::Array(options)), ("combos", codec::Json::Array([])), ("liked", codec::Json::Array([codec::Json::String("claude-sonnet-4-6")])), ("makers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("title", codec::Json::String("Anthropic")), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("runtimeFixed", codec::Json::False), ("showRuntime", codec::Json::False), ("value", codec::Json::Object(draft)), ("valueOption", options[0]), ("draft", codec::Json::Object(draft)), ("option", codec::Json::String("claude-opus-4-6")), ("runtimes", codec::Json::Array([codec::Json::String("agy"), codec::Json::String("claude")])), ("efforts", codec::Json::Array([codec::Json::String("low"), codec::Json::String("high"), codec::Json::String("max")])), ("claudeModeAvailable", codec::Json::False), ("fastAvailable", codec::Json::False), ("fastPlan", codec::Json::False), ("contexts", codec::Json::Array([])), ("contextNow", codec::Json::String("")), ("accounts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("name", codec::Json::String("A1")), ("runtime", codec::Json::String(cur_rt.v))]))])), ("who", codec::Json::String(sf::t("web-main.model.selectAll"))), ("autoNote", codec::Json::String("")), ("changed", codec::Json::False), ("was", codec::Json::Array([])), ("becomes", codec::Json::Array([])), ("modelText", codec::Json::String("Opus 4.6")), ("accountText", codec::Json::String("")), ("accountNote", codec::Json::String("")), ("accountWarn", codec::Json::False), ("saveText", codec::Json::String(""))]))
     sfbase::Topic::{ value: Some(v), error: Option::None, version: cur_ver }
   }, topic_key: __mbt_su_b_477.topic_key, topic_keyed: __mbt_su_b_477.topic_keyed, topic_scope: __mbt_su_b_477.topic_scope, topic_alive: __mbt_su_b_477.topic_alive, topic_lease_own: __mbt_su_b_477.topic_lease_own, waits: __mbt_su_b_477.waits, generation: __mbt_su_b_477.generation, call: fn(name, params, done) {
     if name == "pick.save" {
       match settings::field(Some(params), "runtime") {
-        Some(mbt_compat::MbtJson::String(r)) => cur_rt.v = r
+        Some(codec::Json::String(r)) => cur_rt.v = r
         _ => ()
       }
       match settings::field(Some(params), "effort") {
-        Some(mbt_compat::MbtJson::String(e)) => cur_effort.v = e
+        Some(codec::Json::String(e)) => cur_effort.v = e
         _ => ()
       }
       ver.set(ver.untracked() + 1)
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("saved", mbt_compat::MbtJson::True)]))))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", codec::Json::True)]))))
     } else {
       (base.call)(name, params, done)
     }

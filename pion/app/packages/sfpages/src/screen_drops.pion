@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -146,8 +146,8 @@ fn ScreenSess::drop_install(self : ScreenSess, d : ScreenDropItem) -> Unit {
     return
   }
   d.state.set("installing")
-  let params = ({ let __mbt_pairs_145_16 = [("station", mbt_compat::MbtJson::String(self.station)), ("screen", mbt_compat::MbtJson::String(self.screen)), ("path", mbt_compat::MbtJson::String(d.path()))]; collections::ordered_map_from_array(__mbt_pairs_145_16) })
-  (self.src.call)("screen.install", mbt_compat::MbtJson::Object(params), fn(r) {
+  let params = ({ let __mbt_pairs_145_16 = [("station", codec::Json::String(self.station)), ("screen", codec::Json::String(self.screen)), ("path", codec::Json::String(d.path()))]; collections::ordered_map_from_array(__mbt_pairs_145_16) })
+  (self.src.call)("screen.install", codec::Json::Object(params), fn(r) {
     guard self.is_active_principal() && collections::arr_iter(self.drops).any(fn(x) { x.serial == d.serial }) else { return }
     match r {
       Ok(v) => {
@@ -178,8 +178,8 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
   let size = d.bytes.length()
   let len = if size - have < planned { size - have } else { planned }
   let part = collections::bytes_makei(len, fn(i) { d.bytes[have + i] })
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(self.station)), ("root", mbt_compat::MbtJson::String(d.folder)), ("path", mbt_compat::MbtJson::String(d.name.get())), ("id", mbt_compat::MbtJson::String(d.id.get())), ("offset", mbt_compat::MbtJson::Number(have.to_double(), Option::None)), ("total", mbt_compat::MbtJson::Number(size.to_double(), Option::None))])
-  (self.src.call_bytes)("drive.upload.part", mbt_compat::MbtJson::Object(params), part, fn(r) {
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(self.station)), ("root", codec::Json::String(d.folder)), ("path", codec::Json::String(d.name.get())), ("id", codec::Json::String(d.id.get())), ("offset", codec::Json::Number(have.to_double(), Option::None)), ("total", codec::Json::Number(size.to_double(), Option::None))])
+  (self.src.call_bytes)("drive.upload.part", codec::Json::Object(params), part, fn(r) {
     // let go of meanwhile: what the station says of it is not this list's any more
     if !self.is_active_principal() || !self.still_going(d) {
       return
@@ -187,11 +187,11 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
     match r {
       Ok(answer) => {
         let entry = match settings::field(Some(answer), "entry") {
-          Some(mbt_compat::MbtJson::Null) | Option::None => false
+          Some(codec::Json::Null) | Option::None => false
           _ => true
         }
         let next = match settings::field(Some(answer), "have") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+          Some(codec::Json::Number(n, _)) => n.to_int()
           _ => have + len
         }
         if entry || next >= size {

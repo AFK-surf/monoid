@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "text"
@@ -141,7 +141,7 @@ pub struct Typed {
 
 ///|
 /// The secret to type in of request `save` (its `save`), or None where it is not the person's to type.
-pub fn typed_of(save : Option[mbt_compat::MbtJson]) -> Option[Typed] {
+pub fn typed_of(save : Option[codec::Json]) -> Option[Typed] {
   if flag(save, "typed") {
     Some(Typed::{ kind: text(save, "kind"), username: text(save, "username"), oauth: text(save, "oauth") })
   } else {
@@ -255,7 +255,7 @@ fn vault_save_to(core : Core, ws : String) -> String {
 /// and kept on this device for the next one asked there (prefs.set).
 fn vault_save_to_set(core : Core, ws : String, id : String) -> Unit {
   vault_save_to_chosen.put(ws, id)
-  (core.call)("prefs.set", obj([("saveTo", obj([(ws, if id == "" { mbt_compat::MbtJson::Null } else { str(id) })]))]), fn(r) {
+  (core.call)("prefs.set", obj([("saveTo", obj([(ws, if id == "" { codec::Json::Null } else { str(id) })]))]), fn(r) {
     if r is Err(_) {
       vault_save_to_chosen.remove(ws, loc="src/sfapp/settings/vault_ask.mbt:236:7-236:40@stillfail")
     }
@@ -373,7 +373,7 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : O
   if !flag(view, "available") && !flag(view, "plain") {
     return Some((.Elsewhere, false, Option::None))
   }
-  let mut row : Option[mbt_compat::MbtJson] = Option::None
+  let mut row : Option[codec::Json] = Option::None
   for r in items(view, "requests") {
     if text(Some(r), "id") == request {
       row = Some(r)
@@ -386,7 +386,7 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : O
       _ => .Decided
     }, false, Option::None),)
   }
-  let cant_sign = field(view, "canSign") is Some(mbt_compat::MbtJson::False)
+  let cant_sign = field(view, "canSign") is Some(codec::Json::False)
   // cross-workspace personal secret browse request: does not require local workspace vault setup
   if field(row, "browse") is Some(_) {
     if !flag(view, "available") {
@@ -537,8 +537,8 @@ fn ended_name(name : String) -> text::Run {
 
 ///|
 /// The workspace's vaults as the core has them (`vaults`: its requests, whether keys are kept here).
-fn vaults_of(core : Core, ws : String) -> Option[mbt_compat::MbtJson] {
-  (core.topic)("vaults", ({ let __mbt_pairs_474_26 : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws))]; collections::ordered_map_from_array(__mbt_pairs_474_26) })).get().value
+fn vaults_of(core : Core, ws : String) -> Option[codec::Json] {
+  (core.topic)("vaults", ({ let __mbt_pairs_474_26 : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(__mbt_pairs_474_26) })).get().value
 }
 
 ///|
@@ -721,7 +721,7 @@ fn vault_browse_picker_open(core : Core, ws : String, request : String) -> Unit 
 /// Open the cross-workspace personal secret picker panel for `request` with the candidate payload `v` returned by
 /// `vault.browseCandidates`: supports workspace-level select/deselect and expanding each workspace to pick individual
 /// secrets. Confirming stores the selection in `vault_browse_picked[request]` and closes the panel.
-fn vault_browse_picker_show(request : String, v : mbt_compat::MbtJson) -> Unit {
+fn vault_browse_picker_show(request : String, v : codec::Json) -> Unit {
   let workspaces : Array[BrowseCandidateWorkspace] = collections::arr_map(items(Some(v), "workspaces"), fn(w) {
     let ws = Some(w)
     let ws_items : Array[BrowseCandidateItem] = collections::arr_map(items(ws, "items"), fn(it) {

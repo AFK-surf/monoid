@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -14,7 +14,7 @@ import "view"
 ///|
 /// A core over `base` whose `decisionForm` is what `form` holds (as the core says it, as it changes), every call
 /// kept in `calls` (its name and params) and answered as `base` answers it.
-fn completion_over(base : sfbase::Source, form : signals::Signal[Option[mbt_compat::MbtJson]], calls : Array[(String, mbt_compat::MbtJson)], offline? : signals::Signal[Bool], more? : Int) -> sfbase::Source {
+fn completion_over(base : sfbase::Source, form : signals::Signal[Option[codec::Json]], calls : Array[(String, codec::Json)], offline? : signals::Signal[Bool], more? : Int) -> sfbase::Source {
   let offline = match offline { Some(__mbt_v) => __mbt_v, None => signals::signal(false) }
   let more = match more { Some(__mbt_v) => __mbt_v, None => 0 }
 
@@ -28,22 +28,22 @@ fn completion_over(base : sfbase::Source, form : signals::Signal[Option[mbt_comp
       // than the window)
       "stations" =>
       match got.value {
-        Some(mbt_compat::MbtJson::Array(a)) => {
+        Some(codec::Json::Array(a)) => {
           let off = offline.get()
           let now = collections::arr_map(a, fn(st) {
             match st {
-              mbt_compat::MbtJson::Object(m) if off && settings::text(Some(st), "station") == "ws1/st1" => {
+              codec::Json::Object(m) if off && settings::text(Some(st), "station") == "ws1/st1" => {
                 let o = m.copy()
-                o.set("online", mbt_compat::MbtJson::False)
-                mbt_compat::MbtJson::Object(o)
+                o.set("online", codec::Json::False)
+                codec::Json::Object(o)
               }
               _ => st
             }
           })
           let far = collections::arr_makei(more, fn(i) {
-            mbt_compat::MbtJson::Object(({ let __mbt_pairs_37_30 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/far\{i}")), ("name", mbt_compat::MbtJson::String("Far \{i}")), ("online", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_37_30) }))
+            codec::Json::Object(({ let __mbt_pairs_37_30 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/far\{i}")), ("name", codec::Json::String("Far \{i}")), ("online", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_37_30) }))
           })
-          { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(collections::arr_concat(now, far))), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+          { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Array(collections::arr_concat(now, far))), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
         }
         _ => got
       }
@@ -56,7 +56,7 @@ fn completion_over(base : sfbase::Source, form : signals::Signal[Option[mbt_comp
 }
 
 ///|
-fn named_calls(calls : Array[(String, mbt_compat::MbtJson)], name : String) -> Array[mbt_compat::MbtJson] {
+fn named_calls(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
   collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == name }), fn(c) { c.1 })
 }
 
@@ -65,7 +65,7 @@ test "归档建议 made once: its editable station's draft opened once as its ro
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let form : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+    let form : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let offline = signals::signal(false)
     let calls = []
     let t = setting_tester(.AutoCompletion, w, platform=platform, over=fn(base) {
@@ -96,7 +96,7 @@ test "归档建议 made once: its rows follow the draft as the core says it; cha
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let form : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+    let form : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let calls = []
     let t = setting_tester(.AutoCompletion, w, platform=platform, h=1600.0, over=fn(base) {
       form.set(base.topic("decisionForm", collections::ordered_map_new()).get().value)
@@ -105,7 +105,7 @@ test "归档建议 made once: its rows follow the draft as the core says it; cha
     let save = sf::t("web-pages.automaticDecisions.save")
     { let __mbt_aa_17 = t.find(save) is Option::None; let __mbt_aa_18 : String = at; if !(__mbt_aa_17) { panic("assertion failed at auto_completion_wbtest.mbt:101: " + __mbt_aa_18) } }
     { let __mbt_aa_19 = t.get(.Switch, label=sf::t("web-pages.automaticDecisions.enabled")).check; let __mbt_aa_20 : String = at; if !(__mbt_aa_19 == Some(view::Check::On)) { panic("assert_eq failed at auto_completion_wbtest.mbt:102" + ": " + __mbt_aa_20) } }
-    form.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("enabled", mbt_compat::MbtJson::False), ("model", mbt_compat::MbtJson::String("gpt-6-mini")), ("dirty", mbt_compat::MbtJson::True), ("pending", mbt_compat::MbtJson::False)]))))
+    form.set(Some(codec::Json::Object(collections::ordered_map_from_array([("enabled", codec::Json::False), ("model", codec::Json::String("gpt-6-mini")), ("dirty", codec::Json::True), ("pending", codec::Json::False)]))))
     t.draw()
     { let __mbt_aa_21 = t.get(.Switch, label=sf::t("web-pages.automaticDecisions.enabled")).check; let __mbt_aa_22 : String = at; if !(__mbt_aa_21 == Some(.Off)) { panic("assert_eq failed at auto_completion_wbtest.mbt:105" + ": " + __mbt_aa_22) } }
     // (保存修改 on its way in as the draft changed: pressed once it is there)
@@ -114,7 +114,7 @@ test "归档建议 made once: its rows follow the draft as the core says it; cha
     t.draw()
     { let __mbt_aa_23 = named_calls(calls, "automaticDecisions.form.save").length(); let __mbt_aa_24 = 1; let __mbt_aa_25 : String = at; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at auto_completion_wbtest.mbt:110" + ": " + __mbt_aa_25) } }
     // pending: none of it changed meanwhile
-    form.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("enabled", mbt_compat::MbtJson::False), ("model", mbt_compat::MbtJson::String("gpt-6-mini")), ("dirty", mbt_compat::MbtJson::True), ("pending", mbt_compat::MbtJson::True)]))))
+    form.set(Some(codec::Json::Object(collections::ordered_map_from_array([("enabled", codec::Json::False), ("model", codec::Json::String("gpt-6-mini")), ("dirty", codec::Json::True), ("pending", codec::Json::True)]))))
     t.draw()
     { let __mbt_aa_26 = t.get(.Switch, label=sf::t("web-pages.automaticDecisions.enabled")).disabled; let __mbt_aa_27 : String = at; if !(__mbt_aa_26) { panic("assertion failed at auto_completion_wbtest.mbt:114: " + __mbt_aa_27) } }
   }
@@ -125,10 +125,10 @@ test "归档建议 made once: its model's row opens the core's choices beside it
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let form : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+    let form : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let calls = []
     let t = setting_tester(.AutoCompletion, w, platform=platform, h=1600.0, over=fn(base) {
-      form.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("enabled", mbt_compat::MbtJson::True), ("model", mbt_compat::MbtJson::String("gpt-6-mini")), ("dirty", mbt_compat::MbtJson::False), ("pending", mbt_compat::MbtJson::False), ("pick", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("options", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("model", mbt_compat::MbtJson::String("gpt-6-mini")), ("name", mbt_compat::MbtJson::String("GPT-6 mini"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("model", mbt_compat::MbtJson::String("o9")), ("name", mbt_compat::MbtJson::String("O9 small"))]))]))])))]))))
+      form.set(Some(codec::Json::Object(collections::ordered_map_from_array([("enabled", codec::Json::True), ("model", codec::Json::String("gpt-6-mini")), ("dirty", codec::Json::False), ("pending", codec::Json::False), ("pick", codec::Json::Object(collections::ordered_map_from_array([("options", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String("gpt-6-mini")), ("name", codec::Json::String("GPT-6 mini"))])), codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String("o9")), ("name", codec::Json::String("O9 small"))]))]))])))]))))
       completion_over(base, form, calls)
     })
     t.click(view::Role::Link, label=sf::t("web-pages.automaticDecisions.model"))
@@ -137,7 +137,7 @@ test "归档建议 made once: its model's row opens the core's choices beside it
     t.run_for(ui::move_most_ms)
     let edits = named_calls(calls, "automaticDecisions.form.edit")
     { let __mbt_aa_28 = edits.length(); let __mbt_aa_29 = 1; let __mbt_aa_30 : String = at; if !(__mbt_aa_28 == __mbt_aa_29) { panic("assert_eq failed at auto_completion_wbtest.mbt:142" + ": " + __mbt_aa_30) } }
-    { let __mbt_aa_31 = settings::field(settings::field(Some(edits[0]), "input"), "model"); let __mbt_aa_32 = Some(mbt_compat::MbtJson::String("o9")); let __mbt_aa_33 : String = at; if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at auto_completion_wbtest.mbt:143" + ": " + __mbt_aa_33) } }
+    { let __mbt_aa_31 = settings::field(settings::field(Some(edits[0]), "input"), "model"); let __mbt_aa_32 = Some(codec::Json::String("o9")); let __mbt_aa_33 : String = at; if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at auto_completion_wbtest.mbt:143" + ": " + __mbt_aa_33) } }
   }
 }
 
@@ -146,7 +146,7 @@ test "归档建议 made once: its rule changed, scrolled out of the window and b
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let form : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+    let form : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let offline = signals::signal(false)
     let calls = []
     let t = setting_tester(.AutoCompletion, w, platform=platform, h=360.0, over=fn(base) {
@@ -158,7 +158,7 @@ test "归档建议 made once: its rule changed, scrolled out of the window and b
     // changed: the core's draft says so
     t.click(.Switch, label=enabled)
     t.draw()
-    form.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("enabled", mbt_compat::MbtJson::False), ("model", mbt_compat::MbtJson::String("gpt-6-mini")), ("dirty", mbt_compat::MbtJson::True), ("pending", mbt_compat::MbtJson::False)]))))
+    form.set(Some(codec::Json::Object(collections::ordered_map_from_array([("enabled", codec::Json::False), ("model", codec::Json::String("gpt-6-mini")), ("dirty", codec::Json::True), ("pending", codec::Json::False)]))))
     t.draw()
     // scrolled out of the window and back
     for _ in 0..<8 {

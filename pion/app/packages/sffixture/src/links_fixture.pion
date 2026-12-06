@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 import "utf16"
 
@@ -10,7 +10,7 @@ import "utf16"
 /// tests': an item's (/o/<ws>/<station>/<session>, `service`, `history`, `entry`), a chat's
 /// (/w/<ws>/s/<station>/chats/<key>), an invitation's (/invite#<token>), a screen's (/w/…/s/…/screen/<id>),
 /// `?history=` alone; null for any other.
-pub fn fixture_link_parse(url : String) -> mbt_compat::MbtJson {
+pub fn fixture_link_parse(url : String) -> codec::Json {
   let (path, query) = match utf16::find(url, "?") {
     Some(i) => (utf16::exact_view(url, end=i), utf16::exact_view(url, start=i + 1))
     None => (url, "")
@@ -23,8 +23,8 @@ pub fn fixture_link_parse(url : String) -> mbt_compat::MbtJson {
       None => ()
     }
   }
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  let put = fn(k : String, v : String) { if v != "" { o.set(k, mbt_compat::MbtJson::String(v)) } }
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let put = fn(k : String, v : String) { if v != "" { o.set(k, codec::Json::String(v)) } }
   let after = fn(cut : String) -> Option[Array[String]] {
     match utf16::find(path, cut) {
       Some(i) => Some((collections::arr_map(utf16::exact_view(path, start=i + utf16::len(cut)).split("/"), fn(v) { v })))
@@ -62,16 +62,16 @@ pub fn fixture_link_parse(url : String) -> mbt_compat::MbtJson {
   } else if collections::ordered_map_contains_mapkey(q, "history") {
     put("opens", "history")
   } else {
-    return mbt_compat::MbtJson::Null
+    return codec::Json::Null
   }
   put("history", collections::ordered_map_get_mapkey(q, "history").unwrap_or(""))
   match collections::ordered_map_get_mapkey(q, "entry") {
-    Some(e) => o.set("entry", mbt_compat::MbtJson::Number(sfbase::seq_of(e), Option::None))
+    Some(e) => o.set("entry", codec::Json::Number(sfbase::seq_of(e), Option::None))
     Option::None => ()
   }
   match collections::ordered_map_get_mapkey(q, "message") {
-    Some(m) if sfbase::seq_of(m) > 0.0 => o.set("message", mbt_compat::MbtJson::Number(sfbase::seq_of(m), Option::None))
+    Some(m) if sfbase::seq_of(m) > 0.0 => o.set("message", codec::Json::Number(sfbase::seq_of(m), Option::None))
     _ => ()
   }
-  mbt_compat::MbtJson::Object(o)
+  codec::Json::Object(o)
 }

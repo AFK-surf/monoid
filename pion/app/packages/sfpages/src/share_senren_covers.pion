@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "pixels"
 import "sf"
@@ -45,7 +45,7 @@ struct SrCover {
 /// lines down its left; the masthead (its issue the week's chats archived); the cover lines (the feature: the top
 /// model's tokens; two of hers; the chats at work now); her name, her title and her line; at the foot a barcode made of
 /// what it says, still.fail and its line, and the week's spend its price.
-fn sr_gahou(c : Pen, look : String, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_gahou(c : Pen, look : String, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let g = match collections::arr_iter(gh_covers).find_first(fn(x) { x.look == look }) {
     Some(g) => g
     None => gh_covers[0]
@@ -142,7 +142,7 @@ fn sr_gahou(c : Pen, look : String, fleet : () -> Option[mbt_compat::MbtJson], f
 ///|
 /// What the covers say, by name: sr_args', and the week's chats archived as a number alone (`archivedN`,
 /// the issue's number too: `issue`), today's (`todayN`), and the month of the week's last day (`month`, the issue's).
-fn gh_args(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, String)] {
+fn gh_args(fleet : Option[codec::Json]) -> Array[(String, String)] {
   let args = sr_args(fleet)
   let month = match sr_days(fleet) {
     __mbt_ap_3 => if __mbt_ap_3.length() >= 1 { let __mbt_ln_5 = __mbt_ap_3.length(); let __mbt_el_6 = __mbt_ap_3[__mbt_ln_5 - 1]; match (match __mbt_el_6 { last => Option::Some(match utf16::find(last.0, "/") {
@@ -595,7 +595,7 @@ struct MapPlace {
 /// chats running tonight, the academy the week's chats archived, the sweets shop the week's spend, the red bridge the
 /// tasks across devices, the hot spring the devices), a compass at its foot; under it a legend: the week's chats
 /// archived and their days as bars, still.fail, when and its line.
-fn sr_map(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_map(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gh_args(fleet()) }
   let w = sf::share_w_most
   sr_box(c, flat, map_ground, fn(c) {

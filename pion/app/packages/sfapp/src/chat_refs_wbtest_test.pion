@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -15,14 +15,14 @@ import "utf16"
 
 ///|
 test "a finger scrolls the @ menu while the composer and its keyboard keep focus" {
-  let rows : Array[mbt_compat::MbtJson] = []
+  let rows : Array[codec::Json] = []
   for i in 0..<8 {
     rows.push(sffixture::row("ref-\{i}", "候选对话 \{i}", "ws1/st1", "刚才", collections::ordered_map_new()))
   }
   let calls : Array[Made] = []
   let t = fake_core(calls, over=fn(name, topic) {
     if name == "chatSearch" {
-      { let __mbt_su_b_1 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(rows))]))), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
+      { let __mbt_su_b_1 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(rows))]))), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
     } else {
       topic
     }
@@ -61,7 +61,7 @@ test "`@` and words: the chats they find over the composer; one picked goes in a
   t.draw()
   let made = named(calls, "chat.ref")
   { let __mbt_aa_16 = made.length(); let __mbt_aa_17 = 1; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at chat_refs_wbtest.mbt:51") } }
-  (made[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mark", mbt_compat::MbtJson::String("@[首页的列表改成按天分组]"))]))))
+  (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页的列表改成按天分组]"))]))))
   t.draw()
   let (_, words, _, _) = t.ime()
   { let __mbt_aa_18 = words; let __mbt_aa_19 = "看 @[首页的列表改成按天分组] "; if !(__mbt_aa_18 == __mbt_aa_19) { panic("assert_eq failed at chat_refs_wbtest.mbt:55") } }
@@ -175,7 +175,7 @@ test "a link pasted, written after before the core makes its mark: the mark wher
   { let __mbt_aa_46 = settings::text(Some(made[0].params), "id"); let __mbt_aa_47 = "s-c2"; if !(__mbt_aa_46 == __mbt_aa_47) { panic("assert_eq failed at chat_refs_wbtest.mbt:154") } }
   { let __mbt_aa_48 = settings::text(Some(made[0].params), "title"); let __mbt_aa_49 = "首页"; if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at chat_refs_wbtest.mbt:155") } }
   t.type_text(" 吧")
-  (made[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mark", mbt_compat::MbtJson::String("@[首页]"))]))))
+  (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页]"))]))))
   t.draw()
   let (_, words, _, _) = t.ime()
   { let __mbt_aa_50 = words; let __mbt_aa_51 = "@[首页] 吧"; if !(__mbt_aa_50 == __mbt_aa_51) { panic("assert_eq failed at chat_refs_wbtest.mbt:160") } }
@@ -193,7 +193,7 @@ test "words sent with a mark draw it as the field did, as their message will: ne
   t.draw()
   let made = named(calls, "chat.ref")
   { let __mbt_aa_54 = made.length(); let __mbt_aa_55 = 1; if !(__mbt_aa_54 == __mbt_aa_55) { panic("assert_eq failed at chat_refs_wbtest.mbt:174") } }
-  (made[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mark", mbt_compat::MbtJson::String("@[首页]"))]))))
+  (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页]"))]))))
   t.draw()
   t.draw()
   let (_, words, _, _) = t.ime()
@@ -308,7 +308,7 @@ test "a list written in the field: its item's mark drawn the bullet its message 
   let (_, words, caret, _) = t.ime()
   { let __mbt_aa_101 = (words, caret); let __mbt_aa_102 = ("- 一\n", 4); if !(__mbt_aa_101 == __mbt_aa_102) { panic("assert_eq failed at chat_refs_wbtest.mbt:289") } }
   // (and as its message's runs say an item's mark, where it starts in the run it is in: a run that leads its line)
-  let runs = sfbase::words_runs([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("x\n\u{2022} 一\n12) 二")), ("li", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]))]))], 0L)
+  let runs = sfbase::words_runs([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("x\n\u{2022} 一\n12) 二")), ("li", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]))]))], 0L)
   { let __mbt_aa_103 = collections::arr_map(runs, fn(r) { (r.text, r.leads()) }); let __mbt_aa_104 = [("x\n", false), ("\u{2022} ", true), ("一\n", false), ("12) ", true), ("二", false)]; if !(__mbt_aa_103 == __mbt_aa_104) { panic("assert_eq failed at chat_refs_wbtest.mbt:292") } }
   // a new line after words that are no item asks nothing
   t.type_text("好")
@@ -328,7 +328,7 @@ test "the same words with a mark sent again are read again: their row draws the 
     t.draw()
     { let __mbt_aa_107 = collections::arr_filter(named(calls, "ref.words"), fn(m) { settings::text(Some(m.params), "text") == "@[首页] 吧" }).length(); let __mbt_aa_108 = n + 1; if !(__mbt_aa_107 == __mbt_aa_108) { panic("assert_eq failed at chat_refs_wbtest.mbt:309") } }
     tap_send(t)
-    (named(calls, "chat.outsideRefs")[n].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+    (named(calls, "chat.outsideRefs")[n].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
     t.draw()
     t.draw()
     let sent = sfbase::sending_of("ws1/st1\u{1}s-c1")
@@ -368,7 +368,7 @@ test "words with a mark sent before the core has read them: their row has the ma
         _ => []
       }
       { let __mbt_aa_113 = collections::arr_map(parts, fn(p) { settings::text(Some(p), "text") }); let __mbt_aa_114 = ["首页", " 吧"]; if !(__mbt_aa_113 == __mbt_aa_114) { panic("assert_eq failed at chat_refs_wbtest.mbt:354") } }
-      { let __mbt_aa_115 = settings::field(Some(parts[0]), "ref") is Some(mbt_compat::MbtJson::True); if !(__mbt_aa_115) { panic("assertion failed at chat_refs_wbtest.mbt:355: expected true") } }
+      { let __mbt_aa_115 = settings::field(Some(parts[0]), "ref") is Some(codec::Json::True); if !(__mbt_aa_115) { panic("assertion failed at chat_refs_wbtest.mbt:355: expected true") } }
     }, _ => panic("unreachable") }
     _ => { let __mbt_aa_117 = "not in the list"; panic("abort: fail at chat_refs_wbtest.mbt:357: " + __mbt_aa_117) }
   }
@@ -420,15 +420,15 @@ test "a link to an execution history: its mark once the core keeps that link, el
   t.tap_text("发消息")
   t.paste("[首页](https://app.still.fail/w/ws1/s/st1/chats/s-c2?history=k&entry=3)")
   t.draw()
-  (named(calls, "chat.ref")[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mark", mbt_compat::MbtJson::String("@[首页]"))]))))
+  (named(calls, "chat.ref")[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页]"))]))))
   t.draw()
   let kept = named(calls, "chat.refs")
   { let __mbt_aa_125 = kept.length(); let __mbt_aa_126 = 1; if !(__mbt_aa_125 == __mbt_aa_126) { panic("assert_eq failed at chat_refs_wbtest.mbt:414") } }
-  { let __mbt_aa_127 = kept[0].params.stringify(); let __mbt_aa_129 = ({ let __mbt_asc_128 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("links", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("首页"), mbt_compat::MbtJson::String(sfbase::trim_slash(sfbase::cloud_origin()) + "/w/ws1/s/st1/chats/s-c2?history=k&entry=3")])]))])); __mbt_asc_128 }).stringify(); if !(__mbt_aa_127 == __mbt_aa_129) { panic("assert_eq failed at chat_refs_wbtest.mbt:415") } }
+  { let __mbt_aa_127 = kept[0].params.stringify(); let __mbt_aa_129 = ({ let __mbt_asc_128 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("links", codec::Json::Array([codec::Json::Array([codec::Json::String("首页"), codec::Json::String(sfbase::trim_slash(sfbase::cloud_origin()) + "/w/ws1/s/st1/chats/s-c2?history=k&entry=3")])]))])); __mbt_asc_128 }).stringify(); if !(__mbt_aa_127 == __mbt_aa_129) { panic("assert_eq failed at chat_refs_wbtest.mbt:415") } }
   // not yet: the link still there
   let (_, words, _, _) = t.ime()
   { let __mbt_aa_130 = words.starts_with("[首页]("); if !(__mbt_aa_130) { panic("assertion failed at chat_refs_wbtest.mbt:421: expected true") } }
-  (kept[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("x"))]))))
+  (kept[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("x"))]))))
   t.draw()
   let (_, words, _, _) = t.ime()
   { let __mbt_aa_131 = words.starts_with("[首页]("); if !(__mbt_aa_131) { panic("assertion failed at chat_refs_wbtest.mbt:425: expected true") } }
@@ -437,10 +437,10 @@ test "a link to an execution history: its mark once the core keeps that link, el
   t.paste("[首页](https://app.still.fail/w/ws1/s/st1/chats/s-c2?history=k&entry=3)")
   t.draw()
   let made = named(calls, "chat.ref")
-  (made[made.length() - 1].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mark", mbt_compat::MbtJson::String("@[首页]"))]))))
+  (made[made.length() - 1].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页]"))]))))
   t.draw()
   let kept = named(calls, "chat.refs")
-  (kept[kept.length() - 1].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  (kept[kept.length() - 1].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.draw()
   let (_, words, _, _) = t.ime()
   { let __mbt_aa_132 = words; let __mbt_aa_133 = "@[首页]"; if !(__mbt_aa_132 == __mbt_aa_133) { panic("assert_eq failed at chat_refs_wbtest.mbt:437") } }
@@ -457,7 +457,7 @@ test "a chat picked the core cannot make a mark of: a toast says why, the `@word
   let made = named(calls, "chat.ref")
   { let __mbt_aa_134 = made.length(); let __mbt_aa_135 = 1; if !(__mbt_aa_134 == __mbt_aa_135) { panic("assert_eq failed at chat_refs_wbtest.mbt:449") } }
   { let __mbt_aa_136 = settings::text(Some(made[0].params), "into"); let __mbt_aa_137 = "ws1"; if !(__mbt_aa_136 == __mbt_aa_137) { panic("assert_eq failed at chat_refs_wbtest.mbt:450") } }
-  (made[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("没有权限"))]))))
+  (made[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("没有权限"))]))))
   t.draw()
   t.run_for(motion::pop_out_ms)
   { let __mbt_aa_138 = sfbase::app.toast.get().words; let __mbt_aa_139 = "无法引用「首页的列表改成按天分组」：没有权限"; if !(__mbt_aa_138 == __mbt_aa_139) { panic("assert_eq failed at chat_refs_wbtest.mbt:454") } }

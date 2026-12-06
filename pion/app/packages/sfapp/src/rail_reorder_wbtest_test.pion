@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -277,7 +277,7 @@ fn rr_ws_order(calls : Array[Made]) -> Option[Array[String]] {
     Some(c) =>
     Some(collections::arr_map(settings::items(Some(c.params), "workspaceOrder"), fn(j) {
       match j {
-        mbt_compat::MbtJson::String(p) => p
+        codec::Json::String(p) => p
         _ => ""
       }
     }),)
@@ -334,7 +334,7 @@ test "places dragged while the rail is changed: let go between two slots, past t
       Some(c) =>
       collections::arr_map(settings::items(settings::field(Some(c.params), "rails"), "ws1"), fn(j) {
         match j {
-          mbt_compat::MbtJson::String(p) => p
+          codec::Json::String(p) => p
           _ => ""
         }
       })
@@ -373,7 +373,7 @@ test "a place held by a finger a long press and moved a slot down while the rail
   { let __mbt_aa_41 = t.haptics().contains(ui::Haptic::LongPress); let __mbt_aa_42 : String = "felt as it lifted"; if !(__mbt_aa_41) { panic("assertion failed at rail_reorder_wbtest.mbt:369: " + __mbt_aa_42) } }
   let said = collections::arr_filter(named(calls, "prefs.set"), fn(c) { settings::field(Some(c.params), "rails") is Some(_) })
   { let __mbt_aa_43 = said.length(); let __mbt_aa_44 = 1; if !(__mbt_aa_43 == __mbt_aa_44) { panic("assert_eq failed at rail_reorder_wbtest.mbt:371") } }
-  { let __mbt_aa_45 = settings::items(settings::field(Some(said[0].params), "rails"), "ws1")[3]; let __mbt_aa_46 = mbt_compat::MbtJson::String("files"); if !(__mbt_aa_45 == __mbt_aa_46) { panic("assert_eq failed at rail_reorder_wbtest.mbt:372") } }
+  { let __mbt_aa_45 = settings::items(settings::field(Some(said[0].params), "rails"), "ws1")[3]; let __mbt_aa_46 = codec::Json::String("files"); if !(__mbt_aa_45 == __mbt_aa_46) { panic("assert_eq failed at rail_reorder_wbtest.mbt:372") } }
   { let __mbt_aa_47 = sfdesk::wide.rail_menu.get() is Option::None; let __mbt_aa_48 : String = "no menu for a move"; if !(__mbt_aa_47) { panic("assertion failed at rail_reorder_wbtest.mbt:373: " + __mbt_aa_48) } }
   // held still and let go: its menu, as a right click there
   let (x, y) = rr_mid(t, "远程")
@@ -465,7 +465,7 @@ fn rr_held_tester(calls : Array[Made], held : Array[(Bool) -> Unit]) -> ui::Test
         if ok {
           (base.call)(name, params, done)
         } else {
-          done(Err(mbt_compat::MbtJson::String("refused")))
+          done(Err(codec::Json::String("refused")))
         }
       })
     } else {
@@ -593,7 +593,7 @@ test "the workspaces' order changed by anything but a drop (another device's ord
   let (top, foot) = (rr_mid(t, "星火工作室").1, rr_mid(t, "个人").1)
   // another device's order
   let rev = collections::arr_rev(rr_ws_ids(base))
-  (base.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceOrder", mbt_compat::MbtJson::Array(collections::arr_map(rev, fn(w) { mbt_compat::MbtJson::String(w) })))])), fn(_) { })
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspaceOrder", codec::Json::Array(collections::arr_map(rev, fn(w) { codec::Json::String(w) })))])), fn(_) { })
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_113 = rr_ws_ids(base); let __mbt_aa_114 = rev; let __mbt_aa_115 : String = "the order changed"; if !(__mbt_aa_113 == __mbt_aa_114) { panic("assert_eq failed at rail_reorder_wbtest.mbt:597" + ": " + __mbt_aa_115) } }
   { let __mbt_aa_116 = (rr_mid(t, "个人").1, rr_mid(t, "星火工作室").1); let __mbt_aa_117 = (top, foot); let __mbt_aa_118 : String = "drawn in the new order"; if !(__mbt_aa_116 == __mbt_aa_117) { panic("assert_eq failed at rail_reorder_wbtest.mbt:598" + ": " + __mbt_aa_118) } }
@@ -605,10 +605,10 @@ test "the workspaces' order changed by anything but a drop (another device's ord
   t.frame()
   t.touch_at(2, x, y, t.time())
   t.run_for(ui::move_most_ms * 2.0)
-  (base.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceOrder", mbt_compat::MbtJson::Array([]))])), fn(_) { })
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspaceOrder", codec::Json::Array([]))])), fn(_) { })
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_119 = (rr_mid(t, "星火工作室").1, rr_mid(t, "个人").1); let __mbt_aa_120 = (top, foot); let __mbt_aa_121 : String = "back in the first order"; if !(__mbt_aa_119 == __mbt_aa_120) { panic("assert_eq failed at rail_reorder_wbtest.mbt:609" + ": " + __mbt_aa_121) } }
-  (base.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("hiddenWorkspaces", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::True)])))])), fn(_) { })
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("hiddenWorkspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::True)])))])), fn(_) { })
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_122 = rr_ws_ids(base); let __mbt_aa_123 = ["ws2"]; let __mbt_aa_124 : String = "hidden"; if !(__mbt_aa_122 == __mbt_aa_123) { panic("assert_eq failed at rail_reorder_wbtest.mbt:612" + ": " + __mbt_aa_124) } }
   // (the list stands on the rail's foot: 个人 stays in the last slot, the ＋ coming down a slot to it)
@@ -627,7 +627,7 @@ test "the places' order changed by anything but a drop (a place taken out, anoth
   let names = ["待处理", "对话", "文件", "远程", "Station：Station", "Profile", "连接", "用量"]
   let at = collections::arr_map(names, fn(n) { rr_mid(t, n).1 })
   // 文件 taken out: those after it a slot up
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rails", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("attention"), mbt_compat::MbtJson::String("chats"), mbt_compat::MbtJson::String("remote"), mbt_compat::MbtJson::String("stations"), mbt_compat::MbtJson::String("profiles"), mbt_compat::MbtJson::String("connects"), mbt_compat::MbtJson::String("usage")]))])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rails", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Array([codec::Json::String("attention"), codec::Json::String("chats"), codec::Json::String("remote"), codec::Json::String("stations"), codec::Json::String("profiles"), codec::Json::String("connects"), codec::Json::String("usage")]))])))])), fn(_) { })
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_128 = t.query(.Button, label="文件") is Option::None; let __mbt_aa_129 : String = "taken out"; if !(__mbt_aa_128) { panic("assertion failed at rail_reorder_wbtest.mbt:631: " + __mbt_aa_129) } }
   for i, n in names {
@@ -638,11 +638,11 @@ test "the places' order changed by anything but a drop (a place taken out, anoth
     }
   }
   // 对话 put first
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rails", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("chats"), mbt_compat::MbtJson::String("attention"), mbt_compat::MbtJson::String("remote"), mbt_compat::MbtJson::String("stations"), mbt_compat::MbtJson::String("profiles"), mbt_compat::MbtJson::String("connects"), mbt_compat::MbtJson::String("usage")]))])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rails", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Array([codec::Json::String("chats"), codec::Json::String("attention"), codec::Json::String("remote"), codec::Json::String("stations"), codec::Json::String("profiles"), codec::Json::String("connects"), codec::Json::String("usage")]))])))])), fn(_) { })
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_136 = (rr_mid(t, "对话").1, rr_mid(t, "待处理").1, rr_mid(t, "远程").1); let __mbt_aa_137 = (at[0], at[1], at[2]); let __mbt_aa_138 : String = "in the new order"; if !(__mbt_aa_136 == __mbt_aa_137) { panic("assert_eq failed at rail_reorder_wbtest.mbt:642" + ": " + __mbt_aa_138) } }
   // none kept (the whole field let go): the rail every workspace starts with
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rails", mbt_compat::MbtJson::Null)])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rails", codec::Json::Null)])), fn(_) { })
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_139 = collections::arr_map(names, fn(n) { rr_mid(t, n).1 }); let __mbt_aa_140 = at; let __mbt_aa_141 : String = "back as it starts"; if !(__mbt_aa_139 == __mbt_aa_140) { panic("assert_eq failed at rail_reorder_wbtest.mbt:646" + ": " + __mbt_aa_141) } }
 }
@@ -715,7 +715,7 @@ test "a workspace held by the mouse as another device's order comes: still where
   }
   let offs = [rr_mid(t, "个人").1 - (sy - 10.0)]
   let ids = rr_ws_ids(src)
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceOrder", mbt_compat::MbtJson::Array(collections::arr_map(collections::arr_rev(ids), fn(w) { mbt_compat::MbtJson::String(w) })))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspaceOrder", codec::Json::Array(collections::arr_map(collections::arr_rev(ids), fn(w) { codec::Json::String(w) })))])), fn(_) { })
   t.frame()
   offs.push(rr_mid(t, "个人").1 - (sy - 10.0))
   for d in [-12.0, -20.0, -30.0] {
@@ -822,7 +822,7 @@ test "a place held as one above it is taken out: still under the hand; at rest, 
     t.frame()
   }
   // 文件, above it, taken out while it is held
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rails", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("attention"), mbt_compat::MbtJson::String("chats"), mbt_compat::MbtJson::String("remote"), mbt_compat::MbtJson::String("stations"), mbt_compat::MbtJson::String("profiles"), mbt_compat::MbtJson::String("connects"), mbt_compat::MbtJson::String("usage")]))])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rails", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Array([codec::Json::String("attention"), codec::Json::String("chats"), codec::Json::String("remote"), codec::Json::String("stations"), codec::Json::String("profiles"), codec::Json::String("connects"), codec::Json::String("usage")]))])))])), fn(_) { })
   let offs = []
   for d in [10.0, 12.0, 16.0] {
     t.touch_at(1, sx, sy + d, t.time())
@@ -835,7 +835,7 @@ test "a place held as one above it is taken out: still under the hand; at rest, 
   // at rest: 远程 put first as 连接 is taken out, in one change: each in its slot at once, with what comes and goes
   // (none gliding apart from the rest of the column)
   let names = ["待处理", "对话", "远程", "Station：Station", "Profile", "用量"]
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rails", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("remote"), mbt_compat::MbtJson::String("attention"), mbt_compat::MbtJson::String("chats"), mbt_compat::MbtJson::String("stations"), mbt_compat::MbtJson::String("profiles"), mbt_compat::MbtJson::String("usage")]))])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rails", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Array([codec::Json::String("remote"), codec::Json::String("attention"), codec::Json::String("chats"), codec::Json::String("stations"), codec::Json::String("profiles"), codec::Json::String("usage")]))])))])), fn(_) { })
   t.frame()
   let first = collections::arr_map(names, fn(n) { rr_mid(t, n).1 })
   t.run_for(ui::move_most_ms * 2.0)
@@ -908,7 +908,7 @@ test "a workspace hidden or shown with none held: each key and the ＋ in its sl
   t.touch_at(2, x, y, t.time())
   t.run_for(ui::move_most_ms * 2.0)
   for hidden in [true, false] {
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("hiddenWorkspaces", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", if hidden { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::Null })])))])), fn(_) { })
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("hiddenWorkspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", if hidden { codec::Json::True } else { codec::Json::Null })])))])), fn(_) { })
     t.frame()
     let keys = if hidden { [plus, "个人"] } else { [plus, "星火工作室", "个人"] }
     let first = collections::arr_map(keys, fn(k) { rr_mid(t, k).1 })
@@ -936,7 +936,7 @@ test "a key held as its list has it no more (hidden, taken out): set down, the o
     t.touch_at(1, sx, sy + d.1, t.time())
     t.frame()
   }
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("hiddenWorkspaces", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws2", mbt_compat::MbtJson::True)])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("hiddenWorkspaces", codec::Json::Object(collections::ordered_map_from_array([("ws2", codec::Json::True)])))])), fn(_) { })
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_206 = sfdesk::rail_lifted.get(); let __mbt_aa_207 = ""; let __mbt_aa_208 : String = "set down"; if !(__mbt_aa_206 == __mbt_aa_207) { panic("assert_eq failed at rail_reorder_wbtest.mbt:940" + ": " + __mbt_aa_208) } }
   { let __mbt_aa_209 = rr_mid(t, "星火工作室").1; let __mbt_aa_210 = foot; let __mbt_aa_211 : String = "the one left in its slot, the last"; if !(__mbt_aa_209 == __mbt_aa_210) { panic("assert_eq failed at rail_reorder_wbtest.mbt:941" + ": " + __mbt_aa_211) } }
@@ -957,7 +957,7 @@ test "a key held as its list has it no more (hidden, taken out): set down, the o
     t.touch_at(1, px, py + d.1, t.time())
     t.frame()
   }
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rails", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("attention"), mbt_compat::MbtJson::String("chats"), mbt_compat::MbtJson::String("files"), mbt_compat::MbtJson::String("stations"), mbt_compat::MbtJson::String("profiles"), mbt_compat::MbtJson::String("connects"), mbt_compat::MbtJson::String("usage")]))])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rails", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Array([codec::Json::String("attention"), codec::Json::String("chats"), codec::Json::String("files"), codec::Json::String("stations"), codec::Json::String("profiles"), codec::Json::String("connects"), codec::Json::String("usage")]))])))])), fn(_) { })
   t.run_for(ui::move_most_ms * 2.0)
   { let __mbt_aa_214 = sfdesk::rail_lifted.get(); let __mbt_aa_215 = ""; let __mbt_aa_216 : String = "the place set down"; if !(__mbt_aa_214 == __mbt_aa_215) { panic("assert_eq failed at rail_reorder_wbtest.mbt:961" + ": " + __mbt_aa_216) } }
   let left = collections::arr_filter(names, fn(n) { n != "远程" })
@@ -995,7 +995,7 @@ test "the first of three workspaces held as the last is hidden and shown again, 
     let mut most = 0.0
     t.each_frame(Some(fn() { most = sf::dmax(most, (rr_mid(t, "星火工作室").1 - held).abs()) }))
     for hidden in [true, false] {
-      (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("hiddenWorkspaces", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws2", if hidden { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::Null })])))])), fn(_) { })
+      (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("hiddenWorkspaces", codec::Json::Object(collections::ordered_map_from_array([("ws2", if hidden { codec::Json::True } else { codec::Json::Null })])))])), fn(_) { })
       t.run_shown(100.0)
     }
     t.run_shown(ui::move_most_ms * 2.0)

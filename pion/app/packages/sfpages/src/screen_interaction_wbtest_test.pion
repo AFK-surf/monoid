@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "ui"
@@ -32,22 +32,22 @@ import "ui"
 
 ///|
 /// The station's pointer said alone (a `cursor` word, not a whole state).
-fn cursor_word(x : Double, y : Double, shape? : String) -> mbt_compat::MbtJson {
+fn cursor_word(x : Double, y : Double, shape? : String) -> codec::Json {
   let shape = match shape { Some(__mbt_v) => __mbt_v, None => "default" }
 
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(x, Option::None)), ("y", mbt_compat::MbtJson::Number(y, Option::None)), ("shape", mbt_compat::MbtJson::String(shape))])))]))
+  codec::Json::Object(collections::ordered_map_from_array([("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(x, Option::None)), ("y", codec::Json::Number(y, Option::None)), ("shape", codec::Json::String(shape))])))]))
 }
 
 ///|
 /// A desktop's screen driven, live, its first frame shown (driven as a trackpad, as a phone keeps it by default).
 fn desktop_live(r : ScreenRig) -> Unit {
-  r.state("live", others=[], more=({ let __mbt_pairs_34_35 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_34_35) }))
+  r.state("live", others=[], more=({ let __mbt_pairs_34_35 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_34_35) }))
   r.config()
   r.frame(1000.0)
 }
 
 ///|
-fn wheels_of(ins : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn wheels_of(ins : Array[codec::Json]) -> Array[codec::Json] {
   collections::arr_filter(ins, fn(j) { settings::text(Some(j), "t") == "wheel" })
 }
 
@@ -86,7 +86,7 @@ test "the station's pointer said alone is taken quietly on a picture's layer: th
   { let __mbt_aa_3 = r.t.built_why(); let __mbt_aa_4 = ""; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at screen_interaction_wbtest.mbt:76") } }
   { let __mbt_aa_5 = r.sess().cursor(); if !(__mbt_aa_5 == Some((0.25, 0.75))) { panic("assert_eq failed at screen_interaction_wbtest.mbt:77") } }
   // a state saying nothing of the pointer after it: where it was said alone kept
-  r.state("live", control=false, others=[], more=({ let __mbt_pairs_79_50 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_79_50) }))
+  r.state("live", control=false, others=[], more=({ let __mbt_pairs_79_50 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_79_50) }))
   { let __mbt_aa_6 = r.sess().cursor(); if !(__mbt_aa_6 == Some((0.25, 0.75))) { panic("assert_eq failed at screen_interaction_wbtest.mbt:80") } }
   // another shape: not quiet, the layer told its picture
   let text_word = cursor_word(0.3, 0.3, shape="text")
@@ -96,7 +96,7 @@ test "the station's pointer said alone is taken quietly on a picture's layer: th
   { let __mbt_aa_8 = pointer_told(r, st).contains("pointer \{ibeam} 20x20 hot=10,10"); if !(__mbt_aa_8) { panic("assertion failed at screen_interaction_wbtest.mbt:86: expected true") } }
   { let __mbt_aa_9 = collections::arr_last(pointer_told(r, st)); if !(__mbt_aa_9 == Some("pointer at 0.3 0.3")) { panic("assert_eq failed at screen_interaction_wbtest.mbt:87") } }
   // no pointer said: none
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cursor", mbt_compat::MbtJson::Null)])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("cursor", codec::Json::Null)])))
   { let __mbt_aa_10 = r.sess().cursor(); if !(__mbt_aa_10 == Option::None) { panic("assert_eq failed at screen_interaction_wbtest.mbt:90") } }
   screen_done(r.t)
 }
@@ -104,7 +104,7 @@ test "the station's pointer said alone is taken quietly on a picture's layer: th
 ///|
 test "the station's pointer said alone where the app draws it: drawn where it says; under the trackpad's own pointer, quiet" {
   let r = screen_rig()
-  r.state("live", control=false, others=[], more=({ let __mbt_pairs_97_50 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(0.5, Option::None)), ("y", mbt_compat::MbtJson::Number(0.5, Option::None)), ("shape", mbt_compat::MbtJson::String("default"))])))]; collections::ordered_map_from_array(__mbt_pairs_97_50) }))
+  r.state("live", control=false, others=[], more=({ let __mbt_pairs_97_50 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.5, Option::None)), ("y", codec::Json::Number(0.5, Option::None)), ("shape", codec::Json::String("default"))])))]; collections::ordered_map_from_array(__mbt_pairs_97_50) }))
   r.config()
   r.frame(1000.0)
   let was = collections::opt_unwrap(drawn_pointer(r))
@@ -116,7 +116,7 @@ test "the station's pointer said alone where the app draws it: drawn where it sa
   { let __mbt_aa_12 = now.1 < was.1; let __mbt_aa_13 : String = "\{dmath::format_double_shortest(was.1)} → \{dmath::format_double_shortest(now.1)}"; if !(__mbt_aa_12) { panic("assertion failed at screen_interaction_wbtest.mbt:109: " + __mbt_aa_13) } }
   { let __mbt_aa_14 = now.2; let __mbt_aa_15 = was.2; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at screen_interaction_wbtest.mbt:110") } }
   // driving it as a trackpad, its pointer moved: the station's word of its own pointer changes nothing drawn
-  r.state("live", others=[], more=({ let __mbt_pairs_112_35 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_112_35) }))
+  r.state("live", others=[], more=({ let __mbt_pairs_112_35 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_112_35) }))
   let (ax, ay) = r.at(0.2, 0.5)
   let (bx, by) = r.at(0.4, 0.5)
   r.t.drag(ax, ay, bx, by)

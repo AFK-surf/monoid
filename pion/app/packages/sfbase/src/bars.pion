@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -31,15 +31,15 @@ fn default_bars() -> (Array[Array[String]], Int) {
 ///|
 /// The bars whole, as the core keeps them (prefs.ts barsOf): each one to four known places, none twice; empty ones
 /// dropped; none left, the default ones; the one in view one of them.
-fn bars_of(v : Option[mbt_compat::MbtJson]) -> (Array[Array[String]], Int) {
+fn bars_of(v : Option[codec::Json]) -> (Array[Array[String]], Int) {
   let sets : Array[Array[String]] = []
   for s in settings::items(v, "sets") {
     let kept : Array[String] = []
     match s {
-      mbt_compat::MbtJson::Array(a) =>
+      codec::Json::Array(a) =>
       { for p in a {
         match p {
-          mbt_compat::MbtJson::String(k) if bar_places.contains(k) && !kept.contains(k) && kept.length() < 4 =>
+          codec::Json::String(k) if bar_places.contains(k) && !kept.contains(k) && kept.length() < 4 =>
           kept.push(k)
           _ => ()
         }
@@ -74,10 +74,10 @@ pub fn bars_in(src : Source, ws : String) -> (Array[Array[String]], Int) {
     Option::None => {
       let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
       match settings::field(settings::field(prefs, "barsBy"), ws) {
-        b if (match b { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => bars_of(b)
+        b if (match b { Some(codec::Json::Object(_)) => true, _ => false }) => bars_of(b)
         _ =>
         match settings::field(prefs, "bars") {
-          b if (match b { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => bars_of(b)
+          b if (match b { Some(codec::Json::Object(_)) => true, _ => false }) => bars_of(b)
           _ => default_bars_for(signals::untracked(fn() { (src.asks_terminals)() }))
         }
       }
@@ -188,10 +188,10 @@ pub fn bar_slots(src : Source, ws : String, active : Option[String]) -> BarSlots
 /// Another bar in view (AppState.setBars): shown at once, kept whole as the workspace's (`prefs.set {barsBy}`).
 pub fn set_bars(src : Source, ws : String, sets : Array[Array[String]], cur : Int) -> Unit {
   bars_picked.set(Some((sets, cur)))
-  let whole = mbt_compat::MbtJson::Object(({ let __mbt_pairs_185_28 : Array[(String, mbt_compat::MbtJson)] = [("sets", mbt_compat::MbtJson::Array(collections::arr_map(sets, fn(s) { mbt_compat::MbtJson::Array(collections::arr_map(s, fn(p) { mbt_compat::MbtJson::String(p) })) }))), ("current", mbt_compat::MbtJson::Number(cur.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_185_28) }))
-  let by : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let whole = codec::Json::Object(({ let __mbt_pairs_185_28 : Array[(String, codec::Json)] = [("sets", codec::Json::Array(collections::arr_map(sets, fn(s) { codec::Json::Array(collections::arr_map(s, fn(p) { codec::Json::String(p) })) }))), ("current", codec::Json::Number(cur.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_185_28) }))
+  let by : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   by.set(ws, whole)
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_191_40 : Array[(String, mbt_compat::MbtJson)] = [("barsBy", mbt_compat::MbtJson::Object(by))]; collections::ordered_map_from_array(__mbt_pairs_191_40) })), answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_191_40 : Array[(String, codec::Json)] = [("barsBy", codec::Json::Object(by))]; collections::ordered_map_from_array(__mbt_pairs_191_40) })), answer_unread)
 }
 
 ///|
@@ -216,21 +216,21 @@ pub fn place_icon(place : String) -> String {
 /// core's rule 4: no request of a station for it). 用量's and 已归档's, and how each station up is reached (Station's),
 /// only once a finger is on their tab (`shown`): theirs a station is asked for, or sampled, as they are shown (the
 /// core's rules 2 and 4), so never before.
-fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown : Bool) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
-  let of = mbt_compat::MbtJson::String(ws)
+fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown : Bool) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
+  let of = codec::Json::String(ws)
   // (the stations' rows, as every list asks them: one subscription for every place that opens on them)
   let stations = stations_asked(ws)
   match place {
-    "files" => [("workspace", ({ let __mbt_pairs_221_31 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; collections::ordered_map_from_array(__mbt_pairs_221_31) })), ("stations", stations)]
+    "files" => [("workspace", ({ let __mbt_pairs_221_31 : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(__mbt_pairs_221_31) })), ("stations", stations)]
     "remote" => {
-      let reads : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = [("stations", stations)]
-      if shown && hold(src, scope_, "stations", stations).get().value is Some(mbt_compat::MbtJson::Array(all)) {
+      let reads : Array[(String, collections::OrderedMap[String, codec::Json])] = [("stations", stations)]
+      if shown && hold(src, scope_, "stations", stations).get().value is Some(codec::Json::Array(all)) {
         let terms_on = signals::untracked(fn() { (src.asks_terminals)() })
         for s in all {
-          if settings::field(Some(s), "online") == Some(mbt_compat::MbtJson::True) && settings::field(Some(s), "station") is Some(mbt_compat::MbtJson::String(address)) {
-            reads.push(("screens", ({ let __mbt_pairs_228_36 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address))]; collections::ordered_map_from_array(__mbt_pairs_228_36) })))
+          if settings::field(Some(s), "online") == Some(codec::Json::True) && settings::field(Some(s), "station") is Some(codec::Json::String(address)) {
+            reads.push(("screens", ({ let __mbt_pairs_228_36 : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_228_36) })))
             if terms_on {
-              reads.push(("terminals", ({ let __mbt_pairs_230_40 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address))]; collections::ordered_map_from_array(__mbt_pairs_230_40) })))
+              reads.push(("terminals", ({ let __mbt_pairs_230_40 : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_230_40) })))
             }
           }
         }
@@ -238,24 +238,24 @@ fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown
       reads
     }
     "stations" => {
-      let reads : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = [("stations", stations)]
+      let reads : Array[(String, collections::OrderedMap[String, codec::Json])] = [("stations", stations)]
       // (each station up as it is reached: sampled while shown, the core's rule 2, so only with a finger on the tab)
-      if shown && hold(src, scope_, "stations", stations).get().value is Some(mbt_compat::MbtJson::Array(all)) {
+      if shown && hold(src, scope_, "stations", stations).get().value is Some(codec::Json::Array(all)) {
         for s in all {
-          if settings::field(Some(s), "online") == Some(mbt_compat::MbtJson::True) && settings::field(Some(s), "station") is Some(mbt_compat::MbtJson::String(address)) {
-            reads.push(("stationNet", ({ let __mbt_pairs_243_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address))]; collections::ordered_map_from_array(__mbt_pairs_243_39) })))
+          if settings::field(Some(s), "online") == Some(codec::Json::True) && settings::field(Some(s), "station") is Some(codec::Json::String(address)) {
+            reads.push(("stationNet", ({ let __mbt_pairs_243_39 : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_243_39) })))
           }
         }
       }
       reads
     }
-    "profiles" => [("profiles", ({ let __mbt_pairs_249_33 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; collections::ordered_map_from_array(__mbt_pairs_249_33) }))]
-    "connects" => [("stations", stations), ("connects", ({ let __mbt_pairs_250_57 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("mine", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_250_57) }))]
-    "vault" => [("vaults", ({ let __mbt_pairs_251_28 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; collections::ordered_map_from_array(__mbt_pairs_251_28) }))]
+    "profiles" => [("profiles", ({ let __mbt_pairs_249_33 : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(__mbt_pairs_249_33) }))]
+    "connects" => [("stations", stations), ("connects", ({ let __mbt_pairs_250_57 : Array[(String, codec::Json)] = [("scope", of), ("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_250_57) }))]
+    "vault" => [("vaults", ({ let __mbt_pairs_251_28 : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(__mbt_pairs_251_28) }))]
     // (as their pages ask them with nothing chosen in them: sfpages usage_ask's seven days, the archive's first page)
     // (as their pages ask them with nothing chosen in them: sfpages usage_ask's seven days, the archive's first page)
     "usage" if shown => {
-      let asks = [("usage", ({ let __mbt_pairs_254_29 = [("scope", of), ("days", mbt_compat::MbtJson::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_254_29) }))]
+      let asks = [("usage", ({ let __mbt_pairs_254_29 = [("scope", of), ("days", codec::Json::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_254_29) }))]
       // Replay compatibility for pre-#9289 traces recorded with MBUI_AGENT_RATES on and MBUI_USAGE_WORKLOAD off;
       // production keeps usage_workload_enabled() true so agentRates stays unsubscribed on Usage cold open.
       if (src.asks_agent_rates)() && !(usage_workload_enabled.v)() {
@@ -263,7 +263,7 @@ fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown
       }
       asks
     }
-    "archive" if shown => [("archive", ({ let __mbt_pairs_262_40 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("limit", mbt_compat::MbtJson::Number(60.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_262_40) }))]
+    "archive" if shown => [("archive", ({ let __mbt_pairs_262_40 : Array[(String, codec::Json)] = [("scope", of), ("limit", codec::Json::Number(60.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_262_40) }))]
     _ => []
   }
 }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -111,12 +111,12 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
             } }
             Option::None => {
               let (station, size) = (here.station, a.size)
-              let from : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("session", mbt_compat::MbtJson::String(here.session)), ("file", sfbase::attachment_json(a, a.owner))])
+              let from : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("session", codec::Json::String(here.session)), ("file", sfbase::attachment_json(a, a.owner))])
               match here.view.thread {
-                Some(n) => from.set("thread", mbt_compat::MbtJson::Number(n, Option::None))
+                Some(n) => from.set("thread", codec::Json::Number(n, Option::None))
                 Option::None => ()
               }
-              items.push(Some(sf::menu_item_of(sf::t("web-main.file.load"), fn() { sfbase::fill_want(src, station, owner, name, size, mbt_compat::MbtJson::Object(from)) }, icon="download"),))
+              items.push(Some(sf::menu_item_of(sf::t("web-main.file.load"), fn() { sfbase::fill_want(src, station, owner, name, size, codec::Json::Object(from)) }, icon="download"),))
             }
           } }
         }

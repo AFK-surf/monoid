@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "sfapp"
 import "sfbase"
@@ -221,7 +221,7 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
     Option::None =>
     halt::saying("flow: this test's trace has no {\"settings\":…}, what its run's host gave its frames (mbui's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:216:7-218:8@stillfail")
   }
-  let (w, h, scale, platform, native, dark) = match ui::settings_of(mbt_compat::json_to_codec(settings)) {
+  let (w, h, scale, platform, native, dark) = match ui::settings_of(settings) {
     Ok(s) => s
     Err(why) => halt::saying("flow: this test's trace: " + why + " (mbui's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:222:17-222:136@stillfail")
   }
@@ -232,7 +232,7 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   }
   // (the window's buttons in the app's top row as its host had them from the first frame: never set by the test after)
   let window_inset = match settings {
-    mbt_compat::MbtJson::Object(m) => collections::ordered_map_get_mapkey(m, "inset") is Some(mbt_compat::MbtJson::Number(n, _)) && n != 0.0
+    codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, "inset") is Some(codec::Json::Number(n, _)) && n != 0.0
     _ => false
   }
   said("width", w_said, w)

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "ui"
@@ -17,7 +17,7 @@ import "view"
 
 ///|
 /// Which login input `(host, field, address)` the view's state currently reports in focus; `None` when in none.
-fn login_slot_of(state : Option[mbt_compat::MbtJson]) -> Option[(String, String, String)] {
+fn login_slot_of(state : Option[codec::Json]) -> Option[(String, String, String)] {
   match settings::field(state, "login") {
     Option::Some(l) if (match l { .Object(_) => true, _ => false }) => {
       let host = settings::text(Some(l), "host")
@@ -125,14 +125,14 @@ fn ScreenSess::fill_auto_took(self : ScreenSess, got : (String, String, String))
 ///|
 /// The login's account and password sent to the station to fill the page's form, for the site asked for only.
 fn ScreenSess::fill_send(self : ScreenSess, username : String, password : String) -> Unit {
-  let input : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("t", mbt_compat::MbtJson::String("fill")), ("host", mbt_compat::MbtJson::String(self.fill_host))])
+  let input : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("t", codec::Json::String("fill")), ("host", codec::Json::String(self.fill_host))])
   if username != "" {
-    input.set("username", mbt_compat::MbtJson::String(username))
+    input.set("username", codec::Json::String(username))
   }
   if password != "" {
-    input.set("password", mbt_compat::MbtJson::String(password))
+    input.set("password", codec::Json::String(password))
   }
-  self.input(self.src, mbt_compat::MbtJson::Object(input))
+  self.input(self.src, codec::Json::Object(input))
 }
 
 ///|

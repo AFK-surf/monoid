@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -23,7 +23,7 @@ import "view"
 ///|
 /// The fixture's source (chat-station-tag), what the core says of its station changed by `change` (the topic's name,
 /// what it says): as the station whole (`station`), its row (`stations`) and its screens.
-fn peek_src(change : (String, Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson]) -> sfbase::Source {
+fn peek_src(change : (String, Option[codec::Json]) -> Option[codec::Json]) -> sfbase::Source {
   let base = sffixture::fixture("chat-station-tag")
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
     let got = (base.topic_read)(topic, params)
@@ -34,21 +34,21 @@ fn peek_src(change : (String, Option[mbt_compat::MbtJson]) -> Option[mbt_compat:
 ///|
 /// `v`, the station (the station's own topic, or the station among `stations`' rows) its fields `kv` said in place of
 /// its own.
-fn peek_said_as(v : Option[mbt_compat::MbtJson], kv : Array[(String, mbt_compat::MbtJson)]) -> Option[mbt_compat::MbtJson] {
-  let one = fn(x : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+fn peek_said_as(v : Option[codec::Json], kv : Array[(String, codec::Json)]) -> Option[codec::Json] {
+  let one = fn(x : codec::Json) -> codec::Json {
     match x {
-      mbt_compat::MbtJson::Object(m) => {
+      codec::Json::Object(m) => {
         let o = m.copy()
         for p in kv {
           o.set(p.0, p.1)
         }
-        mbt_compat::MbtJson::Object(o)
+        codec::Json::Object(o)
       }
       _ => x
     }
   }
   match v {
-    Some(mbt_compat::MbtJson::Array(a)) => Some(mbt_compat::MbtJson::Array(collections::arr_map(a, fn(x) { if settings::text(Some(x), "station") == peek_at { one(x) } else { x } })))
+    Some(codec::Json::Array(a)) => Some(codec::Json::Array(collections::arr_map(a, fn(x) { if settings::text(Some(x), "station") == peek_at { one(x) } else { x } })))
     Some(x) => Some(one(x))
     Option::None => Option::None
   }
@@ -56,19 +56,19 @@ fn peek_said_as(v : Option[mbt_compat::MbtJson], kv : Array[(String, mbt_compat:
 
 ///|
 /// The states compared, by name: what each changes.
-fn peek_cases() -> Array[(String, (String, Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson])] {
-  let station = fn(kv : Array[(String, mbt_compat::MbtJson)]) {
-    fn(topic : String, v : Option[mbt_compat::MbtJson]) { if topic == "station" { peek_said_as(v, kv) } else { v } }
+fn peek_cases() -> Array[(String, (String, Option[codec::Json]) -> Option[codec::Json])] {
+  let station = fn(kv : Array[(String, codec::Json)]) {
+    fn(topic : String, v : Option[codec::Json]) { if topic == "station" { peek_said_as(v, kv) } else { v } }
   }
-  [("as the fixture", fn(_t, v) { v }), ("by a relay", station([("way", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::String("中继")), ("via", mbt_compat::MbtJson::String("relay"))])))])), ("a way chosen", station([("way", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("via", mbt_compat::MbtJson::String("choosing"))])))])), ("coming back", station([("reconnecting", mbt_compat::MbtJson::True)])), ("down", station([("online", mbt_compat::MbtJson::False)])), ("down, updating", station([("online", mbt_compat::MbtJson::False), ("problems", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("updating")), ("text", mbt_compat::MbtJson::String("正在更新，马上回来"))]))]))])), ("no mark", station([("icon", mbt_compat::MbtJson::String("")), ("emoji", mbt_compat::MbtJson::String(""))])), ("an emoji", station([("icon", mbt_compat::MbtJson::String("")), ("emoji", mbt_compat::MbtJson::String("🌳"))])), ("a long name", fn(topic, v) {
+  [("as the fixture", fn(_t, v) { v }), ("by a relay", station([("way", codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("中继")), ("via", codec::Json::String("relay"))])))])), ("a way chosen", station([("way", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("choosing"))])))])), ("coming back", station([("reconnecting", codec::Json::True)])), ("down", station([("online", codec::Json::False)])), ("down, updating", station([("online", codec::Json::False), ("problems", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("updating")), ("text", codec::Json::String("正在更新，马上回来"))]))]))])), ("no mark", station([("icon", codec::Json::String("")), ("emoji", codec::Json::String(""))])), ("an emoji", station([("icon", codec::Json::String("")), ("emoji", codec::Json::String("🌳"))])), ("a long name", fn(topic, v) {
     if topic == "stations" {
-      peek_said_as(v, [("name", mbt_compat::MbtJson::String("Willow 的工作站，放在三楼机房最里面那排的第二台"))])
+      peek_said_as(v, [("name", codec::Json::String("Willow 的工作站，放在三楼机房最里面那排的第二台"))])
     } else {
       v
     }
   }), ("with screens", fn(topic, v) {
     if topic == "screens" {
-      Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("desktop")), ("title", mbt_compat::MbtJson::String("Willow 的屏幕")), ("kind", mbt_compat::MbtJson::String("desktop"))]))]))])))
+      Some(codec::Json::Object(collections::ordered_map_from_array([("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("kind", codec::Json::String("desktop"))]))]))])))
     } else {
       v
     }
@@ -111,7 +111,7 @@ fn peek_rest_on(t : ui::Tester, menu : String) -> Unit {
 /// What the nodes draw: the trigger, `body` in a hover card over it (a tile, padded or not; a finger's tap its own, as
 /// the chat's bar's tag), the pointer resting on it; the fixture's station's states as `change` says; the card's row
 /// `menu` rested on too.
-fn peek_new(change : (String, Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson], body : (view::View) -> Unit, padded? : Bool, menu? : String) -> ui::Tester {
+fn peek_new(change : (String, Option[codec::Json]) -> Option[codec::Json], body : (view::View) -> Unit, padded? : Bool, menu? : String) -> ui::Tester {
   let padded = match padded { Some(__mbt_v) => __mbt_v, None => false }
   let menu = match menu { Some(__mbt_v) => __mbt_v, None => "" }
 
@@ -265,9 +265,9 @@ test "a station's card as nodes, its 屏幕 rested on: its menu beside it, with 
   let faults = []
   let with_browser = (
     "with screens and its browser",
-    fn(topic : String, v : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+    fn(topic : String, v : Option[codec::Json]) -> Option[codec::Json] {
       if topic == "screens" {
-        Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("desktop")), ("title", mbt_compat::MbtJson::String("Willow 的屏幕")), ("kind", mbt_compat::MbtJson::String("desktop"))]))])), ("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::True)])))
+        Some(codec::Json::Object(collections::ordered_map_from_array([("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("kind", codec::Json::String("desktop"))]))])), ("browser", codec::Json::True), ("control", codec::Json::True)])))
       } else {
         v
       }

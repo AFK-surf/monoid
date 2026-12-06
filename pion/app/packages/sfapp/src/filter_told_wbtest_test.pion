@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -195,7 +195,7 @@ test "连接's filter pressed: the list as it was till the connects for it come,
               { let __mbt_aa_14 = settings::connects_mine.v; let __mbt_aa_15 = mine; let __mbt_aa_16 : String = "\{at}: the page reads it at rest"; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at filter_told_wbtest.mbt:180" + ": " + __mbt_aa_16) } }
               { let __mbt_aa_17 = t.find("星火助手") is Some(_); let __mbt_aa_18 : String = "\{at}: its connects at rest"; if !(__mbt_aa_17) { panic("assertion failed at filter_told_wbtest.mbt:181: " + __mbt_aa_18) } }
               // (all of them: asked again where the client let them go as 我的 came, else held still)
-              let (asked, let_go) = asked_held(({ let __mbt_sl_19 = heard; collections::array_slice_clamp(__mbt_sl_19, asked_from, __mbt_sl_19.length()) }), "connects", ({ let __mbt_pairs_183_85 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("ws1")), ("mine", (if mine { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]; collections::ordered_map_from_array(__mbt_pairs_183_85) }))
+              let (asked, let_go) = asked_held(({ let __mbt_sl_19 = heard; collections::array_slice_clamp(__mbt_sl_19, asked_from, __mbt_sl_19.length()) }), "connects", ({ let __mbt_pairs_183_85 : Array[(String, codec::Json)] = [("scope", codec::Json::String("ws1")), ("mine", (if mine { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_183_85) }))
               { let __mbt_aa_20 = let_go == 0 && (asked == 1 || (!mine && asked == 0)); let __mbt_aa_21 : String = "\{at}: the connects for it asked \{asked}, let go \{let_go}"; if !(__mbt_aa_20) { panic("assertion failed at filter_told_wbtest.mbt:184: " + __mbt_aa_21) } }
               pace.v = 0.0
             } else { { let __mbt_aa_9 = "\{at}: no \{item} in the menu"; panic("abort: fail at filter_told_wbtest.mbt:127: " + __mbt_aa_9) } }

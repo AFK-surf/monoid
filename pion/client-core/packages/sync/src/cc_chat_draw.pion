@@ -9,6 +9,8 @@ import "views"
 
 pub struct DrawReads {
   mut opened : Map[String, Option[store::ChatNamed]]
+  mut opened_cache_id : Int64
+  mut opened_chat_gen : Int64
   mut lineage : Map[String, Option[store::ChatNamed]]
   mut linked : Map[String, Option[store::ChatNamed]]
   mut stations : Map[String, String]
@@ -16,10 +18,10 @@ pub struct DrawReads {
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ stations: Map::new(), opened: Map::new(), lineage: Map::new(), linked: Map::new(), held: Map::new() }
+  DrawReads::{ stations: Map::new(), opened: Map::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: Map::new(), linked: Map::new(), held: Map::new() }
 }
 
-fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, String)], links : Bool) -> Map[String, store::ChatNamed] {
+fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, String)], links : Bool, failed : Option[Array[Bool]] = None) -> Map[String, store::ChatNamed] {
   let prior = if links { self.linked } else { self.opened }
   let next : Map[String, Option[store::ChatNamed]] = Map::new()
   let out : Map[String, store::ChatNamed] = Map::new()
@@ -39,7 +41,10 @@ fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, St
         let k = st + "\u{1}" + id
         next.set(k, read.get(k))
       } }
-      _ => ()
+      sql::SqlResult::Err(_) => match failed {
+        Some(f) => if f.length() > 0 { f[0] = true }
+        None => ()
+      }
     }
   }
   for k in next.keys() {
@@ -50,6 +55,7 @@ fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, St
 }
 
 fn ClientCore::forget_drawn_named_pages(self : ClientCore, prefix : String) -> Map[String, Bool] {
+  self.opened_kept_dirty_prefix(prefix)
   let touched : Map[String, Bool] = Map::new()
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
@@ -57,6 +63,9 @@ fn ClientCore::forget_drawn_named_pages(self : ClientCore, prefix : String) -> M
       for key in facts.keys() {
         if key.starts_with(prefix) {
           facts.remove(key)
+          if physical_equal(facts, page.draw.opened) {
+            page.draw.opened_cache_id = 0L
+          }
           touched.set(page_key, true)
         }
       }
@@ -155,6 +164,9 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
         let hit = facts.get(key).unwrap_or(None)
         if changed.contains(asked) || (match hit { Some(v) => changed.contains(v.id); None => false }) {
           facts.remove(key)
+          if physical_equal(facts, page.draw.opened) {
+            page.draw.opened_cache_id = 0L
+          }
           touched.set(page_key, true)
           continue
         }
@@ -173,10 +185,47 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
         match sessions {
           Some(names) if names.contains(asked) => {
             facts.remove(key)
+            if physical_equal(facts, page.draw.opened) {
+              page.draw.opened_cache_id = 0L
+            }
             touched.set(page_key, true)
           }
           _ => ()
         }
+      }
+    }
+  }
+  for okey in self.opened_kept.entries.keys() {
+    let entry = match self.opened_kept.entries.get(okey) { Some(e) => e; None => continue }
+    if entry.dirty { continue }
+    for key in entry.dep_targets.keys() {
+      if !key.starts_with(prefix) { continue }
+      let asked = key.slice(prefix.length(), key.length())
+      let hit = entry.dep_targets.get(key).unwrap_or(None)
+      if changed.contains(asked) || (match hit { Some(v) => changed.contains(v.id); None => false }) {
+        entry.dirty = true
+        break
+      }
+      match hit { Some(v) if !v.archived && v.id == asked => continue; _ => () }
+      if sessions.is_none() {
+        let names : Map[String, Bool] = Map::new()
+        match self.db.all("SELECT c.session FROM json_each(?1) k CROSS JOIN chat c WHERE c.station=?2 AND c.archived IN (0,1) AND c.id=k.value", params=[kj_str(base_codec::json_stringify(base_codec::json_arr(params))), kj_str(st)]) {
+          sql::SqlResult::Ok(rows) => {
+            for row in rows { match sql::col_opt_text(row, 0) { Some(v) => names.set(v,true); None => () } }
+            sessions = Some(names)
+          }
+          sql::SqlResult::Err(_) => {
+            self.opened_kept_dirty_prefix(prefix)
+            return touched
+          }
+        }
+      }
+      match sessions {
+        Some(names) if names.contains(asked) => {
+          entry.dirty = true
+          break
+        }
+        _ => ()
       }
     }
   }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -17,10 +17,10 @@ import "view"
 ///|
 /// The made-up station's cards (fixture_link_preview, fixture_file_peek) with their pictures' calls kept in `asked`, to
 /// be answered when the test says (peek_pictures_answer), as the core answers them from outside.
-fn peek_pictures_source(asked : Array[(String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]) -> sfbase::Source {
+fn peek_pictures_source(asked : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]) -> sfbase::Source {
   let made = sfbase::made_source()
   { let __mbt_su_b_1 : sfbase::Source = made; sfbase::Source::{ topic_read: fn(name, params) {
-    let p = Some(mbt_compat::MbtJson::Object(params))
+    let p = Some(codec::Json::Object(params))
     match name {
       "linkPreview" => sfbase::Topic::{ value: Some(sffixture::fixture_link_preview(settings::text(p, "url"))), error: Option::None, version: 1 }
       "filePeek" => sfbase::Topic::{ value: Some(sffixture::fixture_file_peek(settings::text(p, "path"))), error: Option::None, version: 1 }
@@ -31,11 +31,11 @@ fn peek_pictures_source(asked : Array[(String, mbt_compat::MbtJson, (Result[(mbt
 
 ///|
 /// What was asked of the pictures, answered now as the made-up core has them.
-fn peek_pictures_answer(asked : Array[(String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]) -> Unit {
+fn peek_pictures_answer(asked : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]) -> Unit {
   let now = asked.copy()
   asked.clear()
   for a in now {
-    (a.2)(sffixture::fixture_peek_picture(a.0, a.1).unwrap_or(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unknown_call")), ("message", mbt_compat::MbtJson::String(""))])))))
+    (a.2)(sffixture::fixture_peek_picture(a.0, a.1).unwrap_or(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unknown_call")), ("message", codec::Json::String(""))])))))
   }
   ui::came_from_outside()
 }
@@ -69,7 +69,7 @@ fn peek_pictures_tester(w : Double, card : (view::View) -> Unit) -> ui::Tester {
 /// The pointer rested on the link, frame by frame till its card has opened and come to rest, the pictures answered
 /// after frame `answer_at`: in each frame, where the words `title` are laid out (None: not shown) and the sizes of the
 /// images built.
-fn peek_pictures_frames(t : ui::Tester, asked : Array[(String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)], title : String, answer_at : Int) -> Array[(Option[(Double, Double, Double, Double)], Array[(Double, Double)])] {
+fn peek_pictures_frames(t : ui::Tester, asked : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)], title : String, answer_at : Int) -> Array[(Option[(Double, Double, Double, Double)], Array[(Double, Double)])] {
   t.draw()
   let (x, y, w, h) = t.get(view::Role::Button, label="截图").rect
   t.move_to(x + w / 2.0, y + h / 2.0)
@@ -213,10 +213,10 @@ test "what a card shows waits for the pictures its value names: not here while o
   // (another picture named, by another token: asked anew)
   let other = collections::opt_map(page, fn(v) {
     match v {
-      mbt_compat::MbtJson::Object(m) => {
+      codec::Json::Object(m) => {
         let o = m.copy()
-        o.set("image", mbt_compat::MbtJson::String("fix-image-2"))
-        mbt_compat::MbtJson::Object(o)
+        o.set("image", codec::Json::String("fix-image-2"))
+        codec::Json::Object(o)
       }
       _ => v
     }
@@ -234,7 +234,7 @@ test "a card's picture the core has none of shows the card without it, asked onc
   let asked = []
   let src = peek_pictures_source(asked)
   // (a token the made-up core has no bytes of: its error)
-  let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("page")), ("url", mbt_compat::MbtJson::String("https://example.com/gone")), ("title", mbt_compat::MbtJson::String("没有图")), ("image", mbt_compat::MbtJson::String("fix-gone"))]))
+  let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("page")), ("url", codec::Json::String("https://example.com/gone")), ("title", codec::Json::String("没有图")), ("image", codec::Json::String("fix-gone"))]))
   let src = { let __mbt_su_b_42 : sfbase::Source = src; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "linkPreview" {
       sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }

@@ -2,7 +2,6 @@ import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -482,7 +481,7 @@ fn video_in_chat(duration? : Double, still? : Bool) -> ui::Tester {
       v.grow(.Is(1.0), loc="src/sfapp/preview_wbtest.mbt:469:9-469:24@stillfail") |> ignore
       v.box(fn(col) {
         col.over(.Is(true), loc="src/sfapp/preview_wbtest.mbt:471:11-471:29@stillfail").width(.Is(Some(300.0)), loc="src/sfapp/preview_wbtest.mbt:471:11-471:52@stillfail") |> ignore
-        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() { [a] }, false)
+        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
       }, loc="src/sfapp/preview_wbtest.mbt:470:9-473:11@stillfail")
       |> ignore
       sfbase::viewer_node(v, src, fn() { v.window() })
@@ -751,7 +750,7 @@ fn named_tester(path : String) -> ui::Tester {
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/preview_wbtest.mbt:743:11-743:88@stillfail")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
-  sfbase::open_preview("ws1/st1", "s-c1", sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sfbase::base_name(path))), ("path", mbt_compat::MbtJson::String(path))]))), named=true)
+  sfbase::open_preview("ws1/st1", "s-c1", sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sfbase::base_name(path))), ("path", codec::Json::String(path))]))), named=true)
   t.frame()
   t.run_for(ui::move_most_ms)
   t
@@ -815,7 +814,7 @@ test "a file a message names opened again: what the device kept of it shown at o
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/preview_wbtest.mbt:807:11-807:88@stillfail")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
-  let file = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sfbase::base_name(path))), ("path", mbt_compat::MbtJson::String(path))])))
+  let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sfbase::base_name(path))), ("path", codec::Json::String(path))])))
   sfbase::open_preview("ws1/st1", "s-c1", file, named=true)
   t.frame()
   t.run_for(ui::move_most_ms)
@@ -843,7 +842,7 @@ test "a named csv file reopened after changing on the station replaces the cache
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/preview_wbtest.mbt:831:11-831:88@stillfail")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
-  let file = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sfbase::base_name(path))), ("path", mbt_compat::MbtJson::String(path))])))
+  let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sfbase::base_name(path))), ("path", codec::Json::String(path))])))
   sfbase::open_preview("ws1/st1", "s-c1", file, named=true)
   t.frame()
   t.run_for(ui::move_most_ms)
@@ -884,7 +883,7 @@ test "a named markdown file reopened after changing on the station replaces the 
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/preview_wbtest.mbt:866:11-866:88@stillfail")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
-  let file = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sfbase::base_name(path))), ("path", mbt_compat::MbtJson::String(path))])))
+  let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sfbase::base_name(path))), ("path", codec::Json::String(path))])))
   sfbase::open_preview("ws1/st1", "s-c1", file, named=true)
   t.frame()
   t.run_for(ui::move_most_ms)
@@ -1356,7 +1355,7 @@ fn chat_file_tester(src : sfbase::Source, a : sfbase::Attachment) -> ui::Tester 
     let tips = sf::TipLayer::new(fn() { Some(root) })
     root.box(fn(col) {
       col.width(.Is(Some(300.0)), loc="src/sfapp/preview_wbtest.mbt:1285:9-1285:35@stillfail") |> ignore
-      sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() { [a] }, false)
+      sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
     }, loc="src/sfapp/preview_wbtest.mbt:1284:7-1287:9@stillfail")
     |> ignore
   }, w=390.0, h=844.0, loc="src/sfapp/preview_wbtest.mbt:1279:3-1292:4@stillfail")

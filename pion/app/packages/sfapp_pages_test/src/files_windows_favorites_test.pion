@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 import "sfpages"
 
@@ -27,7 +27,7 @@ test "a backslash at the end of a Unix folder's name keeps favorites distinct" {
 
 ///|
 test "a Unix folder's title keeps a trailing backslash" {
-  let st = sfbase::dv_station(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("overview", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("drive", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("anywhere", mbt_compat::MbtJson::True), ("home", mbt_compat::MbtJson::String("/Users/lin"))])))])))])))
+  let st = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("overview", codec::Json::Object(collections::ordered_map_from_array([("drive", codec::Json::Object(collections::ordered_map_from_array([("anywhere", codec::Json::True), ("home", codec::Json::String("/Users/lin"))])))])))])))
   let at : sfbase::DriveAt = sfbase::DriveAt::{ station: "ws1/st1", root: Some("/Users/lin/project\\"), path: "" }
   { let __mbt_aa_10 = sfpages::folder_name(st, at); let __mbt_aa_11 = "project\\"; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at files_windows_favorites_test.mbt:27") } }
 }

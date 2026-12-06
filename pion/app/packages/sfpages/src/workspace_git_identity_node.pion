@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "settings"
 import "sf"
 import "signals"
@@ -122,17 +122,17 @@ fn workspace_git_identity_summary(git_name : String, git_email : String, outdate
 /// Single "我的 Git 提交署名" item on the workspace's Settings page (`workspace_node`): shows the
 /// signed-in person's own `user.name` / `user.email` for this workspace, warns which older stations
 /// in this workspace need updating (404), and surfaces any sync/refresh error with a Retry button.
-fn workspace_git_identity_node(b : view::View, core : settings::Core, ws : () -> String, ways : () -> Option[mbt_compat::MbtJson], editable? : () -> Bool) -> Unit {
+fn workspace_git_identity_node(b : view::View, core : settings::Core, ws : () -> String, ways : () -> Option[codec::Json], editable? : () -> Bool) -> Unit {
   let editable = match editable { Some(__mbt_v) => __mbt_v, None => fn() { true } }
 
-  let my_git = fn() -> Option[mbt_compat::MbtJson] { settings::field(ways(), "gitIdentity") }
+  let my_git = fn() -> Option[codec::Json] { settings::field(ways(), "gitIdentity") }
   let git_name = fn() { git_identity_trim(settings::text(my_git(), "gitName")) }
   let git_email = fn() { git_identity_trim(settings::text(my_git(), "gitEmail")) }
   let outdated = fn() -> Array[String] {
     let out : Array[String] = []
     for item in settings::items(my_git(), "outdated") {
       match item {
-        mbt_compat::MbtJson::String(s) if s != "" => out.push(s)
+        codec::Json::String(s) if s != "" => out.push(s)
         _ => ()
       }
     }
@@ -233,7 +233,7 @@ fn open_workspace_git_identity_dialog(core : settings::Core, workspace_id : Stri
       }
       err_msg.set("")
       saving.set(true)
-      let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(workspace_id)), ("gitName", settings::str(gn)), ("gitEmail", settings::str(ge))]
+      let params : Array[(String, codec::Json)] = [("workspace", settings::str(workspace_id)), ("gitName", settings::str(gn)), ("gitEmail", settings::str(ge))]
       (core.call)("gitIdentity.setMine", settings::obj(params), fn(res) {
         saving.set(false)
         match res {

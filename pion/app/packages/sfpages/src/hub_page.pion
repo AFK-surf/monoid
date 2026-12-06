@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "signals"
 
@@ -25,7 +26,7 @@ pub fn hub_mark_node(parent : view::View, size : Double, online : () -> Bool) ->
 ///|
 /// The Hub's state at the end of its title line, as a station's is (`station_side_state_node`): up, how many of the
 /// workspace's stations it reaches and the green dot; on its way back, the spinner and its words; else the grey ring.
-pub fn hub_state_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJson]) -> Unit {
+pub fn hub_state_node(parent : view::View, hub : () -> Option[codec::Json]) -> Unit {
   parent.pick(fn() {
     if settings::flag(hub(), "online") {
       0
@@ -60,14 +61,14 @@ pub fn hub_state_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJso
   })
 }
 
-fn hub_routed(hub : Option[mbt_compat::MbtJson]) -> Int {
+fn hub_routed(hub : Option[codec::Json]) -> Int {
   settings::number(hub, "routedStations").to_int()
 }
 
 ///|
 /// The Hub link's round trip and its signal icon, flush right, never cut (a figure of a few characters); its bones
 /// while up and not sampled yet, nothing while it is not up.
-pub fn hub_net_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJson]) -> Unit {
+pub fn hub_net_node(parent : view::View, hub : () -> Option[codec::Json]) -> Unit {
   let rtt = fn() { settings::field(settings::field(hub(), "net"), "rtt") }
   let level = fn() { settings::text(rtt(), "level") }
   let off = fn() { (match level() { "amber" | "red" => true, _ => false }) }
@@ -88,7 +89,7 @@ pub fn hub_net_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJson]
       if words == "" { Option::None } else { Some(view::said(.Image, label=words)) }
     }))
     |> ignore
-    x.pick(fn() { rtt() is Some(mbt_compat::MbtJson::Object(_)) }, at_once=true, fn(w, known) {
+    x.pick(fn() { rtt() is Some(codec::Json::Object(_)) }, at_once=true, fn(w, known) {
       if known {
         sf::words_node(w, fn() { settings::text(rtt(), "text") }, fn() { if off() { settings::level_figure_style(level(), sl_meta_fig) } else { sl_meta_muted } })
         .shrink(.Is(0.0))
@@ -103,7 +104,7 @@ pub fn hub_net_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJson]
 
 ///|
 /// The Hub's second line: where it is (cut where it must be), its round trip flush right (`hub_net_node`).
-pub fn hub_line_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJson], side? : Bool) -> Unit {
+pub fn hub_line_node(parent : view::View, hub : () -> Option[codec::Json], side? : Bool) -> Unit {
   let side = match side { Some(b) => b, None => false }
   parent.row(.Is(true)).width_share(.Is(1.0)).gap(.Is(ui::Space::S2.px())).lines_up(.Is(Some(.Middle))) |> ignore
   let host = fn() { settings::text(hub(), "host") }
@@ -124,7 +125,7 @@ pub fn hub_line_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJson
 ///|
 /// The Hub's row on the stations' list, a card of its own above the stations, two lines as theirs: its mark, its name
 /// and its state; where it is and its round trip. Pressed, its page.
-pub fn hub_row_node(b : view::View, hub : () -> Option[mbt_compat::MbtJson], press : () -> Unit) -> Unit {
+pub fn hub_row_node(b : view::View, hub : () -> Option[codec::Json], press : () -> Unit) -> Unit {
   let online = fn() { settings::flag(hub(), "online") }
   b.grow(.Is(1.0)) |> ignore
   sf::card_piece_node(b, fn() { sf::CardPiece::CardWhole }, wide_group=true, wide_group_ends_pad=true, fn(card) {
@@ -167,7 +168,7 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
   let read = fn() { settings::hub_of(core, here().workspace) }
   let hub = fn() {
     match read().value {
-      h if (match h { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => h
+      h if (match h { Some(codec::Json::Object(_)) => true, _ => false }) => h
       _ => Option::None
     }
   }
@@ -178,10 +179,10 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
   let stations = signals::computed(fn(_) {
     match settings::stations_of(core, here()).value {
       // (those the Hub reaches now alone, by their addresses: a station up on its own way is no Hub's)
-      Some(mbt_compat::MbtJson::Array(a)) => {
+      Some(codec::Json::Array(a)) => {
         let routed = collections::arr_map(settings::items(hub(), "routedStationIds"), fn(x) {
           match x {
-            mbt_compat::MbtJson::String(s) => s
+            codec::Json::String(s) => s
             _ => ""
           }
         })
@@ -191,13 +192,13 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
     }
   })
   let connects = signals::computed(fn(_) {
-    let read = (core.topic)("connects", ({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("mine", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(pairs) })).get()
+    let read = (core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get()
     collections::arr_filter(settings::items(read.value, "items"), fn(it) { settings::flag(Some(it), "hubHosted") || settings::text(Some(it), "station") == "hub" })
   })
   sf::page_node(v, hub_title, fn() {
     match read().value {
       Option::None => ["waiting"]
-      Some(mbt_compat::MbtJson::Object(_)) => {
+      Some(codec::Json::Object(_)) => {
         let out = ["net"]
         if !stations.get().is_empty() {
           out.push("stations")
@@ -220,7 +221,7 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
       "net" =>
       sf::group_node(b, fn(g) {
         sf::block_node(g, fn(k) {
-          k.pick(fn() { settings::field(hub(), "net") is Some(mbt_compat::MbtJson::Object(_)) }, at_once=true, fn(x, up) {
+          k.pick(fn() { settings::field(hub(), "net") is Some(codec::Json::Object(_)) }, at_once=true, fn(x, up) {
             if up {
               settings::station_net_line_node(x, fn() { settings::field(hub(), "net") }, look=settings::NetLook::Page)
             } else {
@@ -258,7 +259,7 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
 ///|
 /// The Hub page's head, as a station's page's (`station_head_node`): its mark, its name, where it is, and its state
 /// with its dot or spinner before its words: 在线 · 经 Hub 连接 3 台 station, 在线, 正在重新连接, 未连接.
-fn hub_head_node(h : view::View, hub : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn hub_head_node(h : view::View, hub : () -> Option[codec::Json]) -> Unit {
   let kind = fn() {
     if settings::flag(hub(), "online") {
       0

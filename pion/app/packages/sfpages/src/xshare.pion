@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -39,7 +39,7 @@ fn xsharing_reset() -> Unit {
 ///|
 /// Ticked as the chat is shared now (its `share`, the chat's `xshare`), once it is read (once only: what is ticked
 /// afterwards is the viewer's).
-fn xsharing_read(share : Option[mbt_compat::MbtJson]) -> Unit {
+fn xsharing_read(share : Option[codec::Json]) -> Unit {
   if xsharing.read.untracked() {
     return
   }
@@ -96,23 +96,23 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
   let ticked = xsharing.ticked.untracked()
   let to = collections::arr_filter(collections::arr_map(settings::items(share, "places"), fn(p) { settings::text(Some(p), "workspace") }), fn(ws) { ticked.contains(ws) })
   let session = settings::text(share, "session")
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(session)), ("to", mbt_compat::MbtJson::Array(collections::arr_map(to, fn(x) { mbt_compat::MbtJson::String(x) }))), ("write", (if xsharing.write.untracked() { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(session)), ("to", codec::Json::Array(collections::arr_map(to, fn(x) { codec::Json::String(x) }))), ("write", (if xsharing.write.untracked() { codec::Json::True } else { codec::Json::False }))])
   match thread {
-    Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
+    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
     Option::None => ()
   }
   let link = sfbase::chat_link(r.station, r.session)
   if to.length() > 0 && link != "" {
     sfbase::copy_chat_link(r.title, link)
   }
-  sfbase::act(src, sf::t("web-pages.chat.xshare.verb"), xshare_key(r.station, session), "chat.xshare", mbt_compat::MbtJson::Object(p))
+  sfbase::act(src, sf::t("web-pages.chat.xshare.verb"), xshare_key(r.station, session), "chat.xshare", codec::Json::Object(p))
 }
 
 ///|
 /// The workspaces the chat's sharing (`share`, as it is now) lists, each a row with its box, in node `v` (the panel's
 /// body's); 允许它们的 agent 发言 (off while none is ticked: the switch's note says so). Ticked as it is shared once that
 /// is read, as it comes.
-fn xshare_body(v : view::View, share : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn xshare_body(v : view::View, share : () -> Option[codec::Json]) -> Unit {
   v.reacts(share, xsharing_read)
   v.box(fn(list) {
     sf::style_node(list, fn() { xshare_list }, loc="src/sfpages/xshare.mbt:131:5-131:47@stillfail")

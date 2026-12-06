@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -28,18 +28,18 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
   // (the words looked for and how many are asked: the page's own, as the old view's were while it was on the stack)
   let q : signals::Signal[String] = signals::signal("")
   let limit : signals::Signal[Int] = signals::signal(archive_page_size)
-  let asked = fn() -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(here().workspace))])
+  let asked = fn() -> collections::OrderedMap[String, codec::Json] {
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(here().workspace))])
     if q.get() != "" {
-      p.set("q", mbt_compat::MbtJson::String(q.get()))
+      p.set("q", codec::Json::String(q.get()))
     }
-    p.set("limit", mbt_compat::MbtJson::Number(limit.get().to_double(), Option::None))
+    p.set("limit", codec::Json::Number(limit.get().to_double(), Option::None))
     p
   }
   let read = fn() { (core.topic)("archive", asked()).get() }
   // (what the core last answered: shown while what is asked now (other words, a page more) has not come)
   // (the core's value, a new JSON each time it changes: told by its object)
-  let last : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal_by(Option::None, same=fn(a, b) { physical_equal(a, b) })
+  let last : signals::Signal[Option[codec::Json]] = signals::signal_by(Option::None, same=fn(a, b) { physical_equal(a, b) })
   v.reacts(read, fn(r) {
     { let __mbt_scrut_1 = (r.value); match __mbt_scrut_1 {
       Option::Some(_) => { let now = __mbt_scrut_1; last.set(now) }
@@ -96,7 +96,7 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
         was.v
       }, wide_in=0.0, loc="src/sfpages/archive_node.mbt:94:7-100:22@stillfail")
     } else {
-      let was : signals::Ref[mbt_compat::MbtJson] = signals::ref_new(mbt_compat::MbtJson::Null)
+      let was : signals::Ref[codec::Json] = signals::ref_new(codec::Json::Null)
       let row = signals::computed(fn(_) {
         match listed.get(key()) {
           Option::Some((_, ArchiveRow(i))) => was.v = i
@@ -160,14 +160,14 @@ fn archive_entry_same(a : (String, ArchivePart), b : (String, ArchivePart)) -> B
 #derive(Eq)
 enum ArchivePart {
   ArchiveDay(String)
-  ArchiveRow(mbt_compat::MbtJson)
+  ArchiveRow(codec::Json)
 }
 
 ///|
 /// Whether the archive's note says it still waits for a station (failing_of's, the settings' parts).
-fn note_waits(note : Option[mbt_compat::MbtJson]) -> Bool {
+fn note_waits(note : Option[codec::Json]) -> Bool {
   match note {
-    Some(mbt_compat::MbtJson::Object(_)) => settings::flag(note, "reading") || settings::failing_of(note).length() > 0
+    Some(codec::Json::Object(_)) => settings::flag(note, "reading") || settings::failing_of(note).length() > 0
     _ => false
   }
 }
@@ -200,7 +200,7 @@ fn archive_search_node(parent : view::View, q : signals::Signal[String], asked_a
 /// rows' one column (read out as how it was archived, `how`, its tip in `tips` where there are tips), then 恢复 and 删除
 /// (one under way: turning; one that failed: why, by its mark); its last message the line under it. Pressed, its chat
 /// (read there, restored from its composer).
-fn archive_row_node(r : view::View, core : settings::Core, it : () -> mbt_compat::MbtJson, tips? : sf::TipLayer) -> Unit {
+fn archive_row_node(r : view::View, core : settings::Core, it : () -> codec::Json, tips? : sf::TipLayer) -> Unit {
   let v = fn() { Some(it()) }
   let station = fn() { settings::text(v(), "station") }
   let session = fn() { settings::text(v(), "session") }
@@ -328,21 +328,21 @@ fn archive_key_look(k : view::View, last : () -> Bool) -> () -> Double {
 
 ///|
 /// Put back in the list (`chat.archive` with archived false), said once done.
-fn archive_restore_from(core : settings::Core, v : Option[mbt_compat::MbtJson]) -> Unit {
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(settings::text(v, "station"))), ("session", mbt_compat::MbtJson::String(settings::text(v, "session"))), ("archived", mbt_compat::MbtJson::False)])
+fn archive_restore_from(core : settings::Core, v : Option[codec::Json]) -> Unit {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("session", codec::Json::String(settings::text(v, "session"))), ("archived", codec::Json::False)])
   match settings::field(v, "thread") {
-    Option::Some(n) if (match n { mbt_compat::MbtJson::Number(_, _) => true, _ => false }) => p.set("thread", n)
+    Option::Some(n) if (match n { codec::Json::Number(_, _) => true, _ => false }) => p.set("thread", n)
     _ => ()
   }
-  settings::act(core, sf::t("android-misc.archive.restoreWhat"), "chat.archive", mbt_compat::MbtJson::Object(p), done=sf::t("android-misc.archive.restored"))
+  settings::act(core, sf::t("android-misc.archive.restoreWhat"), "chat.archive", codec::Json::Object(p), done=sf::t("android-misc.archive.restored"))
 }
 
 ///|
 /// Deleted for good, once said so.
-fn archive_delete_from(core : settings::Core, v : Option[mbt_compat::MbtJson]) -> Unit {
+fn archive_delete_from(core : settings::Core, v : Option[codec::Json]) -> Unit {
   let title = settings::text(v, "title")
   sf::confirm(sf::t("android-misc.archive.deleteTitle"), sf::t("android-misc.archive.deleteText"), sf::t("common.delete"), danger=true, facts=[(sf::t("common.confirmFact.chat"), title)], fn() {
-    settings::act(core, sf::t("android-misc.archive.deleteWhat"), "session.delete", mbt_compat::MbtJson::Object(({ let __mbt_pairs_425_22 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(settings::text(v, "station"))), ("key", mbt_compat::MbtJson::String(settings::text(v, "session")))]; collections::ordered_map_from_array(__mbt_pairs_425_22) })), done=sf::t("android-misc.archive.deleted"))
+    settings::act(core, sf::t("android-misc.archive.deleteWhat"), "session.delete", codec::Json::Object(({ let __mbt_pairs_425_22 : Array[(String, codec::Json)] = [("station", codec::Json::String(settings::text(v, "station"))), ("key", codec::Json::String(settings::text(v, "session")))]; collections::ordered_map_from_array(__mbt_pairs_425_22) })), done=sf::t("android-misc.archive.deleted"))
   })
 }
 
@@ -353,7 +353,7 @@ fn archive_sample_node(s : view::View, core : settings::Core) -> Unit {
   sf::day_heading_node(s, fn() { sf::sample_words(2) }, wide_in=0.0, loc="src/sfpages/archive_node.mbt:436:3-436:69@stillfail")
   let rows = [(7, 4), (10, 5), (6, 4), (12, 6), (8, 4), (9, 5), (5, 4)]
   for i, n in rows {
-    let it : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("sample")), ("session", mbt_compat::MbtJson::String("sample" + i.to_string())), ("title", mbt_compat::MbtJson::String(sf::sample_words(n.0))), ("place", mbt_compat::MbtJson::String(sf::sample_words(n.1))), ("clock", mbt_compat::MbtJson::String(sf::sample_words(3)))]))
+    let it : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("session", codec::Json::String("sample" + i.to_string())), ("title", codec::Json::String(sf::sample_words(n.0))), ("place", codec::Json::String(sf::sample_words(n.1))), ("clock", codec::Json::String(sf::sample_words(3)))]))
     archive_row_node(s, core.quiet(), fn() { it })
   }
 }

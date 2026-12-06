@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sfapp"
 import "sfbase"
@@ -24,20 +24,20 @@ fn own_agent_card(name : String) -> ui::Tester {
     match (topic, got.value) {
       ("chat", Some(.Object(m))) => {
         let o = m.copy()
-        o.set("agents", mbt_compat::MbtJson::Array(collections::arr_map(settings::items(got.value, "agents"), fn(a) {
-          guard a is mbt_compat::MbtJson::Object(am) && collections::ordered_map_get_mapkey(am, "account") is Some(mbt_compat::MbtJson::Object(acc)) && collections::ordered_map_get_mapkey(acc, "quota") is Some(mbt_compat::MbtJson::Object(q)) else {
+        o.set("agents", codec::Json::Array(collections::arr_map(settings::items(got.value, "agents"), fn(a) {
+          guard a is codec::Json::Object(am) && collections::ordered_map_get_mapkey(am, "account") is Some(codec::Json::Object(acc)) && collections::ordered_map_get_mapkey(acc, "quota") is Some(codec::Json::Object(q)) else {
             return a
           }
           let quota = q.copy()
-          quota.set("windows", mbt_compat::MbtJson::Array(collections::arr_concat(settings::items(Some(mbt_compat::MbtJson::Object(q)), "windows"), [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("每周 · Fable")), ("mark", mbt_compat::MbtJson::String("Fable")), ("scope", mbt_compat::MbtJson::String("Fable")), ("left", mbt_compat::MbtJson::Number(Double::from_bits(0x4047000000000000UL.reinterpret_as_int64()), Option::None)), ("level", mbt_compat::MbtJson::String("ok")), ("refills", mbt_compat::MbtJson::String("2 天 4 小时后刷新"))]))])))
+          quota.set("windows", codec::Json::Array(collections::arr_concat(settings::items(Some(codec::Json::Object(q)), "windows"), [codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周 · Fable")), ("mark", codec::Json::String("Fable")), ("scope", codec::Json::String("Fable")), ("left", codec::Json::Number(Double::from_bits(0x4047000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("refills", codec::Json::String("2 天 4 小时后刷新"))]))])))
           let account = acc.copy()
-          account.set("name", mbt_compat::MbtJson::String(name))
-          account.set("quota", mbt_compat::MbtJson::Object(quota))
+          account.set("name", codec::Json::String(name))
+          account.set("quota", codec::Json::Object(quota))
           let agent = am.copy()
-          agent.set("account", mbt_compat::MbtJson::Object(account))
-          mbt_compat::MbtJson::Object(agent)
+          agent.set("account", codec::Json::Object(account))
+          codec::Json::Object(agent)
         })))
-        { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+        { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
       }
       _ => got
     }

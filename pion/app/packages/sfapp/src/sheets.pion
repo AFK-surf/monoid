@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -119,8 +119,8 @@ fn open_rename(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
 ///|
 /// Whether any of the figures that say most is known (agent_tiles): none (a station from before tells none of an agent
 /// at rest), no figures, its context's entry a row instead.
-fn agent_tiles_known(card : Option[mbt_compat::MbtJson]) -> Bool {
-  settings::text(card, "cost") != "" || settings::field(card, "cache") is Some(mbt_compat::MbtJson::Object(_)) || settings::field(card, "context") is Some(mbt_compat::MbtJson::Object(_))
+fn agent_tiles_known(card : Option[codec::Json]) -> Bool {
+  settings::text(card, "cost") != "" || settings::field(card, "cache") is Some(codec::Json::Object(_)) || settings::field(card, "context") is Some(codec::Json::Object(_))
 }
 
 ///|
@@ -261,7 +261,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     // its agents, each a flat row: its mark, its name, how it is and its allowance, a tap to its card
     // (kept by their session's key once, each row reading its own, told only as that one changes: an agent come or
     // gone makes or lets go its row alone)
-    let agent_key = fn(a : mbt_compat::MbtJson) { settings::text(settings::field(Some(a), "session"), "key") }
+    let agent_key = fn(a : codec::Json) { settings::text(settings::field(Some(a), "session"), "key") }
     col.show(fn() { agents().length() > 0 }, fn(p) {
       info_agent_section_node(p, fn(k) {
         let by_key = k.keyed_by(agents, agent_key)
@@ -449,7 +449,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
 ///|
 /// What the chat's line of facts says (chat_info_body's): where it is from, who started it and when, how many take part,
 /// when it was last written in; what there is of them, `·` between.
-fn info_facts_said(chat : Option[mbt_compat::MbtJson], view : Option[sfbase::ChatView]) -> String {
+fn info_facts_said(chat : Option[codec::Json], view : Option[sfbase::ChatView]) -> String {
   let thread = settings::field(chat, "thread")
   let facts : Array[String] = []
   // (where it came from, as every screen's info reads it: sfpages' chat_through)
@@ -595,7 +595,7 @@ fn info_more_row_node(k : view::View, icon : String, words : () -> String, end :
 /// A pull request linked in the chat, its row in the card in `k`: its mark, its title cut to the line, its number at
 /// the line's end; tapped, it opens in the browser (the panel closed for it); held or right clicked, its menu (在对话中查看,
 /// its link copied); pointed at, its card (sfpages things.mbt), at the info's left.
-fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[codec::Json], close : () -> Unit) -> Unit {
   // (what it says as the chat has it now: a pull request merged, its title told, while the panel shows)
   let title = fn() { sfpages::pull_title(pull()) }
   let url = fn() { settings::text(pull(), "url") }
@@ -634,7 +634,7 @@ fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef,
 /// its mark (as tall as its two lines: in the card's corners as far from its top as from its foot), its name, how it is
 /// and for how long, and its allowance under them, each a line of its own (beside its name the allowance took the
 /// name's room, or left the row where it had not the room: the allowance gone), its chevron. Pressed, `press`.
-fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[mbt_compat::MbtJson], press : () -> Unit, flat? : Bool) -> Unit {
+fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[codec::Json], press : () -> Unit, flat? : Bool) -> Unit {
   let flat = match flat { Some(__mbt_v) => __mbt_v, None => false }
 
   let s = fn() { settings::field(a(), "session") }
@@ -689,7 +689,7 @@ fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[mb
 ///|
 /// An account's allowance (allowance_line's, as a node) in `v`, `quota` as it is now: its chips on a line of its own
 /// under what names it, 4 under it; nothing where it says none.
-fn allowance_node(v : view::View, quota : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn allowance_node(v : view::View, quota : () -> Option[codec::Json]) -> Unit {
   v.show(fn() { sfbase::has_quota(quota()) }, fn(b) {
     sf::style_node(b, fn() { allowance_box }, loc="src/sfapp/sheets.mbt:764:5-764:46@stillfail")
     sfbase::quota_chips_node(b, quota)
@@ -796,7 +796,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
   let agent = signals::computed(fn(_) { sfbase::agent_json(chat(), key) }, loc="src/sfapp/sheets.mbt:874:15-874:67@stillfail")
   let a = fn() { agent.get() }
   let s = fn() { settings::field(a(), "session") }
-  let card = fn() { src.topic("agentCard", ({ let __mbt_pairs_877_44 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station)), ("key", mbt_compat::MbtJson::String(key))]; collections::ordered_map_from_array(__mbt_pairs_877_44) })).get().value }
+  let card = fn() { src.topic("agentCard", ({ let __mbt_pairs_877_44 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_877_44) })).get().value }
   let entry = context_entry_node(v, src, r, key, s, close)
   // (one column, its parts as close as they are laid out: not the panel's own gap between them)
   v.box(fn(col) {
@@ -848,7 +848,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         Option::None => []
       }
     }
-    let context_row = fn() { entry() is Some(_) && !(settings::field(card(), "context") is Some(mbt_compat::MbtJson::Object(_))) }
+    let context_row = fn() { entry() is Some(_) && !(settings::field(card(), "context") is Some(codec::Json::Object(_))) }
     let jobs_row = fn() { settings::items(a(), "jobs").length() > 0 || settings::flag(a(), "hasJobs") }
     // (all its rows' labels in a column as wide as the widest of those it shows, in this language and at this size of
     // words, so the values beside them line up as well)
@@ -870,7 +870,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     }
     let account = fn() {
       match settings::field(a(), "account") {
-        acc if (match acc { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => acc
+        acc if (match acc { Some(codec::Json::Object(_)) => true, _ => false }) => acc
         _ => settings::field(a(), "profile")
       }
     }
@@ -1062,7 +1062,7 @@ fn agent_row_node(p : view::View, label : String, value : () -> String, label_w 
 /// on the sheet's 32pt text axis — Row 1 with its maker's mark on the left and its compact stop pill on the right
 /// (clearing an untitled dialog's close key), Row 2 with its full-width model title (up to 2 lines), Row 3 with its
 /// full-width status line.
-fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json]) -> Unit {
   let s = fn() { settings::field(a(), "session") }
   col.box(fn(head) {
     sf::style_node(head, fn() { agent_title_head }, loc="src/sfapp/sheets.mbt:1206:5-1206:52@stillfail")
@@ -1162,7 +1162,7 @@ fn stop_button_node(v : view::View, src : sfbase::Source, station : String, key 
     sf::style_node(b, fn() { agent_stop.then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, agent_stop_ink)))) }, loc="src/sfapp/sheets.mbt:1317:5-1317:114@stillfail")
     sf::rippled_node(b, fn() {
       if !sfbase::doing(skey) {
-        sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
+        sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
       }
     }, ({ let __mbt_asc_6 : Double = agent_stop_h; __mbt_asc_6 }) / 2.0, fn() { sfbase::tr("android-chat.agent.stop") }, loc="src/sfapp/sheets.mbt:1318:5-1334:6@stillfail")
     b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
@@ -1205,7 +1205,7 @@ fn stop_button_node(v : view::View, src : sfbase::Source, station : String, key 
 ///|
 /// Its latest lines (agent_lines', as a node) in `v`, the core's card as `card` has it now: the things it did, then
 /// what it does now, in the ink; each on one line of 18, cut short where it runs past it (an agent's own words).
-fn agent_lines_node(v : view::View, card : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn agent_lines_node(v : view::View, card : () -> Option[codec::Json]) -> Unit {
   sf::style_node(v, fn() { agent_lines }, loc="src/sfapp/sheets.mbt:1376:3-1376:42@stillfail")
   // (its lines made with it, all at once: the block comes in whole as the card is read, never its room first and its
   // lines a frame after; each by its place, what it says bound: a line said anew makes nothing again)
@@ -1242,7 +1242,7 @@ fn agent_lines_node(v : view::View, card : () -> Option[mbt_compat::MbtJson]) ->
 /// over them, the core's card as `card` has it now: the library's roomy figures (@sfpages.usage_tiles_node: what it
 /// cost, the cache's hit rate, how full its context is, each its share of the row, as large as fits); its context's
 /// opens what can be done to it when it can be (`entry`: turning while that is under way, its mark where it failed).
-fn card_tiles_node(v : view::View, card : () -> Option[mbt_compat::MbtJson], top : Double, entry : () -> Option[ContextTile]) -> Unit {
+fn card_tiles_node(v : view::View, card : () -> Option[codec::Json], top : Double, entry : () -> Option[ContextTile]) -> Unit {
   let tips = sf::panel_tips_of(v).unwrap_or(sf::window_tips())
   v.pick(at_once=true, fn() { entry() is Some(_) }, fn(t, opens) {
     if opens {
@@ -1295,7 +1295,7 @@ fn station_agents_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       Option::None => ""
     }
   }
-  let agent_key = fn(a : mbt_compat::MbtJson) { settings::text(settings::field(Some(a), "session"), "key") }
+  let agent_key = fn(a : codec::Json) { settings::text(settings::field(Some(a), "session"), "key") }
   v.box(fn(col) {
     sf::style_node(col, fn() { title_row_whole }, loc="src/sfapp/sheets.mbt:1482:5-1482:50@stillfail")
     col.pick(fn() { collections::opt_map(station(), fn(st) { (st.address, st.name, st.emoji, st.icon) }) }, fn(p, said) {
@@ -1401,7 +1401,7 @@ impl collections::MapKey for JobsRow {
 ///|
 /// The rows of services and jobs `jobs` within `scope`: none, words saying so; services, then background jobs, each
 /// group under its label (scoped sheets omit the redundant group title when its note is empty).
-fn jobs_rows(jobs : Array[mbt_compat::MbtJson], scope_ : JobsScope, view? : Option[mbt_compat::MbtJson]) -> Array[JobsRow] {
+fn jobs_rows(jobs : Array[codec::Json], scope_ : JobsScope, view? : Option[codec::Json]) -> Array[JobsRow] {
   let view = match view { Some(__mbt_v) => __mbt_v, None => Option::None }
 
   let out : Array[JobsRow] = []
@@ -1467,7 +1467,7 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
           s.each_of(fn() { rows }, at_once=true, fn(row_at, row) {
             row_at.box(fn(b) {
               sf::style_node(b, fn() { info_fill }, loc="src/sfapp/sheets.mbt:1634:17-1634:54@stillfail")
-              jobs_row_node(b, src, r, row, fn() { Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_1635_72 : Array[(String, mbt_compat::MbtJson)] = [("jobs", mbt_compat::MbtJson::Array(sample))]; collections::ordered_map_from_array(__mbt_pairs_1635_72) }))) }, fn() { }, scope_=scope_)
+              jobs_row_node(b, src, r, row, fn() { Some(codec::Json::Object(({ let __mbt_pairs_1635_72 : Array[(String, codec::Json)] = [("jobs", codec::Json::Array(sample))]; collections::ordered_map_from_array(__mbt_pairs_1635_72) }))) }, fn() { }, scope_=scope_)
             }, loc="src/sfapp/sheets.mbt:1633:15-1636:17@stillfail")
             |> ignore
           }, loc="src/sfapp/sheets.mbt:1632:13-1638:15@stillfail")
@@ -1504,7 +1504,7 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
 ///|
 /// Row `row` of the chat's services and jobs (jobs_node's) in `b`, the core's `chatJobs` as `view` has it now; a job's
 /// row pressed leads where it does (job_press), `close` closing the panel first.
-fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row : JobsRow, view : () -> Option[mbt_compat::MbtJson], close : () -> Unit, scope_? : JobsScope) -> Unit {
+fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row : JobsRow, view : () -> Option[codec::Json], close : () -> Unit, scope_? : JobsScope) -> Unit {
   let scope_ = match scope_ { Some(__mbt_v) => __mbt_v, None => JobsScope::All }
 
   match row {
@@ -1566,7 +1566,7 @@ fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row 
 ///|
 /// Where a job's row leads (job_groups' press): a service up or being started again, its page; else what it said (a
 /// job) or its output (a service), its sheet (open_job); the panel closed (`close`) for it.
-fn job_press(src : sfbase::Source, r : sfbase::ChatRef, j : Option[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn job_press(src : sfbase::Source, r : sfbase::ChatRef, j : Option[codec::Json], close : () -> Unit) -> Unit {
   let id = settings::text(j, "id")
   let tone = settings::text(j, "tone")
   if settings::flag(j, "service") && (tone == "up" || tone == "restart") {
@@ -1584,7 +1584,7 @@ fn job_press(src : sfbase::Source, r : sfbase::ChatRef, j : Option[mbt_compat::M
 /// A job's row (job_row's, as a node: JobInfoRow) in `k`, the job as `job` has it now: its dot on its name's line, what
 /// it is up to under it, its chevron; an over one's name stepped back to the muted grey, not faded (at 55% its words
 /// were 2.3 to 1: mbui ui/contrast.mbt). Pressed, `press`.
-fn job_row_node(k : view::View, job : () -> Option[mbt_compat::MbtJson], press : () -> Unit) -> Unit {
+fn job_row_node(k : view::View, job : () -> Option[codec::Json], press : () -> Unit) -> Unit {
   sf::quiet_row_node(k, fn() { settings::text(job(), "name") }, look=job_row_look, press=press, fn(row) {
     // (its dot and its chevron each down the middle of its name's first line, at the system's size of words)
     row.box(fn(d) {
@@ -2175,9 +2175,9 @@ fn subchat_sheet_item_node(k : view::View, item : () -> Option[sfbase::OpenedCha
 
 ///|
 /// The chat's services and jobs to come while they are read (in their bones): made-up ones, two services and a job.
-fn jobs_sample() -> Array[mbt_compat::MbtJson] {
-  let job = fn(i : Int, service : Bool, n : Int) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("sample" + i.to_string())), ("service", (if service { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("name", mbt_compat::MbtJson::String(sf::sample_words(n))), ("tone", mbt_compat::MbtJson::String("up"))]))
+fn jobs_sample() -> Array[codec::Json] {
+  let job = fn(i : Int, service : Bool, n : Int) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + i.to_string())), ("service", (if service { codec::Json::True } else { codec::Json::False })), ("name", codec::Json::String(sf::sample_words(n))), ("tone", codec::Json::String("up"))]))
   }
   [job(0, true, 6), job(1, true, 8), job(2, false, 7)]
 }
@@ -2212,7 +2212,7 @@ fn job_runs_node(parent : view::View, runs : () -> Array[text::Run], look : () -
 ///|
 /// The line under a job's name (job_meta's, as a node) in `parent`: its state's word in its dot's colour's ink, what it
 /// said in the ink, the rest muted, `size`, on one line; the job as it is now.
-fn job_meta_node(parent : view::View, job : () -> Option[mbt_compat::MbtJson], size : Double) -> Unit {
+fn job_meta_node(parent : view::View, job : () -> Option[codec::Json], size : Double) -> Unit {
   job_runs_node(parent, fn() {
     let j = job()
     let t = sf::theme()
@@ -2240,7 +2240,7 @@ fn job_meta_node(parent : view::View, job : () -> Option[mbt_compat::MbtJson], s
 /// it changes.
 fn job_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String) -> Unit {
   let topic = fn() { src.topic("chatJobs", sfbase::chat_params(r)).get().value }
-  let job = fn() -> Option[mbt_compat::MbtJson] {
+  let job = fn() -> Option[codec::Json] {
     for j in settings::items(topic(), "jobs") {
       if settings::text(Some(j), "id") == id {
         return Some(j)
@@ -2263,7 +2263,7 @@ fn job_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : Stri
 /// A job, what it is, said and wrote (job_detail's, as nodes), in `v`: its dot, name and line, its command, then what it
 /// said or its output (a service's output alone), and stopping it while it runs; `j` the job as it is now. In its
 /// panel (open_job), on its words' line (the wide frame's 任务 tab has its own: sfdesk's jobs.mbt).
-fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[codec::Json]) -> Unit {
   let service = settings::flag(signals::untracked(j), "service")
   // (what it said (0) or its output (1), as the sheet was opened to show; a service's, its output)
   let tab = signals::signal(if service { 1 } else { dui.job_tab })
@@ -2317,7 +2317,7 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
 ///|
 /// What a job said (job_detail's notices, as nodes) in `v`: its notices each with its clock, or words saying it said
 /// none; then what it wrote last and when (the core's `jobLog`, its last line), as they are now.
-fn job_said_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn job_said_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[codec::Json]) -> Unit {
   // (in the column of what it shows, 14 apart as that has them: none of its own)
   v.gap(.Is(job_body_gap), loc="src/sfapp/sheets.mbt:2582:3-2582:26@stillfail") |> ignore
   v.box(fn(list) {
@@ -2346,11 +2346,11 @@ fn job_said_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
     }, loc="src/sfapp/sheets.mbt:2591:5-2610:6@stillfail")
   }, loc="src/sfapp/sheets.mbt:2583:3-2611:5@stillfail")
   |> ignore
-  let last = sfbase::hold(src, sfbase::jobs_scope(r.station), "jobLog", ({ let __mbt_pairs_2613_73 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station)), ("job", mbt_compat::MbtJson::String(id)), ("lines", mbt_compat::MbtJson::Number(1.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2613_73) }))
+  let last = sfbase::hold(src, sfbase::jobs_scope(r.station), "jobLog", ({ let __mbt_pairs_2613_73 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("job", codec::Json::String(id)), ("lines", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2613_73) }))
   let said = fn() {
     let l = last.get().value
     match l {
-      Some(mbt_compat::MbtJson::Object(_)) => settings::text(l, "said")
+      Some(codec::Json::Object(_)) => settings::text(l, "said")
       _ => settings::text(j(), "outputSaid")
     }
   }
@@ -2369,12 +2369,12 @@ fn job_said_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
 /// while it is there (a line more makes its block alone); words saying it wrote nothing where it did not, a spinner
 /// while it is read.
 fn job_output_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String) -> Unit {
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("job", mbt_compat::MbtJson::String(id)), ("lines", mbt_compat::MbtJson::Number(job_output_most, Option::None))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("job", codec::Json::String(id)), ("lines", codec::Json::Number(job_output_most, Option::None))])
   let log = sfbase::hold(src, sfbase::jobs_scope(r.station), "jobLog", params)
   // (its lines as they are now, each by its number, in the theme's ink: job_output_of's, a line's runs worked out as it
   // comes and kept while it is the same)
   let lines : signals::Computed[Option[sfbase::TermLines]] = signals::computed(fn(_) {
-    guard log.get().value is Some(mbt_compat::MbtJson::Object(_)) else { return Option::None }
+    guard log.get().value is Some(codec::Json::Object(_)) else { return Option::None }
     let t = sf::theme()
     Some(sfbase::job_output_of(src, params, t.p.text, t.dark))
   }, loc="src/sfapp/sheets.mbt:2653:55-2657:5@stillfail")
@@ -2438,7 +2438,7 @@ fn job_output_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
 ///|
 /// Stopping a running job (job_detail's 停止, as a node) in `v`: a pale red capsule across, its stop mark (a spinner
 /// while it is asked) and its words; pressed, the core asked to stop it, said so (act's).
-fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[codec::Json]) -> Unit {
   let skey = "job-stop/" + r.station + "/" + id
   let busy = fn() { sfbase::doing(skey) }
   v.box(fn(b) {
@@ -2446,7 +2446,7 @@ fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
     sf::rippled_node(b, fn() {
       if !signals::untracked(busy) {
         ui::haptic(.Confirm)
-        sfbase::act(src, sfbase::fill("android-misc.jobs.stopWhat", [("name", settings::text(signals::untracked(j), "name"))]), skey, "job.stop", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("id", mbt_compat::MbtJson::String(id))])))
+        sfbase::act(src, sfbase::fill("android-misc.jobs.stopWhat", [("name", settings::text(signals::untracked(j), "name"))]), skey, "job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("id", codec::Json::String(id))])))
       }
     }, ({ let __mbt_asc_7 : Double = job_stop_h; __mbt_asc_7 }) / 2.0, fn() { sfbase::tr("android-misc.jobs.stop") }, loc="src/sfapp/sheets.mbt:2740:5-2756:6@stillfail")
     b.show(busy, fn(s) { sf::spinner_node(s, size=job_stop_spin, loc="src/sfapp/sheets.mbt:2757:26-2757:65@stillfail") |> ignore }, loc="src/sfapp/sheets.mbt:2757:5-2757:78@stillfail")
@@ -2632,8 +2632,8 @@ fn open_things(src : sfbase::Source, r : sfbase::ChatRef, thread : Double) -> Un
 
 ///|
 /// The params of a chat's letters (the core's `chatLetters` view).
-fn letters_params(r : sfbase::ChatRef, thread : Double) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  ({ let __mbt_pairs_2948_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2948_3) })
+fn letters_params(r : sfbase::ChatRef, thread : Double) -> collections::OrderedMap[String, codec::Json] {
+  ({ let __mbt_pairs_2948_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2948_3) })
 }
 
 ///|

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -39,7 +39,7 @@ pub fn chat_move_watch(src : Source, station : String, session : String, prev_at
   let key = station + ":" + session
   chat_move_stop_watch(key)
   let scope_ = "chat-move-watch/" + key
-  let sub = hold(src, scope_, "chatRow", ({ let __mbt_pairs_35_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("session", mbt_compat::MbtJson::String(session))]; collections::ordered_map_from_array(__mbt_pairs_35_41) }))
+  let sub = hold(src, scope_, "chatRow", ({ let __mbt_pairs_35_41 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("session", codec::Json::String(session))]; collections::ordered_map_from_array(__mbt_pairs_35_41) }))
   let stopped = signals::ref_new(false)
   let dispose : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
   let stop = fn() {
@@ -63,9 +63,9 @@ pub fn chat_move_watch(src : Source, station : String, session : String, prev_at
     }
     let read = sub.get()
     match read.value {
-      Some(mbt_compat::MbtJson::Null) => chat_move_stop_watch(key)
-      v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => match settings::field(v, "moveFailed") {
-        mf if (match mf { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => {
+      Some(codec::Json::Null) => chat_move_stop_watch(key)
+      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => match settings::field(v, "moveFailed") {
+        mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => {
           let at = settings::number(mf, "at")
           let err = settings::text(mf, "error")
           if at > prev_at && err != "" {

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 
 // What people, agents and stations wrote, at its longest: each field the core's schema marks `said` (said_paths.mbt,
@@ -26,7 +26,7 @@ pub fn said_longest(s : String) -> String {
 ///|
 /// `value` with the words at `path` (fields by name, `*` each item of a list or a map, `<tag>=<word>` a union's variant
 /// where its tag says that word) at their longest, or made what `leaf` makes of them; the rest as it was.
-pub fn said_stretch(value : mbt_compat::MbtJson, path : Array[String], leaf? : (String) -> String) -> mbt_compat::MbtJson {
+pub fn said_stretch(value : codec::Json, path : Array[String], leaf? : (String) -> String) -> codec::Json {
   let leaf = match leaf { Some(__mbt_v) => __mbt_v, None => said_longest }
 
   said_stretch_from(value, path, 0, leaf)
@@ -34,10 +34,10 @@ pub fn said_stretch(value : mbt_compat::MbtJson, path : Array[String], leaf? : (
 
 ///|
 /// said_stretch's from step `at` of `path` on (the steps before it taken).
-fn said_stretch_from(value : mbt_compat::MbtJson, path : Array[String], at : Int, leaf : (String) -> String) -> mbt_compat::MbtJson {
+fn said_stretch_from(value : codec::Json, path : Array[String], at : Int, leaf : (String) -> String) -> codec::Json {
   if at >= path.length() {
     return match value {
-      mbt_compat::MbtJson::String(s) => mbt_compat::MbtJson::String(leaf(s))
+      codec::Json::String(s) => codec::Json::String(leaf(s))
       _ => value
     }
   }
@@ -45,30 +45,30 @@ fn said_stretch_from(value : mbt_compat::MbtJson, path : Array[String], at : Int
   if step.contains("=") {
     // (a union's variant: on where its tag says that word)
     return match ((step.split("=")), value) {
-      (__mbt_ap_1, .Object(m)) if __mbt_ap_1.length() == 2 && (match (__mbt_ap_1[0], __mbt_ap_1[1]) { (tag, word) => (collections::ordered_map_get_mapkey(m, tag) == Some(mbt_compat::MbtJson::String(word))), _ => false }) => match (__mbt_ap_1[0], __mbt_ap_1[1]) { (tag, word) => said_stretch_from(value, path, at + 1, leaf), _ => panic("unreachable") }
+      (__mbt_ap_1, .Object(m)) if __mbt_ap_1.length() == 2 && (match (__mbt_ap_1[0], __mbt_ap_1[1]) { (tag, word) => (collections::ordered_map_get_mapkey(m, tag) == Some(codec::Json::String(word))), _ => false }) => match (__mbt_ap_1[0], __mbt_ap_1[1]) { (tag, word) => said_stretch_from(value, path, at + 1, leaf), _ => panic("unreachable") }
       _ => value
     }
   }
   if step == "*" {
     return match value {
-      mbt_compat::MbtJson::Array(a) => mbt_compat::MbtJson::Array(collections::arr_map(a, fn(x) { said_stretch_from(x, path, at + 1, leaf) }))
-      mbt_compat::MbtJson::Object(m) => {
-        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+      codec::Json::Array(a) => codec::Json::Array(collections::arr_map(a, fn(x) { said_stretch_from(x, path, at + 1, leaf) }))
+      codec::Json::Object(m) => {
+        let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
         { let __mbt_mit_53 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_53.next)() { Some((k, v)) => {
           o.set(k, said_stretch_from(v, path, at + 1, leaf))
         }, None => break } } }
-        mbt_compat::MbtJson::Object(o)
+        codec::Json::Object(o)
       }
       _ => value
     }
   }
   match value {
-    mbt_compat::MbtJson::Object(m) =>
+    codec::Json::Object(m) =>
     match collections::ordered_map_get_mapkey(m, step) {
       Some(v) => {
         let o = m.copy()
         o.set(step, said_stretch_from(v, path, at + 1, leaf))
-        mbt_compat::MbtJson::Object(o)
+        codec::Json::Object(o)
       }
       Option::None => value
     }
