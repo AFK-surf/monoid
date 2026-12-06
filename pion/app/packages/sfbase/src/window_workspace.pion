@@ -235,8 +235,8 @@ pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
     history_act(fn() {
       if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }) {
         board_transient_reset()
-        nav_home()
-        history_apply_pages(handed.v)
+        // (a window taken back before its tree was made hands nothing: Home, never the root of the one left here)
+        history_apply_pages(if handed.v.is_empty() { [Page::Home] } else { handed.v })
       }
     })
   })

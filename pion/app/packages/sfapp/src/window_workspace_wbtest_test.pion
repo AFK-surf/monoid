@@ -674,3 +674,21 @@ test "大屏: forward to a workspace in a window of its own reaches it only whil
     if forget && after != prior { panic("released gesture replayed an invalidated Forward entry in the peer") }
   }
 }
+
+///|
+test "大屏: a workspace taken back before its window drew comes to the first at its Home, never under the root of the workspace it leaves" {
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0)
+  let old = ws_seen(t, src, 0).0
+  let incoming = if old == "ws1" { "ws2" } else { "ws1" }
+  sfbase::go_place("files") |> ignore
+  t.run_for(ui::move_most_ms)
+  if ws_seen(t, src, 0).1 != [sfbase::Page::Files] { panic("setup: no Files root in first workspace") }
+  if !sfbase::workspace_window_open(incoming) { panic("setup: no incoming window") }
+  if !sfbase::workspace_window_take_back(src, incoming) { panic("setup: cannot take back pending window") }
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  let main = ws_seen(t, src, 0)
+  if main.0 != incoming || !t.windows_beside().is_empty() { panic("setup: pending window did not merge") }
+  if main.1[0] == sfbase::Page::Files { panic("incoming window had never shown Files but inherited outgoing workspace's Files root") }
+}
