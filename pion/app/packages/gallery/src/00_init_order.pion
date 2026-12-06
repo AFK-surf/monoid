@@ -8,7 +8,7 @@ import "ui"
 let hashed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: thumbhash.mbt:9:1:9:41
-let __mbt_init_thumbhash_mbt_1 : Unit = {
+let init_thumbhash : Unit = {
   ui::on_reset(fn() {
     hashed.clear()
   })

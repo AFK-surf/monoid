@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -20,8 +20,8 @@ import "view"
 /// bar's summary of it (`summary`: whether it has any) as `summary` says: a service pressed opens its tab (`service`),
 /// one that failed and the rest the 任务 tab at it (`tab`, "" none). Said to have none only where the core says so (the
 /// list come empty, or the summary saying none while it comes), never while nothing is said yet: nothing shows then.
-fn jobs_pop_node(v : view::View, src : sfbase::Source, station : String, view : () -> Option[mbt_compat::MbtJson], summary : () -> Option[mbt_compat::MbtJson], service : (String) -> Unit, tab : (String) -> Unit, services_only? : Bool) -> Unit {
-  let services_only = match services_only { Some(__mbt_v) => __mbt_v, None => false }
+fn jobs_pop_node(v : view::View, src : sfbase::Source, station : String, view : () -> Option[codec::Json], summary : () -> Option[codec::Json], service : (String) -> Unit, tab : (String) -> Unit, services_only? : Bool) -> Unit {
+  let services_only = match services_only { Some(x) => x, None => false }
 
   let tips = match sf::panel_tips_of(v) {
     Some(t) => t
@@ -135,7 +135,7 @@ fn jobs_pop_head(g : view::View, name : String, note : () -> String) -> Unit {
 /// A job's row in the popover (job_row's, inset): its dot, its name, what it is up to, `end`'s icon at its end; picked
 /// while `open` (the ground the pointer's), on the ground of the fold it heads then; `press` as it is pressed. A fold's
 /// head (`fold`, open while it says so) is read out as what opens and shuts it; else a button.
-fn jobs_pop_row(row : view::View, job : () -> Option[mbt_compat::MbtJson], end : () -> String, open : () -> Bool, press : () -> Unit, fold? : () -> Bool) -> Unit {
+fn jobs_pop_row(row : view::View, job : () -> Option[codec::Json], end : () -> String, open : () -> Bool, press : () -> Unit, fold? : () -> Bool) -> Unit {
   sf::action_box_node(row, fn() { settings::text(job(), "name") }, fn(_) { press() }, expanded?=fold, fn(b) {
     sf::style_node(b, fn() { (if open() { job_row_static_inset } else { job_row_inset }).then(jobs_pop_round) }, loc="src/sfdesk/jobs_pop_node.mbt:151:5-151:113@stillfail")
     sf::hover_ground_node(b, on=fn() { !open() })
@@ -176,7 +176,7 @@ fn jobs_pop_dot(d : view::View, tone : () -> String) -> Unit {
 ///|
 /// The line under a job's name (job_meta's) in `w`: its state's word in its dot's colour's ink, what it said in the
 /// words', the rest muted, cut short on its line.
-fn jobs_pop_meta(w : view::View, job : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn jobs_pop_meta(w : view::View, job : () -> Option[codec::Json]) -> Unit {
   w.box(fn(m) {
     m
     .words_runs(.By(fn() {
@@ -208,7 +208,7 @@ fn jobs_pop_meta(w : view::View, job : () -> Option[mbt_compat::MbtJson]) -> Uni
 ///|
 /// A job of the popover (jobs_popover's fold) in `row`: its row, pressed opening it in place (jobs_own's `open`) or
 /// closing it; open, on its ground, its last 3 notices, its last output, its stop while it runs and 在面板中查看 (`tab`).
-fn jobs_pop_fold(row : view::View, src : sfbase::Source, station : String, id : String, job : () -> Option[mbt_compat::MbtJson], tab : (String) -> Unit, tips : sf::TipLayer) -> Unit {
+fn jobs_pop_fold(row : view::View, src : sfbase::Source, station : String, id : String, job : () -> Option[codec::Json], tab : (String) -> Unit, tips : sf::TipLayer) -> Unit {
   let open = fn() { jobs_own.open.get() == id }
   row.box(fn(f) {
     sf::style_node(f, fn() { if open() { jobs_fold_open.then(jobs_pop_round) } else { jobs_fold } }, loc="src/sfdesk/jobs_pop_node.mbt:233:5-233:101@stillfail")
@@ -246,11 +246,11 @@ fn jobs_pop_fold(row : view::View, src : sfbase::Source, station : String, id : 
 ///|
 /// The last line a job wrote, and when (job_last's): the job's own word for it until its output is read (the core's
 /// `jobLog`, its last line), none where neither says anything.
-fn jobs_pop_last(body : view::View, src : sfbase::Source, station : String, job : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn jobs_pop_last(body : view::View, src : sfbase::Source, station : String, job : () -> Option[codec::Json]) -> Unit {
   let log = fn() {
-    sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", ({ let __mbt_pairs_270_62 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("job", mbt_compat::MbtJson::String(settings::text(job(), "id"))), ("lines", mbt_compat::MbtJson::Number(1.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_270_62) })).get().value
+    sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("job", codec::Json::String(settings::text(job(), "id"))), ("lines", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) })).get().value
   }
-  let said = fn() { if log() is Some(mbt_compat::MbtJson::Object(_)) { settings::text(log(), "said") } else { settings::text(job(), "outputSaid") } }
+  let said = fn() { if log() is Some(codec::Json::Object(_)) { settings::text(log(), "said") } else { settings::text(job(), "outputSaid") } }
   body.show(fn() { said() != "" }, fn(b) {
     sf::style_node(b, fn() { job_last_box }, loc="src/sfdesk/jobs_pop_node.mbt:278:5-278:45@stillfail")
     sf::words_node(b, said, fn() { job_last_said }, loc="src/sfdesk/jobs_pop_node.mbt:279:5-279:52@stillfail") |> ignore

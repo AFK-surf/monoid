@@ -31,7 +31,7 @@ fn typed_builds(w : Double, h : Double, n : Int) -> Array[String] {
       }
     }
     if rows.length() > 0 || parts.length() > 1 {
-      out.push("word \{k}: rows \{repr_array(collections::arr_map(rows, fn(__mbt_dbg_x_0) { repr_tuple([(__mbt_dbg_x_0.0).to_string(), (__mbt_dbg_x_0.1).to_string()]) }))}, parts \{repr_array(collections::arr_map(parts, fn(__mbt_dbg_x_0) { (__mbt_dbg_x_0).to_string() }))}")
+      out.push("word \{k}: rows \{repr_array(collections::arr_map(rows, fn(x) { repr_tuple([(x.0).to_string(), (x.1).to_string()]) }))}, parts \{repr_array(collections::arr_map(parts, fn(x) { (x).to_string() }))}")
     }
   }
   // (and what was typed is what is sent)
@@ -45,10 +45,10 @@ fn typed_builds(w : Double, h : Double, n : Int) -> Array[String] {
 
 ///|
 test "words typed into a long chat's composer on 小屏: its old view alone built, the rows kept" {
-  { let __mbt_aa_1 = typed_builds(390.0, 844.0, 3); if !(__mbt_aa_1 == []) { panic("assert_eq failed at typed_keeps_wbtest.mbt:44") } }
+  if !(typed_builds(390.0, 844.0, 3) == []) { panic("assert_eq failed at typed_keeps_wbtest.mbt:44") }
 }
 
 ///|
 test "words typed into a long chat's composer on 大屏: its old view alone built, the rows kept" {
-  { let __mbt_aa_2 = typed_builds(1280.0, 800.0, 3); if !(__mbt_aa_2 == []) { panic("assert_eq failed at typed_keeps_wbtest.mbt:49") } }
+  if !(typed_builds(1280.0, 800.0, 3) == []) { panic("assert_eq failed at typed_keeps_wbtest.mbt:49") }
 }

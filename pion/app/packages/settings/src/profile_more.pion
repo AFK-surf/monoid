@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 
 // A profile's page past its check, allowance and models: its "…" (renaming, checking,
@@ -48,11 +48,11 @@ pub fn runtime_short(rt : String) -> String {
 
 ///|
 /// The online stations of the workspace, as `stations` has them.
-fn online_stations(core : Core, here : Here, only? : String) -> Array[mbt_compat::MbtJson] {
-  let only = match only { Some(__mbt_v) => __mbt_v, None => "" }
+fn online_stations(core : Core, here : Here, only? : String) -> Array[codec::Json] {
+  let only = match only { Some(v) => v, None => "" }
 
   match stations_of(core, here).value {
-    Some(mbt_compat::MbtJson::Array(a)) =>
+    Some(codec::Json::Array(a)) =>
     collections::arr_filter(a, fn(s) { flag(Some(s), "online") && (only == "" || text(Some(s), "station") == only) })
     _ => []
   }
@@ -62,7 +62,7 @@ fn online_stations(core : Core, here : Here, only? : String) -> Array[mbt_compat
 /// The machine logins offered on the workspace's stations, as its `profiles` says them (`machineLogins`: each station
 /// up whose overview is read and offers one, in the stations' order, with its name and those logins), the list the
 /// Profile place opens on: nothing asked of each station for them.
-pub fn profiles_offers(profiles : Option[mbt_compat::MbtJson]) -> Array[(mbt_compat::MbtJson, Array[mbt_compat::MbtJson])] {
+pub fn profiles_offers(profiles : Option[codec::Json]) -> Array[(codec::Json, Array[codec::Json])] {
   collections::arr_map(items(profiles, "machineLogins"), fn(e) {
     let e = Some(e)
     (obj([("station", str(text(e, "station"))), ("name", str(text(e, "stationName")))]), items(e, "logins"))
@@ -71,7 +71,7 @@ pub fn profiles_offers(profiles : Option[mbt_compat::MbtJson]) -> Array[(mbt_com
 
 ///|
 /// The machine logins station `station` offers, as the workspace's `profiles` says them (profiles_offers).
-pub fn profiles_offers_of(profiles : Option[mbt_compat::MbtJson], station : String) -> Array[mbt_compat::MbtJson] {
+pub fn profiles_offers_of(profiles : Option[codec::Json], station : String) -> Array[codec::Json] {
   for o in profiles_offers(profiles) {
     if text(Some(o.0), "station") == station {
       return o.1
@@ -83,7 +83,7 @@ pub fn profiles_offers_of(profiles : Option[mbt_compat::MbtJson], station : Stri
 ///|
 /// Where something is added: one of the stations online picked (openPickStation), the library's pick opened `from`
 /// what was pressed (a sheet on Small, else beside it), what it is for its title.
-fn open_pick_station(stations : Array[mbt_compat::MbtJson], go : (String) -> Unit, from~ : sf::Beside) -> Unit {
+fn open_pick_station(stations : Array[codec::Json], go : (String) -> Unit, from~ : sf::Beside) -> Unit {
   // (each by its mark, as the sidebar and a chat's bar have it)
   let choices = collections::arr_map(stations, fn(s) {
     let sv = Some(s)

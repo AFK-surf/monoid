@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -44,26 +44,26 @@ fn outer_bytes(name : String) -> Bytes {
 /// each part of it asked (`station.file.part`) held in `parts` till the test answers it), a window `w` × `h`; the
 /// file's whole asked of the station (`station.file`) held in `held` (how much has come, and the answer) till the test
 /// gives it.
-fn outer_viewer(what : String, held : signals::Ref[Option[((mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], w? : Double, h? : Double, platform? : Int, native? : Bool, made? : Option[sfbase::Attachment], parts? : signals::Ref[Array[(Double, Int, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], words_over? : Bool) -> ui::Tester {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => 844.0 }
-  let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
-  let native = match native { Some(__mbt_v) => __mbt_v, None => false }
-  let made = match made { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let parts = match parts { Some(__mbt_v) => __mbt_v, None => signals::ref_new([]) }
-  let words_over = match words_over { Some(__mbt_v) => __mbt_v, None => true }
+fn outer_viewer(what : String, held : signals::Ref[Option[((codec::Json) -> Unit, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]], w? : Double, h? : Double, platform? : Int, native? : Bool, made? : Option[sfbase::Attachment], parts? : signals::Ref[Array[(Double, Int, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]], words_over? : Bool) -> ui::Tester {
+  let w = match w { Some(x) => x, None => 390.0 }
+  let h = match h { Some(x) => x, None => 844.0 }
+  let platform = match platform { Some(x) => x, None => 0 }
+  let native = match native { Some(x) => x, None => false }
+  let made = match made { Some(x) => x, None => Option::None }
+  let parts = match parts { Some(x) => x, None => signals::ref_new([]) }
+  let words_over = match words_over { Some(x) => x, None => true }
 
   sfapp::new_run()
   outer_asked.clear()
   // (a file made here opened in the chat alone: none of the fixture's opened before it)
   let base = sffixture::fixture(if made is Some(_) { "chat" } else { "chat-preview-" + what })
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, on_value, done) {
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
     if name == "station.file" {
       held.v = Some((on_value, done))
     } else {
       (base.read_going)(name, params, on_value, done)
     }
-  }; let __mbt_su_f_3 : (String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }, read_bytes: fn(name, params, done) {
     match made {
       // (each of its parts asked held in `parts`, from where and how long, till the test answers it; another file's
       // the fixture's)
@@ -75,7 +75,7 @@ fn outer_viewer(what : String, held : signals::Ref[Option[((mbt_compat::MbtJson)
       }
       _ => (base.read_bytes)(name, params, done)
     }
-  }; sfbase::Source::{ ..__mbt_su_b_1, read_going: __mbt_su_f_2, read_bytes: __mbt_su_f_3 } }
+  } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, nav_able=native, words_over_held=words_over, loc="src/sfapp_pages_test/viewer_outer_test.mbt:69:11-69:134@stillfail")
   if native {
     t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
@@ -92,10 +92,10 @@ fn outer_viewer(what : String, held : signals::Ref[Option[((mbt_compat::MbtJson)
 
 ///|
 /// The whole held, given: `what`'s bytes.
-fn outer_give(t : ui::Tester, held : signals::Ref[Option[((mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], name : String) -> Unit {
+fn outer_give(t : ui::Tester, held : signals::Ref[Option[((codec::Json) -> Unit, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]], name : String) -> Unit {
   match held.v {
-    Some((_, done)) => done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), outer_bytes(name))))
-    Option::None => { let __mbt_aa_4 = "\{name}: its whole not asked for"; panic("abort: fail at viewer_outer_test.mbt:88: " + __mbt_aa_4) }
+    Some((_, done)) => done(Ok((codec::Json::Object(collections::ordered_map_new()), outer_bytes(name))))
+    Option::None => { panic("abort: fail at viewer_outer_test.mbt:88: \{name}: its whole not asked for") }
   }
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -106,22 +106,22 @@ test "a table read as it comes: 正在打开 on its stage, then how much has com
   let held = signals::ref_new(None)
   let t = outer_viewer("csv", held)
   let v = collections::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_5 = v.bytes.get() is Option::None && t.find("正在打开") is Some(_); let __mbt_aa_6 : String = "coming: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_5) { panic("assertion failed at viewer_outer_test.mbt:99: " + __mbt_aa_6) } }
+  if !(v.bytes.get() is Option::None && t.find("正在打开") is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:99: coming: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   let coming = outer_buttons(t)
   // (its bar: its name in it, 下载 and close its buttons)
-  { let __mbt_aa_7 = t.find("数据.csv") is Some(_) && coming.contains("下载") && coming.contains("关闭（Esc）"); let __mbt_aa_8 : String = "its bar as it comes: \{repr_array(collections::arr_map(coming, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_7) { panic("assertion failed at viewer_outer_test.mbt:102: " + __mbt_aa_8) } }
+  if !(t.find("数据.csv") is Some(_) && coming.contains("下载") && coming.contains("关闭（Esc）")) { panic("assertion failed at viewer_outer_test.mbt:102: its bar as it comes: \{repr_array(collections::arr_map(coming, fn(x) { utf16::debug_quote(x) }))}") }
   match held.v {
-    Some((on_value, _)) => on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(100.0, Option::None)), ("total", mbt_compat::MbtJson::Number(200.0, Option::None))])))
-    None => { let __mbt_aa_9 = "its whole not asked for"; panic("abort: fail at viewer_outer_test.mbt:105: " + __mbt_aa_9) }
+    Some((on_value, _)) => on_value(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(100.0, Option::None)), ("total", codec::Json::Number(200.0, Option::None))])))
+    None => { panic("abort: fail at viewer_outer_test.mbt:105: its whole not asked for") }
   }
   t.draw()
-  { let __mbt_aa_10 = t.find("正在读取 100 B / 200 B") is Some(_); let __mbt_aa_11 : String = "how much has come: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_10) { panic("assertion failed at viewer_outer_test.mbt:108: " + __mbt_aa_11) } }
-  { let __mbt_aa_12 = collections::arr_filter(outer_buttons(t), fn(b) { b.contains("100 B") }); let __mbt_aa_13 : String = "nothing of it in the bar"; if !(__mbt_aa_12 == []) { panic("assert_eq failed at viewer_outer_test.mbt:109" + ": " + __mbt_aa_13) } }
+  if !(t.find("正在读取 100 B / 200 B") is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:108: how much has come: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
+  if !(collections::arr_filter(outer_buttons(t), fn(b) { b.contains("100 B") }) == []) { panic("assert_eq failed at viewer_outer_test.mbt:109: nothing of it in the bar") }
   outer_give(t, held, "数据.csv")
-  { let __mbt_aa_14 = v.bytes.get() is Some(_) && t.find("帧时间（毫秒）") is Some(_); let __mbt_aa_15 : String = "read: the table"; if !(__mbt_aa_14) { panic("assertion failed at viewer_outer_test.mbt:111: " + __mbt_aa_15) } }
+  if !(v.bytes.get() is Some(_) && t.find("帧时间（毫秒）") is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:111: read: the table") }
   // (预览 and 源码 read out as a choice's options, 预览 the one chosen)
   let options = collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Radio }), fn(s) { (s.label, s.check) })
-  { let __mbt_aa_16 = options.contains(("预览", Some(view::Check::On))) && options.contains(("源码", Some(view::Check::Off))); let __mbt_aa_17 : String = "its bar's 预览 and 源码: \{repr_array(collections::arr_map(options, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), match (__mbt_dbg_x_0.1) { Some(__mbt_dbg_o_12) => repr_some(invar_dbg_check(__mbt_dbg_o_12)), None => "None" }]) }))}"; if !(__mbt_aa_16) { panic("assertion failed at viewer_outer_test.mbt:114: " + __mbt_aa_17) } }
+  if !(options.contains(("预览", Some(view::Check::On))) && options.contains(("源码", Some(view::Check::Off)))) { panic("assertion failed at viewer_outer_test.mbt:114: its bar's 预览 and 源码: \{repr_array(collections::arr_map(options, fn(x) { repr_tuple([utf16::debug_quote(x.0), match (x.1) { Some(o) => repr_some(invar_dbg_check(o)), None => "None" }]) }))}") }
 }
 
 ///|
@@ -134,43 +134,43 @@ test "a table's 源码 its words as they are, 预览 the table again, said in th
   let words = fn() { collections::arr_map(t.words(), fn(w) { w.0 }) }
   t.tap_text("源码")
   t.draw()
-  { let __mbt_aa_18 = v.source && collections::arr_iter(words()).any(fn(w) { w.starts_with("名字,平台,帧时间（毫秒）,通过\n") }) && !words().contains("帧时间（毫秒）"); let __mbt_aa_19 : String = "源码: \{v.source} \{repr_array(collections::arr_map(words(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_18) { panic("assertion failed at viewer_outer_test.mbt:127: " + __mbt_aa_19) } }
+  if !(v.source && collections::arr_iter(words()).any(fn(w) { w.starts_with("名字,平台,帧时间（毫秒）,通过\n") }) && !words().contains("帧时间（毫秒）")) { panic("assertion failed at viewer_outer_test.mbt:127: 源码: \{v.source} \{repr_array(collections::arr_map(words(), fn(x) { utf16::debug_quote(x) }))}") }
   t.tap_text("预览")
   t.draw()
-  { let __mbt_aa_20 = !v.source && words().contains("帧时间（毫秒）") && !collections::arr_iter(words()).any(fn(w) { w.starts_with("名字,平台,帧时间（毫秒）,通过") }); let __mbt_aa_21 : String = "预览: \{repr_array(collections::arr_map(words(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_20) { panic("assertion failed at viewer_outer_test.mbt:130: " + __mbt_aa_21) } }
+  if !(!v.source && words().contains("帧时间（毫秒）") && !collections::arr_iter(words()).any(fn(w) { w.starts_with("名字,平台,帧时间（毫秒）,通过") })) { panic("assertion failed at viewer_outer_test.mbt:130: 预览: \{repr_array(collections::arr_map(words(), fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
 test "a PDF whose read failed: why on its stage, its bar's name, 下载 and close as ever" {
   let held = signals::ref_new(None)
   let t = outer_viewer("pdf", held)
-  { let __mbt_aa_22 = t.find("正在打开") is Some(_); if !(__mbt_aa_22) { panic("assertion failed at viewer_outer_test.mbt:137: expected true") } }
+  if !(t.find("正在打开") is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:137: expected true") }
   match held.v {
-    Some((_, done)) => done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("连接已断开"))]))))
-    None => { let __mbt_aa_23 = "its whole not asked for"; panic("abort: fail at viewer_outer_test.mbt:140: " + __mbt_aa_23) }
+    Some((_, done)) => done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+    None => { panic("abort: fail at viewer_outer_test.mbt:140: its whole not asked for") }
   }
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24 = collections::opt_unwrap(sfbase::viewer.get()).error.get(); if !(__mbt_aa_24 == Some("连接已断开")) { panic("assert_eq failed at viewer_outer_test.mbt:144") } }
-  { let __mbt_aa_25 = t.find("无法读取：连接已断开") is Some(_); let __mbt_aa_26 : String = "\{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_25) { panic("assertion failed at viewer_outer_test.mbt:145: " + __mbt_aa_26) } }
+  if !(collections::opt_unwrap(sfbase::viewer.get()).error.get() == Some("连接已断开")) { panic("assert_eq failed at viewer_outer_test.mbt:144") }
+  if !(t.find("无法读取：连接已断开") is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:145: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   let bar = outer_buttons(t)
-  { let __mbt_aa_27 = t.find("设计说明.pdf") is Some(_) && bar.contains("下载") && bar.contains("关闭（Esc）"); let __mbt_aa_28 : String = "\{repr_array(collections::arr_map(bar, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_27) { panic("assertion failed at viewer_outer_test.mbt:147: " + __mbt_aa_28) } }
+  if !(t.find("设计说明.pdf") is Some(_) && bar.contains("下载") && bar.contains("关闭（Esc）")) { panic("assertion failed at viewer_outer_test.mbt:147: \{repr_array(collections::arr_map(bar, fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
 /// The part of `parts` asked from `offset`, `length` long (a sniff's first 8192; what reads it as it comes, flow_part),
 /// not answered yet, answered with `bytes` of a whole `total` long.
-fn outer_part(t : ui::Tester, parts : signals::Ref[Array[(Double, Int, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], offset : Double, length : Int, bytes : Bytes, total : Double) -> Unit {
+fn outer_part(t : ui::Tester, parts : signals::Ref[Array[(Double, Int, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]], offset : Double, length : Int, bytes : Bytes, total : Double) -> Unit {
   match collections::arr_search_by(parts.v, fn(p) { p.0 == offset && p.1 == length }) {
     Some(i) => {
 
       let (_, _, done) = collections::arr_remove(parts.v, i)
 
-      done(Ok(((mbt_compat::MbtJson::Object({ let __mbt_pairs_165_12 = [("total", mbt_compat::MbtJson::Number(total, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_165_12) })), bytes)))
+      done(Ok(((codec::Json::Object({ let pairs = [("total", codec::Json::Number(total, Option::None))]; collections::ordered_map_from_array(pairs) })), bytes)))
       t.draw()
     }
     _ => {
-      { let __mbt_aa_29 = "no part asked from \{dmath::format_double_shortest(offset)}, \{length} long: \{repr_array(collections::arr_map(outer_asked, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at viewer_outer_test.mbt:162: " + __mbt_aa_29) }
+      panic("abort: fail at viewer_outer_test.mbt:162: no part asked from \{dmath::format_double_shortest(offset)}, \{length} long: \{repr_array(collections::arr_map(outer_asked, fn(x) { utf16::debug_quote(x) }))}")
     }
   }
 }
@@ -196,29 +196,29 @@ test "a file of no kind it knows by its name, its first part words, bigger than 
   let t = outer_viewer("none", held, made=Some(a), parts=parts)
   // (its first part asked to know what it is: none known yet, coming)
   let v = collections::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_30 = v.kind is Option::None && v.sniffed.get() is Option::None; let __mbt_aa_31 : String = "its kind not known yet"; if !(__mbt_aa_30) { panic("assertion failed at viewer_outer_test.mbt:190: " + __mbt_aa_31) } }
-  { let __mbt_aa_32 = t.find("正在打开") is Some(_); let __mbt_aa_33 : String = "coming: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_32) { panic("assertion failed at viewer_outer_test.mbt:191: " + __mbt_aa_33) } }
+  if !(v.kind is Option::None && v.sniffed.get() is Option::None) { panic("assertion failed at viewer_outer_test.mbt:190: its kind not known yet") }
+  if !(t.find("正在打开") is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:191: coming: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   let first = utf16::encode_utf8("今天要做的事：\n一、核对安装包签名\n")
   // (asked to know what it is: its first 8192)
   outer_part(t, parts, 0.0, 8192, first, total)
   // (words: read as it comes, its first part asked anew by what reads it)
   outer_part(t, parts, 0.0, sfbase::flow_part, first, total)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_34 = physical_equal(collections::opt_unwrap(sfbase::viewer.get()), v); let __mbt_aa_35 : String = "the same viewer"; if !(__mbt_aa_34) { panic("assertion failed at viewer_outer_test.mbt:198: " + __mbt_aa_35) } }
-  { let __mbt_aa_36 = v.sniffed.get(); if !(__mbt_aa_36 == Some(true)) { panic("assert_eq failed at viewer_outer_test.mbt:199") } }
-  { let __mbt_aa_37 = v.shown_kind() == Some(sfbase::PKind::KText) && !v.told_of(); let __mbt_aa_38 : String = "sniffed as words"; if !(__mbt_aa_37) { panic("assertion failed at viewer_outer_test.mbt:200: " + __mbt_aa_38) } }
-  { let __mbt_aa_39 = v.flowing() && v.bytes.get() is Option::None; let __mbt_aa_40 : String = "read as it comes, not whole: flow \{match (collections::opt_map(v.flow, fn(f) { f.parts.get() })) { Some(__mbt_dbg_o_0) => repr_some((__mbt_dbg_o_0).to_string()), None => "None" }}, whole \{match (collections::opt_map(v.bytes.get(), fn(b) { b.length() })) { Some(__mbt_dbg_o_0) => repr_some((__mbt_dbg_o_0).to_string()), None => "None" }}, parts waiting \{repr_array(collections::arr_map(collections::arr_map(parts.v, fn(p) { (p.0, p.1) }), fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), (__mbt_dbg_x_0.1).to_string()]) }))}, asked \{repr_array(collections::arr_map(outer_asked, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}, held whole \{held.v is Some(_)}, the same viewer \{physical_equal(collections::opt_unwrap(sfbase::viewer.get()), v)}, its flow \{match (collections::opt_map(collections::opt_unwrap(sfbase::viewer.get()).flow, fn(f) { f.parts.get() })) { Some(__mbt_dbg_o_0) => repr_some((__mbt_dbg_o_0).to_string()), None => "None" }}"; if !(__mbt_aa_39) { panic("assertion failed at viewer_outer_test.mbt:201: " + __mbt_aa_40) } }
-  { let __mbt_aa_41 = t.find("此文件类型不支持预览") is Option::None; let __mbt_aa_42 : String = "not told of"; if !(__mbt_aa_41) { panic("assertion failed at viewer_outer_test.mbt:202: " + __mbt_aa_42) } }
-  { let __mbt_aa_43 = t.find("一、核对安装包签名") is Some(_); let __mbt_aa_44 : String = "what has come of it: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_43) { panic("assertion failed at viewer_outer_test.mbt:203: " + __mbt_aa_44) } }
+  if !(physical_equal(collections::opt_unwrap(sfbase::viewer.get()), v)) { panic("assertion failed at viewer_outer_test.mbt:198: the same viewer") }
+  if !(v.sniffed.get() == Some(true)) { panic("assert_eq failed at viewer_outer_test.mbt:199") }
+  if !(v.shown_kind() == Some(sfbase::PKind::KText) && !v.told_of()) { panic("assertion failed at viewer_outer_test.mbt:200: sniffed as words") }
+  if !(v.flowing() && v.bytes.get() is Option::None) { panic("assertion failed at viewer_outer_test.mbt:201: read as it comes, not whole: flow \{match (collections::opt_map(v.flow, fn(f) { f.parts.get() })) { Some(o) => repr_some((o).to_string()), None => "None" }}, whole \{match (collections::opt_map(v.bytes.get(), fn(b) { b.length() })) { Some(o) => repr_some((o).to_string()), None => "None" }}, parts waiting \{repr_array(collections::arr_map(collections::arr_map(parts.v, fn(p) { (p.0, p.1) }), fn(x) { repr_tuple([dmath::format_double_shortest(x.0), (x.1).to_string()]) }))}, asked \{repr_array(collections::arr_map(outer_asked, fn(x) { utf16::debug_quote(x) }))}, held whole \{held.v is Some(_)}, the same viewer \{physical_equal(collections::opt_unwrap(sfbase::viewer.get()), v)}, its flow \{match (collections::opt_map(collections::opt_unwrap(sfbase::viewer.get()).flow, fn(f) { f.parts.get() })) { Some(o) => repr_some((o).to_string()), None => "None" }}") }
+  if !(t.find("此文件类型不支持预览") is Option::None) { panic("assertion failed at viewer_outer_test.mbt:202: not told of") }
+  if !(t.find("一、核对安装包签名") is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:203: what has come of it: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   // (its next part, once asked, given: what it adds shown)
   if collections::arr_search_by(parts.v, fn(p) { p.0 == first.length().to_double() }) is Some(_) {
     outer_part(t, parts, first.length().to_double(), sfbase::flow_part, utf16::encode_utf8("二、发布说明\n"), total)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_45 = t.find("二、发布说明") is Some(_); let __mbt_aa_46 : String = "its next part: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_45) { panic("assertion failed at viewer_outer_test.mbt:208: " + __mbt_aa_46) } }
+    if !(t.find("二、发布说明") is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:208: its next part: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   } else {
-    { let __mbt_aa_47 = "its next part not asked for: \{repr_array(collections::arr_map(outer_asked, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at viewer_outer_test.mbt:210: " + __mbt_aa_47) }
+    panic("abort: fail at viewer_outer_test.mbt:210: its next part not asked for: \{repr_array(collections::arr_map(outer_asked, fn(x) { utf16::debug_quote(x) }))}")
   }
-  { let __mbt_aa_48 = physical_equal(collections::opt_unwrap(sfbase::viewer.get()), v); let __mbt_aa_49 : String = "the same viewer still"; if !(__mbt_aa_48) { panic("assertion failed at viewer_outer_test.mbt:212: " + __mbt_aa_49) } }
+  if !(physical_equal(collections::opt_unwrap(sfbase::viewer.get()), v)) { panic("assertion failed at viewer_outer_test.mbt:212: the same viewer still") }
 }
 
 ///|
@@ -229,40 +229,40 @@ fn outer_closed(how : String) -> Unit {
   let t = outer_viewer("csv", held)
   outer_give(t, held, "数据.csv")
   // (the keyboard's focus none of the page's while it shows: not its composer's)
-  { let __mbt_aa_50 = !t.ime().0; let __mbt_aa_51 : String = "\{how}: the composer's keyboard away under the viewer: \{{ let __mbt_dbg_t_0 = t.ime(); repr_tuple([(__mbt_dbg_t_0.0).to_string(), utf16::debug_quote(__mbt_dbg_t_0.1), (__mbt_dbg_t_0.2).to_string(), (__mbt_dbg_t_0.3).to_string()]) }}"; if !(__mbt_aa_50) { panic("assertion failed at viewer_outer_test.mbt:223: " + __mbt_aa_51) } }
+  if !(!t.ime().0) { panic("assertion failed at viewer_outer_test.mbt:223: \{how}: the composer's keyboard away under the viewer: \{{ let tup = t.ime(); repr_tuple([(tup.0).to_string(), utf16::debug_quote(tup.1), (tup.2).to_string(), (tup.3).to_string()]) }}") }
   match how {
     "esc" => t.key(ui::key_escape)
     "back" => t.back()
     _ => t.click(view::Role::Button, label="关闭（Esc）")
   }
   t.draw()
-  { let __mbt_aa_52 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Some(_); let __mbt_aa_53 : String = "\{how}: going"; if !(__mbt_aa_52) { panic("assertion failed at viewer_outer_test.mbt:230: " + __mbt_aa_53) } }
+  if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:230: \{how}: going") }
   if how == "esc" {
     // (while it goes, the page's: its composer tapped and typed into, the viewer going still)
-    match ({ let __mbt_ap_55 = t.locate("按空格输入"); if __mbt_ap_55.length() >= 1 { let __mbt_el_56 = __mbt_ap_55[0]; { let (x, y) = __mbt_el_56; Option::Some({
+    match ({ let xs = t.locate("按空格输入"); if xs.length() >= 1 { let el = xs[0]; { let (x, y) = el; Option::Some({
 
       t.tap(x, y)
       t.draw()
       t.type_text("ab")
       t.draw()
       let (focused, words, _, _) = t.ime()
-      { let __mbt_aa_57 = focused && words == "ab" && sfbase::pv_leaving.get() is Some(_); let __mbt_aa_58 : String = "esc: the composer's as it goes: \{{ let __mbt_dbg_t_0 = t.ime(); repr_tuple([(__mbt_dbg_t_0.0).to_string(), utf16::debug_quote(__mbt_dbg_t_0.1), (__mbt_dbg_t_0.2).to_string(), (__mbt_dbg_t_0.3).to_string()]) }}"; if !(__mbt_aa_57) { panic("assertion failed at viewer_outer_test.mbt:239: " + __mbt_aa_58) } }
+      if !(focused && words == "ab" && sfbase::pv_leaving.get() is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:239: esc: the composer's as it goes: \{{ let tup = t.ime(); repr_tuple([(tup.0).to_string(), utf16::debug_quote(tup.1), (tup.2).to_string(), (tup.3).to_string()]) }}") }
       return
-    }) } } else { Option::None } }) { Option::Some(__mbt_gv_59) => __mbt_gv_59, Option::None => { { let __mbt_aa_54 = "esc: no composer on the screen as it goes"; panic("abort: fail at viewer_outer_test.mbt:233: " + __mbt_aa_54) } } }
+    }) } } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at viewer_outer_test.mbt:233: esc: no composer on the screen as it goes") } } }
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_60 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; let __mbt_aa_61 : String = "\{how}: gone"; if !(__mbt_aa_60) { panic("assertion failed at viewer_outer_test.mbt:243: " + __mbt_aa_61) } }
+  if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) { panic("assertion failed at viewer_outer_test.mbt:243: \{how}: gone") }
   // (the composer the page's again, none of it given the focus under the viewer: as it was)
-  { let __mbt_aa_62 = !t.ime().0; let __mbt_aa_63 : String = "\{how}: no focus given the composer under it: \{{ let __mbt_dbg_t_0 = t.ime(); repr_tuple([(__mbt_dbg_t_0.0).to_string(), utf16::debug_quote(__mbt_dbg_t_0.1), (__mbt_dbg_t_0.2).to_string(), (__mbt_dbg_t_0.3).to_string()]) }}"; if !(__mbt_aa_62) { panic("assertion failed at viewer_outer_test.mbt:245: " + __mbt_aa_63) } }
-  match ({ let __mbt_ap_65 = t.locate("按空格输入"); if __mbt_ap_65.length() >= 1 { let __mbt_el_66 = __mbt_ap_65[0]; { let (x, y) = __mbt_el_66; Option::Some({
+  if !(!t.ime().0) { panic("assertion failed at viewer_outer_test.mbt:245: \{how}: no focus given the composer under it: \{{ let tup = t.ime(); repr_tuple([(tup.0).to_string(), utf16::debug_quote(tup.1), (tup.2).to_string(), (tup.3).to_string()]) }}") }
+  match ({ let xs = t.locate("按空格输入"); if xs.length() >= 1 { let el = xs[0]; { let (x, y) = el; Option::Some({
 
     t.tap(x, y)
     t.draw()
     t.type_text("ab")
     t.draw()
     let (focused, words, _, _) = t.ime()
-    { let __mbt_aa_67 = focused && words == "ab"; let __mbt_aa_68 : String = "\{how}: the composer's: \{{ let __mbt_dbg_t_0 = t.ime(); repr_tuple([(__mbt_dbg_t_0.0).to_string(), utf16::debug_quote(__mbt_dbg_t_0.1), (__mbt_dbg_t_0.2).to_string(), (__mbt_dbg_t_0.3).to_string()]) }}"; if !(__mbt_aa_67) { panic("assertion failed at viewer_outer_test.mbt:252: " + __mbt_aa_68) } }
-  }) } } else { Option::None } }) { Option::Some(__mbt_gv_69) => __mbt_gv_69, Option::None => { { let __mbt_aa_64 = "\{how}: no composer on the screen"; panic("abort: fail at viewer_outer_test.mbt:246: " + __mbt_aa_64) } } }
+    if !(focused && words == "ab") { panic("assertion failed at viewer_outer_test.mbt:252: \{how}: the composer's: \{{ let tup = t.ime(); repr_tuple([(tup.0).to_string(), utf16::debug_quote(tup.1), (tup.2).to_string(), (tup.3).to_string()]) }}") }
+  }) } } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at viewer_outer_test.mbt:246: \{how}: no composer on the screen") } } }
 }
 
 ///|
@@ -288,14 +288,14 @@ test "desk: Markdown in the viewer's reader, its find open: Esc closes the find,
   t.run_for(sf::reader_place_ms)
   t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
   t.draw()
-  { let __mbt_aa_70 = t.find("在全文中搜索") is Some(_); let __mbt_aa_71 : String = "its find: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_70) { panic("assertion failed at viewer_outer_test.mbt:278: " + __mbt_aa_71) } }
+  if !(t.find("在全文中搜索") is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:278: its find: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_72 = t.find("在全文中搜索") is Option::None; let __mbt_aa_73 : String = "its find closed"; if !(__mbt_aa_72) { panic("assertion failed at viewer_outer_test.mbt:281: " + __mbt_aa_73) } }
-  { let __mbt_aa_74 = sfbase::viewer.get() is Some(_); let __mbt_aa_75 : String = "the viewer staying"; if !(__mbt_aa_74) { panic("assertion failed at viewer_outer_test.mbt:282: " + __mbt_aa_75) } }
+  if !(t.find("在全文中搜索") is Option::None) { panic("assertion failed at viewer_outer_test.mbt:281: its find closed") }
+  if !(sfbase::viewer.get() is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:282: the viewer staying") }
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_76 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Some(_); let __mbt_aa_77 : String = "the viewer closing"; if !(__mbt_aa_76) { panic("assertion failed at viewer_outer_test.mbt:285: " + __mbt_aa_77) } }
+  if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:285: the viewer closing") }
 }
 
 ///|
@@ -308,23 +308,23 @@ test "Markdown's 源码 from the reader's bar: its words as they are written, �
     let v = collections::opt_unwrap(sfbase::viewer.get())
     let words = fn() { collections::arr_map(t.words(), fn(w) { w.0 }) }
     // (read: the heading drawn as a heading, no # of its source)
-    { let __mbt_aa_78 = !v.source && sfbase::vf_reads(v) && !collections::arr_iter(words()).any(fn(w) { w.starts_with("# 发布前要做的") }); let __mbt_aa_79 : String = "\{dmath::format_double_shortest(size.0)}: read: \{repr_array(collections::arr_map(words(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_78) { panic("assertion failed at viewer_outer_test.mbt:298: " + __mbt_aa_79) } }
+    if !(!v.source && sfbase::vf_reads(v) && !collections::arr_iter(words()).any(fn(w) { w.starts_with("# 发布前要做的") })) { panic("assertion failed at viewer_outer_test.mbt:298: \{dmath::format_double_shortest(size.0)}: read: \{repr_array(collections::arr_map(words(), fn(x) { utf16::debug_quote(x) }))}") }
     // (小屏: its bars brought by a tap)
     if size.0 < 600.0 {
       t.tap(195.0, 420.0)
       t.run_for(sf::reader_bars_ms)
     }
-    { let __mbt_aa_80 = outer_buttons(t).contains("源码"); let __mbt_aa_81 : String = "\{dmath::format_double_shortest(size.0)}: the reader's 源码: \{repr_array(collections::arr_map(outer_buttons(t), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_80) { panic("assertion failed at viewer_outer_test.mbt:304: " + __mbt_aa_81) } }
+    if !(outer_buttons(t).contains("源码")) { panic("assertion failed at viewer_outer_test.mbt:304: \{dmath::format_double_shortest(size.0)}: the reader's 源码: \{repr_array(collections::arr_map(outer_buttons(t), fn(x) { utf16::debug_quote(x) }))}") }
     t.act(.Button, .Activate, label="源码")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_82 = v.source && !sfbase::vf_reads(v) && collections::arr_iter(words()).any(fn(w) { w.starts_with("# 发布前要做的") }); let __mbt_aa_83 : String = "\{dmath::format_double_shortest(size.0)}: 源码: \{v.source} \{repr_array(collections::arr_map(words(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_82) { panic("assertion failed at viewer_outer_test.mbt:307: " + __mbt_aa_83) } }
+    if !(v.source && !sfbase::vf_reads(v) && collections::arr_iter(words()).any(fn(w) { w.starts_with("# 发布前要做的") })) { panic("assertion failed at viewer_outer_test.mbt:307: \{dmath::format_double_shortest(size.0)}: 源码: \{v.source} \{repr_array(collections::arr_map(words(), fn(x) { utf16::debug_quote(x) }))}") }
     // (the viewer's own bar now, its 预览 and 源码 a choice, 源码 chosen)
     let options = collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Radio }), fn(s) { (s.label, s.check) })
-    { let __mbt_aa_84 = options.contains(("源码", Some(view::Check::On))); let __mbt_aa_85 : String = "\{dmath::format_double_shortest(size.0)}: its bar's 预览 and 源码: \{repr_array(collections::arr_map(options, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), match (__mbt_dbg_x_0.1) { Some(__mbt_dbg_o_12) => repr_some(invar_dbg_check(__mbt_dbg_o_12)), None => "None" }]) }))}"; if !(__mbt_aa_84) { panic("assertion failed at viewer_outer_test.mbt:310: " + __mbt_aa_85) } }
+    if !(options.contains(("源码", Some(view::Check::On)))) { panic("assertion failed at viewer_outer_test.mbt:310: \{dmath::format_double_shortest(size.0)}: its bar's 预览 and 源码: \{repr_array(collections::arr_map(options, fn(x) { repr_tuple([utf16::debug_quote(x.0), match (x.1) { Some(o) => repr_some(invar_dbg_check(o)), None => "None" }]) }))}") }
     t.tap_text("预览")
     t.run_for(ui::move_most_ms)
     t.run_for(sf::reader_place_ms)
-    { let __mbt_aa_86 = !v.source && sfbase::vf_reads(v) && !collections::arr_iter(words()).any(fn(w) { w.starts_with("# 发布前要做的") }); let __mbt_aa_87 : String = "\{dmath::format_double_shortest(size.0)}: 预览: \{repr_array(collections::arr_map(words(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_86) { panic("assertion failed at viewer_outer_test.mbt:314: " + __mbt_aa_87) } }
+    if !(!v.source && sfbase::vf_reads(v) && !collections::arr_iter(words()).any(fn(w) { w.starts_with("# 发布前要做的") })) { panic("assertion failed at viewer_outer_test.mbt:314: \{dmath::format_double_shortest(size.0)}: 预览: \{repr_array(collections::arr_map(words(), fn(x) { utf16::debug_quote(x) }))}") }
   }
 }
 
@@ -334,22 +334,22 @@ test "beside an iPhone Duo's own bars: a PDF, a file of no kind and a table hand
     let held = signals::ref_new(None)
     let t = outer_viewer(at.0, held, w=951.0, h=669.0, platform=1, native=true)
     match held.v {
-      Some((_, done)) => done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), outer_bytes(at.1))))
+      Some((_, done)) => done(Ok((codec::Json::Object(collections::ordered_map_new()), outer_bytes(at.1))))
       None => ()
     }
     t.draw()
     t.run_for(ui::move_most_ms)
     // (it open and shown: its file, what shows of it)
-    { let __mbt_aa_88 = collections::opt_map(sfbase::viewer.get(), fn(v) { v.file.name }) == Some(at.1); let __mbt_aa_89 : String = "\{at.0}: open"; if !(__mbt_aa_88) { panic("assertion failed at viewer_outer_test.mbt:330: " + __mbt_aa_89) } }
+    if !(collections::opt_map(sfbase::viewer.get(), fn(v) { v.file.name }) == Some(at.1)) { panic("assertion failed at viewer_outer_test.mbt:330: \{at.0}: open") }
     let shown = match at.0 {
       "pdf" => collections::arr_iter(t.views()).any(fn(l) { l.starts_with("pdf ") })
       "csv" => t.find("帧时间（毫秒）") is Some(_)
       _ => t.find("此文件类型不支持预览") is Some(_)
     }
-    { let __mbt_aa_90 = shown; let __mbt_aa_91 : String = "\{at.0}: shown: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_90) { panic("assertion failed at viewer_outer_test.mbt:336: " + __mbt_aa_91) } }
+    if !(shown) { panic("assertion failed at viewer_outer_test.mbt:336: \{at.0}: shown: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
     let said = t.nav_said()
     for id in ["over/mark", "over/copy", "over/fit", "over/actual"] {
-      { let __mbt_aa_92 = !said.contains("\"" + id + "\""); let __mbt_aa_93 : String = "\{at.0}: no \{id}: \{said}"; if !(__mbt_aa_92) { panic("assertion failed at viewer_outer_test.mbt:339: " + __mbt_aa_93) } }
+      if !(!said.contains("\"" + id + "\"")) { panic("assertion failed at viewer_outer_test.mbt:339: \{at.0}: no \{id}: \{said}") }
     }
   }
 }
@@ -369,7 +369,7 @@ test "a table coming, a tap on its stage: on a phone's screen its floating bar g
     let held = signals::ref_new(None)
     let t = outer_viewer("csv", held, w=w, h=844.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_94 = outer_alpha(t, "数据.csv") > 0.99; let __mbt_aa_95 : String = "\{dmath::format_double_shortest(w)}: its bar there: \{dmath::format_double_shortest(outer_alpha(t, "数据.csv"))}"; if !(__mbt_aa_94) { panic("assertion failed at viewer_outer_test.mbt:359: " + __mbt_aa_95) } }
+    if !(outer_alpha(t, "数据.csv") > 0.99) { panic("assertion failed at viewer_outer_test.mbt:359: \{dmath::format_double_shortest(w)}: its bar there: \{dmath::format_double_shortest(outer_alpha(t, "数据.csv"))}") }
     t.tap(w / 2.0, 500.0)
     t.run_for(ui::move_most_ms)
     let gone = outer_alpha(t, "数据.csv")
@@ -377,9 +377,9 @@ test "a table coming, a tap on its stage: on a phone's screen its floating bar g
     t.run_for(ui::move_most_ms)
     let back = outer_alpha(t, "数据.csv")
     if w < 600.0 {
-      { let __mbt_aa_96 = gone < 0.01 && back > 0.99; let __mbt_aa_97 : String = "\{dmath::format_double_shortest(w)}: its floating bar gone \{dmath::format_double_shortest(gone)}, back \{dmath::format_double_shortest(back)}"; if !(__mbt_aa_96) { panic("assertion failed at viewer_outer_test.mbt:367: " + __mbt_aa_97) } }
+      if !(gone < 0.01 && back > 0.99) { panic("assertion failed at viewer_outer_test.mbt:367: \{dmath::format_double_shortest(w)}: its floating bar gone \{dmath::format_double_shortest(gone)}, back \{dmath::format_double_shortest(back)}") }
     } else {
-      { let __mbt_aa_98 = gone > 0.99 && back > 0.99; let __mbt_aa_99 : String = "\{dmath::format_double_shortest(w)}: its bar across the top stays \{dmath::format_double_shortest(gone)}, \{dmath::format_double_shortest(back)}"; if !(__mbt_aa_98) { panic("assertion failed at viewer_outer_test.mbt:369: " + __mbt_aa_99) } }
+      if !(gone > 0.99 && back > 0.99) { panic("assertion failed at viewer_outer_test.mbt:369: \{dmath::format_double_shortest(w)}: its bar across the top stays \{dmath::format_double_shortest(gone)}, \{dmath::format_double_shortest(back)}") }
     }
   }
 }

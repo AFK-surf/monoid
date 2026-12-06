@@ -20,8 +20,8 @@ import "view"
 /// `maker`'s mark (of `runtime`) on its tile `side` across, as agent_mark has it, as a node in `parent`: as the two say
 /// now; its `badge` at its corner ("" none), ringed in `ground` (what it stands on: agent_badge's).
 pub fn agent_mark_node(parent : view::View, maker : () -> String, runtime : () -> String, side : Double, badge? : String, ground? : () -> Int64) -> Unit {
-  let badge = match badge { Some(__mbt_v) => __mbt_v, None => "" }
-  let ground = match ground { Some(__mbt_v) => __mbt_v, None => fn() { sf::theme().p.bg } }
+  let badge = match badge { Some(v) => v, None => "" }
+  let ground = match ground { Some(v) => v, None => fn() { sf::theme().p.bg } }
 
   parent.box(fn(t) {
     sf::style_node(t, fn() { agent_tile.then(ui::style(w=.Fixed(side), h=.Fixed(side), radius=sf::agent_mark_corner(side))) }, in_row=true, loc="src/sfpages/agent_mark.mbt:26:5-26:138@stillfail")

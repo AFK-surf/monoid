@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -154,7 +154,7 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
     _ => return
   }
   if side_place() == "archive" {
-    let rows : Array[mbt_compat::MbtJson] = []
+    let rows : Array[codec::Json] = []
     for day in settings::items(archive_side.last, "days") {
       rows.extend(settings::items(Some(day), "items"))
 

@@ -12,10 +12,10 @@ import "ui"
 ///|
 test "a replay takes the core's messages as a device does" {
   let f = sfreplay::Flow::start(sfreplay::trace("send-text"), loc="src/sfreplay/flows/takes_as_device_test.mbt:8:11-8:62@stillfail")
-  { let __mbt_aa_1 = ui::message_said_on("core"); if !(__mbt_aa_1) { panic("assertion failed at takes_as_device_test.mbt:9: expected true") } }
+  if !(ui::message_said_on("core")) { panic("assertion failed at takes_as_device_test.mbt:9: expected true") }
   let (said, unread, _) = sfapp::core_taking()
   for name in collections::arr_concat(said, unread) {
-    { let __mbt_aa_2 = core::taken_as_they_come(name); let __mbt_aa_3 : String = name; if !(__mbt_aa_2) { panic("assertion failed at takes_as_device_test.mbt:12: " + __mbt_aa_3) } }
+    if !(core::taken_as_they_come(name)) { panic("assertion failed at takes_as_device_test.mbt:12: " + name) }
   }
 
   ignore(f)

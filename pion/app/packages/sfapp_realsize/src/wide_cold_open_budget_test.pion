@@ -25,7 +25,7 @@ import "ui"
 /// is tracked independently from `wide_switch_budget_test.mbt`) and return the 5-dim cold-open metrics
 /// `(sum_made, sum_let_go, peak_laid, peak_measured, peak_bindings)` of the initial opening itself from journal index 0.
 fn wide_cold_open_init(w : Double, h : Double, platform : Int, a11y? : Bool) -> (ui::Tester, sfrealsize::RealSizeChanging, sfbase::Source, String, sfbase::ChatRef, (Int, Int, Int, Int, Int), ) {
-  let a11y = match a11y { Some(__mbt_v) => __mbt_v, None => false }
+  let a11y = match a11y { Some(v2) => v2, None => false }
 
   let c = sfrealsize::RealSizeChanging::new()
   let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
@@ -34,7 +34,7 @@ fn wide_cold_open_init(w : Double, h : Double, platform : Int, a11y? : Bool) -> 
       Some(s) => s
       Option::None => {
         sfapp::reset()
-        let s = { let __mbt_su_b_1 : sfbase::Source = c.source(sffixture::fixture("home")); sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: fn() { true } } }
+        let s = sfbase::Source::{ ..c.source(sffixture::fixture("home")), reads_ahead: fn() { true }, gates_opens: fn() { true } }
         sfapp::open_fixture_over("home", s)
         src_ref.v = Some(s)
         s
@@ -51,7 +51,7 @@ fn wide_cold_open_init(w : Double, h : Double, platform : Int, a11y? : Bool) -> 
   let mut init_m = (0, 0, 0, 0, 0)
   for e in ui::journal() {
     match e {
-      .Work(__mbt_sp_2) if (match __mbt_sp_2.what { .Frame(f) => true, _ => false }) => match __mbt_sp_2.what { .Frame(f) => init_m = (init_m.0 + f.made, init_m.1 + f.let_go, collections::cmp_maximum(init_m.2, f.laid), collections::cmp_maximum(init_m.3, f.measured), collections::cmp_maximum(init_m.4, f.bindings)), _ => panic("unreachable") }
+      .Work(at) if (match at.what { .Frame(f) => true, _ => false }) => match at.what { .Frame(f) => init_m = (init_m.0 + f.made, init_m.1 + f.let_go, collections::cmp_maximum(init_m.2, f.laid), collections::cmp_maximum(init_m.3, f.measured), collections::cmp_maximum(init_m.4, f.bindings)), _ => panic("unreachable") }
       _ => ()
     }
   }
@@ -77,7 +77,7 @@ fn wide_cold_open_init(w : Double, h : Double, platform : Int, a11y? : Bool) -> 
 
 ///|
 fn wide_cold_open(w : Double, h : Double, platform : Int, a11y? : Bool) -> (ui::Tester, sfrealsize::RealSizeChanging, sfbase::Source, String, sfbase::ChatRef) {
-  let a11y = match a11y { Some(__mbt_v) => __mbt_v, None => false }
+  let a11y = match a11y { Some(v) => v, None => false }
 
   let (t, c, src, ws, chat_ref, _) = wide_cold_open_init(w, h, platform, a11y=a11y)
   (t, c, src, ws, chat_ref)
@@ -102,22 +102,22 @@ fn wide_cold_record(label : String, m : (Int, Int, Int, Int, Int), t : ui::Teste
   let (ls_n, ls_b) = sfbase::last_said_stats()
   let (ways_n, cum_b) = wide_cumulative_fixture_bytes(c)
   halt::println(("cold-open | \{label} | made=\{m.0} let_go=\{m.1} laid=\{m.2} measured=\{m.3} bindings=\{m.4} | alive=\{alive} (\{wide_fmt_pct(alive, redline_nodes)}) delta=\{delta_alive} | last_said=\{ls_n}/\{wide_fmt_kb_mb(ls_b)} (\{wide_fmt_pct(ls_b, redline_ls)}) | cum_fixture=\{ways_n}/\{wide_fmt_kb_mb(cum_b)} (\{wide_fmt_pct(cum_b, redline_cum)})").to_string())
-  { let __mbt_aa_3 = t.at_rest(); let __mbt_aa_4 : String = "\{label}: expected at_rest() == true, why=\{t.rest_why()}"; if !(__mbt_aa_3) { panic("assertion failed at wide_cold_open_budget_test.mbt:187: " + __mbt_aa_4) } }
-  { let __mbt_aa_5 = t.unasked_faults(); let __mbt_aa_6 : String = "\{label}: unasked faults"; if !(__mbt_aa_5 == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:188" + ": " + __mbt_aa_6) } }
-  { let __mbt_aa_7 = tree.due_count(); let __mbt_aa_8 = t.subtree_timeline_count(tree.root()); let __mbt_aa_9 : String = "\{label}: parked subtrees must own 0 timeline entries (total=\{tree.due_count()}, mounted=\{t.subtree_timeline_count(tree.root())})"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:189" + ": " + __mbt_aa_9) } }
-  { let __mbt_aa_10 = alive <= redline_nodes; let __mbt_aa_11 : String = "\{label}: alive \{alive} exceeded redline \{redline_nodes}"; if !(__mbt_aa_10) { panic("assertion failed at wide_cold_open_budget_test.mbt:194: " + __mbt_aa_11) } }
-  { let __mbt_aa_12 = delta_alive <= redline_delta; let __mbt_aa_13 : String = "\{label}: delta_alive \{delta_alive} exceeded redline \{redline_delta}"; if !(__mbt_aa_12) { panic("assertion failed at wide_cold_open_budget_test.mbt:195: " + __mbt_aa_13) } }
-  { let __mbt_aa_14 = ls_b <= redline_ls; let __mbt_aa_15 : String = "\{label}: last_said bytes \{ls_b} exceeded redline \{redline_ls}"; if !(__mbt_aa_14) { panic("assertion failed at wide_cold_open_budget_test.mbt:196: " + __mbt_aa_15) } }
-  { let __mbt_aa_16 = cum_b <= redline_cum; let __mbt_aa_17 : String = "\{label}: cum_fixture bytes \{cum_b} exceeded redline \{redline_cum}"; if !(__mbt_aa_16) { panic("assertion failed at wide_cold_open_budget_test.mbt:197: " + __mbt_aa_17) } }
+  if !(t.at_rest()) { panic("assertion failed at wide_cold_open_budget_test.mbt:187: \{label}: expected at_rest() == true, why=\{t.rest_why()}") }
+  if !(t.unasked_faults() == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:188: \{label}: unasked faults") }
+  if !(tree.due_count() == t.subtree_timeline_count(tree.root())) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:189: \{label}: parked subtrees must own 0 timeline entries (total=\{tree.due_count()}, mounted=\{t.subtree_timeline_count(tree.root())})") }
+  if !(alive <= redline_nodes) { panic("assertion failed at wide_cold_open_budget_test.mbt:194: \{label}: alive \{alive} exceeded redline \{redline_nodes}") }
+  if !(delta_alive <= redline_delta) { panic("assertion failed at wide_cold_open_budget_test.mbt:195: \{label}: delta_alive \{delta_alive} exceeded redline \{redline_delta}") }
+  if !(ls_b <= redline_ls) { panic("assertion failed at wide_cold_open_budget_test.mbt:196: \{label}: last_said bytes \{ls_b} exceeded redline \{redline_ls}") }
+  if !(cum_b <= redline_cum) { panic("assertion failed at wide_cold_open_budget_test.mbt:197: \{label}: cum_fixture bytes \{cum_b} exceeded redline \{redline_cum}") }
   match collections::ordered_map_get_mapkey(wide_cold_open_budgets, label) {
     Some((b_made, b_let_go, b_laid, b_meas, b_bind)) => {
-      { let __mbt_aa_18 = m.0 <= b_made; let __mbt_aa_19 : String = "\{label}: made \{m.0} > budget \{b_made}"; if !(__mbt_aa_18) { panic("assertion failed at wide_cold_open_budget_test.mbt:200: " + __mbt_aa_19) } }
-      { let __mbt_aa_20 = m.1 <= b_let_go; let __mbt_aa_21 : String = "\{label}: let_go \{m.1} > budget \{b_let_go}"; if !(__mbt_aa_20) { panic("assertion failed at wide_cold_open_budget_test.mbt:201: " + __mbt_aa_21) } }
-      { let __mbt_aa_22 = m.2 <= b_laid; let __mbt_aa_23 : String = "\{label}: laid \{m.2} > budget \{b_laid}"; if !(__mbt_aa_22) { panic("assertion failed at wide_cold_open_budget_test.mbt:202: " + __mbt_aa_23) } }
-      { let __mbt_aa_24 = m.3 <= b_meas; let __mbt_aa_25 : String = "\{label}: measured \{m.3} > budget \{b_meas}"; if !(__mbt_aa_24) { panic("assertion failed at wide_cold_open_budget_test.mbt:203: " + __mbt_aa_25) } }
-      { let __mbt_aa_26 = m.4 <= b_bind; let __mbt_aa_27 : String = "\{label}: bindings \{m.4} > budget \{b_bind}"; if !(__mbt_aa_26) { panic("assertion failed at wide_cold_open_budget_test.mbt:204: " + __mbt_aa_27) } }
+      if !(m.0 <= b_made) { panic("assertion failed at wide_cold_open_budget_test.mbt:200: \{label}: made \{m.0} > budget \{b_made}") }
+      if !(m.1 <= b_let_go) { panic("assertion failed at wide_cold_open_budget_test.mbt:201: \{label}: let_go \{m.1} > budget \{b_let_go}") }
+      if !(m.2 <= b_laid) { panic("assertion failed at wide_cold_open_budget_test.mbt:202: \{label}: laid \{m.2} > budget \{b_laid}") }
+      if !(m.3 <= b_meas) { panic("assertion failed at wide_cold_open_budget_test.mbt:203: \{label}: measured \{m.3} > budget \{b_meas}") }
+      if !(m.4 <= b_bind) { panic("assertion failed at wide_cold_open_budget_test.mbt:204: \{label}: bindings \{m.4} > budget \{b_bind}") }
     }
-    Option::None => { let __mbt_aa_28 = "\{label}: missing entry in wide_cold_open_budgets"; panic("abort: fail at wide_cold_open_budget_test.mbt:206: " + __mbt_aa_28) }
+    Option::None => { panic("abort: fail at wide_cold_open_budget_test.mbt:206: \{label}: missing entry in wide_cold_open_budgets") }
   }
 }
 
@@ -178,7 +178,7 @@ test "wide cold-open budget: Large (1280x800) full Place and key sub-page cold-o
         )
       })
       wide_cold_record("large/attention", m_att, t_att, c_att, alive_pre_att)
-      { let __mbt_aa_29 = t_att.audit(); if !(__mbt_aa_29 == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:267") } }
+      if !(t_att.audit() == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:267") }
       // Verify the virtualized attention panel actually scrolls and materializes off-screen items on wheel input.
 
       let before_att_words = collections::arr_map(collections::arr_filter(t_att
@@ -194,12 +194,12 @@ test "wide cold-open budget: Large (1280x800) full Place and key sub-page cold-o
         .words(), fn(w) { w.1 >= b.rect.0 + b.rect.2 && w.1 <= b.rect.0 + b.rect.2 + 320.0 }), fn(w) { w.0 })
 
       let scroll_made = collections::arr_fold(t_att.tree_frames(), 0, fn(acc, f) { acc + f.made })
-      { let __mbt_aa_30 = before_att_words != after_att_words; let __mbt_aa_31 : String = "large/attention scroll must shift visible items"; if !(__mbt_aa_30) { panic("assertion failed at wide_cold_open_budget_test.mbt:283: " + __mbt_aa_31) } }
-      { let __mbt_aa_32 = scroll_made > 0; let __mbt_aa_33 : String = "large/attention scroll must materialize off-screen virtualized rows (made=\{scroll_made})"; if !(__mbt_aa_32) { panic("assertion failed at wide_cold_open_budget_test.mbt:284: " + __mbt_aa_33) } }
-      { let __mbt_aa_34 = t_att.audit(); if !(__mbt_aa_34 == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:285") } }
-      { let __mbt_aa_35 = t_att.at_rest(); let __mbt_aa_36 : String = "large/attention after scroll: expected at_rest()"; if !(__mbt_aa_35) { panic("assertion failed at wide_cold_open_budget_test.mbt:286: " + __mbt_aa_36) } }
+      if !(before_att_words != after_att_words) { panic("assertion failed at wide_cold_open_budget_test.mbt:283: large/attention scroll must shift visible items") }
+      if !(scroll_made > 0) { panic("assertion failed at wide_cold_open_budget_test.mbt:284: large/attention scroll must materialize off-screen virtualized rows (made=\{scroll_made})") }
+      if !(t_att.audit() == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:285") }
+      if !(t_att.at_rest()) { panic("assertion failed at wide_cold_open_budget_test.mbt:286: large/attention after scroll: expected at_rest()") }
     }
-    None => { let __mbt_aa_37 = "rail attention bell button not found in semantics"; panic("abort: fail at wide_cold_open_budget_test.mbt:288: " + __mbt_aa_37) }
+    None => { panic("abort: fail at wide_cold_open_budget_test.mbt:288: rail attention bell button not found in semantics") }
   }
 
   // 4. NewChat
@@ -234,7 +234,7 @@ test "wide cold-open budget: Large (1280x800) full Place and key sub-page cold-o
   wide_cold_record("large/stations(list+st1)", m_sta, t_sta, c_sta, alive_pre_sta)
   // Exclude only the intentional 12px pane-resize drag handle (pane_view.mbt's edge_node / edge_node.mbt:37) straddling the 6px seam.
   let non_pane_seam = fn(s : String) { !(s.contains("edge_node.mbt:37") && s.contains("stillfail/src/sfdesk/pane_view.mbt:")) }
-  { let __mbt_aa_38 = collections::arr_filter(t_sta.audit(), non_pane_seam); if !(__mbt_aa_38 == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:323") } }
+  if !(collections::arr_filter(t_sta.audit(), non_pane_seam) == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:323") }
   let alive_pre_sta2 = collections::opt_unwrap(ui::view_tree()).alive()
   let m_sta2 = wide_pick_station(t_sta, src_sta, ws_sta, stations[1])
   wide_cold_record("large/station_detail(st2)", m_sta2, t_sta, c_sta, alive_pre_sta2)
@@ -247,8 +247,8 @@ test "wide cold-open budget: Large (1280x800) full Place and key sub-page cold-o
   wide_cold_record("large/profiles(overview)", m_prof, t_prof, c_prof, alive_pre_prof)
   // Hard-verify Hotspot #2 shared QuotaMeasCache is actively hitting across accounts on real-size Profiles.
   let (q_hits, q_misses) = sfbase::quota_meas_cache_stats()
-  { let __mbt_aa_39 = q_hits > 0 && q_hits >= q_misses; let __mbt_aa_40 : String = "large/profiles(overview): expected QuotaMeasCache hits >= misses (hits=\{q_hits}, misses=\{q_misses})"; if !(__mbt_aa_39) { panic("assertion failed at wide_cold_open_budget_test.mbt:336: " + __mbt_aa_40) } }
-  { let __mbt_aa_41 = collections::arr_filter(t_prof.audit(), non_pane_seam); if !(__mbt_aa_41 == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:337") } }
+  if !(q_hits > 0 && q_hits >= q_misses) { panic("assertion failed at wide_cold_open_budget_test.mbt:336: large/profiles(overview): expected QuotaMeasCache hits >= misses (hits=\{q_hits}, misses=\{q_misses})") }
+  if !(collections::arr_filter(t_prof.audit(), non_pane_seam) == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:337") }
   let alive_pre_p1 = collections::opt_unwrap(ui::view_tree()).alive()
   let m_p1 = wide_pick_profile(t_prof, src_prof, ws_prof, settings::Route::Profile(profiles[0].0, profiles[0].1))
   wide_cold_record("large/profile_detail(p1)", m_p1, t_prof, c_prof, alive_pre_p1)
@@ -318,9 +318,9 @@ test "wide cold-open budget: Medium (600x900) key Place cold-open 5-dim sweep" {
       wide_cold_record("medium/attention", m_att, t_att, c_att, alive_pre_att)
       // Exclude only the pre-existing rail top-left workspace badge (at 19,33 30x30 in 「星 个」) corner radius on platform=2.
       let non_rail_ws_corner = fn(s : String) { !(s.contains("in 「星 个」 (at 19,33 30×30") && s.contains("from its edges")) }
-      { let __mbt_aa_42 = collections::arr_filter(t_att.audit(), non_rail_ws_corner); if !(__mbt_aa_42 == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:418") } }
+      if !(collections::arr_filter(t_att.audit(), non_rail_ws_corner) == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:418") }
     }
-    None => { let __mbt_aa_43 = "medium rail attention bell button not found in semantics"; panic("abort: fail at wide_cold_open_budget_test.mbt:420: " + __mbt_aa_43) }
+    None => { panic("abort: fail at wide_cold_open_budget_test.mbt:420: medium rail attention bell button not found in semantics") }
   }
 
   let (t_files, c_files, _, _, chat_files) = wide_cold_open(600.0, 900.0, 2)

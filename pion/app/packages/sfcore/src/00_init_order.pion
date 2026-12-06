@@ -1,5 +1,5 @@
+import "codec"
 import "hostapi"
-import "mbt_compat"
 import "signals"
 import "ui"
 
@@ -10,7 +10,7 @@ import "ui"
 pub let changed : signals::Signal[Int] = signals::signal(0)
 
 // origin: signin.mbt:107:5:92:119
-pub let listening : signals::Ref[(Array[String], Array[String], Array[(String, (mbt_compat::MbtJson) -> Bool)])] = signals::ref_new(([], [], []))
+pub let listening : signals::Ref[(Array[String], Array[String], Array[(String, (codec::Json) -> Bool)])] = signals::ref_new(([], [], []))
 
 // origin: signin.mbt:247:1:32:51
 let signed_in : signals::Ref[Option[String]] = signals::ref_new(Option::None)
@@ -20,7 +20,7 @@ pub let on_accounts_told : signals::Ref[(Array[String]) -> Unit] = signals::ref_
 
 // origin: signin.mbt:255:1:9:38
 // origin-probes: mbt_val_set_probe=256:33
-let __mbt_init_signin_mbt_1 : Unit = {
+let init_signin : Unit = {
   ui::on_reset(fn() { signed_in.v = Option::None })
 }
 

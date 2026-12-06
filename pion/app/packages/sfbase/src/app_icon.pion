@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "mbt_compat"
 import "pixels"
 import "sf"
 import "ui"
@@ -56,20 +55,20 @@ pub fn avatars_base() -> String {
 ///|
 /// The buddies asked of the core (`ask`: its `buddies` call), unless they were already: what is made once asks it as it
 /// is made (app_buddies' after its build).
-pub fn app_buddies_ask(ask : ((Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit) -> Unit {
+pub fn app_buddies_ask(ask : ((Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> Unit {
   if buddies_asked.v {
     return
   }
   buddies_asked.v = true
   ask(fn(r) {
     buddy_list.set(Some(match r {
-      Ok(mbt_compat::MbtJson::Array(a)) =>
+      Ok(codec::Json::Array(a)) =>
       collections::arr_map(a, fn(b) {
         let word = fn(k : String) {
           match b {
-            mbt_compat::MbtJson::Object(m) =>
+            codec::Json::Object(m) =>
             match collections::ordered_map_get_mapkey(m, k) {
-              Some(mbt_compat::MbtJson::String(v)) => v
+              Some(codec::Json::String(v)) => v
               _ => ""
             }
             _ => ""

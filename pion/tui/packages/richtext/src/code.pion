@@ -1,12 +1,12 @@
 import "diff"
-import "mbt_compat"
+import "utf16"
 import "widgets"
 
 pub fn code_spans(code : String, ink : String, theme : widgets::Theme) -> Array[Span] {
   let parts = []
   let mut at = 0
   let mut i = 0
-  let units = mbt_compat::utf16_len(code)
+  let units = utf16::len(code)
   let plain = widgets::style(theme.text, theme.code_bg, 0)
   while i < ink.length() && at < units {
     let category = ink.code_unit_at(i)
@@ -22,7 +22,7 @@ pub fn code_spans(code : String, ink : String, theme : widgets::Theme) -> Array[
     }
     if i == digits { length = 1 }
     let end = widgets::clamp(at + length, at, units)
-    let piece = mbt_compat::utf16_slice(code, at, end)
+    let piece = utf16::slice(code, at, end)
     let color = match category {
       98 | 99 => theme.muted
       100 | 101 | 103 => theme.running_green
@@ -34,7 +34,7 @@ pub fn code_spans(code : String, ink : String, theme : widgets::Theme) -> Array[
     if piece != "" { parts.push(span(piece, widgets::style(color, theme.code_bg, if category == 98 { 4 } else { 0 }))) }
     at = end
   }
-  if at < units { parts.push(span(if at == 0 { code } else { mbt_compat::utf16_slice(code, at, units) }, plain)) }
+  if at < units { parts.push(span(if at == 0 { code } else { utf16::slice(code, at, units) }, plain)) }
   parts
 }
 

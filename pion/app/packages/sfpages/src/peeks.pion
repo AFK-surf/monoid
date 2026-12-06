@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "pixels"
 import "settings"
 import "sf"
@@ -17,8 +17,8 @@ import "utf16"
 // link, so the card mostly opens with it there.
 
 ///|
-fn link_params(station : String, href : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  ({ let __mbt_pairs_13_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("url", mbt_compat::MbtJson::String(href))]; collections::ordered_map_from_array(__mbt_pairs_13_3) })
+fn link_params(station : String, href : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("url", codec::Json::String(href))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -113,10 +113,10 @@ fn glyph_of(d : String, ink : Int64) -> pixels::Vector {
 // moved to 00_init_order.pion: hovered_file
 
 ///|
-fn file_peek_params(station : String, session : String, path : String, line : Option[Int]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(session)), ("path", mbt_compat::MbtJson::String(path))])
+fn file_peek_params(station : String, session : String, path : String, line : Option[Int]) -> collections::OrderedMap[String, codec::Json] {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(session)), ("path", codec::Json::String(path))])
   match line {
-    Some(n) => p.set("line", mbt_compat::MbtJson::Number(n.to_double(), Option::None))
+    Some(n) => p.set("line", codec::Json::Number(n.to_double(), Option::None))
     Option::None => ()
   }
   p
@@ -180,7 +180,7 @@ fn chat_named(src : sfbase::Source, here : String, href : String) -> Named {
     Option::None => ()
   }
   chats_named.put(key, Named::Asking)
-  (src.call)("link.parse", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("url", mbt_compat::MbtJson::String(href))])), fn(r) {
+  (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(href))])), fn(r) {
     let t = match r {
       Result::Ok(v) if (match v { .Object(_) => true, _ => false }) => Some(sfbase::link_target(v))
       _ => Option::None

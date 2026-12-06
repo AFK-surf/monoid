@@ -161,7 +161,7 @@ fn row_items(src : sfbase::Source, f : FolderOf, b : Browse, in_ : sfbase::Drive
 /// the last row. What is dropped where no folder of it takes it goes into it. Its keys while it is in front: the rows'
 /// (the core's), ⌘U puts files up, ⌘⇧N a new folder, ⌘⇧P the preview.
 pub fn folder_view_node(parent : view::View, src : sfbase::Source, f : FolderOf, head : (view::View, Browse) -> Unit, foot? : () -> Double) -> Unit {
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
+  let foot = match foot { Some(v2) => v2, None => fn() { 0.0 } }
 
   let at = f.at
   let root = at.root.unwrap_or("")
@@ -198,7 +198,7 @@ pub fn folder_view_node(parent : view::View, src : sfbase::Source, f : FolderOf,
             chosen: fn() { b.is_chosen(src, in_.path, name) },
             renaming: fn() { b.renaming() == Some(row_key(in_.path, name)) },
             rename: fn(to) { b.rename(src, in_.path, signals::untracked(e), to) },
-            drop: if signals::untracked(e).dir { into({ let __mbt_su_b_1 : sfbase::DriveAt = in_; sfbase::DriveAt::{ station: __mbt_su_b_1.station, root: __mbt_su_b_1.root, path: sfbase::dv_join(in_.path, name) } }) } else { Option::None },
+            drop: if signals::untracked(e).dir { into(sfbase::DriveAt::{ ..in_, path: sfbase::dv_join(in_.path, name) }) } else { Option::None },
           }
         },
         drop_on: into,
@@ -471,11 +471,11 @@ pub fn folder_head_node(parent : view::View, src : sfbase::Source, f : FolderOf,
 /// `inset`, where the outer files shell has no `px=S3`) and caps card width at `540pt` so wide layouts stay scannable
 /// while narrow viewports naturally span full width.
 fn folder_error_slot_node(parent : view::View, words : () -> String, retry : () -> Unit, title? : () -> String, busy? : () -> Bool, tone? : sf::Tone, stale? : Bool, inset? : Bool) -> Unit {
-  let title = match title { Some(__mbt_v) => __mbt_v, None => fn() { sf::t("web-pages.drive.cantOpen") } }
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let tone = match tone { Some(__mbt_v) => __mbt_v, None => .Primary }
-  let stale = match stale { Some(__mbt_v) => __mbt_v, None => false }
-  let inset = match inset { Some(__mbt_v) => __mbt_v, None => false }
+  let title = match title { Some(v) => v, None => fn() { sf::t("web-pages.drive.cantOpen") } }
+  let busy = match busy { Some(v) => v, None => fn() { false } }
+  let tone = match tone { Some(v) => v, None => .Primary }
+  let stale = match stale { Some(v) => v, None => false }
+  let inset = match inset { Some(v) => v, None => false }
 
   parent.box(fn(outer) {
     sf::style_node(outer, fn() {
@@ -517,7 +517,7 @@ fn folder_crumb_way() -> sf::WayLook {
 /// not the room for, the preview first, putting files up last. `others`: the files' page's other sides, as they are
 /// shown (another way pressed is theirs too). `room`: the list's room across, as it is now.
 pub fn folder_actions_node(parent : view::View, src : sfbase::Source, f : FolderOf, room : () -> Double, others? : () -> Array[FolderOf], tips? : sf::TipLayer) -> Unit {
-  let others = match others { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
+  let others = match others { Some(v2) => v2, None => fn() { [] } }
 
   let at = f.at
   let root = at.root.unwrap_or("")

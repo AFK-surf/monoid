@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -30,7 +30,7 @@ import "view"
 struct ShareLook {
   key : String
   group : String
-  draw : (Pen, () -> Option[mbt_compat::MbtJson], Bool) -> Pen
+  draw : (Pen, () -> Option[codec::Json], Bool) -> Pen
   art : String
 }
 
@@ -136,7 +136,7 @@ fn share_look_item(v : view::View, src : sfbase::Source, w : sfbase::Workspace, 
   let on = fn() { share_look(src).key == look.key }
   sf::action_box_node(v, name, selected=on, fn(_) {
     if !on() {
-      (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("shareLook", mbt_compat::MbtJson::String(look.key))])), sfbase::answer_unread)
+      (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("shareLook", codec::Json::String(look.key))])), sfbase::answer_unread)
     }
   }, fn(item) {
     sf::style_node(item, fn() { looks_item }, loc="src/sfpages/share_looks.mbt:180:5-180:46@stillfail")
@@ -225,7 +225,7 @@ fn code_words(c : Pen, words : () -> String, style : ui::TextStyle, style_by? : 
 
 ///|
 /// A span's figures, each its value and what it is (today's, the last 7 days').
-fn span_stats(span : Option[mbt_compat::MbtJson]) -> Array[(String, String)] {
+fn span_stats(span : Option[codec::Json]) -> Array[(String, String)] {
   collections::arr_map(settings::items(span, "stats"), fn(x) { (settings::text(Some(x), "label"), settings::text(Some(x), "value")) })
 }
 
@@ -242,7 +242,7 @@ fn placed[T](all : Array[T]) -> Array[(Int, T)] {
 /// leads the first kind's share over it, what it is of under it; then the chats at work now, large, and where; still.fail
 /// large at its foot (what is passed on says whose it is), its line beside the time. Nothing used: the chats at work
 /// are its number, the tasks across devices its line.
-fn poster_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn poster_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let spent = fn() { settings::items(fleet(), "spent") }
   let used = fn() { spent().length() > 0 }
   let first = fn() { collections::arr_get(spent(), 0) }
@@ -275,7 +275,7 @@ fn poster_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) 
           }
         }, style=poster_words)
         // its other models, each its own tokens and cost (no kind adds its models' up), each kept by its place
-        c.each_rich(fn() { if used() { placed(({ let __mbt_sl_1 = models(); collections::array_slice_clamp(__mbt_sl_1, 1, __mbt_sl_1.length()) })) } else { [] } }, fn(m) { m.0 }, fn(m) { [text::span(settings::text(Some(m().1), "name") + "  " + settings::text(Some(m().1), "lineText"))] }, style=poster_small)
+        c.each_rich(fn() { if used() { placed(({ let xs = models(); collections::array_slice_clamp(xs, 1, xs.length()) })) } else { [] } }, fn(m) { m.0 }, fn(m) { [text::span(settings::text(Some(m().1), "name") + "  " + settings::text(Some(m().1), "lineText"))] }, style=poster_small)
       })
       |> ignore
       c.box(style=poster_more, fn(c) {
@@ -310,7 +310,7 @@ fn poster_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) 
 struct ReceiptLine {
   kind : Int
   model : Int
-  of : mbt_compat::MbtJson
+  of : codec::Json
 }
 
 ///|
@@ -346,7 +346,7 @@ impl collections::MapKey for ReceiptLineKey {
 /// line, its chats archived at its end (today's date in the orange); the chats archived and the tokens read as its
 /// subtotals; each kind of account a line (its accounts), its models under it (each its tokens and cost); between
 /// double dashes the week's spend, large, its total; a barcode made of what it says, still.fail's line under it.
-fn receipt_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let spent = fn() { settings::items(fleet(), "spent") }
   let week = fn() { settings::field(fleet(), "week") }
   let stats = fn() { span_stats(week()) }
@@ -396,7 +396,7 @@ fn receipt_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool)
         }
         out
       }
-      c.each(lines, fn(l) { ({ let __mbt_asc_2 : ReceiptLineKey = ReceiptLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_2 }) }, style_of=fn(l) {
+      c.each(lines, fn(l) { ({ let v : ReceiptLineKey = ReceiptLineKey::{ kind: l.kind, model: l.model }; v }) }, style_of=fn(l) {
         if l.model >= 0 {
           receipt_model
         } else if l.kind == 0 {
@@ -462,7 +462,7 @@ fn dashes(c : Pen) -> Unit {
 fn barcode(c : Pen, words : () -> String) -> Unit {
   let codes = fn() {
     let out : Array[(Int, Int)] = []
-    { let __mbt_s_458 = words(); let __mbt_sn_458 = __mbt_s_458.length(); let mut __mbt_sp_458 = 0; while __mbt_sp_458 < __mbt_sn_458 { let (__mbt_ch_458, __mbt_spn_458) = utf16::cursor_step(__mbt_s_458, __mbt_sp_458); __mbt_sp_458 = __mbt_spn_458; let ch = __mbt_ch_458;
+    { let s = words(); let n = s.length(); let mut at = 0; while at < n { let (chr, next) = utf16::cursor_step(s, at); at = next; let ch = chr;
       if out.length() >= receipt_code_most {
         break
       }
@@ -497,7 +497,7 @@ struct TermLine {
 /// command; still.fail's mark large (its white face, the terminal being dark) beside who and when; a line a figure, its key in the code
 /// face in the orange: each kind's tokens, the chats at work, the devices, the tasks across devices, the week's chats
 /// archived, tokens and spend; the palette; the prompt again, its cursor.
-fn terminal_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn terminal_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   // (its lines, each kept by what it is: a figure changed changes its words alone)
   let lines = fn() {
     let f = fleet()

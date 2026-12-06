@@ -20,10 +20,10 @@ fn sub_back_a_frame_on(away : Bool) -> ui::Tester {
   let (x, y) = sub_mid(t, "甲")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1 = sub_has(t, "甲一"); let __mbt_aa_2 : String = "open"; if !(__mbt_aa_1) { panic("assertion failed at submenu_row_back_wbtest.mbt:17: " + __mbt_aa_2) } }
+  if !(sub_has(t, "甲一")) { panic("assertion failed at submenu_row_back_wbtest.mbt:17: open") }
   shown.set(false)
   t.frame()
-  { let __mbt_aa_3 = t.query(.MenuItem, label="甲一") is Option::None; let __mbt_aa_4 : String = "out of reach as it goes"; if !(__mbt_aa_3) { panic("assertion failed at submenu_row_back_wbtest.mbt:20: " + __mbt_aa_4) } }
+  if !(t.query(.MenuItem, label="甲一") is Option::None) { panic("assertion failed at submenu_row_back_wbtest.mbt:20: out of reach as it goes") }
   if away {
     t.move_to(4.0, 4.0)
   }
@@ -36,15 +36,15 @@ fn sub_back_a_frame_on(away : Bool) -> ui::Tester {
 ///|
 test "a submenu row in a dialog called back a frame after it starts going, the pointer resting on it: steady, its menu open again" {
   let t = sub_back_a_frame_on(false)
-  { let __mbt_aa_5 = sub_has(t, "甲") && sub_has(t, "甲一"); let __mbt_aa_6 : String = "back, open again: \{repr_array(collections::arr_map(sub_at(t, ["甲", "甲一"]), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_5) { panic("assertion failed at submenu_row_back_wbtest.mbt:33: " + __mbt_aa_6) } }
+  if !(sub_has(t, "甲") && sub_has(t, "甲一")) { panic("assertion failed at submenu_row_back_wbtest.mbt:33: back, open again: \{repr_array(collections::arr_map(sub_at(t, ["甲", "甲一"]), fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
 test "a submenu row in a dialog called back a frame after it starts going, the pointer moved off it first: steady, its menu closed; pointed at, open" {
   let t = sub_back_a_frame_on(true)
-  { let __mbt_aa_7 = sub_has(t, "甲") && !sub_has(t, "甲一"); let __mbt_aa_8 : String = "back, closed: \{repr_array(collections::arr_map(sub_at(t, ["甲", "甲一"]), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_7) { panic("assertion failed at submenu_row_back_wbtest.mbt:39: " + __mbt_aa_8) } }
+  if !(sub_has(t, "甲") && !sub_has(t, "甲一")) { panic("assertion failed at submenu_row_back_wbtest.mbt:39: back, closed: \{repr_array(collections::arr_map(sub_at(t, ["甲", "甲一"]), fn(e) { utf16::debug_quote(e) }))}") }
   let (x, y) = sub_mid(t, "甲")
   t.move_to(x, y)
   t.run_for(sf::submenu_open_ms + ui::move_most_ms)
-  { let __mbt_aa_9 = sub_has(t, "甲一"); let __mbt_aa_10 : String = "pointed at, open"; if !(__mbt_aa_9) { panic("assertion failed at submenu_row_back_wbtest.mbt:43: " + __mbt_aa_10) } }
+  if !(sub_has(t, "甲一")) { panic("assertion failed at submenu_row_back_wbtest.mbt:43: pointed at, open") }
 }

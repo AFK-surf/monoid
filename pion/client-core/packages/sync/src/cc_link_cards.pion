@@ -159,7 +159,13 @@ fn LinkCards::put(
     FILE_PEEKS_KEPT
   }
   let at = st + "\n" + kept
-  self.held.set(at, CardSaid::{ said, gen, shown: None })
+  // (said again as it was, its card as made then: `output.ts` keeps what went out of an item that is as it was, its
+  // words of time made again only as the minute moves on)
+  let shown = match self.held.get(at) {
+    Some(was) if protocol::json_equal(was.said, said) => was.shown
+    _ => None
+  }
+  self.held.set(at, CardSaid::{ said, gen, shown })
   let was = self.order.get(st + "\n" + kind).unwrap_or([])
   let now : Array[String] = []
   for k in was {
@@ -520,14 +526,6 @@ fn card_words_until(v : base_codec::Json, c : present::PresentClock) -> Option[I
 fn CardShown::is_current(self : CardShown, c : present::PresentClock) -> Bool {
   self.clock.lang == c.lang && self.clock.origin == c.origin && self.clock.offset_min == c.offset_min &&
   self.clock.now <= c.now && c.now < self.until.unwrap_or(9223372036854775807L)
-}
-
-fn ClientCore::card_words_due(self : ClientCore, topic : protocol::Topic) -> Bool {
-  let st = topic_text(topic, "station")
-  let kept = match card_of(topic) { Some((_, k)) => k; None => return false }
-  // The evaluator checks access when this work is due. Checking the deadline alone needs no database read.
-  let held = match self.link_cards.held.get(st + "\n" + kept) { Some(v) => v; None => return false }
-  match held.shown { Some(v) if held.gen == self.station_gen(st) => !v.is_current(self.station_clock()); _ => false }
 }
 
 /// The `linkPreview` and `filePeek` topics: as the station said it last in this authorization, shown as the clients

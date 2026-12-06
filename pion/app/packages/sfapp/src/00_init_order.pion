@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "sf"
@@ -585,7 +585,7 @@ let run_rest : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=fal
 let boxed_n : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: history.mbt:343:1:38:72
-let tool_parts : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+let tool_parts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
 
 // origin: history.mbt:349:1:33:33
 let details_turns : ui::Style = ui::style(row=true, w=sf::grow, align=.ACenter)
@@ -1220,14 +1220,14 @@ let tape_settle_ms : Double = 1500.0
 let tape_slack : Double = 2.0
 
 // origin: viewer_host.mbt:82:1:46:61
-let reader_set : sf::LiveMap[String, mbt_compat::MbtJson] = sf::LiveMap::new()
+let reader_set : sf::LiveMap[String, codec::Json] = sf::LiveMap::new()
 
 // origin: wide_chat.mbt:9:1:33:45
 let find_around : signals::Ref[Double] = signals::ref_new(-1.0)
 
 // origin: app.mbt:14:1:9:35
 // origin-probes: mbt_val_probe=33:51,35:23;mbt_val_set_probe=15:28,18:23,20:29,22:24,24:26,33:24,38:19
-let __mbt_init_app_mbt_1 : Unit = {
+let init_app : Unit = {
   sfcore::on_accounts_told.v = sfbase::accounts_subs_sync
   // ＋'s Station 文件 (a composer's, sfpages): the station files' picker (sfdesk's station_pick.mbt). Said once, as the
   // app starts (reset runs only as a Tester starts: a wire set there is never set in the app)

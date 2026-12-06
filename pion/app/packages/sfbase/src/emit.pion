@@ -29,7 +29,7 @@ pub enum Pose {
 /// By its name, as tests count frames by a turn's pose: what `derive(Show)` wrote.
 pub fn Pose::to_string(self : Pose) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string(match self {
       Pose::Fold => "Fold"
       .Float => "Float"
@@ -37,7 +37,7 @@ pub fn Pose::to_string(self : Pose) -> String {
       .Return => "Return"
     })
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

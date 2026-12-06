@@ -38,8 +38,8 @@ fn pace_chat_send(t : ui::Tester, s : Screen, ms : Double) -> Unit {
   tap_send(t)
   t.run_for(sfbase::flight_ms + sfbase::sent_down_ms + ms + ui::move_most_ms)
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_1 = field; let __mbt_aa_2 = ""; let __mbt_aa_3 : String = "\{s.name}, core \{dmath::format_double_shortest(ms)} ms"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at core_pace_wbtest.mbt:43" + ": " + __mbt_aa_3) } }
-  { let __mbt_aa_4 = t.find(words) is Some(_); let __mbt_aa_5 : String = "\{s.name}, core \{dmath::format_double_shortest(ms)} ms: 「\{words}」 not seen"; if !(__mbt_aa_4) { panic("assertion failed at core_pace_wbtest.mbt:44: " + __mbt_aa_5) } }
+  if !(field == "") { panic("assert_eq failed at core_pace_wbtest.mbt:43: \{s.name}, core \{dmath::format_double_shortest(ms)} ms") }
+  if !(t.find(words) is Some(_)) { panic("assertion failed at core_pace_wbtest.mbt:44: \{s.name}, core \{dmath::format_double_shortest(ms)} ms: 「\{words}」 not seen") }
 }
 
 ///|
@@ -61,9 +61,9 @@ fn pace_new_chat(t : ui::Tester, s : Screen, ms : Double) -> Unit {
   t.draw()
   tap_send(t)
   t.run_for(sfbase::flight_desk_ms + sfbase::new_leave_ms + sfbase::sent_down_ms + ms + ui::move_most_ms)
-  { let __mbt_aa_6 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_7 : String = "\{s.name}, core \{dmath::format_double_shortest(ms)} ms: not the chat"; if !(__mbt_aa_6) { panic("assertion failed at core_pace_wbtest.mbt:66: " + __mbt_aa_7) } }
+  if !(sfbase::app.nav.top() is .Chat(_)) { panic("assertion failed at core_pace_wbtest.mbt:66: \{s.name}, core \{dmath::format_double_shortest(ms)} ms: not the chat") }
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_8 = field; let __mbt_aa_9 = ""; let __mbt_aa_10 : String = "\{s.name}, core \{dmath::format_double_shortest(ms)} ms"; if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at core_pace_wbtest.mbt:68" + ": " + __mbt_aa_10) } }
+  if !(field == "") { panic("assert_eq failed at core_pace_wbtest.mbt:68: \{s.name}, core \{dmath::format_double_shortest(ms)} ms") }
 }
 
 ///|

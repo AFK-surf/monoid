@@ -39,11 +39,11 @@ test "a wide window left alone, its field focused, an agent at work: each step o
     t.set_rows_on_pixels(true)
     t.check_looks(false)
     ignore(host_frames_till(t, t.time() + 4000.0))
-    { let __mbt_aa_1 = t.ime().0; let __mbt_aa_2 : String = "\{mode}: the message field focused"; if !(__mbt_aa_1) { panic("assertion failed at idle_steps_wbtest.mbt:39: " + __mbt_aa_2) } }
+    if !(t.ime().0) { panic("assertion failed at idle_steps_wbtest.mbt:39: \{mode}: the message field focused") }
     let (frames, built) = steps_built(t, 2000.0)
     // (the marks still step: frames come, a step each)
-    { let __mbt_aa_3 = frames >= 10; let __mbt_aa_4 : String = "\{mode}: \{frames} frames"; if !(__mbt_aa_3) { panic("assertion failed at idle_steps_wbtest.mbt:42: " + __mbt_aa_4) } }
-    { let __mbt_aa_5 = built; let __mbt_aa_6 : String = "\{mode}: \{built.length()} of \{frames} frames built"; if !(__mbt_aa_5 == []) { panic("assert_eq failed at idle_steps_wbtest.mbt:43" + ": " + __mbt_aa_6) } }
+    if !(frames >= 10) { panic("assertion failed at idle_steps_wbtest.mbt:42: \{mode}: \{frames} frames") }
+    if !(built == []) { panic("assert_eq failed at idle_steps_wbtest.mbt:43: \{mode}: \{built.length()} of \{frames} frames built") }
   }
 }
 
@@ -57,8 +57,8 @@ test "a wide window not shown while an agent works: its marks draw no steps till
   ignore(host_frames_till(t, t.time() + ui::caret_blinks_for_ms + 1000.0))
   t.app_state(false, false)
   let (hidden, _) = steps_built(t, 2000.0)
-  { let __mbt_aa_7 = hidden <= 1; let __mbt_aa_8 : String = "\{hidden} frames drawn while not shown"; if !(__mbt_aa_7) { panic("assertion failed at idle_steps_wbtest.mbt:57: " + __mbt_aa_8) } }
+  if !(hidden <= 1) { panic("assertion failed at idle_steps_wbtest.mbt:57: \{hidden} frames drawn while not shown") }
   t.app_state(true, true)
   let (shown, _) = steps_built(t, 2000.0)
-  { let __mbt_aa_9 = shown >= 10; let __mbt_aa_10 : String = "\{shown} frames once shown again"; if !(__mbt_aa_9) { panic("assertion failed at idle_steps_wbtest.mbt:60: " + __mbt_aa_10) } }
+  if !(shown >= 10) { panic("assertion failed at idle_steps_wbtest.mbt:60: \{shown} frames once shown again") }
 }

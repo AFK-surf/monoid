@@ -16,7 +16,7 @@ import "ui"
 // moved to 00_init_order.pion: panels_core
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_sheet_mbt_1
+// moved to 00_init_order.pion: init_sheet
 
 ///|
 /// What panels_core is made of (none said; another core of the same workspace the same): each window shell's own
@@ -73,8 +73,8 @@ pub fn field_of(key : String) -> ui::Field {
 /// first), a hint under it, then 取消 and `action`, which can be pressed once the line has words and differs from
 /// `value`. Said, it closes and `run` goes on with the line, trimmed.
 pub fn ask(title : String, value : String, placeholder : String, action : String, run : (String) -> Unit, hint? : String, secret? : Bool) -> Unit {
-  let hint = match hint { Some(__mbt_v) => __mbt_v, None => "" }
-  let secret = match secret { Some(__mbt_v) => __mbt_v, None => false }
+  let hint = match hint { Some(v) => v, None => "" }
+  let secret = match secret { Some(v) => v, None => false }
 
   sf::ask(title, action, run, value=value, placeholder=placeholder, hint=hint, secret=secret)
 }
@@ -83,8 +83,8 @@ pub fn ask(title : String, value : String, placeholder : String, action : String
 /// Asks before something that cannot be undone (in place of the sheet up): its
 /// title, what it does, 取消 and `action` (red when `danger`). Said, it closes and `run` goes on.
 pub fn confirm(title : String, words : String, action : String, run : () -> Unit, danger? : Bool, facts? : Array[(String, String)]) -> Unit {
-  let danger = match danger { Some(__mbt_v) => __mbt_v, None => false }
-  let facts = match facts { Some(__mbt_v) => __mbt_v, None => [] }
+  let danger = match danger { Some(v) => v, None => false }
+  let facts = match facts { Some(v) => v, None => [] }
 
   sf::confirm(title, words, action, run, danger=danger, facts=facts)
 }

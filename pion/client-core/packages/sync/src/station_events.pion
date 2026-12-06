@@ -706,11 +706,13 @@ pub struct StationEvents {
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
   mut on_search_rows_committed : (String, Array[RowTold], Int64, Int64) -> Unit
+  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool) -> Unit
   mut chat_gen_of : Option[() -> Int64]
   rows_told : Array[RowTold]
   // where each row is among them, by its id
   rows_told_at : Map[String, Int]
   mut rows_told_untracked : Bool
+  mut rows_told_archived_touched : Bool
   mut rows_told_chat_gen : Int64
   mut rows_told_chat_writes : Int64
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
@@ -764,6 +766,11 @@ pub struct StationEvents {
   mut closed_jobs : store::ClosedJobsCount
   // its jobs' list answered on this link (`sync.ts` `#read` of `jobs`' `jobUnheld`)
   mut on_jobs_listed : () -> Unit
+  // a job's event put in its session's detail (`sync.ts` `onJob`'s `patchDetail`): that session's
+  mut on_job_detail : (String) -> Unit
+  // an event of what its searches find told (`sync.ts` `SEARCHED`: a session, a thread, a job, each or its removal):
+  // the searches of it shown asked again (`#searchStale`)
+  mut on_searched : () -> Unit
   mut on_state_changed : (ConnectionState) -> Unit
   // last observed overview projections for volatile-tick isolation (`overview_fit.pion`)
   mut last_model_overview : Option[base_codec::Json]
@@ -842,10 +849,12 @@ pub fn StationEvents::new(
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     on_search_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64) -> Unit {},
+    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit {},
     chat_gen_of: None,
     rows_told: [],
     rows_told_at: Map::new(),
     rows_told_untracked: false,
+    rows_told_archived_touched: false,
     rows_told_chat_gen: -1L,
     rows_told_chat_writes: 0L,
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
@@ -878,6 +887,8 @@ pub fn StationEvents::new(
     job_shown: fn(_st : String, _id : String) -> Bool { false },
     closed_jobs: store::ClosedJobsCount::new(),
     on_jobs_listed: fn() -> Unit { () },
+    on_job_detail: fn(_key : String) -> Unit { () },
+    on_searched: fn() -> Unit { () },
     on_state_changed: fn(_s : ConnectionState) -> Unit { () },
     last_model_overview: None,
     last_agent_overview: None,
@@ -1071,7 +1082,7 @@ fn StationEvents::sync_authoritative_job_live(
         if self.authoritative_jobs_by_id.get(jid).is_none() {
           self.authoritative_jobs_order.push(jid)
         }
-        self.authoritative_jobs_by_id.set(jid, j_set_field(payload, "station", base_codec::json_str(self.station)))
+        self.authoritative_jobs_by_id.set(jid, payload)
       }
       None => ()
     }
@@ -1156,8 +1167,10 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
   self.on_search_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64) -> Unit { }
+  self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit { }
   self.chat_gen_of = None
   self.rows_told_untracked = false
+  self.rows_told_archived_touched = false
   self.rows_told_chat_gen = -1L
   self.rows_told_chat_writes = 0L
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
@@ -1170,6 +1183,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.job_shown = fn(_st : String, _id : String) -> Bool { false }
   self.closed_jobs = store::ClosedJobsCount::new()
   self.on_jobs_listed = fn() -> Unit { () }
+  self.on_job_detail = fn(_key : String) -> Unit { () }
+  self.on_searched = fn() -> Unit { () }
   self.on_state_changed = fn(_s : ConnectionState) -> Unit { () }
   self.woke.wall_now = None
   // (what waits behind the workspace in view holds its core: let go of here alone, a stop and start keeping it)

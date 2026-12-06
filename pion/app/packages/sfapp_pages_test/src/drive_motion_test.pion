@@ -22,28 +22,28 @@ test "files: a file made comes where it is, one taken out goes where it was, nei
   sfapptest::nav_rested(t)
   let shown = fn(words : String) -> Double {
     match collections::arr_filter(t.words(), fn(w) { w.0 == words }) {
-      __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { w => true, _ => false }) => match __mbt_ap_1[0] { w => w.5, _ => panic("unreachable") }
-      __mbt_ap_2 if __mbt_ap_2.length() == 0 => -1.0
+      xs if xs.length() >= 1 && (match xs[0] { w => true, _ => false }) => match xs[0] { w => w.5, _ => panic("unreachable") }
+      arr if arr.length() == 0 => -1.0
       _ => panic("unreachable")
     }
   }
-  { let __mbt_aa_3 = shown("新建的笔记.md"); let __mbt_aa_4 = -1.0; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at drive_motion_test.mbt:21") } }
+  if !(shown("新建的笔记.md") == -1.0) { panic("assert_eq failed at drive_motion_test.mbt:21") }
   // made (the fixture's first step): in the list, as far shown as its room is open
   sffixture::fix_clock_set(clock, 2001.0)
   t.frame()
   t.run_for(ui::row_size_ms / 4.0)
   let half = shown("新建的笔记.md")
-  { let __mbt_aa_5 = half > 0.0 && half < 1.0; let __mbt_aa_6 : String = "\{dmath::format_double_shortest(half)}"; if !(__mbt_aa_5) { panic("assertion failed at drive_motion_test.mbt:27: " + __mbt_aa_6) } }
+  if !(half > 0.0 && half < 1.0) { panic("assertion failed at drive_motion_test.mbt:27: \{dmath::format_double_shortest(half)}") }
   t.run_for(ui::row_size_ms)
-  { let __mbt_aa_7 = shown("新建的笔记.md"); let __mbt_aa_8 = 1.0; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at drive_motion_test.mbt:29") } }
+  if !(shown("新建的笔记.md") == 1.0) { panic("assert_eq failed at drive_motion_test.mbt:29") }
   // taken out (its second): still there as its room closes, then gone
   sffixture::fix_clock_set(clock, 3601.0)
   t.frame()
   // (seen only while it is less than half closed: out of sight by then, row_held_look)
   t.run_for(ui::row_size_ms / 10.0)
   let going = shown("发布清单.md")
-  { let __mbt_aa_9 = going > 0.0 && going < 1.0; let __mbt_aa_10 : String = "\{dmath::format_double_shortest(going)}"; if !(__mbt_aa_9) { panic("assertion failed at drive_motion_test.mbt:36: " + __mbt_aa_10) } }
+  if !(going > 0.0 && going < 1.0) { panic("assertion failed at drive_motion_test.mbt:36: \{dmath::format_double_shortest(going)}") }
   t.run_for(ui::row_size_ms)
-  { let __mbt_aa_11 = shown("发布清单.md"); let __mbt_aa_12 = -1.0; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at drive_motion_test.mbt:38") } }
+  if !(shown("发布清单.md") == -1.0) { panic("assert_eq failed at drive_motion_test.mbt:38") }
   sffixture::fix_clock.v = Option::None
 }

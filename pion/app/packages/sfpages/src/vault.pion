@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -48,7 +48,7 @@ fn clear_vault_ui_secrets(ws : String, vault : String) -> Unit {
 }
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_vault_mbt_1
+// moved to 00_init_order.pion: init_vault
 
 ///|
 /// 密钥 (VaultSettings, VaultScreen) made once as nodes in node `v` (page_node, as vault_items_node is): as the core's
@@ -57,12 +57,12 @@ fn clear_vault_ui_secrets(ws : String, vault : String) -> Unit {
 pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   sfbase::clear_vault_secrets.v = clear_vault_ui_secrets
   let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("vaults", ({ let __mbt_pairs_60_44 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_60_44) })).get() }
+  let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   let pw_view = fn() {
     if ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() {
       None
     } else {
-      (core.topic)("passwords", ({ let __mbt_pairs_65_33 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_65_33) })).get().value
+      (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value
     }
   }
   // (what the library's blocks show of it: each vault but how many items it keeps, which changes with every one added
@@ -109,25 +109,25 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
 ///|
 /// The core's `vaults` as 密钥's library shows it (`v`): each vault without how many items it keeps (asked of the core
 /// again as 删除此库 is pressed: vault_delete_ask's).
-fn vault_shown(v : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+fn vault_shown(v : Option[codec::Json]) -> Option[codec::Json] {
   match v {
-    Some(mbt_compat::MbtJson::Object(m)) => {
+    Some(codec::Json::Object(m)) => {
       let out = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(m))
       match collections::ordered_map_get_mapkey(m, "vaults") {
-        Some(mbt_compat::MbtJson::Array(a)) =>
-        out.set("vaults", mbt_compat::MbtJson::Array(collections::arr_map(a, fn(x) {
+        Some(codec::Json::Array(a)) =>
+        out.set("vaults", codec::Json::Array(collections::arr_map(a, fn(x) {
           match x {
-            mbt_compat::MbtJson::Object(r) => {
+            codec::Json::Object(r) => {
               let r2 = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(r))
               r2.remove("items")
-              mbt_compat::MbtJson::Object(r2)
+              codec::Json::Object(r2)
             }
             other => other
           }
         })))
         _ => ()
       }
-      Some(mbt_compat::MbtJson::Object(out))
+      Some(codec::Json::Object(out))
     }
     other => other
   }
@@ -135,23 +135,23 @@ fn vault_shown(v : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
 
 ///|
 /// Whether a vault row is a shared workspace vault.
-fn vault_is_workspace(rv : Option[mbt_compat::MbtJson]) -> Bool {
+fn vault_is_workspace(rv : Option[codec::Json]) -> Bool {
   settings::text(rv, "scope") == "workspace"
 }
 
 ///|
 /// Whether the viewer can manage a vault (its owner or a workspace admin on a workspace vault).
-fn vault_can_manage(rv : Option[mbt_compat::MbtJson]) -> Bool {
+fn vault_can_manage(rv : Option[codec::Json]) -> Bool {
   settings::flag(rv, "manages") || settings::flag(rv, "mine")
 }
 
 ///|
 /// Member subs of a vault row (`VaultRow.members` is `Array[{ sub, name }]` in core-ts; also accepts plain strings).
-fn vault_member_subs(rv : Option[mbt_compat::MbtJson]) -> Array[String] {
+fn vault_member_subs(rv : Option[codec::Json]) -> Array[String] {
   collections::arr_filter_map(settings::items(rv, "members"), fn(x) {
     match x {
-      mbt_compat::MbtJson::String(s) if s != "" => Some(s)
-      mbt_compat::MbtJson::Object(_) => {
+      codec::Json::String(s) if s != "" => Some(s)
+      codec::Json::Object(_) => {
         let s = settings::text(Some(x), "sub")
         if s != "" { Some(s) } else { Option::None }
       }
@@ -167,12 +167,12 @@ fn vault_member_subs(rv : Option[mbt_compat::MbtJson]) -> Array[String] {
 /// to 全部密钥 on a card of its own ("all"); a workspace vault creation card ("workspace-create") or workspace vault
 /// section ("workspace-vault/<vault>"); how personal secrets are kept, on another ("kept"); deleting manageable vaults
 /// in red ("delete"); the stations that refused it ("refused/<n>").
-fn vault_has_pending_recovery(v : Option[mbt_compat::MbtJson]) -> Bool {
+fn vault_has_pending_recovery(v : Option[codec::Json]) -> Bool {
   let sp = settings::text(v, "setupPending")
   sp == "confirm_recovery" || sp == "confirm_recovery_unverified"
 }
 
-fn vault_pending_recovery_node(b : view::View, core : settings::Core, ws : () -> String, v : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn vault_pending_recovery_node(b : view::View, core : settings::Core, ws : () -> String, v : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(b, footed=true, fn(k) {
     sf::card_lines_node(k, fn() { sf::t("web-pages.vault.words.pendingTitle") }, words=fn() {
       if settings::text(v(), "setupPending") == "confirm_recovery_unverified" {
@@ -201,7 +201,7 @@ fn vault_pending_recovery_node(b : view::View, core : settings::Core, ws : () ->
   }, loc="src/sfpages/vault.mbt:194:3-230:5@stillfail")
 }
 
-fn vault_library_keys(v : Option[mbt_compat::MbtJson]) -> Array[String] {
+fn vault_library_keys(v : Option[codec::Json]) -> Array[String] {
   let plain = settings::flag(v, "plain")
   let vaults = settings::items(v, "vaults")
   let out : Array[String] = []
@@ -265,7 +265,7 @@ fn vault_library_keys(v : Option[mbt_compat::MbtJson]) -> Array[String] {
 
 ///|
 /// The library's block `key` (vault_library_keys') in `b`, as `v` (the core's `vaults`) says it now.
-fn vault_library_block(b : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[mbt_compat::MbtJson], vaults : signals::KeyedList[String, mbt_compat::MbtJson], key : String) -> Unit {
+fn vault_library_block(b : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[codec::Json], vaults : signals::KeyedList[String, codec::Json], key : String) -> Unit {
   let ws = fn() { here().workspace }
   let vault_of = fn(id : String) { fn() { vaults.get(id) } }
   match key {
@@ -352,7 +352,7 @@ fn vault_library_block(b : view::View, core : settings::Core, here : () -> setti
 ///|
 /// A discoverable shared workspace vault that the viewer has not joined yet: lets them request to join (silently
 /// preparing this device's box key) or cancel a pending join request.
-fn vault_discover_node(b : view::View, core : settings::Core, ws : () -> String, id : String, dv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn vault_discover_node(b : view::View, core : settings::Core, ws : () -> String, id : String, dv : () -> Option[codec::Json]) -> Unit {
   let requested = fn() { settings::flag(dv(), "requested") }
   sf::section_node(b, fn() { settings::text(dv(), "name") }, fn(s) {
     sf::page_card_node(s, footed=true, fn(k) {
@@ -412,7 +412,7 @@ fn vault_discover_node(b : view::View, core : settings::Core, ws : () -> String,
 ///|
 /// A shared workspace vault section under its name: shared members row (opens member management dialog, highlighting
 /// pending join requests in amber), authorized devices row, and default longest approval row (for managers).
-fn vault_workspace_node(b : view::View, core : settings::Core, here : () -> settings::Here, rv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn vault_workspace_node(b : view::View, core : settings::Core, here : () -> settings::Here, rv : () -> Option[codec::Json]) -> Unit {
   let ws = fn() { here().workspace }
   let has_requests = fn() { settings::items(rv(), "joinRequests").length() > 0 }
   let member_note = fn() {
@@ -445,7 +445,7 @@ fn vault_workspace_node(b : view::View, core : settings::Core, here : () -> sett
 
 ///|
 /// What a request waiting on the viewer asks (vault_request's Asked), from its row in the core's `vaults`.
-fn vault_request_asked(rv : Option[mbt_compat::MbtJson]) -> settings::Asked {
+fn vault_request_asked(rv : Option[codec::Json]) -> settings::Asked {
   let save = settings::field(rv, "save")
   settings::Asked::{
     name: match settings::opt_text(rv, "itemName") {
@@ -495,7 +495,7 @@ fn vault_request_asked(rv : Option[mbt_compat::MbtJson]) -> settings::Asked {
 ///|
 /// A request waiting on the viewer (`row`, as the core lists it now) in `card`: its card, as in its chat (the settings'
 /// vault_request_node), and a way to its chat after its buttons where it has one.
-fn vault_request_node(card : view::View, core : settings::Core, ws : () -> String, row : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn vault_request_node(card : view::View, core : settings::Core, ws : () -> String, row : () -> Option[codec::Json]) -> Unit {
   let asked = signals::computed(fn(_) { vault_request_asked(row()) }, loc="src/sfpages/vault.mbt:611:15-611:70@stillfail")
   settings::vault_request_node(card, core, ws, fn() { settings::text(row(), "id") }, fn() { asked.get() }, extra=fn(f) {
     f.show(fn() { settings::text(row(), "station") != "" }, fn(s) {
@@ -516,7 +516,7 @@ fn vault_request_node(card : view::View, core : settings::Core, ws : () -> Strin
 /// viewer's secrets lasts where a secret says none (its choices, each with what it means, through the presenters); the
 /// devices holding each vault's key (given to new ones from its end). A row that does something does it pressed,
 /// saying what at its end (vault_do_row_node); what is not as it should be said in amber.
-fn vault_kept_node(b : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn vault_kept_node(b : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[codec::Json]) -> Unit {
   let ws = fn() { here().workspace }
   let plain = fn() { settings::flag(v(), "plain") }
   let vaults = fn() { settings::items(v(), "vaults") }
@@ -583,7 +583,7 @@ fn vault_kept_node(b : view::View, core : settings::Core, here : () -> settings:
 /// where it `lacks`), what it does in the link's ink at its end (`action`), turning while it is done (`busy`: not done
 /// again then); pressed anywhere, `press`.
 fn vault_do_row_node(g : view::View, title : () -> String, note : () -> String, action : () -> String, busy : () -> Bool, lacks? : Bool, press : () -> Unit) -> Unit {
-  let lacks = match lacks { Some(__mbt_v) => __mbt_v, None => false }
+  let lacks = match lacks { Some(v) => v, None => false }
 
   sf::link_row_node(g, title, fn() { if !busy() { press() } }, note=note, lacks=lacks, value=action, value_lit=true, chevron=false, tail=fn(t) { t.show(busy, fn(s) { sf::spinner_node(s, size=doing_mark_inline, loc="src/sfpages/vault.mbt:737:39-737:82@stillfail") |> ignore }, loc="src/sfpages/vault.mbt:737:18-737:95@stillfail") }, loc="src/sfpages/vault.mbt:728:3-738:4@stillfail")
 }
@@ -591,7 +591,7 @@ fn vault_do_row_node(g : view::View, title : () -> String, note : () -> String, 
 ///|
 /// The longest a grant of the viewer's secrets lasts where a secret says none (Lasts, DefaultLasts), their own vault
 /// `mine` as it is now, in `g`: the one now under it; pressed, the library's choices beside it, each with what it means.
-fn vault_lasts_row_node(g : view::View, core : settings::Core, ws : () -> String, mine : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn vault_lasts_row_node(g : view::View, core : settings::Core, ws : () -> String, mine : () -> Option[codec::Json]) -> Unit {
   let id = fn() { settings::text(mine(), "id") }
   let now = fn() {
     match collections::arr_search(settings::vault_scopes, settings::text(mine(), "lasts")) {
@@ -620,7 +620,7 @@ fn vault_lasts_row_node(g : view::View, core : settings::Core, ws : () -> String
 ///|
 /// The devices holding a vault's key (`rv`, as it is now; its name where there are more than one, `many`) in `row`:
 /// opens the per-device authorization dialog (`vault_devices_dialog`) instead of blindly authorizing all pending devices.
-fn vault_devices_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, rv : () -> Option[mbt_compat::MbtJson], many : () -> Bool) -> Unit {
+fn vault_devices_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, rv : () -> Option[codec::Json], many : () -> Bool) -> Unit {
   let id = fn() { settings::text(rv(), "id") }
   let title = fn() { if many() { settings::text(rv(), "name") } else { sf::t("android-settings.vault.devices") } }
   let missing = fn() { sfbase::count(rv(), "missing") }
@@ -638,7 +638,7 @@ fn vault_devices_row_node(row : view::View, core : settings::Core, here : () -> 
 ///|
 /// Deleting a vault of the viewer's own (`rv`, as it is now; its name after where there are more than one, `many`) in
 /// `row`, in red: asked first, saying what goes with it.
-fn vault_delete_row_node(row : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[mbt_compat::MbtJson], many : () -> Bool) -> Unit {
+fn vault_delete_row_node(row : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json], many : () -> Bool) -> Unit {
   let on = fn() { [("workspace", ws()), ("vault", settings::text(rv(), "id"))] }
   sf::link_row_node(row, fn() {
     if many() {
@@ -651,7 +651,7 @@ fn vault_delete_row_node(row : view::View, core : settings::Core, ws : () -> Str
       // (as the core says it now, how many items it keeps with it)
       let w = signals::untracked(ws)
       let id = settings::text(signals::untracked(rv), "id")
-      let whole = collections::arr_iter(settings::items((core.topic)("vaults", ({ let __mbt_pairs_828_50 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(w))]; collections::ordered_map_from_array(__mbt_pairs_828_50) })).untracked().value, "vaults")).find_first(fn(r) {
+      let whole = collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(w))]; collections::ordered_map_from_array(pairs) })).untracked().value, "vaults")).find_first(fn(r) {
         settings::text(Some(r), "id") == id
       })
       vault_delete_ask(core, w, whole)
@@ -662,12 +662,12 @@ fn vault_delete_row_node(row : view::View, core : settings::Core, ws : () -> Str
 ///|
 /// Managing members of a shared workspace vault who currently hold an active keyed device that will receive a prompt,
 /// placing the viewer's own other keyed device(s) (`self: true`) first.
-fn vault_ask_targets(v : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn vault_ask_targets(v : Option[codec::Json]) -> Array[codec::Json] {
   if !vault_is_workspace(v) {
     return []
   }
-  let own : Array[mbt_compat::MbtJson] = []
-  let others : Array[mbt_compat::MbtJson] = []
+  let own : Array[codec::Json] = []
+  let others : Array[codec::Json] = []
   for m in settings::items(v, "members") {
     let mv = Some(m)
     if settings::flag(mv, "approves") && settings::text(mv, "sub") != "" {
@@ -684,7 +684,7 @@ fn vault_ask_targets(v : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJs
 ///|
 /// Send `vault.ask` for `vid`, optionally targeting one specific approver `to`, and toast the outcome.
 fn vault_ask_send(core : settings::Core, ws : String, vid : String, to : Option[String], target_self : Bool, target_name : String, is_ws : Bool) -> Unit {
-  let params : Array[(String, mbt_compat::MbtJson)] = [("vault", settings::str(vid))]
+  let params : Array[(String, codec::Json)] = [("vault", settings::str(vid))]
   match to {
     Some(sub) => params.push(("to", settings::str(sub)))
     Option::None => ()
@@ -714,8 +714,8 @@ fn vault_ask_send(core : settings::Core, ws : String, vid : String, to : Option[
 /// how to get one; 申请授权 (`vault.ask`: sends a standalone signed `KeyAsk` for this vault — for shared workspace
 /// vaults with multiple keyed managers, lets the person pick their own other devices or one specific admin so only
 /// the chosen approver is notified) and the recovery words typed where they can give it one.
-fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[mbt_compat::MbtJson]) -> Unit {
-  let this_code = fn() { settings::text((core.topic)("vaults", ({ let __mbt_pairs_911_54 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_911_54) })).get().value, "thisDeviceCode") }
+fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json]) -> Unit {
+  let this_code = fn() { settings::text((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "thisDeviceCode") }
   let note = fn() {
     let v = rv()
     if !vault_is_workspace(v) {
@@ -847,7 +847,7 @@ fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, r
 /// A vault waiting to be keyed anew (its row's `waits`: a device or member holding its key taken out of the lock;
 /// `rv`, as it is now), under its name, in `b`: on which station its owner's device gives it new keys, and that until
 /// then it is read and used, not changed. Nothing to press: the owner's device does it by itself.
-fn vault_waits_node(b : view::View, rv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn vault_waits_node(b : view::View, rv : () -> Option[codec::Json]) -> Unit {
   let note = fn() {
     let station = settings::text(rv(), "waits")
     if vault_can_manage(rv()) {
@@ -863,7 +863,7 @@ fn vault_waits_node(b : view::View, rv : () -> Option[mbt_compat::MbtJson]) -> U
 
 ///|
 /// Facts shown at the top of a vault setup or workspace-vault creation confirmation dialog: workspace and this device.
-fn vault_confirm_facts(here : settings::Here, v : Option[mbt_compat::MbtJson]) -> Array[(String, String)] {
+fn vault_confirm_facts(here : settings::Here, v : Option[codec::Json]) -> Array[(String, String)] {
   let facts : Array[(String, String)] = []
   if here.name != "" {
     facts.push((sf::t("common.confirmFact.workspace"), here.name))
@@ -879,7 +879,7 @@ fn vault_confirm_facts(here : settings::Here, v : Option[mbt_compat::MbtJson]) -
 /// Confirm before turning on Secrets (`vault.setup`) or creating the personal vault (`vault.create`).
 /// For first-time personal vault setup without safe mode, queries `vault.setupPreview` on demand and shows a
 /// default-checked, deselectable list of other pre-registered devices of the same account with 16-char device codes.
-pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Option[mbt_compat::MbtJson], create_only~ : Bool) -> Unit {
+pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Option[codec::Json], create_only~ : Bool) -> Unit {
   let setup_pending = settings::text(v, "setupPending")
   let resuming = setup_pending == "resume"
   let create_only_eff = create_only && !resuming
@@ -900,7 +900,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
   let pending_reason = signals::signal(if setup_pending == "other_workspace" { "other_workspace" } else { "" })
   let snapshot_id = signals::signal("")
   let all_answered = signals::signal(true)
-  let preview_devices : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+  let preview_devices : signals::Signal[Array[codec::Json]] = signals::signal([])
   let selected : signals::Signal[collections::OrderedMap[String, Bool]] = signals::signal(collections::ordered_map_new())
   let load_preview = fn() {
     loading.set(true)
@@ -1078,7 +1078,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
     }
     let snap = signals::untracked(fn() { snapshot_id.get() })
     let sel = signals::untracked(fn() { selected.get() })
-    let trust : Array[mbt_compat::MbtJson] = []
+    let trust : Array[codec::Json] = []
     for d in signals::untracked(fn() { preview_devices.get() }) {
       let dv = Some(d)
       let base = settings::text(dv, "base")
@@ -1093,7 +1093,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
 ///|
 /// Confirm before creating the shared workspace vault, warning that only currently configured devices receive the key
 /// immediately and that workspace vaults have no recovery words.
-fn vault_workspace_create_confirm(core : settings::Core, here : settings::Here, v : Option[mbt_compat::MbtJson]) -> Unit {
+fn vault_workspace_create_confirm(core : settings::Core, here : settings::Here, v : Option[codec::Json]) -> Unit {
   sf::confirm(sf::t("web-pages.vault.workspaceCreateConfirm.title"), sf::t("web-pages.vault.workspaceCreateConfirm.body"), sf::t("web-pages.vault.workspaceCreateConfirm.action"), warning=sf::t("web-pages.vault.workspaceCreateConfirm.warning"), facts=vault_confirm_facts(here, v), fn() {
     settings::act(core, sf::t("web-pages.vault.workspaceCreateWhat"), "vault.create", settings::obj([("workspace", settings::str(here.workspace)), ("name", settings::str(sf::t("web-pages.vault.workspaceVault"))), ("scope", settings::str("workspace"))]), done=sf::t("web-pages.vault.workspaceCreated"))
   })
@@ -1102,16 +1102,16 @@ fn vault_workspace_create_confirm(core : settings::Core, here : settings::Here, 
 ///|
 /// This device set up (`vault.setup`, which makes the person's own vault when they have none): the first time the
 /// recovery words come back, to be saved.
-fn vault_setup(core : settings::Core, ws : String, snapshot_id? : String, trust_devices? : Array[mbt_compat::MbtJson]) -> Unit {
-  let snapshot_id = match snapshot_id { Some(__mbt_v) => __mbt_v, None => "" }
-  let trust_devices = match trust_devices { Some(__mbt_v) => __mbt_v, None => [] }
+fn vault_setup(core : settings::Core, ws : String, snapshot_id? : String, trust_devices? : Array[codec::Json]) -> Unit {
+  let snapshot_id = match snapshot_id { Some(v) => v, None => "" }
+  let trust_devices = match trust_devices { Some(v) => v, None => [] }
 
-  let args : Array[(String, mbt_compat::MbtJson)] = []
+  let args : Array[(String, codec::Json)] = []
   if snapshot_id != "" {
     args.push(("snapshotId", settings::str(snapshot_id)))
   }
   if !trust_devices.is_empty() {
-    args.push(("trustDevices", mbt_compat::MbtJson::Array(trust_devices)))
+    args.push(("trustDevices", codec::Json::Array(trust_devices)))
   }
   settings::vault_act(core, ws, "setup", args, sf::t("android-settings.vault.turnOn"), then=fn(said) {
     if settings::opt_text(Some(said), "words") is Some(words) {
@@ -1130,7 +1130,7 @@ fn vault_setup(core : settings::Core, ws : String, snapshot_id? : String, trust_
 
 ///|
 /// Asked before a vault of the viewer's own goes, saying what goes with it.
-fn vault_delete_ask(core : settings::Core, ws : String, rv : Option[mbt_compat::MbtJson]) -> Unit {
+fn vault_delete_ask(core : settings::Core, ws : String, rv : Option[codec::Json]) -> Unit {
   let id = settings::text(rv, "id")
   let n = sfbase::count(rv, "items")
   let body = if vault_is_workspace(rv) {
@@ -1149,15 +1149,15 @@ fn vault_delete_ask(core : settings::Core, ws : String, rv : Option[mbt_compat::
 
 ///|
 /// A library made up (the core's `vaults`), for what its pages show while it is read: one vault, its items to read.
-fn vaults_sample() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("locked", mbt_compat::MbtJson::True), ("canSign", mbt_compat::MbtJson::True), ("setUp", mbt_compat::MbtJson::True), ("available", mbt_compat::MbtJson::True), ("vaults", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("sample")), ("name", mbt_compat::MbtJson::String(sf::sample_words(4))), ("keyed", mbt_compat::MbtJson::True)]))]))]))
+fn vaults_sample() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::True), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("available", codec::Json::True), ("vaults", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample")), ("name", codec::Json::String(sf::sample_words(4))), ("keyed", codec::Json::True)]))]))]))
 }
 
 ///|
 /// A vault's items made up, for what is shown while they are read: their names, kinds and lines as long as theirs.
-fn vault_sample_items() -> Array[collections::OrderedMap[String, mbt_compat::MbtJson]] {
+fn vault_sample_items() -> Array[collections::OrderedMap[String, codec::Json]] {
   collections::arr_mapi([(6, 14), (9, 11), (5, 16)], fn(i, n) {
-    ({ let __mbt_pairs_1452_5 = [("id", mbt_compat::MbtJson::String("sample" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n.0))), ("kindText", mbt_compat::MbtJson::String(sf::sample_words(2))), ("lineText", mbt_compat::MbtJson::String(sf::sample_words(n.1))), ("agentText", mbt_compat::MbtJson::String(sf::sample_words(n.1)))]; collections::ordered_map_from_array(__mbt_pairs_1452_5) })
+    ({ let pairs = [("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n.0))), ("kindText", codec::Json::String(sf::sample_words(2))), ("lineText", codec::Json::String(sf::sample_words(n.1))), ("agentText", codec::Json::String(sf::sample_words(n.1)))]; collections::ordered_map_from_array(pairs) })
   })
 }
 
@@ -1227,7 +1227,7 @@ fn vault_sample_items() -> Array[collections::OrderedMap[String, mbt_compat::Mbt
 /// (vault_all_node), 添加 at its head while it is there to be used; what has to come first, as on 密钥.
 pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("vaults", ({ let __mbt_pairs_1537_44 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_1537_44) })).get() }
+  let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   // (what comes before the library, worked out once for each change of the vaults and told on only as it changes: a
   // vault's own row changed (an item more in it) runs none of what reads it)
   let first = signals::computed(fn(_) { vault_first_keys(ws(), view().value) }, loc="src/sfpages/vault.mbt:1540:15-1540:80@stillfail")
@@ -1276,8 +1276,8 @@ pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> sett
 /// signing for another reason than its not being trusted (the core's `stateText`), this device verified once by a press
 /// ("confirm-signer": its `confirmText`) or the members still syncing ("lock-waiting"). None where the library is there
 /// to be used (in plain text on the station, or locked, signed and set up here).
-fn vault_first_keys(ws : String, v : Option[mbt_compat::MbtJson], include_discover? : Bool) -> Option[Array[String]] {
-  let include_discover = match include_discover { Some(__mbt_v) => __mbt_v, None => false }
+fn vault_first_keys(ws : String, v : Option[codec::Json], include_discover? : Bool) -> Option[Array[String]] {
+  let include_discover = match include_discover { Some(x) => x, None => false }
 
   // (the words as they are now: read, so that what reads this follows them as they come or go)
   settings::recovery_words_turned.get() |> ignore
@@ -1327,7 +1327,7 @@ fn vault_first_keys(ws : String, v : Option[mbt_compat::MbtJson], include_discov
 /// The block `key` of what comes before the library (vault_first_keys) in node `b`, as `view` (the core's `vaults`)
 /// says it now; while it is waited for, what the page holds (`shown`: its blocks for a library's view, by a core that
 /// answers nothing) of a made-up library, in its bones. False where `key` is none of those.
-fn vault_first_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, named : signals::KeyedList[String, mbt_compat::MbtJson], key : String, shown : (view::View, settings::Core, Option[mbt_compat::MbtJson]) -> Unit) -> Bool {
+fn vault_first_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, named : signals::KeyedList[String, codec::Json], key : String, shown : (view::View, settings::Core, Option[codec::Json]) -> Unit) -> Bool {
   let ws = fn() { here().workspace }
   match key {
     "words" => vault_words_node(b, core, ws)
@@ -1378,7 +1378,7 @@ fn vault_personal_node(b : view::View, core : settings::Core, here : () -> setti
 /// this device is to do first. Once some told of were said not to be theirs (`elsewhereSetup`), 开启 comes back under
 /// the card as the lesser way ("off-beside"): a station saying ever new geneses of its own never holds a vault back.
 /// The last 这不是我的 to be undone (`elsewhereUndoText`): its card ("elsewhere-undo") after the notice's, or first.
-fn vault_told_keys(v : Option[mbt_compat::MbtJson], keys : Array[String], library : Bool) -> Array[String] {
+fn vault_told_keys(v : Option[codec::Json], keys : Array[String], library : Bool) -> Array[String] {
   if !settings::flag(v, "canSign") || !(library || keys.contains("off")) {
     return keys
   }
@@ -1403,7 +1403,7 @@ fn vault_elsewhere_undo_node(b : view::View, core : settings::Core, here : () ->
     sf::card_foot_node(k, fn(f) {
       sf::button_node(f, undo, fn() {
         // (the press its card shows, never a later one)
-        let batch = settings::field(signals::untracked(view).value, "elsewhereUndoBatch").unwrap_or(mbt_compat::MbtJson::Number(-1.0, Option::None))
+        let batch = settings::field(signals::untracked(view).value, "elsewhereUndoBatch").unwrap_or(codec::Json::Number(-1.0, Option::None))
         settings::act(core, signals::untracked(undo), "adb.personalNotMineUndo", settings::obj([("sub", settings::str(signals::untracked(here).sub)), ("batch", batch)]))
       }, tone=.Plain, busy=fn() { settings::is_doing(core, ["adb.personalNotMineUndo"], []) }, card_words=true, loc="src/sfpages/vault.mbt:1727:7-1738:8@stillfail")
       |> ignore
@@ -1420,7 +1420,7 @@ fn vault_elsewhere_undo_node(b : view::View, core : settings::Core, here : () ->
 fn vault_elsewhere_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
   let adb = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
   // (this account's own lock as 共享调试 has it: its try to join, `pair`)
-  let mine = fn() -> Option[mbt_compat::MbtJson] {
+  let mine = fn() -> Option[codec::Json] {
     let all = settings::items(adb(), "personal")
     for l in all {
       if settings::text(Some(l), "sub") == here().sub {
@@ -1448,7 +1448,7 @@ fn vault_elsewhere_node(b : view::View, core : settings::Core, here : () -> sett
     sf::card_foot_node(k, fn(f) {
       f.show(fn() { (match state() { "" | "none" | "failed" | "done" => true, _ => false }) }, fn(s) {
         sf::button_node(s, request, fn() {
-          settings::act(core, signals::untracked(request), "adb.personalJoin", settings::obj([("sub", settings::str(signals::untracked(here).sub)), ("elsewhere", mbt_compat::MbtJson::True)]))
+          settings::act(core, signals::untracked(request), "adb.personalJoin", settings::obj([("sub", settings::str(signals::untracked(here).sub)), ("elsewhere", codec::Json::True)]))
         }, tone=.Primary, busy=doing, disabled=doing, card_words=true, loc="src/sfpages/vault.mbt:1780:9-1790:10@stillfail")
         |> ignore
       }, loc="src/sfpages/vault.mbt:1779:7-1792:9@stillfail")
@@ -1456,7 +1456,7 @@ fn vault_elsewhere_node(b : view::View, core : settings::Core, here : () -> sett
       f.show(fn() { (match state() { "" | "none" | "failed" | "done" => true, _ => false }) }, fn(s) {
         sf::button_node(s, not_mine, fn() {
           // (only what this card shows: one told since it was drawn is not turned down with them)
-          let roots = settings::field(signals::untracked(view).value, "elsewhereRoots").unwrap_or(mbt_compat::MbtJson::Array([]))
+          let roots = settings::field(signals::untracked(view).value, "elsewhereRoots").unwrap_or(codec::Json::Array([]))
           settings::act(core, signals::untracked(not_mine), "adb.personalNotMine", settings::obj([("sub", settings::str(signals::untracked(here).sub)), ("roots", roots)]))
         }, tone=.Ghost, disabled=doing, card_words=true, loc="src/sfpages/vault.mbt:1795:9-1806:10@stillfail")
         |> ignore
@@ -1572,7 +1572,7 @@ fn vault_tofu_confirm_node(b : view::View, core : settings::Core, here : () -> s
 /// (confirmed first, then `vault.setup`) at its foot.
 /// `beside`: under the card of devices their stations keep (vault_elsewhere_node), the lesser way, its button plain.
 fn vault_off_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, beside? : Bool) -> Unit {
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => false }
+  let beside = match beside { Some(v) => v, None => false }
 
   let ws = fn() { here().workspace }
   sf::page_card_node(b, footed=true, fn(k) {
@@ -1687,7 +1687,7 @@ fn vault_reset() -> Unit {
 /// them, what is said of them, whether it is keyed). Of its vault only what the row shows: a change of the vault's
 /// own row (how many it holds, an item added) changes no secret's row.
 enum VaultRow {
-  Secret(String, String, mbt_compat::MbtJson, Bool, Bool)
+  Secret(String, String, codec::Json, Bool, Bool)
   Hidden(String, String, Bool)
 }
 
@@ -1714,7 +1714,7 @@ impl Eq for VaultRow {
 /// it is told, going nowhere), locked, a row of those it does not name; then the profiles' accounts on a card of their
 /// own, folded under a row naming them (they are the profiles' pages' first: the user, 2026-10-26, 「订阅一般在
 /// profiles 看过了」), open where what is looked for is among them.
-fn vault_all_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[mbt_compat::MbtJson], tips : Option[sf::TipLayer]) -> Unit {
+fn vault_all_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[codec::Json], tips : Option[sf::TipLayer]) -> Unit {
   ignore(tips)
   let all = vault_all_of(core, ws, view)
   b.box(fn(col) {
@@ -1752,7 +1752,7 @@ struct VaultAll {
 
 ///|
 /// 全部密钥's lists (VaultAll) as the library's view (`view`) and each vault's items say them now.
-fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[mbt_compat::MbtJson]) -> VaultAll {
+fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[codec::Json]) -> VaultAll {
   let find = fn() { utf16::to_lower(utf16::trim(vault_find.text(), chars=" ")) }
   let shows = fn(words : Array[String]) {
     let f = find()
@@ -1761,7 +1761,7 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[mb
   // (a row's line: what is said of it, those words that are not empty, a dot between)
   let said = fn(words : Array[String]) { collections::arr_filter(words, fn(w) { w != "" }).join(" · ") }
   let vaults = fn() { settings::items(view(), "vaults") }
-  let topic_of = fn(rv : Option[mbt_compat::MbtJson]) { (core.topic)("vaultItems", ({ let __mbt_pairs_2213_62 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv, "id")))]; collections::ordered_map_from_array(__mbt_pairs_2213_62) })).get() }
+  let topic_of = fn(rv : Option[codec::Json]) { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv, "id")))]; collections::ordered_map_from_array(pairs) })).get() }
   // (each worked out once for each change of what it reads, read by all that shows it: the card's rows, whether there
   // are any, what is said in their place)
   let reading = signals::computed(fn(_) { let mut a = false; for r in vaults() { if topic_of(Some(r)).value is None { a = true; break } }; a }, loc="src/sfpages/vault.mbt:2216:17-2216:144@stillfail")
@@ -1795,7 +1795,7 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[mb
   // (the secrets found by their names: not found, whatever a vault does not name)
   let named = signals::computed(fn(_) { collections::arr_iter(rows.get()).filter(fn(r) { r.1 is Secret(_, _, _, _, _) }).count() }, loc="src/sfpages/vault.mbt:2250:15-2250:116@stillfail")
   // (the profiles' accounts in their groups, as the profiles list them)
-  let groups = signals::computed(fn(_) { settings::profile_groups(settings::items((core.topic)("profiles", ({ let __mbt_pairs_2253_59 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_2253_59) })).get().value, "items")) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:2252:16-2255:4@stillfail")
+  let groups = signals::computed(fn(_) { settings::profile_groups(settings::items((core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "items")) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:2252:16-2255:4@stillfail")
   // the profiles' accounts, as the profiles list them: each its key, its title, what is said under it, its trouble, its
   // group, where it goes
   let accounts = signals::computed(fn(_) {
@@ -1888,7 +1888,7 @@ fn vault_all_said_node(p : view::View, core : settings::Core, ws : () -> String,
     sf::waiting_node(p, fn(w) {
       sf::group_node(w, fn(g) {
         for x in vault_sample_items() {
-          vault_row_node(g, core.quiet(), ws, fn() { VaultRow::Secret("", "", mbt_compat::MbtJson::Object(x), false, true) })
+          vault_row_node(g, core.quiet(), ws, fn() { VaultRow::Secret("", "", codec::Json::Object(x), false, true) })
         }
       }, loc="src/sfpages/vault.mbt:2368:9-2372:11@stillfail")
     }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.reading"), failing: [] } }, loc="src/sfpages/vault.mbt:2367:7-2373:86@stillfail")
@@ -2058,8 +2058,8 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
 /// device has no key to (how to get one is 密钥's: vault_no_key_node); each item's name (locked, that it is), how agents
 /// may ask for it under it, a green dot at its end where agents are told of it; while they are read the first time,
 /// rows of made-up ones in their bones.
-fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[mbt_compat::MbtJson]) -> Unit {
-  let topic = fn() { (core.topic)("vaultItems", ({ let __mbt_pairs_2556_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv(), "id")))]; collections::ordered_map_from_array(__mbt_pairs_2556_49) })).get() }
+fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json]) -> Unit {
+  let topic = fn() { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv(), "id")))]; collections::ordered_map_from_array(pairs) })).get() }
   let list = fn() { settings::items(topic().value, "items") }
   sf::section_node(b, fn() { settings::text(rv(), "name") }, fn(s) {
     s.pick(fn() {
@@ -2080,7 +2080,7 @@ fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv
         // (read the first time: rows' shapes where its card's rows will be)
         _ =>
         sf::waiting_node(p, fn(w) {
-          sf::group_node(w, fn(g) { named_rows_node(g, fn() { collections::arr_map(vault_sample_items(), mbt_compat::MbtJson::object) }) }, loc="src/sfpages/vault.mbt:2578:15-2578:111@stillfail")
+          sf::group_node(w, fn(g) { named_rows_node(g, fn() { collections::arr_map(vault_sample_items(), codec::Json::object) }) }, loc="src/sfpages/vault.mbt:2578:15-2578:111@stillfail")
         }, loc="src/sfpages/vault.mbt:2577:13-2579:15@stillfail")
       }
     }, loc="src/sfpages/vault.mbt:2559:5-2582:6@stillfail")
@@ -2090,7 +2090,7 @@ fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv
 ///|
 /// A vault's items known by their names only (`list`, as it is now), on a group's card `g`: each item's name (locked,
 /// that it is), how agents may ask for it under it, a green dot at its end where agents are told of it.
-fn named_rows_node(g : view::View, list : () -> Array[mbt_compat::MbtJson]) -> Unit {
+fn named_rows_node(g : view::View, list : () -> Array[codec::Json]) -> Unit {
   g.each(list, vault_id, fn(row, x) {
     let iv = fn() { Some(x.get()) }
     sf::link_row_node(row, fn() { settings::opt_text(iv(), "name").unwrap_or(sf::t("android-settings.vault.lockedItem")) }, fn() { }, note=fn() { settings::text(iv(), "agentText") }, goes=false, tail=fn(e) { sf::state_dot_node(e, fn() { "up" }, size=vt_listed_side, loc="src/sfpages/vault.mbt:2598:20-2598:77@stillfail") }, tail_shown=fn() { settings::flag(iv(), "listed") }, loc="src/sfpages/vault.mbt:2592:5-2600:6@stillfail")
@@ -2118,14 +2118,14 @@ fn vt_group_mark_node(parent : view::View, group : String) -> Unit {
 
 ///|
 /// A vault's key in the core's `vaults` (what its library and its names are kept by).
-fn vault_id(r : mbt_compat::MbtJson) -> String {
+fn vault_id(r : codec::Json) -> String {
   settings::text(Some(r), "id")
 }
 
 ///|
 /// The vaults a web page names (one that keeps no keys: `available` false), kept by id once, each its own vault
 /// (View::keyed_by); none where keys are kept, so a vault's own change there runs nothing of these.
-fn vault_named_by(v : view::View, view : () -> settings::Read) -> signals::KeyedList[String, mbt_compat::MbtJson] {
+fn vault_named_by(v : view::View, view : () -> settings::Read) -> signals::KeyedList[String, codec::Json] {
   let named = signals::computed(fn(_) {
     let x = view().value
     if x is Some(_) && !settings::flag(x, "available") {

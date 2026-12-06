@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "sf"
@@ -191,10 +191,10 @@ pub fn filter_summary(src : sfbase::Source, ws : String, shown : String) -> Stri
 /// narrows to 全部会话 or 我参与的 alone (its 监控中 is a column of its own), 已隐藏 and 已归档 lists off it
 /// (board_filter_go).
 pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_board? : Bool, along? : view::Along, src? : Option[sfbase::Source], ws? : String) -> Unit {
-  let in_board = match in_board { Some(__mbt_v) => __mbt_v, None => false }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .End }
-  let src = match src { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let ws = match ws { Some(__mbt_v) => __mbt_v, None => "" }
+  let in_board = match in_board { Some(v2) => v2, None => false }
+  let along = match along { Some(v2) => v2, None => .End }
+  let src = match src { Some(v2) => v2, None => Option::None }
+  let ws = match ws { Some(v2) => v2, None => "" }
 
   let pressed : signals::Signal[Option[String]] = signals::signal(Option::None)
   let choose = match src {
@@ -449,8 +449,8 @@ fn cvp_nav_row_node(parent : view::View, icon : String, label : () -> String, ch
 ///|
 /// Unified live view/filter/grouping panel when `projects` is enabled (`projects_on == true`).
 fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown : String, pressed : signals::Signal[Option[String]], go : (String) -> Unit, in_board? : Bool, along? : view::Along) -> Unit {
-  let in_board = match in_board { Some(__mbt_v) => __mbt_v, None => false }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .End }
+  let in_board = match in_board { Some(x) => x, None => false }
+  let along = match along { Some(x) => x, None => .End }
 
   let in_archive = shown == "archive"
   sf::panel_nodes(sf::t("web-main.filter.chats"), fn(pv, close) {
@@ -776,8 +776,8 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
 /// Open park-safe searchable project filter picker panel (`ProjectListChain`).
 /// Shared by `chats_view_panel`'s "更多项目 >" (returns via `panel_back()`) and `active_filter_bar_node` pills (closes).
 fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool) -> Unit {
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .End }
-  let from_menu = match from_menu { Some(__mbt_v) => __mbt_v, None => false }
+  let along = match along { Some(v2) => v2, None => .End }
+  let from_menu = match from_menu { Some(v2) => v2, None => false }
 
   let query : signals::Signal[String] = signals::signal("")
   let field = ui::Field::new()
@@ -933,8 +933,8 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
 /// Open park-safe searchable tag filter picker panel (`TagListChain`).
 /// Shared by `chats_view_panel`'s "更多标签 >" (returns via `panel_back()`) and `active_filter_bar_node` pills (closes).
 fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool) -> Unit {
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .End }
-  let from_menu = match from_menu { Some(__mbt_v) => __mbt_v, None => false }
+  let along = match along { Some(v2) => v2, None => .End }
+  let from_menu = match from_menu { Some(v2) => v2, None => false }
 
   let query : signals::Signal[String] = signals::signal("")
   let retry_tick : signals::Signal[Int] = signals::signal(0)
@@ -1042,9 +1042,9 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
               .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.mbt:1131:17-1134:42@stillfail")
               |> ignore
               sf::panel_link_button_node(row, fn() { sf::t("common.retry") }, fn() {
-                let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(ws))])
+                let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
                 if q != "" {
-                  p.set("q", mbt_compat::MbtJson::String(q))
+                  p.set("q", codec::Json::String(q))
                 }
                 (src.refresh)("tags", p)
                 retry_tick.set(retry_tick.untracked() + 1)
@@ -1087,7 +1087,7 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
 ///|
 /// Single height source for the fixed active filter bar (0 when hidden, in archive mode, or `projects` off).
 pub fn active_filter_bar_h(src : sfbase::Source, ws : String, in_archive? : Bool) -> Double {
-  let in_archive = match in_archive { Some(__mbt_v) => __mbt_v, None => false }
+  let in_archive = match in_archive { Some(v) => v, None => false }
 
   if !in_archive && sfbase::has_active_list_filters(ws) && sfbase::workspace_projects_on(src, ws) {
     active_filter_bar_row_h()
@@ -1100,8 +1100,8 @@ pub fn active_filter_bar_h(src : sfbase::Source, ws : String, in_archive? : Bool
 /// Fixed active filter bar reusing compact 28pt `@sf.filter_pill_node` capsules with 20pt concentric `×` targets.
 /// Clicking a pill opens its standalone picker anchored to the pill; clicking `×` clears that filter alone.
 pub fn active_filter_bar_node(parent : view::View, src : sfbase::Source, ws : () -> String, px? : Double, along? : view::Along) -> Unit {
-  let px = match px { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .Start }
+  let px = match px { Some(v) => v, None => 8.0 }
+  let along = match along { Some(v) => v, None => .Start }
 
   parent.by_room(fn(host, given) {
     host.width_share(.Is(1.0), loc="src/sfpages/sidebar.mbt:1208:5-1208:30@stillfail").min_height(.By(fn() { Some(active_filter_bar_row_h()) }), loc="src/sfpages/sidebar.mbt:1208:5-1208:87@stillfail") |> ignore

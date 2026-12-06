@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -120,7 +120,7 @@ fn ChatJump::new() -> ChatJump {
 /// sight) counts it: the first in sight's, or the one right after it's (where the first's foot is: its next slice, or
 /// the next key's first after its last); none for one further down (none of their heights is in what is told).
 fn chat_top_in_sight(s : view::Sight[String], rs : ChatBodyNow, k : String, slice? : Int) -> Option[Double] {
-  let slice = match slice { Some(__mbt_v) => __mbt_v, None => 0 }
+  let slice = match slice { Some(v) => v, None => 0 }
 
   if s.first == k && s.slice == slice {
     return Some(-s.into)
@@ -256,9 +256,9 @@ fn chat_bottom_in_sight(s : view::Sight[String], rs : ChatBodyNow) -> Double {
 /// stands now, kept as such till the reader moves it (chat_stand_left), so that what covers its top grown meanwhile (the
 /// bar's second row measured: chat_stand_again) puts it there again.
 fn chat_stand(jump : ChatJump, place : view::ListPlace[String], k : String, at : ChatStandAt, cover : Double, slice? : Int, sought? : Bool, glide? : Bool) -> Unit {
-  let slice = match slice { Some(__mbt_v) => __mbt_v, None => 0 }
-  let sought = match sought { Some(__mbt_v) => __mbt_v, None => false }
-  let glide = match glide { Some(__mbt_v) => __mbt_v, None => false }
+  let slice = match slice { Some(v) => v, None => 0 }
+  let sought = match sought { Some(v) => v, None => false }
+  let glide = match glide { Some(v) => v, None => false }
 
   jump.stand = Some((k, slice, at, sought))
   jump.stand_cover = cover
@@ -659,13 +659,13 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             jump.around = target
             (src.call)(
               "chat.around",
-              mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None)), ("seq", mbt_compat::MbtJson::Number(target, Option::None))])),
+              codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(target, Option::None))])),
               fn(res) {
                 guard collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(target) && jump.around == target else { return }
                 match res {
                   // (the core holds it nowhere: none to go to)
                   // (the core holds it nowhere: none to go to)
-                  Ok(mbt_compat::MbtJson::Object(o)) if collections::ordered_map_get_mapkey(o, "seq") is Some(mbt_compat::MbtJson::Null) => give_up(true)
+                  Ok(codec::Json::Object(o)) if collections::ordered_map_get_mapkey(o, "seq") is Some(codec::Json::Null) => give_up(true)
                   Ok(_) => ()
                   Err(_) => give_up(false)
                 }
@@ -775,7 +775,7 @@ fn chat_outlines(src : sfbase::Source, jump : ChatJump, view : () -> sfbase::Cha
 /// way to the newest under it on a button of its own while it says how many new messages wait (words the capsule has
 /// no room for). Shown while any is, fading in and out over float_ms.
 fn chat_floats_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, place : view::ListPlace[String], view : () -> sfbase::ChatView, rows : ChatBodyList, width : () -> Double, tips : sf::TipLayer, stint : () -> Int, drop? : (view::View, Double) -> Double) -> Unit {
-  let drop = match drop { Some(__mbt_v) => __mbt_v, None => fn(_, _) { 0.0 } }
+  let drop = match drop { Some(x) => x, None => fn(_, _) { 0.0 } }
 
   let chat = r.station + "\u{1}" + r.session
   let ask_shown = chat_ask_shown(jump, view, rows)
@@ -1120,8 +1120,8 @@ fn chat_rail_tick_at(ticks : Array[ChatRailTick], y : Double, h : Double) -> Opt
 /// under the bar's `top`): past that a steady map of the whole chat (rail_ticks). Its tip says ⌘G's 对话目录. While it
 /// shows, ⌘G opens the outline beside it (`jump`'s rail_at) where the round button does not show.
 fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, view : () -> sfbase::ChatView, width : () -> Double, top : () -> Double, anchor : view::View, tips : sf::TipLayer, stint : () -> Int, scroll? : view::Scroll, room? : () -> Double, bar? : () -> Double) -> Unit {
-  let room = match room { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let bar = match bar { Some(__mbt_v) => __mbt_v, None => top }
+  let room = match room { Some(x) => x, None => fn() { 0.0 } }
+  let bar = match bar { Some(x) => x, None => top }
 
   let said = signals::computed(fn(was) {
     // (its outline asked only where the rail asks it and has room for it: chat_rail_said's own guard, before the topic)
@@ -1294,7 +1294,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // keep theirs (the map's stand each for a share of the chat, which moves as it grows: by what they stand for,
         // all of them would be made again); one a day comes to start or stops starting at is another, going as it
         // comes on the column's one way, never a gap's height switched in a frame)
-        fn(t) { ({ let __mbt_asc_1 : RailTickKey = RailTickKey::{ i: t.i, day: t.day }; __mbt_asc_1 }) }, fn(row, t) {
+        fn(t) { ({ let v2 : RailTickKey = RailTickKey::{ i: t.i, day: t.day }; v2 }) }, fn(row, t) {
           let idx = t.untracked().i
           // (a day's gap over the first of a day after another, a dot in its middle saying a day starts there)
           if t.untracked().day {

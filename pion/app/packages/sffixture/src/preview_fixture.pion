@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "pixels"
 import "player"
 import "settings"
@@ -79,16 +79,16 @@ pub fn fixture_preview(mode : String) -> Unit {
   for f in preview_files() {
     if f.0.name == which {
       // (a picture coming: nothing said of how much, or a third of it; never whole)
-      { let __mbt_r = preview_coming; __mbt_r.v = (match mode {
+      { let r = preview_coming; r.v = (match mode {
         "chat-preview-coming" => Some((which, Option::None))
-        "chat-preview-coming-part" => Some((which, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x40B7700000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x40D1940000000000UL.reinterpret_as_int64()), Option::None))])))))
+        "chat-preview-coming-part" => Some((which, Some(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x40B7700000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40D1940000000000UL.reinterpret_as_int64()), Option::None))])))))
         // (an APK asked to 安装, read as far as 25.7 MB of 40.9 MB)
         // (an APK asked to 安装, read as far as 25.7 MB of 40.9 MB)
-        "chat-preview-apk-reading" => Some((which, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x4179B33330000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x4184733330000000UL.reinterpret_as_int64()), Option::None))])))))
+        "chat-preview-apk-reading" => Some((which, Some(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4179B33330000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x4184733330000000UL.reinterpret_as_int64()), Option::None))])))))
         _ => Option::None
       }) }
       // (its bytes read whole, no picture in them: the host says it cannot decode them)
-      { let __mbt_r = preview_broken; __mbt_r.v = (if mode == "chat-preview-broken" { Some(which) } else { Option::None }) }
+      { let r = preview_broken; r.v = (if mode == "chat-preview-broken" { Some(which) } else { Option::None }) }
       sfbase::open_preview("ws1/st1", "s-c1", f.0, beside=false, steps=if mode == "chat-preview-image" || mode.starts_with("chat-preview-coming") || mode == "chat-preview-broken" {
         .NoSteps
       } else {
@@ -142,27 +142,27 @@ pub fn fixture_preview(mode : String) -> Unit {
 ///|
 /// What the fixture answers with bytes: a made-up file whole (`station.file`) or a part of it (`station.file.part`;
 /// a video's reads never answered).
-pub fn fixture_fetch(name : String, params : mbt_compat::MbtJson, done : (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn fixture_fetch(name : String, params : codec::Json, done : (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit {
   fix_fetches.push((name, params))
   let p = Some(params)
   if name == "file.open" {
     let path = settings::text(p, "path")
     // (what the device kept of one read before, given at once; one never read, none)
-    if settings::field(p, "kept") is Some(mbt_compat::MbtJson::True) {
+    if settings::field(p, "kept") is Some(codec::Json::True) {
       if collections::ordered_map_contains_mapkey(fix_named_kept, path) {
         match collections::ordered_map_get_mapkey(fix_named_kept_bytes, path) {
           Some(kept_bytes) => fixture_named_bytes(path, kept_bytes, p, done)
           Option::None => fixture_named(path, p, done)
         }
       } else {
-        done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_kept")), ("message", mbt_compat::MbtJson::String("这份假数据没有留下 " + path))]))))
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_kept")), ("message", codec::Json::String("这份假数据没有留下 " + path))]))))
       }
       return
     }
     // (the station failing to read on: a part past the first refused)
     match fix_named_refused.v {
       Some(why) if settings::number(p, "offset") > 0.0 => {
-        done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("read_failed")), ("message", mbt_compat::MbtJson::String(why))]))))
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("read_failed")), ("message", codec::Json::String(why))]))))
         return
       }
       _ => ()
@@ -188,12 +188,12 @@ pub fn fixture_fetch(name : String, params : mbt_compat::MbtJson, done : (Result
   let bytes = match found {
     Some(b) => b
     Option::None => {
-      done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_found")), ("message", mbt_compat::MbtJson::String("这份假数据没有 " + file))]))))
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_found")), ("message", codec::Json::String("这份假数据没有 " + file))]))))
       return
     }
   }
   match name {
-    "station.file" => done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String(""))])), bytes)))
+    "station.file" => done(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String(""))])), bytes)))
     "station.file.part" => {
       if sf::lower(file).ends_with(".mp4") || sf::lower(file).ends_with(".webm") || sf::lower(file).ends_with(".m4a") {
         // the player waits on the network
@@ -203,9 +203,9 @@ pub fn fixture_fetch(name : String, params : mbt_compat::MbtJson, done : (Result
       let n = settings::number(p, "length").to_int()
       let from = if from > bytes.length() { bytes.length() } else { from }
       let to = if from + n > bytes.length() { bytes.length() } else { from + n }
-      done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("total", mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None))])), collections::bytes_makei(to - from, fn(i) { bytes[from + i] }))))
+      done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(bytes.length().to_double(), Option::None))])), collections::bytes_makei(to - from, fn(i) { bytes[from + i] }))))
     }
-    _ => done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unknown_call")), ("message", mbt_compat::MbtJson::String("这份假数据没有 " + name))]))))
+    _ => done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unknown_call")), ("message", codec::Json::String("这份假数据没有 " + name))]))))
   }
 }
 
@@ -223,7 +223,7 @@ pub fn fixture_fetch(name : String, params : mbt_compat::MbtJson, done : (Result
 ///|
 /// A file a message names by its path (`file.open`), as the made-up station reads it: the rich chat's place.mbt, and
 /// a long log (`logs/build.log`: a line a step, 600 KB and more); a part of it with `offset`, its whole size `size`.
-pub fn fixture_named(path : String, p : Option[mbt_compat::MbtJson], done : (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn fixture_named(path : String, p : Option[codec::Json], done : (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit {
   let bytes = match collections::ordered_map_get_mapkey(fix_named_body, path) {
     Some(override_bytes) => override_bytes
     Option::None =>
@@ -232,7 +232,7 @@ pub fn fixture_named(path : String, p : Option[mbt_compat::MbtJson], done : (Res
       utf16::encode_utf8("///|\n/// Rows put in before the anchor move it with them.\nfn ListState::moved(self : ListState, at : Int, n : Int) -> Unit {\n  if self.anchor >= at {\n    self.anchor = self.anchor + n\n  }\n}\n")
       "logs/build.log" => fixture_log()
       _ => {
-        done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("http_404")), ("message", mbt_compat::MbtJson::String("No such file or directory"))]))))
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_404")), ("message", codec::Json::String("No such file or directory"))]))))
         return
       }
     }
@@ -241,8 +241,8 @@ pub fn fixture_named(path : String, p : Option[mbt_compat::MbtJson], done : (Res
   fixture_named_bytes(path, bytes, p, done)
 }
 
-fn fixture_named_bytes(path : String, bytes : Bytes, p : Option[mbt_compat::MbtJson], done : (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit {
-  let said : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sfbase::base_name(path))), ("path", mbt_compat::MbtJson::String(path)), ("type", mbt_compat::MbtJson::String("text/plain")), ("size", mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None))]))
+fn fixture_named_bytes(path : String, bytes : Bytes, p : Option[codec::Json], done : (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit {
+  let said : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sfbase::base_name(path))), ("path", codec::Json::String(path)), ("type", codec::Json::String("text/plain")), ("size", codec::Json::Number(bytes.length().to_double(), Option::None))]))
   if settings::field(p, "offset") is Option::None && settings::field(p, "length") is Option::None {
     done(Ok((said, bytes)))
     return
@@ -288,7 +288,7 @@ fn fixture_log_made() -> Bytes {
 /// A picture of its own: a soft gradient with a few shapes on it, as a sketch of a screen. Made once for each size and
 /// side: every preview test opens these, and encoding one is a quarter-million pixels drawn and compressed again.
 pub fn fixture_png(w : Int, h : Int, mirrored? : Bool) -> Bytes {
-  let mirrored = match mirrored { Some(__mbt_v) => __mbt_v, None => false }
+  let mirrored = match mirrored { Some(v) => v, None => false }
 
   match fixture_pngs.get((w, h, mirrored)) {
     Some(b) => return b
@@ -422,16 +422,16 @@ fn fixture_pdf_made() -> Bytes {
 ///|
 /// The `imageNear` view of the made-up chat: 界面草图.png has 第二版.png after it, the first of the two; 对照草图.png (no
 /// message of the chat's) has 界面草图.png after it, as big as it.
-pub fn fixture_image_near(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_image_near(params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   match params.get("path") {
-    Some(mbt_compat::MbtJson::String("uploads/fx/界面草图.png")) =>
-    Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("index", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("after", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("第二版.png")), ("path", mbt_compat::MbtJson::String("uploads/fx/第二版.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40D4820000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4081800000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))])))])))
-    Some(mbt_compat::MbtJson::String("uploads/fx/第二版.png")) =>
-    Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("index", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("before", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("界面草图.png")), ("path", mbt_compat::MbtJson::String("uploads/fx/界面草图.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40D1940000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))])))])))
+    Some(codec::Json::String("uploads/fx/界面草图.png")) =>
+    Some(codec::Json::Object(collections::ordered_map_from_array([("index", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("after", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("第二版.png")), ("path", codec::Json::String("uploads/fx/第二版.png")), ("size", codec::Json::Number(Double::from_bits(0x40D4820000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4081800000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))])))])))
+    Some(codec::Json::String("uploads/fx/第二版.png")) =>
+    Some(codec::Json::Object(collections::ordered_map_from_array([("index", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("before", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("界面草图.png")), ("path", codec::Json::String("uploads/fx/界面草图.png")), ("size", codec::Json::Number(Double::from_bits(0x40D1940000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))])))])))
     // (as big as the one after it, 界面草图.png)
     // (as big as the one after it, 界面草图.png)
-    Some(mbt_compat::MbtJson::String("uploads/fx/对照草图.png")) =>
-    Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("index", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("after", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("界面草图.png")), ("path", mbt_compat::MbtJson::String("uploads/fx/界面草图.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40D1940000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))])))])))
-    _ => Some(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+    Some(codec::Json::String("uploads/fx/对照草图.png")) =>
+    Some(codec::Json::Object(collections::ordered_map_from_array([("index", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("after", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("界面草图.png")), ("path", codec::Json::String("uploads/fx/界面草图.png")), ("size", codec::Json::Number(Double::from_bits(0x40D1940000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))])))])))
+    _ => Some(codec::Json::Object(collections::ordered_map_new()))
   }
 }

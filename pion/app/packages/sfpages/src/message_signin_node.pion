@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -61,7 +61,7 @@ impl collections::MapKey for SigninChoiceKey {
 fn signin_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
   let ask = fn() {
     match m().card {
-      Option::Some(__mbt_sp_1) if (match __mbt_sp_1.signin { Some(a) => true, _ => false }) => match __mbt_sp_1.signin { Some(a) => a, _ => panic("unreachable") }
+      Option::Some(at) if (match at.signin { Some(a) => true, _ => false }) => match at.signin { Some(a) => a, _ => panic("unreachable") }
       _ => signin_ask_none
     }
   }
@@ -243,7 +243,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
     if save != "" {
       signals::untracked(fn() {
         signin_saving.put(save, "asked")
-        (core.call)("vault.approve", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(settings::workspace_of(station))), ("request", mbt_compat::MbtJson::String(save))])), fn(r) {
+        (core.call)("vault.approve", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(settings::workspace_of(station))), ("request", codec::Json::String(save))])), fn(r) {
           match r {
             Err(e) => {
               signin_saving.put(save, "failed")
@@ -382,7 +382,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
             }
             col.box(fn(list) {
               sf::style_node(list, fn() { signin_typed.then(sf::over_foot_reach(sf::button_height())) }, loc="src/sfpages/message_signin_node.mbt:419:15-419:105@stillfail")
-              list.each(choices, fn(p) { ({ let __mbt_asc_2 : SigninChoiceKey = SigninChoiceKey::{ idx: p.0, id: p.1.id }; __mbt_asc_2 }) }, fn(r, item) {
+              list.each(choices, fn(p) { ({ let x : SigninChoiceKey = SigninChoiceKey::{ idx: p.0, id: p.1.id }; x }) }, fn(r, item) {
                 let words = fn() {
                   let l = item.get().1
                   if l.username == "" { l.title } else { l.title + " · " + l.username }

@@ -109,7 +109,7 @@ fn run_slack_worker(
     sync_slack_identity(w, stop, data, cfg.id, base, cfg.slack_bot_token, team_id, team_name, bot_uid, auth_user, on_change)
     if host_runtime::cancelled(stop) { break }
     // 2. apps.connections.open with appToken
-    let open_res = http_request_cancel(
+    let open_res = http_request_head_cancel(
       w,
       stop,
       "POST",
@@ -123,9 +123,12 @@ fn run_slack_worker(
     )
     if host_runtime::cancelled(stop) { break }
     let ws_url = match open_res {
-      Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-        Ok(j) if j_bool(j, "ok", false) => j_str(j, "url")
-        _ => ""
+      Ok((st, body, head)) if st >= 200 && st < 300 => {
+        let _ = slack_record_http_date(cfg.id, head, clock_now_ms(w))
+        match base_codec::json_parse(body) {
+          Ok(j) if j_bool(j, "ok", false) => j_str(j, "url")
+          _ => ""
+        }
       }
       _ => ""
     }

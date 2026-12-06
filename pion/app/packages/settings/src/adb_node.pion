@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -21,7 +21,7 @@ import "view"
 /// person's own lock nothing else here does anything: the page is the step alone while this device is to be approved,
 /// or the lock was set up again elsewhere; with no lock yet there is no step (allowing a request begins it).
 pub fn adb_node(v : view::View, core : Core, focus : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, sub? : () -> String) -> Unit {
-  let sub = match sub { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let sub = match sub { Some(x) => x, None => fn() { "" } }
 
   let view = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
   let phone = adb_phone_node(v)
@@ -32,9 +32,9 @@ pub fn adb_node(v : view::View, core : Core, focus : String, on_back~ : () -> Un
 /// The person's own lock this device is off and has a step on (to be approved, or set up again elsewhere): the lock of
 /// the account whose workspace is in view (`sub`) where the core lists it, by its standing alone (another account signed
 /// in here being a member lends this one nothing); else, where it is on none as a member, the first with a step.
-pub fn personal_lock_step(view : Option[mbt_compat::MbtJson], sub : String) -> Option[mbt_compat::MbtJson] {
+pub fn personal_lock_step(view : Option[codec::Json], sub : String) -> Option[codec::Json] {
   let locks = items(view, "personal")
-  let needs = fn(l : mbt_compat::MbtJson) {
+  let needs = fn(l : codec::Json) {
     text(Some(l), "standing") == "outside" || text(Some(l), "standing") == "replaced"
   }
   if sub != "" {
@@ -61,7 +61,7 @@ pub fn personal_lock_step(view : Option[mbt_compat::MbtJson], sub : String) -> O
 /// The first thing to do on this phone for a live grant (adb_next: what the phone lacks, else what a station it is lent
 /// to waits on of it, `focus`'s first), and the station it is for ("" the phone's own); None where nothing is, or no
 /// grant is live, or this device lends no adb.
-fn adb_phone_step(view : Option[mbt_compat::MbtJson], phone : Option[mbt_compat::MbtJson], focus : String) -> Option[(AdbStep, String)] {
+fn adb_phone_step(view : Option[codec::Json], phone : Option[codec::Json], focus : String) -> Option[(AdbStep, String)] {
   let live = collections::arr_filter(items(view, "grants"), fn(g) { text(Some(g), "status") == "granted" })
   if live.is_empty() || !flag(phone, "supported") {
     return Option::None
@@ -84,7 +84,7 @@ fn adb_phone_step(view : Option[mbt_compat::MbtJson], phone : Option[mbt_compat:
 /// 共享调试's blocks by their keys: the step alone off the person's own lock ("lock"); else the phone's switch where it
 /// lends ("switch"), its step ("phone-step"), an Android before 11 ("unsupported"), the grants from before signatures
 /// ("confirm"), the chats it is lent to now ("live-heading", "live").
-fn adb_keys(view : Option[mbt_compat::MbtJson], phone : Option[mbt_compat::MbtJson], sub : String) -> Array[String] {
+fn adb_keys(view : Option[codec::Json], phone : Option[codec::Json], sub : String) -> Array[String] {
   if personal_lock_step(view, sub) is Some(_) {
     return ["lock"]
   }
@@ -108,7 +108,7 @@ fn adb_keys(view : Option[mbt_compat::MbtJson], phone : Option[mbt_compat::MbtJs
 
 ///|
 /// 共享调试's block `k` (adb_keys') in `b`, as the core's `adbShare` (`view`) and the phone's host (`phone`) say it now.
-fn adb_block(b : view::View, core : Core, view : () -> Option[mbt_compat::MbtJson], phone : () -> Option[mbt_compat::MbtJson], focus : String, sub : () -> String, k : String) -> Unit {
+fn adb_block(b : view::View, core : Core, view : () -> Option[codec::Json], phone : () -> Option[codec::Json], focus : String, sub : () -> String, k : String) -> Unit {
   match k {
     "lock" => personal_lock_node(b, core, fn() { personal_lock_step(view(), sub()) })
     "switch" =>
@@ -228,7 +228,7 @@ fn adb_block(b : view::View, core : Core, view : () -> Option[mbt_compat::MbtJso
 ///|
 /// The chats the phone is lent to now (`view`'s grants granted), on a card in `b`, each taken back here (收回), going
 /// to its chat; none, said so (off a phone: the person's phone, not this device).
-fn adb_live_node(b : view::View, core : Core, view : () -> Option[mbt_compat::MbtJson], phone : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn adb_live_node(b : view::View, core : Core, view : () -> Option[codec::Json], phone : () -> Option[codec::Json]) -> Unit {
   let live = fn() { collections::arr_filter(items(view(), "grants"), fn(g) { text(Some(g), "status") == "granted" }) }
   sf::group_node(b, fn(g) {
     g.show(fn() { live().is_empty() }, fn(n) {
@@ -244,7 +244,7 @@ fn adb_live_node(b : view::View, core : Core, view : () -> Option[mbt_compat::Mb
       // (on the phone itself: granted, and not signed by a device on the person's own lock: it lends nothing on it)
       let when = fn() {
         let ago = stamp(gv(), "lastUsedAt", "ago")
-        if flag(phone(), "supported") && field(gv(), "held") == Some(mbt_compat::MbtJson::False) {
+        if flag(phone(), "supported") && field(gv(), "held") == Some(codec::Json::False) {
           tr("android-misc.personal.toConfirm.row")
         } else if ago == "" {
           tr("android-misc.adb.chats.noUsage")
@@ -282,9 +282,9 @@ fn adb_live_node(b : view::View, core : Core, view : () -> Option[mbt_compat::Mb
 /// of its own, as a device waiting for a workspace's lock has (@sf.waiting_page_node, the shield), with the one step
 /// this device takes there: be approved (发送批准请求: a code a trusted device of theirs shows, typed in here), or say
 /// whether their trusted devices set up again elsewhere are theirs.
-pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[mbt_compat::MbtJson], outside_note? : () -> String, restart_note? : () -> String) -> Unit {
-  let outside_note = match outside_note { Some(__mbt_v) => __mbt_v, None => fn() { tr("android-misc.personal.outside.note") } }
-  let restart_note = match restart_note { Some(__mbt_v) => __mbt_v, None => fn() { tr("android-misc.personal.restart.note") } }
+pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::Json], outside_note? : () -> String, restart_note? : () -> String) -> Unit {
+  let outside_note = match outside_note { Some(v) => v, None => fn() { tr("android-misc.personal.outside.note") } }
+  let restart_note = match restart_note { Some(v) => v, None => fn() { tr("android-misc.personal.restart.note") } }
 
   let said = fn() { obj([("sub", str(text(p(), "sub")))]) }
   let doing = fn() { is_doing(core, ["adb.personalOpen", "adb.personalJoin", "adb.personalCode", "adb.personalForget", "adb.personalRestart"], []) }
@@ -341,7 +341,7 @@ pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[mbt_comp
 /// device on it; where to read the code and the code's boxes (six); what stopped it. Its words in the middle. Also 密钥's
 /// card for the trusted devices their stations keep beside this device's (@sfpages's vault_elsewhere_node), where the
 /// names of those showing a code are the stations' word alone (`unverifiedText`, said under it).
-pub fn personal_join_node(j : view::View, core : Core, p : () -> Option[mbt_compat::MbtJson]) -> Unit {
+pub fn personal_join_node(j : view::View, core : Core, p : () -> Option[codec::Json]) -> Unit {
   let pair = fn() { field(p(), "pair") }
   let state = fn() { text(pair(), "state") }
   let note = fn(at : view::View, words : () -> String) {
@@ -420,7 +420,7 @@ pub fn personal_join_node(j : view::View, core : Core, p : () -> Option[mbt_comp
 ///|
 /// The trusted devices on this account's own lock (`list()`, LockApprover rows) on a quiet card under the action,
 /// matching `lock_wait_node.mbt` `lock_devices_node`.
-fn personal_approvers_node(room : view::View, list : () -> Array[mbt_compat::MbtJson]) -> Unit {
+fn personal_approvers_node(room : view::View, list : () -> Array[codec::Json]) -> Unit {
   sf::style_node(room, fn() { personal_approvers }, loc="src/sfapp/settings/adb_node.mbt:499:3-499:52@stillfail")
   room.box(fn(card) {
     sf::style_node(card, fn() { personal_approvers_card }, loc="src/sfapp/settings/adb_node.mbt:501:5-501:59@stillfail")

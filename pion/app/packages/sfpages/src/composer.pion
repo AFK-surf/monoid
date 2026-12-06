@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -78,7 +78,7 @@ pub fn composer_page_left() -> Unit {
 /// into the one still drawn while the page it was asked for waits to come: that one opened then, to be let go of as the
 /// new one came, was a box set out for nothing.
 pub fn composer_take_focus(drafts? : String) -> Unit {
-  let drafts = match drafts { Some(__mbt_v) => __mbt_v, None => "" }
+  let drafts = match drafts { Some(v) => v, None => "" }
 
   ignore(drafts)
   composing.wanted = true
@@ -108,7 +108,7 @@ pub fn outbox_edit(src : sfbase::Source, key : String, now : sfbase::Outgoing, d
       settings::text(o, "ts") == q.ts && settings::text(o, "text") == q.text && settings::text(o, "author") == q.author
     })
     if !there {
-      sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String(q.author)), ("text", mbt_compat::MbtJson::String(q.text)), ("comment", mbt_compat::MbtJson::String(q.comment)), ("ts", mbt_compat::MbtJson::String(q.ts)), ("role", mbt_compat::MbtJson::String(q.role))])))
+      sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(q.author)), ("text", codec::Json::String(q.text)), ("comment", codec::Json::String(q.comment)), ("ts", codec::Json::String(q.ts)), ("role", codec::Json::String(q.role))])))
     }
   }
   w.field.focus()
@@ -166,7 +166,7 @@ fn given_into(src : sfbase::Source, station : String, w : sfbase::Writing, no_fi
     }
     .Quoted(author, ts, role, file) =>
     if !no_files {
-      sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String(author)), ("text", mbt_compat::MbtJson::String(settings::text(Some(file), "name"))), ("ts", mbt_compat::MbtJson::String(ts)), ("role", mbt_compat::MbtJson::String(role))])), file=file)
+      sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(author)), ("text", codec::Json::String(settings::text(Some(file), "name"))), ("ts", codec::Json::String(ts)), ("role", codec::Json::String(role))])), file=file)
     }
     .Followed(words) => {
       let said = followed_words(w, words)
@@ -177,7 +177,7 @@ fn given_into(src : sfbase::Source, station : String, w : sfbase::Writing, no_fi
     // (a PDF's or another file's words and notes, as the viewer shows them: quotes alone, its file already the chat's)
     // (a PDF's or another file's words and notes, as the viewer shows them: quotes alone, its file already the chat's)
     .Marked(_, _, quotes, role) if (match role { "pdf" | "file" => true, _ => false }) => { for q in quotes {
-      sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String(q.0)), ("text", mbt_compat::MbtJson::String(q.1)), ("comment", mbt_compat::MbtJson::String(q.2)), ("role", mbt_compat::MbtJson::String(role))])))
+      sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(q.0)), ("text", codec::Json::String(q.1)), ("comment", codec::Json::String(q.2)), ("role", codec::Json::String(role))])))
     } }
     .Marked(name, bytes, quotes, kind) =>
     if !no_files {
@@ -186,7 +186,7 @@ fn given_into(src : sfbase::Source, station : String, w : sfbase::Writing, no_fi
         sfbase::writing_add(src, w, station, name, bytes)
       }
       for q in quotes {
-        let quote : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String(q.0)), ("text", mbt_compat::MbtJson::String(q.1)), ("comment", mbt_compat::MbtJson::String(q.2)), ("role", mbt_compat::MbtJson::String(kind))]))
+        let quote : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(q.0)), ("text", codec::Json::String(q.1)), ("comment", codec::Json::String(q.2)), ("role", codec::Json::String(kind))]))
         if kind == "page" {
           sfbase::writing_quote(src, w, quote, picture=(station, name, bytes))
         } else {
@@ -219,8 +219,8 @@ fn followed_words(w : sfbase::Writing, words : String) -> String {
 pub fn drops_as_files(src : sfbase::Source, key : String) -> Bool {
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   match settings::field(settings::field(prefs, "dropFiles"), key) {
-    Some(mbt_compat::MbtJson::True) => true
-    Some(mbt_compat::MbtJson::False) => false
+    Some(codec::Json::True) => true
+    Some(codec::Json::False) => false
     _ => settings::text(prefs, "dropAs") == "file"
   }
 }
@@ -228,8 +228,8 @@ pub fn drops_as_files(src : sfbase::Source, key : String) -> Bool {
 ///|
 /// A station's file or folder carried in: which station has it and where, and where it is in
 /// that station's drive.
-pub fn dropped_of(d : sfbase::Dragged) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(d.name)), ("size", mbt_compat::MbtJson::Number(d.size, Option::None)), ("ref", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("stationName", mbt_compat::MbtJson::String(d.station_name)), ("path", mbt_compat::MbtJson::String(d.abs)), ("dir", (if d.dir { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))), ("drive", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("root", mbt_compat::MbtJson::String(d.root)), ("path", mbt_compat::MbtJson::String(d.path))])))]))
+pub fn dropped_of(d : sfbase::Dragged) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(d.name)), ("size", codec::Json::Number(d.size, Option::None)), ("ref", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(d.station)), ("stationName", codec::Json::String(d.station_name)), ("path", codec::Json::String(d.abs)), ("dir", (if d.dir { codec::Json::True } else { codec::Json::False }))]))), ("drive", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(d.station)), ("root", codec::Json::String(d.root)), ("path", codec::Json::String(d.path))])))]))
 }
 
 ///|
@@ -252,7 +252,7 @@ pub fn pick_files(w : sfbase::Writing) -> Unit {
 /// A file waiting's picture, if it is drawn as one: the bytes picked or pasted here, else (a draft kept, read again as
 /// the app starts) an image's as the device keeps it (`composer.picture`), "" while that is read, or a video's put up
 /// here while its first frame is read; None for any other file, and an image the device keeps none of (drawn as a file).
-fn waiting_picture(src : sfbase::Source, w : sfbase::Writing, v : Option[mbt_compat::MbtJson]) -> Option[String] {
+fn waiting_picture(src : sfbase::Source, w : sfbase::Writing, v : Option[codec::Json]) -> Option[String] {
   let id = settings::text(v, "id")
   match collections::ordered_map_get_mapkey(sfbase::writing_pictures, id) {
     Some(picture) => Some(picture)
@@ -270,7 +270,7 @@ fn waiting_picture(src : sfbase::Source, w : sfbase::Writing, v : Option[mbt_com
 /// waiting_picture read by a node of the window's tree (the composer's and the board's made as nodes): told as the
 /// picture picked here is kept or let go and as the device's kept one of a draft comes, where the map and the source's
 /// read alone tell nothing.
-fn waiting_picture_told(src : sfbase::Source, w : sfbase::Writing, v : Option[mbt_compat::MbtJson]) -> Option[String] {
+fn waiting_picture_told(src : sfbase::Source, w : sfbase::Writing, v : Option[codec::Json]) -> Option[String] {
   let id = settings::text(v, "id")
   match sfbase::writing_picture_told(id) {
     Some(picture) => Some(picture)
@@ -287,7 +287,7 @@ fn waiting_picture_told(src : sfbase::Source, w : sfbase::Writing, v : Option[mb
 ///|
 /// Whether a file waiting is going up now (its tile darkened with a spinner, its card saying how far): not up, not
 /// failed, nor a new chat's, which waits for its message (nothing going up yet).
-fn going_now(v : Option[mbt_compat::MbtJson]) -> Bool {
+fn going_now(v : Option[codec::Json]) -> Bool {
   settings::field(v, "done") is Option::None && settings::text(v, "error") == "" && settings::field(v, "waits") is Option::None
 }
 
@@ -302,12 +302,12 @@ enum WaitingAs {
 }
 
 ///|
-fn waiting_as(v : Option[mbt_compat::MbtJson]) -> WaitingAs {
+fn waiting_as(v : Option[codec::Json]) -> WaitingAs {
   let ref_ = settings::field(v, "ref")
   match ref_ {
-    Some(mbt_compat::MbtJson::Object(_)) if settings::text(ref_, "mode") != "file" => .ByPath
-    _ if settings::field(v, "link") is Some(mbt_compat::MbtJson::Object(_)) => WaitingAs::Link
-    _ if settings::field(v, "pasted") is Some(mbt_compat::MbtJson::Object(_)) => WaitingAs::Pasted
+    Some(codec::Json::Object(_)) if settings::text(ref_, "mode") != "file" => .ByPath
+    _ if settings::field(v, "link") is Some(codec::Json::Object(_)) => WaitingAs::Link
+    _ if settings::field(v, "pasted") is Some(codec::Json::Object(_)) => WaitingAs::Pasted
     _ => .AnyFile
   }
 }
@@ -315,18 +315,18 @@ fn waiting_as(v : Option[mbt_compat::MbtJson]) -> WaitingAs {
 ///|
 /// Whether pasted words waiting can be put back as words (✎ on their card): while they are kept, and no chat is being
 /// made for them.
-fn restorable(w : sfbase::Writing, v : Option[mbt_compat::MbtJson]) -> Bool {
-  settings::field(settings::field(v, "pasted"), "text") is Some(mbt_compat::MbtJson::String(_)) && !w.starting.get()
+fn restorable(w : sfbase::Writing, v : Option[codec::Json]) -> Bool {
+  settings::field(settings::field(v, "pasted"), "text") is Some(codec::Json::String(_)) && !w.starting.get()
 }
 
 ///|
 /// What a waiting file's ✕ is called: pasted words' their own, a link's or a file's by its name.
-fn remove_label(v : Option[mbt_compat::MbtJson], name : String) -> String {
-  if settings::field(v, "pasted") is Some(mbt_compat::MbtJson::Object(_)) {
+fn remove_label(v : Option[codec::Json], name : String) -> String {
+  if settings::field(v, "pasted") is Some(codec::Json::Object(_)) {
     sf::t("web-main.composer.removePaste")
   } else {
     match settings::field(v, "link") {
-      l if (match l { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => sf::t("web-main.file.remove", args=[("name", settings::text(l, "url"))])
+      l if (match l { Some(codec::Json::Object(_)) => true, _ => false }) => sf::t("web-main.file.remove", args=[("name", settings::text(l, "url"))])
       _ => sf::t("web-main.file.remove", args=[("name", name)])
     }
   }
@@ -334,9 +334,9 @@ fn remove_label(v : Option[mbt_compat::MbtJson], name : String) -> String {
 
 ///|
 /// How much of a waiting file the station has (its `sent` of its size), once it says.
-fn gone_up(v : Option[mbt_compat::MbtJson]) -> Option[Double] {
+fn gone_up(v : Option[codec::Json]) -> Option[Double] {
   match settings::field(v, "sent") {
-    Some(mbt_compat::MbtJson::Number(sent, _)) => Some(sent / sf::dmax(settings::number(v, "size"), 1.0))
+    Some(codec::Json::Number(sent, _)) => Some(sent / sf::dmax(settings::number(v, "size"), 1.0))
     _ => Option::None
   }
 }
@@ -411,7 +411,7 @@ pub fn composer_words_width(pane : Double) -> Double {
 ///|
 /// The files of a draft still going up as it is sent (composer.ts take's `uploads`: neither up nor failed, nor a link
 /// or a file named by its path, which go as words), its quotes' own pictures among them.
-fn going_files(w : sfbase::Writing) -> Array[mbt_compat::MbtJson] {
+fn going_files(w : sfbase::Writing) -> Array[codec::Json] {
   collections::arr_filter(sfbase::writing_files(w), fn(f) {
     let v = Some(f)
     settings::field(v, "done") is None &&
@@ -424,14 +424,14 @@ fn going_files(w : sfbase::Writing) -> Array[mbt_compat::MbtJson] {
 ///|
 /// The files of a draft that are up, as its message has them (its quotes' own pictures among them): one put up from
 /// here naming its upload (`upload`), as the core's row does (file_key).
-fn up_files(w : sfbase::Writing) -> Array[mbt_compat::MbtJson] {
-  let out : Array[mbt_compat::MbtJson] = []
+fn up_files(w : sfbase::Writing) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
   for f in sfbase::writing_files(w) {
     match settings::field(Some(f), "done") {
-      Some(mbt_compat::MbtJson::Object(done)) if sfbase::writing_put_here(settings::text(Some(f), "id")) => {
+      Some(codec::Json::Object(done)) if sfbase::writing_put_here(settings::text(Some(f), "id")) => {
         let a = done.copy()
-        a.set("upload", mbt_compat::MbtJson::String(settings::text(Some(f), "id")))
-        out.push(mbt_compat::MbtJson::Object(a))
+        a.set("upload", codec::Json::String(settings::text(Some(f), "id")))
+        out.push(codec::Json::Object(a))
       }
       Some(done) => out.push(done)
       Option::None => ()
@@ -443,7 +443,7 @@ fn up_files(w : sfbase::Writing) -> Array[mbt_compat::MbtJson] {
 ///|
 /// The quotes of a draft as its message has them (composer.ts sentQuote): what is said about each trimmed, its own
 /// picture named as its file goes.
-fn sent_quotes(w : sfbase::Writing) -> Array[mbt_compat::MbtJson] {
+fn sent_quotes(w : sfbase::Writing) -> Array[codec::Json] {
   collections::arr_map(w.quotes.get(), fn(q) {
     let v = Some(q)
     let own = settings::field(v, "own")
@@ -451,14 +451,14 @@ fn sent_quotes(w : sfbase::Writing) -> Array[mbt_compat::MbtJson] {
       Some(done) if settings::text(Some(done), "name") != "" => settings::text(Some(done), "name")
       _ => settings::text(own, "name")
     }
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_551_18 : Array[(String, mbt_compat::MbtJson)] = [("author", mbt_compat::MbtJson::String(settings::text(v, "author"))), ("text", mbt_compat::MbtJson::String(settings::text(v, "text"))), ("comment", mbt_compat::MbtJson::String(utf16::trim(settings::text(v, "comment"), chars=" \n\t"))), ("ts", mbt_compat::MbtJson::String(settings::text(v, "ts"))), ("role", mbt_compat::MbtJson::String(settings::text(v, "role"))), ("file", mbt_compat::MbtJson::String(file))]; collections::ordered_map_from_array(__mbt_pairs_551_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("author", codec::Json::String(settings::text(v, "author"))), ("text", codec::Json::String(settings::text(v, "text"))), ("comment", codec::Json::String(utf16::trim(settings::text(v, "comment"), chars=" \n\t"))), ("ts", codec::Json::String(settings::text(v, "ts"))), ("role", codec::Json::String(settings::text(v, "role"))), ("file", codec::Json::String(file))]; collections::ordered_map_from_array(pairs) }))
   })
 }
 
 ///|
 /// What a file waiting is in the message it goes with (file_key: one put up from here, or one with its picture here
 /// still going up (`going`: an image, a video), its upload; any other its path), "" none.
-fn flying_key(v : Option[mbt_compat::MbtJson], going : Bool, pictured : Bool) -> String {
+fn flying_key(v : Option[codec::Json], going : Bool, pictured : Bool) -> String {
   let id = settings::text(v, "id")
   match settings::field(v, "done") {
     Some(_) if sfbase::writing_put_here(id) => sfbase::upload_path(id)

@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "signals"
 import "text"
@@ -123,16 +122,16 @@ pub fn Viewer::read_on(self : Viewer, src : Source) -> Unit {
   guard !f.reading && !f.whole() && f.failed.get() is Option::None else { return }
   f.reading = true
   let first = f.got == 0.0
-  let took = fn(r : Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) {
+  let took = fn(r : Result[(codec::Json, Bytes), codec::Json]) {
     f.reading = false
     match r {
       Ok((said, bytes)) => {
         // (its whole size: a part's `total`, `file.open`'s `size`)
         let total = match settings::field(Some(said), "total") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => n
+          Some(codec::Json::Number(n, _)) => n
           _ =>
           match settings::field(Some(said), "size") {
-            Some(mbt_compat::MbtJson::Number(n, _)) => n
+            Some(codec::Json::Number(n, _)) => n
             _ => f.got + bytes.length().to_double()
           }
         }
@@ -188,7 +187,7 @@ pub fn Flow::take(self : Flow, bytes : Bytes) -> Unit {
     b.to_bytes()
   }
   let end = if self.whole() { all.length() } else { utf8_whole(all) }
-  self.carry = ({ let __mbt_sl_1 = all; collections::bytes_slice(__mbt_sl_1, end, __mbt_sl_1.length()) })
+  self.carry = ({ let xs = all; collections::bytes_slice(xs, end, xs.length()) })
   let read = codec::utf8_text(collections::bytes_slice(all, 0, end), end)
   if self.read_kept && self.total >= 0.0 && self.total <= show_limit.to_double() {
     self.read_words.write_string(read)
@@ -208,7 +207,7 @@ pub fn Flow::take(self : Flow, bytes : Bytes) -> Unit {
     self.tail = ""
   }
   if self.lines.length() > from {
-    let words = ({ let __mbt_sl_2 = self.lines; collections::arr_iter(collections::array_slice_clamp(__mbt_sl_2, from, __mbt_sl_2.length())) }).collect().join("\n")
+    let words = ({ let xs = self.lines; collections::arr_iter(collections::array_slice_clamp(xs, from, xs.length())) }).collect().join("\n")
     self.pieces.push(FlowPiece::{ from: from, to: self.lines.length(), words: words, done: false })
   }
   while self.colored.length() < self.lines.length() {

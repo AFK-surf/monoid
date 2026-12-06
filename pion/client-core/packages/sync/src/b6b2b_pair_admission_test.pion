@@ -148,7 +148,7 @@ test "b6b2b left out: a station without an eligible approver leaves a carried me
       } else if path == PERSONAL_LOCK_PATH && method == "GET" {
         cloud.reply(200, lw_chain_json(personal_log))
       } else {
-        lw_must(method == "GET" && path == workspace_lock_path(LW_WS), "the waiting app writes no workspace changes: " + method + " " + path)
+        lw_must(method == "GET" && (path == workspace_lock_path(LW_WS) || path.starts_with(workspace_lock_path(LW_WS) + "?after=")), "the waiting app writes no workspace changes: " + method + " " + path)
         cloud.reply(200, lw_chain_json(chain))
       }
       pt_settle(w.rt)
@@ -233,7 +233,7 @@ test "b6b2b left out: only a checked owner approves the first carried app" {
         } else if path == PERSONAL_LOCK_PATH && method == "GET" {
           cloud.reply(200, lw_chain_json(member_log))
         } else {
-          lw_must(method == "GET" && path == workspace_lock_path(LW_WS), "the new app writes only its own log")
+          lw_must(method == "GET" && (path == workspace_lock_path(LW_WS) || path.starts_with(workspace_lock_path(LW_WS) + "?after=")), "the new app writes only its own log")
           cloud.reply(200, lw_chain_json(chain))
         }
         pt_settle(rt)

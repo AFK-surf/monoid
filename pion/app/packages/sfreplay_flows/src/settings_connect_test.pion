@@ -79,6 +79,6 @@ fn flow_84_connect(seed : UInt) -> String {
   f.tap("=下一步", loc="src/sfreplay/flows/settings_connect_test.mbt:73:3-73:16@stillfail")
   // with no configuration token yet, how to get one: Slack's app list opened (handed to the system)
   f.tap("打开 api.slack.com/apps", loc="src/sfreplay/flows/settings_connect_test.mbt:75:3-75:33@stillfail")
-  f.check(f.t.opened().length() == 1, "opened \{repr_array(collections::arr_map(f.t.opened(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}, not Slack's app list")
+  f.check(f.t.opened().length() == 1, "opened \{repr_array(collections::arr_map(f.t.opened(), fn(x) { utf16::debug_quote(x) }))}, not Slack's app list")
   f.end()
 }

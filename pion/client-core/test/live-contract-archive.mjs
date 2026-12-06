@@ -93,7 +93,10 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
       await station.heard(e => e.path === "/chats" || e.path === "/changed/shared");
       core.send({ id, subscribe: { topic: "archive", scope: WS, limit: PAGE } });
     };
-    const sweep = async (id, total, pageCount = pages.length) => {
+    // (an archive read whole before is not waited on while it is read again: `views/archive.ts` waits only on a station
+    // whose archive is not known yet (`listKnown`), or on a search; so a sweep of a known archive is over once its last
+    // page was asked and its rows are all held)
+    const sweep = async (id, total, pageCount = pages.length, known = false) => {
       await beginSweep(id);
       await core.waitFor(m => {
         if (m.id !== id) return false;
@@ -112,7 +115,7 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
           }
           if (msg === m) break;
         }
-        return started && seenTotal === total && reading === false;
+        return (known ? requested() === pageCount : started) && seenTotal === total && reading === false;
       }, "all archived rows");
       assert.equal(requested(), pageCount);
       await pause();
@@ -147,7 +150,7 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
       checkedBoundary = true;
     });
     const expected = pages.flat().map(x => x.id);
-    await sweep(11, expected.length);
+    await sweep(11, expected.length, pages.length, true);
     assert.ok(checkedBoundary);
     db = openDb();
     try {
@@ -162,7 +165,7 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
       row("older-" + i, AT - (LENGTH + i) * 1_000));
     const longer = [...pages, ...seedPages(more)];
     requested = respondPages(station, longer);
-    await sweep(13, expected.length + more.length, longer.length);
+    await sweep(13, expected.length + more.length, longer.length, true);
     db = openDb();
     try {
       assert.deepEqual(readIds(db).map(x => x.id), longer.flat().map(x => x.id));
@@ -197,7 +200,8 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
     });
     await beginSweep(14);
     const first = await core.waitFor(m => m.id === 14 && m.value, "precision sweep begins");
-    assert.equal(first.value.wait.reading, true);
+    // (its archive known, read before: not waited on as it is read again, `views/archive.ts` `listKnown`)
+    assert.equal(first.value.wait.reading, false);
     await nextPage.promise;
     await pause();
     hold.resolve();

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "signals"
 import "sf"
@@ -18,8 +18,8 @@ import "ui"
 /// What a source's calls were (their names and what they said), the made-up core answering each as before but
 /// `later`'s, held in `held` till the test answers them; each answer in the shell that asked it, as the app's own
 /// source has them (sfbase's shell_answers).
-fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_compat::MbtJson, held? : Array[() -> Unit]) -> sfbase::Source {
-  let said = said.unwrap_or(mbt_compat::MbtJson::Null)
+fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : codec::Json, held? : Array[() -> Unit]) -> sfbase::Source {
+  let said = said.unwrap_or(codec::Json::Null)
   let held = held.unwrap_or([])
   sfbase::shell_answers(sfbase::Source::{
     ..base,
@@ -29,7 +29,7 @@ fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_
         ("prefs", Some(.Object(m)), .Object(more)) => {
           let m = m.copy()
           { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => m.set(k, v), None => break } } }
-          sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Object(m)) }
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
         }
         _ => got
       }
@@ -37,7 +37,7 @@ fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_
     call: fn(name, params, done) {
       calls.push((name, params.stringify()))
       if name == "later" {
-        held.push(fn() { done(Ok(mbt_compat::MbtJson::Null)) })
+        held.push(fn() { done(Ok(codec::Json::Null)) })
       } else {
         (base.call)(name, params, done)
       }
@@ -195,7 +195,7 @@ test "大屏: a second window the app whole tells the core nothing the first tel
     let at = "\{fps} fps"
     new_run()
     let calls : Array[(String, String)] = []
-    let said = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("counted", mbt_compat::MbtJson::True), ("traced", mbt_compat::MbtJson::True)]))
+    let said = codec::Json::Object(collections::ordered_map_from_array([("counted", codec::Json::True), ("traced", codec::Json::True)]))
     let src = ws_calls(sffixture::fixture("home"), calls, said=said)
     let t = ws_tester(src, fps)
     let told = fn(name : String) { collections::arr_filter(calls, fn(c) { c.0 == name }).length() }
@@ -276,7 +276,7 @@ test "大屏, at 60 and 120 frames a second: what the core answers later comes i
     let first = ws_seen(t, src, 0)
     let second = ws_seen(t, src, wid)
     // asked in the second, answered between frames with the first window in place, as the core's answers come
-    t.in_window(wid, fn() { (src.call)("later", mbt_compat::MbtJson::Null, fn(_) { sfbase::open_setting("about") }) })
+    t.in_window(wid, fn() { (src.call)("later", codec::Json::Null, fn(_) { sfbase::open_setting("about") }) })
     if held.length() != 1 { panic("\{at}: not held") }
     (held[0])()
     t.run_for(ui::move_most_ms)
@@ -298,7 +298,7 @@ test "大屏, at 60 and 120 frames a second: what the core answers later comes i
     if ws_seen(t, src, wid).1 == second.1 { panic("\{at}: the second's answer opened nothing there") }
     // asked in the first, answered with the second in place: the first's
     held.clear()
-    (src.call)("later", mbt_compat::MbtJson::Null, fn(_) { sfbase::open_setting("about") })
+    (src.call)("later", codec::Json::Null, fn(_) { sfbase::open_setting("about") })
     let opened = ws_seen(t, src, wid)
     t.in_window(wid, fn() { (held[0])() })
     t.run_for(ui::move_most_ms)
@@ -313,7 +313,7 @@ test "大屏, at 60 and 120 frames a second: what the core answers later comes i
 test "大屏: a page alone opened from a workspace's own window is of that window's shell, the first's once that window closes; the first window gone, the process's loops go on in the other" {
   new_run()
   let calls : Array[(String, String)] = []
-  let said = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("counted", mbt_compat::MbtJson::True), ("traced", mbt_compat::MbtJson::True)]))
+  let said = codec::Json::Object(collections::ordered_map_from_array([("counted", codec::Json::True), ("traced", codec::Json::True)]))
   let src = ws_calls(sffixture::fixture("home"), calls, said=said)
   let t = ws_tester(src, 60.0)
   t.set_window_beside_size(2, 880.0, 580.0)

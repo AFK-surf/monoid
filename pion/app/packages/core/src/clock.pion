@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 
 // The core's timers in a run on a clock of its own (a settled screenshot run, Android's shot_at, the web's: what the
 // app is given as `own_clock`): on the app's clock, not the machine's, and waits of the app's runtime like its own.
@@ -61,7 +61,7 @@ fn tick() -> Unit {
 fn tell(now : Double) -> Unit {
   own.told = now
   if engine.started {
-    ffi_send(mbt_compat::MbtJson::Object(({ let __mbt_pairs_71_27 : Array[(String, mbt_compat::MbtJson)] = [("clock", mbt_compat::MbtJson::Number(now, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_71_27) })).stringify())
+    ffi_send(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("clock", codec::Json::Number(now, Option::None))]; collections::ordered_map_from_array(pairs) })).stringify())
   }
 }
 
@@ -100,15 +100,15 @@ fn core_wait(rt : ClockRuntime, was : Option[() -> Unit], due : Option[Double], 
 
 ///|
 /// What the core answered a `clock` (or said as its next ones changed).
-fn clocked(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn clocked(m : collections::OrderedMap[String, codec::Json]) -> Unit {
   guard own.runtime is Some(rt) else { return }
   let at = match collections::ordered_map_get_mapkey(m, "clocked") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => d
+    Some(codec::Json::Number(d, _)) => d
     _ => return
   }
   let due = fn(k : String) {
     match collections::ordered_map_get_mapkey(m, k) {
-      Some(mbt_compat::MbtJson::Number(d, _)) => Some(d)
+      Some(codec::Json::Number(d, _)) => Some(d)
       _ => Option::None
     }
   }

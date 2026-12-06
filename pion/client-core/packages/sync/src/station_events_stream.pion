@@ -380,9 +380,10 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => continue
     }
+    // (a session's summary names where it works, its `workspace` a directory, not the workspace it is of)
     match j_opt_str(payload, "workspace") {
       Some(ws) => {
-        if ws.length() > 0 && ws != self.workspace {
+        if ws.length() > 0 && ws != self.workspace && ev.name != "session" {
           continue
         }
       }
@@ -457,6 +458,9 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
           }
         }
         None => ()
+      }
+      if searched_event(ev_name) {
+        (self.on_searched)()
       }
       match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1394,4 +1398,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
     }
   })
+}
+
+/// An event of what a station's searches find (`sync.ts` `SEARCHED`).
+fn searched_event(name : String) -> Bool {
+  name == "session" || name == "session-removed" || name == "thread" || name == "thread-removed" || name == "job" ||
+  name == "job-removed"
 }

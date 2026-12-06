@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "motion"
 import "sf"
@@ -19,7 +19,7 @@ import "view"
 /// Concise sharing status summary for manageable single-host own accounts, shown under 批量管理 in the sidebar
 /// and list. Includes offline hosts (`why == "" || why == "offline"`) so the denominator stays stable across
 /// station offline/online transitions.
-pub fn profiles_sharing_summary(rows : Array[mbt_compat::MbtJson]) -> String {
+pub fn profiles_sharing_summary(rows : Array[codec::Json]) -> String {
   let manageable = collections::arr_filter(rows, fn(r) {
     let why = settings::text(Some(r), "batchShareWhy")
     why == "" || why == "offline"
@@ -41,14 +41,14 @@ pub fn profiles_sharing_summary(rows : Array[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Short policy button label for a shareable row.
-fn pm_policy_label(ev : Option[mbt_compat::MbtJson]) -> String {
+fn pm_policy_label(ev : Option[codec::Json]) -> String {
   if !settings::flag(ev, "shared") {
     sf::t("web-pages.profiles.sharing.policy.unshared")
   } else if settings::flag(ev, "shareAuto") {
     sf::t("web-pages.profiles.sharing.policy.whitelist")
   } else {
     match settings::field(ev, "shareStationCount") {
-      Some(mbt_compat::MbtJson::Number(n, _)) =>
+      Some(codec::Json::Number(n, _)) =>
       sf::t("web-pages.profiles.sharing.policy.stations", args=[("n", n.to_int().to_string())])
       _ => sf::t("web-pages.profiles.sharing.policy.all")
     }
@@ -59,7 +59,7 @@ fn pm_policy_label(ev : Option[mbt_compat::MbtJson]) -> String {
 /// Concise status label and semantic tone (`"red"` / `"amber"` / `"ok"`) for the table's `状态` column.
 /// Delegates quota severity to core's `window.level` (`"red"` / `"amber"` / `"ok"`), preferring account-wide
 /// windows (`scope == ""`) so a single-model limit does not mark the whole account.
-fn pm_status_of(ev : Option[mbt_compat::MbtJson]) -> (String, String) {
+fn pm_status_of(ev : Option[codec::Json]) -> (String, String) {
   let st = settings::field(ev, "state")
   let st_text = settings::text(st, "text")
   if st_text != "" {
@@ -86,7 +86,7 @@ fn pm_status_of(ev : Option[mbt_compat::MbtJson]) -> (String, String) {
       for w in ws {
         let wv = Some(w)
         let left = match settings::field(wv, "left") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+          Some(codec::Json::Number(n, _)) => n.to_int()
           _ => 101
         }
         let tone = match settings::text(wv, "level") {
@@ -138,7 +138,7 @@ fn pm_status_of(ev : Option[mbt_compat::MbtJson]) -> (String, String) {
   }
   let grp = settings::text(ev, "group")
   if grp != "" && !((match grp { "key" | "local" => true, _ => false })) {
-    if (match quota { Option::None | Some(mbt_compat::MbtJson::Null) => true, _ => false }) {
+    if (match quota { Option::None | Some(codec::Json::Null) => true, _ => false }) {
       return (sf::t("web-main.quota.unchecked"), "ok")
     } else if settings::text(quota, "detail") != "" {
       return (settings::text(quota, "detail"), "ok")
@@ -154,7 +154,7 @@ fn pm_status_of(ev : Option[mbt_compat::MbtJson]) -> (String, String) {
 ///|
 /// Whether a batch-management row should render live compact quota chips in its `状态` cell
 /// (usable account without an overriding error/login state text, and at least one quota window).
-fn pm_shows_quota_chips(ev : Option[mbt_compat::MbtJson]) -> Bool {
+fn pm_shows_quota_chips(ev : Option[codec::Json]) -> Bool {
   settings::text(settings::field(ev, "state"), "text") == "" &&
   settings::flag(ev, "usable") &&
   sfbase::has_quota(settings::field(settings::field(ev, "profile"), "quota"))
@@ -168,7 +168,7 @@ fn pm_shows_quota_chips(ev : Option[mbt_compat::MbtJson]) -> Bool {
 #derive(Eq)
 enum PmTableItem {
   PmGroup(String, sf::CardPiece, Bool)
-  PmRow(mbt_compat::MbtJson, sf::CardPiece, Bool, String)
+  PmRow(codec::Json, sf::CardPiece, Bool, String)
 }
 
 ///|
@@ -183,8 +183,8 @@ fn pm_item_same(a : (String, PmTableItem), b : (String, PmTableItem)) -> Bool {
 
 ///|
 /// Groups rows by provider in first-seen order, matching the sidebar and profile list.
-fn pm_grouped_rows(base : Array[mbt_compat::MbtJson]) -> Array[(String, String, Array[mbt_compat::MbtJson])] {
-  let groups : Array[(String, String, Array[mbt_compat::MbtJson])] = []
+fn pm_grouped_rows(base : Array[codec::Json]) -> Array[(String, String, Array[codec::Json])] {
+  let groups : Array[(String, String, Array[codec::Json])] = []
   for r in base {
     let g = settings::text(Some(r), "group")
     let mut at = None
@@ -203,8 +203,8 @@ fn pm_grouped_rows(base : Array[mbt_compat::MbtJson]) -> Array[(String, String, 
 }
 
 ///|
-fn pm_sorted_rows(base : Array[mbt_compat::MbtJson], sort : sf::TableSort, stations : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
-  let indexed : Array[(Int, mbt_compat::MbtJson)] = []
+fn pm_sorted_rows(base : Array[codec::Json], sort : sf::TableSort, stations : Array[codec::Json]) -> Array[codec::Json] {
+  let indexed : Array[(Int, codec::Json)] = []
   for i, row in base {
     indexed.push((i, row))
   }
@@ -215,7 +215,7 @@ fn pm_sorted_rows(base : Array[mbt_compat::MbtJson], sort : sf::TableSort, stati
 ///|
 /// Sort key `(severity_rank, remaining_pct)` for the `状态` column:
 /// `0 = red` (most urgent) -> `1 = amber` -> `2 = ok` with quota window (lowest % first) -> `3 = ok` without window.
-fn pm_status_sort_key(ev : Option[mbt_compat::MbtJson]) -> (Int, Int) {
+fn pm_status_sort_key(ev : Option[codec::Json]) -> (Int, Int) {
   let st = settings::field(ev, "state")
   if settings::text(st, "text") != "" {
     let rank = match settings::text(st, "tone") {
@@ -239,7 +239,7 @@ fn pm_status_sort_key(ev : Option[mbt_compat::MbtJson]) -> (Int, Int) {
       for w in ws {
         let wv = Some(w)
         let left = match settings::field(wv, "left") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+          Some(codec::Json::Number(n, _)) => n.to_int()
           _ => 101
         }
         let rank = match settings::text(wv, "level") {
@@ -267,7 +267,7 @@ fn pm_status_sort_key(ev : Option[mbt_compat::MbtJson]) -> (Int, Int) {
 ///|
 /// Sort key for the `共享` column: `0 = unshared`, `1 = whitelist`, `100 + N = N stations`, `100000 = all stations`,
 /// `None = unshareable/unsupported` (always sinks to the bottom regardless of sort direction).
-fn pm_share_sort_key(ev : Option[mbt_compat::MbtJson]) -> Option[Int] {
+fn pm_share_sort_key(ev : Option[codec::Json]) -> Option[Int] {
   if !settings::flag(ev, "canBatchShare") {
     return Option::None
   }
@@ -277,7 +277,7 @@ fn pm_share_sort_key(ev : Option[mbt_compat::MbtJson]) -> Option[Int] {
     Some(1)
   } else {
     match settings::field(ev, "shareStationCount") {
-      Some(mbt_compat::MbtJson::Number(n, _)) => Some(100 + n.to_int())
+      Some(codec::Json::Number(n, _)) => Some(100 + n.to_int())
       _ => Some(100000)
     }
   }
@@ -301,7 +301,7 @@ fn pm_lexical_compare(a : String, b : String) -> Int {
 
 ///|
 /// Compares two indexed rows `(orig_idx, row)` by `sort` column and direction, preserving original order on ties.
-fn pm_compare_rows(a : (Int, mbt_compat::MbtJson), b : (Int, mbt_compat::MbtJson), col : String, dir : sf::SortDir, stations : Array[mbt_compat::MbtJson]) -> Int {
+fn pm_compare_rows(a : (Int, codec::Json), b : (Int, codec::Json), col : String, dir : sf::SortDir, stations : Array[codec::Json]) -> Int {
   let asc = dir is sf::SortDir::Asc
   let ra = Some(a.1)
   let rb = Some(b.1)
@@ -343,14 +343,14 @@ fn pm_compare_rows(a : (Int, mbt_compat::MbtJson), b : (Int, mbt_compat::MbtJson
 
 ///|
 /// Whether a row has an active issue: aligned 1:1 with `pm_status_of` tone and core's `look` flag.
-fn pm_row_has_issue(r : mbt_compat::MbtJson) -> Bool {
+fn pm_row_has_issue(r : codec::Json) -> Bool {
   let rv = Some(r)
   pm_status_of(rv).1 != "ok" || settings::flag(rv, "look")
 }
 
 ///|
 /// Whether a row matches the selected health status filter: 0=All, 1=Healthy, 2=Needs attention.
-fn pm_matches_status(r : mbt_compat::MbtJson, filter : Int) -> Bool {
+fn pm_matches_status(r : codec::Json, filter : Int) -> Bool {
   match filter {
     1 => !pm_row_has_issue(r)
     2 => pm_row_has_issue(r)
@@ -360,7 +360,7 @@ fn pm_matches_status(r : mbt_compat::MbtJson, filter : Int) -> Bool {
 
 ///|
 /// Whether a row matches the selected sharing policy filter: 0=All, 1=Unshared, 2=Whitelist, 3=Manual.
-fn pm_matches_share(r : mbt_compat::MbtJson, filter : Int) -> Bool {
+fn pm_matches_share(r : codec::Json, filter : Int) -> Bool {
   let rv = Some(r)
   match filter {
     1 => !settings::flag(rv, "shared")
@@ -372,7 +372,7 @@ fn pm_matches_share(r : mbt_compat::MbtJson, filter : Int) -> Bool {
 
 ///|
 /// Station display name for a row's `station` address, looked up from the workspace's `stations` list.
-fn pm_station_name(stations : Array[mbt_compat::MbtJson], address : String) -> String {
+fn pm_station_name(stations : Array[codec::Json], address : String) -> String {
   for s in stations {
     if settings::text(Some(s), "station") == address {
       let n = settings::text(Some(s), "name")
@@ -388,13 +388,13 @@ fn pm_station_name(stations : Array[mbt_compat::MbtJson], address : String) -> S
 /// Projects a single station's `station` topic value (`profileGroups` + `overview.profiles`) into workspace-filtered
 /// batch rows. Falls back to `overview.profiles` (excluding non-serving borrowed copies) only when `profileGroups` is
 /// absent.
-fn pm_station_rows(only : String, st : Option[mbt_compat::MbtJson], one : Option[mbt_compat::MbtJson], stations : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn pm_station_rows(only : String, st : Option[codec::Json], one : Option[codec::Json], stations : Array[codec::Json]) -> Array[codec::Json] {
   let ov = settings::field(st, "overview")
   let profs = settings::items(ov, "profiles")
   if profs.is_empty() {
     return []
   }
-  let by_id : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let by_id : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   for p in profs {
     let id = settings::text(Some(p), "id")
     if id != "" {
@@ -402,8 +402,8 @@ fn pm_station_rows(only : String, st : Option[mbt_compat::MbtJson], one : Option
     }
   }
   match settings::field(st, "profileGroups") {
-    Some(mbt_compat::MbtJson::Array(groups)) => {
-      let out : Array[mbt_compat::MbtJson] = []
+    Some(codec::Json::Array(groups)) => {
+      let out : Array[codec::Json] = []
       for g in groups {
         let gv = Some(g)
         let g_kind = settings::text(gv, "group")
@@ -433,8 +433,8 @@ fn pm_station_rows(only : String, st : Option[mbt_compat::MbtJson], one : Option
 ///|
 /// The Profiles batch management page (`Route::ProfilesManage(only)`) in node `v`.
 pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, only : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, in_place? : Bool, active? : () -> Bool) -> Unit {
-  let in_place = match in_place { Some(__mbt_v) => __mbt_v, None => false }
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let in_place = match in_place { Some(v2) => v2, None => false }
+  let active = match active { Some(v2) => v2, None => fn() { true } }
 
   let tips = match tips {
     Some(t) => t
@@ -466,11 +466,11 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     cancel_pending()
   })
   |> ignore
-  let profiles_topic = fn() { (core.topic)("profiles", ({ let __mbt_pairs_473_56 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_473_56) })).get() }
+  let profiles_topic = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get() }
   let stations_topic = fn() { settings::stations_of(core, here()) }
   let stations_now = signals::computed(fn(_) {
     match stations_topic().value {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
   }, same=jsons_same, loc="src/sfpages/profiles_manage.mbt:475:22-480:22@stillfail")
@@ -502,7 +502,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     match station_read_opt() {
       Some(r) =>
       match r.value {
-        s if (match s { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => s
+        s if (match s { Some(codec::Json::Object(_)) => true, _ => false }) => s
         _ => None
       }
       Option::None => None
@@ -514,8 +514,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       if ts.version < -1 {
         Option::None
       } else {
-        { let __mbt_scrut_1 = (ts.value); match __mbt_scrut_1 {
-          Option::Some(_) => { let pv = __mbt_scrut_1; Some(settings::flag(pv, "manages")) }
+        { let subject = (ts.value); match subject {
+          Option::Some(_) => { let pv = subject; Some(settings::flag(pv, "manages")) }
           None => Option::None
         } }
       }
@@ -580,7 +580,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     }
   })
   // Authoritative single-row policy edit via TopicLease (no raw reader leak, no open_hold_ms fallback).
-  let open_single_policy = fn(row : mbt_compat::MbtJson) {
+  let open_single_policy = fn(row : codec::Json) {
     cancel_pending()
     let rv = Some(row)
     let row_key = settings::text(rv, "key")
@@ -591,7 +591,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       return
     }
     let ws = signals::untracked(fn() { here().workspace })
-    let station_params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(sfbase::account_scope(ws, address))), ("station", mbt_compat::MbtJson::String(address))])
+    let station_params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(sfbase::account_scope(ws, address))), ("station", codec::Json::String(address))])
     let lease = src.lease_topic("station", station_params)
     loading_key.set(row_key)
     let opened = signals::ref_new(false)
@@ -616,7 +616,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       }
       let ov = settings::field(st_val, "overview")
       let full_p = match ov {
-        Some(mbt_compat::MbtJson::Object(_)) => collections::arr_iter(settings::items(ov, "profiles")).find_first(fn(x) { settings::text(Some(x), "id") == id })
+        Some(codec::Json::Object(_)) => collections::arr_iter(settings::items(ov, "profiles")).find_first(fn(x) { settings::text(Some(x), "id") == id })
         _ => None
       }
       if sts.is_empty() || !(full_p is Some(_)) {
@@ -625,7 +625,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       }
       let pv = full_p
       let share = settings::field(pv, "share")
-      let is_shared = share is Some(mbt_compat::MbtJson::Object(_))
+      let is_shared = share is Some(codec::Json::Object(_))
       let access_kind = settings::text(settings::field(pv, "access"), "kind")
       let sub = access_kind == "subscription" || settings::flag(settings::field(pv, "access"), "login")
       let claude = access_kind == "subscription" && settings::text(pv, "runtime") == "claude"
@@ -633,10 +633,10 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       let follow = if is_shared { settings::flag(share, "allowAuto") } else { auto_ok }
       let allowed : Option[Array[String]] = if is_shared && !follow {
         match settings::field(share, "allow") {
-          Some(mbt_compat::MbtJson::Array(a)) =>
+          Some(codec::Json::Array(a)) =>
           Some(collections::arr_filter_map(a, fn(x) {
             match x {
-              mbt_compat::MbtJson::String(s) => Some(s)
+              codec::Json::String(s) => Some(s)
               _ => Option::None
             }
           }),)
@@ -663,7 +663,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     }
   }
   // Workspace-wide: rows from `profiles`; single-station: workspace-filtered via `profileGroups` + `overview.profiles`.
-  let all_rows_now : signals::Computed[Array[mbt_compat::MbtJson]] = signals::computed(fn(_) {
+  let all_rows_now : signals::Computed[Array[codec::Json]] = signals::computed(fn(_) {
     if only == "" {
       settings::items(profiles_topic().value, "items")
     } else {
@@ -729,7 +729,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     }
   }, loc="src/sfpages/profiles_manage.mbt:749:26-761:5@stillfail")
   let sorted_rows_now = signals::computed(fn(_) {
-    let out : Array[mbt_compat::MbtJson] = []
+    let out : Array[codec::Json] = []
     for grp in table_groups_now.get() {
       out.extend(grp.2)
 
@@ -757,7 +757,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     }
     let stale : Array[String] = []
     signals::untracked(fn() {
-      { let __mbt_it_749 = batch.chosen.iter(); while true { match (__mbt_it_749.next)() { Some(kv) => {
+      { let it = batch.chosen.iter(); while true { match (it.next)() { Some(kv) => {
         let (k, on) = kv
         if on && !collections::ordered_map_contains_mapkey(valid, k) {
           stale.push(k)
@@ -789,7 +789,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
   let master_disabled = fn() { batch.busy.get() || visible_selectable().is_empty() }
   let whitelist_empty = fn() {
     match stations_topic().value {
-      Some(mbt_compat::MbtJson::Array(sts)) => {
+      Some(codec::Json::Array(sts)) => {
         if sts.length() == 0 {
           return false
         }
@@ -819,12 +819,12 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
   }
   // Per-group quota snapshots keyed by group id so `quota_compact_group` runs lazily only for mounted rows
   // and keeps sibling column widths steady when a station goes offline.
-  let group_quotas : signals::KeyedList[String, (String, Array[Option[mbt_compat::MbtJson]])] = v.keyed_by(fn() {
+  let group_quotas : signals::KeyedList[String, (String, Array[Option[codec::Json]])] = v.keyed_by(fn() {
     let groups = grouped_rows_now.get()
-    let out : Array[(String, Array[Option[mbt_compat::MbtJson]])] = []
+    let out : Array[(String, Array[Option[codec::Json]])] = []
     for grp in groups {
       let (g, _, rows) = grp
-      let qs : Array[Option[mbt_compat::MbtJson]] = []
+      let qs : Array[Option[codec::Json]] = []
       for e in rows {
         let q = settings::field(settings::field(Some(e), "profile"), "quota")
         if sfbase::has_quota(q) {
@@ -843,7 +843,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     let mut grp_idx = 0
     for grp in groups {
       let (g, gt, rows) = grp
-      let grp_rows : Array[(String, mbt_compat::MbtJson)] = []
+      let grp_rows : Array[(String, codec::Json)] = []
       for e in rows {
         let rk = "r/" + settings::text(Some(e), "key")
         if !collections::ordered_map_contains_mapkey(seen, rk) {
@@ -894,10 +894,10 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       }
       match stations_topic().value {
         Option::None => return "waiting"
-        Some(mbt_compat::MbtJson::Array(_)) =>
-        { let __mbt_scrut_2 = (one_now.get()); match __mbt_scrut_2 {
+        Some(codec::Json::Array(_)) =>
+        { let subject = (one_now.get()); match subject {
           Option::None => return "station-gone"
-          Option::Some(_) => { let one = __mbt_scrut_2; {
+          Option::Some(_) => { let one = subject; {
             let st_val = station_topic()
             if !settings::flag(one, "online") && settings::field(st_val, "overview") is Option::None {
               return "station-offline"
@@ -923,8 +923,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       let e = if only == "" {
         profiles_topic().error
       } else {
-        { let __mbt_scrut_3 = (stations_topic().error); match __mbt_scrut_3 {
-          Option::Some(_) => { let se = __mbt_scrut_3; se }
+        { let subject = (stations_topic().error); match subject {
+          Option::Some(_) => { let se = subject; se }
           Option::None =>
           match station_read_opt() {
             Some(r) => r.error
@@ -1079,7 +1079,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
   let framed = fn() {
     let f = frame()
     if !sf::width_is_wide(width) && has_selected() {
-      { let __mbt_su_b_4 : sf::PageFrame = f; sf::PageFrame::{ back: __mbt_su_b_4.back, top: __mbt_su_b_4.top, foot: f.foot + profiles_batch_room(narrow=true), named: __mbt_su_b_4.named } }
+      sf::PageFrame::{ ..f, foot: f.foot + profiles_batch_room(narrow=true) }
     } else {
       f
     }
@@ -1262,8 +1262,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
 
 ///|
 /// Helper to render the right-aligned sharing policy action cell (shared between wide and narrow rows).
-fn pm_build_share_action(parent : view::View, core : settings::Core, row_val : () -> Option[mbt_compat::MbtJson], row_key : () -> String, name : () -> String, shareable : () -> Bool, batch : ProfilesBatch, on_edit_one : (mbt_compat::MbtJson) -> Unit, loading_key : signals::Signal[String], compact? : Bool) -> Unit {
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
+fn pm_build_share_action(parent : view::View, core : settings::Core, row_val : () -> Option[codec::Json], row_key : () -> String, name : () -> String, shareable : () -> Bool, batch : ProfilesBatch, on_edit_one : (codec::Json) -> Unit, loading_key : signals::Signal[String], compact? : Bool) -> Unit {
+  let compact = match compact { Some(v) => v, None => false }
 
   let btn_style = fn() {
     (if compact { pm_narrow_policy_btn } else { pm_policy_btn }).then(ui::style(min_h=.Fixed(sf::button_height())))
@@ -1352,8 +1352,8 @@ fn pm_narrow_check_top(v : view::View, pad : Double) -> Double {
 
 ///|
 /// Wide virtualized `data_table_node` row (reused across keys via reactive `key()`).
-fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, show_station_col : Bool, table_items : signals::KeyedList[String, (String, PmTableItem)], group_quotas : signals::KeyedList[String, (String, Array[Option[mbt_compat::MbtJson]])], key : () -> String, batch : ProfilesBatch, stations : () -> Array[mbt_compat::MbtJson], on_edit_one : (mbt_compat::MbtJson) -> Unit, loading_key : signals::Signal[String], tips : sf::TipLayer, st_w : () -> Option[Double], status_w : () -> Option[Double], share_w : () -> Option[Double]) -> Unit {
-  let last : signals::Ref[Option[(mbt_compat::MbtJson, String)]] = signals::ref_new(Option::None)
+fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, show_station_col : Bool, table_items : signals::KeyedList[String, (String, PmTableItem)], group_quotas : signals::KeyedList[String, (String, Array[Option[codec::Json]])], key : () -> String, batch : ProfilesBatch, stations : () -> Array[codec::Json], on_edit_one : (codec::Json) -> Unit, loading_key : signals::Signal[String], tips : sf::TipLayer, st_w : () -> Option[Double], status_w : () -> Option[Double], share_w : () -> Option[Double]) -> Unit {
+  let last : signals::Ref[Option[(codec::Json, String)]] = signals::ref_new(Option::None)
   let now = signals::computed(fn(_) {
     match table_items.get(key()) {
       Option::Some((_, PmRow(e, _, _, gid))) => last.v = Some((e, gid))
@@ -1585,8 +1585,8 @@ fn pm_narrow_group_block(b : view::View, table_items : signals::KeyedList[String
 /// Narrow virtualized table row block: fixed two-column header line `[checkbox] [icon + name] [共享 >]` (never wraps
 /// the right action button below the account name) with station/status metadata and group-aligned quota capsules
 /// flush-left under the provider mark and crisp hairline separators between sibling rows.
-fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Bool, table_items : signals::KeyedList[String, (String, PmTableItem)], group_quotas : signals::KeyedList[String, (String, Array[Option[mbt_compat::MbtJson]])], key : () -> String, batch : ProfilesBatch, stations : () -> Array[mbt_compat::MbtJson], on_edit_one : (mbt_compat::MbtJson) -> Unit, loading_key : signals::Signal[String], tips : sf::TipLayer) -> Unit {
-  let last : signals::Ref[Option[(mbt_compat::MbtJson, sf::CardPiece, Bool, String)]] = signals::ref_new(Option::None)
+fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Bool, table_items : signals::KeyedList[String, (String, PmTableItem)], group_quotas : signals::KeyedList[String, (String, Array[Option[codec::Json]])], key : () -> String, batch : ProfilesBatch, stations : () -> Array[codec::Json], on_edit_one : (codec::Json) -> Unit, loading_key : signals::Signal[String], tips : sf::TipLayer) -> Unit {
+  let last : signals::Ref[Option[(codec::Json, sf::CardPiece, Bool, String)]] = signals::ref_new(Option::None)
   let now = signals::computed(fn(_) {
     match table_items.get(key()) {
       Option::Some((_, PmRow(e, piece, fig, gid))) => last.v = Some((e, piece, fig, gid))

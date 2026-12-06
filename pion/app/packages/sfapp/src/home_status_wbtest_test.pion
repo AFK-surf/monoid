@@ -20,7 +20,7 @@ test "a phone's chats' list's top bar extends its ground under the status bar wi
   let bands = collections::arr_filter(t.drawn_rects(), fn(r) {
     r.0 == 0.0 && r.1 == 0.0 && r.2 == 390.0 && r.3 < bar_h
   })
-  { let __mbt_aa_1 = pills.length() >= 3 && bands.is_empty(); let __mbt_aa_2 : String = "pills \{repr_array(collections::arr_map(pills, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string(), (__mbt_dbg_x_0.5).to_string()]) }))}, bands \{repr_array(collections::arr_map(bands, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string()]) }))}"; if !(__mbt_aa_1) { panic("assertion failed at home_status_wbtest.mbt:16: " + __mbt_aa_2) } }
+  if !(pills.length() >= 3 && bands.is_empty()) { panic("assertion failed at home_status_wbtest.mbt:16: pills \{repr_array(collections::arr_map(pills, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string(), (x.5).to_string()]) }))}, bands \{repr_array(collections::arr_map(bands, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
 }
 
 ///|
@@ -32,7 +32,7 @@ test "the system status bar remains part of Home's top bar with floating liquid 
   let bands = collections::arr_filter(t.drawn_rects(), fn(r) {
     r.0 == 0.0 && r.1 == 0.0 && r.2 == 390.0 && r.3 == 24.0
   })
-  { let __mbt_aa_3 = pills.length() >= 3 && bands.is_empty(); let __mbt_aa_4 : String = "pills \{repr_array(collections::arr_map(pills, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string(), (__mbt_dbg_x_0.5).to_string()]) }))}, bands \{repr_array(collections::arr_map(bands, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string()]) }))}"; if !(__mbt_aa_3) { panic("assertion failed at home_status_wbtest.mbt:28: " + __mbt_aa_4) } }
+  if !(pills.length() >= 3 && bands.is_empty()) { panic("assertion failed at home_status_wbtest.mbt:28: pills \{repr_array(collections::arr_map(pills, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string(), (x.5).to_string()]) }))}, bands \{repr_array(collections::arr_map(bands, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
 }
 
 ///|
@@ -47,7 +47,7 @@ test "a made place's own top bar needs no ground over the status bar" {
   let bands = collections::arr_filter(t.drawn_rects(), fn(r) {
     r.0 == 0.0 && r.1 == 0.0 && r.2 == 390.0 && r.3 == 24.0
   })
-  { let __mbt_aa_5 = pills.length() >= 1 && bands.is_empty(); let __mbt_aa_6 : String = "pills \{repr_array(collections::arr_map(pills, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string(), (__mbt_dbg_x_0.5).to_string()]) }))}, bands \{repr_array(collections::arr_map(bands, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string()]) }))}"; if !(__mbt_aa_5) { panic("assertion failed at home_status_wbtest.mbt:43: " + __mbt_aa_6) } }
+  if !(pills.length() >= 1 && bands.is_empty()) { panic("assertion failed at home_status_wbtest.mbt:43: pills \{repr_array(collections::arr_map(pills, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string(), (x.5).to_string()]) }))}, bands \{repr_array(collections::arr_map(bands, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
 }
 
 ///|
@@ -61,7 +61,7 @@ test "a made page without its own top still covers the status bar with its groun
   let bands = collections::arr_filter(t.drawn_rects(), fn(r) {
     r.0 == 0.0 && r.1 == 0.0 && r.2 == 390.0 && r.3 == 24.0
   })
-  { let __mbt_aa_7 = !bands.is_empty(); let __mbt_aa_8 : String = "the page's status-bar ground: \{repr_array(collections::arr_map(bands, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string()]) }))}"; if !(__mbt_aa_7) { panic("assertion failed at home_status_wbtest.mbt:57: " + __mbt_aa_8) } }
+  if !(!bands.is_empty()) { panic("assertion failed at home_status_wbtest.mbt:57: the page's status-bar ground: \{repr_array(collections::arr_map(bands, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
 }
 
 ///|
@@ -76,5 +76,5 @@ test "a pushed narrow settings page shows a floating liquid glass back pill with
   let bands = collections::arr_filter(t.drawn_rects(), fn(r) {
     r.0 == 0.0 && r.1 == 0.0 && r.2 == 390.0 && r.3 == 24.0
   })
-  { let __mbt_aa_9 = pills.length() >= 1 && bands.is_empty(); let __mbt_aa_10 : String = "pills \{repr_array(collections::arr_map(pills, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string(), (__mbt_dbg_x_0.5).to_string()]) }))}, bands \{repr_array(collections::arr_map(bands, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string()]) }))}"; if !(__mbt_aa_9) { panic("assertion failed at home_status_wbtest.mbt:72: " + __mbt_aa_10) } }
+  if !(pills.length() >= 1 && bands.is_empty()) { panic("assertion failed at home_status_wbtest.mbt:72: pills \{repr_array(collections::arr_map(pills, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string(), (x.5).to_string()]) }))}, bands \{repr_array(collections::arr_map(bands, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
 }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -24,7 +24,7 @@ fn hub_kind_name(kind : String) -> String {
   }
 }
 
-fn hub_make_credentials(kind : String, app : String, secret : String) -> mbt_compat::MbtJson {
+fn hub_make_credentials(kind : String, app : String, secret : String) -> codec::Json {
   if kind == "slack" {
     let fields = [("appToken", settings::str(app))]
     if secret != "" { fields.push(("botToken", settings::str(secret))) }
@@ -44,11 +44,11 @@ fn hub_credential_fields(v : view::View, kind : String, app : ui::Field, secret 
   }
 }
 
-fn hub_edit_dialog(core : settings::Core, here : settings::Here, item : Option[mbt_compat::MbtJson]) -> Unit {
+fn hub_edit_dialog(core : settings::Core, here : settings::Here, item : Option[codec::Json]) -> Unit {
   let connect = settings::field(item, "connect")
   let kind = settings::text(connect, "kind")
   let id = settings::text(connect, "id")
-  let revision = settings::field(item, "revision").unwrap_or(mbt_compat::MbtJson::Null)
+  let revision = settings::field(item, "revision").unwrap_or(codec::Json::Null)
   let app = ui::Field::new()
   let secret = ui::Field::new()
   let name = ui::Field::new()
@@ -80,10 +80,10 @@ fn hub_new_dialog(core : settings::Core, here : settings::Here) -> Unit {
   let secret = ui::Field::new()
   let name = ui::Field::new()
   let config_token = ui::Field::new()
-  let slack : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(None)
+  let slack : signals::Signal[Option[codec::Json]] = signals::signal(None)
   let slack_team = signals::signal("")
   let installed_app = signals::signal("")
-  let registration : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(None)
+  let registration : signals::Signal[Option[codec::Json]] = signals::signal(None)
   let reg_id = fn() { settings::text(registration.get(), "id") }
   let reg_state = fn() { settings::text(registration.get(), "state") }
   let config = fn() {
@@ -94,7 +94,7 @@ fn hub_new_dialog(core : settings::Core, here : settings::Here) -> Unit {
     fields.push(("enabled", hub_bool(true)))
     fields
   }
-  let send = fn(op : String, args : mbt_compat::MbtJson, then : (mbt_compat::MbtJson) -> Unit) {
+  let send = fn(op : String, args : codec::Json, then : (codec::Json) -> Unit) {
     busy.set(true)
     error.set("")
     (core.call)(op, args, fn(r) {
@@ -102,7 +102,7 @@ fn hub_new_dialog(core : settings::Core, here : settings::Here) -> Unit {
       match r { Ok(value) => then(value); Err(e) => error.set(settings::error_text(e)) }
     })
   }
-  let admin = fn(action : String, args : mbt_compat::MbtJson, then : (mbt_compat::MbtJson) -> Unit) {
+  let admin = fn(action : String, args : codec::Json, then : (codec::Json) -> Unit) {
     send("connect.hubAdmin", hub_params(here.workspace, "", [
       ("kind", settings::str(kind.get())), ("action", settings::str(action)), ("params", args),
     ]), then)
@@ -201,9 +201,9 @@ fn hub_new_dialog(core : settings::Core, here : settings::Here) -> Unit {
 }
 
 fn hub_slack_setup_node(
-  v : view::View, core : settings::Core, slack : signals::Signal[Option[mbt_compat::MbtJson]], team : signals::Signal[String],
+  v : view::View, core : settings::Core, slack : signals::Signal[Option[codec::Json]], team : signals::Signal[String],
   app_id : signals::Signal[String], token : ui::Field, name : ui::Field, app_token : ui::Field, busy : signals::Signal[Bool],
-  admin : (String, mbt_compat::MbtJson, (mbt_compat::MbtJson) -> Unit) -> Unit, refresh : () -> Unit,
+  admin : (String, codec::Json, (codec::Json) -> Unit) -> Unit, refresh : () -> Unit,
 ) -> Unit {
   let teams = fn() {
     collections::arr_filter_map(settings::items(slack.get(), "slackTeams"), fn(row) {
@@ -212,7 +212,7 @@ fn hub_slack_setup_node(
     })
   }
   let apps = fn() { settings::items(slack.get(), "slackApps") }
-  let selected = fn() -> Option[mbt_compat::MbtJson] {
+  let selected = fn() -> Option[codec::Json] {
     for a in apps() {
       if settings::text(Some(a), "appId") == app_id.get() { return Some(a) }
     }

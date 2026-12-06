@@ -19,10 +19,10 @@ test "a station's 进程 on 大屏, 平铺: its rows laid out once by the page's
   t.run_for(ui::move_most_ms)
   t.tap_text("平铺")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1 = t.placed_faults(); if !(__mbt_aa_1 == []) { panic("assert_eq failed at processes_flat_test.mbt:16") } }
+  if !(t.placed_faults() == []) { panic("assert_eq failed at processes_flat_test.mbt:16") }
   let was = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "stillfail" }), fn(w) { (w.1, w.2, w.3) })
-  { let __mbt_aa_2 = was.length() > 0; let __mbt_aa_3 : String = "its rows drawn"; if !(__mbt_aa_2) { panic("assertion failed at processes_flat_test.mbt:18: " + __mbt_aa_3) } }
+  if !(was.length() > 0) { panic("assertion failed at processes_flat_test.mbt:18: its rows drawn") }
   t.frame()
-  { let __mbt_aa_4 = t.placed_faults(); let __mbt_aa_5 : String = "the frame after"; if !(__mbt_aa_4 == []) { panic("assert_eq failed at processes_flat_test.mbt:20" + ": " + __mbt_aa_5) } }
-  { let __mbt_aa_6 = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "stillfail" }), fn(w) { (w.1, w.2, w.3) }); let __mbt_aa_7 = was; let __mbt_aa_8 : String = "where they were"; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at processes_flat_test.mbt:21" + ": " + __mbt_aa_8) } }
+  if !(t.placed_faults() == []) { panic("assert_eq failed at processes_flat_test.mbt:20: the frame after") }
+  if !(collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "stillfail" }), fn(w) { (w.1, w.2, w.3) }) == was) { panic("assert_eq failed at processes_flat_test.mbt:21: where they were") }
 }

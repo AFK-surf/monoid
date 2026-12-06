@@ -1,0 +1,312 @@
+///| `stillfail-sched`: a thin native CLI over `sched_core` for operators, debugging and cross-language parity runs.
+///|
+///|   stillfail-sched decide | validate | compile-legacy | explain | cel-check     (JSON on stdin, JSON on stdout)
+///|   stillfail-sched conformance <vectors.json> [--update]
+///|   stillfail-sched embed-vectors <vectors.json> [--check <generated.pion>]
+///|
+///| `decide` takes `{policy, world, request, nowMs, seed?}`; `validate` a policy; `compile-legacy` legacy settings;
+///| `explain` the input of `decide`, answering `{ok, lines, result}` with the trace told in words; `cel-check`
+///| `{expr}`. Each prints one line of JSON and exits 1 when its answer says `"ok": false`.
+///| `conformance` runs the golden vectors (exit 1 on any failure); `--update` prints the file with every `expect`
+///| replaced by this build's output instead (review the diff before keeping it). `embed-vectors` prints the Pion
+///| source `sched_core`'s tests embed the vectors through, or with `--check` exits 1 when that file is out of date.
+
+import "form"
+import "sched_core"
+
+extern "C" fn exit(code : Int) -> Unit
+extern "C" fn read(fd : Int, buf : Ptr, count : Int) -> Int
+
+///| The most stdin a command reads (4 MiB, every byte counted): a bigger input is refused, never held whole.
+let max_stdin : Int = 4194304
+
+let stdin_chunk : Int = 8192
+
+///| Stdin in fixed chunks straight from file descriptor 0, stopping as soon as it passes `max_stdin` (`Ok(None)`);
+///| a failed read is an error, never taken as its end.
+fn read_stdin() -> Result[Option[String], String] {
+  let sb = StringBuilder::new()
+  let mut size = 0
+  while true {
+    // (a fresh, unshared buffer each time: `read` writes into it)
+    let buf = Bytes::new(stdin_chunk).to_string()
+    let n = read(0, buf.as_cstr(), stdin_chunk)
+    if n == 0 {
+      break
+    }
+    if n < 0 {
+      return Err("stdin read error")
+    }
+    size = size + n
+    if size > max_stdin {
+      return Ok(None)
+    }
+    sb.write_string(buf.slice(0, n))
+  }
+  Ok(Some(sb.to_string()))
+}
+
+fn finish(w : World, out : form::Json) -> Unit {
+  io_println(w, form::json_stringify(out))
+  match out {
+    form::Json::Obj(e) => match form::json_obj_get(e, "ok") {
+      Some(form::Json::Bool(false)) => exit(1)
+      _ => ()
+    }
+    _ => ()
+  }
+}
+
+fn bad(w : World, why : String) -> Unit {
+  io_println(w, form::json_stringify(form::Json::Obj([("ok", form::Json::Bool(false)), ("error", form::Json::Str(why))])))
+  exit(1)
+}
+
+fn usage(w : World) -> Unit {
+  io_eprintln(w, "usage: stillfail-sched decide|validate|compile-legacy|explain|cel-check < input.json")
+  io_eprintln(w, "       stillfail-sched conformance <vectors.json> [--update]")
+  io_eprintln(w, "       stillfail-sched embed-vectors <vectors.json> [--check <generated.pion>]")
+  exit(2)
+}
+
+fn main(w : World) -> Unit {
+  let args = world_args(w)
+  if args.length() < 2 {
+    usage(w)
+    return
+  }
+  let cmd = args[1]
+  if cmd == "conformance" || cmd == "embed-vectors" {
+    if args.length() < 3 {
+      usage(w)
+      return
+    }
+    let src = match fs_read(w, args[2]) {
+      Ok(s) => s
+      Err(_) => {
+        bad(w, "cannot read " + args[2])
+        return
+      }
+    }
+    if cmd == "conformance" {
+      conformance(w, src, args.length() > 3 && args[3] == "--update")
+    } else {
+      embed(w, src, if args.length() > 4 && args[3] == "--check" { args[4] } else { "" })
+    }
+    return
+  }
+  let text = match read_stdin() {
+    Ok(Some(t)) => t
+    Ok(None) => {
+      bad(w, "stdin is longer than " + max_stdin.to_string() + " bytes")
+      return
+    }
+    Err(e) => {
+      bad(w, e)
+      return
+    }
+  }
+  let input = match form::parse_json(text) {
+    Ok(v) => v
+    Err(e) => {
+      bad(w, "stdin is not JSON: " + e)
+      return
+    }
+  }
+  if cmd == "decide" {
+    finish(w, sched_core::decide_json(input))
+  } else if cmd == "validate" {
+    finish(w, sched_core::validate_policy_json(input))
+  } else if cmd == "compile-legacy" {
+    finish(w, sched_core::compile_legacy_json(input))
+  } else if cmd == "cel-check" {
+    finish(w, sched_core::cel_check_json(sched_core::jstr(input, "expr", "")))
+  } else if cmd == "explain" {
+    let out = sched_core::decide_json(input)
+    finish(
+      w,
+      form::Json::Obj([
+        ("ok", sched_core::jfield(out, "ok")),
+        ("lines", sched_core::str_list_json(sched_core::explain_lines(out))),
+        ("result", out),
+      ]),
+    )
+  } else {
+    usage(w)
+  }
+}
+
+fn conformance(w : World, src : String, update : Bool) -> Unit {
+  let vectors = match form::parse_json(src) {
+    Ok(v) => v
+    Err(e) => {
+      bad(w, "vectors are not JSON: " + e)
+      return
+    }
+  }
+  let report = sched_core::run_conformance(vectors, update)
+  if update {
+    io_println(w, pretty(sched_core::jfield(report, "vectors")))
+    match sched_core::jget(report, "ok") {
+      Some(form::Json::Bool(false)) => {
+        io_eprintln(w, form::json_stringify(sched_core::jfield(report, "failures")))
+        exit(1)
+      }
+      _ => ()
+    }
+    return
+  }
+  finish(w, report)
+}
+
+// ── Pretty JSON (2-space indent, as JSON.stringify(v, null, 2) lays it out) ─────────────────────────────────────────
+
+fn pretty(v : form::Json) -> String {
+  let sb = StringBuilder::new()
+  pretty_into(sb, v, 0)
+  sb.to_string()
+}
+
+fn indent(sb : StringBuilder, n : Int) -> Unit {
+  let mut i = 0
+  while i < n {
+    sb.write_string("  ")
+    i = i + 1
+  }
+}
+
+fn pretty_into(sb : StringBuilder, v : form::Json, depth : Int) -> Unit {
+  match v {
+    form::Json::Arr(xs) => {
+      if xs.length() == 0 {
+        sb.write_string("[]")
+        return
+      }
+      sb.write_string("[\n")
+      let mut i = 0
+      while i < xs.length() {
+        indent(sb, depth + 1)
+        pretty_into(sb, xs[i], depth + 1)
+        sb.write_string(if i + 1 < xs.length() { ",\n" } else { "\n" })
+        i = i + 1
+      }
+      indent(sb, depth)
+      sb.write_string("]")
+    }
+    form::Json::Obj(e) => {
+      if e.length() == 0 {
+        sb.write_string("{}")
+        return
+      }
+      sb.write_string("{\n")
+      let mut i = 0
+      while i < e.length() {
+        indent(sb, depth + 1)
+        form::write_quoted(sb, e[i].0)
+        sb.write_string(": ")
+        pretty_into(sb, e[i].1, depth + 1)
+        sb.write_string(if i + 1 < e.length() { ",\n" } else { "\n" })
+        i = i + 1
+      }
+      indent(sb, depth)
+      sb.write_string("}")
+    }
+    // A non-finite number keeps the sentinel `form::parse_json` reads back, so a vector's NaN stays a NaN.
+    form::Json::Num(n) =>
+    if sched_core::is_finite(n) {
+      sb.write_string(form::json_stringify(v))
+    } else {
+      sb.write_string("{\"$__pion_num__\": \"" + (if n != n { "NaN" } else if n > 0.0 { "Inf" } else { "-Inf" }) + "\"}")
+    }
+    _ => sb.write_string(form::json_stringify(v))
+  }
+}
+
+///| The JSON text without whitespace between tokens (strings untouched), so the bytes embedded are the file's own.
+fn minify(src : String) -> String {
+  let sb = StringBuilder::new()
+  let mut in_str = false
+  let mut i = 0
+  while i < src.length() {
+    let b = src.code_unit_at(i)
+    if in_str {
+      sb.write_byte(b.to_byte())
+      if b == 92 && i + 1 < src.length() {
+        sb.write_byte(src.code_unit_at(i + 1).to_byte())
+        i = i + 1
+      } else if b == 34 {
+        in_str = false
+      }
+    } else if b == 34 {
+      in_str = true
+      sb.write_byte(b.to_byte())
+    } else if b != 32 && b != 9 && b != 10 && b != 13 {
+      sb.write_byte(b.to_byte())
+    }
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+// ── Embedded vectors for `pionc test` ────────────────────────────────────────────────────────────────────────────
+
+let chunk : Int = 100
+
+///| The Pion source of `conformance_vectors_test.pion`: the vectors' compact JSON as string chunks of `chunk` bytes,
+///| each ending away from an escape so the literal stays exact.
+fn embed_source(src : String) -> Result[String, String] {
+  match form::parse_json(src) {
+    Ok(_) => ()
+    Err(e) => return Err("vectors are not JSON: " + e)
+  }
+  let text = minify(src)
+  let sb = StringBuilder::new()
+  sb.write_string("///| GENERATED by `stillfail-sched embed-vectors pion/sched/vectors/conformance.json`; do not edit.\n")
+  sb.write_string("///| The golden vectors, embedded so `pionc test` runs them with no file IO.\n\n")
+  sb.write_string("fn conformance_vectors_text() -> String {\n  let parts : Array[String] = [\n")
+  let mut at = 0
+  while at < text.length() {
+    let mut end = if at + chunk < text.length() { at + chunk } else { text.length() }
+    // (never between a character's bytes: a UTF-8 continuation byte stays with the bytes before it)
+    while end < text.length() && (text.code_unit_at(end) & 192) == 128 {
+      end = end + 1
+    }
+    sb.write_string("    \"")
+    let mut i = at
+    while i < end {
+      let b = text.code_unit_at(i)
+      if b == 34 || b == 92 {
+        sb.write_byte(92.to_byte())
+      }
+      sb.write_byte(b.to_byte())
+      i = i + 1
+    }
+    sb.write_string("\",\n")
+    at = end
+  }
+  sb.write_string("  ]\n  let sb = StringBuilder::new()\n  let mut i = 0\n  while i < parts.length() {\n")
+  sb.write_string("    sb.write_string(parts[i])\n    i = i + 1\n  }\n  sb.to_string()\n}\n")
+  Ok(sb.to_string())
+}
+
+fn embed(w : World, src : String, check : String) -> Unit {
+  let out = match embed_source(src) {
+    Ok(s) => s
+    Err(e) => {
+      bad(w, e)
+      return
+    }
+  }
+  if check == "" {
+    io_print(w, out)
+    return
+  }
+  match fs_read(w, check) {
+    Ok(have) => if have != out {
+      io_eprintln(w, check + " is out of date: run stillfail-sched embed-vectors pion/sched/vectors/conformance.json > " +
+        check)
+      exit(1)
+    }
+    Err(_) => bad(w, "cannot read " + check)
+  }
+}

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -26,8 +26,8 @@ struct Picker {
   station : signals::Signal[String]
   picked : signals::Signal[String]
   at : signals::Signal[Option[String]]
-  value : signals::Signal[Option[mbt_compat::MbtJson]]
-  last : signals::Signal[Option[mbt_compat::MbtJson]]
+  value : signals::Signal[Option[codec::Json]]
+  last : signals::Signal[Option[codec::Json]]
   error : signals::Signal[String]
   denied : signals::Signal[Bool]
   serial : signals::Signal[Int]
@@ -73,11 +73,11 @@ pub fn favorite_stations(src : sfbase::Source, ws : String) -> Array[sfbase::DvS
 ///|
 /// Choose a folder for the person's shortcuts, leaving the station's old pinned folders alone.
 pub fn add_favorite_folder(src : sfbase::Source, ws : String, stations : Array[sfbase::DvStation], picked? : (Favorite) -> Unit) -> Unit {
-  let picked = match picked { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let picked = match picked { Some(x) => x, None => fn(_) { } }
 
   match stations {
-    __mbt_ap_1 if __mbt_ap_1.length() == 1 && (match __mbt_ap_1[0] { s => true, _ => false }) => match __mbt_ap_1[0] { s => picker_open(src, ws, s, picked), _ => panic("unreachable") }
-    __mbt_ap_2 if __mbt_ap_2.length() == 0 => ()
+    xs if xs.length() == 1 && (match xs[0] { s => true, _ => false }) => match xs[0] { s => picker_open(src, ws, s, picked), _ => panic("unreachable") }
+    arr if arr.length() == 0 => ()
     _ =>
     sf::panel_nodes(sf::t("web-pages.files.addFavorite"), fn(v, close) { which_station(v, src, ws, stations, picked, close) }, from=.Unanchored, description=sf::t("web-pages.files.whichFavoriteStation"))
   }
@@ -154,12 +154,12 @@ fn picker_go(src : sfbase::Source, station : String, path : Option[String]) -> U
   dialogs.asking.set(true)
   signals::end_batch()
   let serial = dialogs.serial.untracked()
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station))])
   match path {
-    Some(p) => params.set("path", mbt_compat::MbtJson::String(p))
+    Some(p) => params.set("path", codec::Json::String(p))
     Option::None => ()
   }
-  (src.call)("drive.folders", mbt_compat::MbtJson::Object(params), fn(r) {
+  (src.call)("drive.folders", codec::Json::Object(params), fn(r) {
     if serial != dialogs.serial.untracked() {
       return
     }
@@ -314,7 +314,7 @@ struct PickerEntry {
 }
 
 ///|
-fn picker_entries(v : Option[mbt_compat::MbtJson], key : String) -> Array[PickerEntry] {
+fn picker_entries(v : Option[codec::Json], key : String) -> Array[PickerEntry] {
   collections::arr_map(settings::items(v, key), fn(x) {
     let x = Some(x)
     PickerEntry::{ name: settings::text(x, "name"), path: settings::text(x, "path"), unreadable: settings::flag(x, "unreadable"), git: settings::flag(x, "git"), disk: settings::flag(x, "disk") }
@@ -527,7 +527,7 @@ fn picker_mkdir(src : sfbase::Source) -> Unit {
   let root = signals::untracked(picker_here)
   guard root != "" else { return }
   sf::ask(sf::t("web-pages.drive.mkdir"), sf::t("web-pages.drive.make"), fn(name) {
-    (src.call)("drive.mkdir", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(name))])), fn(r) {
+    (src.call)("drive.mkdir", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(name))])), fn(r) {
       match r {
         Ok(_) =>
         // (still on that folder of that station: into the one made)
@@ -544,7 +544,7 @@ fn picker_mkdir(src : sfbase::Source) -> Unit {
 ///|
 /// The way to the folder a picker shows: as the station says it (its crumbs), else from the home when it is under it,
 /// else from the top.
-fn way_of(here : mbt_compat::MbtJson) -> Array[(String, String)] {
+fn way_of(here : codec::Json) -> Array[(String, String)] {
   let h = Some(here)
   let crumbs = settings::items(h, "crumbs")
   if crumbs.length() > 0 {

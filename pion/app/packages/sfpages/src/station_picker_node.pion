@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -59,7 +59,7 @@ struct StationPickEntry {
   key : String
   id : String
   name : String
-  station : mbt_compat::MbtJson
+  station : codec::Json
   net : signals::Computed[sfbase::TopicState]
 }
 
@@ -88,7 +88,7 @@ struct StationPickList {
 }
 
 ///|
-fn station_pick_list(src : sfbase::Source, stations : Array[mbt_compat::MbtJson]) -> StationPickList {
+fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json]) -> StationPickList {
   let entries : Array[StationPickEntry] = []
   let entry_by_key : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for i, s in stations {
@@ -96,7 +96,7 @@ fn station_pick_list(src : sfbase::Source, stations : Array[mbt_compat::MbtJson]
     let addr = settings::text(st, "station")
     let id = settings::text(st, "id")
     let name = settings::text(st, "name")
-    let net = src.topic("stationNet", ({ let __mbt_pairs_89_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(addr))]; collections::ordered_map_from_array(__mbt_pairs_89_39) }))
+    let net = src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(addr))]; collections::ordered_map_from_array(pairs) }))
     let key = if addr != "" { addr } else { id + "#" + i.to_string() }
     entry_by_key.set(key, i)
     entries.push(StationPickEntry::{
@@ -210,7 +210,7 @@ fn StationPickList::searching(self : StationPickList) -> Bool {
 
 ///|
 /// Open the station picker for a new chat (`new_station_control_node` and `new_auto_empty_node`).
-pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Option[mbt_compat::MbtJson], from~ : sf::Anchor) -> Unit {
+pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json], from~ : sf::Anchor) -> Unit {
   let stations = settings::items(v, "stations")
   if stations.length() < station_table_from {
     let side : view::Side = match from {
@@ -257,7 +257,7 @@ fn sp_parse_leading_double(s : String) -> Option[Double] {
 
 ///|
 /// Normalize a memory/disk meter's remaining amount into GB for sorting.
-fn sp_meter_gb(m : Option[mbt_compat::MbtJson]) -> Option[Double] {
+fn sp_meter_gb(m : Option[codec::Json]) -> Option[Double] {
   guard sp_parse_leading_double(settings::text(m, "big")) is Some(v) else { return Option::None }
   let unit = utf16::to_upper(settings::text(m, "unit"))
   if unit.starts_with("T") {
@@ -273,8 +273,8 @@ fn sp_meter_gb(m : Option[mbt_compat::MbtJson]) -> Option[Double] {
 
 ///|
 /// Pick the meter for a kind: 0 = CPU, 1 = Memory, 2 = Disk.
-fn sp_meter_of(meters : Array[mbt_compat::MbtJson], kind : Int) -> Option[mbt_compat::MbtJson] {
-  let want = fn(m : mbt_compat::MbtJson) -> Bool {
+fn sp_meter_of(meters : Array[codec::Json], kind : Int) -> Option[codec::Json] {
+  let want = fn(m : codec::Json) -> Bool {
     let s = settings::text(Some(m), "short")
     match kind {
       0 => s == "CPU"
@@ -292,7 +292,7 @@ fn sp_meter_of(meters : Array[mbt_compat::MbtJson], kind : Int) -> Option[mbt_co
 
 ///|
 /// Compact meter string for two-line rows: e.g. "CPU 72%", "内存 5.8G", "磁盘 380G".
-fn sp_meter_compact(m : Option[mbt_compat::MbtJson]) -> String {
+fn sp_meter_compact(m : Option[codec::Json]) -> String {
   let short = settings::text(m, "short")
   let big = settings::text(m, "big")
   let unit = settings::text(m, "unit")
@@ -312,7 +312,7 @@ fn sp_meter_compact(m : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Table cell meter figure: e.g. "72%", "5.8 GB", "380 GB", or "—" when missing.
-fn sp_meter_wide(m : Option[mbt_compat::MbtJson]) -> String {
+fn sp_meter_wide(m : Option[codec::Json]) -> String {
   let big = settings::text(m, "big")
   let unit = settings::text(m, "unit")
   if big != "" {
@@ -331,9 +331,9 @@ fn sp_meter_wide(m : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Network status string in compact two-line rows (no middle dot): "直连 38ms" / "香港中继 459ms" / "未连接".
-fn sp_net_compact(net : Option[mbt_compat::MbtJson]) -> String {
+fn sp_net_compact(net : Option[codec::Json]) -> String {
   match net {
-    Some(mbt_compat::MbtJson::Object(_)) =>
+    Some(codec::Json::Object(_)) =>
     match settings::text(settings::field(net, "rtt"), "text") {
       "" => settings::text(net, "path")
       rtt => settings::text(net, "path") + " " + utf16::replace_first(rtt, old=" ms", new="ms")
@@ -344,9 +344,9 @@ fn sp_net_compact(net : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Network status string in wide table cells: "直连 38 ms" / "香港中继 459 ms" / "未连接".
-fn sp_net_wide(net : Option[mbt_compat::MbtJson]) -> String {
+fn sp_net_wide(net : Option[codec::Json]) -> String {
   match net {
-    Some(mbt_compat::MbtJson::Object(_)) =>
+    Some(codec::Json::Object(_)) =>
     match settings::text(settings::field(net, "rtt"), "text") {
       "" => settings::text(net, "path")
       rtt => settings::text(net, "path") + " " + rtt
@@ -357,9 +357,9 @@ fn sp_net_wide(net : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Parse network RTT in ms for sorting; disconnected or missing returns None.
-fn sp_net_rtt_ms(net : Option[mbt_compat::MbtJson]) -> Option[Double] {
+fn sp_net_rtt_ms(net : Option[codec::Json]) -> Option[Double] {
   match net {
-    Some(mbt_compat::MbtJson::Object(_)) => sp_parse_leading_double(settings::text(settings::field(net, "rtt"), "text"))
+    Some(codec::Json::Object(_)) => sp_parse_leading_double(settings::text(settings::field(net, "rtt"), "text"))
     _ => Option::None
   }
 }
@@ -386,8 +386,8 @@ fn sp_table_meter_style(level : String) -> ui::TextStyle {
 
 ///|
 /// Station mark (station_mark_at_node's, a row's), aligned to the first line's height.
-fn sp_station_mark_box(parent : view::View, st : Option[mbt_compat::MbtJson], single_line? : Bool) -> Unit {
-  let single_line = match single_line { Some(__mbt_v) => __mbt_v, None => false }
+fn sp_station_mark_box(parent : view::View, st : Option[codec::Json], single_line? : Bool) -> Unit {
+  let single_line = match single_line { Some(v) => v, None => false }
 
   parent.box(fn(m) {
     m
@@ -423,7 +423,7 @@ fn sp_check_box(parent : view::View, on : () -> Bool) -> Unit {
 /// Top "Auto" assignment row for compact list and narrow drawer, followed by a hairline divider when stations follow.
 fn sp_auto_row_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace, pool : Int, is_auto : Bool, has_below : () -> Bool, close : () -> Unit) -> Unit {
   let press = fn() {
-    sfbase::pick_new(src, w.id, ({ let __mbt_pairs_435_33 : Array[(String, mbt_compat::MbtJson)] = [("autoStation", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_435_33) }))
+    sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("autoStation", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
     close()
   }
   sf::action_box_node(parent, fn() { sf::t("web-main.newChat.autoStation") }, fn(_) { press() }, check=fn() { if is_auto { view::Check::On } else { .Off } }, fn(row) {
@@ -474,7 +474,7 @@ fn sp_auto_row_node(parent : view::View, src : sfbase::Source, w : sfbase::Works
 
 ///|
 /// Compact two-line station row (used by `< 6` popover/sheet and `>= 6` narrow drawer).
-fn sp_compact_station_row_node(parent : view::View, st : Option[mbt_compat::MbtJson], name : String, net : signals::Computed[sfbase::TopicState], busy : signals::Computed[Bool], chosen : () -> Bool, highlighted : () -> Bool, press : () -> Unit) -> Unit {
+fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], name : String, net : signals::Computed[sfbase::TopicState], busy : signals::Computed[Bool], chosen : () -> Bool, highlighted : () -> Bool, press : () -> Unit) -> Unit {
   let tips = parent.lent(sf::panel_tips_lent)
   let online = settings::flag(st, "online")
   let meters = signals::computed(fn(_) { settings::meters_said(settings::items(settings::field(st, "host"), "meters"), busy.get()) }, loc="src/sfpages/station_picker_node.mbt:508:16-508:114@stillfail")
@@ -542,7 +542,7 @@ fn sp_compact_station_row_node(parent : view::View, st : Option[mbt_compat::MbtJ
 
 ///|
 /// `< 6` stations: lightweight anchored popover (or bottom sheet on Small), no search bar.
-fn station_few_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Workspace, v : Option[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn station_few_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json], close : () -> Unit) -> Unit {
   let current = settings::text(settings::field(v, "station"), "station")
   let is_auto = settings::flag(v, "autoStation")
   let pool = sfbase::count(v, "autoPoolCount")
@@ -555,10 +555,10 @@ fn station_few_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Wor
     let st = Some(s)
     let addr = settings::text(st, "station")
     let id = settings::text(st, "id")
-    let net = src.topic("stationNet", ({ let __mbt_pairs_600_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(addr))]; collections::ordered_map_from_array(__mbt_pairs_600_39) }))
+    let net = src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(addr))]; collections::ordered_map_from_array(pairs) }))
     let here = !is_auto && addr == current
     sp_compact_station_row_node(n, st, settings::text(st, "name"), net, busy, fn() { here }, fn() { false }, fn() {
-      sfbase::pick_new(src, w.id, ({ let __mbt_pairs_603_35 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(id))]; collections::ordered_map_from_array(__mbt_pairs_603_35) }))
+      sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }))
       close()
     })
   }
@@ -629,7 +629,7 @@ fn sp_compare_entries(a : StationPickEntry, b : StationPickEntry, col : String, 
       sp_cmp_opt_double(va, vb, asc)
     }
     "cpu" => {
-      let cpu_used = fn(st : Option[mbt_compat::MbtJson], on : Bool) -> Option[Double] {
+      let cpu_used = fn(st : Option[codec::Json], on : Bool) -> Option[Double] {
         if !on { return Option::None }
         let ms = settings::meters_said(settings::items(settings::field(st, "host"), "meters"), busy)
         match sp_meter_of(ms, 0) {
@@ -640,14 +640,14 @@ fn sp_compare_entries(a : StationPickEntry, b : StationPickEntry, col : String, 
       sp_cmp_opt_double(cpu_used(sa, oa), cpu_used(sb, ob), asc)
     }
     "memory" => {
-      let mem_gb = fn(st : Option[mbt_compat::MbtJson], on : Bool) -> Option[Double] {
+      let mem_gb = fn(st : Option[codec::Json], on : Bool) -> Option[Double] {
         if !on { return Option::None }
         sp_meter_gb(sp_meter_of(settings::items(settings::field(st, "host"), "meters"), 1))
       }
       sp_cmp_opt_double(mem_gb(sa, oa), mem_gb(sb, ob), asc)
     }
     "disk" => {
-      let disk_gb = fn(st : Option[mbt_compat::MbtJson], on : Bool) -> Option[Double] {
+      let disk_gb = fn(st : Option[codec::Json], on : Bool) -> Option[Double] {
         if !on { return Option::None }
         sp_meter_gb(sp_meter_of(settings::items(settings::field(st, "host"), "meters"), 2))
       }
@@ -669,7 +669,7 @@ fn sp_compare_entries(a : StationPickEntry, b : StationPickEntry, col : String, 
 
 ///|
 /// `>= 6` stations: 740pt centered modal on Medium/Large (bottom sheet on Small), adapting by `View::by_room`.
-fn station_many_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Workspace, v : Option[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn station_many_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json], close : () -> Unit) -> Unit {
   let current = settings::text(settings::field(v, "station"), "station")
   let is_auto = settings::flag(v, "autoStation")
   let pool = sfbase::count(v, "autoPoolCount")
@@ -679,7 +679,7 @@ fn station_many_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Wo
     many: false,
     chosen: fn(e) { !is_auto && e.key == current },
     press: fn(e) {
-      sfbase::pick_new(src, w.id, ({ let __mbt_pairs_730_35 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(e.id))]; collections::ordered_map_from_array(__mbt_pairs_730_35) }))
+      sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(e.id))]; collections::ordered_map_from_array(pairs) }))
       close()
     },
   }
@@ -704,7 +704,7 @@ fn sp_auto_pill_node(top : view::View, src : sfbase::Source, w : sfbase::Workspa
   sp_pill_node(top, fn() { sf::t("web-main.newChat.stationAutoCount", args=[("n", pool.to_string())]) }, "sparks", fn() {
     is_auto
   }, fn() {
-    sfbase::pick_new(src, w.id, ({ let __mbt_pairs_755_33 : Array[(String, mbt_compat::MbtJson)] = [("autoStation", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_755_33) }))
+    sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("autoStation", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
     close()
   })
 }
@@ -748,7 +748,7 @@ fn sp_search_node(parent : view::View, list : StationPickList, role : StationPic
 /// table.
 fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationPickRole, pill~ : (view::View) -> Unit) -> Unit {
   let tips = body.lent(sf::panel_tips_lent)
-  let __mbt_ds_1 = list; let entries = __mbt_ds_1.entries; let entry_by_key = __mbt_ds_1.entry_by_key; let busy = __mbt_ds_1.busy; let visible_keys = __mbt_ds_1.visible_keys; let sort = __mbt_ds_1.sort
+  let d = list; let entries = d.entries; let entry_by_key = d.entry_by_key; let busy = d.busy; let visible_keys = d.visible_keys; let sort = d.sort
   let toggle_sort = fn(col : String) { list.toggle_sort(col) }
   // Top bar: full-width search + optional pill
   body.box(fn(top) {
@@ -918,7 +918,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
 /// Narrow layout (`room.width() < 560pt`): top search bar, what `head` puts first while nothing is searched, and the
 /// compact two-line station list.
 fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : StationPickRole, head~ : Option[(view::View) -> Unit]) -> Unit {
-  let __mbt_ds_2 = list; let entries = __mbt_ds_2.entries; let busy = __mbt_ds_2.busy; let visible_indices = __mbt_ds_2.visible_indices
+  let d = list; let entries = d.entries; let busy = d.busy; let visible_indices = d.visible_indices
   body.box(fn(sb) {
     sf::style_node(sb, fn() { sp_narrow_search_wrap.then(sf::panel_field_in_node(sb)) }, loc="src/sfpages/station_picker_node.mbt:1039:5-1039:89@stillfail")
     sp_search_node(sb, list, role, fn() { sf::t("web-main.newChat.stationSearch") })

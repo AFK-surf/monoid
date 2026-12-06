@@ -35,8 +35,8 @@ test "a flow ends when a motion's rest is a rounding hair past its frame" {
   t.set_frame_period(1000.0 / 60.0)
   let way : AlmostAtRest = AlmostAtRest::{ rest: rest, sampled: [], mover: ui::Mover::new() }
   t.ctx().set_out(way.mover, way.as_moving(), what="almost at rest", loc="src/sfreplay/end_wbtest.mbt:32:3-32:69@stillfail") |> ignore
-  { let __mbt_aa_1 = t.rest_of("") > t.time(); if !(__mbt_aa_1) { panic("assertion failed at end_wbtest.mbt:33: expected true") } }
-  { let __mbt_aa_2 = t.rest_of("") - t.time() < 1.0e-9; if !(__mbt_aa_2) { panic("assertion failed at end_wbtest.mbt:34: expected true") } }
+  if !(t.rest_of("") > t.time()) { panic("assertion failed at end_wbtest.mbt:33: expected true") }
+  if !(t.rest_of("") - t.time() < 1.0e-9) { panic("assertion failed at end_wbtest.mbt:34: expected true") }
   let f : Flow = Flow::{
     r: core::Replay::parse(""),
     t: t,
@@ -48,7 +48,7 @@ test "a flow ends when a motion's rest is a rounding hair past its frame" {
     follow_ys: [],
   }
   f.end() |> ignore
-  { let __mbt_aa_3 = t.time() >= rest; if !(__mbt_aa_3) { panic("assertion failed at end_wbtest.mbt:46: expected true") } }
-  { let __mbt_aa_4 = collections::arr_iter(way.sampled).any(fn(at) { at >= rest }); if !(__mbt_aa_4) { panic("assertion failed at end_wbtest.mbt:47: expected true") } }
+  if !(t.time() >= rest) { panic("assertion failed at end_wbtest.mbt:46: expected true") }
+  if !(collections::arr_iter(way.sampled).any(fn(at) { at >= rest })) { panic("assertion failed at end_wbtest.mbt:47: expected true") }
   t.assert_idle()
 }

@@ -33,8 +33,8 @@ fn message_menu_node(row : view::View, s : MessageShare) -> Unit {
 /// it), nothing of the hand put on it: a picture, smaller than a press's room, which a finger's hold would make a press
 /// of 18 (or 24) in under 44 (t.audit()'s `room`); a finger's is the hold on its name, a press's room at least.
 fn message_agent_card_node(trigger : view::View, src : sfbase::Source, here : MessageNodeHere, agent : () -> String, words_along? : Bool, press? : () -> Unit, pointed? : Bool) -> Unit {
-  let words_along = match words_along { Some(__mbt_v) => __mbt_v, None => false }
-  let pointed = match pointed { Some(__mbt_v) => __mbt_v, None => false }
+  let words_along = match words_along { Some(x) => x, None => false }
+  let pointed = match pointed { Some(x) => x, None => false }
 
   let hand : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
   let held : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })

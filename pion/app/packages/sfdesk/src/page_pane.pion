@@ -595,7 +595,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
 /// corner the window's, followed), clear of a corner too square for ⌘F's field (a capsule: window_corner_past), the
 /// bar's own padding beside a panel.
 fn pane_chat_bar_ends(src : sfbase::Source, n : view::View, page? : () -> Option[sfbase::Page]) -> ChatBarEnds {
-  let page = match page { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let page = match page { Some(v) => v, None => fn() { Option::None } }
 
   let look = fn() {
     match sfbase::workspace_in_view(src).0 {

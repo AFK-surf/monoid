@@ -231,7 +231,7 @@ struct Spr {
 
 ///|
 fn spr(start : Double, tension : Double, friction : Double, what : String, rest? : Double) -> Spr {
-  let rest = match rest { Some(__mbt_v) => __mbt_v, None => 0.001 }
+  let rest = match rest { Some(v2) => v2, None => 0.001 }
 
   Spr::{ path: Option::None, x: start, v: 0.0, to: start, tension: tension, friction: friction, rest: rest, what: what, set_at: 0.0 }
 }

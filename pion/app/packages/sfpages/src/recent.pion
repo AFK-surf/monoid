@@ -477,7 +477,7 @@ fn recent_strip_node(v : view::View, tapped : (Int) -> Unit) -> Unit {
 /// what it holds in it. Pressed as a button called `label` (the strip's tiles answer nothing more of the hand: the
 /// strip glides under it), `press` done then.
 fn recent_tile_node(parent : view::View, small : Bool, label : () -> String, press : () -> Unit, body : (view::View) -> Unit, look? : ui::Style) -> Unit {
-  let look = match look { Some(__mbt_v) => __mbt_v, None => recent_tile_box }
+  let look = match look { Some(v) => v, None => recent_tile_box }
 
   sf::action_box_node(parent, label, fn(_) { press() }, fn(t) {
     sf::style_node(t, fn() { look }, in_row=true, loc="src/sfpages/recent.mbt:302:5-302:50@stillfail")
@@ -495,7 +495,7 @@ fn recent_tile_node(parent : view::View, small : Bool, label : () -> String, pre
 /// recent_floating_w × recent_floating_h), a soft shadow under it and a hairline inside its edge on the light where no
 /// glass parts it from the page.
 fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], small : Bool, corner : Double, tapped : (Int) -> Unit, floating? : Bool) -> Unit {
-  let floating = match floating { Some(__mbt_v) => __mbt_v, None => false }
+  let floating = match floating { Some(v) => v, None => false }
 
   let (tile_w, tile_h) = if floating {
     (recent_floating_w, recent_floating_h)

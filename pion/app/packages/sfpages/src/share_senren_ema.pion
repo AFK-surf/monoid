@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "sf"
 import "text"
 import "ui"
@@ -13,7 +13,7 @@ import "utf16"
 
 ///|
 /// 建实神社's ema rack: the week's offerings, the top model, four heroines' wishes on four plaques, the chats at work.
-fn sr_ema(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_ema(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() {
     let a = sr_args(fleet())
     a.push(("n", sr_num(sr_arg(a, "archived"))))
@@ -70,14 +70,14 @@ fn ema_t(key : String) -> String {
 /// `words` as runs: each `{name}` its figure from `args` in `hi`, bold, `scale` the words' size (a name in `plain` as
 /// the words are), what is between `[` and `]` crossed out (丛雨's first wish).
 fn ema_runs(words : String, args : Array[(String, String)], hi : Int64, scale : Double, plain? : Array[String]) -> Array[text::Run] {
-  let plain = match plain { Some(__mbt_v) => __mbt_v, None => [] }
+  let plain = match plain { Some(x) => x, None => [] }
 
   let runs : Array[text::Run] = []
   let mut said = ""
   let mut name = ""
   let mut naming = false
   let mut struck = false
-  { let __mbt_s_73 = words; let __mbt_sn_73 = __mbt_s_73.length(); let mut __mbt_sp_73 = 0; while __mbt_sp_73 < __mbt_sn_73 { let (__mbt_ch_73, __mbt_spn_73) = utf16::cursor_step(__mbt_s_73, __mbt_sp_73); __mbt_sp_73 = __mbt_spn_73; let ch = __mbt_ch_73;
+  { let s = words; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if naming {
       if ch == '}' {
         naming = false

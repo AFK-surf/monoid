@@ -44,15 +44,15 @@ fn rs_pages_before(s : (String, Double, Double, Int), late : Double) -> Array[St
 
 ///|
 test "read up on a chat's page made as nodes, 小屏: the page before comes as the list nears its top, again and again till the last, over a core 0 ms late; the message read stays where it is in every frame" {
-  { let __mbt_aa_1 = rs_pages_before(long_screens[0], 0.0); if !(__mbt_aa_1 == []) { panic("assert_eq failed at chat_nodes_read_stays_before_wbtest.mbt:44") } }
+  if !(rs_pages_before(long_screens[0], 0.0) == []) { panic("assert_eq failed at chat_nodes_read_stays_before_wbtest.mbt:44") }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 小屏: the page before comes as the list nears its top, again and again till the last, over a core 120 ms late; the message read stays where it is in every frame" {
-  { let __mbt_aa_2 = rs_pages_before(long_screens[0], 120.0); if !(__mbt_aa_2 == []) { panic("assert_eq failed at chat_nodes_read_stays_before_wbtest.mbt:49") } }
+  if !(rs_pages_before(long_screens[0], 120.0) == []) { panic("assert_eq failed at chat_nodes_read_stays_before_wbtest.mbt:49") }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 小屏: the page before comes as the list nears its top, again and again till the last, over a core 400 ms late; the message read stays where it is in every frame" {
-  { let __mbt_aa_3 = rs_pages_before(long_screens[0], 400.0); if !(__mbt_aa_3 == []) { panic("assert_eq failed at chat_nodes_read_stays_before_wbtest.mbt:54") } }
+  if !(rs_pages_before(long_screens[0], 400.0) == []) { panic("assert_eq failed at chat_nodes_read_stays_before_wbtest.mbt:54") }
 }

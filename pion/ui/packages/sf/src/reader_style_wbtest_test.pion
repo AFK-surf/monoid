@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "ui"
 import "utf16"
 import "view"
@@ -48,7 +48,7 @@ test "the reader's line spacing stays proportional when system text is larger" {
 ///|
 test "a Markdown document's line spacing follows the larger system text too" {
   let words = "第一行的小说正文\n第二行的小说正文"
-  let nodes : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("第一行的小说正文"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("br"), mbt_compat::MbtJson::Array([])]), mbt_compat::MbtJson::String("第二行的小说正文")])])]
+  let nodes : Array[codec::Json] = [codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第一行的小说正文"), codec::Json::Array([codec::Json::String("br"), codec::Json::Array([])]), codec::Json::String("第二行的小说正文")])])]
   let style = reader_style_default
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=200.0, platform=2, loc="src/controls/reader_style_wbtest.mbt:46:11-46:86@ui")
   ui::set_view_app(fn(root) {
@@ -68,7 +68,7 @@ test "a Markdown document's line spacing follows the larger system text too" {
 test "a Markdown document read follows the layout's line as it is changed, its blocks after the first apart from the one over" {
   let words = "第一行的小说正文\n第二行的小说正文\n"
   let text = words + words
-  let para : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("第一行的小说正文"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("br"), mbt_compat::MbtJson::Array([])]), mbt_compat::MbtJson::String("第二行的小说正文")])])
+  let para : codec::Json = codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第一行的小说正文"), codec::Json::Array([codec::Json::String("br"), codec::Json::Array([])]), codec::Json::String("第二行的小说正文")])])
   let book : Book = Book::{
     title: "说明",
     id: 2,

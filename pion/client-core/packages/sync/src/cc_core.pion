@@ -120,6 +120,8 @@ pub struct ClientCore {
   station_contact_due : Array[ContactDue]
   // what a chat's pages that show all of it asked for (cc_chat_pages.pion): the account's
   chat_page_reads : ChatPagesState
+  /// What the frame's events touched since `touched_refresh` last said (`cc_touched_refresh.pion`).
+  frame_touched : FrameTouched
   // the chats' bug reports' replies kept or dismissed changed (cc_chat_subchats.pion)
   mut feedback_touched : Bool
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
@@ -172,7 +174,20 @@ pub struct ClientCore {
   software_batches : Map[String, SoftwareBatch]
   profile_pace : Map[String, PaceHeld]
   profiles_overview : present::ProfilesOverviewMemo
+  /// A chat's agents' attention as last made (`views.ts` `agent`'s computed): by the agent, what it was made of and
+  /// when; the minute alone does not make it again (`cc_topics_chat.pion` `attention_made_at`).
+  attention_made : Map[String, (String, Int64)]
+  /// What was made for a clock and when, kept while its words hold (`present.ts` `made`, `output.ts` `kept`:
+  /// `cc_made.pion`).
+  made : MadeKept
+  /// The chat's agents' attention as the page being made asked it (`cc_chat_attention.pion`).
+  mut attention_asked : Map[String, AttentionAsked]
+  /// How many times each station's chats' rows were told changed (`data.ts` `listed(station, "chats")`, what a view
+  /// reading them is made again by).
+  chat_rows_moved : Map[String, Int64]
   search_stamps : SearchStamps
+  // the minute clock times in words go out fresh by (`store.ts` `setClock`, cc_minute_clock.pion)
+  minute_clock : MinuteClock
   workspace_marks : views::MarksMemo
   profile_pace_reads : Map[String, PaceRead]
   // what each station said of its agents' memory (`memory`, cc_station_memory_doc.pion)
@@ -386,6 +401,8 @@ pub struct ClientCore {
   xshare : XshareAsking
   /// In-memory overview & projection cache + work counters (`overview_fit.pion`).
   pub overview_cache : OverviewCache
+  /// Memoized `chat #opened` sub-chat lists (`cc_chat_opened.pion`, LRU max 16).
+  opened_kept : OpenedKeptState
   /// Cumulative per-part durations in ms (`spent.ts` `timed`, e.g. `"pick.make"`).
   spent_ms : Map[String, Int64]
   /// Optional monotonic clock override for `timed_part` (defaults to `self.rt.now()`).
@@ -490,6 +507,7 @@ pub fn ClientCore::new(
     station_observation_due: [],
     station_contact_due: [],
     chat_page_reads: ChatPagesState::new(),
+    frame_touched: FrameTouched::new(),
     feedback_touched: false,
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
@@ -520,7 +538,12 @@ pub fn ClientCore::new(
     software_batches: Map::new(),
     profile_pace: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
+    attention_made: Map::new(),
+    made: MadeKept::new(),
+    attention_asked: Map::new(),
+    chat_rows_moved: Map::new(),
     search_stamps: SearchStamps::new(),
+    minute_clock: MinuteClock::new(),
     workspace_marks: views::MarksMemo::new(),
     profile_pace_reads: Map::new(),
     link_cards: LinkCards::new(),
@@ -675,6 +698,7 @@ pub fn ClientCore::new(
     vaults_set_up: false,
     xshare: XshareAsking::new(),
     overview_cache: OverviewCache::new(),
+    opened_kept: OpenedKeptState::new(),
     spent_ms: Map::new(),
     spent_clock: None,
   }
@@ -688,6 +712,7 @@ pub fn ClientCore::new(
     sql::SqlResult::Err(_) => ()
   }
   router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    core.minute_clock_made(topic.name)
     core.evaluate_view_topic(id, topic)
   })
   // (what a subscription's value went under, so a `from` held under another is not taken: `store.ts` `#firstFrom`)
@@ -704,6 +729,8 @@ pub fn ClientCore::new(
     core.handle_auth_boundary(ev)
   })
   core.outbox.set_meta_fn(fn(ev : CoreEvent) -> outbox::OutboxMeta {
+    // (what it touched kept, as it is told: `touched_refresh`)
+    core.frame_noted(ev)
     let (exp_ws, st) = core_event_scope(ev)
     let ws = if exp_ws.length() > 0 {
       exp_ws

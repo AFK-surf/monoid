@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "mbt_compat"
 import "pixels"
 import "sf"
 import "signals"
@@ -189,7 +188,7 @@ pub fn mark_offline(core : Core, name : String) -> Unit {
 /// The mark picker (openMarkPick) for `name`, whose mark is `emoji` and `icon` now: `save(emoji, icon)` sets one,
 /// `what` naming it should it fail ("" and "" take it away). What it holds is nodes of the window's tree, made once as it
 /// opens (@sf.panel_nodes).
-pub fn open_mark_pick(core : Core, name : String, emoji : String, icon : String, what : String, save : (String, String, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit) -> Unit {
+pub fn open_mark_pick(core : Core, name : String, emoji : String, icon : String, what : String, save : (String, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> Unit {
   let set = fn(e : String, i : String) {
     if e != emoji || i != icon {
       save(e, i, fn(r) {
@@ -428,7 +427,7 @@ fn mark_grid_node(v : view::View, st : MarkPick, emoji : String, icon : String, 
         }
         let emojis = k.starts_with("e/")
         let mut row = 0
-        { let __mbt_s_448 = utf16::exact_view(k, start=utf16::rev_find(k, "/").unwrap_or(0) + 1); let __mbt_sn_448 = __mbt_s_448.length(); let mut __mbt_sp_448 = 0; while __mbt_sp_448 < __mbt_sn_448 { let (__mbt_ch_448, __mbt_spn_448) = utf16::cursor_step(__mbt_s_448, __mbt_sp_448); __mbt_sp_448 = __mbt_spn_448; let ch = __mbt_ch_448;
+        { let s = utf16::exact_view(k, start=utf16::rev_find(k, "/").unwrap_or(0) + 1); let len = s.length(); let mut pos = 0; while pos < len { let (c, next) = utf16::cursor_step(s, pos); pos = next; let ch = c;
           row = row * 10 + (ch.to_int() - '0'.to_int())
         } }
         let all = signals::untracked(fn() { offered.get() })

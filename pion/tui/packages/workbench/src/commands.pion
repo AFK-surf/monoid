@@ -1,6 +1,6 @@
 import "cellbuf"
 import "input"
-import "mbt_compat"
+import "codec"
 import "parity_manifest"
 import "richtext"
 import "widgets"
@@ -71,13 +71,13 @@ fn Workbench::command_rows(self : Workbench) -> Array[Command] {
 fn Workbench::commands_request(self : Workbench) -> Action {
   let rows = []
   for item in commands() { rows.push(object([("id", str(item.id)), ("label", str(item.label)), ("group", str(item.group))])) }
-  call("commands.find", [("query", str(self.field.text)), ("offered", mbt_compat::MbtJson::Array(rows))])
+  call("commands.find", [("query", str(self.field.text)), ("offered", codec::Json::Array(rows))])
 }
 
 fn Workbench::palette(self : Workbench) -> Array[Action] {
   self.overlay = Overlay::Commands
   self.reset_input("按名称或页面搜索…", false)
-  self.command_result = mbt_compat::MbtJson::Null
+  self.command_result = codec::Json::Null
   [self.commands_request()]
 }
 

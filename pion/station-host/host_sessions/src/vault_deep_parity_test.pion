@@ -249,3 +249,48 @@ test "parity(vault-outcome-outbox): CardOutcomeWorker replays vault denial after
   debug_assert(card_str.contains("edited during handover") && card_str.contains("\"status\":\"denied\""), "applied vault outcome onto latest edit: " + card_str)
   db.close()
 }
+
+test "parity(vault-elsewhere): vault.capture validates id/session/command/under traversal" {
+  let valid_id = "x_01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let cap_req = fn(id : String, sess : String, cmd : String, under : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("method", base_codec::json_str("vault.capture")),
+      ("id", base_codec::json_str(id)),
+      ("session", base_codec::json_str(sess)),
+      ("command", base_codec::json_str(cmd)),
+      ("under", base_codec::json_str(under)),
+    ])
+  }
+  debug_assert(incoming_capture_refusal(cap_req(valid_id, "s1", "printf ok", "")).is_none(), "valid vault.capture accepted")
+  debug_assert(incoming_capture_refusal(cap_req(valid_id, "s1", "printf ok", "logs")).is_none(), "valid subdir vault.capture accepted")
+  debug_assert(incoming_capture_refusal(cap_req("bad", "s1", "printf ok", "")).is_some(), "bad id refused")
+  debug_assert(incoming_capture_refusal(cap_req(valid_id, "", "printf ok", "")).is_some(), "empty session refused")
+  debug_assert(incoming_capture_refusal(cap_req(valid_id, "s1", "   ", "")).is_some(), "empty command refused")
+  let trav = vdp_some(incoming_capture_refusal(cap_req(valid_id, "s1", "printf ok", "../x")), "traversal refused")
+  debug_assert(trav.contains("inside the session's directory"), "capture traversal msg: " + trav)
+  debug_assert(incoming_capture_refusal(cap_req(valid_id, "s1", "printf ok", "/etc")).is_some(), "abs under refused")
+
+  // P1 #2: atomic arbitration between vault.revoke and claim_capture_delivery under `sent` lock.
+  let sent : Mutex[Map[String, Sent]] = Mutex::new(Map::new())
+  let k1 = sent_key("ws1", "peer1", valid_id)
+  let m1 = sent.lock()
+  m1.set(k1, Sent::{ until: Mutex::new(9007199254740991L) })
+  sent.unlock()
+  // Ordering A: revoke wins -> sets until=0 under sent.lock() -> claim_capture_delivery returns false (skips vault.done)
+  let p_rev = sent.lock()
+  match p_rev.get(k1) { Some(s) => revoke(s.until); None => panic("k1 missing") }
+  sent.unlock()
+  debug_assert(!claim_capture_delivery(sent, k1, 1000L), "revoked capture must skip delivery")
+  debug_assert(!sent.lock().contains(k1), "k1 removed after claim")
+  sent.unlock()
+
+  // Ordering B: claim_capture_delivery wins -> removes k2 atomically -> subsequent revoke sees missing entry
+  let k2 = sent_key("ws1", "peer1", "x_01HAAAAAAAAAAAAAAAAAAAAAAA")
+  let m2 = sent.lock()
+  m2.set(k2, Sent::{ until: Mutex::new(9007199254740991L) })
+  sent.unlock()
+  debug_assert(claim_capture_delivery(sent, k2, 1000L), "active capture claims delivery once")
+  debug_assert(!claim_capture_delivery(sent, k2, 1000L), "second claim refused")
+  debug_assert(!sent.lock().contains(k2), "k2 removed atomically so late revoke cannot falsely confirm")
+  sent.unlock()
+}

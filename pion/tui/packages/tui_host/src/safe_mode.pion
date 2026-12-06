@@ -1,5 +1,5 @@
 import "core"
-import "mbt_compat"
+import "codec"
 
 pub enum PairState {
   Waiting
@@ -12,7 +12,7 @@ pub enum PairState {
 }
 
 /// Read the unified safe-mode pairing state from a lock topic value.
-pub fn pair_state(lock : mbt_compat::MbtJson) -> PairState {
+pub fn pair_state(lock : codec::Json) -> PairState {
   guard field(lock, "me") is Some(me) && field(me, "pair") is Some(pair) else { return Inactive }
   match text(pair, "state") {
     "finding" => Waiting
@@ -26,11 +26,11 @@ pub fn pair_state(lock : mbt_compat::MbtJson) -> PairState {
 }
 
 /// Ask trusted devices to show a code. Follow Topic::Lock for updates.
-pub fn begin_pairing(workspace : String, done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn begin_pairing(workspace : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   core::call("lock.pair", params=object([("workspace", str(workspace))]), on_done=done)
 }
 
-pub fn submit_pairing_code(workspace : String, code : String, done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn submit_pairing_code(workspace : String, code : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   if code.length() != 6 {
     done(Err(error("pair_code", "Enter the six-digit code shown on a trusted device.")))
     return
@@ -45,6 +45,6 @@ pub fn submit_pairing_code(workspace : String, code : String, done : (Result[mbt
   core::call("lock.pairCode", params=object([("workspace", str(workspace)), ("code", str(code))]), on_done=done)
 }
 
-pub fn cancel_pairing(workspace : String, done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn cancel_pairing(workspace : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   core::call("lock.pairCancel", params=object([("workspace", str(workspace))]), on_done=done)
 }

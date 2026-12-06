@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -35,7 +35,7 @@ import "view"
 
 ///|
 /// Concise restore/status section shown on a station's 设置 tab when an empty station has restorable offers.
-fn station_copies_node(b : view::View, core : settings::Core, address : String, copies : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn station_copies_node(b : view::View, core : settings::Core, address : String, copies : () -> Option[codec::Json]) -> Unit {
   st_section_node(b, fn() { sf::t("web-pages.stations.copies.section") }, fn(sec) {
     sf::group_node(sec, fn(g) {
       copies_offers_or_line_node(g, core, address, copies)
@@ -45,7 +45,7 @@ fn station_copies_node(b : view::View, core : settings::Core, address : String, 
 
 ///|
 /// Shared status line or restorable offers rows inside a `@sf.group_node`.
-fn copies_offers_or_line_node(g : view::View, core : settings::Core, address : String, copies : () -> Option[mbt_compat::MbtJson], on_restored? : () -> Unit) -> Unit {
+fn copies_offers_or_line_node(g : view::View, core : settings::Core, address : String, copies : () -> Option[codec::Json], on_restored? : () -> Unit) -> Unit {
   let offers = fn() { settings::items(copies(), "offers") }
   g.show(fn() { offers().length() == 0 }, fn(r) { said_row_node(r, fn() { settings::text(copies(), "line") }) }, loc="src/sfpages/station_copies_node.mbt:55:3-55:103@stillfail")
   g.each(offers, fn(x) { settings::text(Some(x), "station") + "/" + settings::text(Some(x), "gen") }, fn(row, x) {
@@ -76,11 +76,11 @@ fn copies_offers_or_line_node(g : view::View, core : settings::Core, address : S
 
 ///|
 /// Extract non-empty selected station IDs from a `backup` object.
-fn copies_selected_ids(backup : Option[mbt_compat::MbtJson]) -> Array[String] {
+fn copies_selected_ids(backup : Option[codec::Json]) -> Array[String] {
   let out : Array[String] = []
   for x in settings::items(backup, "stations") {
     match x {
-      mbt_compat::MbtJson::String(s) if s != "" => out.push(s)
+      codec::Json::String(s) if s != "" => out.push(s)
       _ => ()
     }
   }
@@ -89,7 +89,7 @@ fn copies_selected_ids(backup : Option[mbt_compat::MbtJson]) -> Array[String] {
 
 ///|
 /// Compute the UI mode ("auto" | "manual" | "off") from a `backup` object.
-fn copies_mode_of(backup : Option[mbt_compat::MbtJson], picked_manual : Bool) -> String {
+fn copies_mode_of(backup : Option[codec::Json], picked_manual : Bool) -> String {
   if settings::text(backup, "mode") == "auto" {
     "auto"
   } else if copies_selected_ids(backup).length() > 0 || picked_manual {
@@ -110,9 +110,9 @@ fn copies_mode_of(backup : Option[mbt_compat::MbtJson], picked_manual : Bool) ->
 
 ///|
 /// The upload limit a station's `backup` says (None from a station before backups were paced: nothing to set).
-fn copies_upload_of(backup : Option[mbt_compat::MbtJson]) -> Option[Double] {
+fn copies_upload_of(backup : Option[codec::Json]) -> Option[Double] {
   match settings::field(backup, "uploadMbps") {
-    Some(mbt_compat::MbtJson::Number(n, _)) if n >= 0.0 => Some(n)
+    Some(codec::Json::Number(n, _)) if n >= 0.0 => Some(n)
     _ => Option::None
   }
 }
@@ -172,7 +172,7 @@ fn copies_upload_chosen(key : String, cur : Double) -> Option[Double] {
 
 ///|
 /// Format the note lines for an R2 / S3 target row (bucket + status, key fingerprint).
-fn copies_s3_note(sv : Option[mbt_compat::MbtJson]) -> String {
+fn copies_s3_note(sv : Option[codec::Json]) -> String {
   let bucket = settings::text(sv, "bucket")
   let status = settings::text(sv, "statusLine")
   let fp = settings::text(sv, "keyFingerprint")
@@ -199,7 +199,7 @@ fn copies_s3_note(sv : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Format the note lines for an R2 / S3 target row on the workspace Backup page (bucket, station coverage, key fingerprint).
-fn copies_s3_workspace_note(sv : Option[mbt_compat::MbtJson], count : Int, total : Int, holder_names : Array[String]) -> String {
+fn copies_s3_workspace_note(sv : Option[codec::Json], count : Int, total : Int, holder_names : Array[String]) -> String {
   let lines : Array[String] = []
   let bucket = settings::text(sv, "bucket")
   if bucket != "" {
@@ -223,7 +223,7 @@ fn copies_s3_workspace_note(sv : Option[mbt_compat::MbtJson], count : Int, total
 
 ///|
 /// Stable deduplication key for an R2 / S3 target entry across stations.
-fn copies_s3_key(item : mbt_compat::MbtJson) -> String {
+fn copies_s3_key(item : codec::Json) -> String {
   let id = settings::text(Some(item), "id")
   if id != "" {
     id
@@ -236,7 +236,7 @@ fn copies_s3_key(item : mbt_compat::MbtJson) -> String {
 /// Generate a shared client-side S3 target id matching `/^[a-z0-9_-]{1,32}$/` that does not collide with any
 /// existing target id across online stations (and varies across re-adds via wall clock + nonce), so multi-station
 /// adds with a user-supplied encryptionKey share one id without colliding with deleted targets on offline stations.
-fn copies_s3_new_id(entry : mbt_compat::MbtJson, existing_ids : Array[String], nonce : String) -> String {
+fn copies_s3_new_id(entry : codec::Json, existing_ids : Array[String], nonce : String) -> String {
   let hex = "0123456789abcdef"
   let seed = settings::text(Some(entry), "name") +
   "|" +
@@ -248,7 +248,7 @@ fn copies_s3_new_id(entry : mbt_compat::MbtJson, existing_ids : Array[String], n
   "|" +
   nonce
   let mut h : UInt = 2166136261U
-  { let __mbt_s_247 = seed; let __mbt_sn_247 = __mbt_s_247.length(); let mut __mbt_sp_247 = 0; while __mbt_sp_247 < __mbt_sn_247 { let (__mbt_ch_247, __mbt_spn_247) = utf16::cursor_step(__mbt_s_247, __mbt_sp_247); __mbt_sp_247 = __mbt_spn_247; let ch = __mbt_ch_247;
+  { let s = seed; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     h = (h ^ utf16::char_to_uint(ch)) * 16777619U
   } }
   for let mut attempt = 0; attempt < 256; attempt = attempt + 1 {
@@ -273,9 +273,9 @@ fn copies_s3_new_id(entry : mbt_compat::MbtJson, existing_ids : Array[String], n
 /// modal for multi-station policy changes) followed by the workspace `R2 / S3 对象存储` cloud backup section.
 pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let read = fn() { settings::stations_of(core, here()).value }
-  let stations_list = fn() -> Array[mbt_compat::MbtJson] {
+  let stations_list = fn() -> Array[codec::Json] {
     match read() {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
   }
@@ -283,16 +283,16 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let r = role_of(core, here())
     r == "owner" || r == "admin"
   }
-  let station_copies = fn(address : String) -> Option[mbt_compat::MbtJson] { settings::station_part(core, here(), address, "copies") }
-  let online_targets = fn() -> Array[(String, String, String, Option[mbt_compat::MbtJson])] {
-    let out : Array[(String, String, String, Option[mbt_compat::MbtJson])] = []
+  let station_copies = fn(address : String) -> Option[codec::Json] { settings::station_part(core, here(), address, "copies") }
+  let online_targets = fn() -> Array[(String, String, String, Option[codec::Json])] {
+    let out : Array[(String, String, String, Option[codec::Json])] = []
     for s in stations_list() {
       if settings::flag(Some(s), "online") {
         let addr = settings::text(Some(s), "station")
         let id = settings::text(Some(s), "id")
         let name = settings::text(Some(s), "name")
         match settings::field(station_copies(addr), "backup") {
-          bk if (match bk { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => out.push((addr, if id != "" { id } else { addr }, if name != "" { name } else { addr }, bk))
+          bk if (match bk { Some(codec::Json::Object(_)) => true, _ => false }) => out.push((addr, if id != "" { id } else { addr }, if name != "" { name } else { addr }, bk))
           _ => ()
         }
       }
@@ -309,8 +309,8 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     }
     false
   }
-  let unified_s3_items = fn() -> Array[(mbt_compat::MbtJson, Int, String, Array[String])] {
-    let out : Array[(mbt_compat::MbtJson, Int, String, Array[String])] = []
+  let unified_s3_items = fn() -> Array[(codec::Json, Int, String, Array[String])] {
+    let out : Array[(codec::Json, Int, String, Array[String])] = []
     let idx_by_key : collections::OrderedMap[String, Int] = collections::ordered_map_new()
     for t in online_targets() {
       let seen_here : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -335,7 +335,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     }
     out
   }
-  let apply_fields = fn(targets : Array[(String, String, String, Option[mbt_compat::MbtJson])], build_params : (String, String, Option[mbt_compat::MbtJson]) -> Array[(String, mbt_compat::MbtJson)]) -> Unit {
+  let apply_fields = fn(targets : Array[(String, String, String, Option[codec::Json])], build_params : (String, String, Option[codec::Json]) -> Array[(String, codec::Json)]) -> Unit {
     if targets.is_empty() || applying.untracked() {
       return
     }
@@ -346,10 +346,10 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let ok_count = signals::ref_new(0)
     let fail_count = signals::ref_new(0)
     let first_err = signals::ref_new("")
-    let __mbt_cap_1_applying = applying; let __mbt_cap_1_build_params = build_params; let __mbt_cap_1_core = core; let __mbt_cap_1_fail_count = fail_count; let __mbt_cap_1_first_err = first_err; let __mbt_cap_1_ok_count = ok_count; let __mbt_cap_1_skipped = skipped; let __mbt_cap_1_targets = targets; ()
-    __mbt_local_backup_node_run_step_1(__mbt_cap_1_applying, __mbt_cap_1_build_params, __mbt_cap_1_core, __mbt_cap_1_fail_count, __mbt_cap_1_first_err, __mbt_cap_1_ok_count, __mbt_cap_1_skipped, __mbt_cap_1_targets, 0)
+    let skipped_ = skipped; let targets_ = targets; ()
+    backup_node_run_step(applying, build_params, core, fail_count, first_err, ok_count, skipped_, targets_, 0)
   }
-  let apply_s3_upsert = fn(entry : mbt_compat::MbtJson, is_edit : Bool, edit_key : String, shut : () -> Unit) -> Unit {
+  let apply_s3_upsert = fn(entry : codec::Json, is_edit : Bool, edit_key : String, shut : () -> Unit) -> Unit {
     let all_targets = signals::untracked(online_targets)
     let has_creds = settings::text(Some(entry), "accessKeyId") != "" && settings::text(Some(entry), "secretAccessKey") != ""
     let has_enc_key = settings::text(Some(entry), "encryptionKey") != ""
@@ -369,7 +369,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let skipped = if total > all_targets.length() { total - all_targets.length() } else { 0 }
     applying.set(true)
     let initial_wire = copies_s3_draft_wire(entry)
-    let wire_entry : signals::Ref[mbt_compat::MbtJson] = signals::ref_new(if !is_edit && settings::text(Some(initial_wire), "id") == "" {
+    let wire_entry : signals::Ref[codec::Json] = signals::ref_new(if !is_edit && settings::text(Some(initial_wire), "id") == "" {
       let existing_ids : Array[String] = []
       for t in all_targets {
         for it in settings::items(t.3, "s3") {
@@ -387,11 +387,11 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
       settings::text(Some(entry), "accessKeyId")
       let shared_id = copies_s3_new_id(entry, existing_ids, nonce)
       match initial_wire {
-        mbt_compat::MbtJson::Object(fields) => {
-          let copy : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+        codec::Json::Object(fields) => {
+          let copy : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
           fields.each(fn(fk, fv) { copy.set(fk, fv) })
           copy.set("id", settings::str(shared_id))
-          mbt_compat::MbtJson::Object(copy)
+          codec::Json::Object(copy)
         }
         _ => initial_wire
       }
@@ -403,8 +403,8 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let ok_count = signals::ref_new(0)
     let fail_count = signals::ref_new(0)
     let first_err = signals::ref_new("")
-    let __mbt_cap_2_applying = applying; let __mbt_cap_2_core = core; let __mbt_cap_2_edit_key = edit_key; let __mbt_cap_2_fail_count = fail_count; let __mbt_cap_2_first_err = first_err; let __mbt_cap_2_generated_captured = generated_captured; let __mbt_cap_2_generated_pairs = generated_pairs; let __mbt_cap_2_is_edit = is_edit; let __mbt_cap_2_ok_count = ok_count; let __mbt_cap_2_skipped = skipped; let __mbt_cap_2_targets = targets; let __mbt_cap_2_wire_entry = wire_entry; ()
-    __mbt_local_backup_node_run_step_2(__mbt_cap_2_applying, __mbt_cap_2_core, __mbt_cap_2_edit_key, __mbt_cap_2_fail_count, __mbt_cap_2_first_err, __mbt_cap_2_generated_captured, __mbt_cap_2_generated_pairs, __mbt_cap_2_is_edit, __mbt_cap_2_ok_count, __mbt_cap_2_skipped, __mbt_cap_2_targets, __mbt_cap_2_wire_entry, 0)
+    let applying_ = applying; let core_ = core; let edit_key_ = edit_key; let fail_count_ = fail_count; let first_err_ = first_err; let generated_captured_ = generated_captured; let generated_pairs_ = generated_pairs; let is_edit_ = is_edit; let ok_count_ = ok_count; let skipped_ = skipped; let targets_ = targets; let wire_entry_ = wire_entry; ()
+    backup_node_run_step_2(applying_, core_, edit_key_, fail_count_, first_err_, generated_captured_, generated_pairs_, is_edit_, ok_count_, skipped_, targets_, wire_entry_, 0)
   }
   let open_batch_dialog = fn() {
     let snap = signals::untracked(online_targets)
@@ -459,7 +459,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
               let sid = if id_raw != "" { id_raw } else { addr }
               let declined = fn() {
                 match settings::field(station_copies(addr), "backup") {
-                  bk if (match bk { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => !settings::flag(bk, "acceptOthers")
+                  bk if (match bk { Some(codec::Json::Object(_)) => true, _ => false }) => !settings::flag(bk, "acceptOthers")
                   _ => false
                 }
               }
@@ -509,27 +509,27 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
         let targets = signals::untracked(online_targets)
         shut()
         apply_fields(targets, fn(addr, self_id, _) {
-          let params : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(addr))]
+          let params : Array[(String, codec::Json)] = [("station", settings::str(addr))]
           match m {
             "auto" => params.push(("mode", settings::str("auto")))
             "off" => {
               params.push(("mode", settings::str("manual")))
-              params.push(("stations", mbt_compat::MbtJson::Array([])))
+              params.push(("stations", codec::Json::Array([])))
             }
             "manual" => {
               let filtered = collections::arr_filter(peers, fn(id) { id != self_id && id != addr })
               params.push(("mode", settings::str("manual")))
-              params.push(("stations", mbt_compat::MbtJson::Array(collections::arr_map(filtered, settings::str))))
+              params.push(("stations", codec::Json::Array(collections::arr_map(filtered, settings::str))))
             }
             _ => ()
           }
           match up_val {
-            Some(n) => params.push(("uploadMbps", mbt_compat::MbtJson::Number(n, Option::None)))
+            Some(n) => params.push(("uploadMbps", codec::Json::Number(n, Option::None)))
             Option::None => ()
           }
           match acc {
-            "on" => params.push(("acceptOthers", mbt_compat::MbtJson::True))
-            "off" => params.push(("acceptOthers", mbt_compat::MbtJson::False))
+            "on" => params.push(("acceptOthers", codec::Json::True))
+            "off" => params.push(("acceptOthers", codec::Json::False))
             _ => ()
           }
           params
@@ -552,9 +552,9 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
             sf::waiting_node(p, fn(s) {
               backup_rows_node(s, core.quiet(), stint, fn() {
                 collections::arr_mapi([5, 3], fn(i, n) {
-                  mbt_compat::MbtJson::Object(({ let __mbt_pairs_784_40 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("sample/" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n))), ("online", mbt_compat::MbtJson::True), ("overview", mbt_compat::MbtJson::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(__mbt_pairs_784_40) }))
+                  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(pairs) }))
                 })
-              }, fn(_) { Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_792_49 : Array[(String, mbt_compat::MbtJson)] = [("line", mbt_compat::MbtJson::String(sf::sample_words(12))), ("level", mbt_compat::MbtJson::String("ok")), ("offers", mbt_compat::MbtJson::Array([]))]; collections::ordered_map_from_array(__mbt_pairs_792_49) }))) })
+              }, fn(_) { Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("line", codec::Json::String(sf::sample_words(12))), ("level", codec::Json::String("ok")), ("offers", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) }))) })
             }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.readingStations"), failing: [] } }, loc="src/sfpages/station_copies_node.mbt:775:17-796:18@stillfail")
           } else {
             backup_rows_node(p, core, stint, stations_list, station_copies)
@@ -609,13 +609,13 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                           collections::arr_iter(settings::items(t.3, "s3")).any(fn(it) { copies_s3_key(it) == item_key })
                         })
                         apply_fields(targets, fn(addr, _, bk) {
-                          let kept : Array[mbt_compat::MbtJson] = []
+                          let kept : Array[codec::Json] = []
                           for it in settings::items(bk, "s3") {
                             if copies_s3_key(it) != item_key {
                               kept.push(copies_s3_wire_item(Some(it)))
                             }
                           }
-                          [("station", settings::str(addr)), ("s3", mbt_compat::MbtJson::Array(kept))]
+                          [("station", settings::str(addr)), ("s3", codec::Json::Array(kept))]
                         })
                       }, danger=true, facts=[(sf::t("common.confirmFact.backupTarget"), sname)])
                     }, tone=.Ghost, disabled=controls_disabled, loc="src/sfpages/station_copies_node.mbt:866:23-889:65@stillfail")
@@ -633,7 +633,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
 
 ///|
 /// Each station's backup summary row on the 备份 page, opening `Route::StationBackup(address)`.
-fn backup_rows_node(v : view::View, core : settings::Core, stint : () -> Int, stations : () -> Array[mbt_compat::MbtJson], copies_of : (String) -> Option[mbt_compat::MbtJson]) -> Unit {
+fn backup_rows_node(v : view::View, core : settings::Core, stint : () -> Int, stations : () -> Array[codec::Json], copies_of : (String) -> Option[codec::Json]) -> Unit {
   sf::group_node(v, fn(g) {
     g.each(stations, fn(s) { settings::text(Some(s), "station") }, fn(row, s) {
       let address = settings::text(Some(s.untracked()), "station")
@@ -644,7 +644,7 @@ fn backup_rows_node(v : view::View, core : settings::Core, stint : () -> Int, st
 
 ///|
 /// A station's row on the 备份 page: online dot + mark + name, current backup settings summary + status from `stationPart` `"copies"`.
-fn backup_row_node(v : view::View, core : settings::Core, stint : () -> Int, s : () -> Option[mbt_compat::MbtJson], copies : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn backup_row_node(v : view::View, core : settings::Core, stint : () -> Int, s : () -> Option[codec::Json], copies : () -> Option[codec::Json]) -> Unit {
   let view = fn() { if settings::flag(s(), "online") { copies() } else { None } }
   let settings_line = fn() { settings::text(settings::field(view(), "backup"), "settingsSummary") }
   let status_line = fn() {
@@ -652,7 +652,7 @@ fn backup_row_node(v : view::View, core : settings::Core, stint : () -> Int, s :
       sf::t("web-pages.automaticDecisions.offline")
     } else {
       match view() {
-        c if (match c { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => {
+        c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => {
           let offers = settings::items(c, "offers")
           if offers.length() > 0 {
             sf::t("web-pages.backup.stations.restoreOffer", args=[("line", settings::text(Some(offers[0]), "line"))])
@@ -667,7 +667,7 @@ fn backup_row_node(v : view::View, core : settings::Core, stint : () -> Int, s :
   }
   let bad = fn() {
     match view() {
-      c if (match c { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => settings::items(c, "offers").is_empty() && settings::text(c, "level") == "red"
+      c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => settings::items(c, "offers").is_empty() && settings::text(c, "level") == "red"
       _ => false
     }
   }
@@ -741,7 +741,7 @@ fn copies_format_time(at_ms : Double) -> String {
 
 ///|
 /// Format the detail subtitle for one `copies.history` record.
-fn copies_history_detail(rv : Option[mbt_compat::MbtJson]) -> String {
+fn copies_history_detail(rv : Option[codec::Json]) -> String {
   let kind = settings::text(rv, "kind")
   let ok = settings::text(rv, "status") == "ok"
   let target_kind = if settings::text(rv, "targetKind") == "s3" {
@@ -797,7 +797,7 @@ fn copies_history_detail(rv : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// A keeper's name, or the start of its id where the station did not say it.
-fn copies_keeper_name(kv : Option[mbt_compat::MbtJson]) -> String {
+fn copies_keeper_name(kv : Option[codec::Json]) -> String {
   match settings::text(kv, "name") {
     "" => {
       let id = settings::text(kv, "station")
@@ -811,9 +811,9 @@ fn copies_keeper_name(kv : Option[mbt_compat::MbtJson]) -> String {
 /// The history newest first with each run of syncs that went well to one place said once, by its newest: a place
 /// brought level at every pass otherwise fills the page with the same row (a station from before the station says so
 /// itself, replica/copies.ts `#record`).
-fn copies_history_runs(records : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn copies_history_runs(records : Array[codec::Json]) -> Array[codec::Json] {
   let last_ok : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let out : Array[mbt_compat::MbtJson] = []
+  let out : Array[codec::Json] = []
   for r in records {
     let rv = Some(r)
     let ok_sync = settings::text(rv, "kind") != "restore" && settings::text(rv, "status") == "ok"
@@ -835,7 +835,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
   let online = fn() { settings::flag(s(), "online") }
   let copies = fn() { if online() { settings::field(settings::field(s(), "overview"), "copies") } else { None } }
   let backup = fn() { settings::field(copies(), "backup") }
-  let has_backup = fn() { backup() is Some(mbt_compat::MbtJson::Object(_)) }
+  let has_backup = fn() { backup() is Some(codec::Json::Object(_)) }
   let manager = fn() {
     let r = role_of(core, here())
     r == "owner" || r == "admin"
@@ -849,7 +849,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
   }
   let picked_manual = signals::signal(false)
   let history_loading : signals::Signal[Bool] = signals::signal(false)
-  let history_records : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+  let history_records : signals::Signal[Array[codec::Json]] = signals::signal([])
   let history_error : signals::Signal[String] = signals::signal("")
   let history_loaded : signals::Signal[Bool] = signals::signal(false)
   let load_seq = signals::ref_new(0)
@@ -863,7 +863,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
     history_error.set("")
     (core.call)(
       "copies.history",
-      settings::obj([("station", settings::str(station)), ("limit", mbt_compat::MbtJson::Number(30.0, Option::None))]),
+      settings::obj([("station", settings::str(station)), ("limit", codec::Json::Number(30.0, Option::None))]),
       fn(r) {
         if load_seq.v != seq {
           return
@@ -916,14 +916,14 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
       "status" =>
       st_section_node(b, fn() { sf::t("web-pages.backup.station.status") }, fn(sec) {
         sf::group_node(sec, fn(g) {
-          g.pick(fn() { online() && copies() is Some(mbt_compat::MbtJson::Object(_)) }, fn(r, has_view) {
+          g.pick(fn() { online() && copies() is Some(codec::Json::Object(_)) }, fn(r, has_view) {
             if has_view {
               copies_offers_or_line_node(r, core, station, copies, on_restored=load_history)
             } else {
               said_row_node(r, fn() {
                 if !online() {
                   sf::t("web-pages.automaticDecisions.offline")
-                } else if !(settings::field(s(), "overview") is Some(mbt_compat::MbtJson::Object(_))) {
+                } else if !(settings::field(s(), "overview") is Some(codec::Json::Object(_))) {
                   sf::t("common.connecting")
                 } else {
                   sf::t("web-pages.backup.stations.upgrade")
@@ -1002,7 +1002,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                 }
                 "off" => {
                   picked_manual.set(false)
-                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", mbt_compat::MbtJson::Array([]))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", codec::Json::Array([]))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
                 }
                 _ => {
                   picked_manual.set(true)
@@ -1018,7 +1018,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                       None => []
                     }
                   }
-                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", mbt_compat::MbtJson::Array(collections::arr_map(next, settings::str)))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", codec::Json::Array(collections::arr_map(next, settings::str)))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
                 }
               }
             }, label=fn() { sf::t("web-pages.stations.copies.modeLabel") }, disabled=saving, whole=true, loc="src/sfpages/station_copies_node.mbt:1310:17-1376:18@stillfail")
@@ -1037,7 +1037,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                   next.push(pid)
                 }
                 picked_manual.set(true)
-                settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", mbt_compat::MbtJson::Array(collections::arr_map(next, settings::str)))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+                settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", codec::Json::Array(collections::arr_map(next, settings::str)))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
               }, note=fn() {
                 if !settings::flag(pv(), "acceptOthers") {
                   sf::t("web-pages.stations.copies.peerDeclined")
@@ -1050,7 +1050,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
             }, loc="src/sfpages/station_copies_node.mbt:1383:15-1422:17@stillfail")
           }, loc="src/sfpages/station_copies_node.mbt:1379:13-1423:15@stillfail")
           sf::switch_row_node(g, fn() { sf::t("web-pages.stations.copies.acceptOthers") }, fn() { settings::flag(backup(), "acceptOthers") }, fn(now) {
-            settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("acceptOthers", (if now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+            settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("acceptOthers", (if now { codec::Json::True } else { codec::Json::False }))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
           }, note=fn() { sf::t("web-pages.stations.copies.acceptOthersNote") }, busy=saving, loc="src/sfpages/station_copies_node.mbt:1424:13-1440:14@stillfail")
           g.show(fn() { copies_upload_of(backup()) is Some(_) }, fn(u) {
             let cur = fn() {
@@ -1063,7 +1063,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
               sf::select_node(c, fn() { copies_upload_key(cur()) }, fn() { copies_upload_choices(cur()) }, fn(chosen) {
                 match copies_upload_chosen(chosen, signals::untracked(cur)) {
                   Some(n) =>
-                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("uploadMbps", mbt_compat::MbtJson::Number(n, Option::None))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("uploadMbps", codec::Json::Number(n, Option::None))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
                   Option::None => ()
                 }
               }, label=fn() { sf::t("web-pages.stations.copies.uploadLabel") }, disabled=saving, whole=true, loc="src/sfpages/station_copies_node.mbt:1454:19-1475:20@stillfail")
@@ -1096,13 +1096,13 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                   sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Delete") }, fn() {
                     let sname = signals::untracked(fn() { settings::text(sv(), "name") })
                     sf::confirm(sf::t("web-pages.stations.copies.s3DeleteTitle"), sf::t("web-pages.stations.copies.s3DeleteBody"), sf::t("web-pages.stations.copies.s3Delete"), facts=[(sf::t("common.confirmFact.backupTarget"), sname)], fn() {
-                      let kept : Array[mbt_compat::MbtJson] = []
+                      let kept : Array[codec::Json] = []
                       for item in settings::items(signals::untracked(backup), "s3") {
                         if settings::text(Some(item), "id") != sid {
                           kept.push(copies_s3_wire_item(Some(item)))
                         }
                       }
-                      settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("s3", mbt_compat::MbtJson::Array(kept))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+                      settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("s3", codec::Json::Array(kept))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
                     }, danger=true)
                   }, tone=.Ghost, disabled=saving, loc="src/sfpages/station_copies_node.mbt:1513:23-1538:54@stillfail")
                   |> ignore
@@ -1119,15 +1119,15 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
 
 ///|
 /// Existing S3 target encoded back for `copies.setSettings` (omitting secrets so the station keeps them).
-fn copies_s3_wire_item(item : Option[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  settings::obj([("id", settings::str(settings::text(item, "id"))), ("name", settings::str(settings::text(item, "name"))), ("endpoint", settings::str(settings::text(item, "endpoint"))), ("region", settings::str(settings::text(item, "region"))), ("bucket", settings::str(settings::text(item, "bucket"))), ("prefix", settings::str(settings::text(item, "prefix"))), ("forcePathStyle", (if settings::flag(item, "forcePathStyle") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("includeTranscripts", (if settings::flag(item, "includeTranscripts") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+fn copies_s3_wire_item(item : Option[codec::Json]) -> codec::Json {
+  settings::obj([("id", settings::str(settings::text(item, "id"))), ("name", settings::str(settings::text(item, "name"))), ("endpoint", settings::str(settings::text(item, "endpoint"))), ("region", settings::str(settings::text(item, "region"))), ("bucket", settings::str(settings::text(item, "bucket"))), ("prefix", settings::str(settings::text(item, "prefix"))), ("forcePathStyle", (if settings::flag(item, "forcePathStyle") { codec::Json::True } else { codec::Json::False })), ("includeTranscripts", (if settings::flag(item, "includeTranscripts") { codec::Json::True } else { codec::Json::False }))])
 }
 
 ///|
 /// Unified-draft S3 target encoded for `copies.setSettings`, keeping any entered secrets for batch apply.
-fn copies_s3_draft_wire(item : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+fn copies_s3_draft_wire(item : codec::Json) -> codec::Json {
   let v = Some(item)
-  let out : Array[(String, mbt_compat::MbtJson)] = [("name", settings::str(settings::text(v, "name"))), ("endpoint", settings::str(settings::text(v, "endpoint"))), ("region", settings::str(if settings::text(v, "region") != "" { settings::text(v, "region") } else { "auto" })), ("bucket", settings::str(settings::text(v, "bucket"))), ("prefix", settings::str(settings::text(v, "prefix"))), ("forcePathStyle", (if settings::flag(v, "forcePathStyle") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("includeTranscripts", (if settings::flag(v, "includeTranscripts") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]
+  let out : Array[(String, codec::Json)] = [("name", settings::str(settings::text(v, "name"))), ("endpoint", settings::str(settings::text(v, "endpoint"))), ("region", settings::str(if settings::text(v, "region") != "" { settings::text(v, "region") } else { "auto" })), ("bucket", settings::str(settings::text(v, "bucket"))), ("prefix", settings::str(settings::text(v, "prefix"))), ("forcePathStyle", (if settings::flag(v, "forcePathStyle") { codec::Json::True } else { codec::Json::False })), ("includeTranscripts", (if settings::flag(v, "includeTranscripts") { codec::Json::True } else { codec::Json::False }))]
   let id = settings::text(v, "id")
   if id != "" && !id.starts_with("s3-draft-") {
     out.push(("id", settings::str(id)))
@@ -1151,11 +1151,11 @@ fn copies_s3_draft_wire(item : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
 /// Dialog/sheet to add or edit an R2/S3 backup target, with connection test and one-time generated key display.
 /// When `on_save` is provided (workspace-wide draft mode), saving passes the built target entry to `on_save`
 /// instead of immediately calling `copies.setSettings` on a single station.
-pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : Option[mbt_compat::MbtJson], editing : Option[mbt_compat::MbtJson], on_save? : Option[(mbt_compat::MbtJson, () -> Unit) -> Unit], on_saved? : Option[() -> Unit]) -> Unit {
-  let on_save = match on_save { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let on_saved = match on_saved { Some(__mbt_v) => __mbt_v, None => Option::None }
+pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : Option[codec::Json], editing : Option[codec::Json], on_save? : Option[(codec::Json, () -> Unit) -> Unit], on_saved? : Option[() -> Unit]) -> Unit {
+  let on_save = match on_save { Some(x) => x, None => Option::None }
+  let on_saved = match on_saved { Some(x) => x, None => Option::None }
 
-  let is_edit = editing is Some(mbt_compat::MbtJson::Object(_))
+  let is_edit = editing is Some(codec::Json::Object(_))
   let edit_id = settings::text(editing, "id")
   let f_name = ui::Field::new(text=if is_edit { settings::text(editing, "name") } else { "" })
   let f_endpoint = ui::Field::new(text=if is_edit { settings::text(editing, "endpoint") } else { "" })
@@ -1257,7 +1257,7 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
       }
       testing.set(true)
       test_res.set(Option::None)
-      let p : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(address)), ("endpoint", settings::str(f_endpoint.text().trim())), ("region", settings::str(f_region.text().trim())), ("bucket", settings::str(f_bucket.text().trim())), ("prefix", settings::str(f_prefix.text().trim())), ("forcePathStyle", mbt_compat::MbtJson::True)]
+      let p : Array[(String, codec::Json)] = [("station", settings::str(address)), ("endpoint", settings::str(f_endpoint.text().trim())), ("region", settings::str(f_region.text().trim())), ("bucket", settings::str(f_bucket.text().trim())), ("prefix", settings::str(f_prefix.text().trim())), ("forcePathStyle", codec::Json::True)]
       if is_edit && edit_id != "" && !edit_id.starts_with("s3-draft-") {
         p.push(("id", settings::str(edit_id)))
       }
@@ -1293,7 +1293,7 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
       let name_val = f_name.text().trim()
       let bucket_val = f_bucket.text().trim()
       let region_val = f_region.text().trim()
-      let entry : Array[(String, mbt_compat::MbtJson)] = [("name", settings::str(if name_val != "" { name_val } else { bucket_val })), ("endpoint", settings::str(f_endpoint.text().trim())), ("region", settings::str(if region_val != "" { region_val } else { "auto" })), ("bucket", settings::str(bucket_val)), ("prefix", settings::str(f_prefix.text().trim())), ("forcePathStyle", mbt_compat::MbtJson::True), ("includeTranscripts", mbt_compat::MbtJson::True)]
+      let entry : Array[(String, codec::Json)] = [("name", settings::str(if name_val != "" { name_val } else { bucket_val })), ("endpoint", settings::str(f_endpoint.text().trim())), ("region", settings::str(if region_val != "" { region_val } else { "auto" })), ("bucket", settings::str(bucket_val)), ("prefix", settings::str(f_prefix.text().trim())), ("forcePathStyle", codec::Json::True), ("includeTranscripts", codec::Json::True)]
       if is_edit && edit_id != "" {
         entry.push(("id", settings::str(edit_id)))
       }
@@ -1322,7 +1322,7 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
           cb(settings::obj(entry), shut)
         }
         Option::None => {
-          let next_s3 : Array[mbt_compat::MbtJson] = []
+          let next_s3 : Array[codec::Json] = []
           let mut replaced = false
           for item in settings::items(backup, "s3") {
             if is_edit && settings::text(Some(item), "id") == edit_id {
@@ -1335,14 +1335,14 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
           if !replaced {
             next_s3.push(settings::obj(entry))
           }
-          settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(address)), ("s3", mbt_compat::MbtJson::Array(next_s3))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(res) {
+          settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(address)), ("s3", codec::Json::Array(next_s3))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(res) {
             shut()
             match on_saved {
               Some(cb) => cb()
               Option::None => ()
             }
             match settings::field(Some(res), "generatedKeys") {
-              Some(mbt_compat::MbtJson::Object(m)) if m.length() > 0 => {
+              Some(codec::Json::Object(m)) if m.length() > 0 => {
                 let pairs : Array[(String, String)] = []
                 m.each(fn(k, val_) {
                   match val_ {
@@ -1389,10 +1389,10 @@ fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, Stri
 ///|
 /// 恢复到这台 asked first: what it restores and that the station must stay without chats until it restarts; then
 /// `copies.restore` of `copy` (CopyOffer), passing `fromS3` for S3/R2 offers or `fromStation` for peer station offers.
-pub fn copies_restore_confirm(core : settings::Core, address : String, copy : Option[mbt_compat::MbtJson], on_restored? : () -> Unit) -> Unit {
+pub fn copies_restore_confirm(core : settings::Core, address : String, copy : Option[codec::Json], on_restored? : () -> Unit) -> Unit {
   sf::confirm(sf::t("web-pages.stations.copies.restoreTitle"), sf::t("web-pages.stations.copies.restoreBody"), sf::t("web-pages.stations.copies.restore"), facts=[(sf::t("common.confirmFact.backupSource"), settings::text(copy, "name"))], fn() {
     let from_s3 = settings::text(copy, "fromS3")
-    let params : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(address)), ("origin", settings::str(settings::text(copy, "station"))), ("gen", settings::str(settings::text(copy, "gen")))]
+    let params : Array[(String, codec::Json)] = [("station", settings::str(address)), ("origin", settings::str(settings::text(copy, "station"))), ("gen", settings::str(settings::text(copy, "gen")))]
     if from_s3 != "" {
       params.push(("fromS3", settings::str(from_s3)))
     } else {
@@ -1406,97 +1406,97 @@ pub fn copies_restore_confirm(core : settings::Core, address : String, copy : Op
     })
   })
 }
-fn __mbt_local_backup_node_run_step_1(__mbt_cap_1_applying : signals::Signal[Bool], __mbt_cap_1_build_params : (String, String, Option[mbt_compat::MbtJson]) -> Array[(String, mbt_compat::MbtJson)], __mbt_cap_1_core : settings::Core, __mbt_cap_1_fail_count : signals::Ref[Int], __mbt_cap_1_first_err : signals::Ref[String], __mbt_cap_1_ok_count : signals::Ref[Int], __mbt_cap_1_skipped : Int, __mbt_cap_1_targets : Array[(String, String, String, Option[mbt_compat::MbtJson])], idx : Int) -> Unit {
-  if idx >= __mbt_cap_1_targets.length() {
-    __mbt_cap_1_applying.set(false)
-    if __mbt_cap_1_fail_count.v > 0 {
-      (__mbt_cap_1_core.say)(
-        sf::t("web-pages.backup.unified.failed", args=[("n", __mbt_cap_1_fail_count.v.to_string()), ("error", __mbt_cap_1_first_err.v)]),
+fn backup_node_run_step(applying : signals::Signal[Bool], build_params : (String, String, Option[codec::Json]) -> Array[(String, codec::Json)], core : settings::Core, fail_count : signals::Ref[Int], first_err : signals::Ref[String], ok_count : signals::Ref[Int], skipped : Int, targets : Array[(String, String, String, Option[codec::Json])], idx : Int) -> Unit {
+  if idx >= targets.length() {
+    applying.set(false)
+    if fail_count.v > 0 {
+      (core.say)(
+        sf::t("web-pages.backup.unified.failed", args=[("n", fail_count.v.to_string()), ("error", first_err.v)]),
       )
-    } else if __mbt_cap_1_skipped > 0 {
-      (__mbt_cap_1_core.say)(
-        sf::t("web-pages.backup.unified.appliedPartial", args=[("ok", __mbt_cap_1_ok_count.v.to_string()), ("skipped", __mbt_cap_1_skipped.to_string())]),
+    } else if skipped > 0 {
+      (core.say)(
+        sf::t("web-pages.backup.unified.appliedPartial", args=[("ok", ok_count.v.to_string()), ("skipped", skipped.to_string())]),
       )
     } else {
-      (__mbt_cap_1_core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", __mbt_cap_1_ok_count.v.to_string())]))
+      (core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", ok_count.v.to_string())]))
     }
     return
   }
-  let (addr, self_id, _, bk) = __mbt_cap_1_targets[idx]
-  let params = __mbt_cap_1_build_params(addr, self_id, bk)
-  (__mbt_cap_1_core.call)("copies.setSettings", settings::obj(params), fn(r) {
+  let (addr, self_id, _, bk) = targets[idx]
+  let params = build_params(addr, self_id, bk)
+  (core.call)("copies.setSettings", settings::obj(params), fn(r) {
     match r {
-      Ok(_) => __mbt_cap_1_ok_count.v = __mbt_cap_1_ok_count.v + 1
+      Ok(_) => ok_count.v = ok_count.v + 1
       Err(e) => {
-        __mbt_cap_1_fail_count.v = __mbt_cap_1_fail_count.v + 1
-        if __mbt_cap_1_first_err.v == "" {
-          __mbt_cap_1_first_err.v = settings::error_text(e)
+        fail_count.v = fail_count.v + 1
+        if first_err.v == "" {
+          first_err.v = settings::error_text(e)
         }
       }
     }
-    __mbt_local_backup_node_run_step_1(__mbt_cap_1_applying, __mbt_cap_1_build_params, __mbt_cap_1_core, __mbt_cap_1_fail_count, __mbt_cap_1_first_err, __mbt_cap_1_ok_count, __mbt_cap_1_skipped, __mbt_cap_1_targets, idx + 1)
+    backup_node_run_step(applying, build_params, core, fail_count, first_err, ok_count, skipped, targets, idx + 1)
   })
 }
 
-fn __mbt_local_backup_node_run_step_2(__mbt_cap_2_applying : signals::Signal[Bool], __mbt_cap_2_core : settings::Core, __mbt_cap_2_edit_key : String, __mbt_cap_2_fail_count : signals::Ref[Int], __mbt_cap_2_first_err : signals::Ref[String], __mbt_cap_2_generated_captured : signals::Ref[Bool], __mbt_cap_2_generated_pairs : Array[(String, String)], __mbt_cap_2_is_edit : Bool, __mbt_cap_2_ok_count : signals::Ref[Int], __mbt_cap_2_skipped : Int, __mbt_cap_2_targets : Array[(String, String, String, Option[mbt_compat::MbtJson])], __mbt_cap_2_wire_entry : signals::Ref[mbt_compat::MbtJson], idx : Int) -> Unit {
-  if idx >= __mbt_cap_2_targets.length() {
-    __mbt_cap_2_applying.set(false)
-    if __mbt_cap_2_fail_count.v > 0 {
-      (__mbt_cap_2_core.say)(
-        sf::t("web-pages.backup.unified.failed", args=[("n", __mbt_cap_2_fail_count.v.to_string()), ("error", __mbt_cap_2_first_err.v)]),
+fn backup_node_run_step_2(applying : signals::Signal[Bool], core : settings::Core, edit_key : String, fail_count : signals::Ref[Int], first_err : signals::Ref[String], generated_captured : signals::Ref[Bool], generated_pairs : Array[(String, String)], is_edit : Bool, ok_count : signals::Ref[Int], skipped : Int, targets : Array[(String, String, String, Option[codec::Json])], wire_entry : signals::Ref[codec::Json], idx : Int) -> Unit {
+  if idx >= targets.length() {
+    applying.set(false)
+    if fail_count.v > 0 {
+      (core.say)(
+        sf::t("web-pages.backup.unified.failed", args=[("n", fail_count.v.to_string()), ("error", first_err.v)]),
       )
-    } else if __mbt_cap_2_skipped > 0 {
-      (__mbt_cap_2_core.say)(
-        sf::t("web-pages.backup.unified.appliedPartial", args=[("ok", __mbt_cap_2_ok_count.v.to_string()), ("skipped", __mbt_cap_2_skipped.to_string())]),
+    } else if skipped > 0 {
+      (core.say)(
+        sf::t("web-pages.backup.unified.appliedPartial", args=[("ok", ok_count.v.to_string()), ("skipped", skipped.to_string())]),
       )
     } else {
-      (__mbt_cap_2_core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", __mbt_cap_2_ok_count.v.to_string())]))
+      (core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", ok_count.v.to_string())]))
     }
-    if __mbt_cap_2_generated_pairs.length() > 0 {
-      copies_generated_key_dialog(__mbt_cap_2_core, __mbt_cap_2_generated_pairs)
+    if generated_pairs.length() > 0 {
+      copies_generated_key_dialog(core, generated_pairs)
     }
     return
   }
-  let (addr, _, _, bk) = __mbt_cap_2_targets[idx]
-  let next_s3 : Array[mbt_compat::MbtJson] = []
+  let (addr, _, _, bk) = targets[idx]
+  let next_s3 : Array[codec::Json] = []
   let replaced : collections::Cell[Bool] = collections::Cell::{ v: false }
   for existing in settings::items(bk, "s3") {
-    if __mbt_cap_2_is_edit && __mbt_cap_2_edit_key != "" && copies_s3_key(existing) == __mbt_cap_2_edit_key {
-      next_s3.push(__mbt_cap_2_wire_entry.v)
+    if is_edit && edit_key != "" && copies_s3_key(existing) == edit_key {
+      next_s3.push(wire_entry.v)
       replaced.v = true
     } else {
       next_s3.push(copies_s3_wire_item(Some(existing)))
     }
   }
   if !replaced.v {
-    next_s3.push(__mbt_cap_2_wire_entry.v)
+    next_s3.push(wire_entry.v)
   }
-  (__mbt_cap_2_core.call)("copies.setSettings", settings::obj([("station", settings::str(addr)), ("s3", mbt_compat::MbtJson::Array(next_s3))]), fn(r) {
+  (core.call)("copies.setSettings", settings::obj([("station", settings::str(addr)), ("s3", codec::Json::Array(next_s3))]), fn(r) {
     match r {
       Ok(val_) => {
-        __mbt_cap_2_ok_count.v = __mbt_cap_2_ok_count.v + 1
-        if !__mbt_cap_2_generated_captured.v {
+        ok_count.v = ok_count.v + 1
+        if !generated_captured.v {
           match settings::field(Some(val_), "generatedKeys") {
-            Some(mbt_compat::MbtJson::Object(m)) =>
+            Some(codec::Json::Object(m)) =>
             m.each(fn(k, gv) {
               match gv {
-                String(s) if s != "" => __mbt_cap_2_generated_pairs.push((k, s))
+                String(s) if s != "" => generated_pairs.push((k, s))
                 _ => ()
               }
             })
             _ => ()
           }
-          if __mbt_cap_2_generated_pairs.length() > 0 {
-            __mbt_cap_2_generated_captured.v = true
+          if generated_pairs.length() > 0 {
+            generated_captured.v = true
             // Share the generated id and recovery key from the first succeeding station with the rest
-            let (gk, ek) = __mbt_cap_2_generated_pairs[0]
-            match __mbt_cap_2_wire_entry.v {
-              mbt_compat::MbtJson::Object(fields) => {
-                let copy : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+            let (gk, ek) = generated_pairs[0]
+            match wire_entry.v {
+              codec::Json::Object(fields) => {
+                let copy : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
                 fields.each(fn(fk, fv) { copy.set(fk, fv) })
                 copy.set("id", settings::str(gk))
                 copy.set("encryptionKey", settings::str(ek))
-                __mbt_cap_2_wire_entry.v = mbt_compat::MbtJson::Object(copy)
+                wire_entry.v = codec::Json::Object(copy)
               }
               _ => ()
             }
@@ -1504,12 +1504,12 @@ fn __mbt_local_backup_node_run_step_2(__mbt_cap_2_applying : signals::Signal[Boo
         }
       }
       Err(e) => {
-        __mbt_cap_2_fail_count.v = __mbt_cap_2_fail_count.v + 1
-        if __mbt_cap_2_first_err.v == "" {
-          __mbt_cap_2_first_err.v = settings::error_text(e)
+        fail_count.v = fail_count.v + 1
+        if first_err.v == "" {
+          first_err.v = settings::error_text(e)
         }
       }
     }
-    __mbt_local_backup_node_run_step_2(__mbt_cap_2_applying, __mbt_cap_2_core, __mbt_cap_2_edit_key, __mbt_cap_2_fail_count, __mbt_cap_2_first_err, __mbt_cap_2_generated_captured, __mbt_cap_2_generated_pairs, __mbt_cap_2_is_edit, __mbt_cap_2_ok_count, __mbt_cap_2_skipped, __mbt_cap_2_targets, __mbt_cap_2_wire_entry, idx + 1)
+    backup_node_run_step_2(applying, core, edit_key, fail_count, first_err, generated_captured, generated_pairs, is_edit, ok_count, skipped, targets, wire_entry, idx + 1)
   })
 }

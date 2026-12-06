@@ -169,9 +169,9 @@ test "runtime: quota reset expiry survives repeated reads through all three page
   let soon = (now + 2637000000L).to_string()
   let late = (now + 10240200000L).to_string()
   let quota = "\"quota\":{\"state\":\"ok\",\"resetCount\":2,\"resetExpiries\":[" + soon + "," + late +
-    "],\"resets\":[{\"id\":\"weekly\",\"kind\":\"weekly\",\"left\":1,\"usable\":true,\"expiries\":[" + soon +
-    "]},{\"id\":\"model\",\"kind\":\"model\",\"model\":\"Fable\",\"left\":1,\"usable\":true,\"expiries\":[" + late +
-    "]}],\"checkedAt\":"
+  "],\"resets\":[{\"id\":\"weekly\",\"kind\":\"weekly\",\"left\":1,\"usable\":true,\"expiries\":[" + soon +
+  "]},{\"id\":\"model\",\"kind\":\"model\",\"model\":\"Fable\",\"left\":1,\"usable\":true,\"expiries\":[" + late +
+  "]}],\"checkedAt\":"
   let snapshot = rsp_overview(0, 100).replace("\"quota\":{\"state\":\"ok\",\"checkedAt\":1", quota + (now - 60000L).to_string())
   h.overviews.set(st, snapshot)
   let args = "\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st + "\""
@@ -240,7 +240,7 @@ test "runtime: a chat's agent said with its connect, profile, account and attent
   h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
     base_codec::json_arr([
       base_codec::json_int(42), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(1),
-      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\"}"),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\",\"sessions\":[{\"session\":\"k\"}]}"),
     ]),
   ])
   h.canned.set(store::sql_chat_by_thread(), [

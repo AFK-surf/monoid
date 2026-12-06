@@ -56,6 +56,7 @@ enum InteractiveLoginKind {
   Kimi
   Copilot
   Cursor
+  Colab
 }
 
 // Lightweight 3-state in-memory commit gate shared between the sessions actor (cancel/timeout)
@@ -149,12 +150,16 @@ fn copilot_access_token_url(w : World) -> String {
   env_get(w, "STILLFAIL_COPILOT_ACCESS_TOKEN_URL").unwrap_or(COPILOT_ACCESS_TOKEN_DEFAULT)
 }
 
-fn cursor_urls(w : World) -> CursorUrls {
+fn cursor_urls_env() -> CursorUrls {
   CursorUrls::{
-    website: strip_trailing_slash(env_get(w, "STILLFAIL_CURSOR_WEBSITE").unwrap_or(CURSOR_WEBSITE_DEFAULT)),
-    backend: strip_trailing_slash(env_get(w, "STILLFAIL_CURSOR_BACKEND").unwrap_or(CURSOR_BACKEND_DEFAULT)),
-    api: strip_trailing_slash(env_get(w, "STILLFAIL_CURSOR_API").unwrap_or(CURSOR_API_DEFAULT)),
+    website: strip_trailing_slash(station_sys::env_get("STILLFAIL_CURSOR_WEBSITE").unwrap_or(CURSOR_WEBSITE_DEFAULT)),
+    backend: strip_trailing_slash(station_sys::env_get("STILLFAIL_CURSOR_BACKEND").unwrap_or(CURSOR_BACKEND_DEFAULT)),
+    api: strip_trailing_slash(station_sys::env_get("STILLFAIL_CURSOR_API").unwrap_or(CURSOR_API_DEFAULT)),
   }
+}
+
+fn cursor_urls(_w : World) -> CursorUrls {
+  cursor_urls_env()
 }
 
 fn cursor_key_name(w : World, data : String) -> String {
@@ -514,6 +519,7 @@ fn interactive_error_keys(kind : InteractiveLoginKind) -> (String, String, Strin
     Copilot => ("station.login.copilotFailed", "station.login.copilotExpired", "station.login.copilotDenied")
     Console => ("station.login.consoleFailed", "station.login.consoleExpired", "station.login.consoleDenied")
     Cursor => ("station.login.cursorKeyFailed", "station.login.timedOut", "station.login.timedOut")
+    Colab => ("station.colab.oauthError", "station.login.timedOut", "station.login.timedOut")
   }
 }
 
@@ -526,6 +532,8 @@ fn interactive_kind_of(provider : String, runtime : String) -> Option[Interactiv
     Some(InteractiveLoginKind::Copilot)
   } else if runtime == "cursor" {
     Some(InteractiveLoginKind::Cursor)
+  } else if provider == "colab" {
+    Some(InteractiveLoginKind::Colab)
   } else {
     None
   }
@@ -571,6 +579,7 @@ fn run_interactive_device_start(
       Ok((g, ""))
     }
     Cursor => Err("cursor uses handshake, not device start")
+    Colab => Err("colab uses OAuth code flow, not device start")
   }
 }
 
@@ -596,7 +605,7 @@ fn run_interactive_poll(
         Console => console_device_token(console_origin(w), device_code, http_fn)
         Kimi => kimi_device_token(kimi_auth_origin(w), device_code, device_id, http_fn)
         Copilot => copilot_device_token(copilot_access_token_url(w), device_code, http_fn)
-        Cursor => Err("unreachable")
+        Cursor | Colab => Err("unreachable")
       }
       match ans {
         Err(_) => InteractivePollOutcome::Transient
@@ -613,6 +622,7 @@ fn run_interactive_poll(
         }
       }
     }
+    Colab => InteractivePollOutcome::Failed("colab uses OAuth code flow, not polling")
   }
 }
 
@@ -639,21 +649,31 @@ fn run_interactive_finish_and_settle_with(
   words : Option[host_upkeep::Words],
   http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
   update_fn : ((Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String],
+  colab_urls : Option[ColabUrls] = None,
 ) -> Result[LoginSettled, (String, String)] {
   // Phase 1: outbound network calls (outside gate lock, cancelable via `stop`).
-  let (console_who, cursor_minted) = match kind {
+  let (console_who, cursor_minted, colab_auth) = match kind {
     Console => {
       let who = console_who_is(console_base, access, org, http_fn)
-      (Some(who), None)
+      (Some(who), None, None)
     }
     Cursor => {
       let minted = match mint_cursor_key(curls, access, cur_key_name, http_fn) {
         Ok(res) => res
         Err(e) => return Err(("station.login.cursorKeyFailed", e))
       }
-      (None, Some(minted))
+      (None, Some(minted), None)
     }
-    Kimi | Copilot => (None, None)
+    Colab => {
+      let c_urls = colab_urls.unwrap_or(default_colab_urls())
+      let c_words = words.unwrap_or(host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() })
+      let auth = match exchange_colab_code_with(c_urls, access, device_id, c_words, now, http_fn) {
+        Ok(a) => a
+        Err(e) => return Err(("", e))
+      }
+      (None, None, Some(auth))
+    }
+    Kimi | Copilot => (None, None, None)
   }
   // Phase 2: microsecond in-memory gate check (never held across disk/config I/O).
   // If cancelled or timed out before commit, writes nothing to disk or config.
@@ -806,6 +826,41 @@ fn run_interactive_finish_and_settle_with(
         Ok(LoginSettled::Updated(id))
       }
     }
+    Colab => {
+      let auth = match colab_auth {
+        Some(a) => a
+        None => return Err(("station.login.homeFailed", "missing colab auth"))
+      }
+      if !write_colab_auth(home, auth) {
+        return Err(("station.login.homeFailed", "cannot write colab-auth.json"))
+      }
+      if fresh {
+        let slug = slugify_profile_id(auth.email.unwrap_or("colab"), 40)
+        let profile_id = unique_profile_id_local(data, if slug == "" { "colab" } else { slug })
+        let dest = data + "/homes/" + profile_id
+        if !station_sys::rename(home, dest) {
+          return Err(("station.login.homeFailed", "cannot move login home"))
+        }
+        let display_name = match auth.email { Some(e) if e != "" => e; _ => "Google Colab" }
+        let made = base_codec::json_obj([
+          ("id", base_codec::json_str(profile_id)),
+          ("name", base_codec::json_str(display_name)),
+          ("service", base_codec::json_str(COLAB_SERVICE_ID)),
+          ("access", base_codec::json_obj([
+            ("kind", base_codec::json_str("service")),
+            ("service", base_codec::json_str(COLAB_SERVICE_ID)),
+          ])),
+          ("home", base_codec::json_str("homes/" + profile_id)),
+          ("env", base_codec::json_obj([])),
+        ])
+        match append_profile_config(made, dest, update_fn) {
+          Ok(_) => Ok(LoginSettled::Created(profile_id))
+          Err(e) => Err(("station.login.saveFailed", e))
+        }
+      } else {
+        Ok(LoginSettled::Updated(id))
+      }
+    }
   }
 }
 
@@ -902,5 +957,6 @@ fn run_interactive_finish_and_settle(
     Some(host_upkeep::config_lang(w, data)),
     interactive_http_fn(w, stop),
     update_fn,
+    colab_urls=Some(colab_urls_for(w)),
   )
 }

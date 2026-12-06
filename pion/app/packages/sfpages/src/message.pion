@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -17,7 +17,7 @@ import "view"
 ///|
 /// A message row drawn as nodes (`mine_said_node`, `person_said_node`, or `agent_said_node`), for standalone tests.
 pub fn message_row_node(parent : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core? : Option[settings::Core]) -> Unit {
-  let core = match core { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let core = match core { Some(v) => v, None => Option::None }
 
   let now = signals::untracked(m)
   let key = fn() { "m:" + m().ts }
@@ -122,7 +122,7 @@ fn install_busy(src : sfbase::Source, station : String, i : sfbase::Install) -> 
 ///|
 /// Installs on `station` the runtime a notice or a waiting message says it lacks (`software.update`).
 fn install_runtime(src : sfbase::Source, station : String, i : sfbase::Install) -> Unit {
-  sfbase::act(src, i.action, "", "software.update", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(i.runtime))])))
+  sfbase::act(src, i.action, "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(i.runtime))])))
 }
 
 ///|
@@ -152,8 +152,8 @@ fn software_notice_act(src : sfbase::Source, offline : Bool, station : String, s
   }
   match sw.kind {
     "repair" =>
-    sfbase::act(src, sw.action, "", "software.update", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(sw.runtime)), ("repair", mbt_compat::MbtJson::True)])))
-    "update" => sfbase::act(src, sw.action, "", "software.update", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(sw.runtime))])))
+    sfbase::act(src, sw.action, "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(sw.runtime)), ("repair", codec::Json::True)])))
+    "update" => sfbase::act(src, sw.action, "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(sw.runtime))])))
     "settings" => sfbase::open_page(.Setting(settings::Route::Station(station)))
     _ => ()
   }

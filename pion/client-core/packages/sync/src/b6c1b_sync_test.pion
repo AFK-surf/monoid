@@ -616,7 +616,8 @@ test "b6c1b files: a Windows Markdown chip sends its marked path to peek and ope
   let raw = base_codec::json_stringify(base_codec::json_str(file))
   let text = base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str("See " + 96.unsafe_to_char().to_string() + file + ":12" + 96.unsafe_to_char().to_string()))]))
   let marked = ch_ok(core, 1, "markdown", text)
-  ch_must(base_codec::json_stringify(marked).contains("\"path\":" + raw) && base_codec::json_stringify(marked).contains("\"line\":12"), "the file chip retains the Windows path and a separate line")
+  // (its path a run of the text where it is written, `[5, 18]`, as markdown.ts says it: `run`)
+  ch_must(base_codec::json_stringify(marked).contains("\"path\":[5,18]") && base_codec::json_stringify(marked).contains("\"line\":12"), "the file chip retains the Windows path and a separate line")
   let params = b6b_params(st, fields=",\"key\":\"s1\",\"path\":" + raw)
   let encoded = "C%3A%5Cwork%5C%E6%8A%A5%E5%91%8A.md"
   let _ = ch_call(core, 2, "file.peek", params)

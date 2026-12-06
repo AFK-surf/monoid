@@ -46,6 +46,8 @@ test "presets topic: the station's own presets as it said them, shaped as Statio
   core.station_memory_told(OPS_WS + "/st1", "presets", base_codec::json_obj([]))
   let _ = rt.run_ready()
   sr_must(sr_count(st, "GET /presets") >= 2, "read again as told: " + st.seen.join(" | "))
+  // (and the person's records carried as told, `views/presets.ts` `carry`: none kept there)
+  sr_answer(st, "GET /presets/kept", 200, "{\"records\":[]}")
   sr_answer(st, "GET /presets", 200, "{\"presets\":[],\"candidates\":[],\"clones\":[{\"id\":\"c1\",\"url\":\"https://github.com/acme/b\",\"repo\":\"github.com/acme/b\",\"name\":\"b\",\"state\":\"cloning\",\"startedAt\":9}]}")
   let _ = rt.run_ready()
   match core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"presets\"," + sp_more() + "}}") {

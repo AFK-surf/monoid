@@ -259,7 +259,7 @@ fn search_field_shorter() -> Array[String] {
 /// The search at the top of a list made once (search_field's) in its line `line`: a quiet field; pressed, the search
 /// opens from it. Not seen while the search's field is it. It stands on the list's line (`at`).
 fn search_field_node(line : view::View, at : sf::ListAt, reveal? : () -> Double) -> view::View {
-  let reveal = match reveal { Some(__mbt_v) => __mbt_v, None => fn() { 1.0 } }
+  let reveal = match reveal { Some(x) => x, None => fn() { 1.0 } }
 
   let field : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   line.box(fn(l) {

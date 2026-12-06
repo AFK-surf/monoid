@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "view"
 
@@ -16,20 +16,20 @@ import "view"
 /// panel it is in (panel_tips_lent; none outside a panel). `in_row`: what holds it lays what it holds in a row (its
 /// width what that leaves it).
 
-pub fn quota_lines_node(parent : view::View, q : () -> Option[mbt_compat::MbtJson], small? : Bool, gap? : Double, in_row? : Bool, loc~ : String = "") -> Unit {
-  let small = match small { Some(__mbt_v) => __mbt_v, None => false }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let in_row = match in_row { Some(__mbt_v) => __mbt_v, None => false }
+pub fn quota_lines_node(parent : view::View, q : () -> Option[codec::Json], small? : Bool, gap? : Double, in_row? : Bool, loc~ : String = "") -> Unit {
+  let small = match small { Some(v) => v, None => false }
+  let gap = match gap { Some(v) => v, None => 8.0 }
+  let in_row = match in_row { Some(v) => v, None => false }
 
   let tips = parent.lent(sf::panel_tips_lent)
   let windows = fn() {
     match sf::chip_field(q(), "windows") {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
   }
   // (one chip of windows `of`, the k-th, said as quota_worded's `form` says: its mark, what is left)
-  let chips = fn(r : view::View, of : () -> Array[mbt_compat::MbtJson], form : Int) {
+  let chips = fn(r : view::View, of : () -> Array[codec::Json], form : Int) {
     r.each(fn() { collections::arr_makei(of().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
       let w = fn() { collections::arr_get(of(), k) }

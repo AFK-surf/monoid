@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "ui"
 
@@ -14,9 +14,9 @@ import "ui"
 fn kb_rig(w : Double, h : Double, fw : Double, fh : Double, fps : Double) -> ScreenRig {
   let r = screen_rig(w=w, h=h)
   r.t.set_frame_period(1000.0 / fps)
-  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(fw, Option::None)), ("height", mbt_compat::MbtJson::Number(fh, Option::None))])))])))
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(fw, Option::None)), ("height", codec::Json::Number(fh, Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
   r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, fw.to_int(), fh.to_int())
   r.t.draw()
   r.t.run_for(ui::move_most_ms)
@@ -251,7 +251,7 @@ test "the keyboard up: a new size of frame is fitted to the stage with the keybo
     let r = kb_rig(390.0, 844.0, 1170.0, 2172.0, fps)
     let u = r.ui()
     // only looking (someone else drives it), the keyboard up over it (a field of this device's own focused)
-    r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+    r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
     r.t.run_for(ui::move_most_ms)
     let full_h = u.box_h.get()
     r.t.set_ime_inset(346.0)
@@ -259,8 +259,8 @@ test "the keyboard up: a new size of frame is fitted to the stage with the keybo
     r.t.run_for(ui::move_most_ms)
     // a frame of another size (the page laid out again), the keyboard up: fitted as with it down
     let (fw, fh) = (1170.0, 2532.0)
-    r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(fw, Option::None)), ("height", mbt_compat::MbtJson::Number(fh, Option::None))])))])))
-    r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(2000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+    r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(fw, Option::None)), ("height", codec::Json::Number(fh, Option::None))])))])))
+    r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(2000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
     r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 2000.0, fw.to_int(), fh.to_int())
     r.t.run_for(ui::move_most_ms)
     { if !(near(u.box_h.get() + 346.0, full_h)) { panic("the stage the keyboard's height shorter at \{fps} fps") } }
@@ -292,7 +292,7 @@ test "only looking, tapped twice with the keyboard down: zoomed in all the way i
   for fps in [60.0, 120.0, 24.0, 7.0] {
     let r = kb_rig(390.0, 844.0, 1170.0, 2172.0, fps)
     let u = r.ui()
-    r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+    r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
     r.t.run_for(ui::move_most_ms)
     let fitted = r.shown_now()
     { if r.map_shown() { panic("no map while fitted at \{fps} fps") } }

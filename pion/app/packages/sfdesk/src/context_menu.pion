@@ -113,8 +113,8 @@ fn context_open_at(x : Double, y : Double) -> Unit {
 ///|
 /// The menu opened at (x, y) by what is right clicked in a page (a link, an image, the words picked: `words`).
 fn context_asked(x : Double, y : Double, words : String, link? : String, image? : String) -> Unit {
-  let link = match link { Some(__mbt_v) => __mbt_v, None => "" }
-  let image = match image { Some(__mbt_v) => __mbt_v, None => "" }
+  let link = match link { Some(v) => v, None => "" }
+  let image = match image { Some(v) => v, None => "" }
 
   context.link = link
   context.image = image

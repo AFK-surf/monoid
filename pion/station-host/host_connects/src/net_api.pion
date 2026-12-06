@@ -577,19 +577,23 @@ pub fn slack_api_call(
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
   let url = slack_base_url(w) + "/" + m
   let body = form_encode_json(params)
-  let (status, resp, _) = match http_request(
+  let (status, resp_bytes, date_hdr) = match http_request_bytes_hdr(
     "POST",
     url,
     [
       ("Authorization", "Bearer " + cfg.slack_bot_token),
       ("Content-Type", "application/x-www-form-urlencoded"),
     ],
-    body,
+    body.to_bytes(),
     15000,
+    16 * 1024 * 1024,
+    "date",
   ) {
     Ok(r) => r
     Err(_) => return Err("Slack API request failed")
   }
+  let _ = slack_record_http_date(connect_id, date_hdr, clock_now_ms(w))
+  let resp = resp_bytes.to_string()
   if status < 200 || status >= 300 {
     return Err("Slack API returned HTTP " + status.to_string())
   }

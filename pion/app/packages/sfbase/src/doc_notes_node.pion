@@ -213,7 +213,7 @@ pub fn doc_notes_sheet(of : DocNotes) -> Unit {
 /// as a picture's note is written at its viewer's foot (note_box_node), never over the words round it. While `side()`,
 /// the notes stand at the stage's side (doc_notes_side_node) and only the card is here. None while there are none.
 pub fn doc_notes_foot_node(parent : view::View, of : DocNotes, side : () -> Bool, hidden? : () -> Bool) -> Unit {
-  let hidden = match hidden { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let hidden = match hidden { Some(v) => v, None => fn() { false } }
 
   let count = fn() { (of.notes)().length() }
   // (`hidden`: what else stands at the stage's foot now (a reader's phone bars), the notes' bar away for it)

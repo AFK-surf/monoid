@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -35,7 +35,7 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
       "adb" => "phone"
       "terminal" => "terminal"
       "screen" => {
-        let card = src.topic("screenCard", ({ let __mbt_pairs_29_48 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("screen", mbt_compat::MbtJson::String(screen))]; collections::ordered_map_from_array(__mbt_pairs_29_48) })).get().value
+        let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
         let sk = settings::text(card, "kind")
         if sk == "simulator" {
           "phone"
@@ -235,7 +235,7 @@ fn side_mark_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
       SideMark::Dot(job) =>
       m.box(fn(d) {
         sf::style_node(d, fn() { side_tab_mark }, loc="src/sfdesk/panel_bar_node.mbt:262:11-262:52@stillfail")
-        let job_held = sfbase::topic_value_held(src, "job", ({ let __mbt_pairs_263_63 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station)), ("id", mbt_compat::MbtJson::String(job))]; collections::ordered_map_from_array(__mbt_pairs_263_63) }))
+        let job_held = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
         jobs_pop_dot(d, fn() { settings::text(job_held.get(), "tone") })
       }, loc="src/sfdesk/panel_bar_node.mbt:261:9-268:11@stillfail")
       |> ignore
@@ -286,12 +286,12 @@ fn side_tab_menu_reset() -> Unit {
 
 ///|
 fn side_tab_menu_open(anchor : (Double, Double, Double, Double), along : view::Along, offset : Double, entries : () -> Array[(Option[sf::MenuItem], String)], title? : String) -> Unit {
-  let title = match title { Some(__mbt_v) => __mbt_v, None => "" }
+  let title = match title { Some(v2) => v2, None => "" }
 
   side_tab_menu_count.v += 1
   let id = side_tab_menu_count.v
   let kept = collections::arr_filter(side_tab_menu_ids.untracked(), fn(x) { !collections::ordered_map_contains_mapkey(side_tab_menu_gone, x) })
-  { let __mbt_mit_289 = collections::ordered_map_iter_lazy(side_tab_menu_gone); while true { match (__mbt_mit_289.next)() { Some((gid, _)) => {
+  { let it = collections::ordered_map_iter_lazy(side_tab_menu_gone); while true { match (it.next)() { Some((gid, _)) => {
     side_tab_menu_reqs.remove(gid)
   }, None => break } } }
   side_tab_menu_gone.clear()
@@ -361,12 +361,12 @@ fn side_tab_menu_icon(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
 /// resize on repeated × clicks, smart × visibility (zero alpha=0 click-through), horizontal scrolling with wheel
 /// support and edge fades, overflow switcher menu, context menu, and drag-to-reorder.
 fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], tabs : () -> Array[String], front : () -> String, on_tape : Bool, tips : sf::TipLayer) -> Unit {
-  let jobs_held : collections::OrderedMap[String, signals::Computed[Option[mbt_compat::MbtJson]]] = collections::ordered_map_new()
-  let job_of = fn(job : String) -> Option[mbt_compat::MbtJson] {
+  let jobs_held : collections::OrderedMap[String, signals::Computed[Option[codec::Json]]] = collections::ordered_map_new()
+  let job_of = fn(job : String) -> Option[codec::Json] {
     let held = match collections::ordered_map_get_mapkey(jobs_held, job) {
       Some(c) => c
       Option::None => {
-        let c = sfbase::topic_value_held(src, "job", ({ let __mbt_pairs_426_54 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station)), ("id", mbt_compat::MbtJson::String(job))]; collections::ordered_map_from_array(__mbt_pairs_426_54) }))
+        let c = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
         jobs_held.set(job, c)
         c
       }

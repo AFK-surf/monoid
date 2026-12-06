@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -20,7 +20,7 @@ import "utf16"
 
 ///|
 /// The figures the looks say (sr_args), and the week's chats archived as a number alone (57).
-fn gc_args(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, String)] {
+fn gc_args(fleet : Option[codec::Json]) -> Array[(String, String)] {
   let args = sr_args(fleet)
   args.push(("archivedN", sr_num(sr_arg(args, "archived"))))
   args
@@ -32,7 +32,7 @@ fn gc_unit(value : String) -> String {
   let b = StringBuilder()
   let mut seen = false
   let mut started = false
-  { let __mbt_s_22 = value; let __mbt_sn_22 = __mbt_s_22.length(); let mut __mbt_sp_22 = 0; while __mbt_sp_22 < __mbt_sn_22 { let (__mbt_ch_22, __mbt_spn_22) = utf16::cursor_step(__mbt_s_22, __mbt_sp_22); __mbt_sp_22 = __mbt_spn_22; let ch = __mbt_ch_22;
+  { let s = value; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if !started {
       if (ch >= '0' && ch <= '9') || ch == '.' || ch == ',' {
         seen = true
@@ -145,7 +145,7 @@ fn gc_edged(c : Pen, runs : () -> Array[text::Run], style : ui::TextStyle, edge 
 fn gc_spread(words : String) -> String {
   let b = StringBuilder()
   let mut first = true
-  { let __mbt_s_136 = words; let __mbt_sn_136 = __mbt_s_136.length(); let mut __mbt_sp_136 = 0; while __mbt_sp_136 < __mbt_sn_136 { let (__mbt_ch_136, __mbt_spn_136) = utf16::cursor_step(__mbt_s_136, __mbt_sp_136); __mbt_sp_136 = __mbt_spn_136; let ch = __mbt_ch_136;
+  { let s = words; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if !first {
       b.write_char(' ')
     }
@@ -162,7 +162,7 @@ fn gc_spread_han(words : String) -> String {
   let b = StringBuilder()
   let mut last = ' '
   let mut first = true
-  { let __mbt_s_153 = words; let __mbt_sn_153 = __mbt_s_153.length(); let mut __mbt_sp_153 = 0; while __mbt_sp_153 < __mbt_sn_153 { let (__mbt_ch_153, __mbt_spn_153) = utf16::cursor_step(__mbt_s_153, __mbt_sp_153); __mbt_sp_153 = __mbt_spn_153; let ch = __mbt_ch_153;
+  { let s = words; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if !first && last.to_int() > 0x7F && ch.to_int() > 0x7F {
       b.write_char(' ')
     }
@@ -179,7 +179,7 @@ fn gc_spread_han(words : String) -> String {
 fn gc_caps(words : String, small : Double, spread : Bool) -> Array[text::Run] {
   let runs : Array[text::Run] = []
   let mut start = true
-  { let __mbt_s_170 = words; let __mbt_sn_170 = __mbt_s_170.length(); let mut __mbt_sp_170 = 0; while __mbt_sp_170 < __mbt_sn_170 { let (__mbt_ch_170, __mbt_spn_170) = utf16::cursor_step(__mbt_s_170, __mbt_sp_170); __mbt_sp_170 = __mbt_spn_170; let ch = __mbt_ch_170;
+  { let s = words; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if spread && runs.length() > 0 {
       runs.push(text::span(" "))
     }
@@ -280,9 +280,9 @@ fn gc_log10(x : Double) -> Double {
 ///|
 /// Points as a shape's outline has them (x0 y0 x1 y1 …), each moved by (`dx`, `dy`) and grown `k` times.
 fn gc_flat(pts : Array[(Double, Double)], dx? : Double, dy? : Double, k? : Double) -> Array[Double] {
-  let dx = match dx { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let dy = match dy { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let k = match k { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let dx = match dx { Some(v) => v, None => 0.0 }
+  let dy = match dy { Some(v) => v, None => 0.0 }
+  let k = match k { Some(v) => v, None => 1.0 }
 
   let out = []
   for p in pts {
@@ -319,9 +319,9 @@ fn gc_quad(out : Array[(Double, Double)], a : (Double, Double), b : (Double, Dou
 ///|
 /// An ellipse about (`cx`, `cy`), `rx` by `ry`, turned `turn` radians about (`ox`, `oy`): its points round.
 fn gc_ellipse(cx : Double, cy : Double, rx : Double, ry : Double, turn? : Double, ox? : Double, oy? : Double) -> Array[(Double, Double)] {
-  let turn = match turn { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let ox = match ox { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let oy = match oy { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let turn = match turn { Some(v) => v, None => 0.0 }
+  let ox = match ox { Some(v) => v, None => 0.0 }
+  let oy = match oy { Some(v) => v, None => 0.0 }
 
   let out = []
   let cs = gc_cos(turn)
@@ -427,7 +427,7 @@ fn gc_heart(x : Double, y : Double, w : Double, h : Double, half : Bool) -> Arra
 /// 标题画面: the game's title screen, the six under the sakura (c1-title-kv) the whole card. In its open sky the logo
 /// 千恋✿万Token (pink, its letters edged white) still.fail's edition, who stars and what she burned; on the dusk at its
 /// foot the menu, 继续游戏 lit (the chats at work), 回想模式 the week's archived; Click to Start, a copyright of the week.
-fn sr_title(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_title(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   sr_box(c, flat, tt_ground, fn(c) {
     sr_art(c, "c1-title-kv", sf::share_w_most, tt_h, at=0.0) |> ignore
@@ -715,7 +715,7 @@ fn tt_flower() -> Array[paint::Shape] {
 /// its chats archived (a day with none locked, ？？？), today's NEW; the eighth the week's 回收率. Under them the best
 /// CG of the week (the day with the most), large, who starred in it (the top model) and the week's three figures; the
 /// theme song playing, and when.
-fn sr_cg(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_cg(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let days = fn() { sr_days(fleet()) }
   let got = fn() { collections::arr_filter(days(), fn(d) { d.2 != "0" }).length() }
@@ -1262,7 +1262,7 @@ fn cg_sum(c : Pen, got : () -> Int, all : () -> Int) -> Unit {
 /// (丛雨线 the most): each its heroine's face, her route and the model, its hearts (five, by its tokens on a log scale:
 /// the most MAX) and its tokens and cost. Over them the route now played; under them the endings reached (the week's
 /// archived) and the routes being played (the chats at work).
-fn sr_affection(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_affection(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let ranked = fn() { gc_ranked(fleet()) }
   let most = fn() { if ranked().length() > 0 { gc_log10(ranked()[0].3) } else { 0.0 } }
@@ -1345,7 +1345,7 @@ fn sr_affection(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool)
 
 ///|
 /// Every model, the most tokens first: its name, tokens and cost as said, and its tokens.
-fn gc_ranked(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, String, String, Double)] {
+fn gc_ranked(fleet : Option[codec::Json]) -> Array[(String, String, String, Double)] {
   let out : Array[(String, String, String, Double)] = []
   for q in settings::items(fleet, "spent") {
     for m in settings::items(Some(q), "models") {
@@ -1709,7 +1709,7 @@ fn af_stat(c : Pen, what : () -> String, value : () -> String, unit : () -> Stri
 /// figure in her voice (丛雨 the top model's tokens, 芳乃 its cost, 茉子 the tasks across devices, 蕾娜 the devices, 小春
 /// the chats at work), 因幡巡 joins with her Ciallo, 茉子 asks if she is in the wrong game, 芳乃 sends her dog-ear
 /// sticker, 芦花 the week's archived; each a minute or so before the card's time. The field to write in, still.fail.
-fn sr_chat(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_chat(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let now = fn() { ch_minutes(sr_arg(args(), "at")) }
   sr_box(c, flat, ch_ground, fn(c) {
@@ -1825,7 +1825,7 @@ fn ch_minutes(at : String) -> Int {
   let mut m = 0
   let mut colon = false
   let mut any = false
-  { let __mbt_s_2053 = at; let __mbt_sn_2053 = __mbt_s_2053.length(); let mut __mbt_sp_2053 = 0; while __mbt_sp_2053 < __mbt_sn_2053 { let (__mbt_ch_2053, __mbt_spn_2053) = utf16::cursor_step(__mbt_s_2053, __mbt_sp_2053); __mbt_sp_2053 = __mbt_spn_2053; let ch = __mbt_ch_2053;
+  { let s = at; let n = s.length(); let mut pos = 0; while pos < n { let (c, next) = utf16::cursor_step(s, pos); pos = next; let ch = c;
     if ch == ' ' {
       h = 0
       m = 0
@@ -2166,7 +2166,7 @@ fn ch_mic() -> Array[paint::Shape] {
 /// town darkened under them, the two on the steps left in the clear and THE END under them. Starring the top model (its
 /// tokens and cost), co-starring the others (the most tokens first), funded by each kind of account, the devices on
 /// location, the tasks across devices its stunts, the theme song, the week's archived its episodes; still.fail and when.
-fn sr_staff(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_staff(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let co = fn() {
     let co : Array[String] = []
@@ -2392,7 +2392,7 @@ fn sfr_rows(c : Pen, names : () -> Array[String], per : Int) -> Unit {
 /// shares of their chats archived, each a red dot with its count and date under it. Its fields: 丛雨丸 of 建实神社, its
 /// length the top model's tokens, its price their cost, 锋利无比 (no blunt blade), once snapped by 有地将臣. Signed by
 /// still.fail with its seal, when; 丛雨 pouting in a taped photo, 「吾辈才不是钝刀！」.
-fn sr_sword(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_sword(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let days = fn() { sr_days(fleet()) }
   let small = fn(runs : Array[text::Run]) {
@@ -2515,7 +2515,7 @@ fn swd_seal_words(c : Pen, words : () -> String, style : ui::TextStyle) -> Unit 
   for r in 0..<2 {
     sr_words(c, fn() {
       let chars : Array[String] = []
-      { let __mbt_s_2850 = words(); let __mbt_sn_2850 = __mbt_s_2850.length(); let mut __mbt_sp_2850 = 0; while __mbt_sp_2850 < __mbt_sn_2850 { let (__mbt_ch_2850, __mbt_spn_2850) = utf16::cursor_step(__mbt_s_2850, __mbt_sp_2850); __mbt_sp_2850 = __mbt_spn_2850; let ch = __mbt_ch_2850;
+      { let s = words(); let n = s.length(); let mut at = 0; while at < n { let (chr, next) = utf16::cursor_step(s, at); at = next; let ch = chr;
         chars.push(ch.to_string())
       } }
       let a = if r * 2 < chars.length() { chars[r * 2] } else { "" }
@@ -3043,7 +3043,7 @@ fn swd_tail() -> Array[paint::Shape] {
 /// lantern a day, each its chats archived, as bright as its share of the most (today's pink). Under her: 七夜点亮 the
 /// week's archived 盏灯笼, the tokens offered and what the incense cost, the chats still dancing and on how many devices,
 /// and that the shrine princess dances it only at the spring festival.
-fn sr_kagura(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_kagura(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let days = fn() { placed(sr_days(fleet())) }
   sr_box(c, flat, kg_ground, fn(c) {

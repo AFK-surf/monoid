@@ -141,7 +141,7 @@ fn tape_bar_start_room(corners : FixedArray[paint::CornerOf], back : Bool) -> Do
 /// it: what ends it (`side` high: a round button's where none is said) concentric with the panel's top right corner, or
 /// clear of it (@sf.tape_bar_end_of). A page's bar's (pane_bar_node) and a chat's (chat_bar_wide_node) alike.
 fn tape_bar_end_room(corners : FixedArray[paint::CornerOf], side? : Double) -> Double {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => sf::bar_key_side }
+  let side = match side { Some(v) => v, None => sf::bar_key_side }
 
   sf::tape_bar_end_of(corners, ui::tree_corner_roots_now(), bar_in, side=side)
 }

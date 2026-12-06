@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -100,16 +100,16 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
   }
   // (what is picked now: a chat made with other picks, nothing sent to it, let go)
   v.reacts(fn() { if going() { None } else { topic().value } }, fn(now) {
-    if settings::field(now, "station") is Some(mbt_compat::MbtJson::Object(_)) && settings::field(now, "stations") is Some(mbt_compat::MbtJson::Array(_)) {
+    if settings::field(now, "station") is Some(codec::Json::Object(_)) && settings::field(now, "stations") is Some(codec::Json::Array(_)) {
       sfbase::fresh_picked(now)
     }
   })
   let kind = fn() {
     let now = view()
     match settings::field(now, "stations") {
-      Some(mbt_compat::MbtJson::Array(_)) =>
+      Some(codec::Json::Array(_)) =>
       match settings::field(now, "station") {
-        Some(mbt_compat::MbtJson::Object(_)) => if settings::text(now, "blocked") != "" { NewKind::Blocked } else { NewKind::On }
+        Some(codec::Json::Object(_)) => if settings::text(now, "blocked") != "" { NewKind::Blocked } else { NewKind::On }
         _ => if settings::text(now, "blocked") == "auto_empty" { NewKind::AutoEmpty } else if settings::flag(now, "any") { NewKind::NoneUp } else { NewKind::First }
       }
       // (its stations not read yet: the page as it will be on the station it last started on)
@@ -157,9 +157,9 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
 ///|
 /// The page on a station (new_on's), laid out by its width: its station, what is picked and why its stations could not
 /// be read, as `view` and `topic` say them now.
-fn new_on_node(v : view::View, page : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, tips : sf::TipLayer, topic : () -> sfbase::TopicState, view : () -> Option[mbt_compat::MbtJson], going : () -> Bool) -> Unit {
+fn new_on_node(v : view::View, page : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, tips : sf::TipLayer, topic : () -> sfbase::TopicState, view : () -> Option[codec::Json], going : () -> Bool) -> Unit {
   // (its stations not read yet: why they could not be ("" while they are read))
-  let held = fn() { !(settings::field(view(), "stations") is Some(mbt_compat::MbtJson::Array(_))) }
+  let held = fn() { !(settings::field(view(), "stations") is Some(codec::Json::Array(_))) }
   let error = fn() {
     match settings::text(view(), "error") {
       "" =>
@@ -381,10 +381,10 @@ struct NewOn {
   w : sfbase::Workspace
   frame : NewChatNodeFrame
   tips : sf::TipLayer
-  view : () -> Option[mbt_compat::MbtJson]
+  view : () -> Option[codec::Json]
   held : () -> Bool
   error : () -> String
-  station : () -> Option[mbt_compat::MbtJson]
+  station : () -> Option[codec::Json]
   going : () -> Bool
 }
 
@@ -497,7 +497,7 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
 /// Where it runs (new_station_control's): its mark, its name (left out after what the model's control leaves out), a
 /// chevron; pressed, the workspace's stations through the presenters (station_rows_node), or where a preset holds it,
 /// said so with the ways to change it.
-fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Option[mbt_compat::MbtJson], view : () -> Option[mbt_compat::MbtJson], floating : Bool) -> Unit {
+fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Option[codec::Json], view : () -> Option[codec::Json], floating : Bool) -> Unit {
   // (a preset that names the stations: only those offered, none to pick where it names the one it is on)
   let fixed = fn() { settings::flag(view(), "presetStations") && settings::items(view(), "stations").length() <= 1 }
   let open = fn(b : view::View) {
@@ -734,7 +734,7 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
 /// Whether the new-chat view currently has any notice line (quota spent, station down, or safeModeBlock).
 fn has_new_notice(on : NewOn) -> Bool {
   let v = (on.view)()
-  settings::text(v, "spent") != "" || settings::flag(v, "down") || settings::field(v, "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_))
+  settings::text(v, "spent") != "" || settings::flag(v, "down") || settings::field(v, "safeModeBlock") is Some(codec::Json::Object(_))
 }
 
 ///|
@@ -754,7 +754,7 @@ fn new_notices_node(n : view::View, on : NewOn, width : () -> Double) -> Unit {
     line(fn() { settings::flag((on.view)(), "down") }, fn() {
       sf::t("web-main.newChat.down", args=[("name", new_station_words((on.station)()))])
     })
-    box.show(fn() { settings::field((on.view)(), "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_)) }, fn(b) {
+    box.show(fn() { settings::field((on.view)(), "safeModeBlock") is Some(codec::Json::Object(_)) }, fn(b) {
       b.width(.By(fn() { Some(width()) }), loc="src/sfpages/new_chat_node.mbt:805:7-805:42@stillfail") |> ignore
       safe_mode_inline_hint_node(b, on.src, fn() { on.address() }, fn() { settings::text((on.station)(), "name") }, fn() { settings::field((on.view)(), "safeModeBlock") }, fn(route) {
         if !(on.going)() {
@@ -769,7 +769,7 @@ fn new_notices_node(n : view::View, on : NewOn, width : () -> Double) -> Unit {
 /// The machine's own sessions to go on with (new_offer's), in a box of `style`: nothing while its stations are read, nor
 /// read only.
 fn new_offer_node(c : view::View, on : NewOn, style : ui::Style) -> Unit {
-  c.show(fn() { !(on.held)() && settings::field((on.station)(), "overview") is Some(mbt_compat::MbtJson::Object(_)) && !on.src.read_only }, at_once=true, fn(o) {
+  c.show(fn() { !(on.held)() && settings::field((on.station)(), "overview") is Some(codec::Json::Object(_)) && !on.src.read_only }, at_once=true, fn(o) {
     sf::style_node(o, fn() { style }, loc="src/sfpages/new_chat_node.mbt:827:5-827:38@stillfail")
     settings::machine_sessions_offer_node(o, on.frame.core, fn() { settings::text((on.station)(), "station") }, fn() {
       settings::text((on.station)(), "name")
@@ -841,7 +841,7 @@ fn new_alone_node(v : view::View, art : String, title : () -> String, note : () 
 ///|
 /// Automatic assignment is active, but no online station is in the allowlist: offer picking a station manually or
 /// opening Station settings (never silently fall back to a non-allowlisted station).
-fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, view : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, view : () -> Option[codec::Json]) -> Unit {
   v.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.mbt:905:3-905:31@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/new_chat_node.mbt:905:3-905:54@stillfail") |> ignore
   v.box(fn(o) {
     o.width(.By(fn() { Some(sf::dmin(new_column_w, (frame.width)() - 2.0 * new_column_in)) }), loc="src/sfpages/new_chat_node.mbt:907:5-907:94@stillfail") |> ignore
@@ -875,7 +875,7 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 ///|
 /// Nothing to run a chat with yet (new_blocked's): what to add, whom to ask, where to pick models; the station chosen
 /// anew among several.
-fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, tips : sf::TipLayer, view : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, tips : sf::TipLayer, view : () -> Option[codec::Json]) -> Unit {
   let station = fn() { settings::field(view(), "station") }
   let address = fn() { settings::text(station(), "station") }
   let name = fn() { new_station_words(station()) }
@@ -938,7 +938,7 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
         new_station_control_node(s, on, station, view, false)
       }, loc="src/sfpages/new_chat_node.mbt:1003:9-1017:11@stillfail")
     }, loc="src/sfpages/new_chat_node.mbt:959:5-1019:6@stillfail")
-    o.show(fn() { settings::field(view(), "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_)) }, fn(b) {
+    o.show(fn() { settings::field(view(), "safeModeBlock") is Some(codec::Json::Object(_)) }, fn(b) {
       b.width_share(.Is(1.0), loc="src/sfpages/new_chat_node.mbt:1021:7-1021:29@stillfail").padding(.Is((0.0, ui::Space::px(.S3), 0.0, 0.0)), loc="src/sfpages/new_chat_node.mbt:1021:7-1021:77@stillfail") |> ignore
       safe_mode_inline_hint_node(b, src, address, fn() { settings::text(station(), "name") }, fn() { settings::field(view(), "safeModeBlock") }, fn(route) { sfbase::open_page(.Setting(route)) })
     }, loc="src/sfpages/new_chat_node.mbt:1020:5-1030:7@stillfail")

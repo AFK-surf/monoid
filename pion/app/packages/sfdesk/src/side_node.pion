@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfbase"
@@ -74,7 +74,7 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
         let kept = kept_places.get()
         if ws != "" && (kept.contains("profiles") || kept.contains("stations")) {
-          src.topic("workspace", ({ let __mbt_pairs_70_36 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_70_36) })).get().version
+          src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().version
         } else {
           -1
         }
@@ -114,7 +114,7 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
 /// opens_answered): its list as it is filtered (sfbase's list_opens); the band's and the foot's of all its chats
 /// (what is catching up, whether it has stations to filter, their trouble: chats_all_opens); 待处理's count, of the
 /// core's marks; what is left up long, the foot's 运行中 (where the foot shows it).
-fn side_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+fn side_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   let list = sfbase::list_opens(src, ws, ask)
   let all = sfbase::chats_all_opens(src, ws, ask)
   let marks = sfbase::opens_answered(ask("workspaceMarks", sfbase::marks_asked()))
@@ -418,7 +418,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         k.owns(native_floating_schedule) |> ignore
         sfbase::sync_key_node(k, tips, update_key_side, update_key_mark, fn() {
           match view() {
-            Option::Some(__mbt_sp_1) if (match __mbt_sp_1.syncing { Some(y) => true, _ => false }) => match __mbt_sp_1.syncing { Some(y) => Some(y), _ => panic("unreachable") }
+            Option::Some(pos) if (match pos.syncing { Some(y) => true, _ => false }) => match pos.syncing { Some(y) => Some(y), _ => panic("unreachable") }
             _ => Option::None
           }
         }, loc="src/sfdesk/side_node.mbt:452:9-457:11@stillfail")
@@ -655,7 +655,7 @@ fn workspace_glass_node(r : view::View, src : sfbase::Source, workspace : () -> 
 /// whether it is the one now, its icon, whether a dot is beside it) handed to the host as it is read out, by `key` (what rail_native.mbt does as it
 /// is chosen there), let go with it.
 fn sidebar_glass_node(k : view::View, key : String, title : () -> String, icon : String, menu : () -> Array[(String, String, Bool, String, Bool)], dot? : () -> Bool) -> Unit {
-  let dot = match dot { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let dot = match dot { Some(x) => x, None => fn() { false } }
 
   sf::host_button_anchor_node(k, title, fn(b) {
     b

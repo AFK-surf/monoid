@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfapptest"
 import "sfbase"
@@ -15,16 +15,16 @@ test "wide: 待处理's panel lists the jobs left up long under their heading, h
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.frame()
-  { let __mbt_aa_1 = t.find("开了很久的网页服务 · 1") is Some(_); let __mbt_aa_2 : String = collections::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1) { panic("assertion failed at wide_jobs_test.mbt:12: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = t.find("Willow · 整理发布清单") is Some(_); if !(__mbt_aa_3) { panic("assertion failed at wide_jobs_test.mbt:13: expected true") } }
-  { let __mbt_aa_4 = t.find("3 小时") is Some(_); if !(__mbt_aa_4) { panic("assertion failed at wide_jobs_test.mbt:14: expected true") } }
+  if !(t.find("开了很久的网页服务 · 1") is Some(_)) { panic("assertion failed at wide_jobs_test.mbt:12: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("Willow · 整理发布清单") is Some(_)) { panic("assertion failed at wide_jobs_test.mbt:13: expected true") }
+  if !(t.find("3 小时") is Some(_)) { panic("assertion failed at wide_jobs_test.mbt:14: expected true") }
   t.tap_text("Willow · 整理发布清单")
   t.frame()
   let at = match sfbase::app.nav.top() {
     .Chat(r) => r.session
     _ => ""
   }
-  { let __mbt_aa_5 = at; let __mbt_aa_6 = "s-c1"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at wide_jobs_test.mbt:21") } }
+  if !(at == "s-c1") { panic("assert_eq failed at wide_jobs_test.mbt:21") }
 }
 
 ///|
@@ -36,7 +36,7 @@ test "wide: the jobs left up long light the bell until its panel has shown them:
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.frame()
   let seen = collections::arr_filter(sfapptest::named(calls, "prefs.set"), fn(m) { settings::field(Some(m.params), "jobsSeen") is Some(_) })
-  { let __mbt_aa_7 = seen.length(); let __mbt_aa_8 = 1; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at wide_jobs_test.mbt:33") } }
-  { let __mbt_aa_9 = settings::field(settings::field(Some(seen[0].params), "jobsSeen"), "ws1"); let __mbt_aa_10 = Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws1/st1/j-web")])); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at wide_jobs_test.mbt:34") } }
-  { let __mbt_aa_11 = t.find("开了很久的网页服务 · 1") is Some(_); if !(__mbt_aa_11) { panic("assertion failed at wide_jobs_test.mbt:35: expected true") } }
+  if !(seen.length() == 1) { panic("assert_eq failed at wide_jobs_test.mbt:33") }
+  if !(settings::field(settings::field(Some(seen[0].params), "jobsSeen"), "ws1") == Some(codec::Json::Array([codec::Json::String("ws1/st1/j-web")]))) { panic("assert_eq failed at wide_jobs_test.mbt:34") }
+  if !(t.find("开了很久的网页服务 · 1") is Some(_)) { panic("assertion failed at wide_jobs_test.mbt:35: expected true") }
 }

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -28,9 +28,9 @@ pub fn preview_shown(src : sfbase::Source, place : String) -> Bool {
 ///|
 /// The preview shown or not (`prefs.set {driveViews: {preview | tabPreview}}`).
 pub fn set_preview_shown(src : sfbase::Source, place : String, on : Bool) -> Unit {
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  o.set(if place == "page" { "preview" } else { "tabPreview" }, if on { mbt_compat::MbtJson::String("shown") } else { mbt_compat::MbtJson::Null })
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(o))])), sfbase::answer_unread)
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  o.set(if place == "page" { "preview" } else { "tabPreview" }, if on { codec::Json::String("shown") } else { codec::Json::Null })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(o))])), sfbase::answer_unread)
 }
 
 ///|
@@ -95,7 +95,7 @@ fn fpane_way(e : sfbase::DvEntry) -> String {
 /// The file read as the preview shows it, once a file (and its time): a picture whole, a part at a time; a text's start.
 /// Asked as what it shows changes, outside what reads it.
 fn fpane_read(src : sfbase::Source, station : String, root : String, path : String, e : sfbase::DvEntry, way : String, retry? : Bool) -> Unit {
-  let retry = match retry { Some(__mbt_v) => __mbt_v, None => false }
+  let retry = match retry { Some(v) => v, None => false }
 
   let key : String = station + "\u{1}" + root + "\u{1}" + path + "\u{1}" + dmath::format_double_shortest(e.mtime)
   if !retry && fpane.key == key {
@@ -119,15 +119,15 @@ fn fpane_read(src : sfbase::Source, station : String, root : String, path : Stri
     fpane.reading.set(true)
   }
   let parts : Array[Bytes] = []
-  let __mbt_cap_1_e = e; let __mbt_cap_1_key = key; let __mbt_cap_1_parts = parts; let __mbt_cap_1_path = path; let __mbt_cap_1_root = root; let __mbt_cap_1_src = src; let __mbt_cap_1_station = station; let __mbt_cap_1_way = way; ()
-  __mbt_local_fpane_read_next_1(__mbt_cap_1_e, __mbt_cap_1_key, __mbt_cap_1_parts, __mbt_cap_1_path, __mbt_cap_1_root, __mbt_cap_1_src, __mbt_cap_1_station, __mbt_cap_1_way, 0)
+  let station_ = station; let way_ = way; ()
+  fpane_read_next(e, key, parts, path, root, src, station_, way_, 0)
 }
 
 ///|
 /// The preview (DrivePane) in `parent`: beside the list (`below`: under it, a chat's 文件 tab's), what `shown` says is
 /// chosen, shown, else what to do to see one; 打开, 下载, 复制路径 under what the file is. `station_name`: its station's.
 pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> Previewed, station_name : () -> String, on_open : () -> Unit, on_save : () -> Unit, below? : Bool) -> Unit {
-  let below = match below { Some(__mbt_v) => __mbt_v, None => false }
+  let below = match below { Some(v) => v, None => false }
 
   parent.box(fn(pane) {
     sf::style_node(pane, fn() { if below { fpane_below } else { fpane_box } }, in_row=!below, loc="src/sfpages/drive_pane_node.mbt:192:5-192:94@stillfail")
@@ -197,7 +197,7 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
                 // (its path, in the code's letters, on one line, cut where it does not fit)
                 values.box(fn(p) {
                   p
-                  .words_runs(.By(fn() { [text::span(abs, mono=true)] }), look={ let __mbt_su_b_1 : view::WordsLook = view::words_plain; view::WordsLook::{ size: sf::theme().t.caption, weight: __mbt_su_b_1.weight, line: __mbt_su_b_1.line, wrap: false, tracking: __mbt_su_b_1.tracking, balance: __mbt_su_b_1.balance, max_lines: 1, tabular: __mbt_su_b_1.tabular, diagonal_fractions: __mbt_su_b_1.diagonal_fractions } }, loc="src/sfpages/drive_pane_node.mbt:262:19-263:176@stillfail")
+                  .words_runs(.By(fn() { [text::span(abs, mono=true)] }), look=view::WordsLook::{ ..view::words_plain, size: sf::theme().t.caption, wrap: false, max_lines: 1 }, loc="src/sfpages/drive_pane_node.mbt:262:19-263:176@stillfail")
                   .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/drive_pane_node.mbt:262:19-264:56@stillfail")
                   |> ignore
                 }, loc="src/sfpages/drive_pane_node.mbt:261:17-266:19@stillfail")
@@ -312,7 +312,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
                   if signals::untracked(i) < blocks.length() {
                     c.box(fn(w) {
                       w
-                      .words_runs(.By(fn() { [text::span(blocks[i()], mono=true)] }), look={ let __mbt_su_b_2 : view::WordsLook = view::words_plain; view::WordsLook::{ size: sf::theme().t.caption, weight: __mbt_su_b_2.weight, line: __mbt_su_b_2.line, wrap: true, tracking: __mbt_su_b_2.tracking, balance: __mbt_su_b_2.balance, max_lines: __mbt_su_b_2.max_lines, tabular: __mbt_su_b_2.tabular, diagonal_fractions: __mbt_su_b_2.diagonal_fractions } }, loc="src/sfpages/drive_pane_node.mbt:394:25-395:175@stillfail")
+                      .words_runs(.By(fn() { [text::span(blocks[i()], mono=true)] }), look=view::WordsLook::{ ..view::words_plain, size: sf::theme().t.caption, wrap: true }, loc="src/sfpages/drive_pane_node.mbt:394:25-395:175@stillfail")
                       .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/drive_pane_node.mbt:394:25-396:62@stillfail")
                       |> ignore
                     }, loc="src/sfpages/drive_pane_node.mbt:393:23-398:25@stillfail")
@@ -483,42 +483,42 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
 /// The start of a text a preview shows (TEXT_PART).
 // moved to 00_init_order.pion: preview_text_part
 
-fn __mbt_local_fpane_read_next_1(__mbt_cap_1_e : sfbase::DvEntry, __mbt_cap_1_key : String, __mbt_cap_1_parts : Array[Bytes], __mbt_cap_1_path : String, __mbt_cap_1_root : String, __mbt_cap_1_src : sfbase::Source, __mbt_cap_1_station : String, __mbt_cap_1_way : String, got : Int) -> Unit {
-  let want = if __mbt_cap_1_way == "text" {
-    sf::dmin(fpane_text_part.to_double(), __mbt_cap_1_e.size).to_int()
+fn fpane_read_next(e : sfbase::DvEntry, key_ : String, parts : Array[Bytes], path : String, root : String, src : sfbase::Source, station : String, way : String, got : Int) -> Unit {
+  let want = if way == "text" {
+    sf::dmin(fpane_text_part.to_double(), e.size).to_int()
   } else {
     sfbase::drive_part
   }
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_1_station)), ("root", mbt_compat::MbtJson::String(__mbt_cap_1_root)), ("path", mbt_compat::MbtJson::String(__mbt_cap_1_path)), ("offset", mbt_compat::MbtJson::Number(got.to_double(), Option::None)), ("length", mbt_compat::MbtJson::Number(want.to_double(), Option::None))])
-  sfbase::drive_keep(p, "file", __mbt_cap_1_e.mtime, __mbt_cap_1_e.size)
-  (__mbt_cap_1_src.read_bytes)("drive.read", mbt_compat::MbtJson::Object(p), fn(r) {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path)), ("offset", codec::Json::Number(got.to_double(), Option::None)), ("length", codec::Json::Number(want.to_double(), Option::None))])
+  sfbase::drive_keep(p, "file", e.mtime, e.size)
+  (src.read_bytes)("drive.read", codec::Json::Object(p), fn(r) {
     // (another file chosen since: what comes is let go)
-    if fpane.key != __mbt_cap_1_key {
+    if fpane.key != key_ {
       return
     }
     match r {
       Ok((answer, bytes)) => {
         let total = match settings::field(Some(answer), "total") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+          Some(codec::Json::Number(n, _)) => n.to_int()
           _ => got + bytes.length()
         }
-        __mbt_cap_1_parts.push(bytes)
+        parts.push(bytes)
         let now = got + bytes.length()
-        if __mbt_cap_1_way == "text" {
+        if way == "text" {
           let (words, _) = hostapi::decode_text(bytes, truncated=total > now)
           fpane.failed.set("")
           fpane.reading.set(false)
           fpane.text.set(Some(words))
         } else if bytes.length() > 0 && now < total {
-          __mbt_local_fpane_read_next_1(__mbt_cap_1_e, __mbt_cap_1_key, __mbt_cap_1_parts, __mbt_cap_1_path, __mbt_cap_1_root, __mbt_cap_1_src, __mbt_cap_1_station, __mbt_cap_1_way, now)
+          fpane_read_next(e, key_, parts, path, root, src, station, way, now)
         } else {
           let whole : Array[Byte] = Array::with_capacity(now)
-          for b in __mbt_cap_1_parts {
+          for b in parts {
             for i in 0..<b.length() {
               whole.push(b[i])
             }
           }
-          let name = "mem:files-pane/" + __mbt_cap_1_key
+          let name = "mem:files-pane/" + key_
           ui::add_image(name, collections::bytes_from_array(collections::array_slice_clamp(whole, 0, whole.length())))
           fpane.failed.set("")
           fpane.reading.set(false)

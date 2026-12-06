@@ -21,14 +21,14 @@ test "a folder's entries stay as shown while its place is said before its order:
   let entries = [dv_named("b.txt"), dv_named("a"), dv_named("c.md")]
   let names = fn(out : Option[Array[DvEntry]]) { collections::arr_map(out.unwrap_or([]), fn(e) { e.name }) }
   // (the place not said yet: as the station lists them)
-  { let __mbt_aa_1 = names(dv_shown_of(key, Option::None, entries)); let __mbt_aa_2 = ["b.txt", "a", "c.md"]; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at dv_shown_wbtest.mbt:22") } }
+  if !(names(dv_shown_of(key, Option::None, entries)) == ["b.txt", "a", "c.md"]) { panic("assert_eq failed at dv_shown_wbtest.mbt:22") }
   // (the place said, naming no order of this folder yet: as it was last shown, not none)
-  { let __mbt_aa_3 = names(dv_shown_of(key, Some(Option::None), entries)); let __mbt_aa_4 = ["b.txt", "a", "c.md"]; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at dv_shown_wbtest.mbt:24") } }
+  if !(names(dv_shown_of(key, Some(Option::None), entries)) == ["b.txt", "a", "c.md"]) { panic("assert_eq failed at dv_shown_wbtest.mbt:24") }
   // (its order said: in it)
-  { let __mbt_aa_5 = names(dv_shown_of(key, Some(Some(["a", "b.txt", "c.md"])), entries)); let __mbt_aa_6 = ["a", "b.txt", "c.md"]; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at dv_shown_wbtest.mbt:26") } }
+  if !(names(dv_shown_of(key, Some(Some(["a", "b.txt", "c.md"])), entries)) == ["a", "b.txt", "c.md"]) { panic("assert_eq failed at dv_shown_wbtest.mbt:26") }
   // (said again without it: as last shown, in that order)
-  { let __mbt_aa_7 = names(dv_shown_of(key, Some(Option::None), entries)); let __mbt_aa_8 = ["a", "b.txt", "c.md"]; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at dv_shown_wbtest.mbt:28") } }
+  if !(names(dv_shown_of(key, Some(Option::None), entries)) == ["a", "b.txt", "c.md"]) { panic("assert_eq failed at dv_shown_wbtest.mbt:28") }
   // (a folder never shown, its place said without its order: its entries as the station lists them)
-  { let __mbt_aa_9 = names(dv_shown_of("s|/root|other", Some(Option::None), [dv_named("x")])); let __mbt_aa_10 = ["x"]; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at dv_shown_wbtest.mbt:30") } }
+  if !(names(dv_shown_of("s|/root|other", Some(Option::None), [dv_named("x")])) == ["x"]) { panic("assert_eq failed at dv_shown_wbtest.mbt:30") }
   dv_orders_reset()
 }

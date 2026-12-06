@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "signals"
 import "ui"
@@ -55,7 +55,7 @@ fn chat_read_whole_seq(rs : ChatBodyNow, w : String, whole_slice : Int) -> Doubl
   let mut i = rs.last_index_of(w).unwrap_or(-1)
   while i >= 0 {
     match rs.get(rs.keys[i]) {
-      Option::Some(__mbt_sp_1) if (match __mbt_sp_1.entry { .Said(m) => true, _ => false }) => match __mbt_sp_1.entry { .Said(m) => if rs.keys[i] != w || whole_slice >= rs.slices(w) - 1 {
+      Option::Some(at) if (match at.entry { .Said(m) => true, _ => false }) => match at.entry { .Said(m) => if rs.keys[i] != w || whole_slice >= rs.slices(w) - 1 {
         return m.notice_last_seq
       } else {
         i = i - 1
@@ -77,10 +77,10 @@ fn chat_read_whole_seq(rs : ChatBodyNow, w : String, whole_slice : Int) -> Doubl
 /// at rest (`scroll`, the list's, neither in the hand nor going on by itself); where it is kept and told as a place is (sfbase's
 /// kept_place_of), what covers the list's top `cover` tall, and the room the list keeps under it with it `top` tall.
 fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, place : view::ListPlace[String], scroll : view::Scroll, rows : ChatBodyList, shows : () -> Bool, cover : () -> Double, top : () -> Double, rest? : () -> Unit, reopening? : () -> Bool, on_reopened? : signals::Ref[(Bool) -> Unit], on_stack? : () -> Bool) -> Unit {
-  let rest = match rest { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let reopening = match reopening { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let on_reopened = match on_reopened { Some(__mbt_v) => __mbt_v, None => signals::ref_new(fn(_) { }) }
-  let on_stack = match on_stack { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let rest = match rest { Some(x) => x, None => fn() { } }
+  let reopening = match reopening { Some(x) => x, None => fn() { false } }
+  let on_reopened = match on_reopened { Some(x) => x, None => signals::ref_new(fn(_) { }) }
+  let on_stack = match on_stack { Some(x) => x, None => fn() { true } }
 
   let k = r.station + "\u{1}" + r.session
   // (the window it is drawn in, taken as it is made: what it tells as shown is that window's being shown, sfbase's
@@ -238,13 +238,13 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   // stroke, which eases not, leaves it at rest at once, told then, as the old page did
   let owed = signals::ref_new(false)
   let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  let __mbt_cap_1_due = due; let __mbt_cap_1_live = live; let __mbt_cap_1_owed = owed; let __mbt_cap_1_placing = placing; let __mbt_cap_1_scroll = scroll; let __mbt_cap_1_tell = tell; let __mbt_cap_1_v = v; ()
+  let v_ = v; ()
   let seen = fn(s : view::Sight[String]) {
     guard drawn_once.v && live() else { return }
     taken(s)
     owed.v = true
     tell()
-    __mbt_local_chat_read_node_settle_1(__mbt_cap_1_due, __mbt_cap_1_live, __mbt_cap_1_owed, __mbt_cap_1_placing, __mbt_cap_1_scroll, __mbt_cap_1_tell, __mbt_cap_1_v)
+    chat_read_node_settle(due, live, owed, placing, scroll, tell, v_)
   }
   place.on_sight(seen)
   // (put by now: between on_rest and its wake)
@@ -340,7 +340,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     }
   })
   |> ignore
-  v.reacts(fn() { scroll.in_hand() }, fn(held) { if !held { __mbt_local_chat_read_node_settle_1(__mbt_cap_1_due, __mbt_cap_1_live, __mbt_cap_1_owed, __mbt_cap_1_placing, __mbt_cap_1_scroll, __mbt_cap_1_tell, __mbt_cap_1_v) } }, at_start=false)
+  v.reacts(fn() { scroll.in_hand() }, fn(held) { if !held { chat_read_node_settle(due, live, owed, placing, scroll, tell, v_) } }, at_start=false)
   // (told only as what is in sight differs: as it comes to be drawn again, what is in sight then; a page kept as its chat
   // was left (chat_read_left: a place of the bar's, a page kept under another) the chat's again as it is drawn again,
   // told anew that it shows, so that it tells, and ⌘F goes along its list (chat_nodes_find_list), as a page made anew)
@@ -426,7 +426,7 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
       let out : collections::OrderedMap[Double, Int] = collections::ordered_map_new()
       for key in rs.keys {
         match rs.get(key) {
-          Option::Some(__mbt_sp_2) if (match __mbt_sp_2.entry { .Said(m) => true, _ => false }) => match __mbt_sp_2.entry { .Said(m) => if seqs.contains(m.seq) {
+          Option::Some(at) if (match at.entry { .Said(m) => true, _ => false }) => match at.entry { .Said(m) => if seqs.contains(m.seq) {
             out.set(m.seq, find_times_drawn(m, words))
           }, _ => panic("unreachable") }
           _ => ()
@@ -456,13 +456,13 @@ fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
   let chat = sfbase::focus_chat(r, v, Some(end))
   if end {
     match chat {
-      mbt_compat::MbtJson::Object(o) => o.set("endSeq", mbt_compat::MbtJson::Number(end_seq, Option::None))
+      codec::Json::Object(o) => o.set("endSeq", codec::Json::Number(end_seq, Option::None))
       _ => ()
     }
   }
   if a.whole >= 0.0 {
     match chat {
-      mbt_compat::MbtJson::Object(o) => o.set("seen", mbt_compat::MbtJson::Number(a.whole, Option::None))
+      codec::Json::Object(o) => o.set("seen", codec::Json::Number(a.whole, Option::None))
       _ => ()
     }
   }
@@ -474,7 +474,7 @@ fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
 /// screen's pixels, none at its end; told again as the message at the top changes, and to the pixel as it is left
 /// (`exact`). Kept for opening it again this run (sfbase's kept_places).
 fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, a : ChatRead, exact~ : Bool, leaving? : Bool) -> Unit {
-  let leaving = match leaving { Some(__mbt_v) => __mbt_v, None => false }
+  let leaving = match leaving { Some(x) => x, None => false }
 
   guard a.sight is Some((s, _)) else { return }
   // (at its foot within half a point, as Scroll::at_foot_now has it: a fraction of a point short of it is no place)
@@ -502,24 +502,24 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
     Option::None => ()
   }
   guard v.thread is Some(th) && !src.read_only else { return }
-  let place : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None))])
+  let place : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None))])
   let mut at = ""
   match a.top {
     Some(top) if !end => {
-      place.set("seq", mbt_compat::MbtJson::Number(top.seq, Option::None))
-      place.set("offset", mbt_compat::MbtJson::Number(dmath::round_half_up((top.off * a.scale)), Option::None))
-      at = mbt_compat::MbtJson::Number(top.seq, Option::None).stringify()
+      place.set("seq", codec::Json::Number(top.seq, Option::None))
+      place.set("offset", codec::Json::Number(dmath::round_half_up((top.off * a.scale)), Option::None))
+      at = codec::Json::Number(top.seq, Option::None).stringify()
     }
     _ => ()
   }
-  let said = mbt_compat::MbtJson::Object(place).stringify()
+  let said = codec::Json::Object(place).stringify()
   let rd = sfbase::reading_of(r.station + "\u{1}" + r.session)
   if said == rd.told_place || (!exact && at == rd.told_at) {
     return
   }
   rd.told_place = said
   rd.told_at = at
-  (src.call)("chat.place", mbt_compat::MbtJson::Object(place), sfbase::answer_unread)
+  (src.call)("chat.place", codec::Json::Object(place), sfbase::answer_unread)
 }
 
 ///|
@@ -549,7 +549,7 @@ fn chat_read_moved(r : sfbase::ChatRef) -> Unit {
 /// it shows no more, and where it was left, to the pixel (once its list was laid out). False where no such page was the
 /// chat's (the old page's, which tells it itself).
 pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], unless_shown? : Bool, told_left? : Bool) -> Bool {
-  let unless_shown = match unless_shown { Some(__mbt_v) => __mbt_v, None => false }
+  let unless_shown = match unless_shown { Some(x) => x, None => false }
   let told_left = told_left.unwrap_or(true)
 
   let k = r.station + "\u{1}" + r.session
@@ -590,27 +590,27 @@ pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
 /// open on a page made as nodes is, to the pixel as it is this moment (a glide still going or not), kept and told the
 /// core, so that it opens there again whatever becomes of the app.
 pub fn chat_reads_behind() -> Unit {
-  { let __mbt_mit_542 = collections::ordered_map_iter_lazy(chat_reads); while true { match (__mbt_mit_542.next)() { Some((_, a)) => {
+  { let it = collections::ordered_map_iter_lazy(chat_reads); while true { match (it.next)() { Some((_, a)) => {
     (a.refresh)()
     chat_read_place(a.src, a.chat, signals::untracked(a.view), a, exact=true)
   }, None => break } } }
 }
-fn __mbt_local_chat_read_node_settle_1(__mbt_cap_1_due : signals::Ref[() -> Unit], __mbt_cap_1_live : () -> Bool, __mbt_cap_1_owed : signals::Ref[Bool], __mbt_cap_1_placing : signals::Ref[Bool], __mbt_cap_1_scroll : view::Scroll, __mbt_cap_1_tell : () -> Unit, __mbt_cap_1_v : view::View) -> Unit {
-  let __mbt_self_1_settle = fn() -> Unit { __mbt_local_chat_read_node_settle_1(__mbt_cap_1_due, __mbt_cap_1_live, __mbt_cap_1_owed, __mbt_cap_1_placing, __mbt_cap_1_scroll, __mbt_cap_1_tell, __mbt_cap_1_v) };
-  guard __mbt_cap_1_owed.v else { return }
-  guard __mbt_cap_1_live() else {
-    __mbt_cap_1_owed.v = false
+fn chat_read_node_settle(due : signals::Ref[() -> Unit], live : () -> Bool, owed : signals::Ref[Bool], placing : signals::Ref[Bool], scroll : view::Scroll, tell : () -> Unit, v_ : view::View) -> Unit {
+  let settle = fn() -> Unit { chat_read_node_settle(due, live, owed, placing, scroll, tell, v_) };
+  guard owed.v else { return }
+  guard live() else {
+    owed.v = false
     return
   }
-  guard !signals::untracked(fn() { __mbt_cap_1_scroll.in_hand() }) else { return }
-  (__mbt_cap_1_due.v)()
-  __mbt_cap_1_due.v = fn() { }
-  match __mbt_cap_1_scroll.glides_till() {
-    Some(end) if end > __mbt_cap_1_v.cause_at() => __mbt_cap_1_due.v = __mbt_cap_1_v.at_moment(end, __mbt_self_1_settle, loc="src/sfpages/chat_read_node.mbt:240:52-240:76@stillfail")
+  guard !signals::untracked(fn() { scroll.in_hand() }) else { return }
+  (due.v)()
+  due.v = fn() { }
+  match scroll.glides_till() {
+    Some(end) if end > v_.cause_at() => due.v = v_.at_moment(end, settle, loc="src/sfpages/chat_read_node.mbt:240:52-240:76@stillfail")
     _ => {
-      __mbt_cap_1_owed.v = false
-      __mbt_cap_1_placing.v = true
-      __mbt_cap_1_tell()
+      owed.v = false
+      placing.v = true
+      tell()
     }
   }
 }

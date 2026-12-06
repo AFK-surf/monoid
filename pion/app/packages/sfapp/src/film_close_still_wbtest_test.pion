@@ -82,11 +82,11 @@ fn fc_opened(platform : Int, w : Double, decode : FcDecode) -> FcRun {
       t.check_looks(false)
       t.tap(x, y)
       t.run_for(ui::move_most_ms * 2.0)
-      { let __mbt_aa_2 = sfbase::viewer.get() is Some(_); let __mbt_aa_3 : String = "the viewer opened"; if !(__mbt_aa_2) { panic("assertion failed at film_close_still_wbtest.mbt:79: " + __mbt_aa_3) } }
+      if !(sfbase::viewer.get() is Some(_)) { panic("assertion failed at film_close_still_wbtest.mbt:79: the viewer opened") }
       let opened = collections::arr_filter(t.views(), fn(l) { l.starts_with("open ") })
-      { let __mbt_aa_4 = opened.length() > 0; let __mbt_aa_5 : String = "a player opened: \{repr_array(collections::arr_map(t.views(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_4) { panic("assertion failed at film_close_still_wbtest.mbt:81: " + __mbt_aa_5) } }
+      if !(opened.length() > 0) { panic("assertion failed at film_close_still_wbtest.mbt:81: a player opened: \{repr_array(collections::arr_map(t.views(), fn(e) { utf16::debug_quote(e) }))}") }
       let mut view = 0
-      { let __mbt_s_79 = (opened[opened.length() - 1].split(" "))[1]; let __mbt_sn_79 = __mbt_s_79.length(); let mut __mbt_sp_79 = 0; while __mbt_sp_79 < __mbt_sn_79 { let (__mbt_ch_79, __mbt_spn_79) = utf16::cursor_step(__mbt_s_79, __mbt_sp_79); __mbt_sp_79 = __mbt_spn_79; let c = __mbt_ch_79;
+      { let s = (opened[opened.length() - 1].split(" "))[1]; let len = s.length(); let mut pos = 0; while pos < len { let (ch, next) = utf16::cursor_step(s, pos); pos = next; let c = ch;
         view = view * 10 + (c.to_int() - '0'.to_int())
       } }
       FcRun::{
@@ -104,7 +104,7 @@ fn fc_opened(platform : Int, w : Double, decode : FcDecode) -> FcRun {
         faults: [],
       }
     }
-    _ => { { let __mbt_aa_1 = "no thumbnail drawn at \{{ let __mbt_dbg_t_0 = (x, y); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }}"; panic("abort: fail at film_close_still_wbtest.mbt:74: " + __mbt_aa_1) } }
+    _ => { { panic("abort: fail at film_close_still_wbtest.mbt:74: no thumbnail drawn at \{{ let tup = (x, y); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }}") } }
   }
 }
 
@@ -275,10 +275,10 @@ fn fc_closed(platform : Int, w : Double, how : String, decode : FcDecode) -> Uni
   t.time() < start + ui::move_most_ms * 6.0 {
     fc_frame(r, name)
   }
-  { let __mbt_aa_6 = r.faults; let __mbt_aa_7 : String = name; if !(__mbt_aa_6 == []) { panic("assert_eq failed at film_close_still_wbtest.mbt:271" + ": " + __mbt_aa_7) } }
-  { let __mbt_aa_8 = r.grabbed; let __mbt_aa_9 : String = "\{name}: the frame its player showed asked for"; if !(__mbt_aa_8) { panic("assertion failed at film_close_still_wbtest.mbt:272: " + __mbt_aa_9) } }
-  { let __mbt_aa_10 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; let __mbt_aa_11 : String = "\{name}: the viewer gone"; if !(__mbt_aa_10) { panic("assertion failed at film_close_still_wbtest.mbt:273: " + __mbt_aa_11) } }
-  { let __mbt_aa_12 = r.closed; let __mbt_aa_13 : String = "\{name}: the player closed"; if !(__mbt_aa_12) { panic("assertion failed at film_close_still_wbtest.mbt:274: " + __mbt_aa_13) } }
+  if !(r.faults == []) { panic("assert_eq failed at film_close_still_wbtest.mbt:271: " + name) }
+  if !(r.grabbed) { panic("assertion failed at film_close_still_wbtest.mbt:272: \{name}: the frame its player showed asked for") }
+  if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) { panic("assertion failed at film_close_still_wbtest.mbt:273: \{name}: the viewer gone") }
+  if !(r.closed) { panic("assertion failed at film_close_still_wbtest.mbt:274: \{name}: the player closed") }
   let (x, y) = r.at
   let back = collections::opt_map(pic_at(t, x, y), fn(p) { p.0 })
   let landed = match back {
@@ -289,7 +289,7 @@ fn fc_closed(platform : Int, w : Double, how : String, decode : FcDecode) -> Uni
     (b.3 - r.thumb.3).abs() < 1.5
     None => false
   }
-  { let __mbt_aa_14 = landed; let __mbt_aa_15 : String = "\{name}: the thumbnail drawn again where it was, \{repr_tuple([dmath::format_double_shortest(r.thumb.0), dmath::format_double_shortest(r.thumb.1), dmath::format_double_shortest(r.thumb.2), dmath::format_double_shortest(r.thumb.3)])}: \{match (back) { Some(__mbt_dbg_o_0) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_0.0), dmath::format_double_shortest(__mbt_dbg_o_0.1), dmath::format_double_shortest(__mbt_dbg_o_0.2), dmath::format_double_shortest(__mbt_dbg_o_0.3)])), None => "None" }}"; if !(__mbt_aa_14) { panic("assertion failed at film_close_still_wbtest.mbt:285: " + __mbt_aa_15) } }
+  if !(landed) { panic("assertion failed at film_close_still_wbtest.mbt:285: \{name}: the thumbnail drawn again where it was, \{repr_tuple([dmath::format_double_shortest(r.thumb.0), dmath::format_double_shortest(r.thumb.1), dmath::format_double_shortest(r.thumb.2), dmath::format_double_shortest(r.thumb.3)])}: \{match (back) { Some(o) => repr_some(repr_tuple([dmath::format_double_shortest(o.0), dmath::format_double_shortest(o.1), dmath::format_double_shortest(o.2), dmath::format_double_shortest(o.3)])), None => "None" }}") }
 }
 
 ///|

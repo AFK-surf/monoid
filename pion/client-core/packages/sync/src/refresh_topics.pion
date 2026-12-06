@@ -2,6 +2,9 @@
 // (`ClientCore::refresh_subs_for_confirmed_key`) and the runtime's (`core_runtime` `emit_topic_refresh`) go by, so the
 // two never say different things. Every list is in the order its topics are read again.
 
+import "base_codec"
+import "protocol"
+
 /// What a refresh follows.
 pub enum RefreshCause {
   /// A workspace's view committed as its permissions were confirmed again (`/v1/workspaces/<ws>` after a boundary):
@@ -53,6 +56,15 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       out.push("screens")
       out.push("terminals")
       out.push("stationRates")
+      // (the accounts' list and overview are made of the workspace's stations too, `views.ts` `#profileRowsView` and
+      // `profilesOverview`'s `#stationsOr`: made again, of now, as they are said again)
+      out.push("profiles")
+      out.push("profilesOverview")
+      // (and the long jobs, whose are whose of the workspace's members: `views.ts` `longJobs`; and the searches, who said
+      // each message found of them: `#foundMessages`)
+      out.push("longJobs")
+      out.push("search")
+      out.push("chatSearch")
       out
     }
     AccountRecordChanged => ["accounts", "workspaceWays", "stations", "station", "stationPart", "way", "host"]
@@ -89,6 +101,39 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
     WaysChanged => ["workspaceWays"]
     ChangelogChanged => ["changelog"]
   }
+}
+
+/// Every topic `cause` reads again (`topics_for_refresh`), in its order, each with which of its subscriptions, of
+/// `workspace` where one changed: a workspace's page only its own, the chats only those of that workspace or of all.
+pub fn refresh_scoped(cause : RefreshCause, workspace : Option[String] = None) -> Array[(String, (protocol::Topic) -> Bool)] {
+  let out : Array[(String, (protocol::Topic) -> Bool)] = []
+  for name in topics_for_refresh(cause) {
+    if name == "workspace" {
+      // (the workspace page reads only its explicit workspace; other topics can read across workspaces)
+      out.push((name, fn(topic : protocol::Topic) -> Bool {
+        match (workspace, topic.param("workspace")) {
+          (Some(changed), Some(base_codec::Json::Str(ws))) => ws == changed
+          _ => true
+        }
+      }))
+    } else if name == "chats" && workspace.is_some() {
+      out.push((name, fn(topic : protocol::Topic) -> Bool {
+        match topic.param("scope") {
+          Some(base_codec::Json::Str(requested)) if requested != "" && requested != "all" => Some(requested) == workspace
+          _ => true
+        }
+      }))
+    } else {
+      out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
+    }
+  }
+  out
+}
+
+/// What a workspace's view committed from still.fail cloud (`/v1/workspaces/<ws>`) reads again: `CloudCommit`'s topics
+/// of `ws` (`refresh_scoped`).
+pub fn cloud_committed_refresh(ws : String) -> Array[(String, (protocol::Topic) -> Bool)] {
+  refresh_scoped(RefreshCause::CloudCommit, workspace=Some(ws))
 }
 
 /// A chat's pages that show all of it as far as it is here (`cc_chat_pages.pion`): read again as its chat is.

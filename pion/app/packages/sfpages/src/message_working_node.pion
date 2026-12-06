@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -45,7 +45,7 @@ struct AgentFace {
 /// What agent `a` says it does now, as its row reads it (activity_row's `said`): queued at its account's concurrency
 /// cap, else what it waits on (important: a wait is read), else what the core's `live` says it does (`now`), else that
 /// it is at work.
-fn working_said(a : sfbase::Agent, live : Option[mbt_compat::MbtJson]) -> ActivitySaid {
+fn working_said(a : sfbase::Agent, live : Option[codec::Json]) -> ActivitySaid {
   if a.cap_queued {
     let w = if a.status_text != "" { a.status_text } else { sf::t("android-chat.chat.waiting") }
     return ActivitySaid::{ key: "queued", words: w, mono: false, important: true }
@@ -97,11 +97,11 @@ fn working_clock_words(since : Double, most : Option[Double], now : Double) -> S
 // mbt-attr: #warnings("-unused_value")
 
 fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, side : () -> Double, top : () -> Double, a : () -> sfbase::Agent, came : () -> Option[Double], steadies : ActivitySteadies, faces? : collections::OrderedMap[String, AgentFace], shows_at? : () -> Double) -> MessageRowNode {
-  let faces = match faces { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
-  let shows_at = match shows_at { Some(__mbt_v) => __mbt_v, None => fn() { -1.0 } }
+  let faces = match faces { Some(x) => x, None => collections::ordered_map_new() }
+  let shows_at = match shows_at { Some(x) => x, None => fn() { -1.0 } }
 
   let live = fn() {
-    sfbase::hold(src, sfbase::chat_scope(here.station, here.session), "live", ({ let __mbt_pairs_101_79 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(here.station)), ("key", mbt_compat::MbtJson::String(a().key))]; collections::ordered_map_from_array(__mbt_pairs_101_79) })).get().value
+    sfbase::hold(src, sfbase::chat_scope(here.station, here.session), "live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(here.station)), ("key", codec::Json::String(a().key))]; collections::ordered_map_from_array(pairs) })).get().value
   }
   let said = fn() { working_said(a(), live()) }
   // (what it does now folded into its picture as a message of its agent's comes out of it, back once that is out:
@@ -315,7 +315,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, a : () -> sfbase::Agent) -> Unit {
   let label = fn() { sf::t("web-main.activity.stop", args=[("who", a().who)]) }
   sf::action_box_node(v, label, fn(_) {
-    sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station)), ("key", mbt_compat::MbtJson::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"))
+    sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"))
   }, fn(b) {
     let hot = fn() { sf::hovered_node(b) }
     sf::style_node(b, fn() { if hot() { activity_stop_hot } else { activity_stop } }, loc="src/sfpages/message_working_node.mbt:324:5-324:86@stillfail")
@@ -359,7 +359,7 @@ pub struct WorkingChange {
 ///|
 /// The cells `words` on one line are cut into as an agent's line draws them (@ui.glyph_cells), counted.
 fn working_cells(words : String, look : view::WordsLook, scale : Double, mono? : Bool) -> Array[(Double, Double)] {
-  let mono = match mono { Some(__mbt_v) => __mbt_v, None => false }
+  let mono = match mono { Some(x) => x, None => false }
 
   working_cells_made.v = working_cells_made.v + 1
   ui::glyph_cells(words, look, scale, mono=mono)

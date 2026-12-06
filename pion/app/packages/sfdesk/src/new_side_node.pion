@@ -119,7 +119,7 @@ fn tape_new_side_node(q : view::View, src : sfbase::Source, ws : String, tips : 
 /// `tape`): its one tab in front, Station 文件, its mark and its name, its × closing it; the panel's switch at the bar's
 /// end closing it as well (`close`). Its tips in `tips`.
 fn new_side_bar_node(n : view::View, close : () -> Unit, tips : sf::TipLayer, tape? : Bool) -> Unit {
-  let tape = match tape { Some(__mbt_v) => __mbt_v, None => false }
+  let tape = match tape { Some(v) => v, None => false }
 
   let name = fn() { sf::t("web-pages.chat.files") }
   n.box(fn(bar) {

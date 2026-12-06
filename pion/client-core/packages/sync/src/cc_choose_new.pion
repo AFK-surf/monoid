@@ -823,6 +823,6 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
   }
   self.overview_cache.new_chat_runs += 1
   self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
-    Some(protocol::CoreEvent::Value(id, present::shape_fit(self.choose_new_chat(scope_ws), present::ShapeTy::Of("NewChatView")), None))
+    Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(self.choose_new_chat(scope_ws), self.station_clock()), tolerant=true), None))
   })
 }

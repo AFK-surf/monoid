@@ -42,7 +42,7 @@ fn zf_pic(t : ui::Tester) -> Option[ZfPic] {
 ///|
 /// No fault found, or the test fails saying them and `what` it was.
 fn zf_none(faults : Array[String], what : String) -> Unit {
-  { let __mbt_aa_1 = faults.is_empty(); let __mbt_aa_2 : String = "\{what}: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_1) { panic("assertion failed at zoom_flight_wbtest.mbt:38: " + __mbt_aa_2) } }
+  if !(faults.is_empty()) { panic("assertion failed at zoom_flight_wbtest.mbt:38: \{what}: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
@@ -130,7 +130,7 @@ test "zoomed past the window and closed, a picture and a film fly back with roun
   for film in [false, true] {
     // 小屏, a finger: pinched 3 times as big
     let (t, v, corners) = zf_opened(film, 2, 390.0)
-    { let __mbt_aa_3 = corners.0 > 4.0; let __mbt_aa_4 : String = "the thumbnail's corners \{repr_tuple([dmath::format_double_shortest(corners.0), dmath::format_double_shortest(corners.1), dmath::format_double_shortest(corners.2), dmath::format_double_shortest(corners.3)])}"; if !(__mbt_aa_3) { panic("assertion failed at zoom_flight_wbtest.mbt:132: " + __mbt_aa_4) } }
+    if !(corners.0 > 4.0) { panic("assertion failed at zoom_flight_wbtest.mbt:132: the thumbnail's corners \{repr_tuple([dmath::format_double_shortest(corners.0), dmath::format_double_shortest(corners.1), dmath::format_double_shortest(corners.2), dmath::format_double_shortest(corners.3)])}") }
     zf_pinch(t, 240.0, 420.0)
     t.run_for(ui::move_most_ms)
     let start = zf_closed(t, film, false)
@@ -152,7 +152,7 @@ fn zf_film_back_ms(from : Double) -> Double {
   zf_pinch(t, from, 330.0)
   t.run_for(ui::move_most_ms)
   let (x, y, w, h) = collections::opt_unwrap(sf::player_picture_at(collections::opt_unwrap(v.media).key()))
-  { let __mbt_aa_5 = x <= 0.0 && y <= 0.0 && x + w >= 390.0 && y + h >= 844.0; let __mbt_aa_6 : String = "over the whole window: \{{ let __mbt_dbg_t_0 = (x, y, w, h); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3)]) }}"; if !(__mbt_aa_5) { panic("assertion failed at zoom_flight_wbtest.mbt:154: " + __mbt_aa_6) } }
+  if !(x <= 0.0 && y <= 0.0 && x + w >= 390.0 && y + h >= 844.0) { panic("assertion failed at zoom_flight_wbtest.mbt:154: over the whole window: \{{ let tup = (x, y, w, h); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
   let start = zf_closed(t, true, false)
   pic_flight_end(t, v) - start
 }
@@ -161,7 +161,7 @@ fn zf_film_back_ms(from : Double) -> Double {
 test "a film zoomed past the whole window flies back as long however far past it is: what is seen of it goes as far" {
   // 6 times and 12 times as big
   let (six, twelve) = (zf_film_back_ms(180.0), zf_film_back_ms(165.0))
-  { let __mbt_aa_7 = (six - twelve).abs() < 1.0; let __mbt_aa_8 : String = "\{dmath::format_double_shortest(six)} \{dmath::format_double_shortest(twelve)}"; if !(__mbt_aa_7) { panic("assertion failed at zoom_flight_wbtest.mbt:163: " + __mbt_aa_8) } }
+  if !((six - twelve).abs() < 1.0) { panic("assertion failed at zoom_flight_wbtest.mbt:163: \{dmath::format_double_shortest(six)} \{dmath::format_double_shortest(twelve)}") }
 }
 
 ///|
@@ -180,7 +180,7 @@ fn zf_stop_faults(t : ui::Tester, v : sfbase::Viewer, wide : Bool) -> Array[Stri
   for share in [0.25, 0.5, 0.75] {
     t.frame_at(start + (end - start) * share)
     if collections::opt_unwrap(v.zoom.rect_at(t.time())) != stopped {
-      faults.push("\{dmath::format_double_shortest(share)}: its zoom went on, \{match (v.zoom.rect_at(t.time())) { Some(__mbt_dbg_o_0) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_0.0), dmath::format_double_shortest(__mbt_dbg_o_0.1), dmath::format_double_shortest(__mbt_dbg_o_0.2), dmath::format_double_shortest(__mbt_dbg_o_0.3)])), None => "None" }} from \{repr_tuple([dmath::format_double_shortest(stopped.0), dmath::format_double_shortest(stopped.1), dmath::format_double_shortest(stopped.2), dmath::format_double_shortest(stopped.3)])}")
+      faults.push("\{dmath::format_double_shortest(share)}: its zoom went on, \{match (v.zoom.rect_at(t.time())) { Some(o) => repr_some(repr_tuple([dmath::format_double_shortest(o.0), dmath::format_double_shortest(o.1), dmath::format_double_shortest(o.2), dmath::format_double_shortest(o.3)])), None => "None" }} from \{repr_tuple([dmath::format_double_shortest(stopped.0), dmath::format_double_shortest(stopped.1), dmath::format_double_shortest(stopped.2), dmath::format_double_shortest(stopped.3)])}")
     }
     match zf_pic(t) {
       Some(p) => {
@@ -236,14 +236,14 @@ test "a film pinched smaller than fitted and let go: back to fitted, as an image
   t.draw()
   t.touch(5, 240.0, 422.0)
   t.draw()
-  { let __mbt_aa_9 = collections::opt_unwrap(sf::player_picture_at(key)).2 < fit.2 * 0.75; let __mbt_aa_10 : String = "\{match (sf::player_picture_at(key)) { Some(__mbt_dbg_o_0) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_0.0), dmath::format_double_shortest(__mbt_dbg_o_0.1), dmath::format_double_shortest(__mbt_dbg_o_0.2), dmath::format_double_shortest(__mbt_dbg_o_0.3)])), None => "None" }} \{repr_tuple([dmath::format_double_shortest(fit.0), dmath::format_double_shortest(fit.1), dmath::format_double_shortest(fit.2), dmath::format_double_shortest(fit.3)])}"; if !(__mbt_aa_9) { panic("assertion failed at zoom_flight_wbtest.mbt:238: " + __mbt_aa_10) } }
+  if !(collections::opt_unwrap(sf::player_picture_at(key)).2 < fit.2 * 0.75) { panic("assertion failed at zoom_flight_wbtest.mbt:238: \{match (sf::player_picture_at(key)) { Some(o) => repr_some(repr_tuple([dmath::format_double_shortest(o.0), dmath::format_double_shortest(o.1), dmath::format_double_shortest(o.2), dmath::format_double_shortest(o.3)])), None => "None" }} \{repr_tuple([dmath::format_double_shortest(fit.0), dmath::format_double_shortest(fit.1), dmath::format_double_shortest(fit.2), dmath::format_double_shortest(fit.3)])}") }
   t.touch(6, 240.0, 422.0)
   t.draw()
   t.touch(2, 150.0, 422.0)
   t.draw()
   t.run_for(ui::move_most_ms)
   let now = collections::opt_unwrap(sf::player_picture_at(key))
-  { let __mbt_aa_11 = (now.0 - fit.0).abs() < 0.01 && (now.1 - fit.1).abs() < 0.01 && (now.2 - fit.2).abs() < 0.01 && (now.3 - fit.3).abs() < 0.01; let __mbt_aa_12 : String = "\{repr_tuple([dmath::format_double_shortest(now.0), dmath::format_double_shortest(now.1), dmath::format_double_shortest(now.2), dmath::format_double_shortest(now.3)])} \{repr_tuple([dmath::format_double_shortest(fit.0), dmath::format_double_shortest(fit.1), dmath::format_double_shortest(fit.2), dmath::format_double_shortest(fit.3)])}"; if !(__mbt_aa_11) { panic("assertion failed at zoom_flight_wbtest.mbt:245: " + __mbt_aa_12) } }
+  if !((now.0 - fit.0).abs() < 0.01 && (now.1 - fit.1).abs() < 0.01 && (now.2 - fit.2).abs() < 0.01 && (now.3 - fit.3).abs() < 0.01) { panic("assertion failed at zoom_flight_wbtest.mbt:245: \{repr_tuple([dmath::format_double_shortest(now.0), dmath::format_double_shortest(now.1), dmath::format_double_shortest(now.2), dmath::format_double_shortest(now.3)])} \{repr_tuple([dmath::format_double_shortest(fit.0), dmath::format_double_shortest(fit.1), dmath::format_double_shortest(fit.2), dmath::format_double_shortest(fit.3)])}") }
 }
 
 ///|
@@ -262,11 +262,11 @@ test "a film zoomed, flung and closed: its flight back sets out where its player
     t.draw()
   }
   let last = collections::opt_unwrap(sf::player_picture_at(key))
-  { let __mbt_aa_13 = last.0 > let_go.0 + 8.0; let __mbt_aa_14 : String = "flung on: \{repr_tuple([dmath::format_double_shortest(let_go.0), dmath::format_double_shortest(let_go.1), dmath::format_double_shortest(let_go.2), dmath::format_double_shortest(let_go.3)])} \{repr_tuple([dmath::format_double_shortest(last.0), dmath::format_double_shortest(last.1), dmath::format_double_shortest(last.2), dmath::format_double_shortest(last.3)])}"; if !(__mbt_aa_13) { panic("assertion failed at zoom_flight_wbtest.mbt:267: " + __mbt_aa_14) } }
+  if !(last.0 > let_go.0 + 8.0) { panic("assertion failed at zoom_flight_wbtest.mbt:267: flung on: \{repr_tuple([dmath::format_double_shortest(let_go.0), dmath::format_double_shortest(let_go.1), dmath::format_double_shortest(let_go.2), dmath::format_double_shortest(let_go.3)])} \{repr_tuple([dmath::format_double_shortest(last.0), dmath::format_double_shortest(last.1), dmath::format_double_shortest(last.2), dmath::format_double_shortest(last.3)])}") }
   film_frame_answered(t)
-  { let __mbt_aa_15 = v.tree_way.get() && !v.waiting_close_frame(); if !(__mbt_aa_15) { panic("assertion failed at zoom_flight_wbtest.mbt:269: expected true") } }
+  if !(v.tree_way.get() && !v.waiting_close_frame()) { panic("assertion failed at zoom_flight_wbtest.mbt:269: expected true") }
   let p = collections::opt_unwrap(zf_pic(t))
-  { let __mbt_aa_16 = (p.whole.0 - last.0).abs() < 0.5 && (p.whole.2 - last.2).abs() < 0.5; let __mbt_aa_17 : String = "\{repr_tuple([dmath::format_double_shortest(p.whole.0), dmath::format_double_shortest(p.whole.1), dmath::format_double_shortest(p.whole.2), dmath::format_double_shortest(p.whole.3)])} \{repr_tuple([dmath::format_double_shortest(last.0), dmath::format_double_shortest(last.1), dmath::format_double_shortest(last.2), dmath::format_double_shortest(last.3)])}"; if !(__mbt_aa_16) { panic("assertion failed at zoom_flight_wbtest.mbt:271: " + __mbt_aa_17) } }
+  if !((p.whole.0 - last.0).abs() < 0.5 && (p.whole.2 - last.2).abs() < 0.5) { panic("assertion failed at zoom_flight_wbtest.mbt:271: \{repr_tuple([dmath::format_double_shortest(p.whole.0), dmath::format_double_shortest(p.whole.1), dmath::format_double_shortest(p.whole.2), dmath::format_double_shortest(p.whole.3)])} \{repr_tuple([dmath::format_double_shortest(last.0), dmath::format_double_shortest(last.1), dmath::format_double_shortest(last.2), dmath::format_double_shortest(last.3)])}") }
 }
 
 ///|
@@ -276,7 +276,7 @@ test "a film opened again and closed while it still flies in: back from where th
   t.run_for(ui::move_most_ms * 2.0)
   zf_closed(t, true, false) |> ignore
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_18 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; if !(__mbt_aa_18) { panic("assertion failed at zoom_flight_wbtest.mbt:281: expected true") } }
+  if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) { panic("assertion failed at zoom_flight_wbtest.mbt:281: expected true") }
   // again: its player's view here already
   t.tap(x, y)
   let v = collections::opt_unwrap(sfbase::viewer.get())
@@ -284,18 +284,18 @@ test "a film opened again and closed while it still flies in: back from where th
     t.advance(ui::frame_period_default)
     t.draw()
   }
-  { let __mbt_aa_19 = v.tree_way.get(); let __mbt_aa_20 : String = "still flying in"; if !(__mbt_aa_19) { panic("assertion failed at zoom_flight_wbtest.mbt:289: " + __mbt_aa_20) } }
+  if !(v.tree_way.get()) { panic("assertion failed at zoom_flight_wbtest.mbt:289: still flying in") }
   let before = collections::opt_unwrap(zf_pic(t))
   t.back()
-  { let __mbt_aa_21 = !v.waiting_close_frame(); let __mbt_aa_22 : String = "no frame waited for"; if !(__mbt_aa_21) { panic("assertion failed at zoom_flight_wbtest.mbt:292: " + __mbt_aa_22) } }
-  { let __mbt_aa_23 = t.holes(); if !(__mbt_aa_23 == []) { panic("assert_eq failed at zoom_flight_wbtest.mbt:293") } }
+  if !(!v.waiting_close_frame()) { panic("assertion failed at zoom_flight_wbtest.mbt:292: no frame waited for") }
+  if !(t.holes() == []) { panic("assert_eq failed at zoom_flight_wbtest.mbt:293") }
   let after = collections::opt_unwrap(zf_pic(t))
-  { let __mbt_aa_24 = after.at.2 <= before.at.2 + 0.5; let __mbt_aa_25 : String = "\{repr_tuple([dmath::format_double_shortest(before.at.0), dmath::format_double_shortest(before.at.1), dmath::format_double_shortest(before.at.2), dmath::format_double_shortest(before.at.3)])} \{repr_tuple([dmath::format_double_shortest(after.at.0), dmath::format_double_shortest(after.at.1), dmath::format_double_shortest(after.at.2), dmath::format_double_shortest(after.at.3)])}"; if !(__mbt_aa_24) { panic("assertion failed at zoom_flight_wbtest.mbt:295: " + __mbt_aa_25) } }
+  if !(after.at.2 <= before.at.2 + 0.5) { panic("assertion failed at zoom_flight_wbtest.mbt:295: \{repr_tuple([dmath::format_double_shortest(before.at.0), dmath::format_double_shortest(before.at.1), dmath::format_double_shortest(before.at.2), dmath::format_double_shortest(before.at.3)])} \{repr_tuple([dmath::format_double_shortest(after.at.0), dmath::format_double_shortest(after.at.1), dmath::format_double_shortest(after.at.2), dmath::format_double_shortest(after.at.3)])}") }
   t.advance(ui::frame_period_default)
   t.draw()
-  { let __mbt_aa_26 = t.holes(); if !(__mbt_aa_26 == []) { panic("assert_eq failed at zoom_flight_wbtest.mbt:298") } }
+  if !(t.holes() == []) { panic("assert_eq failed at zoom_flight_wbtest.mbt:298") }
   let next = collections::opt_unwrap(zf_pic(t))
-  { let __mbt_aa_27 = next.at.2 < after.at.2; let __mbt_aa_28 : String = "\{repr_tuple([dmath::format_double_shortest(after.at.0), dmath::format_double_shortest(after.at.1), dmath::format_double_shortest(after.at.2), dmath::format_double_shortest(after.at.3)])} \{repr_tuple([dmath::format_double_shortest(next.at.0), dmath::format_double_shortest(next.at.1), dmath::format_double_shortest(next.at.2), dmath::format_double_shortest(next.at.3)])}"; if !(__mbt_aa_27) { panic("assertion failed at zoom_flight_wbtest.mbt:300: " + __mbt_aa_28) } }
+  if !(next.at.2 < after.at.2) { panic("assertion failed at zoom_flight_wbtest.mbt:300: \{repr_tuple([dmath::format_double_shortest(after.at.0), dmath::format_double_shortest(after.at.1), dmath::format_double_shortest(after.at.2), dmath::format_double_shortest(after.at.3)])} \{repr_tuple([dmath::format_double_shortest(next.at.0), dmath::format_double_shortest(next.at.1), dmath::format_double_shortest(next.at.2), dmath::format_double_shortest(next.at.3)])}") }
 }
 
 ///|
@@ -328,7 +328,7 @@ test "a picture's and a film's flight out and back: its four corners as round as
   for film in [false, true] {
     let (t, x, y) = if film { film_in_chat() } else { image_in_chat("compare.png") }
     let (tl, tr, br, bl) = collections::opt_unwrap(pic_at(t, x, y)).1
-    { let __mbt_aa_29 = tl > 4.0 && tl == tr && tl == br && tl == bl; let __mbt_aa_30 : String = "the thumbnail's corners"; if !(__mbt_aa_29) { panic("assertion failed at zoom_flight_wbtest.mbt:333: " + __mbt_aa_30) } }
+    if !(tl > 4.0 && tl == tr && tl == br && tl == bl) { panic("assertion failed at zoom_flight_wbtest.mbt:333: the thumbnail's corners") }
     t.tap(x, y)
     let v = collections::opt_unwrap(sfbase::viewer.get())
     zf_none(zf_uneven_frames(t, pic_flight_end(t, v)), "film \{film}, out")

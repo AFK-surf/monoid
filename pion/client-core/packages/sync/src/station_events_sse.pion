@@ -315,7 +315,10 @@ fn StationEvents::apply_sse_session_removed(
     base_codec::json_str(key),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => self.rows_told_chat_writes += 1L
+    sql::SqlResult::Ok(_) => {
+      self.rows_told_chat_writes += 1L
+      self.rows_told_archived_touched = true
+    }
   }
   // (`closeSessionJobs`: each open job of it over, written anew so it is among the latest kept, `store::jobs_kept`)
   match store::open_jobs_of_session(b, self.station, key) {
@@ -382,7 +385,10 @@ fn StationEvents::apply_sse_thread_removed(
     base_codec::json_int(id),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => self.rows_told_chat_writes += 1L
+    sql::SqlResult::Ok(_) => {
+      self.rows_told_chat_writes += 1L
+      self.rows_told_archived_touched = true
+    }
   }
   sql::SqlResult::Ok(1)
 }
@@ -396,6 +402,12 @@ fn StationEvents::apply_sse_job(
 ) -> sql::SqlResult[Int] {
   let jid = match j_id_text(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
+  // (in place in its session's detail first, as `onJob` puts it, held over or not)
+  match store::session_detail_job_in_burst(b, self.station, sess, payload) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
+    sql::SqlResult::Ok(false) => ()
+  }
   let st = j_str(payload, "state")
   let open = st == "running" || (st == "exited" && !j_is_null_or_absent(payload, "port"))
   let existing = match b.all("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", params=[
@@ -684,6 +696,16 @@ fn StationEvents::apply_one_sse_event(
   }
   if ev_name == "job-removed" {
     let jid = match j_id_text(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
+    // (off its session's detail too, as `station/sync.ts`'s `job-removed` patches it)
+    match (j_opt_str(payload, "id"), j_opt_str(payload, "session")) {
+      (Some(id), Some(sess)) if id.length() > 0 && sess.length() > 0 =>
+      match store::session_detail_job_out_in_burst(b, self.station, sess, id) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
+        sql::SqlResult::Ok(false) => ()
+      }
+      _ => ()
+    }
     match b.run("DELETE FROM job WHERE station = ? AND id = ?", params=[
       base_codec::json_str(self.station),
       base_codec::json_str(jid),
@@ -772,8 +794,8 @@ fn StationEvents::write_overview(self : StationEvents, b : sql::Burst, value : b
         let parts = prior.split("/")
         if parts.length() == 4 {
           let lang = parts[2]
-          match views::rewrite_kept_profiles(b.db, self.station, prior, lang, present::fm_served,
-            fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p, lang) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+          match views::rewrite_kept_profiles(b.db,self.station,prior,lang,present::fm_served,
+            fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,lang) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
         }
       }
       let next_model = project_model_overview(value)

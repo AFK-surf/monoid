@@ -1,0 +1,61 @@
+// A chat's agents' attention as `views.ts` `agent` makes it: called as the chat's view is made (`#agentsOf`), of
+// `host.nowMs()` then. The view is made again as anything it reads changes, never for the minute alone (`output.ts`
+// says what went out again of the minute) nor as a page is asked again (its view kept): its attention is of the
+// moment the page was last made of something else, as made of the same otherwise (`attention_made_at`).
+
+import "base_codec"
+import "present"
+
+/// What a page asked of its agent's attention (by the agent's key): of its station's overview (`part`, `overview` with its profile), the
+/// agent its row lists (`raw`) and its connect.
+pub struct AttentionAsked {
+  station : String
+  raw : base_codec::Json
+  overview : base_codec::Json
+  connect : Option[String]
+  part : base_codec::Json
+}
+
+/// What a chat's page `v` is made of beyond its agents' attention, as text.
+fn chat_page_made_of(v : base_codec::Json) -> String {
+  let agents : Array[base_codec::Json] = []
+  for a in present::cj_arr(v, "agents") {
+    agents.push(present::cj_without(a, "attention"))
+  }
+  base_codec::json_stringify(present::cj_with(v, "agents", base_codec::json_arr(agents)))
+}
+
+/// `v` as `topic`'s page has it: where it is made of something else than when its subscription last made it (not for the
+/// minute alone, `minute_clock_remake`), its agents' attention made again of now (`asked`, as the view asked it).
+fn ClientCore::chat_attention_again(self : ClientCore, topic : protocol::Topic, v : base_codec::Json, asked : Map[String, AttentionAsked], host : TopicHost) -> base_codec::Json {
+  if asked.length() == 0 { return v }
+  let key = "chat.page\u{1}" + protocol::topic_key(topic)
+  let of = chat_page_made_of(v)
+  let again = match self.made.entries.get(key) {
+    Some(e) => e.of != of && !self.minute_clock.remaking
+    None => false
+  }
+  self.made.keep(key, MadeEntry::{ of, holds: "", at: host.now_ms, ticks: false })
+  if !again { return v }
+  let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
+  let agents : Array[base_codec::Json] = []
+  let mut changed = false
+  for a in present::cj_arr(v, "agents") {
+    match asked.get(present::cj_text(present::cj_at(a, "session"), "key").unwrap_or("")) {
+      Some(ask) => {
+        let parts = present::chat_agent_overview_parts(ask.overview, ask.raw, ask.connect, c, profile_by_id=Some(self.chat_profile_reader(ask.station, ask.part)), attention_now=Some(host.now_ms))
+        let attention = base_codec::json_obj_get(parts, "attention").unwrap_or(base_codec::json_arr([]))
+        let made_key = ask.station + "\u{1}" + present::cj_text(ask.raw, "key").unwrap_or("")
+        self.attention_made.set(made_key, (base_codec::json_stringify(ask.raw) + "\u{1}" + base_codec::json_stringify(ask.overview), host.now_ms))
+        if base_codec::json_stringify(attention) != base_codec::json_stringify(present::cj_at(a, "attention")) {
+          changed = true
+          agents.push(present::cj_with(a, "attention", attention))
+          continue
+        }
+      }
+      None => ()
+    }
+    agents.push(a)
+  }
+  if changed { present::cj_with(v, "agents", base_codec::json_arr(agents)) } else { v }
+}

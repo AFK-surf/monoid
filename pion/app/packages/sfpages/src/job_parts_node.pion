@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -29,8 +29,8 @@ pub fn job_dot_tone(tone : String) -> String {
 ///|
 /// What a job said, newest first, each with how long ago (job_notices', the popover's), `most` at most, in `body`: none
 /// said, how a job says something.
-pub fn job_notices_node(body : view::View, job : () -> Option[mbt_compat::MbtJson], most? : Int) -> Unit {
-  let most = match most { Some(__mbt_v) => __mbt_v, None => 3 }
+pub fn job_notices_node(body : view::View, job : () -> Option[codec::Json], most? : Int) -> Unit {
+  let most = match most { Some(v) => v, None => 3 }
 
   let notices = fn() {
     let all = settings::items(job(), "notices")
@@ -64,7 +64,7 @@ pub fn job_notices_node(body : view::View, job : () -> Option[mbt_compat::MbtJso
 ///|
 /// What a job said, newest first, each with the time of day in the row's words (job_notices' `clock`, the 任务 tab's),
 /// in `v`: a list of its own, a notice a block; none said, how a job says something.
-pub fn job_notices_list_node(v : view::View, job : () -> Option[mbt_compat::MbtJson]) -> Unit {
+pub fn job_notices_list_node(v : view::View, job : () -> Option[codec::Json]) -> Unit {
   let notices = fn() { settings::items(job(), "notices") }
   // (a notice's block taken by the next to show as it no more does, its number that one's: words for none made once)
   v.scrolls_reused(view::Scroll::list(), fn() {

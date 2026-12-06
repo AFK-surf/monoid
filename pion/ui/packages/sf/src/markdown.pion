@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "text"
 import "utf16"
 
@@ -84,11 +83,11 @@ pub fn words_may_mark(text : String) -> Bool {
 ///|
 /// A person's `text` in the runs the real core reads it in (`ref.words`: refLinks.ts draftWords), kept (`kept_call`),
 /// if it was: for a run without a core, whose messages have no `words` of their own.
-pub fn kept_words(text : String) -> Option[mbt_compat::MbtJson] {
+pub fn kept_words(text : String) -> Option[codec::Json] {
   guard words_may_link(text) else { return Option::None }
   match kept_call.v {
     Some(kept) =>
-    match kept("ref.words", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(text))])), Option::None) {
+    match kept("ref.words", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(text))])), Option::None) {
       Some(Ok((.Object(m), _))) => collections::ordered_map_get_mapkey(m, "runs")
       _ => Option::None
     }
@@ -99,16 +98,16 @@ pub fn kept_words(text : String) -> Option[mbt_compat::MbtJson] {
 ///|
 /// `text`'s tree as the real core read it, kept (`kept_call`), if it was: for a made-up chat's message to carry, as a
 /// station's carries its own (`md`).
-pub fn kept_md(text : String) -> Option[mbt_compat::MbtJson] {
+pub fn kept_md(text : String) -> Option[codec::Json] {
   kept_tree(text)
 }
 
 ///|
 /// `text`'s tree as the real core read it, kept (`kept_call`), if it was.
-fn kept_tree(text : String) -> Option[mbt_compat::MbtJson] {
+fn kept_tree(text : String) -> Option[codec::Json] {
   match kept_call.v {
     Some(kept) =>
-    match kept("markdown", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(text))])), Option::None) {
+    match kept("markdown", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(text))])), Option::None) {
       Some(Ok((.Object(m), _))) => collections::ordered_map_get_mapkey(m, "md")
       _ => Option::None
     }
@@ -147,19 +146,19 @@ fn kept_tree(text : String) -> Option[mbt_compat::MbtJson] {
 ///|
 /// About how much `j` weighs held (blocks_of's budget: about as long as it is written), worked out where it lies,
 /// nothing written out for it.
-fn json_cost(j : mbt_compat::MbtJson) -> Int {
+fn json_cost(j : codec::Json) -> Int {
   match j {
-    mbt_compat::MbtJson::Null | mbt_compat::MbtJson::True | mbt_compat::MbtJson::False => 4
-    mbt_compat::MbtJson::Number(_, _) => 8
-    mbt_compat::MbtJson::String(s) => utf16::len(s) + 2
-    mbt_compat::MbtJson::Array(xs) => {
+    codec::Json::Null | codec::Json::True | codec::Json::False => 4
+    codec::Json::Number(_, _) => 8
+    codec::Json::String(s) => utf16::len(s) + 2
+    codec::Json::Array(xs) => {
       let mut n = 2
       for x in xs {
         n = n + json_cost(x)
       }
       n
     }
-    mbt_compat::MbtJson::Object(m) => {
+    codec::Json::Object(m) => {
       let mut n = 2
       { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
         n = n + utf16::len(k) + 4 + json_cost(v)
@@ -170,16 +169,16 @@ fn json_cost(j : mbt_compat::MbtJson) -> Int {
 }
 
 ///|
-fn blocks_of(text : String, tree : Option[mbt_compat::MbtJson]) -> Array[MdBlock] {
-  if collections::ordered_map_get_mapkey(parsed, text) is Some(b) && (collections::ordered_map_contains_mapkey(core_parsed, text) || (!(tree is Some(mbt_compat::MbtJson::Array(_))) && markdown_read.v is Option::None)) { return b }
+fn blocks_of(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
+  if collections::ordered_map_get_mapkey(parsed, text) is Some(b) && (collections::ordered_map_contains_mapkey(core_parsed, text) || (!(tree is Some(codec::Json::Array(_))) && markdown_read.v is Option::None)) { return b }
   let b = match tree {
-    Some(mbt_compat::MbtJson::Array(nodes)) => core_blocks(nodes, text)
+    Some(codec::Json::Array(nodes)) => core_blocks(nodes, text)
     // a live client's words wait for its core
     // a live client's words wait for its core
     _ if markdown_read.v is Some(_) => []
     _ =>
     match kept_tree(text) {
-      Some(mbt_compat::MbtJson::Array(nodes)) => core_blocks(nodes, text)
+      Some(codec::Json::Array(nodes)) => core_blocks(nodes, text)
       // (no core and nothing kept: the words as they are)
       // (no core and nothing kept: the words as they are)
       _ => [MdBlock::Paragraph([MdInline::Text(text)])]
@@ -202,7 +201,7 @@ fn blocks_of(text : String, tree : Option[mbt_compat::MbtJson]) -> Array[MdBlock
   parsed.set(text, b)
   parsed_cost.set(text, cost)
   parsed_used.v += cost
-  if tree is Some(mbt_compat::MbtJson::Array(_)) { core_parsed.set(text, true) }
+  if tree is Some(codec::Json::Array(_)) { core_parsed.set(text, true) }
   b
 }
 
@@ -681,11 +680,11 @@ fn cell_image_width(r : Double) -> Double {
 ///|
 /// The links in an agent's words (`tree`, the core's reading of `text`), each once, with what the core says each is to
 /// (their `to`), for what is shown as a link is pointed at (a chat's card, a pull request's).
-pub fn md_links_to(text : String, tree : Option[mbt_compat::MbtJson]) -> collections::OrderedMap[String, LinkTo] {
+pub fn md_links_to(text : String, tree : Option[codec::Json]) -> collections::OrderedMap[String, LinkTo] {
   let out : collections::OrderedMap[String, LinkTo] = collections::ordered_map_new()
   // (the core's tree walked to its links alone: nothing of it read as blocks, nothing kept, so what reads a chat's
   // links reads none of its messages' words)
-  if tree is Some(mbt_compat::MbtJson::Array(nodes)) {
+  if tree is Some(codec::Json::Array(nodes)) {
     core_links(nodes, text, out)
     return out
   }

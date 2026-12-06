@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "sf"
 import "sfbase"
@@ -90,7 +90,7 @@ fn files_place_lines(src : sfbase::Source, ws : String) -> Array[PlaceLine] {
   if favs.is_empty() {
     rows.push(.PFavoriteHint)
   }
-  for i, __mbt_for_1 in visible { let (f, s) = __mbt_for_1;
+  for i, pair in visible { let (f, s) = pair;
     rows.push(.PFavorite(f, s, i + 1 < visible.length()))
   }
   // (while they are read, the stations to come in their bones where they will be)
@@ -442,7 +442,7 @@ fn station_row_node(parent : view::View, src : sfbase::Source, ws : String, at :
 fn places_sample_node(parent : view::View, at : sf::ListAt) -> Unit {
   sf::list_heading_node(parent, fn() { "Station" }, at, loc="src/sfpages/files_places_node.mbt:510:3-510:56@stillfail")
   for i, n in [5, 3] {
-    let s = sfbase::dv_station(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("sample/" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n))), ("online", mbt_compat::MbtJson::True), ("overview", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("disk", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("totalBytes", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("freeBytes", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])))])))
+    let s = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_from_array([("disk", codec::Json::Object(collections::ordered_map_from_array([("totalBytes", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("freeBytes", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])))])))
     station_row_node(parent, sfbase::sample_source, "", at, fn() { s }, fn() { i == 0 }, false, fn(_) { })
   }
 }

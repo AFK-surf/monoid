@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -275,7 +275,7 @@ test "大屏, at 60 and 120 frames a second: a notice's chat, a link's and one o
 test "大屏: the first window closed while a workspace's own window is open is hidden, its loops handed to that one; shown again from the Dock, its own again; closed alone, the run ends" {
   new_run()
   let calls : Array[(String, String)] = []
-  let said = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("counted", mbt_compat::MbtJson::True), ("traced", mbt_compat::MbtJson::True)]))
+  let said = codec::Json::Object(collections::ordered_map_from_array([("counted", codec::Json::True), ("traced", codec::Json::True)]))
   let src = ws_calls(sffixture::fixture("home"), calls, said=said)
   let t = wsw_tester(src, 60.0)
   let first = ws_seen(t, src, 0).0
@@ -350,7 +350,7 @@ test "大屏: what a workspace's own window asked answered after it closed is le
   sfbase::workspace_window_open(other) |> ignore
   t.run_for(ui::move_most_ms)
   let wid = t.windows_beside()[0].0
-  t.in_window(wid, fn() { (src.call)("later", mbt_compat::MbtJson::Null, fn(_) { sfbase::open_setting("about") }) })
+  t.in_window(wid, fn() { (src.call)("later", codec::Json::Null, fn(_) { sfbase::open_setting("about") }) })
   if held.length() != 1 { panic("not held") }
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)
@@ -370,7 +370,7 @@ test "大屏: the workspaces the prefs keep in windows of their own open again a
     Some(w) => w.0
     None => panic("no workspace")
   }
-  let said = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceWindows", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("gone"), mbt_compat::MbtJson::String(other)]))]))
+  let said = codec::Json::Object(collections::ordered_map_from_array([("workspaceWindows", codec::Json::Array([codec::Json::String("gone"), codec::Json::String(other)]))]))
   let src = ws_calls(sffixture::fixture("home"), calls, said=said)
   let t = wsw_tester(src, 60.0)
   t.run_for(ui::move_most_ms)
@@ -422,7 +422,7 @@ test "大屏: a chat link parsed in the first window, of a workspace in a window
   sfbase::workspace_window_open(other) |> ignore
   t.run_for(ui::move_most_ms)
   let wid = sfbase::workspace_window_of(other).unwrap_or(0)
-  let target = sfbase::LinkTarget::{ ..sfbase::link_target(mbt_compat::MbtJson::Null), opens: "chat", workspace: other, station: "st1", chat: "s-review" }
+  let target = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), opens: "chat", workspace: other, station: "st1", chat: "s-review" }
   let p = sfbase::Page::Chat(sfbase::ChatRef::{ station: other + "/st1", session: "s-review", title: "", station_name: "" })
   sfbase::open_target(src, target, false, None) |> ignore
   t.run_for(ui::move_most_ms)
@@ -443,24 +443,24 @@ fn wsw_workspaces_as(base : sfbase::Source, failing : signals::Signal[Bool], out
       let got = (base.topic_read)(name, params)
       guard name == "workspaces" else { return got }
       if out.get() {
-        return sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
+        return sfbase::Topic::{ ..got, value: Some(codec::Json::Array([])) }
       }
       guard failing.get() else { return got }
       match got.value {
-        Some(mbt_compat::MbtJson::Array(accounts)) => {
+        Some(codec::Json::Array(accounts)) => {
           let failed = collections::arr_map(accounts, fn(a) {
             match a {
-              mbt_compat::MbtJson::Object(m) => {
+              codec::Json::Object(m) => {
                 let m = m.copy()
-                m.set("loaded", mbt_compat::MbtJson::False)
-                m.set("error", mbt_compat::MbtJson::String("offline"))
-                m.set("workspaces", mbt_compat::MbtJson::Array([]))
-                mbt_compat::MbtJson::Object(m)
+                m.set("loaded", codec::Json::False)
+                m.set("error", codec::Json::String("offline"))
+                m.set("workspaces", codec::Json::Array([]))
+                codec::Json::Object(m)
               }
               x => x
             }
           })
-          sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array(failed)) }
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Array(failed)) }
         }
         _ => got
       }
@@ -548,7 +548,7 @@ test "大屏: a notice's item of a chat in a window of its own brings that chat'
   t.in_window(work, fn() { sfbase::chat_window_open(src, r) |> ignore })
   t.run_for(ui::move_most_ms)
   guard sfbase::chat_window_of(r.station, r.session) is Some(chat) else { panic("setup: no chat window") }
-  let target = sfbase::LinkTarget::{ ..sfbase::link_target(mbt_compat::MbtJson::Null), opens: "item", workspace: ws, station: "st1", session: r.session }
+  let target = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), opens: "item", workspace: ws, station: "st1", session: r.session }
   t.in_window(0, fn() { if !sfbase::open_target(src, target, true, Some(10.0), notice=true) { panic("setup: item was declined") } })
   t.run_for(ui::move_most_ms)
   let last = collections::arr_last(t.window_ids_fronted()).unwrap_or(-1)
@@ -568,7 +568,7 @@ test "大屏: one account's workspaces failing for now never gives its workspace
       let got = (base.topic_read)(name, params)
       guard name == "workspaces" else { return got }
       let data = if offline.get() { offline_json } else { online_json }
-      let value = match mbt_compat::mbt_json_parse(data) { Ok(v) => v; Err(_) => panic("fixture parse failed") }
+      let value = match codec::parse_json(data) { Ok(v) => v; Err(_) => panic("fixture parse failed") }
       sfbase::Topic::{ ..got, value: Some(value) }
     },
   }

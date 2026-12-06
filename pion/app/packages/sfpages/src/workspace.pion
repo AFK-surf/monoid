@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -62,7 +62,7 @@ fn new_ws_cleared() -> Unit {
 /// The workspace `ws` the one in view, at its top (the prefs' `workspace`: the rail's switch, the list's row), once
 /// what its Home opens on is answered, switch_wait_ms at most (sfbase's switch_workspace_to).
 pub fn switch_workspace(src : sfbase::Source, ws : String, closes? : () -> Unit) -> Unit {
-  let closes = match closes { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let closes = match closes { Some(v) => v, None => fn() { } }
 
   sfbase::switch_workspace_to(src, ws, closes=closes)
 }
@@ -73,8 +73,8 @@ pub fn switch_workspace(src : sfbase::Source, ws : String, closes? : () -> Unit)
 /// The workspace sheet; compact headings may request a content-sized panel instead of the usual tall list. What it
 /// holds nodes of the window's tree, made once as it opens (@sf.panel_nodes), each bound to what the core says now.
 pub fn open_workspaces(src : sfbase::Source, from : sf::Anchor, compact? : Bool, along? : view::Along) -> Unit {
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .Start }
+  let compact = match compact { Some(v) => v, None => false }
+  let along = match along { Some(v) => v, None => .Start }
 
   workspace_panel(src, from, compact, along, Option::None)
 }
@@ -88,8 +88,8 @@ struct WorkspaceDrag {
 
 ///|
 fn WorkspaceDrag::row_at(self : WorkspaceDrag, x : Double, y : Double) -> Option[String] {
-  { let __mbt_mit_81 = collections::ordered_map_iter_lazy(self.rows); while true { match (__mbt_mit_81.next)() { Some((id, row)) => {
-    match row.0.seen_place() { Option::Some(__mbt_sp_1) => match __mbt_sp_1.seen { Some((left, top, w, h)) => if (x >= left) { if (x < left + w) { if (y >= top) { if (y < top + h) { {
+  { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((id, row)) => {
+    match row.0.seen_place() { Option::Some(at) => match at.seen { Some((left, top, w, h)) => if (x >= left) { if (x < left + w) { if (y >= top) { if (y < top + h) { {
       return Some(id)
     } } else { () } } else { () } } else { () } } else { () }, _ => () }, _ => () }
   }, None => break } } }
@@ -170,7 +170,7 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
   // in use, the workspaces in their order and what they have waiting, however the switch changes them meanwhile: what
   // the press put up is part of the screen as it was, sfbase's switch_workspace_to. Opened again, made anew: as it is
   // then)
-  let held : signals::Signal[Option[(Option[sfbase::Workspace], Array[sfbase::Workspace], Option[mbt_compat::MbtJson])]] = signals::signal(Option::None)
+  let held : signals::Signal[Option[(Option[sfbase::Workspace], Array[sfbase::Workspace], Option[codec::Json])]] = signals::signal(Option::None)
   let hold = fn() {
     if held.untracked() is Option::None {
       let (now, all, _, _) = signals::untracked(fn() { sfbase::workspace_in_view(src) })
@@ -240,7 +240,7 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       b.owns(fn() { if collections::ordered_map_get_mapkey(d.rows, id) is Some((row, _)) && row.id() == b.id() { d.rows.remove(id) } }) |> ignore
     }
     let lit = fn() { drag is Some(d) && d.over.get() == Some(id) }
-    sfbase::workspace_row_node(b, fn() { w().name }, fn() { w().email }, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { mbt_compat::MbtJson::Null } else { settings::field(marks(), id).unwrap_or(mbt_compat::MbtJson::Null) } }) }, lit=lit, pick, loc="src/sfpages/workspace.mbt:248:5-258:6@stillfail")
+    sfbase::workspace_row_node(b, fn() { w().name }, fn() { w().email }, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, lit=lit, pick, loc="src/sfpages/workspace.mbt:248:5-258:6@stillfail")
   }
   v.show(fn() { in_view().0 is Some(_) }, fn(h) {
     sf::style_node(h, fn() { ws_list_row }, loc="src/sfpages/workspace.mbt:261:5-261:44@stillfail")
@@ -308,7 +308,7 @@ fn ws_mark_node(parent : view::View, w : () -> sfbase::Workspace) -> Unit {
 /// What a workspace has waiting, after its name, in `parent` as `mark` (its marks) says it now: the chats its person
 /// takes part in that went wrong, and those where it is their turn (waiting on them or unread), each its mark
 /// (chat_mark_node: red, blue) and how many, 8 apart; read out as what it says (MarkCounts' contentDescription).
-fn ws_mark_counts_node(parent : view::View, mark : () -> mbt_compat::MbtJson) -> Unit {
+fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
   let m = fn() { Some(mark()) }
   parent.show(fn() { settings::text(m(), "tone") != "" }, fn(box) {
     sf::style_node(box, fn() { ws_counts }, in_row=true, loc="src/sfpages/workspace.mbt:340:5-340:57@stillfail")
@@ -374,10 +374,10 @@ fn ws_mark_counts_node(parent : view::View, mark : () -> mbt_compat::MbtJson) ->
 
 ///|
 /// The invitations waiting for any account signed in, each with the account it is for (the rail's ＋ shows them too).
-pub fn invitations_waiting(src : sfbase::Source) -> Array[(Option[mbt_compat::MbtJson], mbt_compat::MbtJson)] {
-  let out : Array[(Option[mbt_compat::MbtJson], mbt_compat::MbtJson)] = []
+pub fn invitations_waiting(src : sfbase::Source) -> Array[(Option[codec::Json], codec::Json)] {
+  let out : Array[(Option[codec::Json], codec::Json)] = []
   match src.topic("workspaces", collections::ordered_map_new()).get().value {
-    Some(mbt_compat::MbtJson::Array(a)) =>
+    Some(codec::Json::Array(a)) =>
     { for e in a {
       for i in settings::items(Some(e), "invitations") {
         out.push((settings::field(Some(e), "account"), i))
@@ -390,7 +390,7 @@ pub fn invitations_waiting(src : sfbase::Source) -> Array[(Option[mbt_compat::Mb
 
 ///|
 /// Who invited the viewer where (an invitation's line).
-pub fn invited_you(inv : mbt_compat::MbtJson) -> String {
+pub fn invited_you(inv : codec::Json) -> String {
   let iv = Some(inv)
   sf::t("android-misc.invite.invitedYou", args=[("inviter", match settings::text(iv, "inviter") {
     "" => sf::t("android-misc.invite.someone")
@@ -432,13 +432,13 @@ fn ws_invitations_node(b : view::View, src : sfbase::Source, close : () -> Unit)
 ///|
 /// An invitation joined (its workspace the one in view, what showed it closed as that is done: `joined`) or ignored, said and
 /// felt so once done; why not, said so and felt as refused.
-pub fn answer_invitation(src : sfbase::Source, account : Option[mbt_compat::MbtJson], id : String, join : Bool, name : String, joined : () -> Unit) -> Unit {
+pub fn answer_invitation(src : sfbase::Source, account : Option[codec::Json], id : String, join : Bool, name : String, joined : () -> Unit) -> Unit {
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
   new_ws.responding.set((if join { "+" } else { "-" }) + id)
-  let params : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::String(settings::text(account, "sub"))), ("id", mbt_compat::MbtJson::String(id))]))
+  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(settings::text(account, "sub"))), ("id", codec::Json::String(id))]))
   (src.call)(if join { "invitation.accept" } else { "invitation.decline" }, params, fn(r) {
     new_ws.responding.set("")
     match r {
@@ -479,7 +479,7 @@ pub fn new_workspace_put(src : sfbase::Source, name~ : String, code~ : String, e
   new_ws.code.set(code)
   if error_code != "" {
     new_ws.error_code.set(error_code)
-    new_ws.error.set(landing_error_words(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String(error_code))]))))
+    new_ws.error.set(landing_error_words(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String(error_code))]))))
     if invite_error_key(error_code) is Some(_) {
       new_ws.asked.set(true)
     }
@@ -488,13 +488,13 @@ pub fn new_workspace_put(src : sfbase::Source, name~ : String, code~ : String, e
 
 ///|
 /// The account it is made by: the one chosen, else the first signed in.
-fn new_ws_owner(src : sfbase::Source) -> (Array[mbt_compat::MbtJson], String) {
+fn new_ws_owner(src : sfbase::Source) -> (Array[codec::Json], String) {
   let accounts = match src.topic("accounts", collections::ordered_map_new()).get().value {
-    Some(mbt_compat::MbtJson::Array(a)) => a
+    Some(codec::Json::Array(a)) => a
     _ => []
   }
   let cur_owner = new_ws.owner.get()
-  let mut matched_acc : Option[mbt_compat::MbtJson] = Option::None
+  let mut matched_acc : Option[codec::Json] = Option::None
   for let mut i = 0; i < accounts.length(); i = i + 1 {
     if settings::text(Some(accounts[i]), "sub") == cur_owner {
       matched_acc = Some(accounts[i])
@@ -585,14 +585,14 @@ fn make_workspace(view : view::View, src : sfbase::Source, owner : String, name 
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("account", mbt_compat::MbtJson::String(owner)), ("name", mbt_compat::MbtJson::String(name))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("account", codec::Json::String(owner)), ("name", codec::Json::String(name))])
   if code != "" {
-    params.set("invite_code", mbt_compat::MbtJson::String(code))
+    params.set("invite_code", codec::Json::String(code))
   }
   new_ws.creating.set(true)
   new_ws.error.set("")
   new_ws.error_code.set("")
-  (src.call)("workspace.create", mbt_compat::MbtJson::Object(params), fn(r) {
+  (src.call)("workspace.create", codec::Json::Object(params), fn(r) {
     new_ws.creating.set(false)
     match r {
       Ok(v) => {

@@ -115,7 +115,40 @@ pub fn project_chat_row_with_source(
     None => return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
     Some(r) => r
   }
-  let raw = parse_json_or_null(rec.json)
+  project_chat_row_of_record(db, cur_st, cur_sess, rec.id, rec.unread, parse_json_or_null(rec.json), briefs, marks, now_ms, lang, menu)
+}
+
+/// One chat's row whole (`views.ts` `#wholeOf`) of `raw`, its record `rec_id` of `cur_st` as asked by `cur_sess`
+/// (`db_unread`: its record's own unread mark): the local changes asked from here over it, the list's row, and what only
+/// its whole row says (its menu's, its swipe's question, its watch, its card); null where it is archived.
+/// `row` (a list's row made of `raw`) with what of its record a chat's row as `ChatItem` says and the list's
+/// (`ListedChat`) does not (`views.ts` `LIST_ROW_READ`, as `#listRow` takes it): whether the viewer kept it from
+/// archiving and silenced it (`chat-row.ts` `rowFor` puts both in of the viewer's marks).
+pub fn row_record_taken(row : base_codec::Json, raw : base_codec::Json) -> base_codec::Json {
+  let mut out = row
+  match out { base_codec::Json::Obj(_) => (); _ => return out }
+  for k in ["kept", "muted"] {
+    match base_codec::json_get(raw, k) {
+      Some(v) => out = nv_set(out, k, v)
+      None => ()
+    }
+  }
+  out
+}
+
+pub fn project_chat_row_of_record(
+  db : sql::Sql,
+  cur_st : String,
+  cur_sess : String,
+  rec_id : String,
+  db_unread : Option[Int],
+  raw : base_codec::Json,
+  briefs : Array[StationBrief],
+  marks : ViewerMarks,
+  now_ms : Int64,
+  lang : String,
+  menu : Bool,
+) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   if j_bool(raw, "archived") {
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
@@ -126,11 +159,11 @@ pub fn project_chat_row_with_source(
   }
   let (cid_map, cth_map) = collect_changing_overlays(changing_rows)
   let mut overlay = empty_change_overlay()
-  match cid_map.get(rec.id) {
+  match cid_map.get(rec_id) {
     Some(ov) => { overlay = merge_overlays(overlay, ov) }
     None => ()
   }
-  if cur_sess != rec.id {
+  if cur_sess != rec_id {
     match cid_map.get(cur_sess) {
       Some(ov) => { overlay = merge_overlays(overlay, ov) }
       None => ()
@@ -176,19 +209,21 @@ pub fn project_chat_row_with_source(
   let (row_j, _, _, eff_archived, _) = build_listed_chat(
     brief,
     briefs.length() > 1,
-    rec.id,
+    rec_id,
     raw,
     db_pinned,
     db_last,
     overlay,
     has_draft,
     marks,
+    db_unread=db_unread,
     archive_hint=if menu { store::device_archive_hint(db) } else { "done" },
     lang=lang,
   )
   if eff_archived {
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
+  let row_j = row_record_taken(row_j, raw)
   if !menu {
     return sql::SqlResult::Ok((row_j, raw))
   }
@@ -247,7 +282,9 @@ pub fn project_chat_row_with_source(
       let starter_name = if starter { None } else { archive_starter_name(creator, members, lang) }
       push_opt_str(extra, "swipeAsk", swipe_archive_ask(raw, watch, starter_name, lang))
     }
-    if has_other_workspace && (starter || is_admin) {
+    // (its starter as `#rowMenu` takes one: its creator's id the viewer's email, never an email alone)
+    let menu_starter = marks.me.length() > 0 && j_str(creator, "id") == marks.me
+    if has_other_workspace && (menu_starter || is_admin) {
       extra.push(("mayShare", base_codec::json_bool(true)))
     }
     if thread_opt.is_some() && ws_role != "viewer" {

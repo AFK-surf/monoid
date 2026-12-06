@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -14,7 +14,7 @@ import "view"
 ///|
 /// An action's keys changed (`keys.set`: none, its own again; no action, every one's), what the core says of it
 /// (keys another action had, moved here) said.
-fn set_keys(core : settings::Core, action : Option[String], keys : mbt_compat::MbtJson) -> Unit {
+fn set_keys(core : settings::Core, action : Option[String], keys : codec::Json) -> Unit {
   let params = match action {
     Some(a) => settings::obj([("action", settings::str(a)), ("keys", keys)])
     Option::None => settings::obj([])
@@ -70,7 +70,7 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   let by_keys : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
   let searching_keys = fn() { settings::keys_recording.get() == settings::keys_searching && keys_recorder.v == me }
   let looked = fn() { by_keys.get() != "" || utf16::trim(query.text(), chars=" \t\n") != "" }
-  let found = fn(a : mbt_compat::MbtJson) -> Bool {
+  let found = fn(a : codec::Json) -> Bool {
     let keys = by_keys.get()
     if keys != "" {
       return settings::strings(Some(a), "keys").contains(keys)
@@ -130,13 +130,13 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
     // ⌫: none
     if k.code == 1 && k.mods == 0 {
       stop()
-      set_keys(core, Some(recording), mbt_compat::MbtJson::Array([]))
+      set_keys(core, Some(recording), codec::Json::Array([]))
       return true
     }
     match settings::binding_of(k.code, k.mods) {
       Some(b) => {
         stop()
-        set_keys(core, Some(recording), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(b)]))
+        set_keys(core, Some(recording), codec::Json::Array([codec::Json::String(b)]))
         true
       }
       // (a modifier alone: the keys still to come)
@@ -194,7 +194,7 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
       }
       _ => ()
     }
-    let i = match utf16::parse_int(utf16::slice(key, 0, utf16::find(key, "/").unwrap_or(0))) { Ok(__mbt_ok_169) => __mbt_ok_169, Err(_) => 0 }
+    let i = match utf16::parse_int(utf16::slice(key, 0, utf16::find(key, "/").unwrap_or(0))) { Ok(x) => x, Err(_) => 0 }
     let group = fn() { settings::text(collections::arr_get(groups(), i), "group") }
     let first = i == 0
     sf::section_node(b, fn() { settings::text(collections::arr_get(groups(), i), "name") }, fn(s) {
@@ -207,11 +207,11 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
             } else {
               record(action)
             }
-          }, fn() { settings::flag(Some(a.get()), "changed") }, fn() { set_keys(core, Some(action), mbt_compat::MbtJson::Null) }, fn() { sf::t("web-main.shortcuts.reset") }, fn() { sf::t("web-main.shortcuts.recording") }, loc="src/sfpages/shortcuts.mbt:220:15-237:16@stillfail")
+          }, fn() { settings::flag(Some(a.get()), "changed") }, fn() { set_keys(core, Some(action), codec::Json::Null) }, fn() { sf::t("web-main.shortcuts.reset") }, fn() { sf::t("web-main.shortcuts.recording") }, loc="src/sfpages/shortcuts.mbt:220:15-237:16@stillfail")
         }, loc="src/sfpages/shortcuts.mbt:215:13-238:15@stillfail")
       }, loc="src/sfpages/shortcuts.mbt:214:11-239:13@stillfail")
     }, about=fn() { if first { sf::t("web-main.shortcuts.hint") } else { "" } }, actions?=if first {
-      Some((any, fn(a) { sf::text_toggle_node(a, fn() { sf::t("web-main.shortcuts.resetAll") }, fn() { set_keys(core, Option::None, mbt_compat::MbtJson::Null) }, loc="src/sfpages/shortcuts.mbt:243:30-243:145@stillfail") }))
+      Some((any, fn(a) { sf::text_toggle_node(a, fn() { sf::t("web-main.shortcuts.resetAll") }, fn() { set_keys(core, Option::None, codec::Json::Null) }, loc="src/sfpages/shortcuts.mbt:243:30-243:145@stillfail") }))
     } else {
       Option::None
     }, loc="src/sfpages/shortcuts.mbt:210:7-247:8@stillfail")

@@ -64,17 +64,17 @@ fn agent_screens(src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase:
 // mbt-attr: #warnings("-unused_value")
 
 fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), share? : Option[MessageShare], code? : (String) -> Option[(view::View, () -> String) -> Unit], screens? : sf::ScreensNode, shown? : (view::View, Array[(String, String, Int)]) -> Unit, core? : Option[settings::Core], out_of? : Option[AgentOutPlan], piece? : () -> Option[sf::MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], ask_sought? : () -> Bool, stick_top? : () -> Double) -> MessageRowNode {
-  let found = match found { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let found_at = match found_at { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { ("", 0L) } }
-  let share = match share { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let code = match code { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let core = match core { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let out_of = match out_of { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let piece = match piece { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let across_of = match across_of { Some(__mbt_v) => __mbt_v, None => fn(_) { view::Scroll::across() } }
-  let tracks_of = match tracks_of { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let ask_sought = match ask_sought { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let found = match found { Some(x) => x, None => fn() { [] } }
+  let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
+  let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
+  let share = match share { Some(x) => x, None => Option::None }
+  let code = match code { Some(x) => x, None => fn(_) { Option::None } }
+  let core = match core { Some(x) => x, None => Option::None }
+  let out_of = match out_of { Some(x) => x, None => Option::None }
+  let piece = match piece { Some(x) => x, None => fn() { Option::None } }
+  let across_of = match across_of { Some(x) => x, None => fn(_) { view::Scroll::across() } }
+  let tracks_of = match tracks_of { Some(x) => x, None => fn(_) { Option::None } }
+  let ask_sought = match ask_sought { Some(x) => x, None => fn() { false } }
 
   let menu_on : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
   // (a slice of a long message after its first (chat_body_pieces, View::scrolls_window's `slices`): its blocks alone,
@@ -213,8 +213,8 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
 /// nothing; a login's card where there is a core to read it with; what a go-to brings before the eyes while `sought`;
 /// nothing while `only_while` says not (an edited message whose piece it is under is no longer its last).
 fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core], sought? : () -> Bool, only_while? : () -> Bool) -> Unit {
-  let sought = match sought { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let only_while = match only_while { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let sought = match sought { Some(v) => v, None => fn() { false } }
+  let only_while = match only_while { Some(v) => v, None => fn() { true } }
 
   let has_ask = fn() {
     match decision_asks(m()) {
@@ -255,18 +255,18 @@ fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere,
 /// it is now (markdown_node's). `reveal`: coming out of its agent's picture, its words revealed from that moment by that
 /// salt (View::spatial_reveal), across all the slices of its message as one (View::list_item_span).
 fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), code? : (String) -> Option[(view::View, () -> String) -> Unit], screens? : sf::ScreensNode, shown? : (view::View, Array[(String, String, Int)]) -> Unit, reveal? : Option[(Double, Int)], piece? : Option[sf::MdPiece], piece_by? : () -> Option[sf::MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], files_too? : Bool, in_poke? : Bool, preview? : Bool, share? : Option[MessageShare]) -> Unit {
-  let found = match found { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let found_at = match found_at { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { ("", 0L) } }
-  let code = match code { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let reveal = match reveal { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let piece = match piece { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let across_of = match across_of { Some(__mbt_v) => __mbt_v, None => fn(_) { view::Scroll::across() } }
-  let tracks_of = match tracks_of { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let files_too = match files_too { Some(__mbt_v) => __mbt_v, None => true }
-  let in_poke = match in_poke { Some(__mbt_v) => __mbt_v, None => false }
-  let preview = match preview { Some(__mbt_v) => __mbt_v, None => false }
-  let share = match share { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let found = match found { Some(x) => x, None => fn() { [] } }
+  let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
+  let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
+  let code = match code { Some(x) => x, None => fn(_) { Option::None } }
+  let reveal = match reveal { Some(x) => x, None => Option::None }
+  let piece = match piece { Some(x) => x, None => Option::None }
+  let across_of = match across_of { Some(x) => x, None => fn(_) { view::Scroll::across() } }
+  let tracks_of = match tracks_of { Some(x) => x, None => fn(_) { Option::None } }
+  let files_too = match files_too { Some(x) => x, None => true }
+  let in_poke = match in_poke { Some(x) => x, None => false }
+  let preview = match preview { Some(x) => x, None => false }
+  let share = match share { Some(x) => x, None => Option::None }
 
   let place = message_files_at(here, fn() { m().said }, share=fn() { share })
   let at = fn() { message_place(m()) + "/f" }
@@ -326,8 +326,8 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       Option::None => ()
     }
     sf::markdown_node(w, fn() { m().text }, tree=fn() { m().md }, size=fn() { if in_poke { sf::theme().t.meta } else { body_size } }, one_line=preview, ink=fn() { if preview { sf::theme().p.muted } else { sf::theme().p.text } }, typography=fn() {
-      { let __mbt_su_b_1 : sf::MdTypography = sf::md_typography_default; sf::MdTypography::{ prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale(), text_cjk: __mbt_su_b_1.text_cjk, code_cjk: __mbt_su_b_1.code_cjk } }
-    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(__mbt_sp_2) if (__mbt_sp_2.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
+      sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
+    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
       // (what it places as it is now: a file sent from here told its size, its upload taken over by the core's row,
       // the same nodes reading it; as it was made where it is placed no more)
       let current = fn(a : sfbase::Attachment) { fn() { placed(name).unwrap_or(a) } }

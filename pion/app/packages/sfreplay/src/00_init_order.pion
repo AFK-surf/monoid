@@ -125,7 +125,7 @@ let pictures : signals::Ref[Option[sfapp::CorePictures]] = signals::ref_new(Opti
 
 // origin: source.mbt:51:1:9:38
 // origin-probes: mbt_val_set_probe=54:14
-let __mbt_init_source_mbt_1 : Unit = {
+let init_source : Unit = {
   ui::on_reset(fn() {
     images.clear()
     pictures.v = Option::None
@@ -145,7 +145,7 @@ let made : collections::OrderedMap[String, Made] = collections::ordered_map_new(
 let made_count : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: source.mbt:431:1:9:38
-let __mbt_init_source_mbt_2 : Unit = {
+let init_source_2 : Unit = {
   ui::on_reset(fn() {
     holders.clear()
     made.clear()
@@ -160,7 +160,7 @@ let started : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: source.mbt:706:1:9:38
 // origin-probes: mbt_val_probe=714:38,717:48,719:38,722:52;mbt_val_set_probe=707:31,730:28,731:26,732:23,733:32,734:34,735:36
-let __mbt_init_source_mbt_3 : Unit = {
+let init_source_3 : Unit = {
   ui::on_reset(fn() { started.v = false })
   core::client.sensitive(sfbase::topic_policy_sensitive)
   core::client.device_global(sfbase::topic_policy_device_global)

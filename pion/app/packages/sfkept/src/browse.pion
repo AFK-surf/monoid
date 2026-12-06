@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "utf16"
 
 // A step of a device's browsing (the core's drive-browse.ts `Browsing`: the `driveBrowse` and `filesTabs` topics, the
@@ -28,15 +28,15 @@ fn ask_key(ask : String) -> String {
 /// The core's answer to a step of browsing (`ask`: its state, prefs, folders, stations, now, id and op, as
 /// browseStep takes it): {value | error, state, prefs, id}, or {need: the folders it read that were not given}; an
 /// error where it is not kept (said on the output).
-fn browse_answer(ask : mbt_compat::MbtJson) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]] {
+fn browse_answer(ask : codec::Json) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
   let key = ask_key(ask.stringify())
   match collections::ordered_map_get_mapkey(kept("browse"), key) {
     Some(a) => Some(Ok((a, Option::None)))
     Option::None => {
-      let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("browse")), ("key", mbt_compat::MbtJson::String(key))])
+      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("call", codec::Json::String("browse")), ("key", codec::Json::String(key))])
       match ask {
-        mbt_compat::MbtJson::Object(m) =>
-        { { let __mbt_mit_34 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_34.next)() { Some((k, v)) => {
+        codec::Json::Object(m) =>
+        { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
           o.set(k, v)
         }, None => break } } } }
         _ => ()

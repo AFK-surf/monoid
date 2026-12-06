@@ -706,9 +706,31 @@ fn slack_api_ok_or_error(raw : String) -> Result[Unit, String] {
   }
 }
 
+let SLACK_STATUS_UPGRADE_HOOK : Mutex[Array[(World, String, String) -> Bool]] = Mutex::new([])
+
+/// Registers the `host_sessions` callback invoked when `agents.sessions.setStatus` returns
+/// `not_authorized`, upgrading the Slack app manifest (`agent_view` + `agent_session_stopped`)
+/// and retrying `setStatus` once when the upgrade succeeded.
+pub fn register_slack_status_upgrade_hook(cb : (World, String, String) -> Bool) -> Unit {
+  let slot = SLACK_STATUS_UPGRADE_HOOK.lock()
+  slot.clear()
+  slot.push(cb)
+  SLACK_STATUS_UPGRADE_HOOK.unlock()
+}
+
+fn try_slack_status_upgrade(w : World, data : String, connect_id : String) -> Bool {
+  let slot = SLACK_STATUS_UPGRADE_HOOK.lock()
+  let cb_opt = if slot.length() > 0 { Some(slot[0]) } else { None }
+  SLACK_STATUS_UPGRADE_HOOK.unlock()
+  match cb_opt {
+    Some(cb) => cb(w, data, connect_id)
+    None => false
+  }
+}
+
 /// Dispatches Slack `working` status (matching `station/src/slack/status.ts:40-90`):
-/// tries `agents.sessions.setStatus`, falls back to `assistant.threads.setStatus`, then `eyes` reaction
-/// on the exact trigger message `ts` (returned so clearing removes the reaction from the same `ts`).
+/// tries `agents.sessions.setStatus`, retries once after manifest upgrade on `not_authorized`,
+/// falls back to `assistant.threads.setStatus`, then `eyes` reaction on the exact trigger message `ts`.
 pub fn slack_call_working(
   w : World,
   data : String,
@@ -723,13 +745,21 @@ pub fn slack_call_working(
 ) -> String {
   if channel == "" || thread_ts == "" { return prev_reacted }
   let agent_status = if status_text == "" { "active" } else { "processing" }
-  let r1 = match slack_api_call(w, data, connect_id, want_ws, home_ws, "agents.sessions.setStatus", base_codec::json_obj([
-    ("channel_id", base_codec::json_str(channel)),
-    ("thread_ts", base_codec::json_str(thread_ts)),
-    ("status", base_codec::json_str(agent_status)),
-  ])) {
-    Ok(raw) => slack_api_ok_or_error(raw)
-    Err(e) => Err(e)
+  let call_agent_status = fn() -> Result[Unit, String] {
+    match slack_api_call(w, data, connect_id, want_ws, home_ws, "agents.sessions.setStatus", base_codec::json_obj([
+      ("channel_id", base_codec::json_str(channel)),
+      ("thread_ts", base_codec::json_str(thread_ts)),
+      ("status", base_codec::json_str(agent_status)),
+    ])) {
+      Ok(raw) => slack_api_ok_or_error(raw)
+      Err(e) => Err(e)
+    }
+  }
+  let r1 = match call_agent_status() {
+    Err(e) if e.contains("not_authorized") && status_text != "" => {
+      if try_slack_status_upgrade(w, data, connect_id) { call_agent_status() } else { Err(e) }
+    }
+    other => other
   }
   match r1 {
     Ok(_) => return if status_text == "" { "" } else { prev_reacted }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "pixels"
 import "settings"
 import "sf"
@@ -39,12 +39,12 @@ struct SaDraft {
 
 ///|
 /// The groups `settings` (a Slack app's, as the core has them) turns on.
-fn sa_groups(settings : Option[mbt_compat::MbtJson]) -> collections::OrderedMap[String, Bool] {
+fn sa_groups(settings : Option[codec::Json]) -> collections::OrderedMap[String, Bool] {
   let groups : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   match settings::field(settings, "groups") {
-    Some(mbt_compat::MbtJson::Object(m)) =>
-    { { let __mbt_mit_34 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_34.next)() { Some((g, v)) => {
-      groups.set(g, v == mbt_compat::MbtJson::True)
+    Some(codec::Json::Object(m)) =>
+    { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((g, v)) => {
+      groups.set(g, v == codec::Json::True)
     }, None => break } } } }
     _ => ()
   }
@@ -53,7 +53,7 @@ fn sa_groups(settings : Option[mbt_compat::MbtJson]) -> collections::OrderedMap[
 
 ///|
 /// A draft of `settings` (a Slack app's, as the core has them), its fields filled with them.
-fn sa_draft(settings : Option[mbt_compat::MbtJson]) -> SaDraft {
+fn sa_draft(settings : Option[codec::Json]) -> SaDraft {
   SaDraft::{
     color: signals::signal(settings::text(settings, "backgroundColor")),
     groups: sf::LiveMap::from(sa_groups(settings)),
@@ -75,13 +75,13 @@ fn sa_draft(settings : Option[mbt_compat::MbtJson]) -> SaDraft {
 
 ///|
 /// The draft `d` started again from `settings`, as it was first made of them (还原; Slack's settings changed).
-fn sa_draft_reset(d : SaDraft, settings : Option[mbt_compat::MbtJson]) -> Unit {
+fn sa_draft_reset(d : SaDraft, settings : Option[codec::Json]) -> Unit {
   let prev_shown = d.shown.untracked()
   let prev_upload = d.upload.untracked()
   signals::start_batch()
   d.color.set(settings::text(settings, "backgroundColor"))
   d.groups.clear(loc="src/sfpages/slack_app.mbt:78:3-78:19@stillfail")
-  { let __mbt_mit_72 = collections::ordered_map_iter_lazy(sa_groups(settings)); while true { match (__mbt_mit_72.next)() { Some((g, v)) => {
+  { let it = collections::ordered_map_iter_lazy(sa_groups(settings)); while true { match (it.next)() { Some((g, v)) => {
     d.groups.put(g, v)
   }, None => break } } }
   d.icon.set("")
@@ -108,17 +108,17 @@ fn sa_draft_reset(d : SaDraft, settings : Option[mbt_compat::MbtJson]) -> Unit {
 
 ///|
 /// What an app's look and permissions say of it, as the core takes its settings (the name in messages its name too).
-fn sa_settings_of(name : String, description : String, color : String, groups : collections::OrderedMap[String, Bool], settings : Option[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let out : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  { let __mbt_mit_101 = collections::ordered_map_iter_lazy(groups); while true { match (__mbt_mit_101.next)() { Some((g, v)) => {
-    out.set(g, (if v { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+fn sa_settings_of(name : String, description : String, color : String, groups : collections::OrderedMap[String, Bool], settings : Option[codec::Json]) -> codec::Json {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  { let it = collections::ordered_map_iter_lazy(groups); while true { match (it.next)() { Some((g, v)) => {
+    out.set(g, (if v { codec::Json::True } else { codec::Json::False }))
   }, None => break } } }
-  settings::obj([("name", settings::str(name)), ("displayName", settings::str(name)), ("description", settings::str(description)), ("longDescription", settings::str(settings::text(settings, "longDescription"))), ("backgroundColor", settings::str(color)), ("groups", mbt_compat::MbtJson::Object(out))])
+  settings::obj([("name", settings::str(name)), ("displayName", settings::str(name)), ("description", settings::str(description)), ("longDescription", settings::str(settings::text(settings, "longDescription"))), ("backgroundColor", settings::str(color)), ("groups", codec::Json::Object(out))])
 }
 
 ///|
 /// What the draft says of the app, as the core takes its settings.
-fn sa_settings(d : SaDraft, settings : Option[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+fn sa_settings(d : SaDraft, settings : Option[codec::Json]) -> codec::Json {
   sa_settings_of(d.name_field.text(), d.desc_field.text(), d.color.get(), d.groups.copy(), settings)
 }
 
@@ -183,7 +183,7 @@ fn slack_app_node(b : view::View, core : settings::Core, station : String, id : 
 /// The Slack app's fold open (slack_app_node's) in `i`: the app as Slack has it, as the station reads it now; its page
 /// in Slack under it where Slack gives one.
 fn slack_app_open_node(i : view::View, core : settings::Core, station : String, id : String, page_w : () -> Double, tips : sf::TipLayer) -> Unit {
-  let topic = fn() { (core.topic)("slackApp", ({ let __mbt_pairs_195_47 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(station)), ("connect", settings::str(id))]; collections::ordered_map_from_array(__mbt_pairs_195_47) })).get() }
+  let topic = fn() { (core.topic)("slackApp", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("connect", settings::str(id))]; collections::ordered_map_from_array(pairs) })).get() }
   let view = fn() { topic().value }
   let links = fn() { settings::field(view(), "links") }
   let error = fn() {
@@ -260,7 +260,7 @@ fn config_token_dialog(core : settings::Core, station : String) -> Unit {
 /// first; the token pasted in the third, added from the button beside it). `flow`: the connect wizard's (its view as
 /// it is now, how it is told to add it, how each change is told), which keeps the token and says whether it is ready
 /// and what is wrong with it; else the station checks it as it is added, `saved` once it took it.
-fn config_token_form_node(v : view::View, core : settings::Core, station : String, key : String, saved : () -> Unit, flow? : (() -> Option[mbt_compat::MbtJson], () -> Unit, (String) -> Unit)) -> Unit {
+fn config_token_form_node(v : view::View, core : settings::Core, station : String, key : String, saved : () -> Unit, flow? : (() -> Option[codec::Json], () -> Unit, (String) -> Unit)) -> Unit {
   let tf = ui::Field::new()
   let token = fn() { utf16::trim(tf.text(), chars=" \t\n") }
   let ready = fn() {
@@ -353,7 +353,7 @@ fn sa_guide_step_node(g : view::View, n : Int, title : String, note : () -> Stri
 /// The app's form (AppForm, a card) as nodes in `p`: Slack asking for changed permissions to be approved (its page
 /// opened from it); its look and permissions; why its icon could not be made; 还原 while changed, 应用 writing what
 /// changed (the core compares it with what the form started from). Started again when Slack's settings change.
-fn sa_form_node(p : view::View, core : settings::Core, station : String, id : String, settings : () -> Option[mbt_compat::MbtJson], links : () -> Option[mbt_compat::MbtJson], sections : () -> Array[mbt_compat::MbtJson], page_w : () -> Double, tips : sf::TipLayer) -> Unit {
+fn sa_form_node(p : view::View, core : settings::Core, station : String, id : String, settings : () -> Option[codec::Json], links : () -> Option[codec::Json], sections : () -> Array[codec::Json], page_w : () -> Double, tips : sf::TipLayer) -> Unit {
   let me = station + "/" + id
   let key = "slack-app/" + me
   let start = fn() {
@@ -413,19 +413,19 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
       sf::button_node(f, fn() { sf::t("web-pages.slackApp.apply") }, fn() {
         let (input0, from, links_now) = signals::untracked(fn() { (now(), settings(), links()) })
         let input = match input0 {
-          mbt_compat::MbtJson::Object(m) => {
+          codec::Json::Object(m) => {
             let m2 = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(m))
             let icon = d.icon.untracked()
             if icon != "" {
               m2.set("icon", settings::str(icon))
             }
-            mbt_compat::MbtJson::Object(m2)
+            codec::Json::Object(m2)
           }
           other => other
         }
         (core.call)(
           "connect.putSlackApp",
-          settings::obj([("station", settings::str(station)), ("connect", settings::str(id)), ("input", input), ("from", from.unwrap_or(mbt_compat::MbtJson::Null))]),
+          settings::obj([("station", settings::str(station)), ("connect", settings::str(id)), ("input", input), ("from", from.unwrap_or(codec::Json::Null))]),
           fn(r) {
             match r {
               Ok(v) => {
@@ -457,8 +457,8 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
 /// the avatars to start from (still.fail's buddies, the model makers); the permissions folded. `width`: how wide it is
 /// drawn now; its tips in `tips`. `fresh`: a new app's (the new connect's), which starts as the general helper (else
 /// the first avatar), on its colour, once the avatars are read; its own picture's choice then says 上传, not 保留.
-fn app_fields_node(k : view::View, core : settings::Core, d : SaDraft, sections : () -> Array[mbt_compat::MbtJson], width : () -> Double, tips : sf::TipLayer, fresh? : Bool) -> Unit {
-  let fresh = match fresh { Some(__mbt_v) => __mbt_v, None => false }
+fn app_fields_node(k : view::View, core : settings::Core, d : SaDraft, sections : () -> Array[codec::Json], width : () -> Double, tips : sf::TipLayer, fresh? : Bool) -> Unit {
+  let fresh = match fresh { Some(x) => x, None => false }
 
   sfbase::app_buddies_ask(fn(done) { (core.call)("buddies", settings::obj([]), done) })
   let all = fn() { collections::arr_concat(sfbase::app_buddies_now(), sfbase::app_makers) }
@@ -640,7 +640,7 @@ fn app_fields_node(k : view::View, core : settings::Core, d : SaDraft, sections 
 ///|
 /// The permissions, folded (sa_permissions', as nodes: @sf.check_groups_node) in `k`: the core's sections (`sections`, as
 /// they are now) as the library's, each group on as the draft says it, ticked into it; open as the draft keeps it.
-fn sa_permissions_node(k : view::View, d : SaDraft, sections : () -> Array[mbt_compat::MbtJson], tips : sf::TipLayer) -> Unit {
+fn sa_permissions_node(k : view::View, d : SaDraft, sections : () -> Array[codec::Json], tips : sf::TipLayer) -> Unit {
   sf::check_groups_node(k, fn() {
     collections::arr_map(sections(), fn(s) {
       let sv = Some(s)

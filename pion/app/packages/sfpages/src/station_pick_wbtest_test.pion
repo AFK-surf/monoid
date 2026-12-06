@@ -1,6 +1,6 @@
 ///|
 test "a draft's workspace: its station's, or a new chat's own" {
-  { let __mbt_aa_1 = draft_workspace("ws1/st1:chat:c-4e57ffe156"); let __mbt_aa_2 = "ws1"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at station_pick_wbtest.mbt:3") } }
-  { let __mbt_aa_3 = draft_workspace("ws1/st1:s-c1"); let __mbt_aa_4 = "ws1"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at station_pick_wbtest.mbt:4") } }
-  { let __mbt_aa_5 = draft_workspace("new:ws1"); let __mbt_aa_6 = "ws1"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at station_pick_wbtest.mbt:5") } }
+  if !(draft_workspace("ws1/st1:chat:c-4e57ffe156") == "ws1") { panic("assert_eq failed at station_pick_wbtest.mbt:3") }
+  if !(draft_workspace("ws1/st1:s-c1") == "ws1") { panic("assert_eq failed at station_pick_wbtest.mbt:4") }
+  if !(draft_workspace("new:ws1") == "ws1") { panic("assert_eq failed at station_pick_wbtest.mbt:5") }
 }

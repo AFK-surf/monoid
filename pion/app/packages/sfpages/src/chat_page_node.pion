@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -24,12 +24,12 @@ import "view"
 /// what is read told the core while `shows` (chat_read_node). `cover_to`: how tall what covers it comes to be, as
 /// chat_body_node takes it.
 pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips~ : sf::TipLayer, stint~ : () -> Int, shows~ : () -> Bool, visible? : () -> Bool, cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, on_stack? : () -> Bool) -> Unit {
-  let cover = match cover { Some(__mbt_v) => __mbt_v, None => fn() { bar_foot } }
-  let room = match room { Some(__mbt_v) => __mbt_v, None => list_room }
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => fn() { list_foot } }
-  let foot_clear_extra = match foot_clear_extra { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => unread_lead }
-  let on_stack = match on_stack { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let cover = match cover { Some(v3) => v3, None => fn() { bar_foot } }
+  let room = match room { Some(v3) => v3, None => list_room }
+  let foot = match foot { Some(v3) => v3, None => fn() { list_foot } }
+  let foot_clear_extra = match foot_clear_extra { Some(v3) => v3, None => fn() { 0.0 } }
+  let lead = match lead { Some(v3) => v3, None => unread_lead }
+  let on_stack = match on_stack { Some(v3) => v3, None => fn() { true } }
 
   // (what changes on it moves only for a cause said (a press, a key, a live cause its list judges so): what the core
   // brings or a page coming to show is there at once, @view.transition)
@@ -248,7 +248,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
           match src.topic("chat", sfbase::chat_params(r)).get().error {
             Some(e) => {
               let msg = match e {
-                mbt_compat::MbtJson::String(s) => s
+                codec::Json::String(s) => s
                 _ => settings::text(Some(e), "message")
               }
               sf::t("android-chat.chat.unreadable", args=[("error", msg)])
@@ -403,7 +403,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
 fn chat_messages_sample_node(v : view::View, width : () -> Double, tips : sf::TipLayer, stint : () -> Int, top~ : Double) -> Unit {
   let side = fn() { row_side(width()) }
   let gap = fn() { if width() <= chat_narrow_w { list_gap_narrow } else { list_gap } }
-  let view = sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("")), ("messages", mbt_compat::MbtJson::Array([]))])))
+  let view = sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("")), ("messages", codec::Json::Array([]))])))
   let here : MessageNodeHere = MessageNodeHere::{
     station: "",
     session: "",
@@ -426,7 +426,7 @@ fn chat_messages_sample_node(v : view::View, width : () -> Double, tips : sf::Ti
     let (mine, lines) = m
     let words = collections::arr_map(lines, sf::sample_words)
     let key = "sample/" + i.to_string()
-    let said = sfbase::message_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::String(key)), ("authorKind", mbt_compat::MbtJson::String(if mine { "person" } else { "agent" })), ("mine", (if mine { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("text", mbt_compat::MbtJson::String(words.join("\n\n"))), ("md", mbt_compat::MbtJson::Array(collections::arr_map(words, fn(w) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(w)])]) }))), ("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sf::sample_words(if mine { 2 } else { 6 }))), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic"))])))]))), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("createdAt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ago", mbt_compat::MbtJson::String(sf::sample_words(3))), ("full", mbt_compat::MbtJson::String(""))])))])))])))
+    let said = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("ts", codec::Json::String(key)), ("authorKind", codec::Json::String(if mine { "person" } else { "agent" })), ("mine", (if mine { codec::Json::True } else { codec::Json::False })), ("text", codec::Json::String(words.join("\n\n"))), ("md", codec::Json::Array(collections::arr_map(words, fn(w) { codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(w)])]) }))), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(if mine { 2 } else { 6 }))), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))])))]))), ("time", codec::Json::Object(collections::ordered_map_from_array([("createdAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String(sf::sample_words(3))), ("full", codec::Json::String(""))])))])))])))
     let row_top = if i == 0 { fn() { 0.0 } } else { gap }
     if mine {
       mine_said_node(v, sfbase::sample_source, here, fn() { key }, side, row_top, fn() { said }) |> ignore

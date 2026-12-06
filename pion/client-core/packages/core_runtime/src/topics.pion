@@ -25,26 +25,9 @@ fn emit_page_topics_refresh(sess : RuntimeSession, only : (protocol::Topic) -> B
 fn emit_refresh_for(
   sess : RuntimeSession, cause : sync::RefreshCause, workspace : Option[String] = None,
 ) -> Unit {
-  let topics = sync::topics_for_refresh(cause)
-  for name in topics {
-    if name == "workspace" {
-      // The workspace page reads only its explicit workspace. Other topics can read across workspaces.
-      emit_topic_refresh(sess, name, only=fn(topic) {
-        match (workspace, topic.param("workspace")) {
-          (Some(changed), Some(base_codec::Json::Str(ws))) => ws == changed
-          _ => true
-        }
-      })
-    } else if name == "chats" && workspace.is_some() {
-      emit_topic_refresh(sess, name, only=fn(topic) {
-        match topic.param("scope") {
-          Some(base_codec::Json::Str(requested)) if requested != "" && requested != "all" => Some(requested) == workspace
-          _ => true
-        }
-      })
-    } else {
-      emit_topic_refresh(sess, name)
-    }
+  for told in sync::refresh_scoped(cause, workspace=workspace) {
+    let (name, only) = told
+    emit_topic_refresh(sess, name, only=only)
   }
 }
 
@@ -81,6 +64,25 @@ fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
     }
   })
 }
+/// Whether one of this runtime's own subscriptions says times in words (`sync::topic_ticks`: `chat`, `stations`), what
+/// keeps the core's minute clock going (`store.ts` `#tick`).
+fn runtime_ticks_shown(sess : RuntimeSession) -> Bool {
+  for sub in sess.runtime_subs {
+    if sync::topic_ticks(sub.topic.name) { return true }
+  }
+  false
+}
+
+/// The minute moved on: each of this runtime's own subscriptions that says times in words made again, what changed of
+/// it going out, as the core does its router's (`minute_clock_remake`).
+fn runtime_ticks_remake(sess : RuntimeSession) -> Unit {
+  let names : Array[String] = []
+  for sub in sess.runtime_subs {
+    if sync::topic_ticks(sub.topic.name) && !names.contains(sub.topic.name) { names.push(sub.topic.name) }
+  }
+  for name in names { emit_topic_refresh(sess, name) }
+}
+
 fn clear_runtime_kept_tokens(sess : RuntimeSession, topic : protocol::Topic) -> Unit {
   let key = protocol::topic_key(topic)
   for other in sess.runtime_subs {
@@ -156,7 +158,7 @@ fn emit_topic_refresh(
           // (e.g. pending/waiting or session-only subscription before thread resolution).
           match sess.core.chat_sub_resolved_target(sub.id) {
             Some((res_st, Some(res_th))) => {
-              let tk = thread_touch_key(res_st, res_th)
+              let tk = sync::chat_thread_key(res_st, res_th)
               if tmap.get(tk).is_none() {
                 continue
               }
@@ -309,6 +311,8 @@ fn evaluate_runtime_topic(
   shown : Bool = false,
   chat_work : Option[sync::ChatListWork] = None,
 ) -> Option[protocol::CoreEvent] {
+  // (a value put together now: the minute the views are made for moves to its own, `cc_minute_clock.pion`)
+  sess.core.minute_clock_made(topic.name)
   match topic.name {
     "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work)
     "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess))

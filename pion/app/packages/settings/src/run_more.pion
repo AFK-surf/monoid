@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -87,7 +87,7 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
   let search = field_of("machine-search/" + station)
   let all = fn() { machine_sessions.get(station).unwrap_or([]) }
   // whether one is in the folder chosen
-  let in_folder = fn(sv : Option[mbt_compat::MbtJson]) {
+  let in_folder = fn(sv : Option[codec::Json]) {
     match folder.get() {
       "" => !flag(sv, "own")
       f if f == machine_own => flag(sv, "own")
@@ -186,7 +186,7 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
     }
     out
   }, loc="src/sfapp/settings/run_more.mbt:161:14-186:5@stillfail")
-  let session_of = fn(id : String) -> Option[mbt_compat::MbtJson] {
+  let session_of = fn(id : String) -> Option[codec::Json] {
     let list = all()
     for i in 0..<list.length() {
       if text(Some(list[i]), "id") == id {
@@ -364,11 +364,11 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
 /// sliding in over the list in the same dialog or sheet, back sliding it off, the list as it was left): what was said in it, the latest at the bottom, the list
 /// standing at its end as it comes (`machineSessions.read`); 继续 makes the chat that goes on with it
 /// (`machineSessions.continue`) and opens it. Where it ran and how long ago under its title.
-fn look_at_machine_session(core : Core, station : String, s : mbt_compat::MbtJson) -> Unit {
+fn look_at_machine_session(core : Core, station : String, s : codec::Json) -> Unit {
   let sv = Some(s)
-  let said : signals::Signal[Option[(Array[mbt_compat::MbtJson], Int)]] = signals::signal(Option::None)
+  let said : signals::Signal[Option[(Array[codec::Json], Int)]] = signals::signal(Option::None)
   let error : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
-  (core.call)("machineSessions.read", obj([("station", str(station)), ("runtime", str(text(sv, "runtime"))), ("id", str(text(sv, "id"))), ("limit", mbt_compat::MbtJson::Number(200.0, Option::None))]), fn(r) {
+  (core.call)("machineSessions.read", obj([("station", str(station)), ("runtime", str(text(sv, "runtime"))), ("id", str(text(sv, "id"))), ("limit", codec::Json::Number(200.0, Option::None))]), fn(r) {
     match r {
       Ok(v) => {
         let list = items(Some(v), "said")
@@ -447,8 +447,8 @@ fn look_at_machine_session(core : Core, station : String, s : mbt_compat::MbtJso
 /// One of what was said in a machine's session in node `b` (look_at_machine_session's list, `i` of what `said` holds; -1
 /// how many over them it does not give): the person's in a bubble on its right, 300 wide at most; the agent's under
 /// its runtime's mark and `model`, its words as Markdown.
-fn machine_said_node(b : view::View, said : signals::Signal[Option[(Array[mbt_compat::MbtJson], Int)]], i : Int, runtime : String, model : String) -> Unit {
-  let m = fn() -> Option[mbt_compat::MbtJson] {
+fn machine_said_node(b : view::View, said : signals::Signal[Option[(Array[codec::Json], Int)]], i : Int, runtime : String, model : String) -> Unit {
+  let m = fn() -> Option[codec::Json] {
     match said.get() {
       Some((list, _)) => collections::arr_get(list, i)
       Option::None => Option::None
@@ -612,7 +612,7 @@ fn typed_parts(words : String) -> TypedParts {
       None => if !wrong.contains(w) { wrong.push(w) }
     }
   }
-  { let __mbt_s_640 = words; let __mbt_sn_640 = __mbt_s_640.length(); let mut __mbt_sp_640 = 0; while __mbt_sp_640 < __mbt_sn_640 { let (__mbt_ch_640, __mbt_spn_640) = utf16::cursor_step(__mbt_s_640, __mbt_sp_640); __mbt_sp_640 = __mbt_spn_640; let ch = __mbt_ch_640;
+  { let s = words; let n = s.length(); let mut pos = 0; while pos < n { let (c, next) = utf16::cursor_step(s, pos); pos = next; let ch = c;
     if stop(ch) {
       flush(false)
     } else {
@@ -634,8 +634,8 @@ fn role_hint(role : String) -> String {
 /// Adding people by email (AddSheet): no invitation to accept, members at once when they have signed in to still.fail
 /// before, from their first sign-in otherwise (`workspace.addMembers`). Typed or pasted, or picked from the people of
 /// the Slack workspaces the online stations are in (`slack.people`); their role; what came of it said.
-pub fn open_add_people(core : Core, here : Here, view : Option[mbt_compat::MbtJson], from? : sf::Anchor) -> Unit {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => .Unanchored }
+pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], from? : sf::Anchor) -> Unit {
+  let from = match from { Some(x) => x, None => .Unanchored }
 
   vault_serial.v += 1
   let key = "add-people/" + vault_serial.v.to_string()
@@ -672,14 +672,14 @@ pub fn open_add_people(core : Core, here : Here, view : Option[mbt_compat::MbtJs
 /// said went wrong, how many stations are still being read, and those picked of them.
 struct AddPeople {
   key : String
-  view : Option[mbt_compat::MbtJson]
+  view : Option[codec::Json]
   inside : Array[String]
   roles : Array[String]
   typed : signals::Signal[String]
   role : signals::Signal[String]
   error : signals::Signal[String]
   done : signals::Signal[String]
-  people : signals::Signal[Option[Array[mbt_compat::MbtJson]]]
+  people : signals::Signal[Option[Array[codec::Json]]]
   problems : signals::Signal[Array[String]]
   reading : signals::Signal[Int]
   picked : signals::Signal[Array[String]]
@@ -715,7 +715,7 @@ struct AddPeopleSaid {
 ///|
 /// `list` named in a sentence of `key` (its `.one` when it is one).
 fn add_people_named(key : String, list : Array[String], app? : String) -> String {
-  let app = match app { Some(__mbt_v) => __mbt_v, None => "" }
+  let app = match app { Some(v) => v, None => "" }
 
   if list.length() == 0 {
     return ""
@@ -725,7 +725,7 @@ fn add_people_named(key : String, list : Array[String], app? : String) -> String
 
 ///|
 /// What adding people says under what `typed` (AddPeopleSaid), the workspace's `view` saying who is in it already.
-fn add_people_said_of(typed : String, view : Option[mbt_compat::MbtJson]) -> AddPeopleSaid {
+fn add_people_said_of(typed : String, view : Option[codec::Json]) -> AddPeopleSaid {
   let parts = typed_parts(typed)
   let members = collections::arr_map(items(view, "members"), fn(m) { utf16::to_lower(text(Some(m), "email")) })
   let added = collections::arr_map(items(view, "added"), fn(a) { utf16::to_lower(text(Some(a), "email")) })
@@ -847,7 +847,7 @@ fn add_people_slack_node(p : view::View, core : Core, st : AddPeople) -> Unit {
         let image = text(pv, "image")
         sf::choice_row_node(row, fn() { name }, fn() { there || st.picked.get().contains(e) }, press=fn() {
           let now = st.picked.untracked()
-          st.picked.set(if now.contains(e) { collections::arr_filter(now, fn(y) { y != e }) } else { ({ let __mbt_sp_1 : Array[String] = []; let __mbt_sps_3 : Array[String] = now; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(e); __mbt_sp_1 }) })
+          st.picked.set(if now.contains(e) { collections::arr_filter(now, fn(y) { y != e }) } else { ({ let out : Array[String] = []; let src : Array[String] = now; for item in src { out.push(item) }; out.push(e); out }) })
         }, note=fn() {
           join([e, if there { tr("android-settings.add.in") } else if flag(pv, "guest") { tr("android-settings.add.guest") } else { "" }], " · ")
         }, lead=fn(l) {
@@ -870,7 +870,7 @@ fn add_people_read_slack(core : Core, here : Here, st : AddPeople) -> Unit {
   let online = online_stations(core, here)
   guard online.length() > 0 else { return }
   st.reading.set(online.length())
-  let seen : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let seen : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   let problems : Array[String] = []
   for s in online {
     (core.call)("slack.people", obj([("station", str(text(Some(s), "station")))]), fn(r) {
@@ -958,7 +958,7 @@ fn add_people_go(core : Core, here : Here, st : AddPeople) -> Unit {
   st.error.set("")
   (core.call)(
     "workspace.addMembers",
-    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", mbt_compat::MbtJson::Array(collections::arr_map(emails, str))), ("account", str(here.sub))]),
+    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", codec::Json::Array(collections::arr_map(emails, str))), ("account", str(here.sub))]),
     fn(r) {
       match r {
         // (a change of the lock no station took yet: its sentence in the done words' place)

@@ -101,12 +101,12 @@ test "the released app's ways a replay takes from its trace: how many traces are
       }
     }
   }
-  { let __mbt_mit_99 = collections::ordered_map_iter_lazy(switches_known); while true { match (__mbt_mit_99.next)() { Some((s, _)) => {
+  { let it = collections::ordered_map_iter_lazy(switches_known); while true { match (it.next)() { Some((s, _)) => {
     if !sfreplay::trace_switches().contains(s) {
       wrong.push("\{s}: no replay reads it any more (not in sfcore's trace_switches): its bar goes")
     }
   }, None => break } } }
   if wrong.length() > 0 {
-    { let __mbt_aa_1 = wrong.join("\n"); panic("abort: fail at trace_switches_test.mbt:137: " + __mbt_aa_1) }
+    panic("abort: fail at trace_switches_test.mbt:137: " + wrong.join("\n"))
   }
 }

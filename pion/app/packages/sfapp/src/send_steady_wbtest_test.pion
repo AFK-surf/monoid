@@ -24,9 +24,9 @@ struct SentMoves {
 /// `core`: how long the core has them before its view has their row (fix_core_for). `after`: words sent that long
 /// before them, nothing between the two (the agent's answer further off than is watched): 0 or more.
 fn send_at_pace(deliver : Double, answer : Double, end : Double, sent? : Double, core? : Double, after? : Double) -> SentMoves {
-  let sent = match sent { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let core = match core { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let after = match after { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let sent = match sent { Some(x) => x, None => -1.0 }
+  let core = match core { Some(x) => x, None => 0.0 }
+  let after = match after { Some(x) => x, None => -1.0 }
 
   new_run()
   sffixture::fix_pace.v = (deliver, answer, end)
@@ -98,7 +98,7 @@ fn send_at_pace(deliver : Double, answer : Double, end : Double, sent? : Double,
         seen.set(w.0, w.2)
       }
     }
-    { let __mbt_mit_92 = collections::ordered_map_iter_lazy(seen); while true { match (__mbt_mit_92.next)() { Some((k, y)) => {
+    { let it = collections::ordered_map_iter_lazy(seen); while true { match (it.next)() { Some((k, y)) => {
       let from = collections::ordered_map_get_mapkey(last, k).unwrap_or(collections::opt_unwrap(collections::ordered_map_get_mapkey(before, k)))
       let d = y - from
       if d.abs() < 0.5 {
@@ -118,13 +118,13 @@ fn send_at_pace(deliver : Double, answer : Double, end : Double, sent? : Double,
   let mut most = 0
   let mut deepest = 0.0
   let mut worst = ""
-  { let __mbt_mit_112 = collections::ordered_map_iter_lazy(turns); while true { match (__mbt_mit_112.next)() { Some((k, n)) => {
+  { let it = collections::ordered_map_iter_lazy(turns); while true { match (it.next)() { Some((k, n)) => {
     if n > most {
       most = n
       worst = k
     }
   }, None => break } } }
-  { let __mbt_mit_118 = collections::ordered_map_iter_lazy(down); while true { match (__mbt_mit_118.next)() { Some((k, d)) => {
+  { let it = collections::ordered_map_iter_lazy(down); while true { match (it.next)() { Some((k, d)) => {
     if d > deepest {
       deepest = d
       if worst == "" {
@@ -158,7 +158,7 @@ test "words sent at any pace of the station: the list goes up only, never down a
   for b in bad {
     halt::println(("SENDSTEADY " + b).to_string())
   }
-  { let __mbt_aa_1 = bad.length(); let __mbt_aa_2 = 0; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at send_steady_wbtest.mbt:156") } }
+  if !(bad.length() == 0) { panic("assert_eq failed at send_steady_wbtest.mbt:156") }
 }
 
 ///|
@@ -184,7 +184,7 @@ test "words sent, the station slow to take them or the chat to reach them: the l
   for b in bad {
     halt::println(("SENDSLOW " + b).to_string())
   }
-  { let __mbt_aa_3 = bad.length(); let __mbt_aa_4 = 0; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at send_steady_wbtest.mbt:182") } }
+  if !(bad.length() == 0) { panic("assert_eq failed at send_steady_wbtest.mbt:182") }
 }
 
 ///|
@@ -217,7 +217,7 @@ test "words sent soon after words sent, the core's row of them late or not: the 
   for b in bad {
     halt::println(("SENDAFTER " + b).to_string())
   }
-  { let __mbt_aa_5 = bad.length(); let __mbt_aa_6 = 0; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at send_steady_wbtest.mbt:215") } }
+  if !(bad.length() == 0) { panic("assert_eq failed at send_steady_wbtest.mbt:215") }
 }
 
 ///|
@@ -241,7 +241,7 @@ test "words sent, the core's row of them late: the list goes up only, never down
   for b in bad {
     halt::println(("SENDLATE " + b).to_string())
   }
-  { let __mbt_aa_7 = bad.length(); let __mbt_aa_8 = 0; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at send_steady_wbtest.mbt:239") } }
+  if !(bad.length() == 0) { panic("assert_eq failed at send_steady_wbtest.mbt:239") }
 }
 
 ///|
@@ -320,7 +320,7 @@ test "words sent while the words sent before them still fly: those go on to thei
   for b in bad {
     halt::println(("SENDSOON " + b).to_string())
   }
-  { let __mbt_aa_9 = bad.length(); let __mbt_aa_10 = 0; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at send_steady_wbtest.mbt:318") } }
+  if !(bad.length() == 0) { panic("assert_eq failed at send_steady_wbtest.mbt:318") }
 }
 
 ///|
@@ -343,14 +343,14 @@ test "words sent under a waiting card, the core yet to have them: the chat's row
   t.frame()
   let (was_view, was, _) = sfbase::view_of_chat(src, r)
   // (answered from here, the core yet to say so: not the entries the core gave, which are as they were)
-  { let __mbt_aa_11 = !physical_equal(core, was); let __mbt_aa_12 : String = "said answered from here"; if !(__mbt_aa_11) { panic("assertion failed at send_steady_wbtest.mbt:341: " + __mbt_aa_12) } }
+  if !(!physical_equal(core, was)) { panic("assertion failed at send_steady_wbtest.mbt:341: said answered from here") }
   // (the frames of a tenth of a second on, the core still without them: fix_core_for)
   let till = t.time() + 100.0
   while t.time() < till {
     t.frame()
     let (now_view, now, _) = sfbase::view_of_chat(src, r)
-    { let __mbt_aa_13 = physical_equal(collections::opt_unwrap(was_view), collections::opt_unwrap(now_view)); let __mbt_aa_14 : String = "the same view"; if !(__mbt_aa_13) { panic("assertion failed at send_steady_wbtest.mbt:347: " + __mbt_aa_14) } }
-    { let __mbt_aa_15 = physical_equal(was, now); let __mbt_aa_16 : String = "the same entries"; if !(__mbt_aa_15) { panic("assertion failed at send_steady_wbtest.mbt:348: " + __mbt_aa_16) } }
+    if !(physical_equal(collections::opt_unwrap(was_view), collections::opt_unwrap(now_view))) { panic("assertion failed at send_steady_wbtest.mbt:347: the same view") }
+    if !(physical_equal(was, now)) { panic("assertion failed at send_steady_wbtest.mbt:348: the same entries") }
   }
 }
 
@@ -382,13 +382,13 @@ test "words sent: the chat's rows they fly past are kept, not built again each f
     t.frame()
     // (each frame of their way, the node page's: their words drawn on it all along)
     built.push(collections::arr_filter(t.rows_built(), fn(r) { r.1 >= 0 }).length())
-    { let __mbt_aa_17 = t.find("看一下列表") is Some(_); let __mbt_aa_18 : String = "the words sent not drawn at \{dmath::format_double_shortest(t.time())}"; if !(__mbt_aa_17) { panic("assertion failed at send_steady_wbtest.mbt:380: " + __mbt_aa_18) } }
+    if !(t.find("看一下列表") is Some(_)) { panic("assertion failed at send_steady_wbtest.mbt:380: the words sent not drawn at \{dmath::format_double_shortest(t.time())}") }
   }
-  { let __mbt_aa_19 = built.length() >= 20; let __mbt_aa_20 : String = "frames of their flight: \{built.length()}"; if !(__mbt_aa_19) { panic("assertion failed at send_steady_wbtest.mbt:382: " + __mbt_aa_20) } }
+  if !(built.length() >= 20) { panic("assertion failed at send_steady_wbtest.mbt:382: frames of their flight: \{built.length()}") }
   // (their own row, where its pieces are drawn, and no other; all of them again only in the frames a share of their
   // way is reached: their row opening, the composer let go and down, shows_from)
   let own = collections::arr_filter(built, fn(n) { n <= 1 }).length()
-  { let __mbt_aa_21 = own * 4 >= built.length() * 3; let __mbt_aa_22 : String = "rows built each frame of their flight: \{repr_array(collections::arr_map(built, fn(__mbt_dbg_x_0) { (__mbt_dbg_x_0).to_string() }))}"; if !(__mbt_aa_21) { panic("assertion failed at send_steady_wbtest.mbt:386: " + __mbt_aa_22) } }
+  if !(own * 4 >= built.length() * 3) { panic("assertion failed at send_steady_wbtest.mbt:386: rows built each frame of their flight: \{repr_array(collections::arr_map(built, fn(x) { (x).to_string() }))}") }
 }
 
 ///|
@@ -442,17 +442,17 @@ test "words sent in a chat whose turn is over: 已完成 closing as they come an
         came = true
       }
     }
-    { let __mbt_mit_436 = collections::ordered_map_iter_lazy(seen); while true { match (__mbt_mit_436.next)() { Some((k, y)) => {
+    { let it = collections::ordered_map_iter_lazy(seen); while true { match (it.next)() { Some((k, y)) => {
       match collections::ordered_map_get_mapkey(last, k) {
         Some(was) if y - was >= 0.5 => bad.push("\{k} down \{dmath::format_double_shortest(y - was)} at \{dmath::format_double_shortest(t.time() - sent)}")
         _ => ()
       }
     }, None => break } } }
     last.clear()
-    { let __mbt_mit_443 = collections::ordered_map_iter_lazy(seen); while true { match (__mbt_mit_443.next)() { Some((k, y)) => {
+    { let it = collections::ordered_map_iter_lazy(seen); while true { match (it.next)() { Some((k, y)) => {
       last.set(k, y)
     }, None => break } } }
   }
-  { let __mbt_aa_23 = came; let __mbt_aa_24 : String = "处理中 not drawn"; if !(__mbt_aa_23) { panic("assertion failed at send_steady_wbtest.mbt:451: " + __mbt_aa_24) } }
-  { let __mbt_aa_25 = bad; if !(__mbt_aa_25 == []) { panic("assert_eq failed at send_steady_wbtest.mbt:452") } }
+  if !(came) { panic("assertion failed at send_steady_wbtest.mbt:451: 处理中 not drawn") }
+  if !(bad == []) { panic("assert_eq failed at send_steady_wbtest.mbt:452") }
 }

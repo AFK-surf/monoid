@@ -23,6 +23,7 @@ let NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS : Int = 8
 struct ProfileLogin {
   id : String
   runtime : String
+  service : String
   home : String
   fresh : Bool
   workspace : String
@@ -101,7 +102,9 @@ fn profile_login_job_json(p : ProfileLogin, viewer : Option[host_mesh::Viewer] =
     ("startedAt", base_codec::json_int64(p.started_at)),
     ("expiresAt", base_codec::json_int64(p.expires_at)),
   ]
-  if provider != "" {
+  if p.service != "" {
+    fields.push(("service", base_codec::json_str(p.service)))
+  } else if provider != "" {
     fields.push(("provider", base_codec::json_str(provider)))
   }
   if p.browser && (p.state == "needs_code" || p.state == "needs_approval") && p.url.is_some() {
@@ -140,13 +143,17 @@ fn ProfileLogins::overview_json(self : ProfileLogins, viewer : Option[host_mesh:
     let cerr_j = match p.create_error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }
     let prov = match self.interactive.get(id) { Some(st) => st.provider; None => "" }
     let rt_j = if p.runtime != "" { base_codec::json_str(p.runtime) } else { base_codec::json_null() }
-    out.push(base_codec::json_obj([
+    let row_fields = [
       ("id", base_codec::json_str(p.id)),
       ("runtime", rt_j),
       ("job", profile_login_job_json(p,viewer=viewer,provider=prov)),
       ("created", created_j),
       ("error", cerr_j),
-    ]))
+    ]
+    if p.service != "" {
+      row_fields.push(("service", base_codec::json_str(p.service)))
+    }
+    out.push(base_codec::json_obj(row_fields))
   }
   out
 }
@@ -364,24 +371,30 @@ fn login_path(path : String, shims : String, no_keychain : Option[String]) -> St
   match no_keychain { Some(dir) => dir + ":" + base; None => base }
 }
 
-fn ProfileLogins::start_login(self : ProfileLogins, w : World, body : String, workspace : String = "", words : Option[host_upkeep::Words] = None) -> host_http::Reply {
+fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : String = "", words : Option[host_upkeep::Words] = None) -> host_http::Reply {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
   let now = host_shim::wall_ms()
   let id = "login-" + station_sys::random_hex(4).unwrap_or(now.to_string())
   let home = self.data + "/homes/" + id
+  let curls = cursor_urls_env()
+  let c_urls = colab_urls_env()
+  let service = field(parsed, "service").trim()
+  if service == COLAB_SERVICE_ID {
+    return self.launch_interactive_login_with(id, "", COLAB_SERVICE_ID, home, true, curls, workspace=workspace, words=words, colab_urls=Some(c_urls))
+  }
   let access = field(parsed, "access").trim()
   if access == "opencode-go" {
-    return self.launch_interactive_login(w, id, "", "opencode", home, true, workspace=workspace, words=words)
+    return self.launch_interactive_login_with(id, "", "opencode", home, true, curls, workspace=workspace, words=words)
   }
   if access == "kimi-code" {
-    return self.launch_interactive_login(w, id, "", "kimi", home, true, workspace=workspace, words=words)
+    return self.launch_interactive_login_with(id, "", "kimi", home, true, curls, workspace=workspace, words=words)
   }
   let runtime = field(parsed, "runtime").trim()
   if runtime == "cursor" {
-    return self.launch_interactive_login(w, id, "cursor", "", home, true, workspace=workspace, words=words)
+    return self.launch_interactive_login_with(id, "cursor", "", home, true, curls, workspace=workspace, words=words)
   }
   if runtime == "copilot" {
-    return self.launch_interactive_login(w, id, "copilot", "copilot", home, true, workspace=workspace, words=words)
+    return self.launch_interactive_login_with(id, "copilot", "copilot", home, true, curls, workspace=workspace, words=words)
   }
   self.launch_login(id, runtime, home, true, workspace=workspace)
 }
@@ -474,6 +487,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       let p = ProfileLogin::{
         id: id,
         runtime: runtime,
+        service: "",
         home: home,
         fresh:fresh,
         workspace: workspace,
@@ -580,6 +594,31 @@ fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, 
   if trimmed == "" {
     return (said(400,lang("station.login.emptyCode","code is required")),false)
   }
+  match self.interactive.get(id) {
+    Some(st) if st.kind is Colab => {
+      let c_words = match words {
+        Some(w) => w
+        None => st.words.unwrap_or(host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() })
+      }
+      let code = match colab_code_of(trimmed, st.cursor_uuid, c_words) {
+        Ok(v) => v
+        Err(e) => return (said(400, e), false)
+      }
+      if st.in_flight {
+        return (said(400, not_waiting), false)
+      }
+      p.state = "verifying"
+      p.expires_at = host_shim::wall_ms() + 90000L
+      st.in_flight = true
+      if !self.submit_interactive(LoginFinish(id, st.run_id, COLAB_SERVICE_ID, "", p.home, p.fresh, st.cursor_verifier, code, "", 0L, None, st.cancel, st.gate)) {
+        p.state = "needs_code"
+        st.in_flight = false
+        return (said(503, "the station is busy; try again shortly"), false)
+      }
+      return (reply(200, base_codec::json_stringify(base_codec::json_obj([("job", self.job_json_of(id))]))), true)
+    }
+    _ => ()
+  }
   let clean = if p.runtime == "claude" {
     match claude_code_of(trimmed, p.url) {
       Ok(v) => v
@@ -599,6 +638,32 @@ fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, 
   p.expires_at = host_shim::wall_ms()+90000L
   p.output = ""
   (reply(200, base_codec::json_stringify(base_codec::json_obj([("job", profile_login_job_json(p))]))), true)
+}
+
+fn ProfileLogins::on_login_page_url(self : ProfileLogins, id : String, run_id : Int64, tab_url : String) -> Bool {
+  let p = match self.pending.get(id) { Some(x) => x; None => return false }
+  let st = match self.interactive.get(id) { Some(x) => x; None => return false }
+  if !(st.kind is Colab) || st.run_id != run_id || p.state != "needs_code" || st.in_flight { return false }
+  let code = match colab_callback_code(Some(tab_url), st.cursor_uuid) {
+    Some(c) => c
+    None => return false
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj([("code", base_codec::json_str(code))]))
+  let (rep, changed) = self.submit_code(id, body, words=st.words)
+  rep.status == 200 && changed
+}
+
+fn ProfileLogins::drain_login_page_urls(self : ProfileLogins) -> Bool {
+  let mut changed = false
+  for id in self.interactive.keys() {
+    let st = self.interactive[id]
+    if !(st.kind is Colab) { continue }
+    let p = match self.pending.get(id) { Some(x) => x; None => continue }
+    if let Some(tab_url) = p.page.take_url() {
+      if self.on_login_page_url(id, st.run_id, tab_url) { changed = true }
+    }
+  }
+  changed
 }
 
 fn is_active_login_state(state : String) -> Bool {

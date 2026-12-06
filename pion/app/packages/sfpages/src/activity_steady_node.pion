@@ -90,8 +90,7 @@ fn ActivitySteadies::of(self : ActivitySteadies, key : String, said : ActivitySa
 /// declares. What shows, as it changes.
 fn activity_steady_node(v : view::View, steadies : ActivitySteadies, key : String, said : () -> ActivitySaid, came : () -> Option[Double]) -> () -> ActivityShown {
   let st = steadies.of(key, signals::untracked(said), v.cause_at())
-  let __mbt_cap_1_came = came; let __mbt_cap_1_said = said; let __mbt_cap_1_st = st; let __mbt_cap_1_v = v; ()
-  v.reacts(fn() { (said(), came()) }, fn(_) { __mbt_local_activity_steady_node_step_1(__mbt_cap_1_came, __mbt_cap_1_said, __mbt_cap_1_st, __mbt_cap_1_v, v.cause_at()) })
+  v.reacts(fn() { (said(), came()) }, fn(_) { activity_steady_node_step(came, said, st, v, v.cause_at()) })
   v.owns(fn() { (st.due)() }) |> ignore
   fn() { st.shown.get() }
 }
@@ -198,11 +197,11 @@ fn steady_step(st : ActivitySteady, said : ActivitySaid, came : Option[Double], 
     Option::None => wait
   }
 }
-fn __mbt_local_activity_steady_node_step_1(__mbt_cap_1_came : () -> Option[Double], __mbt_cap_1_said : () -> ActivitySaid, __mbt_cap_1_st : ActivitySteady, __mbt_cap_1_v : view::View, now : Double) -> Unit {
-  (__mbt_cap_1_st.due)()
-  __mbt_cap_1_st.due = fn() { }
-  match steady_step(__mbt_cap_1_st, signals::untracked(__mbt_cap_1_said), signals::untracked(__mbt_cap_1_came), now, ui::reduced_motion()) {
-    Some(at) => __mbt_cap_1_st.due = __mbt_cap_1_v.at_moment(at, fn() { __mbt_local_activity_steady_node_step_1(__mbt_cap_1_came, __mbt_cap_1_said, __mbt_cap_1_st, __mbt_cap_1_v, at) }, loc="src/sfpages/activity_steady_node.mbt:92:28-92:62@stillfail")
+fn activity_steady_node_step(came : () -> Option[Double], said : () -> ActivitySaid, st : ActivitySteady, v : view::View, now : Double) -> Unit {
+  (st.due)()
+  st.due = fn() { }
+  match steady_step(st, signals::untracked(said), signals::untracked(came), now, ui::reduced_motion()) {
+    Some(at) => st.due = v.at_moment(at, fn() { activity_steady_node_step(came, said, st, v, at) }, loc="src/sfpages/activity_steady_node.mbt:92:28-92:62@stillfail")
     Option::None => ()
   }
 }

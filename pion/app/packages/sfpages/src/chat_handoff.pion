@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -57,7 +57,7 @@ fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double,
 /// new chat opens; the dialog shut meanwhile, a toast says it is there with 打开. Refused, the station's words under
 /// the dialog's, or a toast where it is shut. `asked`: 接着做 pressed as it opens (a fixture's step).
 fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, to : sfbase::Station, asked? : Bool) -> Unit {
-  let asked = match asked { Some(__mbt_v) => __mbt_v, None => false }
+  let asked = match asked { Some(x) => x, None => false }
 
   let from = if r.station_name != "" { r.station_name } else { settings::station_name(r.station) }
   // (the source's time of day as the dialog opens: a key of its own after the app starts again, too)
@@ -78,7 +78,7 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
     }
     running.set(true)
     refused.set("")
-    let params = settings::obj([("station", settings::str(to.address)), ("origin", settings::str(settings::station_name(r.station))), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("key", settings::str(key))])
+    let params = settings::obj([("station", settings::str(to.address)), ("origin", settings::str(settings::station_name(r.station))), ("thread", codec::Json::Number(thread, Option::None)), ("key", settings::str(key))])
     (src.call)("copies.handoff", params, fn(res) {
       match res {
         Ok(v) => {

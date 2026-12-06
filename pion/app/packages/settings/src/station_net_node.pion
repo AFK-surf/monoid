@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -43,8 +43,8 @@ pub fn level_figure_style(level : String, base : ui::TextStyle) -> ui::TextStyle
 /// A figure (`{text, level}`, as `f` says it now) in `parent`: its words in `style` (a card's figure where none is
 /// said), in its level's ink where it is off (level_figure_style's). The words' node.
 
-pub fn level_figure_node(parent : view::View, f : () -> Option[mbt_compat::MbtJson], style? : () -> ui::TextStyle, loc~ : String = "") -> view::View {
-  let style = match style { Some(__mbt_v) => __mbt_v, None => fn() { net_card_figure } }
+pub fn level_figure_node(parent : view::View, f : () -> Option[codec::Json], style? : () -> ui::TextStyle, loc~ : String = "") -> view::View {
+  let style = match style { Some(v) => v, None => fn() { net_card_figure } }
 
   sf::words_node(loc=loc, parent, fn() { net_text(f(), "text") }, fn() { level_figure_style(net_text(f(), "level"), style()) })
 }
@@ -63,22 +63,22 @@ pub fn level_figure_node(parent : view::View, f : () -> Option[mbt_compat::MbtJs
 /// traffic leaves for the internet (its host's `egressText`, 出口 美国), after its round trip, what is cut short in
 /// the round trip's words' stead once it says one; none where it says nothing.
 
-pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat::MbtJson], look? : NetLook, egress? : () -> String, loc~ : String = "") -> Unit {
-  let look = match look { Some(__mbt_v) => __mbt_v, None => NetLook::Card }
-  let egress = match egress { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+pub fn station_net_line_node(parent : view::View, net : () -> Option[codec::Json], look? : NetLook, egress? : () -> String, loc~ : String = "") -> Unit {
+  let look = match look { Some(v) => v, None => NetLook::Card }
+  let egress = match egress { Some(v) => v, None => fn() { "" } }
 
   if look is .Page {
     return net_page_line(parent, net, egress, loc=loc)
   }
   let n = fn() {
-    { let __mbt_scrut_1 = (net()); match __mbt_scrut_1 {
-      Option::Some(_) => { let x = __mbt_scrut_1; x }
+    { let subject = (net()); match subject {
+      Option::Some(_) => { let x = subject; x }
       Option::None => Some(station_net_sample)
     } }
   }
-  let has = fn(key : String) { net_field(n(), key) is Some(mbt_compat::MbtJson::Object(_)) }
+  let has = fn(key : String) { net_field(n(), key) is Some(codec::Json::Object(_)) }
   let p2p = fn() { net_field(n(), "p2p") }
-  let p2p_has = fn(key : String) { net_field(p2p(), key) is Some(mbt_compat::MbtJson::Object(_)) }
+  let p2p_has = fn(key : String) { net_field(p2p(), key) is Some(codec::Json::Object(_)) }
   let p2p_long_now = signals::computed(fn(_) { net_path_long(net_text(p2p(), "path")) })
   let p2p_long = fn() { p2p_long_now.get() }
   // (each look's words: plain, cut short where the line is, a figure by its level, a speed)
@@ -208,10 +208,10 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
 /// beside them, under them where the line has not the room; cut short as the other looks are (how it goes where that is
 /// long, else the words around its round trip; where its traffic leaves, `egress`, in their stead once it says one). Shown only once
 /// `net` says one (no made-up one).
-fn net_page_line(parent : view::View, net : () -> Option[mbt_compat::MbtJson], egress : () -> String, loc~ : String = "") -> Unit {
-  let has = fn(key : String) { net_field(net(), key) is Some(mbt_compat::MbtJson::Object(_)) }
+fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : () -> String, loc~ : String = "") -> Unit {
+  let has = fn(key : String) { net_field(net(), key) is Some(codec::Json::Object(_)) }
   let p2p = fn() { net_field(net(), "p2p") }
-  let p2p_has = fn(key : String) { net_field(p2p(), key) is Some(mbt_compat::MbtJson::Object(_)) }
+  let p2p_has = fn(key : String) { net_field(p2p(), key) is Some(codec::Json::Object(_)) }
   // (worked out once of how it goes, told only as it comes out otherwise, as station_net_line_node's)
   let long_now = signals::computed(fn(_) { net_path_long(net_text(net(), "path")) }, loc="src/sfapp/settings/station_net_node.mbt:179:18-179:85@stillfail")
   let long_path = fn() { long_now.get() }
@@ -340,9 +340,9 @@ fn net_rate_style(v : view::View, look : NetLook) -> ui::Style {
 /// where the line has not the room for them (net_cut_by's).
 
 fn net_peek_words(p : view::View, words : () -> String, ink : () -> Int64, weight? : Int, cut? : () -> Bool, tabular? : Bool, loc~ : String = "") -> Unit {
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 400 }
-  let cut = match cut { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => false }
+  let weight = match weight { Some(v) => v, None => 400 }
+  let cut = match cut { Some(v) => v, None => fn() { false } }
+  let tabular = match tabular { Some(v) => v, None => false }
 
   p.box(made_for=loc, fn(w) {
     net_cut_by(w, cut)
@@ -400,7 +400,7 @@ fn net_path_long(path : String) -> Bool {
 /// the name starts; `body` under it all, on the card, 10 apart.
 
 pub fn summary_mark_card_node(parent : view::View, mark : (view::View) -> Unit, name : () -> String, said : () -> String, press : () -> Unit, end? : (view::View) -> Unit, body? : (view::View) -> Unit, tag? : () -> String, loc~ : String = "") -> Unit {
-  let tag = match tag { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let tag = match tag { Some(v) => v, None => fn() { "" } }
 
   // (a page's card, laid out by the page's arrangement, pressed whole: what it holds in one column of its own)
   sf::page_card_node(loc=loc, parent, fn(card) {
@@ -457,18 +457,18 @@ pub fn summary_mark_card_node(parent : view::View, mark : (view::View) -> Unit, 
 
 ///|
 /// The text of `key` in `v` ("" where it is none or not a string).
-fn net_text(v : Option[mbt_compat::MbtJson], key : String) -> String {
+fn net_text(v : Option[codec::Json], key : String) -> String {
   match net_field(v, key) {
-    Some(mbt_compat::MbtJson::String(s)) => s
+    Some(codec::Json::String(s)) => s
     _ => ""
   }
 }
 
 ///|
 /// What `v` holds at `key`, where it is an object holding one.
-fn net_field(v : Option[mbt_compat::MbtJson], key : String) -> Option[mbt_compat::MbtJson] {
+fn net_field(v : Option[codec::Json], key : String) -> Option[codec::Json] {
   match v {
-    Some(mbt_compat::MbtJson::Object(o)) => collections::ordered_map_get_mapkey(o, key)
+    Some(codec::Json::Object(o)) => collections::ordered_map_get_mapkey(o, key)
     _ => Option::None
   }
 }

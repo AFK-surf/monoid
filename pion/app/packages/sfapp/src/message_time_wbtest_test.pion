@@ -5,17 +5,17 @@
 test "a message's time pressed: every time in the chat says when it was (10/19 …); pressed again, how long ago" {
   let t = chat_tester("chat")
   // (the last message's, msg 10: 5 分钟前, at 10/19 00:12:04)
-  { let __mbt_aa_1 = t.find("5 分钟前") is Some(_); if !(__mbt_aa_1) { panic("assertion failed at message_time_wbtest.mbt:8: expected true") } }
-  { let __mbt_aa_2 = t.find("10/19 00:12:04") is Option::None; if !(__mbt_aa_2) { panic("assertion failed at message_time_wbtest.mbt:9: expected true") } }
+  if !(t.find("5 分钟前") is Some(_)) { panic("assertion failed at message_time_wbtest.mbt:8: expected true") }
+  if !(t.find("10/19 00:12:04") is Option::None) { panic("assertion failed at message_time_wbtest.mbt:9: expected true") }
   t.tap_text("5 分钟前")
   t.draw()
-  { let __mbt_aa_3 = t.find("10/19 00:12:04") is Some(_); if !(__mbt_aa_3) { panic("assertion failed at message_time_wbtest.mbt:12: expected true") } }
-  { let __mbt_aa_4 = t.find("5 分钟前") is Option::None; if !(__mbt_aa_4) { panic("assertion failed at message_time_wbtest.mbt:13: expected true") } }
+  if !(t.find("10/19 00:12:04") is Some(_)) { panic("assertion failed at message_time_wbtest.mbt:12: expected true") }
+  if !(t.find("5 分钟前") is Option::None) { panic("assertion failed at message_time_wbtest.mbt:13: expected true") }
   // (the others too: msg 9's 15 分钟前)
-  { let __mbt_aa_5 = t.find("15 分钟前") is Option::None; if !(__mbt_aa_5) { panic("assertion failed at message_time_wbtest.mbt:15: expected true") } }
+  if !(t.find("15 分钟前") is Option::None) { panic("assertion failed at message_time_wbtest.mbt:15: expected true") }
   t.tap_text("10/19 00:12:04")
   t.draw()
-  { let __mbt_aa_6 = t.find("5 分钟前") is Some(_); if !(__mbt_aa_6) { panic("assertion failed at message_time_wbtest.mbt:18: expected true") } }
-  { let __mbt_aa_7 = t.find("15 分钟前") is Some(_); if !(__mbt_aa_7) { panic("assertion failed at message_time_wbtest.mbt:19: expected true") } }
-  { let __mbt_aa_8 = t.find("10/19 00:12:04") is Option::None; if !(__mbt_aa_8) { panic("assertion failed at message_time_wbtest.mbt:20: expected true") } }
+  if !(t.find("5 分钟前") is Some(_)) { panic("assertion failed at message_time_wbtest.mbt:18: expected true") }
+  if !(t.find("15 分钟前") is Some(_)) { panic("assertion failed at message_time_wbtest.mbt:19: expected true") }
+  if !(t.find("10/19 00:12:04") is Option::None) { panic("assertion failed at message_time_wbtest.mbt:20: expected true") }
 }

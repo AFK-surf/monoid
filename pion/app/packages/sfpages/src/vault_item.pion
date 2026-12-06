@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -24,8 +24,8 @@ import "view"
 /// plus `(account, workspace, vault_gen)` and invalidated on stack exit, stack cover (`active=false` / `on_rest`),
 /// account/workspace switch, or vault lock.
 pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> settings::Here, vault : String, item : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, active? : () -> Bool, stay? : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let stay = match stay { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
+  let active = match active { Some(v2) => v2, None => fn() { true } }
+  let stay = match stay { Some(v2) => v2, None => fn() { 0 } }
 
   let ws = fn() { here().workspace }
   let account = fn() {
@@ -67,9 +67,9 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
   v.owns(fn() { settings::vault_instance_dispose(inst_id) }) |> ignore
   v.reacts(active, fn(on) { if !on { settings::vault_instance_invalidate(inst_id) } }, at_start=false)
   v.reacts(fn() { (account(), ws(), stay()) }, fn(_) { settings::vault_instance_sync_scope(inst_id, signals::untracked(scope_now)) }, at_start=false)
-  let view = fn() { (core.topic)("vaults", ({ let __mbt_pairs_70_44 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_70_44) })).get().value }
-  let list = fn() { (core.topic)("vaultItems", ({ let __mbt_pairs_71_48 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault))]; collections::ordered_map_from_array(__mbt_pairs_71_48) })).get().value }
-  let uses = fn() { (core.topic)("vaultUses", ({ let __mbt_pairs_72_47 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault)), ("item", settings::str(item))]; collections::ordered_map_from_array(__mbt_pairs_72_47) })).get().value }
+  let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let list = fn() { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let uses = fn() { (core.topic)("vaultUses", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault)), ("item", settings::str(item))]; collections::ordered_map_from_array(pairs) })).get().value }
   // (its vault as its page shows it: not how many items it keeps, which changes with each one added; worked out once for
   // each change of the library, read by all that shows it)
   let vault_now = signals::computed(fn(_) {
@@ -97,7 +97,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
       settings::vault_instance_invalidate(inst_id)
     }
   }, at_start=false)
-  let pw_view = fn() -> Option[mbt_compat::MbtJson] {
+  let pw_view = fn() -> Option[codec::Json] {
     if ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() {
       return Option::None
     }
@@ -121,9 +121,9 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
       vault_item_keys(rv(), plain(), bitwarden=can_save_bw())
     }
   }, loc="src/sfpages/vault_item.mbt:105:14-113:5@stillfail")
-  let open = fn(reveal : String, then : (mbt_compat::MbtJson) -> Unit) { settings::open_item(inst_id, core, scope_now, active, then, reveal=reveal) }
+  let open = fn(reveal : String, then : (codec::Json) -> Unit) { settings::open_item(inst_id, core, scope_now, active, then, reveal=reveal) }
   // 编辑 and 说明: opened first (its content is what is edited; the rest of it is written as it was by 说明)
-  let opened_then = fn(f : (mbt_compat::MbtJson, mbt_compat::MbtJson) -> Unit) {
+  let opened_then = fn(f : (codec::Json, codec::Json) -> Unit) {
     guard signals::untracked(active) else { return }
     settings::vault_instance_sync_scope(inst_id, signals::untracked(scope_now))
     let r = signals::untracked(rv)
@@ -243,7 +243,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
       sf::waiting_node(b, fn(s) {
         let sample = Some(item_sample())
         s.each(fn() { vault_item_keys(sample, false) }, fn(k) { k }, fn(sb, k) {
-          item_block_node(sb, core.quiet(), ws, -1, fn() { Option::None }, fn() { sample }, fn() { Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("uses", mbt_compat::MbtJson::Array(uses_sample()))]))) }, fn(_, _) { }, k.untracked())
+          item_block_node(sb, core.quiet(), ws, -1, fn() { Option::None }, fn() { sample }, fn() { Some(codec::Json::Object(collections::ordered_map_from_array([("uses", codec::Json::Array(uses_sample()))]))) }, fn(_, _) { }, k.untracked())
         }, loc="src/sfpages/vault_item.mbt:248:13-250:15@stillfail")
       }, loc="src/sfpages/vault_item.mbt:246:11-251:13@stillfail")
       "empty" => sf::page_note_node(b, fn() { sf::t("web-pages.vault.empty") }, loc="src/sfpages/vault_item.mbt:252:20-252:82@stillfail")
@@ -256,8 +256,8 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
 /// What an item's page holds (`rv`, in a library not locked where `plain`), by its blocks' keys: a library not
 /// locked said so ("risk"), what it is for where it says ("about"), its content ("content"), how agents may use it
 /// ("use"), optionally saving into Bitwarden ("bitwarden"), when they used it ("uses").
-fn vault_item_keys(rv : Option[mbt_compat::MbtJson], plain : Bool, bitwarden? : Bool) -> Array[String] {
-  let bitwarden = match bitwarden { Some(__mbt_v) => __mbt_v, None => false }
+fn vault_item_keys(rv : Option[codec::Json], plain : Bool, bitwarden? : Bool) -> Array[String] {
+  let bitwarden = match bitwarden { Some(v) => v, None => false }
   let out : Array[String] = []
   if plain {
     out.push("risk")
@@ -272,9 +272,9 @@ fn vault_item_keys(rv : Option[mbt_compat::MbtJson], plain : Bool, bitwarden? : 
 ///|
 /// An item's block `key` (vault_item_keys') in `b`, page instance `inst_id` (`rv`, in vault `vv`, its uses `uses`, each
 /// as it is now); its content opened by `open`.
-fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, inst_id : Int, vv : () -> Option[mbt_compat::MbtJson], rv : () -> Option[mbt_compat::MbtJson], uses : () -> Option[mbt_compat::MbtJson], open : (String, (mbt_compat::MbtJson) -> Unit) -> Unit, key : String, save_to_bw? : () -> Unit, bw_unlocked? : () -> Bool) -> Unit {
-  let save_to_bw = match save_to_bw { Some(__mbt_v) => __mbt_v, None => fn() { () } }
-  let bw_unlocked = match bw_unlocked { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, inst_id : Int, vv : () -> Option[codec::Json], rv : () -> Option[codec::Json], uses : () -> Option[codec::Json], open : (String, (codec::Json) -> Unit) -> Unit, key : String, save_to_bw? : () -> Unit, bw_unlocked? : () -> Bool) -> Unit {
+  let save_to_bw = match save_to_bw { Some(v) => v, None => fn() { () } }
+  let bw_unlocked = match bw_unlocked { Some(v) => v, None => fn() { false } }
   // (a section under its title: narrow on a card of the page's, wide as it is, on the page's ground)
   let section = fn(title : String, body : (view::View) -> Unit) {
     sf::section_node(b, fn() { sf::t(title) }, fn(s) { sf::narrow_card_node(s, body, loc="src/sfpages/vault_item.mbt:290:56-290:85@stillfail") }, loc="src/sfpages/vault_item.mbt:290:5-290:88@stillfail")
@@ -400,7 +400,7 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
 ///|
 /// When agents used an item (`uses`, as they are now) in `b`, each: its chat (opening it), how, when (on its chat's
 /// line, at its end).
-fn item_uses_node(b : view::View, core : settings::Core, ws : () -> String, uses : () -> Array[mbt_compat::MbtJson]) -> Unit {
+fn item_uses_node(b : view::View, core : settings::Core, ws : () -> String, uses : () -> Array[codec::Json]) -> Unit {
   sf::record_rows_node(b, fn(l) {
     l.each(fn() { collections::arr_mapi(uses(), fn(i, _) { i }) }, fn(i) { i }, fn(row, i) {
       let uv = fn() { collections::arr_get(uses(), i.get()) }
@@ -467,15 +467,15 @@ fn item_uses_node(b : view::View, core : settings::Core, ws : () -> String, uses
 ///|
 /// An item made up, for what its page shows while it is read (item_blocks in its bones): two fields, how agents use
 /// it, two uses.
-fn item_sample() -> mbt_compat::MbtJson {
-  let w = fn(n : Int) { mbt_compat::MbtJson::String(sf::sample_words(n)) }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("listed", mbt_compat::MbtJson::True), ("howText", w(8)), ("lastsText", w(6)), ("shut", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("a")), ("label", w(3)), ("value", w(12))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("b")), ("label", w(4)), ("value", w(16))]))]))]))
+fn item_sample() -> codec::Json {
+  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
+  codec::Json::Object(collections::ordered_map_from_array([("listed", codec::Json::True), ("howText", w(8)), ("lastsText", w(6)), ("shut", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a")), ("label", w(3)), ("value", w(12))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("b")), ("label", w(4)), ("value", w(16))]))]))]))
 }
 
 ///|
-fn uses_sample() -> Array[mbt_compat::MbtJson] {
+fn uses_sample() -> Array[codec::Json] {
   collections::arr_map([10, 7], fn(n) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_487_18 : Array[(String, mbt_compat::MbtJson)] = [("chatTitle", mbt_compat::MbtJson::String(sf::sample_words(n))), ("howText", mbt_compat::MbtJson::String(sf::sample_words(14))), ("at", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("full", mbt_compat::MbtJson::String(sf::sample_words(5)))])))]; collections::ordered_map_from_array(__mbt_pairs_487_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("chatTitle", codec::Json::String(sf::sample_words(n))), ("howText", codec::Json::String(sf::sample_words(14))), ("at", codec::Json::Object(collections::ordered_map_from_array([("full", codec::Json::String(sf::sample_words(5)))])))]; collections::ordered_map_from_array(pairs) }))
   })
 }
 
@@ -483,7 +483,7 @@ fn uses_sample() -> Array[mbt_compat::MbtJson] {
 /// A field of an item opened (Secret) in `row` (`fv`, as it is now; `inst_id` its page instance, `fk` its field key):
 /// its name over its value, masked until shown where it is secret (its eye), copied as it is (a secret's taken off the
 /// clipboard 30 s later).
-fn secret_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn secret_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Option[codec::Json]) -> Unit {
   let secret = fn() { settings::flag(fv(), "secret") }
   let shown = fn() { !secret() || settings::item_field_shown(inst_id, fk) }
   sf::secret_value_row_node(row, fn() { settings::text(fv(), "label") }, fn() { settings::text(fv(), "value") }, shown=shown, mono=fn() { settings::flag(fv(), "mono") }, selectable=false, fn(l) {
@@ -498,7 +498,7 @@ fn secret_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Op
 ///|
 /// A field of an item not opened yet (`fv`, as it is now) in `row`: its name over its value as the core masks it, its
 /// eye (opening the item, `open`, this field then shown), a spinner in its place while it opens.
-fn shut_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Option[mbt_compat::MbtJson], open : (String, (mbt_compat::MbtJson) -> Unit) -> Unit) -> Unit {
+fn shut_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Option[codec::Json], open : (String, (codec::Json) -> Unit) -> Unit) -> Unit {
   sf::secret_value_row_node(row, fn() { settings::text(fv(), "label") }, fn() { settings::text(fv(), "value") }, mono=fn() { true }, one_line=true, selectable=false, fn(l) {
     l.pick(fn() { settings::item_opening(inst_id) }, fn(p, opening) {
       // (the spinner in the eye's room while it opens: the line no lower for it)

@@ -737,8 +737,7 @@ pub fn open_excerpt_share_payload(payload : ExcerptPayload) -> Unit {
     }
     saving.set(true)
     let render_failed : collections::Cell[Bool] = collections::Cell::{ v: false }
-    let __mbt_cap_1_p = p; let __mbt_cap_1_payload = payload; let __mbt_cap_1_render_failed = render_failed; let __mbt_cap_1_saving = saving; let __mbt_cap_1_take_one = take_one; let __mbt_cap_1_total = total; ()
-    __mbt_local_open_excerpt_share_payload_save_next_1(__mbt_cap_1_p, __mbt_cap_1_payload, __mbt_cap_1_render_failed, __mbt_cap_1_saving, __mbt_cap_1_take_one, __mbt_cap_1_total, 0)
+    open_excerpt_share_payload_save_next(p, payload, render_failed, saving, take_one, total, 0)
   }
 
   let above : Option[(view::View) -> Unit] = if plan_excerpt.exceeds_single_limit {
@@ -866,7 +865,7 @@ pub fn open_excerpt_share_payload(payload : ExcerptPayload) -> Unit {
 ///|
 /// Extracts the selected passage and surrounding context from message `m` and opens the share card stage.
 fn chat_excerpt_share_of(src : sfbase::Source, here : MessageNodeHere, p : ui::WordsPicked, m : sfbase::Message, whole? : Bool) -> Unit {
-  let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
+  let whole = match whole { Some(v) => v, None => false }
 
   let raw = chat_picked_words(p, m, whole)
   let trimmed = utf16::trim(raw, chars=" \n\t\r")
@@ -887,19 +886,19 @@ fn chat_excerpt_share_of(src : sfbase::Source, here : MessageNodeHere, p : ui::W
   ui::picked_let_go()
   open_excerpt_share_payload(payload)
 }
-fn __mbt_local_open_excerpt_share_payload_save_next_1(__mbt_cap_1_p : ExcerptPlan, __mbt_cap_1_payload : ExcerptPayload, __mbt_cap_1_render_failed : collections::Cell[Bool], __mbt_cap_1_saving : signals::Signal[Bool], __mbt_cap_1_take_one : (String, Int, ExcerptPlan, (Option[Bytes]) -> Unit) -> Unit, __mbt_cap_1_total : Int, i : Int) -> Unit {
-  if i >= __mbt_cap_1_total {
-    __mbt_cap_1_saving.set(false)
-    if __mbt_cap_1_render_failed.v {
+fn open_excerpt_share_payload_save_next(p : ExcerptPlan, payload : ExcerptPayload, render_failed : collections::Cell[Bool], saving : signals::Signal[Bool], take_one : (String, Int, ExcerptPlan, (Option[Bytes]) -> Unit) -> Unit, total : Int, i : Int) -> Unit {
+  if i >= total {
+    saving.set(false)
+    if render_failed.v {
       sfbase::toast_later(sf::t(if sf::picture_to_album() { "web-main.stations.saveToPhotosFailed" } else { "android-chat.file.saveFailed" }))
     }
     return
   }
-  __mbt_cap_1_take_one("save-all", i, __mbt_cap_1_p, fn(png) {
+  take_one("save-all", i, p, fn(png) {
     match png {
-      Some(bytes) => sfbase::keep_bytes_now(ex_file_name(__mbt_cap_1_payload.date_label, i, __mbt_cap_1_total), "image/png", bytes)
-      Option::None => __mbt_cap_1_render_failed.v = true
+      Some(bytes) => sfbase::keep_bytes_now(ex_file_name(payload.date_label, i, total), "image/png", bytes)
+      Option::None => render_failed.v = true
     }
-    __mbt_local_open_excerpt_share_payload_save_next_1(__mbt_cap_1_p, __mbt_cap_1_payload, __mbt_cap_1_render_failed, __mbt_cap_1_saving, __mbt_cap_1_take_one, __mbt_cap_1_total, i + 1)
+    open_excerpt_share_payload_save_next(p, payload, render_failed, saving, take_one, total, i + 1)
   })
 }

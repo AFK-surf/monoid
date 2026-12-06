@@ -150,19 +150,19 @@ test "newChat has a next chat key and no model or panel when no station can be r
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   core.set_choose_host(fn(_a : String) -> Bool { false }, fn() -> Int64 { 1000000L })
   let offline = ch_new_chat(core, 1)
-  ch_must(ch_s(offline, "any") == "true" && ch_s(offline, "station") == "null" && ch_s(offline, "pick") == "null", base_codec::json_stringify(offline))
+  ch_must(ch_s(offline, "any") == "true" && ch_s(offline, "station") == "absent" && ch_s(offline, "pick") == "absent", base_codec::json_stringify(offline))
   let empty = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(empty), base_codec::json_int64(1001L)])
   let first = ch_new_chat(core, 2)
-  ch_must(ch_s(first, "any") == "false" && ch_s(first, "station") == "null" && ch_s(first, "model") == "null" && ch_s(first, "pick") == "null", base_codec::json_stringify(first))
+  ch_must(ch_s(first, "any") == "false" && ch_s(first, "station") == "absent" && ch_s(first, "model") == "absent" && ch_s(first, "pick") == "absent", base_codec::json_stringify(first))
   let key = ch_s(first, "next")
   ch_must(key.starts_with("new:chat-"), "first chat has a key while waiting for a station")
   let roster = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(roster), base_codec::json_int64(1002L)])
   core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
   let ready = ch_new_chat(core, 3)
-  ch_must(ch_s(ready, "next") == key && ch_s(ready, "waiting") == "false" && ch_s(ready, "blocked") == "null", "online workspace is ready with the same chat key")
-  ch_must(ch_text(ready, ["station", "station"]) == ch_st("st1") && ch_s(ready, "pick") != "null", "the first station's model is ready")
+  ch_must(ch_s(ready, "next") == key && ch_s(ready, "waiting") == "false" && ch_s(ready, "blocked") == "absent", "online workspace is ready with the same chat key")
+  ch_must(ch_text(ready, ["station", "station"]) == ch_st("st1") && ch_s(ready, "pick") != "absent", "the first station's model is ready")
 }
 
 test "workspace badges follow badge preferences while keeping their unread counts" {
@@ -205,7 +205,8 @@ test "newChat and its pick panel offer only profiles that serve the workspace" {
   let none = #|{"profiles":[{"id":"withheld","runtimes":["claude"],"models":["claude-opus-5-5"],"serves":false}]}
   ch_overview(core, "st1", none)
   let unavailable = ch_new_chat(core, 3)
-  ch_must(ch_s(unavailable, "blocked") == "shared" && ch_s(unavailable, "profileScopeMissing") == "true", "sharing explains why the page is blocked: " + base_codec::json_stringify(unavailable))
+  // (`profileScopeMissing` is what the core reads; `NewChatView` does not send it: the problem says it)
+  ch_must(ch_s(unavailable, "blocked") == "shared" && ch_s(unavailable, "profileScopeMissing") == "absent", "sharing explains why the page is blocked: " + base_codec::json_stringify(unavailable))
   ch_must(ch_s(unavailable, "problem") == i18n::tr("zh", "core-logic.choose.problem.scope", [("name", "Maple")]), "sharing recovery text")
   ch_must(ch_s(ch_pick(core, 4, ch_st("st1"), "new"), "options") == "[]", "panel has no choices")
   let joined = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\",\"online\":true,\"joined\":true}]}"

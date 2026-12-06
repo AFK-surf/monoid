@@ -1,5 +1,6 @@
 import "base_codec"
 import "form"
+import "host_runtime"
 import "js_json"
 import "sql_db"
 import "station_rules_bridge"
@@ -44,7 +45,7 @@ fn query_pairs(query : String) -> Array[(String, String)] {
 }
 
 // `GET|PUT|POST /vault/...` of member `m` (`rest` after `/vault`, its query apart).
-pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : String, rest : String, query : String, raw : String, told : Option[(VaultTold) -> Unit] = None) -> (Int, String) {
+pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : String, rest : String, query : String, raw : String, told : Option[(VaultTold) -> Unit] = None, cancel : Option[host_runtime::CancelToken] = None) -> (Int, String) {
   let home = match station_cloud_home(w, self.data) { Some(h) => h; None => "" }
   let files = host_native::cloud_files(w)
   let now_ms = clock_now_ms(w)
@@ -64,6 +65,8 @@ pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : Strin
     chains_fn=Some(fn(ws : String) -> form::Json { personal_chains_for_boxes(self.data, ws, files, Some(db)) }),
     own_chains_fn=Some(fn(ws : String, sub : String) -> Array[form::Json] { personal_own_chains_for_boxes(self.data, ws, sub, files, Some(db)) }),
     chain_paths_fn=Some(fn(ws : String) -> form::Json { personal_chain_paths_for_boxes(self.data, ws, files, Some(db)) }),
+    cancel=cancel,
+    now_ms_fn=Some(fn() -> Int64 { clock_now_ms(w) }),
   )
   db.close()
   answer
@@ -84,9 +87,12 @@ fn VaultDoor::member_with(
   chains_fn : Option[(String) -> form::Json] = None,
   own_chains_fn : Option[(String, String) -> Array[form::Json]] = None,
   chain_paths_fn : Option[(String) -> form::Json] = None,
+  cancel : Option[host_runtime::CancelToken] = None,
+  prepare_pending_fn : Option[(String, Bool, host_runtime::CancelToken) -> Result[Unit, String]] = None,
+  now_ms_fn : Option[() -> Int64] = None,
 ) -> (Int, String) {
   let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
-  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn)
+  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn)
   db.close()
   answer
 }
@@ -107,6 +113,9 @@ fn VaultDoor::route_with(
   chains_fn : Option[(String) -> form::Json] = None,
   own_chains_fn : Option[(String, String) -> Array[form::Json]] = None,
   chain_paths_fn : Option[(String) -> form::Json] = None,
+  cancel : Option[host_runtime::CancelToken] = None,
+  prepare_pending_fn : Option[(String, Bool, host_runtime::CancelToken) -> Result[Unit, String]] = None,
+  now_ms_fn : Option[() -> Int64] = None,
 ) -> (Int, String) {
   let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts" {
@@ -117,7 +126,7 @@ fn VaultDoor::route_with(
     }
   }
   match (method, rest) {
-    ("GET", "/requests") => return self.requests_at(db, m, now_ms, locked=lock_fn(m.workspace).is_some())
+    ("GET", "/requests") => return self.requests_at(db, m, now_ms, lock_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn)
     ("GET", "/cross-uses") => return cross_uses(db, m.workspace, m.email)
     ("GET", "/uses") => {
       // (a vault's uses its members alone read while its lock is pinned; the plain library's, its owner's own)
@@ -270,14 +279,71 @@ fn station_cloud_home(w : World, data : String) -> Option[String] {
   store.home()
 }
 
-// The requests still waiting that `m` decides (secrets.ts `pending`).
-fn VaultDoor::requests_at(self : VaultDoor, db : sql_db::Db, m : Member, now_ms : Int64, locked : Bool = true) -> (Int, String) {
-  let (out, ready) = match pending_requests_checked(db, m.workspace, m, locked, now_ms / 1000L) {
+fn same_lock_state(a : Option[lock::LockState], b : Option[lock::LockState]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(la), Some(lb)) => la.ws == lb.ws && la.genesis == lb.genesis && la.seq == lb.seq && la.head == lb.head
+    _ => false
+  }
+}
+
+// The requests still waiting that `m` decides (vault-requests.ts `GET /vault/requests`):
+// prepares pending indexes before reading, respects request cancellation without cancelling
+// shared preparation for other callers, and re-checks security mode / lock admission if the
+// workspace lock changed while preparing.
+fn VaultDoor::requests_at(
+  self : VaultDoor,
+  db : sql_db::Db,
+  m : Member,
+  now_ms : Int64,
+  lock_fn : (String) -> Option[lock::LockState],
+  cancel : Option[host_runtime::CancelToken] = None,
+  prepare_pending_fn : Option[(String, Bool, host_runtime::CancelToken) -> Result[Unit, String]] = None,
+  now_ms_fn : Option[() -> Int64] = None,
+) -> (Int, String) {
+  let live_now_ms = match now_ms_fn { Some(f) => f; None => fn() -> Int64 { now_ms } }
+  let stop_tok = match cancel { Some(t) => t; None => self.stop }
+  let is_cancelled = fn() -> Bool { host_runtime::cancelled(self.stop) || host_runtime::cancelled(stop_tok) }
+  let mut current = lock_fn(m.workspace)
+  while true {
+    let before = current
+    if is_cancelled() { return said(503, "read_cancelled", "read cancelled") }
+    let before_locked = before.is_some()
+    let prep_res = match prepare_pending_fn {
+      Some(f) => f(m.workspace, before_locked, stop_tok)
+      None => {
+        if pending_prep_ready_in_db(db, m.workspace, before_locked) {
+          Ok(())
+        } else {
+          self.actor.prepare_pending_wait(m.workspace, before_locked, stop_tok)
+        }
+      }
+    }
+    if is_cancelled() { return said(503, "read_cancelled", "read cancelled") }
+    match prep_res {
+      Ok(_) => ()
+      Err(why) if why == "cancelled" => return said(503, "read_cancelled", "read cancelled")
+      Err(_) => return said(500, "vault_error", "vault storage unavailable")
+    }
+    current = lock_fn(m.workspace)
+    if same_lock_state(before, current) { break }
+    match current {
+      None => return said(409, "lock_changed", "the workspace's security mode changed while the requests were prepared; try again")
+      Some(l) => {
+        if l.genesis == "" { continue }
+        let now_s = (live_now_ms() / 1000L).to_double()
+        if lock::admit(l, m.sub, m.device, m.lock_base, m.lock_proof, now_s, station_rules_bridge::lock_crypto()).is_err() {
+          return said(403, "lock_unconfirmed", "this device is no longer admitted to the workspace")
+        }
+      }
+    }
+  }
+  let (out, ready) = match pending_requests_checked(db, m.workspace, m, current.is_some(), live_now_ms() / 1000L) {
     Ok(r) => r
     Err(_) => return said(500, "vault_error", "vault storage unavailable")
   }
-  if !ready {
-    self.actor.prepare_pending(m.workspace, locked)
+  if !ready && prepare_pending_fn.is_none() {
+    self.actor.prepare_pending(m.workspace, current.is_some())
   }
   (200, "{\"requests\":" + js_json::stringify(js_json::JValue::Arr(out)) + "}")
 }

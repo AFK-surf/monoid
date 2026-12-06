@@ -21,18 +21,18 @@ test "row alignment catches words too far out on a list card" {
   }, w=400.0, h=300.0, corners_held=false, loc="src/sfapp/gap_alignment_wbtest.mbt:5:11-17:43@stillfail")
   t.draw()
   let faults = collections::arr_filter(t.gap_faults(), fn(f) { f.contains("rule 8:") })
-  { let __mbt_aa_1 = faults.length() > 0; let __mbt_aa_2 : String = "\{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_1) { panic("assertion failed at gap_alignment_wbtest.mbt:20: " + __mbt_aa_2) } }
+  if !(faults.length() > 0) { panic("assertion failed at gap_alignment_wbtest.mbt:20: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
 test "row alignment does not mistake a page or side panel for a list card" {
   let found : Array[String] = []
-  for __mbt_for_3 in [("drive", corner_windows[0]), ("history", corner_windows[5]), ("reader-contents", corner_windows[1]), ("place-stations", corner_windows[2]), ("place-stations", corner_windows[3])] { let (mode, window) = __mbt_for_3;
+  for pair in [("drive", corner_windows[0]), ("history", corner_windows[5]), ("reader-contents", corner_windows[1]), ("place-stations", corner_windows[2]), ("place-stations", corner_windows[3])] { let (mode, window) = pair;
     let t = screen_in(mode, window, "zh", loc="src/sfapp/gap_alignment_wbtest.mbt:27:13-27:42@stillfail")
     let faults = collections::arr_filter(t.gap_faults(), fn(f) { f.contains("rule 8:") })
     for fault in faults {
       found.push("\{mode}: \{fault}")
     }
   }
-  { let __mbt_aa_4 = found.is_empty(); let __mbt_aa_5 : String = found.join("\n"); if !(__mbt_aa_4) { panic("assertion failed at gap_alignment_wbtest.mbt:33: " + __mbt_aa_5) } }
+  if !(found.is_empty()) { panic("assertion failed at gap_alignment_wbtest.mbt:33: " + found.join("\n")) }
 }

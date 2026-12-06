@@ -48,7 +48,7 @@ test "runtime: 7G-1 a station's link as its stream said it, coming back, refused
   rlk_must(back_chat.contains("\"link\":{\"state\":\"reconnecting\",\"message\":\"mesh: way gone\"}") && back_chat.contains("\"connection\":{\"tone\":\"busy\",\"text\":\"正在重新连接「S0」\"}"), "the chat coming back: " + back)
   rlk_must(!back_chat.contains("\"offlineNote\""), "not down: " + back)
   // (its rows never read whole here: being opened, no trouble said of it, `#chatsOf`'s `read`)
-  rlk_must(back.contains("\"reconnecting\":\"正在重新连接 S0\"") && !back.contains("\"trouble\""), "the list: " + back)
+  rlk_must(back.contains("\"reconnecting\":\"正在重新连接 S0\"") && !back.contains("\"trouble\":{"), "the list: " + back)
   rlk_must(back.contains("{\"id\":82,\"delta\":[{\"path\":[\"link\",\"message\"],\"set\":\"mesh: way gone\"},{\"path\":[\"link\",\"state\"],\"set\":\"reconnecting\"},{\"path\":[\"reconnecting\"],\"set\":true}]"), "the station's page: " + back)
   // refused for its lock: down, the refusal's words on every page
   pion_rt_test_emitted_clear()
@@ -73,7 +73,7 @@ test "runtime: 7G-1 a station's link as its stream said it, coming back, refused
   let _ = drain_and_emit(sess)
   let up = emitted_text()
   let up_chat = base_codec::json_stringify(emitted_view(80L, previous=held_chat))
-  rlk_must(up.contains("\"id\":80,") && !up_chat.contains("\"connection\":{") && !up_chat.contains("\"offlineNote\"") && !up.contains("\"trouble\""), "up again: " + up)
+  rlk_must(up.contains("\"id\":80,") && !up_chat.contains("\"connection\":{") && !up_chat.contains("\"offlineNote\"") && !up.contains("\"trouble\":{"), "up again: " + up)
   rlk_must(up.contains("{\"path\":[\"link\",\"message\"],\"remove\":true}") && up.contains("{\"path\":[\"blocked\"],\"remove\":true}"), "its words let go of on the station's page: " + up)
   let up_rows = present::cj_arr_of(emitted_view(83L, previous=held_rows))
   rlk_must(up_rows.length() == 1 && present::cj_true(up_rows[0], "online") && present::cj_get(up_rows[0], "blocked").is_none(), "the station list clears its lock message when reachable")
@@ -97,7 +97,7 @@ test "runtime: the chat list summarizes three station streams while each retains
   let before = emitted_view(88L)
   let opening = present::cj_arr(before, "stations")
   rlk_must(opening.length() == 3 && present::cj_arr(before, "days").length() == 0 &&
-    !present::cj_get(before, "trouble").is_some(), "the three cold stations begin with an empty list and no trouble: " + emitted_text())
+    !present::cj_is_obj(present::cj_at(before, "trouble")), "the three cold stations begin with an empty list and no trouble: " + emitted_text())
   let note = present::cj_at(before, "note")
   let cold_glyph = present::cj_at(before, "glyph")
   rlk_must(present::cj_true(note, "reading") && present::cj_string(note, "text") == Some("正在连接 3 台 station") &&

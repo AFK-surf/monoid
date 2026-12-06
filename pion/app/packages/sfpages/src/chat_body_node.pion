@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -752,21 +752,21 @@ fn chat_table_kept(tables : collections::OrderedMap[String, (view::Scroll, view:
 /// what covers the list's top comes to be (the bar's second row measured as the bar is laid out, after the list was
 /// made, or pressed open or shut; none: never another), where the list the page put somewhere and the reader has not
 /// moved since glides on with it, what it put there not under it (chat_stand_again).
-fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[mbt_compat::MbtJson]]) -> view::View {
-  let sending = match sending { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let core = match core { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let cover = match cover { Some(__mbt_v) => __mbt_v, None => fn() { bar_foot } }
-  let room = match room { Some(__mbt_v) => __mbt_v, None => list_room }
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => fn() { list_foot } }
-  let foot_clear_extra = match foot_clear_extra { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => unread_lead }
-  let scroll = match scroll { Some(__mbt_v) => __mbt_v, None => view::Scroll::list() }
-  let place = match place { Some(__mbt_v) => __mbt_v, None => view::ListPlace::new() }
-  let keeps = match keeps { Some(__mbt_v) => __mbt_v, None => ChatBodyKeeps::{ opened: notices_open, copied: sf::LiveMap::new(), steadies: ActivitySteadies::new(), faces: collections::ordered_map_new(), tables: collections::ordered_map_new() } }
-  let made = match made { Some(__mbt_v) => __mbt_v, None => fn(_, _) { } }
-  let read = match read { Some(__mbt_v) => __mbt_v, None => fn(_, _, _, _, _) { } }
-  let shows = match shows { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let msgs = match msgs { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]]) -> view::View {
+  let sending = match sending { Some(v2) => v2, None => fn() { [] } }
+  let core = match core { Some(v2) => v2, None => Option::None }
+  let cover = match cover { Some(v2) => v2, None => fn() { bar_foot } }
+  let room = match room { Some(v2) => v2, None => list_room }
+  let foot = match foot { Some(v2) => v2, None => fn() { list_foot } }
+  let foot_clear_extra = match foot_clear_extra { Some(v2) => v2, None => fn() { 0.0 } }
+  let lead = match lead { Some(v2) => v2, None => unread_lead }
+  let scroll = match scroll { Some(v2) => v2, None => view::Scroll::list() }
+  let place = match place { Some(v2) => v2, None => view::ListPlace::new() }
+  let keeps = match keeps { Some(v2) => v2, None => ChatBodyKeeps::{ opened: notices_open, copied: sf::LiveMap::new(), steadies: ActivitySteadies::new(), faces: collections::ordered_map_new(), tables: collections::ordered_map_new() } }
+  let made = match made { Some(v2) => v2, None => fn(_, _) { } }
+  let read = match read { Some(v2) => v2, None => fn(_, _, _, _, _) { } }
+  let shows = match shows { Some(v2) => v2, None => fn() { true } }
+  let msgs = match msgs { Some(v2) => v2, None => fn() { Option::None } }
 
   // (its rows move only for a cause said: chat_page_body_node's, @view.transition)
   v.transitions_only() |> ignore
@@ -808,7 +808,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     guard !turns.answered.is_empty() else { return [] }
     let agents = (here.view)().agents
     let done : Array[String] = []
-    { let __mbt_it_804 = turns.answered.iter(); while true { match (__mbt_it_804.next)() { Some(kv) => {
+    { let it = turns.answered.iter(); while true { match (it.next)() { Some(kv) => {
       let (k, recorded) = kv
       match collections::arr_iter(agents).find_first(fn(a) { a.key == k }) {
         Some(a) if a.status == "running" && a.last_turn == recorded => ()
@@ -940,10 +940,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     Some(h) => Some(h)
     Option::None => collections::opt_map(to, fn(r) { sfbase::topic_value_held(src, "chatFeedback", sfbase::chat_params(r)) })
   }
-  let feedback_report = fn() -> Option[mbt_compat::MbtJson] {
+  let feedback_report = fn() -> Option[codec::Json] {
     match feedback_held {
       Some(held) => {
-        let mut found : Option[mbt_compat::MbtJson] = Option::None
+        let mut found : Option[codec::Json] = Option::None
         for f in settings::items(held.get(), "reports") {
           if !report_dismissed(f) {
             found = Some(f)
@@ -993,13 +993,13 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     stage.recompute_bridged(fn(a, b) {
       let (ra, rb) = signals::untracked(fn() { (row_of_listed(a), row_of_listed(b)) })
       let a_mine = match ra {
-        Option::Some(__mbt_sp_1) if (match __mbt_sp_1.entry { sfbase::Entry::Said(m) => true, _ => false }) => match __mbt_sp_1.entry { sfbase::Entry::Said(m) => m.mine && !m.system, _ => panic("unreachable") }
-        Option::Some(__mbt_sp_2) if (match __mbt_sp_2.entry { sfbase::Entry::Out(o) => true, _ => false }) => match __mbt_sp_2.entry { sfbase::Entry::Out(o) => o.state != "failed" && !o.held, _ => panic("unreachable") }
+        Option::Some(pos) if (match pos.entry { sfbase::Entry::Said(m) => true, _ => false }) => match pos.entry { sfbase::Entry::Said(m) => m.mine && !m.system, _ => panic("unreachable") }
+        Option::Some(at2) if (match at2.entry { sfbase::Entry::Out(o) => true, _ => false }) => match at2.entry { sfbase::Entry::Out(o) => o.state != "failed" && !o.held, _ => panic("unreachable") }
         _ => false
       }
       let b_mine = match rb {
-        Option::Some(__mbt_sp_3) if (match __mbt_sp_3.entry { sfbase::Entry::Out(o2) => true, _ => false }) => match __mbt_sp_3.entry { sfbase::Entry::Out(o2) => o2.joined, _ => panic("unreachable") }
-        Option::Some(__mbt_sp_4) if (match __mbt_sp_4.entry { sfbase::Entry::Said(m2) => true, _ => false }) => match __mbt_sp_4.entry { sfbase::Entry::Said(m2) => m2.mine && !m2.system && collections::ordered_map_contains_mapkey(kept.here, b), _ => panic("unreachable") }
+        Option::Some(pos) if (match pos.entry { sfbase::Entry::Out(o2) => true, _ => false }) => match pos.entry { sfbase::Entry::Out(o2) => o2.joined, _ => panic("unreachable") }
+        Option::Some(at2) if (match at2.entry { sfbase::Entry::Said(m2) => true, _ => false }) => match at2.entry { sfbase::Entry::Said(m2) => m2.mine && !m2.system && collections::ordered_map_contains_mapkey(kept.here, b), _ => panic("unreachable") }
         _ => false
       }
       a_mine && b_mine
@@ -1009,7 +1009,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let due_token : signals::Ref[Int] = signals::ref_new(0)
   let due_at : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   let due_cancel : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
-  let __mbt_cap_1_answered_lingers = answered_lingers; let __mbt_cap_1_due_at = due_at; let __mbt_cap_1_due_cancel = due_cancel; let __mbt_cap_1_due_token = due_token; let __mbt_cap_1_held_by = held_by; let __mbt_cap_1_held_told = held_told; let __mbt_cap_1_linger_rows = linger_rows; let __mbt_cap_1_out_plans = out_plans; let __mbt_cap_1_recompute_bridged_pairs = recompute_bridged_pairs; let __mbt_cap_1_stage = stage; let __mbt_cap_1_turns = turns; let __mbt_cap_1_v = v; ()
+  let linger_rows_ = linger_rows; let out_plans_ = out_plans; let recompute_bridged_pairs_ = recompute_bridged_pairs; let stage_ = stage; let turns_ = turns; let v_ = v; ()
   // (the reader gone from the list's foot: flush all held items at once through `stage.flush()`)
   v.reacts(fn() { jump.away.get() }, at_start=false, fn(away) {
     guard away && !chat_follows_foot(scroll) && stage.has_held() else { return }
@@ -1023,7 +1023,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
               Some(a) if a.last_turn != "" => turns.answered.put(a.key, a.last_turn)
               _ => ()
             }
-            { let __mbt_r = face.last; __mbt_r.v = (None) }
+            { let got = face.last; got.v = (None) }
             face.away.set(false, loc="src/sfpages/chat_body_node.mbt:1127:13-1127:33@stillfail")
             // det-ok(motion-length): emit.mbt's Return, the ring returning as its answer is let in at once
             face.ring_alpha.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out), at=v.cause_at(), loc="src/sfpages/chat_body_node.mbt:1129:13-1129:105@stillfail")
@@ -1041,7 +1041,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
       linger_rows.clear()
       queue.reset()
-      __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers, __mbt_cap_1_due_at, __mbt_cap_1_due_cancel, __mbt_cap_1_due_token, __mbt_cap_1_held_by, __mbt_cap_1_held_told, __mbt_cap_1_linger_rows, __mbt_cap_1_out_plans, __mbt_cap_1_recompute_bridged_pairs, __mbt_cap_1_stage, __mbt_cap_1_turns, __mbt_cap_1_v)
+      chat_body_node_arm_stage_due(answered_lingers, due_at, due_cancel, due_token, held_by, held_told, linger_rows_, out_plans_, recompute_bridged_pairs_, stage_, turns_, v_)
       held_told.set(held_told.untracked() + 1)
     })
   })
@@ -1091,7 +1091,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             starts_barrier_until: Option::None,
             custom_hold: Option::None,
           }
-          Option::Some(__mbt_sp_6) => match __mbt_sp_6.entry { entry => {
+          Option::Some(pos) => match pos.entry { entry => {
             let pol = chat_entry_policy(entry)
             let follows = can_stage &&
             signals::untracked(fn() { chat_follows_foot(scroll) }) &&
@@ -1101,7 +1101,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
               Some(now + sfbase::flight_desk_ms)
               _ => Option::None
             }
-            let custom_hold : Option[motion::StageHoldPlan] = { let __mbt_ms_5 = entry; match __mbt_ms_5 {
+            let custom_hold : Option[motion::StageHoldPlan] = { let subject = entry; match subject {
               sfbase::Entry::Said(m) if follows && !m.mine && !collections::ordered_map_contains_mapkey(out_taken, k) && ((m.author_kind == "agent" && pol.comes) || stage.barrier_until() > now) => {
                 let face = if m.author_kind == "agent" {
                   collections::ordered_map_get_mapkey(keeps.faces, signals::untracked(fn() { message_agent_of(here, m.by.agent) }))
@@ -1196,14 +1196,14 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
               guard !stage.is_flushed(pk) else { return }
               out_plans.remove(pk)
               let ending = match (listed.row)(pk) {
-                Option::Some(__mbt_sp_7) if (match __mbt_sp_7.entry { sfbase::Entry::Said(m) => true, _ => false }) => match __mbt_sp_7.entry { sfbase::Entry::Said(m) => m.ending != "", _ => panic("unreachable") }
+                Option::Some(pos) if (match pos.entry { sfbase::Entry::Said(m) => true, _ => false }) => match pos.entry { sfbase::Entry::Said(m) => m.ending != "", _ => panic("unreachable") }
                 _ => true
               }
               agent_out_return(face, plan, ending)
             }, loc="src/sfpages/chat_body_node.mbt:1298:13-1306:15@stillfail")
             |> ignore
           }
-          __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers, __mbt_cap_1_due_at, __mbt_cap_1_due_cancel, __mbt_cap_1_due_token, __mbt_cap_1_held_by, __mbt_cap_1_held_told, __mbt_cap_1_linger_rows, __mbt_cap_1_out_plans, __mbt_cap_1_recompute_bridged_pairs, __mbt_cap_1_stage, __mbt_cap_1_turns, __mbt_cap_1_v)
+          chat_body_node_arm_stage_due(answered_lingers, due_at, due_cancel, due_token, held_by, held_told, linger_rows_, out_plans_, recompute_bridged_pairs_, stage_, turns_, v_)
         })
       }
     }
@@ -1250,7 +1250,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           let f : collections::Cell[Option[String]] = collections::Cell::{ v: None }
           while i >= 0 && i >= lk.length() - chat_sent_unseen_looked {
             match (listed.row)(lk[i]) {
-              Option::Some(__mbt_sp_8) if (match __mbt_sp_8.entry { sfbase::Entry::Said(m) => (m.mine && !m.system && m.seq > newest), _ => false }) => match __mbt_sp_8.entry { sfbase::Entry::Said(m) => {
+              Option::Some(pos) if (match pos.entry { sfbase::Entry::Said(m) => (m.mine && !m.system && m.seq > newest), _ => false }) => match pos.entry { sfbase::Entry::Said(m) => {
                 f.v = Some(lk[i])
                 break
               }, _ => panic("unreachable") }
@@ -1258,7 +1258,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
               // its own key, one not there as it was sent)
               // (kept in the core's outbox before the list took it over, its station not reached: the outbox's row by
               // its own key, one not there as it was sent)
-              Option::Some(__mbt_sp_9) if (match __mbt_sp_9.entry { sfbase::Entry::Out(o) => true, _ => false }) => match __mbt_sp_9.entry { sfbase::Entry::Out(o) => if !o.id.starts_with("local:") && !collections::ordered_map_contains_mapkey(before, "o:" + o.id) {
+              Option::Some(at2) if (match at2.entry { sfbase::Entry::Out(o) => true, _ => false }) => match at2.entry { sfbase::Entry::Out(o) => if !o.id.starts_with("local:") && !collections::ordered_map_contains_mapkey(before, "o:" + o.id) {
                 f.v = Some(lk[i])
                 break
               }, _ => panic("unreachable") }
@@ -1436,7 +1436,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let asked_from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   // (a read that failed asked again a while after, longer each time it fails again, while it is still wanted)
   let older_fails = signals::ref_new(0)
-  let __mbt_cap_2_asked_from = asked_from; let __mbt_cap_2_here = here; let __mbt_cap_2_older_fails = older_fails; let __mbt_cap_2_src = src; let __mbt_cap_2_to = to; let __mbt_cap_2_v = v; let __mbt_cap_2_wants_older = wants_older; ()
+  let asked_from_ = asked_from; let here_ = here; let older_fails_ = older_fails; let src_ = src; let to_ = to; let v3 = v; let wants_older_ = wants_older; ()
   // the page after asked as the list nears its foot while the window is short of the chat's end (list_after's: once
   // for each last entry it has; asked again where the read failed)
   let wants_newer = fn() {
@@ -1445,7 +1445,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   }
   let asked_after : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   let newer_fails = signals::ref_new(0)
-  let __mbt_cap_3_asked_after = asked_after; let __mbt_cap_3_here = here; let __mbt_cap_3_newer_fails = newer_fails; let __mbt_cap_3_src = src; let __mbt_cap_3_to = to; let __mbt_cap_3_v = v; let __mbt_cap_3_wants_newer = wants_newer; let ask_newer = fn() -> Unit { __mbt_local_chat_body_node_ask_newer_3(__mbt_cap_3_asked_after, __mbt_cap_3_here, __mbt_cap_3_newer_fails, __mbt_cap_3_src, __mbt_cap_3_to, __mbt_cap_3_v, __mbt_cap_3_wants_newer) }
+  let asked_after_ = asked_after; let here2 = here; let newer_fails_ = newer_fails; let src2 = src; let to2 = to; let v4 = v; let wants_newer_ = wants_newer; let ask_newer = fn() -> Unit { chat_body_node_ask_newer(asked_after_, here2, newer_fails_, src2, to2, v4, wants_newer_) }
   // (the key of the row under each, as the list's keys are: what a message's band reaches down to, read only while one
   // is lit; worked out again only as the keys change)
   let under_keys = signals::computed_by(fn(_) {
@@ -1621,7 +1621,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         return false
       }
       match chat_working_key_agent(rk) {
-        Some(a) if chat_entry_policy(sfbase::Entry::Working(sfbase::agent_of(mbt_compat::MbtJson::Object(collections::ordered_map_new())))).leaves_room =>
+        Some(a) if chat_entry_policy(sfbase::Entry::Working(sfbase::agent_of(codec::Json::Object(collections::ordered_map_new())))).leaves_room =>
         match turns.answered.get(a) {
           // (answered this turn: the turn it is at as the line goes)
           // (answered this turn: the turn it is at as the line goes)
@@ -1667,7 +1667,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       }
       comes
-    }, flips=true, holds=fn(k) { chat_key_hold_as_anchor(stage.unalias(k)) }, from_end=true, place=place, near_top=(2.0, wants_older, fn() { __mbt_local_chat_body_node_ask_older_2(__mbt_cap_2_asked_from, __mbt_cap_2_here, __mbt_cap_2_older_fails, __mbt_cap_2_src, __mbt_cap_2_to, __mbt_cap_2_v, __mbt_cap_2_wants_older, true) }), near_foot=(1.0, wants_newer, ask_newer), // (a message read before the chat showed it, as it no more shows put by for the next of its make to come to show,
+    }, flips=true, holds=fn(k) { chat_key_hold_as_anchor(stage.unalias(k)) }, from_end=true, place=place, near_top=(2.0, wants_older, fn() { chat_body_node_ask_older(asked_from_, here_, older_fails_, src_, to_, v3, wants_older_, true) }), near_foot=(1.0, wants_newer, ask_newer), // (a message read before the chat showed it, as it no more shows put by for the next of its make to come to show,
     // its key that one's: what a hand scrolling through a chat's history comes to, nothing made or let go for it
     // (chat_body_shape); what moves as it comes (what came by data, what was sent from here), what has files and the
     // rest made and let go as before)
@@ -1957,9 +1957,9 @@ fn chat_body_bands(o : view::View, list : ChatBodyList, under : (String) -> Opti
 /// as it is now (`key`): one key all along for a block made for it, or the key of each row a block put by is taken for
 /// in turn (View::scrolls_window's `reused`, chat_body_shape), what it shows of its row read through it, so the block
 /// shows a row taken for it as one made for that row would.
-fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, slice : () -> Int, rows : ChatBodyList, side : () -> Double, list_top : () -> Double, core : Option[settings::Core], keeps : ChatBodyKeeps, made : (String, view::View) -> Unit, jump : ChatJump, came : () -> Option[Double], out_plan : () -> Option[AgentOutPlan], lands : (Double) -> Unit, stick_top? : () -> Double, working_shows? : (String) -> Double, to? : sfbase::ChatRef, feedback_report? : () -> Option[mbt_compat::MbtJson]) -> Unit {
-  let working_shows = match working_shows { Some(__mbt_v) => __mbt_v, None => fn(_) { -1.0 } }
-  let feedback_report = match feedback_report { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, slice : () -> Int, rows : ChatBodyList, side : () -> Double, list_top : () -> Double, core : Option[settings::Core], keeps : ChatBodyKeeps, made : (String, view::View) -> Unit, jump : ChatJump, came : () -> Option[Double], out_plan : () -> Option[AgentOutPlan], lands : (Double) -> Unit, stick_top? : () -> Double, working_shows? : (String) -> Double, to? : sfbase::ChatRef, feedback_report? : () -> Option[codec::Json]) -> Unit {
+  let working_shows = match working_shows { Some(x) => x, None => fn(_) { -1.0 } }
+  let feedback_report = match feedback_report { Some(x) => x, None => fn() { Option::None } }
 
   let first = signals::untracked(fn() { (rows.row)(key()) })
   guard first is Some(first) else { return }
@@ -1999,7 +1999,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     guard find_chat() == chat else {
       return if jump.found.get().0 == key() { Some(sf::found_all) } else { Option::None }
     }
-    { let __mbt_ms_10 = entry(); match __mbt_ms_10 {
+    { let subject = entry(); match subject {
       sfbase::Entry::Said(m) => Some(find_at_in(chat, m.seq))
       _ => Some(-1)
     } }
@@ -2032,12 +2032,12 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     let flash_lit = chat_passage_lit(p, whole_key, jump, flash)
     let lit = flash_lit
     p.lends(intent_note_row, (p, slice)) |> ignore
-    let m0 = { let __mbt_ms_11 = signals::untracked(entry); match __mbt_ms_11 {
+    let m0 = { let subject = signals::untracked(entry); match subject {
       sfbase::Entry::Said(m) => m
       _ => chat_body_none
     } }
     let m = fn() {
-      { let __mbt_ms_12 = entry(); match __mbt_ms_12 {
+      { let subject = entry(); match subject {
         sfbase::Entry::Said(m) => m
         _ => m0
       } }
@@ -2135,7 +2135,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       KSent => {
         let s0 = match signals::untracked(entry) {
           .Sent(s) => s
-          _ => sfbase::elsewhere_of(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+          _ => sfbase::elsewhere_of(codec::Json::Object(collections::ordered_map_new()))
         }
         sent_elsewhere_node(p, src, here, signals::untracked(key), side, top, fn() {
           match entry() {
@@ -2157,7 +2157,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       KWorking => {
         let a0 = match signals::untracked(entry) {
           .Working(a) => a
-          _ => sfbase::agent_of(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+          _ => sfbase::agent_of(codec::Json::Object(collections::ordered_map_new()))
         }
         working_said_node(p, src, here, signals::untracked(key), side, top, fn() {
           match entry() {
@@ -2242,7 +2242,7 @@ fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList,
             _ =>
             match chat_entry_policy(entry).live_role {
               .LiveWhenSaid =>
-              { let __mbt_ms_13 = entry; match __mbt_ms_13 {
+              { let subject = entry; match subject {
                 sfbase::Entry::Said(m) if m.said => .ArrivalLive
                 _ => .ArrivalCatchUp
               } }
@@ -2319,47 +2319,47 @@ fn chat_code_block(src : sfbase::Source, here : MessageNodeHere, lang : String) 
     Option::None
   }
 }
-fn __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers : collections::OrderedMap[String, Double], __mbt_cap_1_due_at : signals::Ref[Option[Double]], __mbt_cap_1_due_cancel : signals::Ref[Option[() -> Unit]], __mbt_cap_1_due_token : signals::Ref[Int], __mbt_cap_1_held_by : collections::OrderedMap[String, (AgentFace, Option[sfbase::Agent])], __mbt_cap_1_held_told : signals::Signal[Int], __mbt_cap_1_linger_rows : collections::OrderedMap[String, ChatBodyRow], __mbt_cap_1_out_plans : collections::OrderedMap[String, AgentOutPlan], __mbt_cap_1_recompute_bridged_pairs : () -> Unit, __mbt_cap_1_stage : motion::ListStage, __mbt_cap_1_turns : ChatTurnsOut, __mbt_cap_1_v : view::View) -> Unit {
-  match __mbt_cap_1_stage.next_due_at() {
+fn chat_body_node_arm_stage_due(answered_lingers : collections::OrderedMap[String, Double], due_at : signals::Ref[Option[Double]], due_cancel : signals::Ref[Option[() -> Unit]], due_token : signals::Ref[Int], held_by : collections::OrderedMap[String, (AgentFace, Option[sfbase::Agent])], held_told : signals::Signal[Int], linger_rows : collections::OrderedMap[String, ChatBodyRow], out_plans : collections::OrderedMap[String, AgentOutPlan], recompute_bridged_pairs : () -> Unit, stage : motion::ListStage, turns : ChatTurnsOut, v_ : view::View) -> Unit {
+  match stage.next_due_at() {
     Option::None => {
-      match __mbt_cap_1_due_cancel.v {
+      match due_cancel.v {
         Some(cancel) => cancel()
         Option::None => ()
       }
-      __mbt_cap_1_due_cancel.v = Option::None
-      __mbt_cap_1_due_at.v = Option::None
+      due_cancel.v = Option::None
+      due_at.v = Option::None
     }
     Some(next_at) => {
-      if __mbt_cap_1_due_at.v == Some(next_at) {
+      if due_at.v == Some(next_at) {
         return
       }
-      match __mbt_cap_1_due_cancel.v {
+      match due_cancel.v {
         Some(cancel) => cancel()
         Option::None => ()
       }
-      __mbt_cap_1_due_token.v += 1
-      let tok = __mbt_cap_1_due_token.v
-      __mbt_cap_1_due_at.v = Some(next_at)
-      let cancel = __mbt_cap_1_v.at_moment(next_at, fn() {
-        guard __mbt_cap_1_due_token.v == tok else { return }
-        __mbt_cap_1_due_at.v = Option::None
-        __mbt_cap_1_due_cancel.v = Option::None
-        if __mbt_cap_1_stage.barrier_until() <= next_at {
-          { let __mbt_mit_2289 = collections::ordered_map_iter_lazy(__mbt_cap_1_held_by); while true { match (__mbt_mit_2289.next)() { Some((k, _)) => {
-            match (__mbt_cap_1_stage.held_plan(k), collections::ordered_map_get_mapkey(__mbt_cap_1_out_plans, k)) {
+      due_token.v += 1
+      let tok = due_token.v
+      due_at.v = Some(next_at)
+      let cancel = v_.at_moment(next_at, fn() {
+        guard due_token.v == tok else { return }
+        due_at.v = Option::None
+        due_cancel.v = Option::None
+        if stage.barrier_until() <= next_at {
+          { let it = collections::ordered_map_iter_lazy(held_by); while true { match (it.next)() { Some((k, _)) => {
+            match (stage.held_plan(k), collections::ordered_map_get_mapkey(out_plans, k)) {
               (Some(hp), Some(plan)) if hp.release_at <= next_at =>
               plan.face_at.v = Some((plan.from)())
               _ => ()
             }
           }, None => break } } }
         }
-        let res = __mbt_cap_1_stage.tick(next_at)
+        let res = stage.tick(next_at)
         if !res.rescheduled.is_empty() {
           for item in res.rescheduled {
             let (rk, new_at) = item
-            match collections::ordered_map_get_mapkey(__mbt_cap_1_out_plans, rk) {
+            match collections::ordered_map_get_mapkey(out_plans, rk) {
               Some(p) =>
-              __mbt_cap_1_out_plans.set(rk, if p.has_face {
+              out_plans.set(rk, if p.has_face {
                 AgentOutPlan::{ ..p, float_at: new_at }
               } else {
                 agent_out_plan_faceless(new_at)
@@ -2367,17 +2367,17 @@ fn __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers : col
               Option::None => ()
             }
           }
-          __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers, __mbt_cap_1_due_at, __mbt_cap_1_due_cancel, __mbt_cap_1_due_token, __mbt_cap_1_held_by, __mbt_cap_1_held_told, __mbt_cap_1_linger_rows, __mbt_cap_1_out_plans, __mbt_cap_1_recompute_bridged_pairs, __mbt_cap_1_stage, __mbt_cap_1_turns, __mbt_cap_1_v)
+          chat_body_node_arm_stage_due(answered_lingers, due_at, due_cancel, due_token, held_by, held_told, linger_rows, out_plans, recompute_bridged_pairs, stage, turns, v_)
         }
         if !res.released.is_empty() {
-          view::transition(within=__mbt_cap_1_v, fn() {
-            __mbt_cap_1_answered_lingers.clear()
+          view::transition(within=v_, fn() {
+            answered_lingers.clear()
             for rk in res.released {
-              match collections::ordered_map_get_mapkey(__mbt_cap_1_held_by, rk) {
+              match collections::ordered_map_get_mapkey(held_by, rk) {
                 Some((face, ends)) => {
-                  __mbt_cap_1_held_by.remove(rk)
+                  held_by.remove(rk)
                   match ends {
-                    Some(a) if a.last_turn != "" => __mbt_cap_1_turns.answered.put(a.key, a.last_turn)
+                    Some(a) if a.last_turn != "" => turns.answered.put(a.key, a.last_turn)
                     _ => ()
                   }
                   face.away.set(true, loc="src/sfpages/chat_body_node.mbt:1092:21-1092:40@stillfail")
@@ -2386,80 +2386,80 @@ fn __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers : col
               }
             }
             for lk in res.released_lingers {
-              __mbt_cap_1_answered_lingers.set(lk, next_at)
-              __mbt_cap_1_linger_rows.remove(lk)
+              answered_lingers.set(lk, next_at)
+              linger_rows.remove(lk)
             }
-            __mbt_cap_1_recompute_bridged_pairs()
-            __mbt_cap_1_held_told.set(__mbt_cap_1_held_told.untracked() + 1)
+            recompute_bridged_pairs()
+            held_told.set(held_told.untracked() + 1)
           })
           if res.next_due is Some(_) {
-            __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers, __mbt_cap_1_due_at, __mbt_cap_1_due_cancel, __mbt_cap_1_due_token, __mbt_cap_1_held_by, __mbt_cap_1_held_told, __mbt_cap_1_linger_rows, __mbt_cap_1_out_plans, __mbt_cap_1_recompute_bridged_pairs, __mbt_cap_1_stage, __mbt_cap_1_turns, __mbt_cap_1_v)
+            chat_body_node_arm_stage_due(answered_lingers, due_at, due_cancel, due_token, held_by, held_told, linger_rows, out_plans, recompute_bridged_pairs, stage, turns, v_)
           }
         }
       }, loc="src/sfpages/chat_body_node.mbt:1052:22-1108:11@stillfail")
-      __mbt_cap_1_due_cancel.v = Some(cancel)
+      due_cancel.v = Some(cancel)
     }
   }
 }
 
-fn __mbt_local_chat_body_node_ask_older_2(__mbt_cap_2_asked_from : signals::Ref[Option[Double]], __mbt_cap_2_here : MessageNodeHere, __mbt_cap_2_older_fails : signals::Ref[Int], __mbt_cap_2_src : sfbase::Source, __mbt_cap_2_to : Option[sfbase::ChatRef], __mbt_cap_2_v : view::View, __mbt_cap_2_wants_older : () -> Bool, grow : Bool) -> Unit {
-  let now = signals::untracked(__mbt_cap_2_here.view)
+fn chat_body_node_ask_older(asked_from : signals::Ref[Option[Double]], here : MessageNodeHere, older_fails : signals::Ref[Int], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, wants_older : () -> Bool, grow : Bool) -> Unit {
+  let now = signals::untracked(here.view)
   guard now.thread is Some(thread) else { return }
   let first = match now.first_entry {
     Some(f) => f
     Option::None =>
-    match collections::arr_get(collections::opt_map(__mbt_cap_2_to, fn(r) { chat_said_all(__mbt_cap_2_src, r, __mbt_cap_2_here.view) }).unwrap_or(now.messages), 0) {
+    match collections::arr_get(collections::opt_map(to, fn(r) { chat_said_all(src, r, here.view) }).unwrap_or(now.messages), 0) {
       Option::Some(m) => m.seq
       Option::None => -1.0
     }
   }
-  guard __mbt_cap_2_asked_from.v != Some(first) else { return }
-  __mbt_cap_2_asked_from.v = Some(first)
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_2_here.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
+  guard asked_from.v != Some(first) else { return }
+  asked_from.v = Some(first)
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None))])
   if grow {
-    params.set("rows", mbt_compat::MbtJson::Number(sfbase::chat_grow_rows.to_double(), Option::None))
+    params.set("rows", codec::Json::Number(sfbase::chat_grow_rows.to_double(), Option::None))
   }
-  (__mbt_cap_2_src.call)("chat.older", mbt_compat::MbtJson::Object(params), fn(res) {
+  (src.call)("chat.older", codec::Json::Object(params), fn(res) {
     if res is Err(_) {
-      __mbt_cap_2_asked_from.v = Option::None
-      __mbt_cap_2_v.at_moment(__mbt_cap_2_v.cause_at() + ask_again_ms(__mbt_cap_2_older_fails.v), fn() {
-        if signals::untracked(__mbt_cap_2_wants_older) {
-          __mbt_local_chat_body_node_ask_older_2(__mbt_cap_2_asked_from, __mbt_cap_2_here, __mbt_cap_2_older_fails, __mbt_cap_2_src, __mbt_cap_2_to, __mbt_cap_2_v, __mbt_cap_2_wants_older, grow)
+      asked_from.v = Option::None
+      v_.at_moment(v_.cause_at() + ask_again_ms(older_fails.v), fn() {
+        if signals::untracked(wants_older) {
+          chat_body_node_ask_older(asked_from, here, older_fails, src, to, v_, wants_older, grow)
         }
       }, loc="src/sfpages/chat_body_node.mbt:1568:9-1572:11@stillfail")
       |> ignore
-      __mbt_cap_2_older_fails.v += 1
+      older_fails.v += 1
     } else {
-      __mbt_cap_2_older_fails.v = 0
+      older_fails.v = 0
     }
   })
 }
 
-fn __mbt_local_chat_body_node_ask_newer_3(__mbt_cap_3_asked_after : signals::Ref[Option[Double]], __mbt_cap_3_here : MessageNodeHere, __mbt_cap_3_newer_fails : signals::Ref[Int], __mbt_cap_3_src : sfbase::Source, __mbt_cap_3_to : Option[sfbase::ChatRef], __mbt_cap_3_v : view::View, __mbt_cap_3_wants_newer : () -> Bool) -> Unit {
-  let now = signals::untracked(__mbt_cap_3_here.view)
+fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : MessageNodeHere, newer_fails : signals::Ref[Int], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, wants_newer : () -> Bool) -> Unit {
+  let now = signals::untracked(here.view)
   guard now.thread is Some(thread) else { return }
   let last = match now.last_entry {
     Some(l) => l
     Option::None =>
-    match collections::arr_last(collections::opt_map(__mbt_cap_3_to, fn(r) { chat_said_all(__mbt_cap_3_src, r, __mbt_cap_3_here.view) }).unwrap_or(now.messages)) {
+    match collections::arr_last(collections::opt_map(to, fn(r) { chat_said_all(src, r, here.view) }).unwrap_or(now.messages)) {
       Option::Some(m) => m.seq
       Option::None => -1.0
     }
   }
-  guard __mbt_cap_3_asked_after.v != Some(last) else { return }
-  __mbt_cap_3_asked_after.v = Some(last)
-  (__mbt_cap_3_src.call)("chat.newer", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_3_here.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])), fn(res) {
+  guard asked_after.v != Some(last) else { return }
+  asked_after.v = Some(last)
+  (src.call)("chat.newer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None))])), fn(res) {
     if res is Err(_) {
-      __mbt_cap_3_asked_after.v = Option::None
-      __mbt_cap_3_v.at_moment(__mbt_cap_3_v.cause_at() + ask_again_ms(__mbt_cap_3_newer_fails.v), fn() {
-        if signals::untracked(__mbt_cap_3_wants_newer) {
-          __mbt_local_chat_body_node_ask_newer_3(__mbt_cap_3_asked_after, __mbt_cap_3_here, __mbt_cap_3_newer_fails, __mbt_cap_3_src, __mbt_cap_3_to, __mbt_cap_3_v, __mbt_cap_3_wants_newer)
+      asked_after.v = Option::None
+      v_.at_moment(v_.cause_at() + ask_again_ms(newer_fails.v), fn() {
+        if signals::untracked(wants_newer) {
+          chat_body_node_ask_newer(asked_after, here, newer_fails, src, to, v_, wants_newer)
         }
       }, loc="src/sfpages/chat_body_node.mbt:1604:9-1608:11@stillfail")
       |> ignore
-      __mbt_cap_3_newer_fails.v += 1
+      newer_fails.v += 1
     } else {
-      __mbt_cap_3_newer_fails.v = 0
+      newer_fails.v = 0
     }
   })
 }

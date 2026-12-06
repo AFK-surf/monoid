@@ -196,7 +196,7 @@ pub fn peek_change_node(parent : view::View, pr : Bool, state : () -> String, st
         // (what the copy at the line's end leaves of it, from none, its facts wrapping in that: not as wide as they all
         // are in a line)
         fs.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfbase/peek_cards_node.mbt:166:9-166:47@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/peek_cards_node.mbt:166:9-166:68@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/peek_cards_node.mbt:166:9-166:93@stillfail") |> ignore
-        fs.each(fn() { collections::arr_mapi(facts(), fn(i, f) { ({ let __mbt_asc_1 : PeekFactKey = PeekFactKey::{ idx: i, fact: f }; __mbt_asc_1 }) }) }, fn(f) { f }, fn(cell, item) {
+        fs.each(fn() { collections::arr_mapi(facts(), fn(i, f) { ({ let v : PeekFactKey = PeekFactKey::{ idx: i, fact: f }; v }) }) }, fn(f) { f }, fn(cell, item) {
           peek_fact_node(cell, item.untracked().fact, loc="src/sfbase/peek_cards_node.mbt:168:11-168:54@stillfail")
         }, loc="src/sfbase/peek_cards_node.mbt:167:9-169:11@stillfail")
       }, loc="src/sfbase/peek_cards_node.mbt:162:7-170:9@stillfail")
@@ -261,8 +261,8 @@ fn peek_fact_node(cell : view::View, f : PeekFact, loc~ : String = "") -> Unit {
 /// 8 in from both ends: peek_state_words_only).
 
 pub fn peek_state_pill_node(parent : view::View, state : () -> String, glyph : () -> Option[String], words : () -> String, own? : Bool, style? : ui::Style, loc~ : String = "") -> Unit {
-  let own = match own { Some(__mbt_v) => __mbt_v, None => false }
-  let style = match style { Some(__mbt_v) => __mbt_v, None => peek_state }
+  let own = match own { Some(v) => v, None => false }
+  let style = match style { Some(v) => v, None => peek_state }
 
   let pill = fn(p : view::View) {
     // (the glyph's 6 in is for a glyph alone: words alone stand as far in from both ends)
@@ -596,9 +596,9 @@ fn peek_mono_node(parent : view::View, runs : () -> Array[text::Run], style : ui
 /// it says).
 
 pub fn peek_chat_head_node(parent : view::View, title : () -> String, marked? : () -> Bool, mark? : (view::View) -> Unit, ago? : () -> String, loc~ : String = "") -> Unit {
-  let marked = match marked { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let mark = match mark { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let ago = match ago { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let marked = match marked { Some(v) => v, None => fn() { false } }
+  let mark = match mark { Some(v) => v, None => fn(_) { } }
+  let ago = match ago { Some(v) => v, None => fn() { "" } }
 
   parent.box(made_for=loc, fn(t) {
     sf::style_node(t, fn() { peek_chat_title }, loc="src/sfbase/peek_cards_node.mbt:631:5-631:48@stillfail")
@@ -619,11 +619,11 @@ pub fn peek_chat_head_node(parent : view::View, title : () -> String, marked? : 
 /// station's mark (11, muted: `emoji`, `icon`) where `elsewhere` with `words` (its station's name), and optional
 /// `history_words` (that the link is its agent's execution history), laid out with `gap=S2` and no mid-dot joins.
 pub fn peek_chat_where_node(parent : view::View, shows : () -> Bool, elsewhere : () -> Bool, emoji : () -> String, icon : () -> String, words : () -> String, archived? : () -> Bool, archived_words? : () -> String, history? : () -> Bool, history_words? : () -> String, at_bottom? : () -> Bool) -> Unit {
-  let archived = match archived { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let archived_words = match archived_words { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let history = match history { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let history_words = match history_words { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let at_bottom = match at_bottom { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let archived = match archived { Some(v) => v, None => fn() { false } }
+  let archived_words = match archived_words { Some(v) => v, None => fn() { "" } }
+  let history = match history { Some(v) => v, None => fn() { false } }
+  let history_words = match history_words { Some(v) => v, None => fn() { "" } }
+  let at_bottom = match at_bottom { Some(v) => v, None => fn() { false } }
 
   parent.show(shows, fn(m) {
     sf::style_node(m, fn() { if archived() && at_bottom() { peek_meta_capsule_bottom } else { peek_meta } }, loc="src/sfbase/peek_cards_node.mbt:662:5-662:109@stillfail")
@@ -704,8 +704,8 @@ pub fn link_card_node(v : view::View, mark : () -> Option[String], title : () ->
 /// title quieter where `gone`. Each as it changes.
 
 pub fn link_words_node(v : view::View, title : () -> String, line : () -> String, gone : () -> Bool, in_row? : Bool, look? : ui::Style, loc~ : String = "") -> Unit {
-  let in_row = match in_row { Some(__mbt_v) => __mbt_v, None => false }
-  let look = match look { Some(__mbt_v) => __mbt_v, None => link_card_words }
+  let in_row = match in_row { Some(x) => x, None => false }
+  let look = match look { Some(x) => x, None => link_card_words }
 
   v.box(made_for=loc, fn(w) {
     sf::style_node(w, fn() { look }, in_row=in_row, loc="src/sfbase/peek_cards_node.mbt:757:5-757:46@stillfail")

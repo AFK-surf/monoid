@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -27,13 +27,13 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     Some(t) => t
     Option::None => sf::TipLayer::new(fn() { Some(v) })
   }
-  let profiles = fn() { (core.topic)("profiles", ({ let __mbt_pairs_31_50 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_31_50) })).get() }
+  let profiles = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get() }
   let stations_topic = fn() { settings::stations_of(core, here()) }
   // the station it is of, where it is one's (none while the stations are read)
   let one_now = signals::computed(fn(_) {
     match stations_topic().value {
-      Some(mbt_compat::MbtJson::Array(a)) if only != "" => {
-        let mut found : Option[mbt_compat::MbtJson] = Option::None
+      Some(codec::Json::Array(a)) if only != "" => {
+        let mut found : Option[codec::Json] = Option::None
         for x in a {
           if settings::text(Some(x), "station") == only {
             found = Some(x)
@@ -50,7 +50,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     let out : collections::OrderedMap[String, PlStationInfo] = collections::ordered_map_new()
     if only == "" {
       match stations_topic().value {
-        Some(mbt_compat::MbtJson::Array(a)) =>
+        Some(codec::Json::Array(a)) =>
         { for st in a {
           let addr = settings::text(Some(st), "station")
           let name = settings::text(Some(st), "name")
@@ -74,12 +74,12 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let key_order : signals::Signal[Option[Array[String]]] = signals::signal(Option::None)
   // (its rows by section, each worked out once for each change of what it reads: the workspace's entries, or the
   // station's own profiles)
-  let rows_now : signals::Computed[Array[mbt_compat::MbtJson]] = signals::computed(fn(_) {
+  let rows_now : signals::Computed[Array[codec::Json]] = signals::computed(fn(_) {
     let raw = if only == "" {
       settings::items(profiles().value, "items")
     } else {
       match settings::station_part(core, here(), only, "profiles") {
-        Some(mbt_compat::MbtJson::Array(a)) => a
+        Some(codec::Json::Array(a)) => a
         _ => []
       }
     }
@@ -132,7 +132,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let row_lit = sf::CardRowLit::new()
   // the machines' own logins not used yet, a block a station up that offers one: the workspace's by station, each
   // block reading its own
-  let offers : signals::KeyedList[String, (mbt_compat::MbtJson, Array[mbt_compat::MbtJson])] = v.keyed_by(fn() { if only == "" { settings::profiles_offers(profiles().value) } else { [] } }, fn(o) { settings::text(Some(o.0), "station") }, same=fn(a, b) { json_same(a.0, b.0) && jsons_same(a.1, b.1) })
+  let offers : signals::KeyedList[String, (codec::Json, Array[codec::Json])] = v.keyed_by(fn() { if only == "" { settings::profiles_offers(profiles().value) } else { [] } }, fn(o) { settings::text(Some(o.0), "station") }, same=fn(a, b) { json_same(a.0, b.0) && jsons_same(a.1, b.1) })
   let offers_now = fn() -> Array[String] {
     if only == "" {
       offers.keys()
@@ -154,9 +154,9 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     collections::arr_insert(next, to, item)
     key_order.set(Some(next))
     let params = if only == "" {
-      settings::obj([("scope", settings::str(signals::untracked(here).workspace)), ("keys", mbt_compat::MbtJson::Array(collections::arr_map(next, mbt_compat::MbtJson::string)))])
+      settings::obj([("scope", settings::str(signals::untracked(here).workspace)), ("keys", codec::Json::Array(collections::arr_map(next, codec::Json::string)))])
     } else {
-      settings::obj([("station", settings::str(only)), ("keys", mbt_compat::MbtJson::Array(collections::arr_map(next, mbt_compat::MbtJson::string)))])
+      settings::obj([("station", settings::str(only)), ("keys", codec::Json::Array(collections::arr_map(next, codec::Json::string)))])
     }
     (core.call)("profiles.reorder", params, fn(res) {
       match res {
@@ -229,7 +229,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       match one() {
         Option::None => return ["waiting"]
         Option::Some(_) => {
-          if settings::field(one(), "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_)) {
+          if settings::field(one(), "safeModeBlock") is Some(codec::Json::Object(_)) {
             out.push("safe-mode")
           }
           if manages() && rows_now.get().length() > 0 {
@@ -398,7 +398,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
           if only != "" {
             settings::station_part(core, here(), only, "machineLogins")
           } else {
-            collections::opt_map(offers.get(station), fn(o) { mbt_compat::MbtJson::Array(o.1) })
+            collections::opt_map(offers.get(station), fn(o) { codec::Json::Array(o.1) })
           }
         }
         machine_offers_list_node(b, core, station, fn() { sf::t("web-mobile.profiles.machineLogins", args=[("station", settings::text(sv.get(), "name"))]) }, logins, fn(id) { (core.push)(.Profile(station, id)) }, fn(_) { (core.push)(.NewProfile(station)) }, Some(tips))
@@ -430,7 +430,7 @@ struct PlStationInfo {
 #derive(Eq)
 enum PlPart {
   PlGroup(String)
-  PlRow(mbt_compat::MbtJson, sf::CardPiece, Option[String], sfbase::QuotaCompactGroup)
+  PlRow(codec::Json, sf::CardPiece, Option[String], sfbase::QuotaCompactGroup)
 }
 
 ///|
@@ -447,7 +447,7 @@ fn pl_entry_same(a : (String, PlPart), b : (String, PlPart)) -> Bool {
 
 ///|
 /// An account's key among the rows of its list: the workspace's entry's own, a station's profile's id.
-fn pl_key(only : String, e : mbt_compat::MbtJson) -> String {
+fn pl_key(only : String, e : codec::Json) -> String {
   if only == "" {
     settings::text(Some(e), "key")
   } else {
@@ -457,8 +457,8 @@ fn pl_key(only : String, e : mbt_compat::MbtJson) -> String {
 
 ///|
 /// The rows by the kind they are listed under (`group`, `groupTitle`), in order: each kind, its title, its rows.
-fn pl_groups(list : Array[mbt_compat::MbtJson]) -> Array[(String, String, Array[mbt_compat::MbtJson])] {
-  let out : Array[(String, String, Array[mbt_compat::MbtJson])] = []
+fn pl_groups(list : Array[codec::Json]) -> Array[(String, String, Array[codec::Json])] {
+  let out : Array[(String, String, Array[codec::Json])] = []
   for p in list {
     let g = settings::text(Some(p), "group")
     let mut found : Option[Int] = Option::None
@@ -478,11 +478,11 @@ fn pl_groups(list : Array[mbt_compat::MbtJson]) -> Array[(String, String, Array[
 
 ///|
 /// Reorders `key` group rows according to an optimistic `order` list of keys.
-fn pl_apply_key_order(rows : Array[mbt_compat::MbtJson], only : String, order : Option[Array[String]]) -> Array[mbt_compat::MbtJson] {
+fn pl_apply_key_order(rows : Array[codec::Json], only : String, order : Option[Array[String]]) -> Array[codec::Json] {
   match order {
     Option::None => rows
     Some(wanted) => {
-      let by : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+      let by : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       for r in rows {
         if settings::text(Some(r), "group") == "key" {
           by.set(pl_key(only, r), r)
@@ -491,7 +491,7 @@ fn pl_apply_key_order(rows : Array[mbt_compat::MbtJson], only : String, order : 
       if by.length() == 0 {
         return rows
       }
-      let ordered : Array[mbt_compat::MbtJson] = []
+      let ordered : Array[codec::Json] = []
       let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       for k in wanted {
         match collections::ordered_map_get_mapkey(by, k) {
@@ -507,7 +507,7 @@ fn pl_apply_key_order(rows : Array[mbt_compat::MbtJson], only : String, order : 
           ordered.push(r)
         }
       }
-      let out : Array[mbt_compat::MbtJson] = []
+      let out : Array[codec::Json] = []
       let mut ki = 0
       for r in rows {
         if settings::text(Some(r), "group") == "key" {
@@ -526,10 +526,10 @@ fn pl_apply_key_order(rows : Array[mbt_compat::MbtJson], only : String, order : 
 /// Block `key()` of the profiles' list ("p/<group>/<key>"), the key it shows now: an account's row, a piece of its
 /// section's card, as it is now (as it was last, while it goes).
 fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : signals::KeyedList[String, (String, PlPart)], tips : sf::TipLayer, key : () -> String, row_lit : sf::CardRowLit, station_of? : (String) -> Option[PlStationInfo], sortable_key? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
-  let station_of = match station_of { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let sortable_key = match sortable_key { Some(__mbt_v) => __mbt_v, None => false }
+  let station_of = match station_of { Some(v2) => v2, None => fn(_) { Option::None } }
+  let sortable_key = match sortable_key { Some(v2) => v2, None => false }
 
-  let last : signals::Ref[Option[(mbt_compat::MbtJson, sf::CardPiece, Option[String], sfbase::QuotaCompactGroup)]] = signals::ref_new(Option::None)
+  let last : signals::Ref[Option[(codec::Json, sf::CardPiece, Option[String], sfbase::QuotaCompactGroup)]] = signals::ref_new(Option::None)
   let now = signals::computed(fn(_) {
     match parts.get(key()) {
       Option::Some((_, PlRow(e, piece, prev, grp))) => last.v = Some((e, piece, prev, grp))
@@ -565,7 +565,7 @@ fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : si
 
 ///|
 /// Plan tag for an account row: `planText`, or `kindText` for `service` access.
-fn pl_plan_tag(p : Option[mbt_compat::MbtJson]) -> String {
+fn pl_plan_tag(p : Option[codec::Json]) -> String {
   match settings::text(p, "planText") {
     "" => if settings::text(settings::field(p, "access"), "kind") == "service" { settings::text(p, "kindText") } else { "" }
     s => s
@@ -591,14 +591,14 @@ fn pl_station_slot_node(parent : view::View, st_info : () -> Option[PlStationInf
 ///   and a silent compact state dot at the right end only when abnormal or unusable.
 /// - Line 2 (flush left under the mark, full width): station mark + name, with optional inline abnormal/status text.
 /// - Line 3 (flush left under the mark, full width): compact quota slots, credits + detail, or non-window explanation.
-fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, sample? : Bool, group? : () -> sfbase::QuotaCompactGroup, station_of? : (String) -> Option[PlStationInfo], lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
-  let sample = match sample { Some(__mbt_v) => __mbt_v, None => false }
-  let station_of = match station_of { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let sortable_key = match sortable_key { Some(__mbt_v) => __mbt_v, None => false }
-  let sorting_keys = match sorting_keys { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let can_sort_keys = match can_sort_keys { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let key_keys = match key_keys { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let move_key = match move_key { Some(__mbt_v) => __mbt_v, None => fn(_, _) { } }
+fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[codec::Json], tips : sf::TipLayer, sample? : Bool, group? : () -> sfbase::QuotaCompactGroup, station_of? : (String) -> Option[PlStationInfo], lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
+  let sample = match sample { Some(v) => v, None => false }
+  let station_of = match station_of { Some(v) => v, None => fn(_) { Option::None } }
+  let sortable_key = match sortable_key { Some(v) => v, None => false }
+  let sorting_keys = match sorting_keys { Some(v) => v, None => fn() { false } }
+  let can_sort_keys = match can_sort_keys { Some(v) => v, None => fn() { false } }
+  let key_keys = match key_keys { Some(v) => v, None => fn() { [] } }
+  let move_key = match move_key { Some(v) => v, None => fn(_, _) { } }
 
   let st_info_c = signals::computed(fn(_) { if sample { None } else { station_of(settings::text(ev(), "station")) } }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.mbt:781:19-781:135@stillfail")
   let st_info = fn() { st_info_c.get() }
@@ -657,7 +657,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
         "" => settings::text(p(), "kindText")
         u => u
       }
-    } else if (match quota() { Option::None | Some(mbt_compat::MbtJson::Null) => true, _ => false }) {
+    } else if (match quota() { Option::None | Some(codec::Json::Null) => true, _ => false }) {
       sf::t("web-main.quota.unchecked")
     } else if settings::text(quota(), "detail") != "" {
       settings::text(quota(), "detail")
@@ -828,12 +828,12 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
 /// - Line 1: 20x20 mark box, account name + droppable plan tag, right-aligned doing/error mark.
 /// - Line 2: compact quota slots when available, else independent silent metadata nodes (no `·`).
 /// - Optional trouble + `seeFix` block underneath only when a trouble/quota block exists.
-fn pl_station_row_node(r : view::View, core : settings::Core, station : String, pv : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, group? : () -> sfbase::QuotaCompactGroup, lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
-  let sortable_key = match sortable_key { Some(__mbt_v) => __mbt_v, None => false }
-  let sorting_keys = match sorting_keys { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let can_sort_keys = match can_sort_keys { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let key_keys = match key_keys { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let move_key = match move_key { Some(__mbt_v) => __mbt_v, None => fn(_, _) { } }
+fn pl_station_row_node(r : view::View, core : settings::Core, station : String, pv : () -> Option[codec::Json], tips : sf::TipLayer, group? : () -> sfbase::QuotaCompactGroup, lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
+  let sortable_key = match sortable_key { Some(v) => v, None => false }
+  let sorting_keys = match sorting_keys { Some(v) => v, None => fn() { false } }
+  let can_sort_keys = match can_sort_keys { Some(v) => v, None => fn() { false } }
+  let key_keys = match key_keys { Some(v) => v, None => fn() { [] } }
+  let move_key = match move_key { Some(v) => v, None => fn(_, _) { } }
 
   let id = fn() { settings::text(pv(), "id") }
   let name = fn() { settings::text(pv(), "name") }
@@ -856,16 +856,16 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
   let on = fn() { [("station", station), ("id", id())] }
   let calls = ["profile.check", "profile.quota"]
   let quota = fn() { settings::field(pv(), "quota") }
-  let has_trouble_obj = fn() { settings::field(pv(), "trouble") is Some(mbt_compat::MbtJson::Object(_)) }
+  let has_trouble_obj = fn() { settings::field(pv(), "trouble") is Some(codec::Json::Object(_)) }
   let trouble_title = fn() {
     match settings::field(pv(), "trouble") {
-      t if (match t { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => settings::text(t, "title")
+      t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => settings::text(t, "title")
       _ => ""
     }
   }
   let trouble_detail = fn() {
     match settings::field(pv(), "trouble") {
-      t if (match t { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => settings::text(t, "detail")
+      t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => settings::text(t, "detail")
       _ =>
       match settings::text(quota(), "state") {
         "blocked" | "unavailable" | "unsupported" => settings::text(quota(), "detail")
@@ -1003,8 +1003,8 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
 ///|
 /// An account's row menu at the pointer's other button's press `m`: its page opened (`open`), its `name` copied.
 fn pl_menu(open : () -> Unit, name : String, m : view::Menu, rank? : Option[(Int, Int)], move_key? : (Int, Int) -> Unit) -> Unit {
-  let rank = match rank { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let move_key = match move_key { Some(__mbt_v) => __mbt_v, None => fn(_, _) { } }
+  let rank = match rank { Some(v) => v, None => Option::None }
+  let move_key = match move_key { Some(v) => v, None => fn(_, _) { } }
 
   let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), open, icon="arrow-up-right")), copy_item("web-pages.rowMenu.copyName", name)]
   match rank {
@@ -1034,12 +1034,12 @@ fn pl_menu(open : () -> Unit, name : String, m : view::Menu, rank? : Option[(Int
 /// its id), one it cannot signed in again for still.fail (`sign_in`, by its runtime), a refused one only said so. The
 /// profiles' list and the add page's choice of a provider show them so alike (one row a login, as dense as an
 /// account's).
-fn machine_offers_list_node(b : view::View, core : settings::Core, station : String, heading : () -> String, logins : () -> Option[mbt_compat::MbtJson], opened : (String) -> Unit, sign_in : (String) -> Unit, tips : Option[sf::TipLayer], frame? : (view::View, () -> String, (view::View) -> Unit) -> Unit) -> Unit {
-  let frame = match frame { Some(__mbt_v) => __mbt_v, None => pl_offers_frame }
+fn machine_offers_list_node(b : view::View, core : settings::Core, station : String, heading : () -> String, logins : () -> Option[codec::Json], opened : (String) -> Unit, sign_in : (String) -> Unit, tips : Option[sf::TipLayer], frame? : (view::View, () -> String, (view::View) -> Unit) -> Unit) -> Unit {
+  let frame = match frame { Some(v2) => v2, None => pl_offers_frame }
 
   let offers = fn() {
     match logins() {
-      Some(mbt_compat::MbtJson::Array(a)) => collections::arr_filter(a, fn(l) { settings::flag(Some(l), "offered") })
+      Some(codec::Json::Array(a)) => collections::arr_filter(a, fn(l) { settings::flag(Some(l), "offered") })
       _ => []
     }
   }
@@ -1185,7 +1185,7 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
   let topic = fn() { settings::profile_by_key_read(core, here(), key) }
   let entry_now = signals::computed(fn(_) {
     match topic().value {
-      x if (match x { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => x
+      x if (match x { Some(codec::Json::Object(_)) => true, _ => false }) => x
       _ => None
     }
   }, same=json_opt_same, loc="src/sfpages/profiles_list.mbt:1463:19-1468:25@stillfail")
@@ -1241,7 +1241,7 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
       k if k.starts_with("m/") => {
         let key = utf16::exact_view(k, start=2)
         // (as it is now, as it was last while it goes; its piece of the card by where it is among them)
-        let last : signals::Ref[Option[(mbt_compat::MbtJson, sf::CardPiece)]] = signals::ref_new(Option::None)
+        let last : signals::Ref[Option[(codec::Json, sf::CardPiece)]] = signals::ref_new(Option::None)
         let now = fn() {
           let all = members_now.get()
           for i, m in all {
@@ -1264,14 +1264,14 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
 
 ///|
 /// A station an account is signed in on, by its key among them: the station and its profile there.
-fn pa_member_key(m : mbt_compat::MbtJson) -> String {
+fn pa_member_key(m : codec::Json) -> String {
   settings::text(Some(m), "station") + "/" + settings::text(Some(m), "profileId")
 }
 
 ///|
 /// A station an account is signed in on (account_blocks' row), `mv` as it is now: how it is there by its first line, the
 /// station's name; under it what it is there, or that the station is away. Pressed, its page there.
-fn pa_member_row_node(r : view::View, core : settings::Core, mv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn pa_member_row_node(r : view::View, core : settings::Core, mv : () -> Option[codec::Json]) -> Unit {
   sf::link_row_node(r, fn() { settings::text(mv(), "title") }, fn() {
     let m = signals::untracked(mv)
     (core.push)(.Profile(settings::text(m, "station"), settings::text(m, "profileId")))

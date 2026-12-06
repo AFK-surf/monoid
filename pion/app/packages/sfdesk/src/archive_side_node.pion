@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -30,7 +30,7 @@ enum ArchiveLine {
   Waiting
   Said(String)
   Day(String)
-  Row(mbt_compat::MbtJson, Bool)
+  Row(codec::Json, Bool)
   Foot
 }
 
@@ -38,10 +38,10 @@ enum ArchiveLine {
 /// 已归档 (ArchiveRows) of workspace `ws` in lane `l` of the sidebar's track, standing `at`: under the room `top` says
 /// (the band's), over the room `foot` says, on `ground` (a row's face's), tips in `tips`, pictures asked on `stint`.
 fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, top : () -> Double, foot : () -> Double, at : sf::ListAt, tips : sf::TipLayer, stint : () -> Int) -> Unit {
-  let asked = fn() -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(ws())), ("limit", mbt_compat::MbtJson::Number(archive_side.limit.get().to_double(), Option::None))])
+  let asked = fn() -> collections::OrderedMap[String, codec::Json] {
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws())), ("limit", codec::Json::Number(archive_side.limit.get().to_double(), Option::None))])
     if archive_side.q.get() != "" {
-      p.set("q", mbt_compat::MbtJson::String(archive_side.q.get()))
+      p.set("q", codec::Json::String(archive_side.q.get()))
     }
     p
   }
@@ -50,15 +50,15 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
   // (the core's value, a new JSON each time it changes: told by its object)
   // (another workspace's last answer is none of this one's)
   let kept = if archive_side.last_ws == signals::untracked(ws) { archive_side.last } else { None }
-  let last : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal_by(kept, same=fn(a, b) { physical_equal(a, b) })
+  let last : signals::Signal[Option[codec::Json]] = signals::signal_by(kept, same=fn(a, b) { physical_equal(a, b) })
   // what came, went or moved in it makes its way only as the core tells it changed (watched): not its answer first come
   // here (made again, back from 设置 or another workspace: what showed till then was the last answer kept), nor one to
   // other words looked for or of another workspace, each its list anew at once
   let watched = signals::ref_new(false)
   let seen : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
   l.reacts(topic, fn(t) {
-    { let __mbt_scrut_1 = (t.value); match __mbt_scrut_1 {
-      Option::Some(_) => { let now = __mbt_scrut_1; {
+    { let subject = (t.value); match subject {
+      Option::Some(_) => { let now = subject; {
         let here = (signals::untracked(ws), archive_side.q.untracked())
         watched.v = seen.v == Some(here) && !view::answering_now()
         seen.v = Some(here)
@@ -80,13 +80,13 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
       keys.push(k)
       of.set(k, line)
     }
-    { let __mbt_scrut_2 = (view()); match __mbt_scrut_2 {
+    { let subject = (view()); match subject {
       Option::None =>
       match topic().error {
         Some(e) => put("failing/0", ArchiveLine::Failing(settings::text(Some(e), "message")))
         None => put("wait", ArchiveLine::Waiting)
       }
-      Option::Some(_) => { let v = __mbt_scrut_2; {
+      Option::Some(_) => { let v = subject; {
         let days = settings::items(v, "days")
         for i, e in settings::items(v, "errors") {
           put("failing/" + i.to_string(), ArchiveLine::Failing(settings::text(Some(e), "text")))
@@ -140,8 +140,8 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
   }, make_reused=fn(b, key) {
     // (what its key is now, the last it was where it is gone from the list: told only as that changes)
     let mine = signals::computed(fn(was) {
-      { let __mbt_scrut_3 = (line_of(key())); match __mbt_scrut_3 {
-        Option::Some(_) => { let l = __mbt_scrut_3; l }
+      { let subject = (line_of(key())); match subject {
+        Option::Some(_) => { let l = subject; l }
         Option::None => was.unwrap_or(None)
       } }
     }, loc="src/sfdesk/archive_side_node.mbt:154:18-159:9@stillfail")
@@ -150,7 +150,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
       sf::style_node(line, fn() { sf::list_line(at) }, loc="src/sfdesk/archive_side_node.mbt:162:9-162:57@stillfail")
       match b.reused_kind() {
         Some(1) => archive_day_side_node(line, at, now)
-        Some(0) => archive_row_line_node(line, src, tips, at, stint, mbt_compat::MbtJson::Null, now, key)
+        Some(0) => archive_row_line_node(line, src, tips, at, stint, codec::Json::Null, now, key)
         _ => ()
       }
     }, loc="src/sfdesk/archive_side_node.mbt:161:7-168:9@stillfail")
@@ -210,7 +210,7 @@ fn archive_day_side_node(line : view::View, at : sf::ListAt, now : () -> Option[
 ///|
 /// An archived chat's line of the archive (archive_pane_node's) in `line`, its line as it is now (`now`; `first` as it
 /// was made) under its key as it is now (`key`: another's as a line put by is taken for another).
-fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::TipLayer, at : sf::ListAt, stint : () -> Int, first : mbt_compat::MbtJson, now : () -> Option[ArchiveLine], key : () -> String) -> Unit {
+fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::TipLayer, at : sf::ListAt, stint : () -> Int, first : codec::Json, now : () -> Option[ArchiveLine], key : () -> String) -> Unit {
   let it = fn() {
     match now() {
       Some(ArchiveLine::Row(i, _)) => i
@@ -263,8 +263,8 @@ fn archive_search_side_node(line : view::View, at : sf::ListAt, gap : () -> Bool
 /// tip; always to a finger); over its first line's end then, putting it back and deleting it (one under way: turning),
 /// where the native input is a pointer (a finger's are in its menu: @sf.more_held). Pressed, its chat beside the list;
 /// right clicked, or held by a finger, its menu (恢复 and 删除). `more`: another row under it.
-fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, it : () -> mbt_compat::MbtJson, more : () -> Bool, at : sf::ListAt, stint : () -> Int, key? : () -> String) -> Unit {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, it : () -> codec::Json, more : () -> Bool, at : sf::ListAt, stint : () -> Int, key? : () -> String) -> Unit {
+  let key = match key { Some(v2) => v2, None => fn() { "" } }
 
   let t = fn() { sf::theme() }
   let v = fn() { Some(it()) }
@@ -399,7 +399,7 @@ fn archive_key_node(parent : view::View, tips : sf::TipLayer, icon : String, lit
 fn archive_sample_node(s : view::View, at : sf::ListAt, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let rows = [(7, 13), (10, 9), (6, 15), (12, 11), (8, 14), (9, 10)]
   for i, n in rows {
-    let it : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("sample")), ("session", mbt_compat::MbtJson::String("sample" + i.to_string())), ("title", mbt_compat::MbtJson::String(sf::sample_words(n.0))), ("last", mbt_compat::MbtJson::String(sf::sample_words(n.1))), ("clock", mbt_compat::MbtJson::String(sf::sample_words(3)))]))
+    let it : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("session", codec::Json::String("sample" + i.to_string())), ("title", codec::Json::String(sf::sample_words(n.0))), ("last", codec::Json::String(sf::sample_words(n.1))), ("clock", codec::Json::String(sf::sample_words(3)))]))
     let more = i + 1 < rows.length()
     archive_row_side_node(s, sfbase::sample_source, tips, fn() { it }, fn() { more }, at, stint)
   }
@@ -408,7 +408,7 @@ fn archive_sample_node(s : view::View, at : sf::ListAt, tips : sf::TipLayer, sti
 ///|
 /// An archived chat's menu (its 恢复 and 删除 as its keys under the pointer) from `from`: right clicked at the pointer,
 /// held by a finger from its row.
-fn archive_menu_from(src : sfbase::Source, it : mbt_compat::MbtJson, from : sf::Beside) -> Unit {
+fn archive_menu_from(src : sfbase::Source, it : codec::Json, from : sf::Beside) -> Unit {
   let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.archive.restore"), icon="retry", fn() { archive_restore(src, it) }))]
   if settings::flag(Some(it), "deletable") {
     items.push(Some(sf::menu_item_of(sf::t("common.delete"), icon="trash", danger=true, fn() { archive_delete(src, it) })))

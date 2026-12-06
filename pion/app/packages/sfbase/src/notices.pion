@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -114,35 +114,35 @@ pub fn push_sync(src : Source, wanted : Option[Bool]) -> Unit {
     Some(b) => Some(b)
     Option::None =>
     match settings::field(src.topic("notify", collections::ordered_map_new()).get().value, "push") {
-      Some(mbt_compat::MbtJson::True) => Some(true)
-      Some(mbt_compat::MbtJson::False) => Some(false)
+      Some(codec::Json::True) => Some(true)
+      Some(codec::Json::False) => Some(false)
       _ => Option::None
     }
   }
   match push {
-    Some(false) => (src.call)("push.unregister", mbt_compat::MbtJson::Object(collections::ordered_map_new()), answer_unread)
+    Some(false) => (src.call)("push.unregister", codec::Json::Object(collections::ordered_map_new()), answer_unread)
     Some(true) =>
     match (notice_host.v.token)() {
       "" => ()
       token => {
-        let registration : Option[collections::OrderedMap[String, mbt_compat::MbtJson]] = match (notice_host.v.service)() {
-          "apns" => Some(({ let __mbt_pairs_143_28 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("apns")), ("token", mbt_compat::MbtJson::String(token)), ("sandbox", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_143_28) }))
-          "apns-sandbox" => Some(({ let __mbt_pairs_144_36 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("apns")), ("token", mbt_compat::MbtJson::String(token)), ("sandbox", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_144_36) }))
+        let registration : Option[collections::OrderedMap[String, codec::Json]] = match (notice_host.v.service)() {
+          "apns" => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
+          "apns-sandbox" => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
           // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/mbui/core.ts)
           // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/mbui/core.ts)
           "web" =>
-          match (match mbt_compat::mbt_json_parse(token) { Ok(__mbt_ok_5) => Some(__mbt_ok_5), Err(_) => None }) {
+          match (match codec::parse_json(token) { Ok(x) => Some(x), Err(_) => None }) {
             Some(.Object(sub)) =>
             match (collections::ordered_map_get_mapkey(sub, "endpoint"), collections::ordered_map_get_mapkey(sub, "keys")) {
-              (Some(endpoint), Some(keys)) if (match endpoint { String(_) => (match keys { .Object(_) => true, _ => false }), _ => false }) => Some(({ let __mbt_pairs_151_28 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("web")), ("endpoint", endpoint), ("keys", keys)]; collections::ordered_map_from_array(__mbt_pairs_151_28) }))
+              (Some(endpoint), Some(keys)) if (match endpoint { String(_) => (match keys { .Object(_) => true, _ => false }), _ => false }) => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("web")), ("endpoint", endpoint), ("keys", keys)]; collections::ordered_map_from_array(pairs) }))
               _ => Option::None
             }
             _ => Option::None
           }
-          _ => Some(({ let __mbt_pairs_156_23 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("fcm")), ("token", mbt_compat::MbtJson::String(token))]; collections::ordered_map_from_array(__mbt_pairs_156_23) }))
+          _ => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("fcm")), ("token", codec::Json::String(token))]; collections::ordered_map_from_array(pairs) }))
         }
         if registration is Some(r) {
-          (src.call)("push.register", mbt_compat::MbtJson::Object(r), answer_unread)
+          (src.call)("push.register", codec::Json::Object(r), answer_unread)
         }
       }
     }
@@ -151,8 +151,8 @@ pub fn push_sync(src : Source, wanted : Option[Bool]) -> Unit {
 }
 
 ///|
-fn notify_params(workspace : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  ({ let __mbt_pairs_169_3 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(workspace))]; collections::ordered_map_from_array(__mbt_pairs_169_3) })
+fn notify_params(workspace : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(workspace))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -187,11 +187,11 @@ pub fn notices_said_node(v : view::View, src : Source, host? : () -> Bool) -> Un
     if !notice_state.told || notice_state.last_told_perm != resolved {
       notice_state.told = true
       notice_state.last_told_perm = resolved
-      (src.call)("notify.permission", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String(resolved))])), answer_unread)
+      (src.call)("notify.permission", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String(resolved))])), answer_unread)
     }
-    if !notice_state.asked_once && settings::flag(notify, "on") && settings::field(notify, "asked") is Some(mbt_compat::MbtJson::False) {
+    if !notice_state.asked_once && settings::flag(notify, "on") && settings::field(notify, "asked") is Some(codec::Json::False) {
       notice_state.asked_once = true
-      (src.call)("notify.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("asked", mbt_compat::MbtJson::True)])), answer_unread)
+      (src.call)("notify.set", codec::Json::Object(collections::ordered_map_from_array([("asked", codec::Json::True)])), answer_unread)
       (h.ask)() |> ignore
     }
     if !notice_state.synced {
@@ -260,7 +260,7 @@ pub fn notices_frame(src : Source, w : Workspace) -> Unit {
       notice_state.told = true
       notice_state.last_told_perm = if state == "default" { current_perm } else { state }
       if !already_told {
-        (src.call)("notify.permission", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String(state))])), answer_unread)
+        (src.call)("notify.permission", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String(state))])), answer_unread)
       }
     }
     Option::None => ()
@@ -337,7 +337,7 @@ fn follow_notices(src : Source, workspace : String) -> Unit {
       continue
     }
     notice_state.taken.set(id, true)
-    (src.call)("notice.claim", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id))])), fn(r) {
+    (src.call)("notice.claim", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id))])), fn(r) {
       match r {
         Ok(a) if settings::flag(Some(a), "show") => show_notice(n)
         _ => ()
@@ -356,9 +356,9 @@ fn leave_notices(src : Source) -> Unit {
 
 ///|
 /// A notice shown (Notifier.show): its chat's tag, its title and words; tapped, it opens its `url` at its `seq`.
-fn show_notice(n : mbt_compat::MbtJson) -> Unit {
+fn show_notice(n : codec::Json) -> Unit {
   let seq = match settings::field(Some(n), "seq") {
-    Some(mbt_compat::MbtJson::Number(s, _)) if s > 0.0 => s.to_int().to_string()
+    Some(codec::Json::Number(s, _)) if s > 0.0 => s.to_int().to_string()
     _ => ""
   }
   (notice_host.v.show)(
@@ -373,9 +373,9 @@ fn show_notice(n : mbt_compat::MbtJson) -> Unit {
 /// What the system lets the app show, resolved for the core (Notifier.permission): the host's say; Android's "ask"
 /// (never asked, or refused: it cannot tell) maps to "default" while the core says it was never asked, else "denied";
 /// a browser's "default" (never answered, its prompt shown whenever asked) stays "default", whether asked or not.
-fn resolve_permission_state(notify : Option[mbt_compat::MbtJson], perm : String) -> String {
+fn resolve_permission_state(notify : Option[codec::Json], perm : String) -> String {
   match perm {
-    "ask" => if settings::field(notify, "asked") is Some(mbt_compat::MbtJson::False) { "default" } else { "denied" }
+    "ask" => if settings::field(notify, "asked") is Some(codec::Json::False) { "default" } else { "denied" }
     s => s
   }
 }
@@ -425,7 +425,7 @@ pub fn seq_of(s : String) -> Double {
   if s == "" {
     return 0.0
   }
-  { let __mbt_s_406 = s; let __mbt_sn_406 = __mbt_s_406.length(); let mut __mbt_sp_406 = 0; while __mbt_sp_406 < __mbt_sn_406 { let (__mbt_ch_406, __mbt_spn_406) = utf16::cursor_step(__mbt_s_406, __mbt_sp_406); __mbt_sp_406 = __mbt_spn_406; let ch = __mbt_ch_406;
+  { let str = s; let len = str.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     if ch < '0' || ch > '9' {
       return 0.0
     }

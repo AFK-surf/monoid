@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -22,7 +22,7 @@ struct Invite {
   token : signals::Signal[Option[String]]
   given : signals::Signal[Option[String]]
   chosen : signals::Signal[String]
-  read : sf::LiveMap[String, Result[mbt_compat::MbtJson, String]]
+  read : sf::LiveMap[String, Result[codec::Json, String]]
   asked : sf::LiveMap[String, Bool]
   accepting : signals::Signal[Bool]
   error : signals::Signal[String]
@@ -131,9 +131,9 @@ fn invite_sub(src : sfbase::Source) -> String {
 
 ///|
 /// The accounts signed in, as the core says them now.
-fn invite_accounts(src : sfbase::Source) -> Array[mbt_compat::MbtJson] {
+fn invite_accounts(src : sfbase::Source) -> Array[codec::Json] {
   match src.topic("accounts", collections::ordered_map_new()).get().value {
-    Some(mbt_compat::MbtJson::Array(a)) => a
+    Some(codec::Json::Array(a)) => a
     _ => []
   }
 }
@@ -141,7 +141,7 @@ fn invite_accounts(src : sfbase::Source) -> Array[mbt_compat::MbtJson] {
 ///|
 /// What the invitation's link was read to lead to as the account it would be accepted by: Ok(its preview), Err(why
 /// not), None while it is read (or with no link yet).
-fn invite_read(src : sfbase::Source) -> Option[Result[mbt_compat::MbtJson, String]] {
+fn invite_read(src : sfbase::Source) -> Option[Result[codec::Json, String]] {
   match invite.token.get() {
     Some(tok) => invite.read.get(tok + "\u{1}" + invite_sub(src))
     Option::None => Option::None
@@ -194,7 +194,7 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
       (Some(tok), sub) if sub != "" && !invite.asked.contains(tok + "\u{1}" + sub) => {
         let key = tok + "\u{1}" + sub
         invite.asked.put(key, true)
-        (src.call)("invitation.preview", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("token", mbt_compat::MbtJson::String(tok)), ("account", mbt_compat::MbtJson::String(sub))])), fn(r) {
+        (src.call)("invitation.preview", codec::Json::Object(collections::ordered_map_from_array([("token", codec::Json::String(tok)), ("account", codec::Json::String(sub))])), fn(r) {
           invite.read.put(key, match r {
             Ok(p) => Ok(p)
             Err(e) => Err(sfbase::error_words(e))
@@ -330,7 +330,7 @@ fn login_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Un
   let core = sfbase::settings_core(src, w)
   v.pick(fn() { login_link.target.get() }, fn(p, target) {
     guard target is Some((station, id)) else { return }
-    let topic = fn() { src.topic("machineLogin", ({ let __mbt_pairs_351_50 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(id))]; collections::ordered_map_from_array(__mbt_pairs_351_50) })).get() }
+    let topic = fn() { src.topic("machineLogin", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })).get() }
     p.reacts(fn() { (settings::flag(topic().value, "active"), settings::text(topic().value, "state")) }, fn(k) {
       let (active, state) = k
       if active {
@@ -368,7 +368,7 @@ fn accept_invite(src : sfbase::Source, token : String, sub : String, name : Stri
   }
   invite.accepting.set(true)
   invite.error.set("")
-  (src.call)("invitation.accept", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("token", mbt_compat::MbtJson::String(token)), ("account", mbt_compat::MbtJson::String(sub))])), fn(r) {
+  (src.call)("invitation.accept", codec::Json::Object(collections::ordered_map_from_array([("token", codec::Json::String(token)), ("account", codec::Json::String(sub))])), fn(r) {
     invite.accepting.set(false)
     match r {
       Ok(v) => {

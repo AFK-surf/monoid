@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "headless"
-import "mbt_compat"
 import "motion"
 import "signals"
 import "ui"
@@ -79,7 +79,7 @@ fn tools_tester(said : signals::Signal[ToolSaid], ink : signals::Signal[ViewerIn
 ///|
 /// The number `s` writes, if it is one.
 fn number_of(s : String) -> Option[Double] {
-  match (match mbt_compat::mbt_json_parse(s) { Ok(v) => Some(v), Err(_) => None }) {
+  match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Number(d, _)) => Some(d)
     _ => Option::None
   }

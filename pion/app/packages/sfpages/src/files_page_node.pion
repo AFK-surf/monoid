@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -40,7 +40,7 @@ fn drive_root(st : Option[sfbase::DvStation], at : sfbase::DriveAt) -> Option[St
     (None, Some(s)) if s.drive && s.anywhere && s.home != "" => Some(s.home)
     (None, Some(s)) if s.drive =>
     match s.roots {
-      __mbt_ap_1 => if __mbt_ap_1.length() == 1 { let __mbt_el_3 = __mbt_ap_1[0]; match (match __mbt_el_3 { r => if (r.state == "ok") { Option::Some(Some(r.path)) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_2) => __mbt_apr_2, Option::None => match __mbt_ap_1 { _ => if s.anywhere && s.home != "" { Some(s.home) } else { None } } } } else { match __mbt_ap_1 { _ => if s.anywhere && s.home != "" { Some(s.home) } else { None } } }
+      xs => if xs.length() == 1 { let el = xs[0]; match (match el { r => if (r.state == "ok") { Option::Some(Some(r.path)) } else { Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => match xs { _ => if s.anywhere && s.home != "" { Some(s.home) } else { None } } } } else { match xs { _ => if s.anywhere && s.home != "" { Some(s.home) } else { None } } }
     }
     _ => Option::None
   }
@@ -53,8 +53,8 @@ fn drive_root(st : Option[sfbase::DvStation], at : sfbase::DriveAt) -> Option[St
 /// one (narrow: a page over it; wide, the side in front). `shown`: whether the page shows (a stack's page not covered by
 /// another): what only its rows show is read only then.
 pub fn drive_page_node(v : view::View, src : sfbase::Source, ws : String, at : () -> sfbase::DriveAt, frame~ : () -> sf::PageFrame, width~ : () -> Double, on_back~ : () -> Unit, go? : (sfbase::DriveAt) -> Unit, tips? : sf::TipLayer, bar? : ((sf::PageSaid) -> Unit, ((view::View) -> Unit, (sf::Look) -> Double) -> Unit), ends? : () -> (Double, Double, Double), shown? : () -> Bool, arrives? : () -> Bool) -> Unit {
-  let go = match go { Some(__mbt_v) => __mbt_v, None => files_go }
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let go = match go { Some(x) => x, None => files_go }
+  let shown = match shown { Some(x) => x, None => fn() { true } }
 
   v.grow(.Is(1.0), loc="src/sfpages/files_page_node.mbt:62:3-62:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/files_page_node.mbt:62:3-62:44@stillfail") |> ignore
   shown_at_rest(v, shown, fn(b) { drive_page_body(b, src, ws, at, frame, width, on_back, go, tips?=tips, bar?=bar, ends?=ends, arrives?=arrives) })
@@ -65,7 +65,7 @@ pub fn drive_page_node(v : view::View, src : sfbase::Source, ws : String, at : (
 /// what it reads let go of, read anew as it shows again, the same nodes, scrolled as they were, as the old view's island
 /// read only while it was built.
 pub fn shown_at_rest(v : view::View, shown : () -> Bool, made : (view::View) -> Unit, grows? : Bool) -> Unit {
-  let grows = match grows { Some(__mbt_v) => __mbt_v, None => true }
+  let grows = match grows { Some(x) => x, None => true }
 
   v.each(fn() { if shown() { [0] } else { [] } }, fn(k) { k }, keeps=fn() { [0] }, at_once=true, fn(b, _) {
     if grows {
@@ -126,7 +126,7 @@ fn drive_page_body(v : view::View, src : sfbase::Source, ws : String, at : () ->
 /// and its rows; a folder gone into another page over it (`go`).
 fn narrow_folder_node(parent : view::View, src : sfbase::Source, ws : String, here : sfbase::DriveAt, room : () -> Double, frame : () -> sf::PageFrame, on_back : () -> Unit, go : (sfbase::DriveAt) -> Unit, tips? : sf::TipLayer, bar? : ((sf::PageSaid) -> Unit, ((view::View) -> Unit, (sf::Look) -> Double) -> Unit)) -> Unit {
   let st = fn() {
-    collections::arr_iter(sfbase::dv_stations(src, ws).0.unwrap_or([])).find_first(fn(s) { s.station == here.station }).unwrap_or(sfbase::dv_station(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station))]))))
+    collections::arr_iter(sfbase::dv_stations(src, ws).0.unwrap_or([])).find_first(fn(s) { s.station == here.station }).unwrap_or(sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station))]))))
   }
   let f : FolderOf = FolderOf::{
     // (a place of its own for each folder's page: on a stack the one under it is drawn as this one slides in)
@@ -191,8 +191,8 @@ pub fn go_to_open() -> Unit {
 /// then the tab shown. Its keys: ⌘T a new tab where the front is, ⌃Tab / ⌘⇧] and ⌘⇧[ go along them, ⌘⌥D splits, ⌘⇧G a
 /// folder by its path (as Finder's 前往文件夹).
 pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, here : () -> sfbase::DriveAt, width : () -> Double, tips? : sf::TipLayer, ends? : () -> (Double, Double, Double), arrives? : () -> Bool, arrives_later? : Bool) -> Unit {
-  let arrives = match arrives { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let arrives_later = match arrives_later { Some(__mbt_v) => __mbt_v, None => false }
+  let arrives = match arrives { Some(v2) => v2, None => fn() { true } }
+  let arrives_later = match arrives_later { Some(v2) => v2, None => false }
 
   // the address moved (a link, the sidebar, history): the side in front follows it
   // (told once for where it arrives, whichever shell shows it: the page under one pushed shows it too as that slides
@@ -265,7 +265,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
           return sts[i]
         }
       }
-      sfbase::dv_station(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(p.station))])))
+      sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(p.station))])))
     }
   }
   let folder_of = fn(i : Int, p : sfbase::DriveAt) -> FolderOf {
@@ -488,7 +488,7 @@ fn tab_row_node(parent : view::View, stations : () -> Array[sfbase::DvStation], 
 /// 文件 on a wide screen (DriveHome), in `v`: the folder it opens at (the files' page's tabs), else the page saying
 /// there is none. `width`: how wide the box it is drawn in is.
 pub fn files_home_node(v : view::View, src : sfbase::Source, ws : String, frame~ : () -> sf::PageFrame, width~ : () -> Double, on_back~ : () -> Unit, tips? : sf::TipLayer, ends? : () -> (Double, Double, Double), shown? : () -> Bool, arrives? : () -> Bool) -> Unit {
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let shown = match shown { Some(x) => x, None => fn() { true } }
 
   v.grow(.Is(1.0), loc="src/sfpages/files_page_node.mbt:581:3-581:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/files_page_node.mbt:581:3-581:44@stillfail") |> ignore
   shown_at_rest(v, shown, fn(b) { files_home_body(b, src, ws, frame, width, on_back, tips?=tips, ends?=ends, arrives?=arrives) })
@@ -637,7 +637,7 @@ fn roots_page_node(parent : view::View, src : sfbase::Source, ws : String, st : 
           }
           empty(label, can_pick)
         }
-        _ => roots_section_node(x, fn() { st().unwrap_or(sfbase::dv_station(mbt_compat::MbtJson::Object(collections::ordered_map_new()))) }, go)
+        _ => roots_section_node(x, fn() { st().unwrap_or(sfbase::dv_station(codec::Json::Object(collections::ordered_map_new()))) }, go)
       }
     }, loc="src/sfpages/files_page_node.mbt:729:7-762:9@stillfail")
   })
@@ -670,7 +670,7 @@ fn roots_sample_node(parent : view::View) -> Unit {
   let roots : Array[sfbase::DvRoot] = collections::arr_map([(5, 18), (3, 24), (6, 15), (4, 21)], fn(r) {
     sfbase::DvRoot::{ path: sf::sample_words(r.1), name: sf::sample_words(r.0), state: "ok" }
   })
-  let s = sfbase::dv_station(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("sample")), ("name", mbt_compat::MbtJson::String(sf::sample_words(4)))])))
+  let s = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", codec::Json::String(sf::sample_words(4)))])))
   roots_section_node(parent, fn() { sfbase::DvStation::{ ..s, roots, } }, fn(_) { })
 }
 

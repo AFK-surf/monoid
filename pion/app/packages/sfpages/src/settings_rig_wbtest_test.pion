@@ -25,14 +25,14 @@ import "view"
 /// device's host says from the start, its Tester made (a performance record kept, newer builds asked for). `width`: how
 /// wide the page is given to be as it changes (`w` by default).
 fn setting_tester(route : settings::Route, w : Double, platform? : Int, mode? : String, over? : (sfbase::Source) -> sfbase::Source, h? : Double, ready? : () -> Unit, host? : (ui::Tester) -> Unit, env? : Array[(String, String)], width? : () -> Double) -> ui::Tester {
-  let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
-  let mode = match mode { Some(__mbt_v) => __mbt_v, None => "settings" }
-  let over = match over { Some(__mbt_v) => __mbt_v, None => fn(s) { s } }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => 900.0 }
-  let ready = match ready { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let host = match host { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let env = match env { Some(__mbt_v) => __mbt_v, None => [] }
-  let width = match width { Some(__mbt_v) => __mbt_v, None => fn() { w } }
+  let platform = match platform { Some(v) => v, None => 0 }
+  let mode = match mode { Some(v) => v, None => "settings" }
+  let over = match over { Some(v) => v, None => fn(s) { s } }
+  let h = match h { Some(v) => v, None => 900.0 }
+  let ready = match ready { Some(v) => v, None => fn() { } }
+  let host = match host { Some(v) => v, None => fn(_) { } }
+  let env = match env { Some(v) => v, None => [] }
+  let width = match width { Some(v) => v, None => fn() { w } }
 
   sfbase::reset()
   reset()

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sfapp"
 import "sfbase"
@@ -43,7 +43,7 @@ fn real_line(i : Int) -> String {
 
 ///|
 /// Tab `t`'s changes (real_tabs'), newest first, each with the day it is of.
-fn real_changes(t : Int) -> Array[(Int, mbt_compat::MbtJson)] {
+fn real_changes(t : Int) -> Array[(Int, codec::Json)] {
   let (_, _, days) = real_tabs[t]
   let out = []
   let kinds = [("fix", "修复"), ("improve", "改进"), ("new", "新功能")]
@@ -51,13 +51,13 @@ fn real_changes(t : Int) -> Array[(Int, mbt_compat::MbtJson)] {
     for _ in 0..<n {
       let i = out.length()
       let version = 8400 - t * 1000 - i * 2
-      let line = fn(k : Int) -> mbt_compat::MbtJson {
+      let line = fn(k : Int) -> codec::Json {
         let (kind, label) = kinds[k % kinds.length()]
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String(kind)), ("label", mbt_compat::MbtJson::String(label)), ("text", mbt_compat::MbtJson::String(real_line(k + t * 300)))]))
+        codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("label", codec::Json::String(label)), ("text", codec::Json::String(real_line(k + t * 300)))]))
       }
-      let lines : Array[mbt_compat::MbtJson] = if i % 17 == 5 { [line(i), line(i + 1000)] } else { [line(i)] }
+      let lines : Array[codec::Json] = if i % 17 == 5 { [line(i), line(i + 1000)] } else { [line(i)] }
       let note = if i < 4 { "未发布" } else if i < 40 { "更新到 0.1.8320 后可用" } else { "" }
-      out.push((d, mbt_compat::MbtJson::Object(({ let __mbt_pairs_54_33 : Array[(String, mbt_compat::MbtJson)] = [("version", mbt_compat::MbtJson::Number(version.to_double(), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.\{version}")), ("lines", mbt_compat::MbtJson::Array(lines)), ("has", (if (i >= 40) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("note", mbt_compat::MbtJson::String(note))]; collections::ordered_map_from_array(__mbt_pairs_54_33) }))))
+      out.push((d, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("version", codec::Json::Number(version.to_double(), Option::None)), ("versionName", codec::Json::String("0.1.\{version}")), ("lines", codec::Json::Array(lines)), ("has", (if (i >= 40) { codec::Json::True } else { codec::Json::False })), ("note", codec::Json::String(note))]; collections::ordered_map_from_array(pairs) }))))
     }
   }
   out
@@ -67,13 +67,13 @@ fn real_changes(t : Int) -> Array[(Int, mbt_compat::MbtJson)] {
 /// The core's `changelog` asked with `params`: every tab, the one asked (`part`; the first where none or another is
 /// said) with its first `limit` changes by day and how many it has past them; without a `limit` (an app before it
 /// asked one: main's) every tab with all of its changes.
-fn real_changelog(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+fn real_changelog(params : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   let asked = match params.get("part") {
-    Some(mbt_compat::MbtJson::String(p)) if collections::arr_iter(real_tabs).any(fn(x) { x.0 == p }) => p
+    Some(codec::Json::String(p)) if collections::arr_iter(real_tabs).any(fn(x) { x.0 == p }) => p
     _ => real_tabs[0].0
   }
   let limit = match params.get("limit") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => Some(n.to_int())
+    Some(codec::Json::Number(n, _)) => Some(n.to_int())
     _ => Option::None
   }
   let more = signals::ref_new(0)
@@ -88,30 +88,30 @@ fn real_changelog(params : collections::OrderedMap[String, mbt_compat::MbtJson])
       }
       Some(_) => []
     }
-    let days : Array[mbt_compat::MbtJson] = []
+    let days : Array[codec::Json] = []
     let mut at = -1
     for c in shown {
       let (d, e) = c
       if d != at {
         at = d
-        days.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("day", mbt_compat::MbtJson::Number((20400 - d).to_double(), Option::None)), ("label", mbt_compat::MbtJson::String(["今天", "昨天", "星期一", "星期日", "星期六", "星期五"][d % 6])), ("entries", mbt_compat::MbtJson::Array([]))])))
+        days.push(codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::Number((20400 - d).to_double(), Option::None)), ("label", codec::Json::String(["今天", "昨天", "星期一", "星期日", "星期六", "星期五"][d % 6])), ("entries", codec::Json::Array([]))])))
       }
       match collections::arr_last(days) {
-        Some(mbt_compat::MbtJson::Object(m)) =>
+        Some(codec::Json::Object(m)) =>
         match m.get("entries") {
-          Some(mbt_compat::MbtJson::Array(a)) => a.push(e)
+          Some(codec::Json::Array(a)) => a.push(e)
           _ => ()
         }
         _ => ()
       }
     }
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_112_18 : Array[(String, mbt_compat::MbtJson)] = [("part", mbt_compat::MbtJson::String(part)), ("label", mbt_compat::MbtJson::String(label)), ("days", mbt_compat::MbtJson::Array(days))]; collections::ordered_map_from_array(__mbt_pairs_112_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("part", codec::Json::String(part)), ("label", codec::Json::String(label)), ("days", codec::Json::Array(days))]; collections::ordered_map_from_array(pairs) }))
   })
-  let out : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("app", mbt_compat::MbtJson::String("android")), ("build", mbt_compat::MbtJson::Number(Double::from_bits(0x40C0400000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", mbt_compat::MbtJson::Array(tabs))])
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("app", codec::Json::String("android")), ("build", codec::Json::Number(Double::from_bits(0x40C0400000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", codec::Json::Array(tabs))])
   if more.v > 0 {
-    out.set("more", mbt_compat::MbtJson::Number(more.v.to_double(), Option::None))
+    out.set("more", codec::Json::Number(more.v.to_double(), Option::None))
   }
-  mbt_compat::MbtJson::Object(out)
+  codec::Json::Object(out)
 }
 
 ///|
@@ -139,9 +139,9 @@ fn changelog_real_walk() -> RealSeen {
   let hold = signals::signal(false)
   let answered : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let base = sffixture::fixture("settings")
-  let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "changelog" && !(params.get("news") is Some(mbt_compat::MbtJson::True)) {
-      let said = mbt_compat::MbtJson::Object(params).stringify()
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "changelog" && !(params.get("news") is Some(codec::Json::True)) {
+      let said = codec::Json::Object(params).stringify()
       if !asks.contains(said) {
         asks.push(said)
       }
@@ -152,7 +152,7 @@ fn changelog_real_walk() -> RealSeen {
       return sfbase::Topic::{ value: Some(real_changelog(params)), error: Option::None, version: 1 }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
+  } }
   // (on a phone's pixels, 2.625 a point, its list's blocks set on them as every host sets them)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, scale=real_scale, loc="src/sfapp_pages_test/changelog_real_test.mbt:165:11-165:118@stillfail")
   t.set_rows_on_pixels(true)
@@ -319,7 +319,7 @@ fn changelog_real_walk() -> RealSeen {
 /// counted, least and most.
 fn real_said(seen : RealSeen) -> String {
   let stages = ["open", "down", "up", "tab", "tab back"]
-  let lines = ["whole once made \{dmath::format_double_shortest(seen.real_h)}; asked: \{repr_array(collections::arr_map(seen.asks, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}", "the whole down, by pages asked: \{repr_array(collections::arr_map(seen.wholes, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"]
+  let lines = ["whole once made \{dmath::format_double_shortest(seen.real_h)}; asked: \{repr_array(collections::arr_map(seen.asks, fn(x) { utf16::debug_quote(x) }))}", "the whole down, by pages asked: \{repr_array(collections::arr_map(seen.wholes, fn(x) { utf16::debug_quote(x) }))}"]
   for s in stages {
     let fs = collections::arr_filter(seen.frames, fn(f) { f.0 == s })
     let most = fn(get : ((String, ui::TreeFrame, Int, Double)) -> Double) {
@@ -336,7 +336,7 @@ test "更新日志 of the beta's size, opened 窄排法, scrolled to its end, ba
   let seen = changelog_real_walk()
   halt::println((real_said(seen)).to_string())
   // (its pages asked as it came near their last: a page, then more, each tab's own)
-  { let __mbt_aa_2 = seen.asks.contains("{\"limit\":30}") && seen.asks.contains("{\"limit\":60}"); let __mbt_aa_3 : String = "\{repr_array(collections::arr_map(seen.asks, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_2) { panic("assertion failed at changelog_real_test.mbt:349: " + __mbt_aa_3) } }
-  { let __mbt_aa_4 = collections::arr_iter(seen.asks).any(fn(a) { a.contains("station") }); let __mbt_aa_5 : String = "\{repr_array(collections::arr_map(seen.asks, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_4) { panic("assertion failed at changelog_real_test.mbt:350: " + __mbt_aa_5) } }
-  { let __mbt_aa_6 = seen.faults; if !(__mbt_aa_6 == []) { panic("assert_eq failed at changelog_real_test.mbt:351") } }
+  if !(seen.asks.contains("{\"limit\":30}") && seen.asks.contains("{\"limit\":60}")) { panic("assertion failed at changelog_real_test.mbt:349: \{repr_array(collections::arr_map(seen.asks, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(collections::arr_iter(seen.asks).any(fn(a) { a.contains("station") })) { panic("assertion failed at changelog_real_test.mbt:350: \{repr_array(collections::arr_map(seen.asks, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(seen.faults == []) { panic("assert_eq failed at changelog_real_test.mbt:351") }
 }

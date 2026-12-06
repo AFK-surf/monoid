@@ -1,18 +1,18 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 
 // How the presets' menu names each preset (presets.mbt preset_menu_label): its name alone, its station's only beside
 // another of the same name kept on another station.
 
 ///|
-fn label_row(id : String, name : String, station : String, station_name : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("station", mbt_compat::MbtJson::String(station)), ("stationName", mbt_compat::MbtJson::String(station_name))]))
+fn label_row(id : String, name : String, station : String, station_name : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("station", codec::Json::String(station)), ("stationName", codec::Json::String(station_name))]))
 }
 
 ///|
 test "a preset is named alone in the menu, though the workspace's presets are on several stations" {
   let all = [label_row("a", "设计", "ws1/st1", "Willow"), label_row("b", "后端", "ws1/st2", "Maple")]
-  { let __mbt_aa_1 = collections::arr_map(all, fn(p) { preset_menu_label(all, p) }); let __mbt_aa_2 = ["设计", "后端"]; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at preset_label_wbtest.mbt:12") } }
+  if !(collections::arr_map(all, fn(p) { preset_menu_label(all, p) }) == ["设计", "后端"]) { panic("assert_eq failed at preset_label_wbtest.mbt:12") }
 }
 
 ///|
@@ -23,5 +23,5 @@ test "two presets of one name on two stations each say their station's name; one
     label_row("c", "设计", "ws1/st1", "Willow"),
     label_row("d", "设计", "ws1/st1", "Willow"),
   ]
-  { let __mbt_aa_3 = collections::arr_map(all, fn(p) { preset_menu_label(all, p) }); let __mbt_aa_4 = ["still.fail · Willow", "still.fail · Maple", "设计", "设计"]; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at preset_label_wbtest.mbt:23") } }
+  if !(collections::arr_map(all, fn(p) { preset_menu_label(all, p) }) == ["still.fail · Willow", "still.fail · Maple", "设计", "设计"]) { panic("assert_eq failed at preset_label_wbtest.mbt:23") }
 }

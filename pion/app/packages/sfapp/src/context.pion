@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -31,7 +31,7 @@ struct ContextTile {
 ///|
 /// The card's entry for its context (canCompact, canClear) as its session `s` says it now, read in node `v`: none when
 /// nothing can be done to it; opened, the card closed (`close`) for it, a step further in from it.
-fn context_entry_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, s : () -> Option[mbt_compat::MbtJson], close : () -> Unit) -> () -> Option[ContextTile] {
+fn context_entry_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, s : () -> Option[codec::Json], close : () -> Unit) -> () -> Option[ContextTile] {
   let compacting = context_key("session.compact", r.station, key)
   let clearing = context_key("session.clear", r.station, key)
   let compact_failed = sfbase::failed_lately_node(v, compacting)
@@ -59,9 +59,9 @@ fn context_entry_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef,
 fn open_context(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
   sf::panel_nodes(sfbase::tr("web-pages.chat.context"), from=.Unanchored, fn(v, close) {
     let s = fn() { settings::field(sfbase::agent_json(src.topic("chat", sfbase::chat_params(r)).get().value, key), "session") }
-    let params = fn() -> mbt_compat::MbtJson { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("key", mbt_compat::MbtJson::String(key))])) }
+    let params = fn() -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))])) }
     let compacted = fn() {
-      let card = src.topic("agentCard", ({ let __mbt_pairs_56_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station)), ("key", mbt_compat::MbtJson::String(key))]; collections::ordered_map_from_array(__mbt_pairs_56_41) })).get().value
+      let card = src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value
       settings::text(settings::field(card, "context"), "compacted")
     }
     // (quiet, at the rows' words' start: none of them, and no press)

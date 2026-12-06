@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -64,7 +64,7 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
     }, loc="src/sfpages/about.mbt:58:5-60:7@stillfail")
     |> ignore
   }
-  let station = fn() { Some(match mbt_compat::mbt_json_parse(host.get()) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => mbt_compat::MbtJson::Null }) }
+  let station = fn() { Some(match codec::parse_json(host.get()) { Ok(x) => x, Err(_) => codec::Json::Null }) }
   // (what is said of what the pointer rests on, its station's row's: drawn over the page in its own node, station_node's)
   let tips = sf::TipLayer::new(fn() { Some(v) })
   // (its blocks: the version's; this machine's station's where there is one (its data); the statistics' where the
@@ -244,7 +244,7 @@ fn version_rows_node(g : view::View, core : settings::Core, active_token : () ->
 
 ///|
 /// Authoritative station address parsed from live `local_station` JSON (`""` if uninstalled, removed, rig, or absent).
-fn host_station_address(v : Option[mbt_compat::MbtJson]) -> String {
+fn host_station_address(v : Option[codec::Json]) -> String {
   let ws = settings::field(v, "workspace")
   let gone = settings::flag(v, "uninstalled") || settings::flag(ws, "removed") || settings::flag(ws, "rig")
   if !gone && settings::text(ws, "id") != "" && settings::text(ws, "station") != "" {
@@ -259,7 +259,7 @@ fn host_station_address(v : Option[mbt_compat::MbtJson]) -> String {
 fn live_local_station_address(managed : Bool) -> String {
   if managed {
     let said = hostapi::app_said("local_station")
-    let parsed = Some(match mbt_compat::mbt_json_parse(said) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => mbt_compat::MbtJson::Null })
+    let parsed = Some(match codec::parse_json(said) { Ok(v) => v, Err(_) => codec::Json::Null })
     host_station_address(parsed)
   } else {
     sfbase::this_machine()
@@ -275,7 +275,7 @@ fn live_local_station_address(managed : Bool) -> String {
 /// (`stationPart`'s `updates`, its `station`), and why an update asked here failed under it. Otherwise (in no workspace
 /// of this account's, away, its software not read yet) its version as its host says it, and while it is away, that its
 /// update is seen once it is up.
-fn about_station_node(g : view::View, core : settings::Core, managed : Bool, host : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, active_token : () -> Int) -> Unit {
+fn about_station_node(g : view::View, core : settings::Core, managed : Bool, host : () -> Option[codec::Json], tips : sf::TipLayer, active_token : () -> Int) -> Unit {
   // (its address in its workspace as it stands now from live host JSON, never the stale `this_machine()` cache)
   let cur_address = fn() {
     if managed {
@@ -295,19 +295,19 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
     }
   }
   // (its row in its workspace's stations)
-  let row = fn(address : String) -> Option[mbt_compat::MbtJson] {
+  let row = fn(address : String) -> Option[codec::Json] {
     guard here(address) is Some(h) else { return Option::None }
     match settings::stations_of(core, h).value {
-      Some(mbt_compat::MbtJson::Array(rows)) => collections::arr_iter(rows).find_first(fn(r) { settings::text(Some(r), "station") == address })
+      Some(codec::Json::Array(rows)) => collections::arr_iter(rows).find_first(fn(r) { settings::text(Some(r), "station") == address })
       _ => Option::None
     }
   }
   // (its own software, while it is up)
-  let own = fn(address : String) -> Option[mbt_compat::MbtJson] {
+  let own = fn(address : String) -> Option[codec::Json] {
     guard here(address) is Some(h) else { return Option::None }
     guard settings::flag(row(address), "online") else { return Option::None }
     match settings::station_part(core, h, address, "updates") {
-      Some(mbt_compat::MbtJson::Array(updates)) => collections::arr_iter(updates).find_first(fn(u) { settings::text(Some(u), "id") == "station" })
+      Some(codec::Json::Array(updates)) => collections::arr_iter(updates).find_first(fn(u) { settings::text(Some(u), "id") == "station" })
       _ => Option::None
     }
   }
@@ -324,7 +324,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
   }, fn(r, k) {
     let (address, up, is_mgr) = k
     if up {
-      let guarded_core : settings::Core = { let __mbt_su_b_1 : settings::Core = core; settings::Core::{ topic: __mbt_su_b_1.topic, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
+      let guarded_core : settings::Core = settings::Core::{ ..core, call: fn(name, params, done) {
         // Re-verify live role, synchronous host station address, online state, and page liveness at invocation time
         // (guards against role downgrade, host station change within the 3s poll window, and stale park/wake clicks).
         let allowed = active_token() > 0 &&
@@ -334,7 +334,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
         if allowed {
           (core.call)(name, params, done)
         }
-      }, push: __mbt_su_b_1.push, pop: __mbt_su_b_1.pop, in_place: __mbt_su_b_1.in_place, home: __mbt_su_b_1.home, open_chat: __mbt_su_b_1.open_chat, open_drive: __mbt_su_b_1.open_drive, open_folder: __mbt_su_b_1.open_folder, sign_in: __mbt_su_b_1.sign_in, say: __mbt_su_b_1.say, picture: __mbt_su_b_1.picture, notify_ask: __mbt_su_b_1.notify_ask, push_sync: __mbt_su_b_1.push_sync, under: __mbt_su_b_1.under, version_now: __mbt_su_b_1.version_now, version_tap: __mbt_su_b_1.version_tap, version_check: __mbt_su_b_1.version_check, update_auto_on: __mbt_su_b_1.update_auto_on, local_install: __mbt_su_b_1.local_install, open_link: __mbt_su_b_1.open_link, vault_oauth: __mbt_su_b_1.vault_oauth, open_screen: __mbt_su_b_1.open_screen, pick_picture: __mbt_su_b_1.pick_picture, bars: __mbt_su_b_1.bars, set_bars: __mbt_su_b_1.set_bars, reporting: __mbt_su_b_1.reporting, set_reporting: __mbt_su_b_1.set_reporting, share_card: __mbt_su_b_1.share_card, face_preview: __mbt_su_b_1.face_preview, face_here: __mbt_su_b_1.face_here, face_failed: __mbt_su_b_1.face_failed, own_code_face: __mbt_su_b_1.own_code_face, now: __mbt_su_b_1.now, read_only: __mbt_su_b_1.read_only, devices_on: __mbt_su_b_1.devices_on, move_on: __mbt_su_b_1.move_on, workspaces_on: __mbt_su_b_1.workspaces_on, terminals_on: __mbt_su_b_1.terminals_on } }
+      } }
       software_row_node(r, guarded_core, address, fn() { own(address) }, is_mgr, fn() {
         settings::is_doing(core, ["software.updateAll"], [("station", address)]) ||
         settings::is_doing(core, ["software.update"], [("station", address), ("id", "station")])

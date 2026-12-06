@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -38,7 +38,7 @@ struct Publishing {
   of : signals::Signal[Option[(sfbase::ChatRef, Double)]]
   opened : signals::Signal[Int]
   read : signals::Signal[Int]
-  preview : signals::Signal[Option[mbt_compat::MbtJson]]
+  preview : signals::Signal[Option[codec::Json]]
   error : signals::Signal[String]
   off : sf::LiveMap[String, Bool]
   busy : signals::Signal[Bool]
@@ -102,14 +102,14 @@ pub fn publish_reset() -> Unit {
 /// message's seq: its menu's 多选, 2026-11-06 用户「分享这一轮改成多选，默认选中右键的那一行，可以勾选其它行，然后复制成图片」)
 /// the whole chat still, that message alone ticked and brought into sight, the others to tick.
 pub fn open_publish(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, picked? : Option[Double]) -> Unit {
-  let picked = match picked { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let picked = match picked { Some(x) => x, None => Option::None }
 
   publish_reset()
   publishing.of.set(Some((r, thread)))
   publishing.opened.set(publishing.opened.untracked() + 1)
   publishing.picked = picked
-  let asked : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
-  (src.call)("chat.publishPreview", mbt_compat::MbtJson::Object(asked), fn(res) {
+  let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None))])
+  (src.call)("chat.publishPreview", codec::Json::Object(asked), fn(res) {
     match publishing.of.untracked() {
       Some((o, th)) if o.station == r.station && th == thread =>
       match res {
@@ -131,7 +131,7 @@ pub fn open_publish(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, 
 ///|
 /// The message 多选 was opened from (publishing.picked) the only one of preview `p`'s ticked; all of them when it is
 /// not among them.
-fn publish_pick_only(p : Option[mbt_compat::MbtJson]) -> Unit {
+fn publish_pick_only(p : Option[codec::Json]) -> Unit {
   guard publishing.picked is Some(seq) else { return }
   let seqs = collections::arr_map(settings::items(p, "list"), fn(j) { settings::number(Some(j), "seq") })
   if !seqs.contains(seq) {
@@ -161,7 +161,7 @@ pub fn publish_open() -> Bool {
 
 ///|
 /// Chat `r`'s `thread` being shared, `preview` read (a screen's fixture).
-pub fn publish_set(r : sfbase::ChatRef, thread : Double, preview : mbt_compat::MbtJson) -> Unit {
+pub fn publish_set(r : sfbase::ChatRef, thread : Double, preview : codec::Json) -> Unit {
   publish_reset()
   publishing.of.set(Some((r, thread)))
   publishing.opened.set(publishing.opened.untracked() + 1)
@@ -195,7 +195,7 @@ pub fn publish_message_left_out(seq : Double) -> Bool {
 
 ///|
 /// How many of the preview's messages go in the picture (none ticked: nothing to take).
-fn publish_kept(p : Option[mbt_compat::MbtJson]) -> Int {
+fn publish_kept(p : Option[codec::Json]) -> Int {
   collections::arr_filter(settings::items(p, "list"), fn(j) { !publishing.off.contains(message_k(settings::number(Some(j), "seq"))) }).length()
 }
 
@@ -207,7 +207,7 @@ fn publish_kept(p : Option[mbt_compat::MbtJson]) -> Int {
 /// Its picture asked for (`copy`: copied, a phone's 复制图片; else as @sf.picture_out_way says), at that cause: the pages
 /// of HTML in it grabbed first (publish_walk_on), then taken.
 fn publish_go(copy? : Bool) -> Unit {
-  let copy = match copy { Some(__mbt_v) => __mbt_v, None => false }
+  let copy = match copy { Some(v) => v, None => false }
 
   if publishing.busy.untracked() {
     return
@@ -285,7 +285,7 @@ fn publish_walk_on(n : view::View, w : PublishWalk) -> Unit {
     return
   }
   let (k, rk) = publishing.todo[w.at]
-  let next = fn() { publishing.walk.set(Some({ let __mbt_su_b_1 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_1.walks, at: w.at + 1, step: 0, back: __mbt_su_b_1.back } })) }
+  let next = fn() { publishing.walk.set(Some(PublishWalk::{ ..w, at: w.at + 1, step: 0 })) }
   let step = fn(s : Int) { publishing.walk.set(Some(PublishWalk::{ ..w, step: s })) }
   match (w.step, collections::ordered_map_get_mapkey(publishing.viz_at, k)) {
     // (not mounted on the page yet: bring its message row into sight, or skip if loading failed)
@@ -439,7 +439,7 @@ fn publish_view(r : sfbase::ChatRef) -> sfbase::ChatView {
   signals::untracked(fn() {
     match collections::opt_bind(publishing_src.v, fn(src) { sfbase::view_of_chat(src, r).0 }) {
       Some(v) => v
-      None => sfbase::chat_view_made(mbt_compat::MbtJson::Null)
+      None => sfbase::chat_view_made(codec::Json::Null)
     }
   })
 }
@@ -512,7 +512,7 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
           (timeout.v)()
           timeout.v = n.at_moment(n.cause_at() + publish_viz_wait_ms, fn() {
             if publishing.walk.untracked() == Some(w) {
-              publishing.walk.set(Some({ let __mbt_su_b_2 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_2.walks, at: w.at + 1, step: 0, back: __mbt_su_b_2.back } }))
+              publishing.walk.set(Some(PublishWalk::{ ..w, at: w.at + 1, step: 0 }))
             }
           }, loc="src/sfpages/publish.mbt:543:25-547:13@stillfail")
         }
@@ -758,7 +758,7 @@ fn publish_row_key(i : Int, seq : Double) -> String {
 
 ///|
 /// How much was hidden in each of preview `p`'s messages, by its seq (the preview's `messages`, by their n).
-fn publish_hidden(p : Option[mbt_compat::MbtJson]) -> collections::OrderedMap[Double, String] {
+fn publish_hidden(p : Option[codec::Json]) -> collections::OrderedMap[Double, String] {
   let hidden : collections::OrderedMap[Double, String] = collections::ordered_map_new()
   for m in settings::items(p, "messages") {
     match settings::text(Some(m), "hiddenText") {
@@ -943,7 +943,7 @@ fn publish_said_node(parent : view::View, src : sfbase::Source, here : MessageNo
 /// name over its messages as the chat's list draws them (2026-10-26 用户, of a picture that drew them apart:「渲染跟消息列表
 /// 完全不一样」), only those ticked, only their attachments ticked (picture_message), their times dates (how long ago it was
 /// is not so for long), still.fail's mark and name at its foot; no box to tick, no note of what was hidden.
-fn publish_picture_node(paper : view::View, here : MessageNodeHere, p : Option[mbt_compat::MbtJson]) -> Unit {
+fn publish_picture_node(paper : view::View, here : MessageNodeHere, p : Option[codec::Json]) -> Unit {
   guard publishing_src.v is Some(src) else { return }
   let column = fn() { publish_page_w }
   paper.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/publish.mbt:1027:3-1027:46@stillfail") |> ignore
@@ -980,7 +980,7 @@ fn picture_message(m : sfbase::Message, taking : Bool) -> sfbase::Message {
     return m
   }
   let kept = collections::arr_filter(m.attachments, fn(a) { !publishing.off.contains(file_k(m.seq, a)) })
-  { let __mbt_su_b_3 = m; let __mbt_su_f_4 : Array[sfbase::Attachment] = kept; let __mbt_su_f_5 : Array[String] = collections::arr_filter(m.placed, fn(n) { collections::arr_iter(kept).any(fn(a) { a.name == n }) }); let __mbt_su_f_6 : Option[sfbase::Stamp] = collections::opt_map(m.time, fn(s) { sfbase::Stamp::{ ..s, ago: s.full } }); sfbase::Message::{ ..__mbt_su_b_3, attachments: __mbt_su_f_4, placed: __mbt_su_f_5, time: __mbt_su_f_6 } }
+  sfbase::Message::{ ..m, attachments: kept, placed: collections::arr_filter(m.placed, fn(n) { collections::arr_iter(kept).any(fn(a) { a.name == n }) }), time: collections::opt_map(m.time, fn(s) { sfbase::Stamp::{ ..s, ago: s.full } }) }
 }
 
 ///|
@@ -1120,7 +1120,7 @@ fn publish_viz_live(parent : view::View, r : sfbase::ChatRef, k : String, a : sf
           Some(widget) =>
           ticked(p, fn(b) {
             sf::style_node(b, fn() { sfbase::viz_file_box }, loc="src/sfpages/publish.mbt:1220:17-1220:65@stillfail")
-            sfbase::viz_mbui_node(b, place, widget, fn() { state.unwrap_or(mbt_compat::MbtJson::Null) }, hears)
+            sfbase::viz_mbui_node(b, place, widget, fn() { state.unwrap_or(codec::Json::Null) }, hears)
           })
           Option::None if sfbase::is_mbui_viz(a.name) || taking => {
             publishing.viz_failed.set(k, true)
