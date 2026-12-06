@@ -248,8 +248,8 @@ pub struct Mesh {
   // on-demand places, their holds and idle timers (`lease.pion`), and whether the program is in the background
   leases : Map[String, Lease]
   mut background : Bool
-  // what each link tells as its streams move (`Link.streamed`), emptied as it closes
-  streamed : Array[Option[(Link) -> Unit]]
+  // Shared by the links. Empty it during close to break the reference cycle.
+  owner : Array[Option[Mesh]]
 }
 
 pub fn Mesh::make_k(
@@ -434,9 +434,9 @@ pub fn Mesh::make_k(
                     hot: Hot::new(),
                     leases: Map::new(),
                     background: false,
-                    streamed: [None],
+                    owner: [None],
                   }
-                  made.streamed[0] = Some(fn(l : Link) -> Unit { made.streams_moved(l) })
+                  made.owner[0] = Some(made)
                   k(effect::Exit::Succeeded(made))
                 }
               }
@@ -1233,7 +1233,7 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.count_open()
   self.keep_days()
   self.closed = true
-  self.streamed[0] = None
+  self.owner[0] = None
   let lks = self.links.keys()
   let openings : Array[Opening] = []
   for i in 0..<lks.length() {

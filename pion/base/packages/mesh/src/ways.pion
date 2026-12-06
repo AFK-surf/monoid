@@ -534,8 +534,9 @@ fn Mesh::now_on(self : Mesh, place : Place, link : Link) -> Unit {
   self.steer_if(place)
 }
 
-fn Mesh::adopt_way(self : Mesh, place : Place, link : Link) -> Unit {
-  if self.closed || !self.links.contains(place.map_key()) || self.way_off(place, link) {
+fn Mesh::adopt_way(self : Mesh, place : Place, link : Link, releases : Int) -> Unit {
+  if self.closed || self.releases(place.peer, link_scope=place.link_scope) != releases ||
+  !self.links.contains(place.map_key()) || self.way_off(place, link) {
     link.close()
     self.release_pinned()
     return
@@ -985,7 +986,7 @@ fn Mesh::retire(self : Mesh, place : Place, way : Way) -> Unit {
             }
           }
           self.retiring = rkept
-          if !self.is_current(link) {
+          if !link.released_idle && !self.is_current(link) {
             self.count(place.peer, link)
             link.close()
           }
@@ -1057,6 +1058,7 @@ fn Mesh::each_adopted_k(
     k(effect::Exit::Succeeded(()))
     return
   }
+  let releases = self.releases(place.peer, link_scope=place.link_scope)
   let left = [tries.length()]
   let done : effect::Deferred[Unit] = effect::Deferred::new()
   for i in 0..<tries.length() {
@@ -1064,7 +1066,7 @@ fn Mesh::each_adopted_k(
     let _ = self.fibers.fork_named("mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       dial(fn(ex : effect::Exit[Link]) -> Unit {
         match ex {
-          effect::Exit::Succeeded(link) => self.adopt_way(place, link)
+          effect::Exit::Succeeded(link) => self.adopt_way(place, link, releases)
           _ => ()
         }
         left[0] -= 1

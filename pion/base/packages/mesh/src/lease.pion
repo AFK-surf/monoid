@@ -288,32 +288,42 @@ pub fn Mesh::release(self : Mesh, peer : String, link_scope : String = "") -> Bo
   lease.stop_timer()
   lease.idle_since = -1L
   self.links.remove(pk)
-  self.count(place.peer, link)
-  link.released_idle = true
-  link.close(reason="idle")
+  lease.standby = true
+  lease.releases += 1
+  self.close_idle_way(link)
   match self.ways_of.get(pk) {
     Some(ws) => {
       for i in 0..<ws.all.length() {
         if ws.all[i].link.uid != link.uid {
-          let other = ws.all[i].link
-          self.count(place.peer, other)
-          other.released_idle = true
-          other.close(reason="idle")
+          self.close_idle_way(ws.all[i].link)
         }
       }
       ws.all.clear()
     }
     None => ()
   }
+  let retiring : Array[Link] = []
+  for other in self.retiring {
+    if other.peer == peer && other.link_scope == link_scope {
+      self.close_idle_way(other)
+    } else {
+      retiring.push(other)
+    }
+  }
+  self.retiring = retiring
   self.linked_end(link)
   self.end_race(place)
   self.relax_station(place.peer)
   self.release_pinned()
   self.keep_days()
-  lease.standby = true
-  lease.releases += 1
   self.record("released", fn() -> String { peer_tag(place) + " idle" })
   self.changed()
   self.eased()
   true
+}
+
+fn Mesh::close_idle_way(self : Mesh, link : Link) -> Unit {
+  self.count(link.peer, link)
+  link.released_idle = true
+  link.close(reason="idle")
 }

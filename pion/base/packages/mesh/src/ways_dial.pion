@@ -434,6 +434,7 @@ fn Mesh::dial_all_k(
     return
   }
   let won : effect::Deferred[Link] = effect::Deferred::new()
+  let releases = self.releases(place.peer, link_scope=place.link_scope)
   let st = DialAllState::{ winner: None, taken: false, left: attempts.length(), main_failure: None }
   for i in 0..<attempts.length() {
     let (is_main, dial) = attempts[i]
@@ -443,7 +444,7 @@ fn Mesh::dial_all_k(
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
           effect::Exit::Succeeded(link) => {
             if st.taken || st.winner.is_some() {
-              self.adopt_way(place, link)
+              self.adopt_way(place, link, releases)
             } else {
               st.winner = Some(link)
               let _ = won.succeed(link)
@@ -478,7 +479,7 @@ fn Mesh::dial_all_k(
         if !st.taken {
           st.taken = true
           match st.winner {
-            Some(link) => self.adopt_way(place, link)
+            Some(link) => self.adopt_way(place, link, releases)
             None => ()
           }
         }

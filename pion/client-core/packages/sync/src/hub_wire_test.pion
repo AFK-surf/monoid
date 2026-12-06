@@ -1196,15 +1196,32 @@ test "hub wire sleeping lifecycle, single flight wake, and viewer refusal" {
     "a passive read leaves a failed wake asleep")
   h.request("POST", "/threads/1/messages", out)
   h.request("POST", "/threads/1/messages", out)
+  let stream : Array[effect::Exit[Unit]] = []
+  let _ = h.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (h.station.streams().read_k)("GET", "/preview/80/page", [(WAKE_HEADER, "1")], Bytes::new(0),
+      fn(_, _) { panic("wake refusal cannot expose response headers") },
+      fn(_) { panic("wake refusal cannot expose a response body") },
+      fn(ex) { stream.push(ex); done(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
   hub_must(h.text.length() == 4 && h.sent.length() == 0, "one wake and no OPEN yet")
   let first = h.text[3]
   hub_must(j_str(first, "type") == "client.wake" && j_str(first, "workspace") == "a" && j_str(first, "station") == "station", "valid wake request")
   let id = j_str(first, "id")
   h.control("{\"type\":\"client.wake.err\",\"id\":\"" + id + "\",\"code\":\"forbidden\",\"error\":\"viewer\"}")
-  hub_must(hub_test_status(out, 4) == 403 && hub_test_status(out, 5) == 403 && h.fallback.length() == 0, "both callers get the actionable refusal")
-  match out[4] {
-    effect::Exit::Succeeded(reply) => hub_must(bytes_to_str(reply.body).contains("member with write access"), "refusal gives the next step")
-    _ => panic("forbidden reply missing")
+  hub_must(out.length() == 6 && stream.length() == 1 && h.fallback.length() == 0 && h.sent.length() == 0,
+    "both transports finish without opening a route")
+  for got in [out[4], out[5]] {
+    match got {
+      effect::Exit::Failed(e) => hub_must(mesh::code_of(e) == "forbidden" && mesh::said(e).contains("member with write access"),
+        "HTTP wake fails with an actionable forbidden error")
+      _ => panic("HTTP wake must fail with forbidden")
+    }
+  }
+  match stream[0] {
+    effect::Exit::Failed(e) => hub_must(mesh::code_of(e) == "forbidden" && mesh::said(e).contains("member with write access"),
+      "stream wake fails with an actionable forbidden error")
+    _ => panic("stream wake must fail with forbidden")
   }
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\",\"mode\":\"serverless\"}")
   let passive : Array[effect::Exit[HttpReply]] = []

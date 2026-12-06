@@ -220,6 +220,11 @@ test "vault preregistration reuses a persisted PUT, renews after 14 days, and dr
   next_st.routes.set("PUT /lock/device-keys", (409, "{\"code\":\"prereg_revoked\"}"))
   tf_keys(next_st, [], "")
   next_rt.advance((PREREG_RENEW_SECS * 1000L).to_int())
+  let current : Array[Option[Map[String, Bool]]] = []
+  restarted.core.prereg_fresh_k(restarted.core.personal_fence(), fn(records) { current.push(records) })
+  restarted.pump()
+  vt_must(current.length() == 1 && (match current[0] { Some(records) => !records.contains(address); None => false }),
+    "the expired station is absent from current pre-registrations")
   restarted.core.prereg_serves(LW_WS, LW_ST, true)
   restarted.pump()
   vt_must(next_st.count("PUT /lock/device-keys") == 1 && host.storage.get(key).is_none(), "the revoked renewal clears its receipt")
@@ -237,19 +242,23 @@ test "vault preregistration cannot persist a late PUT after sign-out" {
   let (rt, st) = tb_station()
   let host = VtHost::new()
   let device = tb_world("prereg-signout", rt, st, host, PlHost::new(lw_seed(852)))
-  st.hold_request = Some("PUT /lock/device-keys")
+  st.keep_device_registration = true
+  st.hold_before_request = Some("PUT /lock/device-keys")
   device.shown()
   device.core.prereg_serves(LW_WS, LW_ST, true)
   device.pump()
-  vt_must(st.held.length() == 1, "registration PUT is in flight")
+  vt_must(st.held.length() == 1 && st.device_registration.is_none(), "registration PUT is held before station application")
 
   let signed_out = [false]
   device.core.prereg_withdraw_k("u-alice", fn() -> Unit { signed_out[0] = true })
   device.pump()
-  vt_must(signed_out[0] && st.count("DELETE /lock/device-keys") == 1, "sign-out withdraws the in-flight registration")
-  st.hold_request = None
+  vt_must(!signed_out[0] && st.count("DELETE /lock/device-keys") == 0, "withdrawal waits for the admitted PUT before sending DELETE")
+  st.hold_before_request = None
   vr_release(rt, st.held)
   device.pump()
-  vt_must(host.storage.get(prereg_sent_key("u-alice")).is_none(), "the late PUT response leaves no receipt")
+  vt_must(signed_out[0] && st.count("DELETE /lock/device-keys") == 1 && st.device_registration.is_none(),
+    "the station has no registration after sign-out")
+  vt_must(host.storage.get(prereg_sent_key("u-alice")).is_none() && device.core.lock_writes.personal.prereg.is_none(),
+    "the late PUT leaves no receipt or registration locally")
   device.core.stop()
 }

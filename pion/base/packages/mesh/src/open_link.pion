@@ -311,7 +311,7 @@ fn Mesh::open_in_k(
                                     opened_at: began,
                                     endpoint: endpoint,
                                     streams: 0,
-                                    streamed: self.streamed,
+                                    owner: self.owner,
                                   }
                                   rk(effect::Exit::Succeeded(link))
                                 }

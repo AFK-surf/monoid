@@ -336,6 +336,7 @@ fn Mesh::dial_hedged_k(
   let gen = self.woke.gen
   let network_gen = self.network_generation
   let ready : effect::Deferred[Unit] = effect::Deferred::new()
+  let releases = self.releases(place.peer, link_scope=place.link_scope)
   let st = WakeHedge::{ main_done: false, settled: false, cancelled: false, fibers: [] }
   let won : effect::Deferred[Link] = effect::Deferred::new()
   let abort : effect::Deferred[Unit] = effect::Deferred::new()
@@ -347,7 +348,7 @@ fn Mesh::dial_hedged_k(
       st.settled = true
       let _ = abort.succeed(())
     } else {
-      self.adopt_way(place, link)
+      self.adopt_way(place, link, releases)
     }
   }
   let main = self.fibers.fork_named("mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
