@@ -1,10 +1,10 @@
 // A station's connection diagnostics (the `stationDiag` topic), as `client/core-ts/src/views/views.ts` `#stationDiag`
 // makes them (`views::project_station_diag`), of what this core knows: its event stream's state as the runtime drains
 // it (`note_station_link`: up, being opened, waiting to open again after so many misses and until when, or not let in
-// under this authorization yet) and the station as its workspace's view lists it. The mesh's own record of reaching it
-// (relays, addresses, dials) is not kept here, so no route and no address is said and the relays are one node.
+// under this authorization yet), the station as its workspace's view lists it, and the attached mesh's dial history.
 
 import "base_codec"
+import "mesh"
 import "i18n"
 import "protocol"
 import "sql"
@@ -243,5 +243,26 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     lang: self.lang,
     relay_name: fn(_h : String) -> Option[String] { None },
   }
-  Some(protocol::CoreEvent::Value(id, views::project_station_diag(input), None))
+  let with_routes = views::StationDiagInput::{ ..input, peer_diag: self.station_peer_diag(st) }
+  Some(protocol::CoreEvent::Value(id, views::project_station_diag(with_routes), None))
+}
+
+pub fn ClientCore::set_station_diag_reader(self : ClientCore, st : String, read : () -> Option[mesh::PeerDiag]) -> Unit {
+  self.station_cards.diag_readers.set(st, read)
+}
+
+fn ClientCore::station_peer_diag(self : ClientCore, st : String) -> Option[views::PeerDiag] {
+  let get = match self.station_cards.diag_readers.get(st) {
+    Some(read) => read
+    None => return None
+  }
+  let got = match get() {
+    Some(diag) => diag
+    None => return None
+  }
+  let attempts : Array[views::DiagAttempt] = []
+  for a in got.attempts {
+    attempts.push(views::DiagAttempt::{ via: a.via, outcome: a.outcome, stage: a.stage, total_ms: a.total_ms, error: a.error })
+  }
+  Some(views::PeerDiag::{ relays: got.relays, lan: got.lan, tailnet: got.tailnet, attempts })
 }

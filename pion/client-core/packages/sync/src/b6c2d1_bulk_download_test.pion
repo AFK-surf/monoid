@@ -1,0 +1,232 @@
+import "effect"
+
+fn striped_core(rt : effect::Runtime, lanes : Array[Int]) -> (ClientCore, SxStation, KeptSim) {
+  let station = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, station, kept)
+  let reads = SxStation::new()
+  core.attach_station_transport(DL_ST, station.transport(), workspace=OPS_WS, streams=Some(StationStreams::{
+    ..reads.streams(), bulk_lanes: fn() -> Int { lanes[0] },
+    read_k: fn(_method : String, path : String, headers : Array[(String, String)], _body : Bytes,
+      head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let answer : effect::Deferred[Unit] = effect::Deferred::new()
+      reads.reads.push(SxRead::{ path, headers, on_head: head, on_piece: piece, k: fn(out : effect::Exit[Unit]) -> Unit {
+        match out { effect::Exit::Succeeded(_) => { let _ = answer.succeed(()); () }; effect::Exit::Failed(e) => { let _ = answer.fail(e); () }; effect::Exit::Interrupted => () }
+      } })
+      answer.wait_k(k)
+    },
+  }))
+  (core, reads, kept)
+}
+
+fn stripe_part(read : SxRead, total : Int64, at : Int64, length : Int64, drive : Bool = false, end : Bool = true) -> Unit {
+  let headers = [("content-type", "application/octet-stream"), ("stillfail-total", total.to_string())]
+  if drive {
+    headers.push(("stillfail-mtime", "77"))
+  }
+  (read.on_head)(200, headers)
+  (read.on_piece)(dl_bytes(at, length))
+  if end {
+    (read.k)(effect::Exit::Succeeded(()))
+  }
+}
+
+fn expect_stripe(read : SxRead, at : Int64, length : Int64, lane : Option[String]) -> Unit {
+  dl_must(read.path.ends_with("offset=" + at.to_string() + "&length=" + length.to_string()), "range " + read.path)
+  dl_must(header_said(read.headers, BULK_LANE_HEADER) == lane, "lane for " + read.path)
+  dl_must(header_said(read.headers, BULK_HEADER) == Some("1"), "range uses bulk transport")
+}
+
+fn verify_striped_file(rt : effect::Runtime, core : ClientCore, id : String, size : Int64) -> Unit {
+  dl_must(dl_list(core, 80).contains("\"state\":\"ready\""), "download ready")
+  let p = dl_id_param(id)
+  dl_must(dl_call(core, 81, "download.take", p).contains("\"taken\":true"), "download can be taken")
+  let mut at = 0L
+  while at < size {
+    let length = if size - at < DL_PART { size - at } else { DL_PART }
+    let part = p.slice(0, p.length() - 1) + ",\"offset\":" + at.to_string() + ",\"length\":" + length.to_string() + "}"
+    let _ = dl_call(core, 82, "download.read", part)
+    let _ = rt.run_ready()
+    let (_, got) = dl_answer(core, 82)
+    dl_must(dl_same(got.unwrap_or(Bytes::new(0)), dl_bytes(at, length)), "bytes retained at " + at.to_string())
+    at += length
+  }
+}
+
+fn striped_download(drive : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, wire, _) = striped_core(rt, [2])
+  let size = 3L * DL_PART
+  let id = if drive { DL_DRIVE_ID } else { chat_kept_id(DL_ST, "k1", "striped.bin") }
+  if drive {
+    let _ = dl_start_drive(core, 1, size, 77L)
+  } else {
+    let _ = dl_call(core, 1, "download.start", b6e2a_chat_download("striped.bin", size))
+  }
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 2, "two parts before either answer")
+  expect_stripe(wire.reads[0], 0L, DL_PART, Some("0"))
+  expect_stripe(wire.reads[1], DL_PART, DL_PART, Some("1"))
+  stripe_part(wire.reads[1], size, DL_PART, DL_PART, drive=drive)
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 2, "the next group waits for the remaining part")
+  stripe_part(wire.reads[0], size, 0L, DL_PART, drive=drive)
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 3, "one remaining part")
+  expect_stripe(wire.reads[2], 2L * DL_PART, DL_PART, Some("2"))
+  stripe_part(wire.reads[2], size, 2L * DL_PART, DL_PART, drive=drive)
+  let _ = rt.run_ready()
+  verify_striped_file(rt, core, id, size)
+  dl_must(wire.reads.length() == 3, "all ranges read once")
+}
+
+test "bulk download: chat parts in flight on two lanes" { striped_download(false) }
+test "bulk download: drive parts in flight on two lanes" { striped_download(true) }
+
+test "bulk download: cancellation keeps both prefixes and resumes only missing bytes" {
+  let rt = effect::Runtime::new()
+  let (core, wire, kept) = striped_core(rt, [2])
+  let size = 3L * DL_PART
+  let prefix = 65536L
+  let params = b6e2a_chat_download("cancel.bin", size)
+  let id = chat_kept_id(DL_ST, "k1", "cancel.bin")
+  let _ = dl_call(core, 1, "download.start", params)
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 2, "both reads in flight")
+  stripe_part(wire.reads[0], size, 0L, prefix, end=false)
+  stripe_part(wire.reads[1], size, DL_PART, prefix, end=false)
+  let _ = dl_call(core, 2, "download.cancel", dl_id_param(id))
+  let _ = rt.run_ready()
+  dl_must(kept.kept_bytes(id) == 2L * prefix, "both cancelled prefixes stored")
+  let _ = dl_call(core, 3, "download.start", params)
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 4, "two gaps start together on resume")
+  expect_stripe(wire.reads[2], prefix, DL_PART - prefix, Some("0"))
+  expect_stripe(wire.reads[3], DL_PART + prefix, DL_PART, Some("1"))
+  stripe_part(wire.reads[2], size, prefix, DL_PART - prefix)
+  stripe_part(wire.reads[3], size, DL_PART + prefix, DL_PART)
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 5, "one final gap")
+  expect_stripe(wire.reads[4], 2L * DL_PART + prefix, DL_PART - prefix, Some("2"))
+  stripe_part(wire.reads[4], size, 2L * DL_PART + prefix, DL_PART - prefix)
+  let _ = rt.run_ready()
+  verify_striped_file(rt, core, id, size)
+}
+
+test "bulk download: an open download starts using newly proven lanes" {
+  let rt = effect::Runtime::new()
+  let lanes = [1]
+  let (core, wire, _) = striped_core(rt, lanes)
+  let size = 3L * DL_PART
+  let _ = dl_call(core, 1, "download.start", b6e2a_chat_download("growing.bin", size))
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 1, "starts on one link")
+  expect_stripe(wire.reads[0], 0L, DL_PART, None)
+  lanes[0] = 2
+  stripe_part(wire.reads[0], size, 0L, DL_PART)
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 3, "two lanes before either remaining part answers")
+  expect_stripe(wire.reads[1], DL_PART, DL_PART, Some("0"))
+  expect_stripe(wire.reads[2], 2L * DL_PART, DL_PART, Some("1"))
+  stripe_part(wire.reads[1], size, DL_PART, DL_PART)
+  stripe_part(wire.reads[2], size, 2L * DL_PART, DL_PART)
+  let _ = rt.run_ready()
+  verify_striped_file(rt, core, chat_kept_id(DL_ST, "k1", "growing.bin"), size)
+}
+
+fn foreground_part(core : ClientCore, call_id : Int, at : Int64, length : Int64, mode : String = "") -> Unit {
+  let _ = dl_call(core, call_id, "station.file.part", "{\"station\":\"" + DL_ST +
+    "\",\"key\":\"k1\",\"name\":\"fg.bin\",\"offset\":" + at.to_string() + ",\"length\":" + length.to_string() + mode + "}")
+}
+
+test "bulk download: large concurrent foreground parts get distinct lanes and small parts skip them" {
+  let rt = effect::Runtime::new()
+  let (core, wire, _) = striped_core(rt, [2])
+  let n = 262144L
+  foreground_part(core, 1, 0L, n)
+  foreground_part(core, 2, n, n)
+  foreground_part(core, 3, 2L * n, 1L)
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 3, "all three requests are open")
+  expect_stripe(wire.reads[0], 0L, n, Some("0"))
+  expect_stripe(wire.reads[1], n, n, Some("1"))
+  expect_stripe(wire.reads[2], 2L * n, 1L, None)
+  for i in 0..<3 {
+    let length = if i < 2 { n } else { 1L }
+    stripe_part(wire.reads[i], 3L * n, i.to_int64() * n, length)
+    let _ = rt.run_ready()
+    let (answer, _) = dl_answer(core, i + 1)
+    dl_must(answer.contains("\"ok\""), "foreground read completes: " + answer)
+  }
+}
+
+test "bulk download: lanes reset for sequential parts and switch on a streamed head timeout" {
+  let rt = effect::Runtime::new()
+  let (core, wire, _) = striped_core(rt, [2])
+  let n = 524288L
+  let size = 4L * n
+  for i in 0..<2 {
+    let at = i.to_int64() * n
+    foreground_part(core, i + 1, at, n)
+    let _ = rt.run_ready()
+    expect_stripe(wire.reads[i], at, n, Some("0"))
+    stripe_part(wire.reads[i], size, at, n)
+    let _ = rt.run_ready()
+  }
+  let streamed = ",\"keep\":true,\"stream\":true,\"size\":" + size.to_string()
+  foreground_part(core, 3, 2L * n, n, mode=streamed)
+  let _ = rt.run_ready()
+  expect_stripe(wire.reads[2], 2L * n, n, None)
+  rq_step(rt, BODY_IDLE_MS + 1)
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 4, "a head timeout started another request")
+  expect_stripe(wire.reads[3], 2L * n, n, Some("1"))
+  stripe_part(wire.reads[3], size, 2L * n, n)
+  let _ = rt.run_ready()
+  let (answer, _) = dl_answer(core, 3)
+  dl_must(answer.contains("\"ok\""), "retried stream answers successfully")
+}
+
+test "bulk fill: a wanted file's parts go out on separate proven lanes" {
+  let rt = effect::Runtime::new()
+  let (core, wire, kept) = striped_core(rt, [2])
+  core.downloads_resume()
+  let size = 2L * DL_PART
+  let id = chat_kept_id(DL_ST, "k2", "filled.bin")
+  let _ = dl_call(core, 1, "fill.want", "{\"station\":\"" + DL_ST + "\",\"key\":\"k2\",\"name\":\"filled.bin\",\"size\":" + size.to_string() + "}")
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 2, "two fill reads start together: " + wire.reads.length().to_string())
+  expect_stripe(wire.reads[0], 0L, DL_PART, Some("0"))
+  expect_stripe(wire.reads[1], DL_PART, DL_PART, Some("1"))
+  stripe_part(wire.reads[1], size, DL_PART, DL_PART)
+  stripe_part(wire.reads[0], size, 0L, DL_PART)
+  let _ = rt.run_ready()
+  dl_must(kept.kept_bytes(id) == size && kept.wanted.get(id).is_none(), "both parts kept exactly once")
+}
+
+test "bulk download: a version change waits for an older lane's storage write" {
+  let rt = effect::Runtime::new()
+  let (core, wire, kept) = striped_core(rt, [2])
+  let size = 2L * DL_PART
+  let id = chat_kept_id(DL_ST, "k1", "changed.bin")
+  let _ = dl_call(core, 1, "download.start", b6e2a_chat_download("changed.bin", size))
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 2, "old requests on two lanes")
+  kept.hold_sets = true
+  stripe_part(wire.reads[0], size, 0L, DL_PART)
+  let _ = rt.run_ready()
+  let changed = size + DL_PART
+  stripe_part(wire.reads[1], changed, DL_PART, DL_PART)
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 2, "new size waits for the older storage write")
+  kept.hold_sets = false
+  kept.release_sets()
+  let _ = rt.run_ready()
+  dl_must(wire.reads.length() == 4, "only missing ranges of the new length are requested")
+  expect_stripe(wire.reads[2], 0L, DL_PART, Some("2"))
+  expect_stripe(wire.reads[3], 2L * DL_PART, DL_PART, Some("3"))
+  stripe_part(wire.reads[2], changed, 0L, DL_PART)
+  stripe_part(wire.reads[3], changed, 2L * DL_PART, DL_PART)
+  let _ = rt.run_ready()
+  verify_striped_file(rt, core, id, changed)
+}

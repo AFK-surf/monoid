@@ -414,6 +414,7 @@ fn rh_streams() -> RhStreams {
 
 fn RhStreams::streams(self : RhStreams) -> sync::StationStreams {
   sync::StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m : String, p : String, _h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       let d : effect::Deferred[Unit] = effect::Deferred::new()
       let at = self.reads.length()

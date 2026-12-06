@@ -23,6 +23,7 @@ pub let DOWNLOAD_PART : Int64 = 4194304L
 /// The reads of stations' files under way: a chat's files' parts, drives' files' parts (`requests.ts` `#chatParts`,
 /// `#driveParts`), and whole files on their way with those waiting for each (`whole-file.ts` `once`).
 struct StationFiles {
+  foreground_lanes : Map[String, ForegroundLanes]
   chat_parts : FileRanges
   drive_parts : FileRanges
   wholes : Map[String, WholeRead]
@@ -46,12 +47,13 @@ struct WholeRead {
 }
 
 fn StationFiles::new() -> StationFiles {
-  StationFiles::{ chat_parts: FileRanges::new(), drive_parts: FileRanges::new(), wholes: Map::new(), asks: Map::new(), preview_whole: Map::new(), next_id: 0L }
+  StationFiles::{ foreground_lanes: Map::new(), chat_parts: FileRanges::new(), drive_parts: FileRanges::new(), wholes: Map::new(), asks: Map::new(), preview_whole: Map::new(), next_id: 0L }
 }
 
 /// Every read under way let go (the account they were asked for is no longer mounted): each request stopped, each
 /// asker answered `err`, nothing of them shared with what the next account reads.
 fn StationFiles::clear(self : StationFiles, err : FileFail) -> Unit {
+  self.foreground_lanes.clear()
   self.chat_parts.clear(err)
   self.drive_parts.clear(err)
   let keys = self.wholes.keys()
@@ -303,6 +305,9 @@ fn ClientCore::part_fetch(
   said : (PartHead) -> Unit,
   done : (Result[PartHead, FileFail]) -> Unit,
   no_hedge : Bool = false,
+  bulk : Bool = false,
+  lane : Option[Int] = None,
+  retry_head : Bool = false,
 ) -> () -> Unit {
   let received : Array[Int64] = [0L]
   self.station_file_stream(
@@ -322,7 +327,7 @@ fn ClientCore::part_fetch(
     },
     fn(r : Result[HttpReply, FileFail]) -> Unit { done(answer(received[0], r)) },
     quiet=quiet,
-    no_hedge=no_hedge,
+    no_hedge=no_hedge, bulk=bulk, lane=lane, retry_head=retry_head,
   )
 }
 
@@ -341,6 +346,9 @@ fn ClientCore::station_file_stream(
   k : (Result[HttpReply, FileFail]) -> Unit,
   quiet : Bool = false,
   no_hedge : Bool = false,
+  bulk : Bool = false,
+  lane : Option[Int] = None,
+  retry_head : Bool = false,
 ) -> () -> Unit {
   let none = fn() -> Unit { () }
   if !self.station_is_accounts(st) {
@@ -371,6 +379,10 @@ fn ClientCore::station_file_stream(
   if no_hedge {
     headers.push((NO_HEDGE_HEADER, "1"))
   }
+  if bulk {
+    headers.push((BULK_HEADER, "1"))
+    match lane { Some(n) => headers.push((BULK_LANE_HEADER, n.to_string())); None => () }
+  }
   let waiting : Array[StatusWaiting] = []
   if !quiet {
     waiting.push(self.status_begin(st, method_name, path))
@@ -400,7 +412,7 @@ fn ClientCore::station_file_stream(
     }
   }
   let fiber = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    read_within_k(
+    read_file_within_k(
       streams,
       method_name,
       path,
@@ -449,6 +461,7 @@ fn ClientCore::station_file_stream(
           effect::Exit::Interrupted => end(Err(file_fail(host_failure(self.lang, "interrupted"), 0)))
         }
       },
+      retry_head, lane, stands,
     )
   })
   fibers.push(fiber)
@@ -478,6 +491,8 @@ fn ClientCore::file_part_k(
   heard : Option[(Int64) -> Unit] = None,
   sink : Option[(Bytes) -> Unit] = None,
   said : Option[(PartHead) -> Unit] = None,
+  lane : Option[Int] = None,
+  retry_head : Bool = false,
 ) -> RangeRead {
   let rkey = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(name)]))
   let fetch = RangeFetch::{
@@ -485,7 +500,7 @@ fn ClientCore::file_part_k(
       let path = "/sessions/" + encode_uri_component(key) + "/parts?name=" + encode_uri_component(name) + "&offset=" + at.to_string() + "&length=" + count.to_string()
       self.part_fetch(st, path, "file.part", false, quiet, fn(received : Int64, r : Result[HttpReply, FileFail]) -> Result[PartHead, FileFail] {
         self.chat_part_answer(at, received, r)
-      }, take, said, done, no_hedge=no_hedge)
+      }, take, said, done, no_hedge=no_hedge, bulk=true, lane=lane, retry_head=retry_head)
     },
   }
   self.station_files.chat_parts.read(rkey, offset, length, fetch, no_hedge, self.lang, k, heard=heard, sink=sink, said=said)
@@ -507,6 +522,8 @@ fn ClientCore::drive_read_k(
   heard : Option[(Int64) -> Unit] = None,
   sink : Option[(Bytes) -> Unit] = None,
   said : Option[(PartHead) -> Unit] = None,
+  lane : Option[Int] = None,
+  retry_head : Bool = false,
 ) -> RangeRead {
   let v = match version {
     Some((m, s)) => base_codec::json_arr([base_codec::json_int64(m), base_codec::json_int64(s)])
@@ -518,7 +535,7 @@ fn ClientCore::drive_read_k(
       let asked = "/drive/read?root=" + encode_uri_component(root) + "&path=" + encode_uri_component(path) + "&offset=" + at.to_string() + "&length=" + count.to_string()
       self.part_fetch(st, asked, "drive.read", true, quiet, fn(received : Int64, r : Result[HttpReply, FileFail]) -> Result[PartHead, FileFail] {
         self.drive_part_answer(at, received, r)
-      }, take, said, done, no_hedge=no_hedge)
+      }, take, said, done, no_hedge=no_hedge, bulk=true, lane=lane, retry_head=retry_head)
     },
   }
   self.station_files.drive_parts.read(rkey, offset, length, fetch, no_hedge, self.lang, k, heard=heard, sink=sink, said=said)

@@ -14,8 +14,7 @@
 // workspace's permissions are confirmed again), with the core's own `quiet` reads (not waited on); what answers is
 // taken only while the account, the station's readability and its workspace's `authGen` stand (`fill_stands`). An
 // account let go of stops it whole (`fill_let_go`: the part out stopped, all it held in memory forgotten); a workspace
-// left stops what of its stations was coming (`fill_drop_stations`). One part is out at a time (`DOWNLOAD_PART`): this
-// core's stations' wire has no bulk lanes, and no scheduler lanes are asked for it.
+// left stops what of its stations was coming (`fill_drop_stations`). A requested file can use several proven paths.
 
 import "base_codec"
 import "effect"
@@ -508,7 +507,14 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
   let authgen = self.station_gen(st)
   f.going = Some(FillGoing::{ id: id, loaded: u.have })
   self.fill_changed()
-  let held = FileHeld::new()
+  let lanes = if u.wanted && u.size > DOWNLOAD_PART { self.bulk_lanes(st) } else { 1 }
+  let ranges = if lanes > 1 {
+    let (_, missing) = missing_bulk_ranges(self.drive_kept, id, u.mtime, u.size, p.offset, lanes)
+    missing
+  } else {
+    [(p.offset, p.length)]
+  }
+  let held : Array[FileHeld] = []
   let over : Array[Bool] = [false]
   // `Ok(Some(total))`: read through, the station saying the file is `total` long; `Ok(None)`: stopped or given way
   // (what tells it a request waited on began: let go as it ends whichever way)
@@ -518,7 +524,7 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
       return
     }
     over[0] = true
-    held.stop()
+    for reader in held { reader.stop(keep_partial=true) }
     for i in 0..<begun.length() {
       self.status.waited.off_begun(begun[i])
     }
@@ -540,6 +546,9 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
     }
     begun.push(self.status.waited.on_begun(fn() -> Unit { finish(Ok(None)) }))
   }
+  let left = [ranges.length()]
+  let loaded = [u.have]
+  // Keep one result for the batch. A changed chat size ends the other reads.
   let heard = fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     if over[0] {
       return
@@ -547,22 +556,37 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
     match r {
       Ok((head, bytes)) => {
         let n = bytes.length().to_int64()
-        // (told only while what it was asked under stands, as what it came to is taken)
         if self.fill_stands(g, epoch, authgen, st) {
           self.fill_came(id, n)
-          self.fill_moved(id, u.have + n, u.size)
+          loaded[0] += n
+          self.fill_moved(id, loaded[0], u.size)
         }
-        finish(Ok(Some(head.total)))
+        left[0] -= 1
+        if left[0] == 0 || (p.chat && head.total != u.size) {
+          finish(Ok(Some(head.total)))
+        }
       }
       Err(e) => finish(Err(e))
     }
   }
-  // (one not asked for is brought after all else: never asked twice at once on a slow link)
-  let no_hedge = !u.wanted
-  if p.chat {
-    self.chat_part_k(st, p.key, p.name, p.offset, p.length, Some(u.size), true, heard, held=Some(held), no_hedge=no_hedge)
-  } else {
-    self.drive_part_k(st, p.root, p.path, p.offset, p.length, Some(("played", u.mtime, u.size)), true, heard, held=Some(held), no_hedge=no_hedge)
+  if ranges.length() == 0 {
+    finish(Ok(Some(u.size)))
+    return
+  }
+  for i in 0..<ranges.length() {
+    if over[0] {
+      break
+    }
+    let (at, length) = ranges[i]
+    let reader = FileHeld::new()
+    held.push(reader)
+    let lane = if ranges.length() > 1 { Some(i) } else { None }
+    let no_hedge = !u.wanted
+    if p.chat {
+      self.chat_part_k(st, p.key, p.name, at, length, Some(u.size), true, heard, held=Some(reader), no_hedge=no_hedge, lane=lane)
+    } else {
+      self.drive_part_k(st, p.root, p.path, at, length, Some(("played", u.mtime, u.size)), true, heard, held=Some(reader), no_hedge=no_hedge, lane=lane)
+    }
   }
 }
 
@@ -860,4 +884,27 @@ fn ClientCore::fill_shown(self : ClientCore) -> Array[base_codec::Json] {
     })
   }
   views::project_keeping(rows, lang=self.lang)
+}
+
+/// Count kept bytes and choose a bounded batch of disjoint missing ranges in file order.
+fn missing_bulk_ranges(kept : DriveKept, id : String, mtime : Int64, size : Int64, from : Int64, lanes : Int) -> (Int64, Array[(Int64, Int64)]) {
+  let ranges : Array[(Int64, Int64)] = []
+  let mut have = 0L
+  let mut at = from
+  while at < size {
+    let until = kept.kept_until(id, mtime, size, at, size)
+    if until > at {
+      have += until - at
+      at = until
+    } else {
+      let next = kept.next_kept(id, mtime, size, at, size)
+      while at < next && ranges.length() < lanes {
+        let length = if next - at < DOWNLOAD_PART { next - at } else { DOWNLOAD_PART }
+        ranges.push((at, length))
+        at += length
+      }
+      at = next
+    }
+  }
+  (have, ranges)
 }

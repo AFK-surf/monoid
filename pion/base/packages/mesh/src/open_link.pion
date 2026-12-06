@@ -14,6 +14,7 @@ fn Mesh::open_k(
   on : Option[(String, base_codec::Json)] = None,
   traceparent : String = "",
   dial_started : Option[effect::Deferred[Unit]] = None,
+  round : Option[DialRound] = None,
 ) -> Unit {
   // (a program's admission to further transports first, on the endpoint dialled from: `MeshEnv.prepare`; its
   // failure the dial's)
@@ -28,12 +29,12 @@ fn Mesh::open_k(
     self.hot_before_main_k(place, fn(hex : effect::Exit[Unit]) -> Unit {
       match hex {
         effect::Exit::Interrupted => done(effect::Exit::Interrupted)
-        _ => self.open_prepared_k(place, credentials, fresh, done, on, traceparent, dial_started)
+        _ => self.open_prepared_k(place, credentials, fresh, done, on, traceparent, dial_started, round)
       }
     })
     return
   }
-  self.open_prepared_k(place, credentials, fresh, k, on, traceparent, dial_started)
+  self.open_prepared_k(place, credentials, fresh, k, on, traceparent, dial_started, round)
 }
 
 fn Mesh::open_prepared_k(
@@ -45,23 +46,37 @@ fn Mesh::open_prepared_k(
   on : Option[(String, base_codec::Json)],
   traceparent : String,
   dial_started : Option[effect::Deferred[Unit]],
+  round : Option[DialRound],
 ) -> Unit {
+  let began = self.sh.rt.now()
+  self.dials_n += 1
+  let n = self.dials_n
+  let trace = if (self.recorder.on_fn)() && self.options.prepare.is_some() {
+    Some(PrepareTrace::new(fn() -> Int { (self.sh.rt.now() - began).to_int() }))
+  } else {
+    None
+  }
   match self.options.prepare {
-    None => self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started)
+    None => self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace)
     Some(prepare) => {
       if !is_id(place.peer) {
-        self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started)
+        self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace)
         return
       }
       let endpoint = match on {
         Some((_, ep)) => ep
         None => self.endpoint
       }
-      prepare(place.key(), endpoint, fn(pex : effect::Exit[Option[String]]) -> Unit {
+      prepare(place.key(), endpoint, trace, fn(pex : effect::Exit[Option[String]]) -> Unit {
         match pex {
-          effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc, dial_started)
+          effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc, dial_started, round, began, n, trace)
           effect::Exit::Failed(e) => {
-            self.record("conn dial", fn() -> String { peer_tag(place) + " prepare -> " + text_of(e) })
+            self.note_dial_attempt(place, round, DialAttempt::{
+              via: attempt_via(on, false), outcome: attempt_outcome(e), stage: "onto", total_ms: 0L, error: Some(said_short(text_of(e))),
+            })
+            self.record("conn dial", fn() -> String {
+              dial_line(n, place, attempt_via(on, false), Stages::new(), (self.sh.rt.now() - began).to_int(), outcome_of(e), trace)
+            })
             k(effect::Exit::Failed(e))
           }
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -81,11 +96,12 @@ fn Mesh::open_in_k(
   traceparent : String,
   mesh_scope : Option[String],
   dial_started : Option[effect::Deferred[Unit]],
+  round : Option[DialRound],
+  began : Int64,
+  n : Int,
+  trace : Option[PrepareTrace],
 ) -> Unit {
   let peer = place.peer
-  self.dials_n += 1
-  let n = self.dials_n
-  let began = self.sh.rt.now()
   let since = fn() -> Int { (self.sh.rt.now() - began).to_int() }
   let stages = Stages::new()
   self.record_dht(0)
@@ -138,34 +154,15 @@ fn Mesh::open_in_k(
     None => ()
   }
   let addr = base_codec::json_obj(addr_fields)
-  let via = match pin {
-    None => if ips.length() > 0 { "main+addresses" } else { "main" }
-    Some(p) => if p == lan_name || p == tailnet_name { p } else if is_fenced(p) { "fenced" } else { "relay:" + relay_host(p) }
+  let via = attempt_via(on, ips.length() > 0)
+  let note_attempt = fn(outcome : String, error : Option[String]) -> Unit {
+    self.note_dial_attempt(place, round, DialAttempt::{
+      via, outcome, stage: if outcome == "ok" { "done" } else { dial_stage(stages) }, total_ms: since().to_int64(), error,
+    })
   }
   let record_dial = fn(outcome : String) -> Unit {
     self.record_dht(0)
-    self.record("conn dial", fn() -> String {
-      "#" +
-      n.to_string() +
-      " " +
-      peer_tag(place) +
-      " via=" +
-      via +
-      " onto=" +
-      ms_of(stages.onto) +
-      " credential=" +
-      ms_of(stages.credential) +
-      " dialled=" +
-      ms_of(stages.dialled) +
-      " openBi=" +
-      ms_of(stages.open_bi) +
-      " sent=" +
-      ms_of(stages.sent) +
-      " total=" +
-      since().to_string() +
-      "ms -> " +
-      outcome
-    })
+    self.record("conn dial", fn() -> String { dial_line(n, place, via, stages, since(), outcome, trace) })
   }
   let _ = self.fibers.fork_named("mesh dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if st.abandoned {
@@ -346,6 +343,7 @@ fn Mesh::open_in_k(
       match rex {
         effect::Exit::Succeeded(link) => {
           record_dial("ok")
+          note_attempt("ok", None)
           self.live.push(link)
           let _ = self.fibers.fork_named("mesh closed", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
             sh.call_k("conn.closed", base_codec::json_obj([("id", link.conn)]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
@@ -438,10 +436,12 @@ fn Mesh::open_in_k(
           match other {
             effect::Exit::Failed(e) => {
               record_dial(outcome_of(e))
+              note_attempt(attempt_outcome(e), Some(said_short(text_of(e))))
               k(effect::Exit::Failed(e))
             }
             _ => {
               record_dial("interrupted")
+              note_attempt("interrupted", None)
               k(effect::Exit::Interrupted)
             }
           }

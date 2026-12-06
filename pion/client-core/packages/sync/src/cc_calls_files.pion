@@ -29,6 +29,7 @@ fn ClientCore::chat_part_k(
   no_hedge : Bool = false,
   heard : Option[(Int64) -> Unit] = None,
   sink : Option[(Bytes) -> Unit] = None,
+  lane : Option[Int] = None,
 ) -> Unit {
   let from_station = fn() -> Unit {
     match keep {
@@ -39,7 +40,7 @@ fn ClientCore::chat_part_k(
               Ok(got) => k(Ok((got.head, got.bytes)))
               Err(f) => k(Err(f))
             }
-          }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink)
+          }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink, lane=lane)
         })
       }
       Some(listed) => {
@@ -58,7 +59,7 @@ fn ClientCore::chat_part_k(
           fn(at : Int64, end : Int64) -> Int64 { if size > 0L { self.drive_kept.next_kept(id, 0L, size, at, end) } else { end } },
           fn(at : Int64, n : Int64, before : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
             file_held_read(held, fn() -> RangeRead {
-              self.file_part_k(st, key, name, at, n, kk, quiet=quiet, no_hedge=no_hedge, heard=heard_after(heard, before), sink=Some(take), said=Some(said))
+              self.file_part_k(st, key, name, at, n, kk, quiet=quiet, no_hedge=no_hedge, heard=heard_after(heard, before), sink=Some(take), said=Some(said), lane=lane, retry_head=true)
             })
           },
           fn(head : PartHead, at : Int64, bytes : Bytes, done : () -> Unit) -> Unit {
@@ -124,6 +125,7 @@ fn ClientCore::drive_part_k(
   no_hedge : Bool = false,
   heard : Option[(Int64) -> Unit] = None,
   sink : Option[(Bytes) -> Unit] = None,
+  lane : Option[Int] = None,
 ) -> Unit {
   match keep {
     None => {
@@ -133,7 +135,7 @@ fn ClientCore::drive_part_k(
             Ok(got) => k(Ok((got.head, got.bytes)))
             Err(f) => k(Err(f))
           }
-        }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink)
+        }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink, lane=lane)
       })
     }
     Some((kind, mtime, size)) => {
@@ -153,7 +155,7 @@ fn ClientCore::drive_part_k(
         fn(at : Int64, end : Int64) -> Int64 { self.drive_kept.next_kept(id, mtime, size, at, end) },
         fn(at : Int64, n : Int64, before : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
           file_held_read(held, fn() -> RangeRead {
-            self.drive_read_k(st, root, path, at, n, Some((mtime, size)), kk, quiet=quiet, no_hedge=no_hedge, heard=heard_after(heard, before), sink=Some(take), said=Some(said))
+            self.drive_read_k(st, root, path, at, n, Some((mtime, size)), kk, quiet=quiet, no_hedge=no_hedge, heard=heard_after(heard, before), sink=Some(take), said=Some(said), lane=lane, retry_head=true)
           })
         },
         // (kept as the folder said it is; the station's says it changed: what was kept of it goes)
@@ -368,8 +370,10 @@ fn ClientCore::call_station_file_part(self : ClientCore, id : Int64, params : ba
   let held = FileHeld::new()
   let oc = self.part_open(id, st, stream, held)
   let (heard, sink, flush) = self.part_progress(id, st, param_bool(p, "progress"), oc, param_num(p, "length").to_int64())
+  let (lane, release) = self.foreground_lane(st, stream, param_num(p, "length").to_int64())
   self.chat_part_k(st, key, name, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     // (a viewer's read of what is kept ended: what it let go may be brought whole after everything else)
+    release()
     if keep.is_some() {
       self.fill_poke()
     }
@@ -380,7 +384,7 @@ fn ClientCore::call_station_file_part(self : ClientCore, id : Int64, params : ba
       }
       Err(f) => self.part_end(oc, epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
     }
-  }, held=Some(held), heard=heard, sink=sink)
+  }, held=Some(held), heard=heard, sink=sink, lane=lane)
   None
 }
 
@@ -434,8 +438,10 @@ fn ClientCore::call_drive_read(self : ClientCore, id : Int64, params : base_code
   let held = FileHeld::new()
   let oc = self.part_open(id, st, stream, held)
   let (heard, sink, flush) = self.part_progress(id, st, param_bool(p, "progress"), oc, param_num(p, "length").to_int64())
+  let (lane, release) = self.foreground_lane(st, stream, param_num(p, "length").to_int64())
   self.drive_part_k(st, root, path, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     // (a video's or song's read ended: what it let go may be brought whole after everything else)
+    release()
     match kind {
       Some("played") => self.fill_poke()
       _ => ()
@@ -447,6 +453,6 @@ fn ClientCore::call_drive_read(self : ClientCore, id : Int64, params : base_code
       }
       Err(f) => self.part_end(oc, epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
     }
-  }, held=Some(held), heard=heard, sink=sink)
+  }, held=Some(held), heard=heard, sink=sink, lane=lane)
   None
 }

@@ -20,6 +20,7 @@ struct ResumedStreamOpen {
 struct ResumedStation {
   seen : Array[String]
   streams : Array[ResumedStreamOpen]
+  mut ways_status : Int
   mut fail_threads : Bool
   mut shared_json : String
   mut marks_json : String
@@ -31,7 +32,7 @@ struct ResumedStation {
 
 fn ResumedStation::new() -> ResumedStation {
   ResumedStation::{
-    seen: [], streams: [], fail_threads: false, shared_json: "[]",
+    seen: [], streams: [], ways_status: 200, fail_threads: false, shared_json: "[]",
     marks_json: "{\"reads\":{},\"pins\":{}}", hold_shared: false, shared_reply: None,
     hold_passwords: false, password_reply: None,
   }
@@ -62,6 +63,10 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
         } else {
           self.shared_reply = Some(k)
         }
+        return
+      }
+      if p == "/ways" && self.ways_status != 200 {
+        k(effect::Exit::Succeeded(HttpReply::{ status: self.ways_status, headers: [], body: "{}".to_bytes() }))
         return
       }
       if p == "/threads" && self.fail_threads {

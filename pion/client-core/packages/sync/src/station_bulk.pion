@@ -1,0 +1,221 @@
+// Pick and hedge the response head before exposing any bytes to a file reader.
+import "base_codec"
+import "effect"
+import "mesh"
+
+fn MeshStationTransport::bulk_lanes(self : MeshStationTransport) -> Int {
+  match self.mesh_inst {
+    Some(m) => m.fast_bulk_links(self.config.peer_id, link_scope=self.config.link_scope).length()
+    None => 1
+  }
+}
+
+fn MeshStationTransport::read_bulk_k(
+  self : MeshStationTransport,
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  body : Bytes,
+  on_head : (Int, Array[(String, String)]) -> Unit,
+  on_piece : (Bytes) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let lane = match header_said(headers, BULK_LANE_HEADER) {
+    Some(value) =>
+    match base_codec::parse_int64_str(value) {
+      Some(n) if n >= 0L && n <= 2147483647L => Some(n.to_int())
+      _ => None
+    }
+    None => None
+  }
+  let sent = wire_only_stripped(headers)
+  self.connect_k(fn(ex : effect::Exit[mesh::Link]) -> Unit {
+    match ex {
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Succeeded(current) => {
+        let m = match self.mesh_inst {
+          Some(mesh) => mesh
+          None => {
+            let streams = StationStreams::from_link(current)
+            (streams.read_k)(method_name, path, sent, body, on_head, on_piece, k)
+            return
+          }
+        }
+        let link = m.bulk_link_at(current, lane)
+        let ask = fn(on : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit {
+          on.admitted_k(fn(admitted : effect::Exit[base_codec::Json]) -> Unit {
+            match admitted {
+              effect::Exit::Succeeded(_) => on.request_k(method_name, admin_api_path(path), done, headers=sent, body=body)
+              effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+              effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+            }
+          })
+        }
+        let receive = fn(from : mesh::Link, reply : mesh::Reply) -> Unit {
+          if effect::is_interrupted() {
+            reply.cancel()
+            k(effect::Exit::Interrupted)
+            return
+          }
+          on_head(reply.status, reply.headers)
+          let timed = match from.speed_key() {
+            Some(key) if reply.status == 200 || reply.status == 206 => m.timed(self.config.peer_id, key, reply)
+            _ => reply
+          }
+          reply_pieces_k(timed, on_piece, k)
+        }
+        if header_said(headers, NO_HEDGE_HEADER).is_some() {
+          ask(link, fn(out : effect::Exit[mesh::Reply]) -> Unit {
+            match out {
+              effect::Exit::Succeeded(reply) => receive(link, reply)
+              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            }
+          })
+          return
+        }
+        let started = self.sh.rt.now()
+        let replies : Array[Option[mesh::Reply]] = [None, None]
+        let alternate : Array[mesh::Link] = [link]
+        effect::race_k(
+          fn(done : (effect::Exit[Int]) -> Unit) -> Unit {
+            ask(link, fn(out : effect::Exit[mesh::Reply]) -> Unit { bulk_head_done(replies, 0, out, done) })
+          },
+          fn(done : (effect::Exit[Int]) -> Unit) -> Unit {
+            // timer: a bulk read can ask another path after its head is late.
+            effect::sleep_k(m.hedge_after(link), fn(waited : effect::Exit[Unit]) -> Unit {
+              match waited {
+                effect::Exit::Succeeded(_) =>
+                match m.bulk_standby(link) {
+                  Some(standby) => {
+                    alternate[0] = standby
+                    ask(standby, fn(out : effect::Exit[mesh::Reply]) -> Unit { bulk_head_done(replies, 1, out, done) })
+                  }
+                  None => done(effect::Exit::Failed(effect::EffectError::Custom("no bulk standby")))
+                }
+                effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+              }
+            })
+          },
+          fn(out : effect::Exit[Int]) -> Unit {
+            for i in 0..<replies.length() {
+              match out {
+                effect::Exit::Succeeded(winner) => if i == winner { continue }
+                _ => ()
+              }
+              match replies[i] { Some(reply) => reply.cancel(); None => () }
+            }
+            match out {
+              effect::Exit::Succeeded(i) =>
+              match replies[i] {
+                Some(reply) => {
+                  if i == 1 {
+                    m.outran(link, (self.sh.rt.now() - started).to_int())
+                  }
+                  receive(if i == 0 { link } else { alternate[0] }, reply)
+                }
+                None => k(effect::Exit::Interrupted)
+              }
+              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            }
+          },
+        )
+      }
+    }
+  })
+}
+
+fn bulk_head_done(replies : Array[Option[mesh::Reply]], at : Int, ex : effect::Exit[mesh::Reply], done : (effect::Exit[Int]) -> Unit) -> Unit {
+  match ex {
+    effect::Exit::Succeeded(reply) => {
+      replies[at] = Some(reply)
+      done(effect::Exit::Succeeded(at))
+    }
+    effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+    effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+  }
+}
+
+let BULK_CONCURRENCY_MAX : Int = 3
+let FOREGROUND_STRIPE_MIN : Int64 = 262144L
+
+struct ForegroundLanes {
+  mut active : Int
+  mut next : Int
+}
+
+fn ClientCore::bulk_lanes(self : ClientCore, st : String) -> Int {
+  match self.station_streams_of(st) {
+    Some(streams) => {
+      let lanes = (streams.bulk_lanes)()
+      if lanes < 1 { 1 } else if lanes > BULK_CONCURRENCY_MAX { BULK_CONCURRENCY_MAX } else { lanes }
+    }
+    None => 1
+  }
+}
+
+fn ClientCore::foreground_lane(self : ClientCore, st : String, stream : Bool, length : Int64) -> (Option[Int], () -> Unit) {
+  if stream || length < FOREGROUND_STRIPE_MIN || self.bulk_lanes(st) < 2 {
+    return (None, fn() -> Unit {})
+  }
+  let lanes = self.station_files.foreground_lanes
+  let window = match lanes.get(st) {
+    Some(current) => current
+    None => {
+      let new = ForegroundLanes::{ active: 0, next: 0 }
+      lanes.set(st, new)
+      new
+    }
+  }
+  let lane = window.next
+  window.next += 1
+  window.active += 1
+  (Some(lane), fn() -> Unit {
+    window.active -= 1
+    if window.active == 0 {
+      window.next = 0
+    }
+  })
+}
+
+/// A kept part with no response head can be asked once on the next lane. A partial body belongs to its first head.
+fn read_file_within_k(
+  streams : StationStreams,
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  body : Bytes,
+  head : (Int, Array[(String, String)]) -> Unit,
+  piece : (Bytes) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+  retry_head : Bool,
+  lane : Option[Int],
+  may : () -> Bool,
+) -> Unit {
+  if !retry_head {
+    read_within_k(streams, method_name, path, headers, body, head, piece, k, may=may)
+    return
+  }
+  let headed = [false]
+  read_within_k(streams, method_name, path, headers, body, fn(status : Int, answer : Array[(String, String)]) -> Unit {
+    headed[0] = true
+    head(status, answer)
+  }, piece, fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Failed(effect::EffectError::Custom(why)) if why == IDLE_TIMEOUT && !headed[0] && may() => {
+        let again : Array[(String, String)] = []
+        for h in headers {
+          if h.0 != BULK_LANE_HEADER {
+            again.push(h)
+          }
+        }
+        again.push((BULK_LANE_HEADER, (lane.unwrap_or(0) + 1).to_string()))
+        read_within_k(streams, method_name, path, again, body, head, piece, k, may=may)
+      }
+      _ => k(ex)
+    }
+  }, may=may)
+}

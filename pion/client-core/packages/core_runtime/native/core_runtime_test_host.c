@@ -92,6 +92,15 @@ void pion_rt_test_set_now_ms(int64_t ms) {
     g_now_ms = ms;
 }
 
+int32_t pion_core_perf_on(void) {
+    return 0;
+}
+
+void pion_core_perf_note(const char *line, int64_t len) {
+    (void)line;
+    (void)len;
+}
+
 int64_t pion_core_wall_now_ms(void) {
     return g_now_ms;
 }

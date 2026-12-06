@@ -1093,3 +1093,11 @@ pub fn shell_mesh_transport(
   let controller = MeshStationTransport::new(sh, config)
   (controller, controller.transport())
 }
+
+/// Routes and recent dial attempts from the mesh that serves this station.
+pub fn MeshStationTransport::diag(self : MeshStationTransport) -> Option[mesh::PeerDiag] {
+  match self.mesh_inst {
+    Some(m) => Some(m.diag(self.config.peer_id, link_scope=self.config.link_scope))
+    None => None
+  }
+}
