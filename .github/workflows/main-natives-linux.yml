@@ -139,6 +139,7 @@ jobs:
         with:
           parts: ${{ matrix.parts }}
       - name: Restore Cargo registry cache
+        if: matrix.family != 'other'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -148,6 +149,15 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-${{ matrix.family }}-
             check-rust-ubuntu-24.04-${{ matrix.family }}-
+      - name: Restore Cargo registry cache (other)
+        if: matrix.family == 'other'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v2-other-
       - name: Restore Zig cache (shell)
         if: matrix.slot == 'shell'
         uses: actions/cache/restore@v4

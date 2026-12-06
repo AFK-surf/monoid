@@ -421,6 +421,10 @@ test("wait-shell.sh fails fast on main/PR when pipeline is queued or any watched
     pipeJobs: string;
     mnRun?: string;
     mnJobs?: string;
+    branchPipeRun?: string;
+    branchPipeJobs?: string;
+    branchMnRun?: string;
+    branchMnJobs?: string;
     pipeArts?: string;
     /** Epoch returned before each sleep tick (advances only when wait-shell calls sleep). */
     sleepEpochs?: number[];
@@ -466,10 +470,14 @@ exec "${realNode}" "$@"
 printf '%s\\n' "$*" >> "${calls}"
 if [ "$1" = "api" ]; then
   case "$2" in
+    *pipeline.yml/runs*branch=main*) printf '%s\\n' '${opts.branchPipeRun ?? opts.pipeRun}' ;;
     *pipeline.yml/runs*) printf '%s\\n' '${opts.pipeRun}' ;;
+    *main-natives-linux.yml/runs*branch=main*) printf '%s\\n' '${opts.branchMnRun ?? opts.mnRun ?? ""}' ;;
     *main-natives-linux.yml/runs*) printf '%s\\n' '${opts.mnRun ?? ""}' ;;
     *actions/runs/100/jobs*) printf '%s\\n' '${opts.pipeJobs}' ;;
     *actions/runs/200/jobs*) printf '%s\\n' '${opts.mnJobs ?? "{}"}' ;;
+    *actions/runs/300/jobs*) printf '%s\\n' '${opts.branchMnJobs ?? "{}"}' ;;
+    *actions/runs/301/jobs*) printf '%s\\n' '${opts.branchPipeJobs ?? "{}"}' ;;
     *actions/runs/100/artifacts*) printf '%s\\n' '${opts.pipeArts ?? '{"artifacts":[]}'}' ;;
   esac
   exit 0
@@ -660,6 +668,101 @@ exit 1
   });
   assert.equal(prSkippedStillMissing.res.status, 1, prSkippedStillMissing.res.stdout + prSkippedStillMissing.res.stderr);
   assert.match(prSkippedStillMissing.res.stdout, /shell-station:linux-x64/);
+
+  // 13. Main with pipeline cancelled, same-SHA main-natives-linux active for other (launcher+runner) & rescue -> publishes on tick 2 (exit 0).
+  const otherRescuePublished = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"],
+    missingTicks: [["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"], []],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "200 in_progress ",
+    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1001, 1002],
+  });
+  assert.equal(otherRescuePublished.res.status, 0, otherRescuePublished.res.stdout + otherRescuePublished.res.stderr);
+  assert.match(otherRescuePublished.res.stdout, /published after/);
+
+  // 14. Main with pipeline cancelled, same-SHA main-natives-linux other & rescue still in_progress at deadline -> deterministic clean handoff (exit 0).
+  const otherRescueHandoff = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"],
+    missingTicks: [["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"]],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "200 in_progress ",
+    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(otherRescueHandoff.res.status, 0, otherRescueHandoff.res.stdout + otherRescueHandoff.res.stderr);
+  assert.match(otherRescueHandoff.res.stdout, /handing off cleanly to downstream jobs/);
+
+  // 15. Cross-SHA rapid-merge (Commit A touched launcher -> main-natives-linux 300 active; Commit B did not touch
+  // launcher so same-SHA mn_run is empty, and Commit C superseded B's pipeline -> completed cancelled): B waits on A's
+  // active publish (linux-x64 · other) and exits 0 once published, or hands off cleanly at deadline.
+  const crossShaPublished = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"], []],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "",
+    branchMnRun: "300 in_progress ",
+    branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1001, 1002],
+  });
+  assert.equal(crossShaPublished.res.status, 0, crossShaPublished.res.stdout + crossShaPublished.res.stderr);
+  assert.match(crossShaPublished.res.stdout, /published after/);
+
+  const crossShaHandoff = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"]],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "",
+    branchMnRun: "300 in_progress ",
+    branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(crossShaHandoff.res.status, 0, crossShaHandoff.res.stdout + crossShaHandoff.res.stderr);
+  assert.match(crossShaHandoff.res.stdout, /handing off cleanly to downstream jobs/);
+
+  // 16. Cross-SHA fallback via active branch=main pipeline.yml (Commit A's pipeline 301 is building launcher while
+  // Commit B's pipeline was cancelled by Commit C and no main-natives-linux run is active) -> clean handoff (exit 0).
+  const crossShaPipelineHandoff = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"]],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "301 in_progress ",
+    branchPipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+    branchMnRun: "",
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(crossShaPipelineHandoff.res.status, 0, crossShaPipelineHandoff.res.stdout + crossShaPipelineHandoff.res.stderr);
+  assert.match(crossShaPipelineHandoff.res.stdout, /handing off cleanly to downstream jobs/);
+
+  // 17. Negative guard: cross-SHA main-natives-linux 300 finished plan and is ONLY building mesh (not other),
+  // while Commit B's pipeline was cancelled and launcher:linux-x64 is still missing -> fails fast (exit 1).
+  const crossShaUnrelatedSlot = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"]],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "",
+    branchMnRun: "300 in_progress ",
+    branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · mesh)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(crossShaUnrelatedSlot.res.status, 1, crossShaUnrelatedSlot.res.stdout + crossShaUnrelatedSlot.res.stderr);
+  assert.match(crossShaUnrelatedSlot.res.stdout, /launcher:linux-x64/);
 });
 
 test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when an ordinary missing probe hangs past deadline", { skip: process.platform === "win32" }, (t) => {
@@ -896,97 +999,17 @@ test("main-natives-linux.yml push paths cover every watched Linux native input f
   assert.ok(inputs.length > 50, `${inputs.length} input files`);
   const uncovered = inputs.filter((f) => !matches(f));
   assert.deepEqual(uncovered, [], `main-natives-linux.yml paths missing: ${uncovered.join(", ")}`);
-  // Also ensure pion-station-main.yml's main wait-shell + shell-check lists stay aligned with main-natives-linux.yml.
+  // Assert exact target lists on all three workflow commands (not whole-file substring matches).
+  const expectedTargets = ["shell-station:linux-x64", "shell-station:linux-arm64", "mesh:linux-x64", "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"];
+  const mnMissingMatch = /missing="\$\(node scripts\/native\.ts missing ([^"]+)\)"/.exec(yml);
+  assert.ok(mnMissingMatch, "main-natives-linux.yml runs node scripts/native.ts missing");
+  assert.deepEqual(mnMissingMatch[1]!.trim().split(/\s+/), expectedTargets);
   const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
-  for (const spec of ["shell-station:linux-x64", "shell-station:linux-arm64", "mesh:linux-x64", "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"]) {
-    assert.ok(yml.includes(spec), `main-natives-linux.yml watches ${spec}`);
-    assert.ok(mainPion.includes(spec), `pion-station-main.yml watches ${spec}`);
-  }
+  const shellCheckWantMatch = /if \[ "\$GITHUB_REF" = refs\/heads\/main \]; then\n\s+want=\(([^)]+)\)/.exec(mainPion);
+  assert.ok(shellCheckWantMatch, "pion-station-main.yml shell-check defines main want=(...)");
+  assert.deepEqual(shellCheckWantMatch[1]!.trim().split(/\s+/), expectedTargets);
+  const waitShellMainMatch = /if \[ "\$GITHUB_REF" = refs\/heads\/main \]; then\n\s+bash scripts\/with-timeout\.sh @\$\(\(JOB_END - 5\)\) bash scripts\/wait-shell\.sh ([^\n]+)/.exec(mainPion);
+  assert.ok(waitShellMainMatch, "pion-station-main.yml wait-shell invokes wait-shell.sh on main");
+  assert.deepEqual(waitShellMainMatch[1]!.trim().split(/\s+/), expectedTargets);
   assert.match(mainPion, /acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" runner mesh rescue/);
-});
-
-test("wait-shell.sh recognizes main-natives-linux publish jobs for launcher, runner, and rescue", { skip: process.platform === "win32" }, (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "wait-shell-main-pub-test-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const bin = join(dir, "bin"), tickFile = join(dir, "tick");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(tickFile, "0");
-  const realNode = process.execPath;
-  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
-if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
-  n=$(cat "${tickFile}")
-  echo $((n + 1)) > "${tickFile}"
-  if [ "$n" -lt 2 ]; then
-    printf '%s\n' "launcher:linux-x64" "runner:linux-x64" "rescue:linux-x64"
-  fi
-  exit 0
-fi
-exec "${realNode}" "$@"
-`);
-  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
-path=""
-jq_expr=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    api) shift ;;
-    --jq) jq_expr="$2"; shift 2 ;;
-    *) path="$1"; shift ;;
-  esac
-done
-case "$path" in
-  *"/workflows/pipeline.yml/runs"*)
-    json='{"workflow_runs":[{"id":101,"status":"completed","conclusion":"cancelled"}]}' ;;
-  *"/runs/101/jobs"*)
-    json='{"jobs":[{"name":"plan","status":"completed","conclusion":"cancelled"}]}' ;;
-  *"/workflows/main-natives-linux.yml/runs"*)
-    json='{"workflow_runs":[{"id":202,"status":"in_progress","conclusion":null}]}' ;;
-  *"/runs/202/jobs"*)
-    json='{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}' ;;
-  *) json='{}' ;;
-esac
-if [ -n "$jq_expr" ]; then
-  printf '%s' "$json" | jq -r "$jq_expr"
-else
-  printf '%s' "$json"
-fi
-`);
-  chmodSync(join(bin, "node"), 0o755);
-  chmodSync(join(bin, "gh"), 0o755);
-  const run = spawnSync("bash", [join(root, "scripts/wait-shell.sh"), "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"], {
-    cwd: root,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
-      JOB_END: String(Math.floor(Date.now() / 1000) + 120),
-      GITHUB_REF: "refs/heads/main",
-      GITHUB_SHA: "deadbeef",
-      GITHUB_REPOSITORY: "AFK-surf/monoid",
-      WAIT_SHELL_POLL_SLEEP: "0",
-      WAIT_SHELL_NO_RUN_GRACE: "5",
-    },
-  });
-  assert.equal(run.status, 0, run.stderr + run.stdout);
-  assert.match(run.stdout, /all watched native targets published after/);
-
-  // Budget expiry while main-natives-linux publish jobs are still in_progress hands off cleanly (exit 0),
-  // proving all_remaining_building=1 for launcher/runner (other slot) and rescue (rescue slot).
-  writeFileSync(tickFile, "-999");
-  const handoff = spawnSync("bash", [join(root, "scripts/wait-shell.sh"), "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"], {
-    cwd: root,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
-      JOB_END: String(Math.floor(Date.now() / 1000) + 18),
-      WAIT_SHELL_RESERVE: "16",
-      GITHUB_REF: "refs/heads/main",
-      GITHUB_SHA: "deadbeef",
-      GITHUB_REPOSITORY: "AFK-surf/monoid",
-      WAIT_SHELL_POLL_SLEEP: "1",
-      WAIT_SHELL_NO_RUN_GRACE: "5",
-    },
-  });
-  assert.equal(handoff.status, 0, handoff.stderr + handoff.stdout);
-  assert.match(handoff.stdout, /handing off cleanly to downstream jobs/);
 });
