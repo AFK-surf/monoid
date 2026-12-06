@@ -2,6 +2,17 @@
   "schema_version": 1,
   "suites": [
     {
+      "ts_file": "station/test/accounts-quota.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-quota.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /profiles/{pace,:id/fusion,priorities,:id/check,:id/quota,:id/reset-quota,:id/share} enforce RBAC, validation & 404"
+      ],
+      "missing_assertions": [
+        "live Anthropic/OpenAI/Codex/Agy/Kiro quota probes and token refresh locking"
+      ]
+    },
+    {
       "ts_file": "station/test/accounts-routes.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-routes.test.ts",
       "status": "partial",
@@ -24,11 +35,143 @@
       ]
     },
     {
+      "ts_file": "station/test/browser.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-browser.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /browser/sign-ins/:id/{deny,fill,fill-for,self} & /screens/browser enforce RBAC, 404 & validation"
+      ],
+      "missing_assertions": [
+        "live headless browser launch, CDP cookie injection, and vault sign-in fill execution"
+      ]
+    },
+    {
+      "ts_file": "station/test/cold-hub.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-session-actions-extra.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /sessions/:key/{compact,reassign,retry,settings,warm} & interrupted routes enforce RBAC, validation & workspace isolation"
+      ],
+      "missing_assertions": [
+        "live Codex bad-request recovery, compaction turn, and interrupted resume execution"
+      ]
+    },
+    {
+      "ts_file": "station/test/comma.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-comma.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: POST /comma/connects enforces RBAC, payload validation, overview projection & workspace isolation"
+      ],
+      "missing_assertions": [
+        "live Comma WebSocket frame exchange and CMFT v2 dispatch/draft transport"
+      ]
+    },
+    {
+      "ts_file": "station/test/connect-directory.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-connect-directory.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /connects/{takeover,drain,:id/move,:id/reconnect,:id/session} enforce RBAC, validation & workspace isolation"
+      ],
+      "missing_assertions": [
+        "multi-station connect directory claim reconciliation and peer fence exchange"
+      ]
+    },
+    {
+      "ts_file": "station/test/conversation-archive.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-conversation-archive.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sessions/:key enforce lifecycle, RBAC & workspace isolation"
+      ],
+      "missing_assertions": [
+        "cold workspace tar.zst archive packing/unarchiving and transcript restore"
+      ]
+    },
+    {
+      "ts_file": "station/test/device-keys.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-lock-routes.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /lock & /lock/{bodies,device-keys,devices,heads,logs,person} enforce reads, validation, RBAC & workspace scoping"
+      ],
+      "missing_assertions": [
+        "empty-state unlocked response structure verified only; non-empty cross-workspace lock fixture isolation, device-key Ed25519 signature verification, and safe-mode lock pinning CAS"
+      ]
+    },
+    {
+      "ts_file": "station/test/devices.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-devices.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /devices CRUD, scan & pair routes enforce RBAC, validation, 404 & workspace isolation"
+      ],
+      "missing_assertions": [
+        "empty-state device list structure verified only; non-empty cross-workspace device fixture isolation, USB/serial/AirPlay/Android TV hardware discovery, and live pairing handshake"
+      ]
+    },
+    {
+      "ts_file": "station/test/drive-helper.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-drive-helper.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /drive/{folders,stat,roots,upload,remove,zip,stage} enforce CRUD, traversal guard, RBAC & workspace isolation"
+      ],
+      "missing_assertions": [
+        "macOS Helper native folder picker and Finder trash integration"
+      ]
+    },
+    {
+      "ts_file": "station/test/egress.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-egress.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: GET /host egress omission, GET /workspaces & POST /workspaces/join enforce RBAC and validation"
+      ],
+      "missing_assertions": [
+        "Cloudflare trace polling and cached egress retention across offline probes"
+      ]
+    },
+    {
+      "ts_file": "station/test/event-log.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-event-log.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: GET /events SSE stream & ?since= cursor replay deliver workspace-scoped events"
+      ],
+      "missing_assertions": [
+        "Last-Event-ID header replay, ring-buffer eviction overflow missed-event, and handover events.json replay"
+      ]
+    },
+    {
       "ts_file": "station/test/feedback-notice.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-feedback-notice.test.ts",
       "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /threads/:id/report sends failure report, allows viewer, validates & surfaces cloud 429 as 502"
+      ]
+    },
+    {
+      "ts_file": "station/test/group-connect.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-group-connect.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: POST /group/connects & /connects/:id/hub/{prepare,finish,abort,import} enforce RBAC, validation & 404"
+      ],
+      "missing_assertions": [
+        "live group IM WebSocket delivery and Hub connector state transfer"
+      ]
+    },
+    {
+      "ts_file": "station/test/host-info.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-host-info.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 fictional sample, allows viewer & scopes workspaces"
+      ],
+      "missing_assertions": [
+        "CPU ticks delta sampling window and GPU telemetry reader"
       ]
     },
     {
@@ -43,6 +186,17 @@
       ]
     },
     {
+      "ts_file": "station/test/hub.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-hub.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /threads CRUD, /threads/:id/{entries,letters,messages,title} enforce RBAC, validation & workspace isolation"
+      ],
+      "missing_assertions": [
+        "live agent turn dispatch, streaming replies, and Slack/Feishu inbound routing"
+      ]
+    },
+    {
       "ts_file": "station/test/log-export.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-log-export.test.ts",
       "status": "partial",
@@ -51,6 +205,17 @@
       ],
       "missing_assertions": [
         "OTLP batching, redaction, and export transport"
+      ]
+    },
+    {
+      "ts_file": "station/test/machine-sessions.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-machine-sessions.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /machine-sessions list, detail & import enforce RBAC, traversal rejection & validation"
+      ],
+      "missing_assertions": [
+        "local Claude/Codex/Antigravity transcript import and VACUUM INTO snapshot"
       ]
     },
     {
@@ -117,6 +282,17 @@
       ]
     },
     {
+      "ts_file": "station/test/parts.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-parts.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: POST /batch dispatches sub-requests, enforces RBAC, validation & cross-workspace isolation"
+      ],
+      "missing_assertions": [
+        "in-process StationParts dynamic route registration and MCP tool gating"
+      ]
+    },
+    {
       "ts_file": "station/test/policy-decisions-scope.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-policy-decisions-scope.test.ts",
       "status": "ported_new",
@@ -147,6 +323,61 @@
       ]
     },
     {
+      "ts_file": "station/test/regenerate-title.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-regenerate-title.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /threads/:id/{regenerate-title,selection-intent} & /sessions/:key/title enforce RBAC, validation & workspace isolation"
+      ],
+      "missing_assertions": [
+        "live model inference title regeneration and selection-intent LLM calls"
+      ]
+    },
+    {
+      "ts_file": "station/test/relay.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-relay.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /threads/:id/relay & /threads/:id/relay/people enforce RBAC, 404, validation & workspace isolation"
+      ],
+      "missing_assertions": [
+        "live Slack/Feishu/group channel opening and bidirectional message relay"
+      ]
+    },
+    {
+      "ts_file": "station/test/replica-retire.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-replica-retire.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /retire{,/preview,/again} enforce disabled-retirement refusal, RBAC & workspace scoping"
+      ],
+      "missing_assertions": [
+        "peer retire.ask protocol and full station retirement transfer workflow"
+      ]
+    },
+    {
+      "ts_file": "station/test/resources-watch.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-resources-watch.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: GET /resources & POST /resources/processes/:pid/end enforce RBAC, PID validation & workspace scoping"
+      ],
+      "missing_assertions": [
+        "live child process SIGTERM/SIGKILL escalation and Linux /dev/kmsg OOM attribution"
+      ]
+    },
+    {
+      "ts_file": "station/test/rig-requests.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-rig-requests.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /rigs & /rigs/requests/:id/{decide,revoke} enforce RBAC, validation, 404 & workspace isolation"
+      ],
+      "missing_assertions": [
+        "owner-signed rig grant approval flow and active tunnel revocation"
+      ]
+    },
+    {
       "ts_file": "station/test/screens.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-screens.test.ts",
       "status": "partial",
@@ -158,6 +389,39 @@
       ]
     },
     {
+      "ts_file": "station/test/search.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-search.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: GET /search & PUT /search/settings enforce RBAC, validation & cross-workspace isolation"
+      ],
+      "missing_assertions": [
+        "FTS5 index incremental backfill and cross-station search fanout"
+      ]
+    },
+    {
+      "ts_file": "station/test/sessions-reader.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-session-details.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /sessions/:key/{open,peek,poster,skills,timeline,transcript,widget-state,pin} enforce reads, mutations & workspace isolation"
+      ],
+      "missing_assertions": [
+        "live transcript streaming, poster thumbnail extraction, and cold archive file open"
+      ]
+    },
+    {
+      "ts_file": "station/test/slack-apps.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-slack-apps.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /slack/{create-app-url,people,config-tokens,apps,verify} & /me/slack/:id enforce RBAC and validation"
+      ],
+      "missing_assertions": [
+        "Slack app manifest API token rotation and OAuth install callback"
+      ]
+    },
+    {
       "ts_file": "station/test/slack-routes.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-slack-routes.test.ts",
       "status": "partial",
@@ -166,6 +430,17 @@
       ],
       "missing_assertions": [
         "Slack app OAuth/manifest edit and live Socket Mode inbound delivery"
+      ]
+    },
+    {
+      "ts_file": "station/test/terminals.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-terminals.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 & workspace scoping"
+      ],
+      "missing_assertions": [
+        "PTY runner spawn, libghostty-vt screen replay, and full-duplex terminal I/O"
       ]
     },
     {
@@ -248,6 +523,17 @@
       ],
       "missing_assertions": [
         "session-expired and transient retry matrix over live Weixin media/message transport"
+      ]
+    },
+    {
+      "ts_file": "station/test/workspace-connects.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-workspace-connects.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /feishu/{connects,verify,registrations,connects/:id/secret} enforce RBAC, validation & workspace isolation"
+      ],
+      "missing_assertions": [
+        "live Feishu QR registration polling and multi-workspace connect event routing"
       ]
     }
   ]
