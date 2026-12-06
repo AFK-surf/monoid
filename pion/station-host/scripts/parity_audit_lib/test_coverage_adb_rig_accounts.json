@@ -5,8 +5,8 @@
   "summary": {
     "deferred_gap": 2,
     "deferred_parity4": 2,
-    "partial": 22,
-    "ported_new": 5
+    "partial": 19,
+    "ported_new": 8
   },
   "entries": [
     {
@@ -115,7 +115,7 @@
     },
     {
       "ts_file": "station/test/adb-grants-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_devices/src/adb_parity_test.pion",
@@ -123,10 +123,8 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite statement proxy row-fetch counters (reads=[1,1], titles=[0,0]) on PhoneGrants.linked() link-change callbacks"
-      ],
-      "notes": "EXPLAIN QUERY PLAN directly on production constants ADB_GRANTS_BY_OWNER_SQL, ADB_GRANTS_BY_SESSION_SQL, and ADB_PENDING_BY_SESSION_SQL strictly asserts composite (owner=? AND status=?) / (session=? AND status=?) index bindings with zero SCAN/TEMP B-TREE and 400-pending isolation."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: EXPLAIN QUERY PLAN on production SQL constants plus notify_phone_link_change over 400 pending + 1 granted row proving 0 events/titles on unchanged link and 1 event on link change."
     },
     {
       "ts_file": "station/test/adb-grants.test.ts",
@@ -230,7 +228,7 @@
     },
     {
       "ts_file": "station/test/rig-carry.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
@@ -243,13 +241,21 @@
         {
           "file": "pion/station-host/host_devices/src/rig_outbox_test.pion",
           "test": "R4 P1-1: delivered=true SQLite failure returns Err and retry/restart marks delivered without duplicate rig.changed"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/rig_carry_parity_test.pion",
+          "test": "parity(rig-carry): rig_outbox delivers queued added ahead of earlier settings so rig-pinning is never head-of-line blocked"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/rig_carry_parity_test.pion",
+          "test": "parity(rig-carry): transient waiting/startup refusals retain outbox rows and grants, backoff 5s..60s..1h, then flush in order"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Live mesh delivery retries across real rig disconnect/reconnect with TestClock"
+      "bugs_fixed": [
+        "pion/station-host/host_devices/src/rig_outbox.pion: handle_rig_workspace_snapshot (station_list) now flushes undelivered grants even when the rig is already in outbox.heard and rig_outbox is empty, clearing carry.over so station_list brings pending grants immediately (matching Node setRigs -> carry.now)."
       ],
-      "notes": "RigRetries 5s->60s backoff/1h expiry and SQLite/grants.json delivery retry recovery covered across station_rig and host_devices."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: RigRetries 5s->60s->1h backoff, rig_outbox added-before-settings priority ordering, transient NOT_GIVEN retention vs permanent refusal drop, single-delivery dedup, told notifications ('not reached now' once without retry duplicates, 'was granted', 'was refused'), station_list snapshot immediate flush on already-heard rigs, and handle_rig_heard_and_flush recovery all verified."
     },
     {
       "ts_file": "station/test/rig-grants.test.ts",
@@ -278,21 +284,33 @@
         {
           "file": "pion/station-main/packages/station_cloud/src/domain_devices_screens_browser_test.pion",
           "test": "parity(rig-grants): machine mode changes only when both rig_pending and matching plane listing agree, expires after MODE_PENDING_S, and rig ignores plane listing it full"
+        },
+        {
+          "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
+          "test": "peer_http enforces conn-level member check, fractional port rejection, and rig_allowed"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+          "test": "R2 #3: presence rig two-signal gate + replay and tool lock/provider gate"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
         "station_cloud/src/presence.pion:1033 collects cleared_rig_ws on rig->full transition without deleting <data>/rig/grants.json (station/test/rig-grants.test.ts:401)"
       ],
-      "notes": "Cryptographic grant verification, expiry, idle renewal, revocation, replay, freeze tightening, device removal, legacy migration, multi-workspace isolation, TS golden vectors, and rig_pending/rig_due/rig->full same-frame rigs preservation verified; rig/grants.json deletion on rig->full remains a real station_cloud gap."
+      "notes": "Cryptographic grant verification, expiry, idle renewal, revocation, replay, freeze tightening, device removal, legacy migration, multi-workspace isolation, TS golden vectors, peer_http rig_allowed, and rig_pending/rig_due/rig->full same-frame rigs preservation verified; rig/grants.json deletion on rig->full remains a real station_cloud gap."
     },
     {
       "ts_file": "station/test/rig-handover.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_devices/src/rig_outbox_test.pion",
           "test": "R4 P1-2: retry preserves committed signed grant/exp and neither retry nor restart renews idle last_used"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/rig_outbox_test.pion",
+          "test": "R16 P1-3: rig_snapshot_order_accept drops stale rev and retired boot"
         },
         {
           "file": "pion/station-host/host_devices/src/rig_reload_test.pion",
@@ -301,13 +319,15 @@
         {
           "file": "pion/station-host/host_devices/src/devices_test.pion",
           "test": "6a. Legacy bare rig_grant_usage migration: unique owner migrates, unowned never leaks"
+        },
+        {
+          "file": "pion/station-main/packages/station_rig/src/rig_parity_test.pion",
+          "test": "parity(rig-handover): held next RigGrants reloads revoke/open from old process, refuses while held, close writes nothing, cold start answers immediately"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live process handover (SIGUSR2 / launcher replace) of a running rig preserving active tunnel/command state"
-      ],
-      "notes": "Restart/reload persistence of signed grants, rig_grant_usage, and non-renewal of idle last_used covered; live launcher handover E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: held next RigGrants reload (revoke not resurrected, open=true holds), refusal while held + station carry retry after reload preserving both prior and newly signed grants in grants.json (Pion's reject-with-Held + carry-retry design equivalent to Node's queued handover grant), close-before-reload zero-write/refuse, cold start immediate answer, and monotonic (boot, rev) snapshot ordering all verified."
     },
     {
       "ts_file": "station/test/rig-mesh.test.ts",
@@ -368,6 +388,10 @@
           "test": "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> archive"
         },
         {
+          "file": "pion/station-main/packages/station_rig/src/rig_parity_test.pion",
+          "test": "parity(rig-requests): timeout validation (idle/fixed whole minutes 60s..30d) and 24h undecided expiry"
+        },
+        {
           "file": "pion/station-host/host_devices/src/devices_test.pion",
           "test": "R12b: handle_ask_station_use_for_mcp rejects forged resolved NUL sentinel when resolved=None and never injects rig_requests"
         },
@@ -378,9 +402,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live chat card posting and multi-station rig.changed reconciliation E2E"
+        "Moved-workspace viewer-demotion RigAdds revocation E2E and live chat card posting / rig.changed reconciliation E2E"
       ],
-      "notes": "Rig request state machine, forged NUL sentinel rejection, and snapshot reconciliation covered across station_rig and host_devices."
+      "notes": "Rig request state machine, timeout validation (60s..30d whole minutes), 24h undecided expiry, forged NUL sentinel rejection, and snapshot reconciliation covered across station_rig and host_devices."
     },
     {
       "ts_file": "station/test/rig-transport.test.ts",
