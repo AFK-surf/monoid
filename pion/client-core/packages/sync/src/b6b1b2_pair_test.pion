@@ -1,0 +1,38 @@
+import "base_codec"
+import "protocol"
+
+test "b6b1b2 lock-calls-answer: face-to-face approval answers after Cloud CAS with a silent station" {
+  let keys = pt_keys()
+  let genesis = pt_genesis(keys, PT_WS, [])
+  let w = pt_world("b6b1b2-pair-station-silent", "u-alice", "alice@example.com", "owner", [genesis], keys)
+  let _ = w.fresh.handle_wire("{\"id\":1,\"call\":\"lock.pair\",\"params\":" + pt_ws_param(PT_WS) + "}")
+  pt_settle(w.rt)
+  let prompts = match w.trusted.handle_request(protocol::CoreRequest::Subscribe(
+    20L, protocol::Topic::{ name: "lockPrompts", params: [] }, false, None, None, protocol::SubGen::none(),
+  )) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("the trusted device did not show its pairing prompts")
+  }
+  let code = match base_codec::json_get(prompts, "pairing") {
+    Some(base_codec::Json::Arr(rows)) if rows.length() == 1 => proto_str(rows[0], "code").unwrap_or("")
+    _ => ""
+  }
+  b6b1b2_cloud_must(code.length() == 6, "the trusted device did not show the pairing code")
+  let _ = w.fresh.handle_wire("{\"id\":2,\"call\":\"lock.pairCode\",\"params\":" + pt_code_param(PT_WS, code) + "}")
+  pt_settle(w.rt)
+  b6b1b2_cloud_must(w.t_cloud.waiting() == 1 && w.t_station.posts() == 0, "approval must go to Cloud CAS first")
+  let entry = lw_posted_entries(w.t_cloud.asked[0].3)[0]
+  b6b1b2_cloud_must(form_str(entry, "kind") == Some("device"), "the approval must sign in the new device")
+  w.t_cloud.reply(200, base_codec::json_obj([]))
+  b6b1b2_cloud_must(w.t_station.posts() == 1, "the station should receive the approval")
+  w.rt.advance(LOCK_ASKED_MS)
+  pt_settle(w.rt)
+  pt_new_reads(w)
+  b6b1b2_cloud_must(lw_ok(pt_answer(w.fresh, 2)), "the approval waited beyond the station's deadline")
+  match pt_signed_in(w) {
+    Some(device) => b6b1b2_cloud_must(device.sign_key == Some(ed25519_key_id(keys.n_sign)), "the signed device key changed")
+    None => panic("Cloud CAS did not admit the device")
+  }
+  w.fresh.stop()
+  w.trusted.stop()
+}
