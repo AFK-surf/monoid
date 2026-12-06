@@ -439,21 +439,25 @@ fn ClientCore::tell_lock_view_changed(self : ClientCore, ws : String) -> Unit {
   }
 }
 
-fn ClientCore::note_lock_probe(self : ClientCore, ws : String, id : String, read_no : Int, status : String) -> Unit {
+fn ClientCore::note_lock_probe(self : ClientCore, ws : String, id : String, read_no : Int, outdated : Bool) -> Unit {
   let p = self.lock_read_part(ws)
   if p.read_nos.get(id) != Some(read_no) {
     return
   }
   let old = self.lock_probe_old(ws, id)
-  p.probes.set(id, status)
+  if outdated { p.probes.set(id, "old") } else { p.probes.remove(id) }
   match self.lock_writes.drafts.get(ws) {
-    Some(d) if d.probes.get(id) != Some(status) => {
-      d.probes.set(id, status)
-      self.lock_writes.draft_touched = true
+    Some(d) => {
+      let draft_old = d.probes.get(id) == Some("old")
+      if draft_old != outdated {
+        // A normal read detects compatibility. The draft still decides which root the station has.
+        if outdated { d.probes.set(id, "old") } else { d.probes.remove(id) }
+        self.lock_writes.draft_touched = true
+      }
     }
-    _ => ()
+    None => ()
   }
-  if old != (status == "old") {
+  if old != outdated {
     self.tell_lock_view_changed(ws)
   }
 }
@@ -512,7 +516,7 @@ fn ClientCore::lock_read_ask_k(
       StationSaid::NoAnswer(why) => lock_station_old(0, base_codec::json_obj([]), why)
     }
     if old {
-      self.note_lock_probe(ws, id, read_no, "old")
+      self.note_lock_probe(ws, id, read_no, true)
     }
     let j = match mv_ok(said) {
       Some(j) => j
@@ -563,7 +567,7 @@ fn ClientCore::lock_read_ask_k(
       }
     }
     if !old {
-      self.note_lock_probe(ws, id, read_no, if was.moved && !ready { "old" } else { "ok" })
+      self.note_lock_probe(ws, id, read_no, was.moved && !ready)
     }
     p.heads.set(id, head)
     if serves.contains("forks") {

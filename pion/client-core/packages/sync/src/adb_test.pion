@@ -801,3 +801,103 @@ test "adb R2 signing: workspace changes before or during approval fence decision
   ad_must(lw_err(lw_frame(lw_frames(core), 23)) == "auth_stale", "a revoked send capability settles the queued call")
   core.stop()
 }
+
+test "adb R3: an owned update replaces the same station's legacy row and survives restart" {
+  let rt = effect::Runtime::new()
+  let disk = AdKept::new()
+  let st = ad_station()
+  let untouched = LW_WS + "/untouched"
+  let other = LW_WS + "/other"
+  let legacy = "[{\"id\":\"unowned\",\"status\":\"pending\"}]"
+  let bob = "{\"sub\":\"u-bob\",\"grants\":[{\"id\":\"bob\",\"status\":\"pending\",\"at\":1}]}"
+  disk.kv.set(ADB_GRANTS_KEY, "{\"" + st + "\":" + legacy + ",\"" + untouched + "\":" + legacy + ",\"" + other + "\":" + bob + "}")
+  let seed = lw_seed(228)
+  let (core, _) = ad_core(rt, "adb-r3-legacy", seed, LwStation::new(rt), disk)
+  ad_must(ad_rows(ad_value(core)).length() == 0, "legacy rows are never hydrated as grants")
+  let expires = rt.now() / 1000L + 600L
+  let grant = ad_grant("new", st + "/chat", "granted", 3, [
+    ("scope", base_codec::json_str("chat")), ("exp", base_codec::json_int64(expires)),
+  ])
+  core.station_memory_told(st, "adb-grant", j_set_field(grant, "signed", ad_sign_grant(seed, st, grant, "chat", expires)))
+  let saved = ad_json(ad_t(disk.kv.get(ADB_GRANTS_KEY)))
+  let upgraded = ad_j(base_codec::json_get(saved, st))
+  ad_must(adb_str(upgraded, "sub") == Some("u-alice") && base_codec::json_stringify(upgraded).contains("\"new\""),
+    "the current owner can persist a new grant at the same station")
+  ad_must(base_codec::json_stringify(ad_j(base_codec::json_get(saved, untouched))) == legacy &&
+    base_codec::json_stringify(ad_j(base_codec::json_get(saved, other))) == bob, "untouched legacy and other account rows survive")
+  core.stop()
+  let (restarted, _) = ad_core(rt, "adb-r3-legacy-restart", seed, LwStation::new(rt), disk)
+  let rows = ad_rows(ad_value(restarted))
+  ad_must(rows.length() == 1 && adb_str(rows[0], "id") == Some("new"), "the owned grant hydrates after restart")
+  restarted.stop()
+}
+
+test "adb R3: account reload follows both in-flight and saved outgoing writes" {
+  for fail_write in [false, true] {
+    let rt = effect::Runtime::new()
+    let disk = AdKept::new()
+    let bob_station = LW_WS + "/other"
+    let seed = lw_seed(229)
+    let bob = "{\"sub\":\"u-bob\",\"grants\":[{\"id\":\"b1\",\"status\":\"pending\",\"at\":1}]}"
+    disk.kv.set(ADB_GRANTS_KEY, "{\"" + bob_station + "\":" + bob + "}")
+    let (core, _) = ad_core(rt, "adb-r3-switch", seed, LwStation::new(rt), disk)
+    let host = disk.host()
+    let reads = [0]
+    let writes : Array[(Bytes, (Result[Unit, String]) -> Unit)] = []
+    core.set_adb_host(KeptHost::{
+      ..host,
+      get_k: fn(key : String, done : (Result[Option[Bytes], String]) -> Unit) -> Unit {
+        if key == ADB_GRANTS_KEY { reads[0] += 1 }
+        (host.get_k)(key, done)
+      },
+      set_k: fn(key : String, bytes : Bytes, done : (Result[Unit, String]) -> Unit) -> Unit {
+        if key == ADB_GRANTS_KEY {
+          writes.push((bytes, done))
+        } else {
+          (host.set_k)(key, bytes, done)
+        }
+      },
+    })
+    for id in ["a1", "a2"] {
+      core.station_memory_told(ad_station(), "adb-grant", ad_grant(id, id, "pending", 4, []))
+    }
+    ad_must(writes.length() == 1 && reads[0] == 1, "the second grant is waiting behind the first snapshot")
+    let (_, signed_out_db) = r2_sim_db(rt, "adb-r3-signed-out")
+    core.switch_to_unauthenticated_db(signed_out_db)
+    let (_, bob_db) = r2_sim_db(rt, "adb-r3-bob")
+    let me = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\"}]}"
+    let _ = bob_db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+    ad_must(core.switch_account_db(bob_db, "u-bob") is Ok(_), "the next account is mounted")
+    let _ = rt.run_ready()
+    ad_must(reads[0] == 1 && !ad_bool(ad_value(core), "known") && ad_rows(ad_value(core)).length() == 0,
+      "the new account cannot load or see the old in-flight snapshot")
+    if fail_write {
+      (writes[0].1)(Err("write failed"))
+    } else {
+      (host.set_k)(ADB_GRANTS_KEY, writes[0].0, writes[0].1)
+    }
+    ad_must(writes.length() == 2 && reads[0] == 1, "flush the saved snapshot before rereading")
+    let outgoing = bytes_to_str(writes[1].0)
+    ad_must(outgoing.contains("\"a1\"") && outgoing.contains("\"a2\"") && outgoing.contains("\"b1\""),
+      "the saved snapshot contains both outgoing grants and the incoming account's kept grant")
+    let mut final_write = 1
+    if fail_write {
+      (writes[1].1)(Err("write failed"))
+      ad_must(writes.length() == 2 && reads[0] == 1, "a failed saved snapshot holds the read without retrying in a loop")
+      let _ = core.auth.bump_all()
+      ad_must(writes.length() == 3 && reads[0] == 1 && writes[2].0 == writes[1].0,
+        "a fresh reload retries exactly the saved outgoing bytes")
+      final_write = 2
+    }
+    (host.set_k)(ADB_GRANTS_KEY, writes[final_write].0, writes[final_write].1)
+    let rows = ad_rows(ad_value(core))
+    ad_must(reads[0] == 2 && rows.length() == 1 && adb_str(rows[0], "id") == Some("b1"),
+      "one fresh read hydrates only the incoming account after the final write")
+    core.station_memory_told(bob_station, "adb-grant", ad_grant("b2", "b2", "pending", 5, []))
+    let (bytes, done) = writes[final_write + 1]
+    ad_must(bytes_to_str(bytes).contains("\"a2\"") && bytes_to_str(bytes).contains("\"b2\""),
+      "a new write by the incoming account preserves the outgoing snapshot")
+    (host.set_k)(ADB_GRANTS_KEY, bytes, done)
+    core.stop()
+  }
+}

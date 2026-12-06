@@ -180,20 +180,45 @@ fn ClientCore::adb_write_kept(
   writes : AdbKeptWrite,
   may : () -> Bool,
   snapshot : () -> base_codec::Json,
+  changed : Bool = true,
 ) -> Unit {
-  writes.dirty = true
-  if writes.writing || !may() {
+  writes.dirty = writes.dirty || changed
+  if writes.writing {
     return
   }
   let host = match self.adb.host { Some(h) => h; None => return }
-  let bytes = base_codec::json_stringify(snapshot()).to_bytes()
+  let pending = writes.pending
+  let bytes = match pending {
+    Some(bytes) => {
+      writes.pending = None
+      bytes
+    }
+    None if writes.dirty && may() => {
+      writes.dirty = false
+      base_codec::json_stringify(snapshot()).to_bytes()
+    }
+    None => return
+  }
   writes.writing = true
-  writes.dirty = false
   (host.set_k)(key, bytes, fn(result : Result[Unit, String]) -> Unit {
     writes.writing = false
     match result {
-      Ok(_) => if writes.dirty { self.adb_write_kept(key, writes, may, snapshot) }
-      Err(_) => writes.dirty = true
+      Ok(_) => {
+        self.adb_write_kept(key, writes, may, snapshot, changed=false)
+        if key == ADB_GRANTS_KEY && self.adb.grants_reload && !writes.writing && writes.pending.is_none() {
+          self.adb_load_kept()
+        }
+      }
+      Err(_) => {
+        if writes.pending.is_some() {
+          // This failed snapshot has already been superseded by the outgoing account's last one.
+          self.adb_write_kept(key, writes, may, snapshot, changed=false)
+        } else if pending.is_some() || (key == ADB_GRANTS_KEY && !may()) {
+          writes.pending = Some(bytes)
+        } else {
+          writes.dirty = true
+        }
+      }
     }
   })
 }
@@ -273,6 +298,12 @@ fn ClientCore::adb_load_kept(self : ClientCore) -> Unit {
   let boundaries = self.adb.boundaries
   self.adb.load_seq += 1
   let seq = self.adb.load_seq
+  let writes = self.adb.grants_write
+  self.adb.grants_reload = writes.writing || writes.pending.is_some()
+  if self.adb.grants_reload {
+    self.adb_keep(changed=false)
+    return
+  }
   self.adb_read_json_k(ADB_GRANTS_KEY, fn(kept : Result[Option[base_codec::Json], String]) -> Unit {
     self.adb_read_json_k(ADB_ON_KEY, fn(on : Result[Option[base_codec::Json], String]) -> Unit {
       if self.adb.load_seq != seq {
@@ -363,10 +394,10 @@ fn ClientCore::adb_hydrate(self : ClientCore, st : String, sub : String, list : 
 
 /// The grants as they stand kept on the device (`#keep`): the live ones and the requests waiting, each station's under
 /// its account; another account's as it was read.
-fn ClientCore::adb_keep(self : ClientCore) -> Unit {
+fn ClientCore::adb_keep(self : ClientCore, changed : Bool = true) -> Unit {
   self.adb_write_kept(ADB_GRANTS_KEY, self.adb.grants_write, fn() -> Bool { self.adb.known }, fn() -> base_codec::Json {
     self.adb_grants_snapshot()
-  })
+  }, changed=changed)
 }
 
 fn ClientCore::adb_grants_snapshot(self : ClientCore) -> base_codec::Json {
@@ -381,11 +412,6 @@ fn ClientCore::adb_grants_snapshot(self : ClientCore) -> base_codec::Json {
       Some(s) => s
       None => continue
     }
-    // An unowned legacy row has no account that could authorize replacing it.
-    match self.adb.others.get(st) {
-      Some(base_codec::Json::Arr(_)) => continue
-      _ => ()
-    }
     let sub = match self.adb_bucket(st) {
       Some(b) => b.sub
       None => continue
@@ -394,6 +420,9 @@ fn ClientCore::adb_grants_snapshot(self : ClientCore) -> base_codec::Json {
       order.push(st)
       lists.set(st, [])
       subs.set(st, sub)
+      if self.adb.others.get(st) is Some(base_codec::Json::Arr(_)) {
+        self.adb.others.remove(st)
+      }
     }
     let fields : Array[(String, base_codec::Json)] = []
     match g {
@@ -1099,10 +1128,20 @@ fn ClientCore::adb_on_boundary(self : ClientCore, ev : AuthBoundaryEvent) -> Uni
   }
 }
 
-/// The account let go of: its grants and what was held of them, a read of what is kept out dropped; read again for
-/// the next account as it is bound (`adb_account_bound`).
+/// Capture the last grants snapshot while the outgoing account's database still answers ownership checks.
+fn ClientCore::adb_save_pending_grants(self : ClientCore) -> Unit {
+  let writes = self.adb.grants_write
+  if self.adb.known && writes.dirty {
+    writes.pending = Some(base_codec::json_stringify(self.adb_grants_snapshot()).to_bytes())
+    writes.dirty = false
+  }
+}
+
+/// Let go of the account's grants and any read on its way. Flush its snapshot before the next account rereads.
 fn ClientCore::adb_account_cleared(self : ClientCore) -> Unit {
+  self.adb_save_pending_grants()
   self.adb.clear_account()
+  self.adb_keep(changed=false)
 }
 
 /// A workspace let go of: its stations' grants with it (kept on the device as they were, its account's no more).

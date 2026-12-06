@@ -609,3 +609,26 @@ test "Pion station GET /lock full serves (told/carried/bind/rootout/heads/builds
   rd_must(mv_strings(base_codec::json_get(ls, "heads")).contains(mv_st()), "Pion full serves sets heads")
   rd_must(core.pinned_held(LW_WS, lw_hash(fx.chain[0])).get(mv_st()).is_some(), "Pion station with told is recorded as authoritative keeper")
 }
+
+test "lock read R3: a compatible reply preserves a draft's other-root verdict" {
+  let w = rd_world("rd-draft-other", "owner")
+  let draft = w.core.lock_draft_of(LW_WS)
+  draft.probes.set(mv_st(), "other")
+  draft.probes.set(mv_st2(), "old")
+  w.core.lock_read_part(LW_WS).probes.set(mv_st2(), "old")
+  let serves = base_codec::json_arr([
+    base_codec::json_str("told"), base_codec::json_str("bodies"), base_codec::json_str("logs"),
+    base_codec::json_str("builds"), base_codec::json_str("carried"), base_codec::json_str("bind"),
+  ])
+  let head = j_set_field(mh_answer(w.fx, false), "serves", serves)
+  let reply = base_codec::json_stringify(head)
+  w.st1.routes.set("GET /lock?after=1", (200, reply))
+  w.st2.routes.set("GET /lock?after=1", (200, reply))
+  let _ = w.read([mv_st(), mv_st2()])
+  rd_must(w.st1.count("GET /lock?after=1") > 0 && w.st2.count("GET /lock?after=1") > 0, "both stations answer with the held head")
+  rd_must(draft.probes.get(mv_st()) == Some("other"), "a normal 200 must preserve the draft's other-root verdict")
+  rd_must(draft.probes.get(mv_st2()).is_none(), "a compatible reply clears only the old draft verdict")
+  let probes = w.core.lock_read_part(LW_WS).probes
+  rd_must(probes.get(mv_st()).is_none() && probes.get(mv_st2()).is_none(), "a compatible read leaves no compatibility verdict")
+  w.core.stop()
+}

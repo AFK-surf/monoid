@@ -59,10 +59,11 @@ struct AdbTold {
 struct AdbKeptWrite {
   mut writing : Bool
   mut dirty : Bool
+  mut pending : Option[Bytes]
 }
 
 fn AdbKeptWrite::new() -> AdbKeptWrite {
-  AdbKeptWrite::{ writing: false, dirty: false }
+  AdbKeptWrite::{ writing: false, dirty: false, pending: None }
 }
 
 /// This phone's adb as this core holds it (`Adb`): the account's alone, cleared with it.
@@ -80,6 +81,7 @@ struct AdbState {
   mut revoked_load_seq : Int
   revoked_write : AdbKeptWrite
   grants_write : AdbKeptWrite
+  mut grants_reload : Bool
   on_write : AdbKeptWrite
   mut on_known : Bool
   mut on_missing : Bool
@@ -123,6 +125,7 @@ fn AdbState::new() -> AdbState {
     revoked_load_seq: 0,
     revoked_write: AdbKeptWrite::new(),
     grants_write: AdbKeptWrite::new(),
+    grants_reload: false,
     on_write: AdbKeptWrite::new(),
     on_known: false,
     on_missing: false,
@@ -158,6 +161,7 @@ fn AdbState::clear_account(self : AdbState) -> Unit {
   self.wake_at = None
   self.known = false
   self.grants_write.dirty = false
+  self.grants_reload = false
   self.load_seq += 1
   self.touched = true
 }
