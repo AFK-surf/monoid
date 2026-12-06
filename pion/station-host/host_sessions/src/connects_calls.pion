@@ -172,7 +172,7 @@ fn new_slack_connect(w : World, job : MemberConnects, asker : Asker, input : bas
   match made {
     Some(m) => match edit_manifest(w,data,field(m,"by"),field(m,"appId"),fn(cur : base_codec::Json) -> Option[base_codec::Json] {
       let sm = with_socket_mode(cur,true)
-      Some(match with_stop_event(sm) { Some(u) => u; None => sm })
+      Some(match upgraded_slack_manifest(sm) { Some(u) => u; None => sm })
     }) {
       Ok(_) => ()
       Err(e) => return Err(refusal(400,asker.tr("station.slackApp.socketModeFailed",[("error",slack_error(asker.words,e))])))

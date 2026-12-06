@@ -169,3 +169,77 @@ test "parity(mesh-announcements): paged meshScopes.exchange enforces want<=16, m
   a.dir.db.close()
   mep_cleanup_md_db("paged-a")
 }
+
+test "parity(mesh-announcements): cross-language announcement.json fixture, tamper rejection, and generation floor" {
+  // Exact fixture from libs/mesh-transport/tests/fixtures/announcement.json (mesh-announcements.test.ts:480-486).
+  let body = "{\"scope\":\"5454545454545454545454545454545454545454545454545454545454545454\",\"node\":\"f80cccdce4ae1c07ae208a2adf99a310ae4207e0306fa0236110b06827bbb8d0\",\"revision\":7,\"descriptor\":{\"binding\":{\"scope\":[84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84,84],\"endpoint\":[248,12,204,220,228,174,28,7,174,32,138,42,223,153,163,16,174,66,7,224,48,111,160,35,97,16,176,104,39,187,184,208],\"neighbor\":[159,73,67,158,157,176,149,188,65,17,237,37,211,87,149,216,49,188,85,160,71,244,177,215,246,174,227,119,123,180,18,32],\"generation\":3,\"transit\":true,\"signature\":[12,102,248,13,137,39,182,227,219,4,230,47,209,82,31,16,42,59,127,30,162,181,237,106,96,178,102,178,152,149,207,120,187,125,119,207,244,9,227,144,197,139,217,14,252,209,179,14,210,229,194,17,168,152,15,230,159,197,175,226,252,65,98,11],\"policy\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},\"address\":{\"id\":\"9f49439e9db095bc4111ed25d35795d831bc55a047f4b1d7f6aee3777bb41220\",\"addrs\":[{\"Ip\":\"127.0.0.1:1234\"}]}}}"
+  let sig = "cbd703cd476cd29adea8be62904d2620526b9753a84397c41af6d3d9b098ac8f2fef2106f1f39bdb9e5cdb6f5fca6fd9cf30fcdc1cc91964b3392a0a4214f303"
+  let rec = SignedRecord::{ body: body, signature: sig }
+  let sid = "5454545454545454545454545454545454545454545454545454545454545454"
+  let node = "f80cccdce4ae1c07ae208a2adf99a310ae4207e0306fa0236110b06827bbb8d0"
+
+  match announcement_of(rec, sid, [node], 3L) {
+    Ok(ann) => debug_assert(ann.revision == 7L && ann.node == node, "fixture verified with revision=7")
+    Err(e) => panic("fixture should verify at min_gen=3: " + e)
+  }
+  match announcement_of(rec, sid, [node], 4L) {
+    Err(e) => debug_assert(e.contains("binding") || e.contains("generation"), "min_gen=4 rejected: " + e)
+    Ok(_) => panic("min_gen=4 must reject generation=3 fixture")
+  }
+  // Foreign scope, removed identity, tampered body, and >256 allowed nodes all rejected.
+  debug_assert(announcement_of(rec, mpe_hex_rep("cd"), [node], 0L).is_err(), "foreign scope rejected")
+  debug_assert(announcement_of(rec, sid, [], 0L).is_err(), "removed identity rejected")
+  let tampered = SignedRecord::{ body: body.replace("1234", "1235"), signature: sig }
+  debug_assert(announcement_of(tampered, sid, [node], 0L).is_err(), "tampered body rejected")
+  let too_many : Array[String] = []
+  for i in 0..<257 { too_many.push(i.to_string()) }
+  debug_assert(announcement_of(rec, sid, too_many, 0L).is_err(), ">256 allowed nodes rejected")
+}
+
+test "parity(mesh-announcements): multi-hop transit sync A<-B<-C and partial-roster selective sync" {
+  // Case 1: Partial roster — A admits {A, B}; B and C admit {A, B, C}.
+  let a = md_station(61, "hop-a")
+  let b = md_station(62, "hop-b")
+  let c = md_station(63, "hop-c")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+
+  a.dir.last_rosters = md_rosters([a.dir.id, b.dir.id])
+  b.dir.last_rosters = md_rosters([b.dir.id, a.dir.id, c.dir.id])
+  c.dir.last_rosters = md_rosters([c.dir.id, a.dir.id, b.dir.id])
+  debug_assert(a.dir.apply_rosters().is_ok() && b.dir.apply_rosters().is_ok() && c.dir.apply_rosters().is_ok(), "apply rosters")
+  md_carry([b, c])
+  md_carry([a, b])
+  let a_nodes_partial : Array[String] = []
+  for r in a.dir.records(sid) { a_nodes_partial.push(r.node()) }
+  debug_assert(a_nodes_partial.contains(a.dir.id) && a_nodes_partial.contains(b.dir.id) && !a_nodes_partial.contains(c.dir.id), "A keeps {A, B} only when C not on A's roster")
+  let b_nodes : Array[String] = []
+  for r in b.dir.records(sid) { b_nodes.push(r.node()) }
+  debug_assert(b_nodes.contains(a.dir.id) && b_nodes.contains(b.dir.id) && b_nodes.contains(c.dir.id), "B holds {A, B, C}")
+
+  // Case 2: Multi-hop transit — A2 admits {A2, B2, C2}, B2 syncs with C2, then A2 syncs ONLY with B2 (never C2) and receives C2 through B2!
+  let a2 = md_station(64, "hop-a2")
+  let b2 = md_station(65, "hop-b2")
+  let c2 = md_station(66, "hop-c2")
+  a2.dir.last_rosters = md_rosters([a2.dir.id, b2.dir.id, c2.dir.id])
+  b2.dir.last_rosters = md_rosters([b2.dir.id, a2.dir.id, c2.dir.id])
+  c2.dir.last_rosters = md_rosters([c2.dir.id, a2.dir.id, b2.dir.id])
+  debug_assert(a2.dir.apply_rosters().is_ok() && b2.dir.apply_rosters().is_ok() && c2.dir.apply_rosters().is_ok(), "apply full rosters")
+  md_carry([b2, c2])
+  md_carry([a2, b2])
+  let a2_nodes : Array[String] = []
+  for r in a2.dir.records(sid) { a2_nodes.push(r.node()) }
+  debug_assert(a2_nodes.contains(a2.dir.id) && a2_nodes.contains(b2.dir.id) && a2_nodes.contains(c2.dir.id), "A2 reaches C2 through B2")
+
+  a.dir.db.close()
+  b.dir.db.close()
+  c.dir.db.close()
+  a2.dir.db.close()
+  b2.dir.db.close()
+  c2.dir.db.close()
+  mep_cleanup_md_db("hop-a")
+  mep_cleanup_md_db("hop-b")
+  mep_cleanup_md_db("hop-c")
+  mep_cleanup_md_db("hop-a2")
+  mep_cleanup_md_db("hop-b2")
+  mep_cleanup_md_db("hop-c2")
+}
