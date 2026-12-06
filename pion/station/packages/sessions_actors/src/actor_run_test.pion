@@ -5790,3 +5790,145 @@ test "reassign_k reassignNone enforces refill backoff on past refillsAt and allo
   assert_run(a.refill_failures == 0, "allowanceReset resets refill_failures to 0")
   assert_run_rt_clean(s.actors.host.rt)
 }
+
+test "agy borrowed token expiry on passive turn probes lentExpired, skips recheck, and reopens" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "agy")
+  a.agent = Some(Agent::{ generation: 1, handle: 5 })
+  a.profile = sessions_core::jstr("prof-borrowed")
+  a.turn = Some(Turn::{
+    id: "turn-passive-lent",
+    declared: None,
+    auth_retried: false,
+    codex_retried: false,
+    passive: true,
+    by: turn_for_nobody(),
+    asked_before: None,
+    started_at: 1000.0,
+    first_live_at: None,
+    tools_count: 0,
+    last_tool_at: 1000.0,
+    wait_watch: false,
+    last_live_at: 1000.0,
+    open_tools: [],
+  })
+  let mut lent_expired_answer = true
+  let mut recheck_forces : Array[Bool] = []
+  let mut can_retry_tried : Array[Int] = []
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "agent.lentExpired" {
+      return Some(Ok(sessions_core::jbool(lent_expired_answer)))
+    }
+    if f == "deps.held" || f == "store.hasPending" || f == "agent.busy" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "deps.recheck" {
+      let forced = if args.length() > 1 { sessions_core::truthy(args[1]) } else { false }
+      recheck_forces.push(forced)
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "deps.canAuthRetry" {
+      let tried_len = if args.length() > 2 {
+        match args[2] {
+          base_codec::Json::Arr(xs) => xs.length()
+          _ => 0
+        }
+      } else {
+        0
+      }
+      can_retry_tried.push(tried_len)
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "node.words" || f == "node.prompt" {
+      return Some(Ok(sessions_core::jstr("GO_ON")))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr("GO_ON")), ("told", base_codec::json_null())])))
+    }
+    if f == "node.open" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(6)),
+            ("generation", sessions_core::jint(2)),
+            ("runtime", sessions_core::jstr("agy")),
+            ("profile", sessions_core::jstr("prof-borrowed")),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-reopened")))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  // Passive nudge turn hits borrowed token expiry: must probe agent.lentExpired, skip deps.recheck, and reopen.
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":1,\"now\":2000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"oauth2: token expired and refresh token is not set\"}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(s.has_rpc("agent.lentExpired"), "passive agy turn must probe agent.lentExpired on auth failure")
+  assert_run(recheck_forces.length() == 0, "lentExpired must skip deps.recheck on healthy borrowed profile")
+  assert_run(s.has_rpc("node.open"), "passive agy turn with lentExpired must reopen")
+  assert_run(is_some(a.turn), "auth_retry turn must start after lentExpired on passive turn")
+  assert_run(a.auth_tried.length() == 1 && a.auth_tried[0] == "prof-borrowed", "lentExpired records reopened profile in auth_tried")
+
+  // Immediate 401 on the reopened auth_retry turn (lentExpired=false): must force-recheck and pass tried=[prof-borrowed] to canAuthRetry, then stop.
+  lent_expired_answer = false
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":2,\"now\":3000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"UNAUTHENTICATED\"}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(recheck_forces.length() == 1 && recheck_forces[0], "immediate 401 after lentExpired reopen must force-recheck")
+  assert_run(can_retry_tried.length() == 1 && can_retry_tried[0] == 1, "canAuthRetry must see reopened profile as already tried")
+  assert_run(!is_some(a.turn), "immediate 401 after lentExpired reopen must stop when canAuthRetry refuses")
+  assert_run_rt_clean(s.actors.host.rt)
+}
+
+test "agy passive turn with real auth failure (lentExpired=false) still does not auto-retry" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "agy")
+  a.agent = Some(Agent::{ generation: 1, handle: 5 })
+  a.profile = sessions_core::jstr("prof-own")
+  a.turn = Some(Turn::{
+    id: "turn-passive-real-401",
+    declared: None,
+    auth_retried: false,
+    codex_retried: false,
+    passive: true,
+    by: turn_for_nobody(),
+    asked_before: None,
+    started_at: 1000.0,
+    first_live_at: None,
+    tools_count: 0,
+    last_tool_at: 1000.0,
+    wait_watch: false,
+    last_live_at: 1000.0,
+    open_tools: [],
+  })
+  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "agent.lentExpired" || f == "deps.held" || f == "store.hasPending" || f == "agent.busy" || f == "agent.holding" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "deps.canAuthRetry" {
+      return Some(Ok(sessions_core::jbool(true)))
+    }
+    if f == "node.words" {
+      return Some(Ok(sessions_core::jstr("auth failed")))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":1,\"now\":2000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"401\"}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(s.has_rpc("agent.lentExpired"), "agy passive auth failure probes lentExpired")
+  assert_run(!s.has_rpc("node.open"), "passive agy turn with lentExpired=false must not auto-retry")
+  assert_run(!is_some(a.turn), "passive agy turn with real auth failure remains ended")
+  assert_run_rt_clean(s.actors.host.rt)
+}
