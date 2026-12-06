@@ -21,9 +21,34 @@ fn ClientCore::evaluate_workspaces_topic(self : ClientCore, id : Int64, topic : 
     active_sub=self.membership.effective_sub(),
     active_me_loaded=self.membership.cloud_me_loaded,
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_account_beta(j), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
+}
+
+fn ClientCore::with_account_beta(self : ClientCore, value : base_codec::Json) -> base_codec::Json {
+  let (sub, entitled) = match self.membership.cloud_beta {
+    Some(status) => status
+    None => return value
+  }
+  let entries = match value {
+    base_codec::Json::Arr(entries) => entries
+    _ => return value
+  }
+  let out : Array[base_codec::Json] = []
+  for entry in entries {
+    if present::cj_string(present::cj_at(entry, "account"), "sub") != Some(sub) {
+      out.push(entry)
+    } else if entitled {
+      out.push(present::cj_with(entry, "beta", base_codec::json_bool(true)))
+    } else {
+      let err = cloud_error(self.lang, self.cloud_origin, "not_beta")
+      let error = base_codec::json_obj([("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message))])
+      let blocked = present::cj_with(present::cj_without(entry, "beta"), "blocked", base_codec::json_str(err.message))
+      out.push(present::cj_with(blocked, "error", error))
+    }
+  }
+  base_codec::json_arr(out)
 }
 
 /// The `workspace` topic.

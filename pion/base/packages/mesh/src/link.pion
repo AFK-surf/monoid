@@ -1009,6 +1009,7 @@ fn Link::sent_k(
   finish : Bool,
   wrote : Option[(Int) -> Unit],
   media : Int64,
+  may_send : () -> Bool,
   k : (effect::Exit[Reply]) -> Unit,
 ) -> Unit {
   match self.ended_as_told() {
@@ -1103,6 +1104,10 @@ fn Link::sent_k(
           }
         }
         let write_head = fn() -> Unit {
+          if !may_send() {
+            on_fail(effect::Exit::Interrupted)
+            return
+          }
           stream.write_k(head(taking[0]).to_bytes(), fn(hex : effect::Exit[Unit]) -> Unit {
             match hex {
               effect::Exit::Interrupted => on_fail(effect::Exit::Interrupted)
@@ -1178,8 +1183,9 @@ fn Link::begin_k(
   wrote : Option[(Int) -> Unit],
   k : (effect::Exit[Reply]) -> Unit,
   media : Int64 = 0L,
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
-  self.sent_k(head, body, finish, wrote, media, fn(ex : effect::Exit[Reply]) -> Unit {
+  self.sent_k(head, body, finish, wrote, media, may_send, fn(ex : effect::Exit[Reply]) -> Unit {
     match ex {
       effect::Exit::Failed(e) =>
       match self.refused {

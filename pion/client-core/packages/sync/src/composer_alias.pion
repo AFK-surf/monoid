@@ -311,6 +311,7 @@ fn ComposerManager::touch_state_lru(self : ComposerManager, key : String) -> Uni
     for i in 0..<trimmed.length() {
       self.state_order.push(trimmed[i])
     }
+    self.flush_draft_save(victim)
     self.states.remove(victim)
   }
 }
@@ -517,6 +518,8 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
     s.joined = was_joined
     return s
   }
+  self.draft_saves.remove(key)
+  self.draft_saves.remove(alias)
   s.joined = Some(alias)
   self.states.set(key, s)
   self.remove_state_key(alias)

@@ -278,6 +278,8 @@ pub fn ComposerManager::move_draft(self : ComposerManager, origin : String, raw_
   }
   let origin_key = draft_key_for(origin, session)
   let dest_key = draft_key_for(dest, session)
+  self.flush_draft_save(origin_key)
+  self.flush_draft_save(dest_key)
   let origin_row = match store::get_draft(self.db, origin, session) {
     sql::SqlResult::Ok(row) => row
     sql::SqlResult::Err(_) => return false

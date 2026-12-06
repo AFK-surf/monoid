@@ -102,7 +102,7 @@ fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app 
     Err(e) => return Err(host_upkeep::Said::Text(e))
   }
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
-  let handed = station_cli::take_delta(plan, app, ports)
+  let handed = station_cli::take_delta(plan, app, ports, deadline_ms=Some(clock_now_ms(w) + 90000L))
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
   let given : Array[(String, String)] = [("STILLFAIL_DATA", data)]
   for kv in plan.env { given.push(kv) }

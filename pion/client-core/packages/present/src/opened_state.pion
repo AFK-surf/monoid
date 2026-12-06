@@ -360,6 +360,8 @@ fn op_row_state_line(
 
 /// Where the chat stands after the last message, using the same state line as its row.
 pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : String) -> base_codec::Json {
+  // The chat projection gives an open need its footer and viewer-specific ask.
+  if hw_str(view, "stateLead").is_some() { return view }
   let messages = hw_arr(view, "messages")
   let mut sent_at = 0L
   for item in hw_arr(view, "outbox") {
@@ -433,20 +435,6 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
       match lead {
         Some(l) => {
           out = op_with(op_with(out, "stateLead", base_codec::json_str(l.kind)), "stateRest", base_codec::json_str(l.rest))
-          if l.kind == "need" && !hw_flag(view, "archived") {
-            let need = hw_at(row, "need")
-            match op_u64(need, "seq") {
-              Some(seq) if !op_dismissed(need) => {
-                let asks = hw_arr(out, "asks").copy()
-                asks.push(base_codec::json_obj([
-                  ("seq", base_codec::json_int64(seq)), ("card", base_codec::json_bool(false)), ("mine", base_codec::json_bool(false)),
-                  ("text", base_codec::json_str(l.rest)),
-                ]))
-                out = op_with(op_with(out, "stateAsk", base_codec::json_int64(seq)), "asks", base_codec::json_arr(asks))
-              }
-              _ => ()
-            }
-          }
         }
         None => ()
       }

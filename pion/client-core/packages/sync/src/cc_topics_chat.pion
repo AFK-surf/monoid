@@ -280,6 +280,10 @@ fn ClientCore::answer_chat_view(
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
   }
+  match retired_station_error(self.lang, st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
   let th_opt : Option[Int] = match topic.param("thread") {
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
@@ -391,7 +395,21 @@ fn ClientCore::answer_chat_view(
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
-      let drawn = present::chat_drawn(self.draw_files_and_links(j0, final_st, page.draw, host.lang))
+      let first_items : Array[base_codec::Json] = []
+      for f in self.first_sends_for_chat(final_st, eff_th, final_sess) {
+        for m in f.queue { first_items.push(m) }
+      }
+      let with_first = if first_items.length() == 0 { j0 } else {
+        let items = match base_codec::json_get(j0, "outbox") {
+          Some(base_codec::Json::Arr(existing)) => existing.copy()
+          _ => []
+        }
+        for m in first_items {
+          items.push(views::outgoing_shown(m, j_str(m, "clientKey", fallback=j_str(m, "id")), host.now_ms, host.utc_offset_min, host.lang))
+        }
+        present::cj_with(j0, "outbox", base_codec::json_arr(items))
+      }
+      let drawn = present::chat_drawn(self.draw_files_and_links(with_first, final_st, page.draw, host.lang))
       let j = if shown_row.length() == 0 { drawn } else if eff_th.is_none() {
         with_agent_place(drawn, shown_row[0], part, host.lang)
       } else {
@@ -413,7 +431,14 @@ fn ClientCore::answer_chat_view(
           None => sess_opt
         }
       }
-      let kept = self.chat_outbox_kept(final_st, eff_th)
+      let thread_kept = self.chat_outbox_kept(final_st, eff_th)
+      let first_kept = outbox_kept_of(first_items)
+      let kept = views::OutboxKept::{ raw_of: fn(key : String) -> Option[base_codec::Json] {
+        match (first_kept.raw_of)(key) {
+          Some(m) => Some(m)
+          None => (thread_kept.raw_of)(key)
+        }
+      } }
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
       let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
       let final_view = match eff_th {
@@ -505,7 +530,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
         Some(id) if present::cj_is_obj(part) => present::cj_with(part, "profiles", base_codec::json_arr([profile(id)]))
         _ => part
       }
-      present::chat_agent_overview_parts(overview, raw, connect, c)
+      present::chat_agent_overview_parts(overview, raw, connect, c, profile_by_id=Some(profile))
     },
     agy_text: fn(path : String) -> Option[String] { self.agy_text_of(station, path) },
     agy_wanted: fn(path : String, key : Option[String]) -> Unit { self.agy_text_wanted(station, path, key) },

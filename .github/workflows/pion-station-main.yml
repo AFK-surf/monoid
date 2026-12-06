@@ -395,8 +395,8 @@ jobs:
   # rig_tunnel.mjs), host integration contract suites (host_connects/tests, host_devices/tests/integration,
   # host_mesh/integration, host_vault/tests rebox), and black-box HTTP/member-door suites (run-node-http-blackbox.mjs),
   # apart from station-host's build, unit tests and CLI cases, which with them ran up to its 3 minutes (a slow runner's
-  # setting up alone took 111 s). Split in ten shards (faults-0/1, moves, copy handoffs, live handover/regressions +
-  # peers/rig_tunnel, integration contracts, and blackbox-0/1/2/3), each building the host on its own CAS slot (seeded from
+  # setting up alone took 111 s). Split in eleven shards (faults-0/1, moves, copy handoffs, live handover/regressions +
+  # peers/rig_tunnel, integration contracts, and blackbox-0/1/2/3/4), each building the host on its own CAS slot (seeded from
   # station-host-engines', which builds the same host, until main has saved it). What the host does not do yet is named
   # and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
@@ -442,28 +442,33 @@ jobs:
               pion/station-host/tests/r2-regressions.test.ts
           - shard: contracts
             mode: contracts
-          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 4.
+          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 5.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
             mode: blackbox
-            blackbox_shard: "0/4"
+            blackbox_shard: "0/5"
             suites: 25
-            pass: 41
+            pass: 36
           - shard: blackbox-1
             mode: blackbox
-            blackbox_shard: "1/4"
+            blackbox_shard: "1/5"
             suites: 25
-            pass: 29
+            pass: 37
           - shard: blackbox-2
             mode: blackbox
-            blackbox_shard: "2/4"
+            blackbox_shard: "2/5"
             suites: 25
             pass: 29
           - shard: blackbox-3
             mode: blackbox
-            blackbox_shard: "3/4"
+            blackbox_shard: "3/5"
             suites: 25
-            pass: 37
+            pass: 27
+          - shard: blackbox-4
+            mode: blackbox
+            blackbox_shard: "4/5"
+            suites: 25
+            pass: 32
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time

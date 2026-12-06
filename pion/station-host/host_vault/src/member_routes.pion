@@ -172,14 +172,19 @@ fn VaultDoor::route_with(
       return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
     }
     ("POST", "/grants") | ("POST", "/denials") => {
-      let lock = match lock_fn(m.workspace) {
-        Some(l) => station_vault::lock_view_of(l)
+      let lock_state = match lock_fn(m.workspace) {
+        Some(l) => l
         None => return said(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")
       }
+      let lock = station_vault::lock_view_of(lock_state)
+      let lock_email = match lock_state.members.get(m.sub) {
+        Some(mm) => jscase::lower(mm.email)
+        None => ""
+      }
       let done = if rest == "/grants" {
-        self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L)
+        self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L, viewer_email=lock_email)
       } else {
-        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=m.email, now=now_ms / 1000L)
+        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=lock_email, now=now_ms / 1000L)
       }
       return match done {
         Ok(_) => (200, "{\"ok\":true}")

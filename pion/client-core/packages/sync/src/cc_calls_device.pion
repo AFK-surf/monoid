@@ -246,6 +246,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
       _ => self.device_os
     }
   }
+  self.adb_sync()
   self.device_build = build
   self.build_said.build = build
   self.moved_by_self_soon("")
@@ -276,7 +277,12 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     }
   }
   self.set_row_language(eff_lang)
-  let brand = if client_name.length() > 0 { client_name } else { "still.fail" }
+  let product = i18n::product_of(self.cloud_origin)
+  let brand = match client_name {
+    "" => brand_name(product, cloud_channel_is_beta(), true)
+    "still.fail mbui" => product.name
+    _ => client_name
+  }
   let more_str = fn(s : String) -> String { if s.length() == 0 { "" } else { " · " + s } }
   // which machine it is where it says (the person's several Macs, their phone as they named it), else what kind
   let dev_name = if app == "android" {
@@ -471,6 +477,13 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     ("muted", base_codec::json_arr(muted_j)),
   ])
   let _ = store::put_account_doc(self.db, "notify", base_codec::json_stringify(persist_j))
+  match self.save_device_notify {
+    Some(save) => {
+      self.device_notify = Some(persist_j)
+      save(persist_j)
+    }
+    None => ()
+  }
   // (`attend.ts` `set`: turned off, nothing shown; else nothing shown of a workspace not heard of now)
   self.notify_set_shown()
   self.push_topic_changes("chatWatch")

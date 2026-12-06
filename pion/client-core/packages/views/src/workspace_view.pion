@@ -72,6 +72,7 @@ pub fn project_workspaces(
   let mut me_name = ""
   let mut me_pic = ""
   let mut me_own_pic = false
+  let mut me_beta = false
   let mut has_me_doc = false
   match store::get_account_doc(db, "me") {
     sql::SqlResult::Ok(Some(me_raw)) => {
@@ -87,6 +88,7 @@ pub fn project_workspaces(
           me_name = j_opt_str(u, "name").unwrap_or("")
           me_pic = j_opt_str(u, "picture").unwrap_or("")
           me_own_pic = j_bool(u, "own_picture")
+          me_beta = j_bool(u, "beta")
         }
         None => ()
       }
@@ -122,6 +124,9 @@ pub fn project_workspaces(
       ]
       if is_me_entry && me_own_pic {
         entry_fields.push(("ownPicture", base_codec::json_bool(true)))
+      }
+      if i == owner_idx && a.sub == me_sub && me_beta {
+        entry_fields.push(("beta", base_codec::json_bool(true)))
       }
       grouped.push(base_codec::json_obj(entry_fields))
     }
@@ -191,6 +196,9 @@ pub fn project_workspaces(
       if is_me_entry && me_own_pic {
         entry_fields.push(("ownPicture", base_codec::json_bool(true)))
       }
+      if i == owner_idx && sa_sub == me_sub && me_beta {
+        entry_fields.push(("beta", base_codec::json_bool(true)))
+      }
       grouped.push(base_codec::json_obj(entry_fields))
     }
     return sql::SqlResult::Ok(base_codec::json_arr(grouped))
@@ -209,6 +217,9 @@ pub fn project_workspaces(
   ]
   if me_own_pic {
     fallback_fields.push(("ownPicture", base_codec::json_bool(true)))
+  }
+  if fallback_sub == me_sub && me_beta {
+    fallback_fields.push(("beta", base_codec::json_bool(true)))
   }
   sql::SqlResult::Ok(base_codec::json_arr([
     base_codec::json_obj(fallback_fields),

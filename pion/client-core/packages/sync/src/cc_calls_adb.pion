@@ -50,6 +50,16 @@ fn adb_text(params : base_codec::Json, field : String) -> String {
   }
 }
 
+fn adb_ports(params : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("connect", adb_port(params, "connect")),
+    ("pair", adb_port(params, "pair")),
+    ("device", base_codec::json_str(adb_text(params, "device"))),
+    ("android", base_codec::json_str(adb_text(params, "android"))),
+    ("package", base_codec::json_str(adb_text(params, "package"))),
+  ])
+}
+
 /// One `adb.*` call: answered at once (`Some`) or later (`reply_later`, `None`).
 fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let ok = fn() -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None)) }
@@ -62,15 +72,13 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
   }
   match name {
     "adb.share" => {
-      if adb_ws_of(adb_text(params, "station")).is_none() {
-        return err(self.adb_missing("station"))
-      }
-      // (this core lends nowhere: `cc_adb.pion`)
-      err(self.adb_unsupported())
+      let st = adb_text(params, "station")
+      if adb_ws_of(st).is_none() { return err(self.adb_missing("station")) }
+      match self.adb_manual_share(st, params) { Ok(_) => ok(); Err(e) => err(e) }
     }
-    // (nothing offered from here to stop: what shows it said again)
     "adb.stop" => {
-      self.adb.touched = true
+      self.adb_stop_manual()
+      self.adb_sync()
       ok()
     }
     "adb.on" =>
@@ -89,18 +97,18 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
     }
     // (taken whatever the app said it is so far: what lends waits for it to say it is a phone)
     "adb.ports" => {
-      self.adb.ports = Some(base_codec::json_obj([
-        ("connect", adb_port(params, "connect")),
-        ("pair", adb_port(params, "pair")),
-        ("device", base_codec::json_str(adb_text(params, "device"))),
-        ("android", base_codec::json_str(adb_text(params, "android"))),
-        ("package", base_codec::json_str(adb_text(params, "package"))),
-      ]))
+      self.adb.ports = Some(adb_ports(params))
       self.adb_sync()
       ok()
     }
-    // (no lending of this core's to pair or to grant on, and no adb of its own: `Lend.run`'s `not_sharing`)
-    "adb.pair" | "adb.grant" => err(invalid_params(i18n::tr(self.lang, "core-misc.adb.not_sharing")))
+    "adb.pair" => {
+      self.adb_pair_here_k(adb_text(params, "code"), later)
+      None
+    }
+    "adb.grant" => {
+      self.adb_grant_lent_k(adb_text(params, "station"), later)
+      None
+    }
     "adb.decide" | "adb.revoke" => {
       let st = adb_text(params, "station")
       if adb_ws_of(st).is_none() {

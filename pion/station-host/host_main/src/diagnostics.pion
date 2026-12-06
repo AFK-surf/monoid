@@ -1,5 +1,9 @@
 import "json"
 import "sqlite_ffi"
+import "station_store"
+
+let STATUS_TASKS_MOST : Int = 50
+let STATUS_WAITING_WINDOW_MS : Int64 = 7L * 24L * 60L * 60L * 1000L
 
 fn local_status(w : World,dir : String) -> Result[String,String] {
   if owner(w,dir + "/hub.json") == 0 { return Err("station is not running") }
@@ -30,27 +34,94 @@ fn heap_request(w : World,dir : String) -> Unit {
   let _ = fs_write_atomic_bytes(dir + "/heap.answer",json::stringify(answer).to_bytes())
 }
 
-fn station_status(w : World, db : sqlite_ffi::Db, data : String, ver : String) -> String {
+fn station_status(w : World, db : sqlite_ffi::Db, data : String, ver : String, procs : Array[(String, String)] = []) -> String {
   let state = state_file(w,data + "/mesh/cloud.json").unwrap_or(obj([]))
-  let tasks : Array[json::JsonValue] = []
-  let mut busy = 0L
+  station_status_with_state(state, db, ver, clock_now_ms(w), procs)
+}
+
+fn station_status_with_state(state : json::JsonValue, db : sqlite_ffi::Db, ver : String, now_ms : Int64, procs : Array[(String, String)]) -> String {
+  let running_rows : Array[(String, json::JsonValue, Int64)] = []
+  let running_set : Map[String, Bool] = Map::new()
+  let busy_keys : Map[String, Bool] = Map::new()
   let mut schema = 0L
   match db.prepare("PRAGMA user_version") {
     Ok(s) => { if s.step() == sqlite_ffi::SQLITE_ROW { schema = s.column_int64(0) }; let _ = s.finalize() }
     Err(_) => return "{\"error\":\"database unavailable\"}"
   }
-  match db.prepare("SELECT key,title,last_active_at,count(*) OVER () FROM sessions WHERE running=1 ORDER BY last_active_at DESC LIMIT 50") {
+  match db.prepare("SELECT key,title,last_active_at FROM sessions WHERE running=1 ORDER BY last_active_at DESC") {
     Ok(s) => {
       while s.step() == sqlite_ffi::SQLITE_ROW {
-        busy = s.column_int64(3)
+        let k = s.column_text(0)
         let title = if s.column_type(1) == sqlite_ffi::COL_NULL { json::JsonValue::JNull } else { json::JsonValue::JStr(s.column_text(1)) }
-        tasks.push(obj([json::field("session",json::JsonValue::JStr(s.column_text(0))),json::field("title",title),json::field("since",json::JsonValue::JInt(s.column_int64(2))),json::field("state",json::JsonValue::JStr("working")),json::field("need",json::JsonValue::JNull)]))
+        let since = s.column_int64(2)
+        running_rows.push((k, title, since))
+        running_set.set(k, true)
+        busy_keys.set(k, true)
       }
       let _ = s.finalize()
     }
     Err(e) => if e.message != "no such table: sessions" { return "{\"error\":\"status read failed\"}" }
   }
+  for p in procs {
+    let (k, st) = p
+    if st == "running" { busy_keys.set(k, true) }
+  }
+  let warm_keys : Map[String, Bool] = Map::new()
+  for p in procs {
+    let (k, st) = p
+    if st == "warm" && !busy_keys.contains(k) { warm_keys.set(k, true) }
+  }
+  let waiting_rows : Array[(String, json::JsonValue, json::JsonValue, Int64)] = []
+  let since_ms = now_ms - STATUS_WAITING_WINDOW_MS
+  match db.prepare(station_store::WAITING_FOR_PEOPLE_SQL) {
+    Ok(s) => {
+      let _ = s.bind_int64(1, since_ms)
+      let _ = s.bind_int64(2, STATUS_TASKS_MOST.to_int64())
+      while s.step() == sqlite_ffi::SQLITE_ROW {
+        let k = s.column_text(0)
+        if !busy_keys.contains(k) {
+          let title = if s.column_type(1) == sqlite_ffi::COL_NULL { json::JsonValue::JNull } else { json::JsonValue::JStr(s.column_text(1)) }
+          let need = if s.column_type(2) == sqlite_ffi::COL_NULL { json::JsonValue::JNull } else { json::JsonValue::JStr(s.column_text(2)) }
+          let ended_at = s.column_int64(3)
+          waiting_rows.push((k, title, need, ended_at))
+        }
+      }
+      let _ = s.finalize()
+    }
+    Err(_) => ()
+  }
+  let all_keys : Map[String, Bool] = Map::new()
+  for k in busy_keys.keys() { all_keys.set(k, true) }
+  for k in warm_keys.keys() { all_keys.set(k, true) }
+  for wrow in waiting_rows { all_keys.set(wrow.0, true) }
+
+  let tasks : Array[json::JsonValue] = []
+  for r in running_rows {
+    if tasks.length() < STATUS_TASKS_MOST {
+      tasks.push(obj([json::field("session",json::JsonValue::JStr(r.0)),json::field("title",r.1),json::field("since",json::JsonValue::JInt(r.2)),json::field("state",json::JsonValue::JStr("working")),json::field("need",json::JsonValue::JNull)]))
+    }
+  }
+  let extra_seen : Map[String, Bool] = Map::new()
+  for p in procs {
+    let (k, st) = p
+    if st == "running" && !running_set.contains(k) && !extra_seen.contains(k) {
+      extra_seen.set(k, true)
+      if tasks.length() < STATUS_TASKS_MOST {
+        tasks.push(obj([json::field("session",json::JsonValue::JStr(k)),json::field("title",json::JsonValue::JNull),json::field("since",json::JsonValue::JNull),json::field("state",json::JsonValue::JStr("working")),json::field("need",json::JsonValue::JNull)]))
+      }
+    }
+  }
+  for wrow in waiting_rows {
+    if tasks.length() < STATUS_TASKS_MOST {
+      tasks.push(obj([json::field("session",json::JsonValue::JStr(wrow.0)),json::field("title",wrow.1),json::field("since",json::JsonValue::JInt(wrow.3)),json::field("state",json::JsonValue::JStr("waiting")),json::field("need",wrow.2)]))
+    }
+  }
+
   let enrolled = string_field(state,"workspace") != "" && json::obj_get(state,"removed_at").is_none()
-  let agents = obj([json::field("busy",json::JsonValue::JInt(busy)),json::field("warm",json::JsonValue::JInt(0L)),json::field("total",json::JsonValue::JInt(busy))])
-  json::stringify(obj([json::field("version",json::JsonValue::JStr(ver)),json::field("enrolled",json::JsonValue::JBool(enrolled)),json::field("reached",json::JsonValue::JBool(false)),json::field("schemaVersion",json::JsonValue::JInt(schema)),json::field("agents",agents),json::field("tasks",json::JsonValue::JArr(tasks)),json::field("origin",field_value(state,"origin")),json::field("workspace",field_value(state,"workspace")),json::field("workspaceName",field_value(state,"workspace_name")),json::field("station",field_value(state,"station")),json::field("waiting",json::JsonValue::JInt(0L))]))
+  let agents = obj([
+    json::field("busy",json::JsonValue::JInt(busy_keys.length().to_int64())),
+    json::field("warm",json::JsonValue::JInt(warm_keys.length().to_int64())),
+    json::field("total",json::JsonValue::JInt(all_keys.length().to_int64())),
+  ])
+  json::stringify(obj([json::field("version",json::JsonValue::JStr(ver)),json::field("enrolled",json::JsonValue::JBool(enrolled)),json::field("reached",json::JsonValue::JBool(false)),json::field("schemaVersion",json::JsonValue::JInt(schema)),json::field("agents",agents),json::field("tasks",json::JsonValue::JArr(tasks)),json::field("origin",field_value(state,"origin")),json::field("workspace",field_value(state,"workspace")),json::field("workspaceName",field_value(state,"workspace_name")),json::field("station",field_value(state,"station")),json::field("waiting",json::JsonValue::JInt(waiting_rows.length().to_int64()))]))
 }

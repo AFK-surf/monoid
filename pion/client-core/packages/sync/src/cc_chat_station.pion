@@ -391,7 +391,7 @@ fn ClientCore::check_restores_for_row(self : ClientCore, st : String, row : RowT
       base_codec::JsonParseResult::Err(_) => ""
     }
     if (rid.length() > 0 && row.id == rid) || rename_row_matches(ov, row) {
-      self.check_restores(st, change_id=Some(ov.op_id))
+      self.check_restores(st, change_id=Some(ov.op_id), waiting_only=row.after.is_some())
     }
   }
 }
@@ -401,6 +401,9 @@ pub fn ClientCore::check_restores(
   st : String,
   change_id : Option[Int] = None,
   waiting_only : Bool = false,
+  attempt : Int = 0,
+  matching_thread : Option[Int] = None,
+  matching_session : Option[String] = None,
 ) -> Unit {
   if !self.can_read_station(st) || !self.local_outbox.online {
     return
@@ -411,6 +414,8 @@ pub fn ClientCore::check_restores(
   }
   let restores = self.local_outbox.restores_of(st)
   for ov in restores {
+    if matching_thread.is_some() && matching_thread != ov.resolved_thread { continue }
+    if matching_session.is_some() && matching_session != ov.resolved_session { continue }
     match change_id {
       Some(cid) => if ov.op_id != cid { continue }
       None => ()
@@ -419,7 +424,8 @@ pub fn ClientCore::check_restores(
     if waiting_only && ov.restore_guard && self.restore_check_seqs.get(vkey).is_none() {
       continue
     }
-    let ver = self.restore_check_seqs.get(vkey).unwrap_or(0L) + 1L
+    self.restore_check_next += 1L
+    let ver = self.restore_check_next
     self.restore_check_seqs.set(vkey, ver)
     let sess = ov.resolved_session.unwrap_or(ov.chat_id)
     let path = "/chats?shared=1&session=" + encode_uri_component(sess) + match ov.resolved_thread {
@@ -438,15 +444,38 @@ pub fn ClientCore::check_restores(
           k(effect::Exit::Succeeded(()))
           return
         }
-        self.restore_check_seqs.remove(vkey)
         if self.account_epoch != req_account_ep ||
         self.run_epoch != req_run_ep ||
         !self.can_read_station(st) ||
         self.station_gen(st) != req_ws_gen ||
         self.local_outbox.station_epoch(st) != req_st_ep {
+          self.restore_check_seqs.remove(vkey)
           k(effect::Exit::Succeeded(()))
           return
         }
+        let retry = match ex {
+          effect::Exit::Failed(_) => true
+          effect::Exit::Succeeded(reply) => reply.status >= 500
+          effect::Exit::Interrupted => false
+        }
+        if retry && attempt < 5 {
+          // timer: retry a failed scoped restore read while it is still the latest check.
+          let _ = self.rt.fork_quiet_named("retry restore read", fn(timer_done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            effect::sleep_k(read_retry_ms() << attempt, fn(wake : effect::Exit[Unit]) -> Unit {
+              if self.restore_check_seqs.get(vkey) == Some(ver) {
+                self.restore_check_seqs.remove(vkey)
+                if wake is effect::Exit::Succeeded(_) && self.account_epoch == req_account_ep && self.run_epoch == req_run_ep &&
+                self.station_gen(st) == req_ws_gen && self.local_outbox.station_epoch(st) == req_st_ep {
+                  self.check_restores(st, change_id=Some(op_id), attempt=attempt + 1)
+                }
+              }
+              timer_done(wake)
+            })
+          })
+          k(effect::Exit::Succeeded(()))
+          return
+        }
+        self.restore_check_seqs.remove(vkey)
         match ex {
           effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
             let body_j = match base_codec::json_parse(bytes_to_str(reply.body)) {

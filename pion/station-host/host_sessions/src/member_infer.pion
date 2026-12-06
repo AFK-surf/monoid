@@ -103,7 +103,7 @@ fn member_infer(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, 
   }
   // (the latest request of the chat's title named once it is taken, the one before it kept if the pool refuses it)
   let before = match kind {
-    Title(_,id) => { let m = TITLE_ASKED.lock(); let was = m.get(thread); m.set(thread,id); TITLE_ASKED.unlock(); Some(was) }
+    Title(_,id) => Some(register_title_ask(thread, id))
     Intent(_,_,_) => None
   }
   let job = InferJob::{kind:kind,thread:thread,members:seen_members(db,ask.viewer,thread),data:owner.data,assets:owner.assets,lang:lang,box:owner.box,ask:ask,stop:owner.stop,share:owner.borrow.share}
@@ -132,19 +132,51 @@ fn said_text(v : base_codec::Json) -> String {
 
 fn new_id_plain() -> String { fresh_id() }
 
+fn register_title_ask(thread : Int64, id : String) -> Option[String] {
+  let m = TITLE_ASKED.lock()
+  let was = m.get(thread)
+  m.set(thread, id)
+  TITLE_ASKED.unlock()
+  was
+}
+
+fn release_title_ask(thread : Int64, id : String) -> Unit {
+  let asked = TITLE_ASKED.lock()
+  if asked.get(thread) == Some(id) { let _ = asked.remove(thread) }
+  TITLE_ASKED.unlock()
+}
+
+// Atomically arbitrates and persists a generated title if `id` is still the latest request
+// and `title_revision(thread)` has not advanced since the request began.
+// Returns `Ok(true)` if persisted, `Ok(false)` if superseded/retitled/deleted (`changed`), or `Err(msg)` on SQL error.
+fn apply_generated_title(db : sql_db::Db, thread : Int64, title : String, revision : Int, id : String) -> Result[Bool, String] {
+  let asked = TITLE_ASKED.lock()
+  let latest = asked.get(thread) == Some(id)
+  if latest { let _ = asked.remove(thread) }
+  TITLE_ASKED.unlock()
+  let there = match db.first("SELECT 1 AS x FROM threads WHERE id=?1", [sql_db::int64_to_json(thread)]) { Ok(Some(_)) => true; _ => false }
+  if !latest || title_revision(thread) != revision || !there {
+    return Ok(false)
+  }
+  match db.run("UPDATE threads SET title = NULL, auto_title = ?1, auto_title_n = (SELECT COALESCE(MAX(n), 0) FROM entries WHERE thread = ?2), auto_title_changes = auto_title_changes + CASE WHEN auto_title IS NULL THEN 0 ELSE 1 END WHERE id = ?2", [base_codec::json_str(title), sql_db::int64_to_json(thread)]) {
+    Ok(_) => Ok(true)
+    Err(e) => Err(e.message)
+  }
+}
+
 // The sessions actor keeps a generated title only if it is still the latest asked and no person named the chat since.
 fn keep_title(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEvents, done : TitleDone) -> Unit {
-  let asked = TITLE_ASKED.lock()
-  let latest = asked.get(done.thread) == Some(done.id)
-  if latest { let _ = asked.remove(done.thread) }
-  TITLE_ASKED.unlock()
-  let there = match db.first("SELECT 1 AS x FROM threads WHERE id=?1",[sql_db::int64_to_json(done.thread)]) { Ok(Some(_)) => true; _ => false }
-  if !latest || title_revision(done.thread) != done.revision || !there {
-    let _ = done.reply.send(said(409,words(w,owner.data,done.lang,"station.title.changed")))
-    return
+  match apply_generated_title(db, done.thread, done.title, done.revision, done.id) {
+    Ok(false) => {
+      let _ = done.reply.send(said(409, words(w, owner.data, done.lang, "station.title.changed")))
+      return
+    }
+    Err(e) => {
+      let _ = done.reply.send(said(500, e))
+      return
+    }
+    Ok(true) => ()
   }
-  let wrote = db.run("UPDATE threads SET title = NULL, auto_title = ?1, auto_title_n = (SELECT COALESCE(MAX(n), 0) FROM entries WHERE thread = ?2), auto_title_changes = auto_title_changes + CASE WHEN auto_title IS NULL THEN 0 ELSE 1 END WHERE id = ?2",[base_codec::json_str(done.title),sql_db::int64_to_json(done.thread)])
-  match wrote { Err(e) => { let _ = done.reply.send(said(500,e.message)); return }; Ok(_) => () }
   events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(done.thread))])])
   let r = answer_read(w,db,owner.data,owner.names,done.lang,"thread",[("id",base_codec::json_str(done.thread.to_string())),("viewer",viewer_json(done.viewer)),("lang",base_codec::json_str(done.lang))])
   let _ = done.reply.send(r)

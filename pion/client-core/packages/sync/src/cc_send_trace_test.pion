@@ -289,3 +289,20 @@ test "chat.send.e2e observes a decision reply and an option answered in chat" {
   }
   core.stop()
 }
+
+test "core-flows: discarding an offline first message ends its send trace before the deadline" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  core.set_online(false)
+  let first = ch_ok(core, 71, "chat.send", b6b_params(addr, fields=",\"session\":\"uncached\",\"text\":\"offline\""))
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads") == 0 && traced_sends(core).length() == 0, "the offline first send is still waiting")
+  let _ = ch_ok(core, 72, "chat.discard", b6b_params(addr, fields=",\"session\":\"uncached\",\"id\":\"" + ch_s(first, "id") + "\""))
+  let ended = traced_sends(core)
+  ch_must(ended.length() == 1 && j_str(span_attrs(ended[0]), "stillfail.outcome") == "failed", "discard settles the first message's trace immediately")
+  rt.advance(SEND_TRACE_TIMEOUT_MS + 1)
+  ch_must(traced_sends(core).length() == 0, "the discarded first message emits no timeout span")
+  core.stop()
+}
