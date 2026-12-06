@@ -30,11 +30,13 @@ struct AcpProcess {
   mut proxied : Bool
   // True when an adopted process's launched transport could not be confirmed from runner metadata (refuses HTTP MCP reopen).
   mut transport_unknown : Bool
+  // Effective opt-in `agyFastReset` flag for this process (`Some(v)` from handover snapshot or first resolved launch).
+  mut fast_reset : Option[Bool]
 }
 
 fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input : RunnerInput, state : AgyState) -> AcpProcess {
   let proxied = (spec.runtime is Agy) && spec.bridge_script.is_some()
-  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,station_drivers::runtime_kind_to_str(spec.runtime)),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false}
+  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,station_drivers::runtime_kind_to_str(spec.runtime)),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None}
 }
 
 // One turn of an ACP runtime (acp.ts: Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build), its process started for
@@ -161,12 +163,19 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   // host_sessions has no stall reopen loop yet; keep the 15-minute ceiling here until it does, and gate
   // backgrounded-call stall re-arming behind the profile's opt-in `agyFastReset` toggle (off by default).
   let agy_fast_reset = if spec.runtime is Agy {
-    match w {
-      Some(world) => {
-        let cfg = disk_json(world, input.data + "/config.json").unwrap_or(base_codec::json_null())
-        agy_fast_reset_for_home(cfg, input.data, input.profile_home).unwrap_or(p.proxied)
+    match p.fast_reset {
+      Some(v) => v
+      None => {
+        let resolved = match w {
+          Some(world) => {
+            let cfg = disk_json(world, input.data + "/config.json").unwrap_or(base_codec::json_null())
+            agy_fast_reset_for_home(cfg, input.data, input.profile_home).unwrap_or(p.proxied)
+          }
+          None => p.proxied
+        }
+        p.fast_reset = Some(resolved)
+        resolved
       }
-      None => p.proxied
     }
   } else {
     false
@@ -324,8 +333,10 @@ fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec:
       if event == "tool_call" {
         let call = field(update,"toolCallId")
         if call != "" {
+          let cid = prefix + call
+          stall.on_tool_call_start(cid)
           let status = field(update,"status")
-          if status == "completed" || status == "failed" { stall.on_tool_call_end(prefix + call) } else { stall.on_tool_call_start(prefix + call) }
+          if status == "completed" || status == "failed" { stall.on_tool_call_end(cid) }
         }
       } else if event == "tool_call_update" {
         let call = field(update,"toolCallId")

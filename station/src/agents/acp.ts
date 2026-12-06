@@ -689,8 +689,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.toolsUrl = snapshot.tools;
     this.model = snapshot.model ?? this.model;
     this.#open = true;
-    this.#seed(this.liveState);
     this.taken(snapshot);
+    this.#seed(this.liveState);
   }
 
   /// What the program read again of what the station before had handled of its output when it crashed: the session,

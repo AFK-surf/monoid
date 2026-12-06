@@ -174,9 +174,9 @@ pub fn acp_auto_reopen_on_stall(kind : RuntimeKind) -> Bool {
 
 pub struct AcpTurnGuard {
   pub stop : OwnProcessStopGuard
-  pub stall_ms : Int64
-  pub auto_reopen_on_stall : Bool
-  pub background_calls_rearm_stall : Bool
+  pub mut stall_ms : Int64
+  pub mut auto_reopen_on_stall : Bool
+  pub mut background_calls_rearm_stall : Bool
   pub open_calls : Array[String]
   pub bg_calls : Array[String]
   pub mut awaiting_bg_after_text : Bool

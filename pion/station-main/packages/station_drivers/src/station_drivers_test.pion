@@ -1671,6 +1671,39 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
   pw_ho_think.seed_from_state(ho_think_seed)
   expect(!pw_ho_think.is_passive_bg_wait(), "handover seed does not enter passive wait for /thinking")
   expect(pw_ho_think.arm_stall(10000L) == Some(10000L + AGY_STALL_MS), "handed-over /thinking arms 4m immediately")
+
+  // Cross-config handover: snapshot fastReset takes precedence over receiving station config in both directions.
+  // true -> false: guard starts with agy_fast_reset=false, snapshot carries fastReset=true + bg1 + /text -> 15m passive-wait ceiling.
+  let ho_t2f = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, false)
+  ho_t2f.stop.busy = true
+  let snap_t2f = match json_parse_opt("{\"fastReset\":true,\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\"}}") {
+    Some(v) => v
+    None => panic("bad snap_t2f")
+  }
+  ho_t2f.seed_from_state(snap_t2f)
+  expect(ho_t2f.background_calls_rearm_stall, "true->false handover restores background_calls_rearm_stall=true")
+  expect(ho_t2f.stall_ms == AGY_STALL_MS && ho_t2f.auto_reopen_on_stall, "true->false handover restores 4m watchdog + auto_reopen")
+  expect(ho_t2f.open_calls.length() == 0 && ho_t2f.bg_calls.length() == 1, "true->false handover places bg1 in bg_calls")
+  expect(ho_t2f.is_passive_bg_wait(), "true->false handover enters passive wait")
+  expect(ho_t2f.arm_stall(1000L) == Some(1000L + ACP_STALL_MS), "true->false handover arms 15m passive-wait ceiling")
+  ho_t2f.on_tool_call_end("call:bg1")
+  expect(ho_t2f.bg_calls.length() == 0, "bg1 end clears bg_calls")
+  expect(ho_t2f.arm_stall(2000L) == Some(2000L + AGY_STALL_MS), "true->false handover re-arms 4m after bg1 end")
+
+  // false -> true: guard starts with agy_fast_reset=true, snapshot carries fastReset=false + bg1 + /text -> bg1 stays in open_calls.
+  let ho_f2t = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  ho_f2t.stop.busy = true
+  let snap_f2t = match json_parse_opt("{\"fastReset\":false,\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\"}}") {
+    Some(v) => v
+    None => panic("bad snap_f2t")
+  }
+  ho_f2t.seed_from_state(snap_f2t)
+  expect(!ho_f2t.background_calls_rearm_stall, "false->true handover restores background_calls_rearm_stall=false")
+  expect(ho_f2t.stall_ms == ACP_STALL_MS && !ho_f2t.auto_reopen_on_stall, "false->true handover restores 15m ceiling + no auto_reopen")
+  expect(ho_f2t.open_calls.length() == 1 && ho_f2t.bg_calls.length() == 0, "false->true handover keeps bg1 in open_calls")
+  expect(!ho_f2t.is_passive_bg_wait(), "false->true handover does not enter passive wait")
+  expect(ho_f2t.arm_stall(1000L) is None, "false->true handover leaves stall disarmed while bg1 is open")
+
 }
 
 test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal race (#9058, #9120)" {
@@ -2753,6 +2786,16 @@ pub fn AcpTurnGuard::seed_from_state(self : AcpTurnGuard, state : base_codec::Js
   acp_clear_calls(self.bg_calls)
   self.awaiting_bg_after_text = false
   self.background_count = 0
+  if self.stop.kind is Agy {
+    match base_codec::json_get(state, "fastReset") {
+      Some(base_codec::Json::Bool(v)) => {
+        self.background_calls_rearm_stall = v
+        self.stall_ms = acp_stall_ms_for(self.stop.kind, v)
+        self.auto_reopen_on_stall = acp_auto_reopen_on_stall_for(self.stop.kind, v)
+      }
+      _ => ()
+    }
+  }
   let rearm = self.background_calls_rearm_stall
   let mut said_text = false
   match base_codec::json_get(state, "live") {

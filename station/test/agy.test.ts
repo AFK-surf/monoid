@@ -970,6 +970,64 @@ test("agyFastReset passive wait after assistant text on a backgrounded call is b
   await time.adjust(1);
   await until(() => closed(hoHungLater));
   assert.deepEqual(ended(hoHungLater), [expectedCeilingStall], "handed-over hung bg1 hits 15m ACP_STALL_MS ceiling");
+
+  // 7c. Cross-config handover (true -> false): snapshot fastReset=true must be restored BEFORE #seed() so call:bg1
+  //     goes to #bgCalls (15m passive-wait ceiling) instead of #calls (hanging forever).
+  const hoT2f = setup({}, { agyFastReset: true });
+  const sHoT2f = await driver.open(hoT2f.options, (e) => hoT2f.events.push(e));
+  await sHoT2f.prompt("deaf-bg-text");
+  await until(() => heardDelta(hoT2f.events, "Waiting for background workflow..."));
+  await driver.freeze();
+  const hoT2fSnap = sHoT2f.snapshot();
+  assert.equal((hoT2fSnap as { fastReset?: boolean }).fastReset, true, "true->false snapshot preserves fastReset: true");
+  sHoT2f.detach();
+  await allLeft();
+  const nextT2f = new AgyDriver({ data, clock: time.clock });
+  drivers.push(nextT2f);
+  const hoT2fLater: RuntimeEvent[] = [];
+  const t2fOpts: OpenOptions = { ...hoT2f.options, profile: { ...hoT2f.options.profile, agyFastReset: false } };
+  await nextT2f.adopt(t2fOpts, hoT2fSnap, (e) => hoT2fLater.push(e));
+  await settle(5);
+  await time.adjust(AGY_STALL_MS * 2);
+  await settle(20);
+  assert.deepEqual(ended(hoT2fLater), [], "true->false passive wait survives 8m");
+  await time.adjust(ACP_STALL_MS - AGY_STALL_MS * 2);
+  await until(() => closed(hoT2fLater));
+  assert.deepEqual(ended(hoT2fLater), [expectedCeilingStall], "true->false handover cuts off hung bg1 at 15m ACP_STALL_MS ceiling");
+
+  // 7d. Cross-config handover (false -> true): snapshot fastReset=false must be restored BEFORE #seed() so call:bg1
+  //     stays in #calls (never enters passive-wait ceiling), and after bg1 ends it still uses 15m without auto-reopen.
+  const hoF2t = setup({}, { agyFastReset: false });
+  const sHoF2t = await driver.open(hoF2t.options, (e) => hoF2t.events.push(e));
+  await sHoF2t.prompt("deaf-bg-text");
+  await until(() => heardDelta(hoF2t.events, "Waiting for background workflow..."));
+  await driver.freeze();
+  const hoF2tSnap = sHoF2t.snapshot();
+  assert.equal((hoF2tSnap as { fastReset?: boolean }).fastReset, false, "false->true snapshot preserves fastReset: false");
+  sHoF2t.detach();
+  await allLeft();
+  const nextF2t = new AgyDriver({ data, clock: time.clock });
+  drivers.push(nextF2t);
+  const hoF2tLater: RuntimeEvent[] = [];
+  const f2tOpts: OpenOptions = { ...hoF2t.options, profile: { ...hoF2t.options.profile, agyFastReset: true } };
+  const adoptedF2t = await nextF2t.adopt(f2tOpts, hoF2tSnap, (e) => hoF2tLater.push(e));
+  await settle(5);
+  await time.adjust(ACP_STALL_MS * 2);
+  await settle(20);
+  assert.deepEqual(ended(hoF2tLater), [], "false->true handover keeps call:bg1 in #calls without arming 15m ceiling");
+  adoptedF2t.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-bg" }));
+  await until(() => hoF2tLater.some((e) => e.type === "live" && e.event.kind === "end" && e.event.id === "call:bg1"));
+  await settle(5);
+  await time.adjust(AGY_STALL_MS);
+  await settle(20);
+  assert.deepEqual(ended(hoF2tLater), [], "false->true handover does not use 4m watchdog after bg1 ends");
+  await time.adjust(ACP_STALL_MS - AGY_STALL_MS);
+  await until(() => closed(hoF2tLater));
+  assert.deepEqual(
+    ended(hoF2tLater),
+    [{ type: "turnEnded", outcome: { kind: "failed", reason: "network", message: "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended" } }],
+    "false->true handover stalls at 15m without stalled: true after bg1 ends",
+  );
 });
 
 test("non-agy ACP session keeps 15-minute stall timeout and omits stalled flag so it surfaces the failure notice immediately", async () => {
@@ -4333,6 +4391,113 @@ exec "$@"
     assert.equal(closed(events), false, "still before final 40s remainder");
 
     await time.adjust(40_000);
+    await until(() => closed(events));
+    const outcome = ended(events)[0]?.outcome;
+    assert.equal(outcome?.kind, "failed");
+    if (outcome?.kind === "failed") assert.equal(outcome.stalled, true);
+  } finally {
+    await door.close(0);
+  }
+});
+
+test("proxied AgySession advances lastProxySeq without spending proxyRearms during passive background wait", async () => {
+  if (!platform.hasUnixSockets) return;
+  const time = testClock();
+  const door = await openAgentsDoor(
+    { port: 0 },
+    new McpEndpoint(() => "s1", []),
+    () => ({ status: 404, body: undefined }),
+    () => null,
+    () => [],
+    () => ({ status: 404, body: undefined }),
+    mcpSocket(data),
+  );
+  try {
+    let proxyBin = stationPionBinary();
+    if (proxyBin === null) {
+      const stubPath = join(data, `stillfail-station-pion-passive-stub-${++n}`);
+      writeFileSync(
+        stubPath,
+        `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--" ]; then shift; break; fi
+  shift
+done
+exec "$@"
+`,
+      );
+      chmodSync(stubPath, 0o755);
+      proxyBin = stubPath;
+    }
+    const proxyDriver = new AgyDriver({ data, clock: time.clock, upstreamProxy: true, proxyBinary: proxyBin });
+    drivers.push(proxyDriver);
+    const id = ++n;
+    const dump = join(data, `dump-proxied-passive-${id}`);
+    const home = join(data, `home-proxied-passive-${id}`);
+    const tokFile = agyToken(home);
+    mkdirSync(dirname(tokFile), { recursive: true });
+    writeFileSync(tokFile, JSON.stringify({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }));
+    const events: RuntimeEvent[] = [];
+    const options: OpenOptions = {
+      key: `agy-proxied-passive-${id}`,
+      profile: {
+        id: "ag-passive",
+        runtime: "agy",
+        home,
+        access: { kind: "subscription" },
+        agyFastReset: true,
+        env: { PATH: fake, FAKE_DUMP: dump },
+      },
+      cwd: data,
+      instructions: "be helpful",
+      mcpToken: "tok-passive",
+      mcpUrl: `http://127.0.0.1:${door.port}/mcp`,
+      route: "chat",
+    };
+    const s = await proxyDriver.open(options, (e) => events.push(e));
+    const stateDir: string = JSON.parse(readFileSync(dump, "utf8").trim().split("\n")[0]!).stateDir;
+
+    await s.prompt("deaf-bg-text");
+    await until(() => heardDelta(events, "Waiting for background workflow..."));
+    await settle(5);
+
+    const writeReset = (seq: number) => {
+      const file = join(stateDir, "_proxy_reset.json");
+      const tmp = `${file}.${seq}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ seq, event: "reset", level: 1, at: Date.now() }));
+      renameSync(tmp, file);
+    };
+
+    // During passive wait, _proxy_reset.json advances lastProxySeq without spending proxyRearms.
+    writeReset(1);
+    await until(() => s.lastProxySeq === 1);
+    writeReset(2);
+    await until(() => s.lastProxySeq === 2);
+    await settle(10);
+    assert.equal(s.proxyRearms, 0, "passive wait must not spend proxyRearms");
+
+    // Passive wait stays on the 15-minute ceiling (survives 8 minutes).
+    await time.adjust(AGY_STALL_MS * 2);
+    await settle(20);
+    assert.equal(closed(events), false, "passive wait survives 8 minutes");
+
+    // Once bg1 ends, the 4-minute watchdog re-arms with the full ACP_PROXY_MAX_REARMS budget intact.
+    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-bg" }));
+    await until(() => events.some((e) => e.type === "live" && e.event.kind === "end" && e.event.id === "call:bg1"));
+    await settle(5);
+
+    for (let i = 1; i <= ACP_PROXY_MAX_REARMS; i++) {
+      await time.adjust(AGY_STALL_MS - 40_000);
+      await settle(10);
+      assert.equal(closed(events), false, `must stay alive before post-passive signal ${i}`);
+      writeReset(2 + i);
+      await until(() => s.proxyRearms === i);
+      await settle(10);
+    }
+    assert.equal(s.lastProxySeq, 2 + ACP_PROXY_MAX_REARMS, "lastProxySeq tracked all signals cleanly");
+    assert.equal(s.proxyRearms, ACP_PROXY_MAX_REARMS, "full proxyRearms budget remained available after passive wait");
+
+    await time.adjust(AGY_STALL_MS);
     await until(() => closed(events));
     const outcome = ended(events)[0]?.outcome;
     assert.equal(outcome?.kind, "failed");

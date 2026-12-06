@@ -248,6 +248,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     opening: false,
     proxied: false,
     transport_unknown: false,
+    fast_reset: None,
   }
   let open_res = match base_codec::json_parse("{\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-low\"},{\"modelId\":\"gemini-4-neon-medium\"},{\"modelId\":\"gemini-4-neon-high\"}]}}") {
     Ok(j) => j
@@ -278,6 +279,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     opening: false,
     proxied: false,
     transport_unknown: false,
+    fast_reset: None,
   }
   q.take(snap_json, "fallback-id", "http://127.0.0.1:42002/mcp", true)
   debug_assert(q.session == "agy-conv-42" && q.owner == "prompt:9" && q.tools == "http://127.0.0.1:41001/mcp", "adopted fields match snapshot")
@@ -330,6 +332,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     opening: false,
     proxied: false,
     transport_unknown: false,
+    fast_reset: None,
   }
   r.take(base_codec::json_null(), "resume-from-db", "http://127.0.0.1:43003/mcp", false)
   debug_assert(r.session == "resume-from-db" && r.tools == "(elsewhere)" && r.owner == "", "crash take fallback")

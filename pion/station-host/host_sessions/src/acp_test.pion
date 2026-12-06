@@ -156,4 +156,55 @@ test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset
   debug_assert(agy_fast_reset_for_home(cfg, "/d", "/d/homes/ag-off") == Some(false), "unset agyFastReset resolves false")
   debug_assert(agy_fast_reset_for_home(cfg, "/d", "/d/homes/ag-on") == Some(true), "agyFastReset: true resolves true")
   debug_assert(agy_fast_reset_for_home(cfg, "/d", "/d/homes/other") is None, "unknown home returns None")
+
+  // 5. P2: single-frame completed/failed main tool_call clears passive wait and re-arms 4m watchdog (matching parse_acp start+end).
+  let instant_ok = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"fg_instant_ok\",\"status\":\"completed\"}}}")
+  let instant_fail = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"fg_instant_fail\",\"status\":\"failed\"}}}")
+  let on_instant = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
+  on_instant.stop.busy = true
+  acp_stall_on_frame(on_instant, bg_start, "s1", 4, "prompt:1", 4000L)
+  acp_stall_on_frame(on_instant, main_text, "s1", 4, "prompt:1", 4100L)
+  debug_assert(on_instant.is_passive_bg_wait() && on_instant.stall_deadline_at == Some(4100L + station_drivers::ACP_STALL_MS), "enters 15m passive wait before instant tool_call")
+  acp_stall_on_frame(on_instant, instant_ok, "s1", 4, "prompt:1", 4200L)
+  debug_assert(!on_instant.is_passive_bg_wait() && on_instant.open_calls.length() == 0, "single-frame completed tool_call clears passive wait without leaving call open")
+  debug_assert(on_instant.stall_deadline_at == Some(4200L + station_drivers::AGY_STALL_MS), "single-frame completed tool_call re-arms 4m watchdog")
+  acp_stall_on_frame(on_instant, main_text, "s1", 4, "prompt:1", 4300L)
+  debug_assert(on_instant.is_passive_bg_wait() && on_instant.stall_deadline_at == Some(4300L + station_drivers::ACP_STALL_MS), "re-enters passive wait before instant failed tool_call")
+  acp_stall_on_frame(on_instant, instant_fail, "s1", 4, "prompt:1", 4400L)
+  debug_assert(!on_instant.is_passive_bg_wait() && on_instant.open_calls.length() == 0, "single-frame failed tool_call clears passive wait without leaving call open")
+  debug_assert(on_instant.stall_deadline_at == Some(4400L + station_drivers::AGY_STALL_MS), "single-frame failed tool_call re-arms 4m watchdog")
+
+  // 6. Handover snapshot round-trip preserves fastReset (both true and false) on AcpProcess.
+  let empty_io = AgentIo::{
+    write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+  }
+  let p_ho = AcpProcess::{
+    io: empty_io,
+    parts: pieces::Pieces::new(),
+    kept: KeptTranscript::new("/tmp", "agy"),
+    state: AgyState::unwatched(),
+    session: "s1",
+    models: base_codec::json_null(),
+    default_model: "",
+    tools: "unix:///tmp/mcp.sock",
+    owner: "prompt:1",
+    opening: false,
+    proxied: true,
+    transport_unknown: false,
+    fast_reset: Some(true),
+  }
+  let snap_t = acp_test_json(p_ho.snapshot("r1"))
+  debug_assert(prop(snap_t, "fastReset") is Bool(true), "snapshot persists fastReset: true")
+  let q_ho = AcpProcess::{ ..p_ho, proxied: false, fast_reset: None }
+  q_ho.take(snap_t, "s1", "http://127.0.0.1:1/mcp", true, runner_proxied=Some(false))
+  debug_assert(q_ho.fast_reset == Some(true), "take restores snapshot fastReset: true even on direct config")
+  p_ho.fast_reset = Some(false)
+  let snap_f = acp_test_json(p_ho.snapshot("r1"))
+  debug_assert(prop(snap_f, "fastReset") is Bool(false), "snapshot persists fastReset: false")
+  let r_ho = AcpProcess::{ ..p_ho, proxied: true, fast_reset: None }
+  r_ho.take(snap_f, "s1", "unix:///tmp/mcp.sock", true, runner_proxied=Some(true))
+  debug_assert(r_ho.fast_reset == Some(false), "take restores snapshot fastReset: false even on proxied config")
 }
