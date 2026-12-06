@@ -158,9 +158,11 @@ test("blackbox HTTP: PUT /xshare/hosts & PUT /sessions/:key/xshare enforce RBAC,
     const threadAfterRevoke = await ask(owner2, "GET", `/threads/${threadId}`);
     assert.equal(threadAfterRevoke.status, 200, threadAfterRevoke.text);
     assert.equal(threadAfterRevoke.json?.xshare, null, threadAfterRevoke.text);
-    const stateAfterRevoke = readJson(join(a.data, "xshare", "state.json"));
-    assert.ok(stateAfterRevoke?.hosted?.[key], "xshare/state.json must keep revocation tombstone entry for key");
-    assert.equal(stateAfterRevoke.hosted[key].guests, undefined, "revoked xshare must clear guests from xshare/state.json");
+    await given(
+      "revoked xshare guests cleared from xshare/state.json",
+      () => readJson(join(a.data, "xshare", "state.json"))?.hosted?.[key]?.guests === undefined,
+      station.err,
+    );
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

@@ -362,7 +362,7 @@ test("blackbox HTTP: disabled-runtimes (canonical overview order, localized en/z
 
 test("blackbox HTTP: network-settings cloud-origin switch (RBAC, validation, 409 guards, idempotent switch)", { skip, timeout: 60000 }, async () => {
   // Keep presence offline without dialing public cloud endpoints: a malformed cloudEntry in
-  // config.json makes `presence.pion` fail closed before `prepare_connect()` (0 outbound dials).
+  // config.json makes `presence.pion` fail closed before `prepare_connect()` (keeps presence from dialing the public cloud).
   const blockPublicCloud = { cloudEntry: { origin: "https://app.still.fail", host: "", port: 1 } };
 
   // 1. Legacy origin switches cleanly, persists, and is idempotent.
