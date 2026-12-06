@@ -290,7 +290,7 @@ a chat's process, never an agent's runner, SIGKILL `KILL_AFTER_MS` later where t
 watch thread immediately resumes any PIDs a prior station paused in `<data>/run/paused-commands.json` (`SIGCONT`) and
 unlinks the file; on Linux it also samples job/agent command units every `OOM_WATCH_MS` (10 s, bounded by `OOM_FRESH_MS`
 30 s freshness) and follows `/dev/kmsg` so kernel OOM kills are attributed to the owning agent (`Request::StationNotice`)
-or remote task (`add_job_notice`).
+or remote task (`Request::RemoteJobNotice`, persisted on the sessions single writer).
 
 Members' routes Node serves through its parts (host_sessions `member_ops.pion`): `GET /usage/calls/:session` and `GET
 /usage/workload` read on the sessions actor's connection (`answer_read`, their cursors checked as usage.ts

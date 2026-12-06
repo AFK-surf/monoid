@@ -294,6 +294,30 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   }
 }
 
+// Persists a station-generated notice (e.g. kernel OOM kill) for a remote task on the sessions single writer,
+// updates in-memory `JobManager` notices, and notifies `on_notice_committed` (`#jobChanged`).
+fn record_remote_job_notice(db : sql_db::Db, jobs : station_jobs::JobManager, job_id : String, text : String, now : Int64) -> Result[Bool, sql_db::SqlError] {
+  if job_id == "" { return Ok(false) }
+  let clean = station_store::job_notice_text(text)
+  let committed = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let row = match t.first("SELECT session_key FROM jobs WHERE id = ?1", [base_codec::json_str(job_id)])? {
+      Some(r) => r
+      None => return Ok(false)
+    }
+    if !text_column(row, "session_key").starts_with("remote:") { return Ok(false) }
+    station_store::add_job_notice_in_tx(t, job_id, now, clean)?
+    Ok(true)
+  })?
+  if committed {
+    match jobs.get(job_id) {
+      Some(j) => j.notices.push(station_jobs::JobNotice::{ at: now, text: clean })
+      None => ()
+    }
+    (jobs.on_notice_committed)(job_id)
+  }
+  Ok(committed)
+}
+
 // The rig's loopback agents door sends job notices to the jobs' SQLite owner.
 pub fn register_rig_job_notice(routes : host_http::Routes, requests : host_runtime::Mailbox[Request]) -> Unit {
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {

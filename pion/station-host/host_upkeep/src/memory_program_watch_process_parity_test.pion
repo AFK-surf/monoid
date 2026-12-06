@@ -261,9 +261,12 @@ test "process_watch: kernel OOM kmsg parsing, freshness gate, remote job routing
     WatchedProc::{ pid: 30, ppid: 1, pgid: 30, bytes: 100000L, command: "sh" },
     WatchedProc::{ pid: 31, ppid: 30, pgid: 30, bytes: 2000000L, command: "cargo" },
     WatchedProc::{ pid: 40, ppid: 1, pgid: 40, bytes: 100000L, command: "node" },
+    WatchedProc::{ pid: 88, ppid: 1, pgid: 88, bytes: 500000L, command: "stray-tool" },
     WatchedProc::{ pid: 99, ppid: 1, pgid: 99, bytes: 500000L, command: "unrelated" },
   ]
   let whose1 = whose_of(table1, loaded_jobs, [RunnerSeen::{ runner: 20, pid: 21, session: Some("s2") }], [10], [], Map::new())
+  // Stray chat-owned process NOT under an `own` runner and NOT in `jobs_info` must not enter `oom_seen` (N8 guard).
+  whose1.set(88, Whose::{ key: "chat:s2", kind: "chat", session: Some("s2") })
   let own1 : Map[Int, Bool] = Map::new()
   own1.set(20, true)
   own1.set(21, true)
@@ -277,13 +280,22 @@ test "process_watch: kernel OOM kmsg parsing, freshness gate, remote job routing
   h.push_oom_kill(KmsgKill::{ usec: 3L, pid: 40, name: "node" })
   h.push_oom_kill(KmsgKill::{ usec: 4L, pid: 999, name: "Xorg" })
   let mut oom_samples = 0
+  let mut mem_reads = 0
+  let warns : Array[String] = []
   drive_process_watch(
     h,
     lp,
     fn() -> Int64 { 5000L },
     fn() -> Unit { () },
     chores=fn() -> Unit {
-      process_oom_kills(h, lp.watch, root, 5000L, fn(_ : Array[Int]) -> Option[String] { None }, Some(gib2), gib16)
+      production_chores(
+        h,
+        lp.watch,
+        5000L,
+        fn(_ : Array[Int]) -> Option[String] { None },
+        fn() -> (Option[Int64], Int64) { mem_reads = mem_reads + 1; (Some(gib2), gib16) },
+        fn(m : String) -> Unit { warns.push(m) },
+      )
       h.stop()
     },
     oom_sample=Some(fn() -> Unit {
@@ -292,28 +304,49 @@ test "process_watch: kernel OOM kmsg parsing, freshness gate, remote job routing
     }),
   )
   debug_assert(oom_samples == 1, "background oom_sample ran without any /resources page open")
-  // Verify next_oom_notice received s2 and s1 (and NOT remote:ws:st:s9 or unknown 999).
+  debug_assert(mem_reads == 1, "read_mem called once for non-empty OOM batch")
+  debug_assert(warns.length() == 0, "no warnings on normal OOM enqueue")
+  // N8 guard: stray chat-owned process not under an `own` runner and not in `jobs_info` is excluded from `oom_seen`.
+  debug_assert(lp.watch.oom_seen.get(88).is_none(), "stray chat process outside runner/job must not enter oom_seen")
+  // P2-4 guard: calling production_chores with empty OOM queue does not read /proc/meminfo.
+  production_chores(
+    h,
+    lp.watch,
+    5000L,
+    fn(_ : Array[Int]) -> Option[String] { None },
+    fn() -> (Option[Int64], Int64) { mem_reads = mem_reads + 1; (Some(gib2), gib16) },
+    fn(m : String) -> Unit { warns.push(m) },
+  )
+  debug_assert(mem_reads == 1, "read_mem must not be called when OOM queue is empty")
+  // Verify oom_notices received s2, s1, and remote:ws:st:s9 (routed to host_sessions single writer), and NOT unknown 999.
   match h.oom_notices.try_recv() {
-    Ok(Some((sess, text))) => {
+    Ok(Some((jid, sess, text))) => {
+      debug_assert(jid.is_none(), "command kill has no job_id")
       debug_assert(sess == "s2", "chromium attributed to s2")
       debug_assert(text.contains("the kernel killed chromium (pid 23), a process of your command chromium (pid 22). The machine had 2.0 GiB free of 16.0 GiB just after."), "exact OOM notice text: " + text)
     }
     _ => panic("expected s2 OOM notice")
   }
   match h.oom_notices.try_recv() {
-    Ok(Some((sess, text))) => {
+    Ok(Some((jid, sess, text))) => {
+      debug_assert(jid == Some("job_1"), "cargo attributed to job_1")
       debug_assert(sess == "s1", "cargo attributed to s1")
       debug_assert(text.contains("killed cargo (pid 31), a process of your Job \"build\" (job_1)"), "job OOM notice text: " + text)
     }
     _ => panic("expected s1 OOM notice")
   }
-  debug_assert(h.oom_notices.try_recv() is Ok(None), "remote: job and unknown PID must not emit local StationNotice")
-  // Verify remote: job OOM notice was persisted to job_notices in SQLite.
-  match station_store::list_job_notices(db, "svc_2") {
-    Ok(ns) => {
-      debug_assert(ns.length() == 1, "remote job OOM recorded in job_notices")
-      debug_assert(ns[0].text.contains("killed node (pid 40), a process of your Service \"web\" (svc_2, port 8080)"), "remote service OOM notice text: " + ns[0].text)
+  match h.oom_notices.try_recv() {
+    Ok(Some((jid, sess, text))) => {
+      debug_assert(jid == Some("svc_2"), "node attributed to svc_2")
+      debug_assert(sess == "remote:ws:st:s9", "node attributed to remote:ws:st:s9")
+      debug_assert(text.contains("killed node (pid 40), a process of your Service \"web\" (svc_2, port 8080)"), "remote service OOM notice text: " + text)
     }
+    _ => panic("expected remote:ws:st:s9 OOM notice")
+  }
+  debug_assert(h.oom_notices.try_recv() is Ok(None), "unknown PID 999 must not emit notice")
+  // Verify host_upkeep did NOT directly write SQLite job_notices (single-writer rule: host_sessions persists it).
+  match station_store::list_job_notices(db, "svc_2") {
+    Ok(ns) => debug_assert(ns.length() == 0, "host_upkeep must not directly write SQLite job_notices")
     Err(e) => panic("list_job_notices: " + e.message)
   }
   db.close()
@@ -473,4 +506,71 @@ test "process_watch: runner_name_sessions bounded index wiring across 40/400 ses
     Err(e) => panic("resolve >64 err: " + e.message)
   }
   db2.close()
+}
+
+test "process_watch: periodic oom_sample reschedule (N9), production hooks (N3/N4/N5), kmsg fresh-record backoff (P2-2), and fail-open oom_notices (P2-3)" {
+  // 1. N9: fake clock advancing across >= 2 OOM_WATCH_MS (10s) cycles repeatedly reschedules oom_sample.
+  let lp = WatchLoop::new()
+  lp.oom_due = 0L
+  let mut ticks = 0
+  let sample = Some(fn() -> Unit { ticks = ticks + 1 })
+  lp.oom_due_now(0L, sample)
+  debug_assert(ticks == 1 && lp.oom_due == OOM_WATCH_MS && lp.next_due() == OOM_WATCH_MS, "cycle 1 scheduled +10s")
+  // Before next due: must not fire.
+  lp.oom_due_now(OOM_WATCH_MS - 1L, sample)
+  debug_assert(ticks == 1 && lp.oom_due == OOM_WATCH_MS, "no early fire before OOM_WATCH_MS")
+  // Cycle 2 and cycle 3:
+  lp.oom_due_now(OOM_WATCH_MS, sample)
+  debug_assert(ticks == 2 && lp.oom_due == OOM_WATCH_MS * 2L, "cycle 2 rescheduled +10s")
+  lp.oom_due_now(OOM_WATCH_MS * 2L, sample)
+  debug_assert(ticks == 3 && lp.oom_due == OOM_WATCH_MS * 3L, "cycle 3 rescheduled +10s")
+
+  // 2. N3: production_oom_sample_option enables periodic OOM sampling on linux and disables on non-linux.
+  debug_assert(production_oom_sample_option("linux", fn() -> Unit { () }).is_some(), "linux enables periodic oom_sample")
+  debug_assert(production_oom_sample_option("darwin", fn() -> Unit { () }).is_none(), "darwin disables periodic oom_sample")
+
+  // 3. N5: production_on_start resumes persisted paused commands via SIGCONT and removes paused-commands.json.
+  let (parent, root) = cp3_tmp_dir("prod-on-start")
+  let paused_file = root + "/paused-commands.json"
+  debug_assert(station_sys::write_file_atomic(paused_file, "[4242]".to_bytes()), "write paused-commands.json")
+  let resumed : Array[(Int, Int)] = []
+  let start_warns : Array[String] = []
+  production_on_start(
+    paused_file,
+    fn(pid : Int, sig : Int) -> Unit { resumed.push((pid, sig)) },
+    fn(m : String) -> Unit { start_warns.push(m) },
+  )
+  debug_assert(resumed.length() == 1 && resumed[0].0 == 4242 && resumed[0].1 == SIG_CONT, "production_on_start sends SIGCONT to saved PID")
+  debug_assert(station_sys::read_file_strict(paused_file).is_err(), "production_on_start unlinks paused-commands.json")
+  debug_assert(start_warns.length() == 0, "no warnings on valid paused-commands.json")
+  let _ = remove_tree_under_root(parent, root)
+
+  // 4. P2-2: kmsg_is_fresh_record ignores replayed ring-buffer records (<= heard_to) so backoff cap is preserved.
+  let old_line = "6,100,50000,-;Out of memory: Killed process 10 (foo)"
+  let eq_line = "6,101,60000,-;normal kernel log"
+  let new_line = "6,102,60001,-;normal kernel log"
+  debug_assert(!kmsg_is_fresh_record(old_line, 60000L), "usec < heard_to is not fresh")
+  debug_assert(!kmsg_is_fresh_record(eq_line, 60000L), "usec == heard_to is not fresh")
+  debug_assert(kmsg_is_fresh_record(new_line, 60000L), "usec > heard_to is fresh")
+  debug_assert(!kmsg_is_fresh_record("malformed", 0L), "malformed kmsg line is not fresh")
+  // Reopening and replaying only stale records (fresh_records == 0) increments quick past cap 5.
+  let mut q = 0
+  for _ in 0..<6 { q = kmsg_next_quick(q, 0) }
+  debug_assert(q == 6, "6 quick restarts without fresh records exceeds cap 5")
+  debug_assert(kmsg_next_quick(4, 1) == 0, "fresh record resets quick backoff counter to 0")
+
+  // 5. P2-3: deliver_oom_attribution is fail-open (never blocks when oom_notices is full or closed).
+  let h_full = ProcessWatchHandle::new(8)
+  let drop_warns : Array[String] = []
+  for i in 0..<64 {
+    deliver_oom_attribution(h_full, None, "s-" + i.to_string(), "msg", on_warn=fn(m : String) -> Unit { drop_warns.push(m) })
+  }
+  debug_assert(drop_warns.length() == 0, "first 64 notices enqueue cleanly")
+  // 65th notice must not block; it drops with warning.
+  deliver_oom_attribution(h_full, None, "s-overflow", "msg", on_warn=fn(m : String) -> Unit { drop_warns.push(m) })
+  debug_assert(drop_warns.length() == 1 && drop_warns[0].contains("s-overflow"), "full oom_notices drops fail-open with warning")
+  // Closed channel also drops fail-open without blocking.
+  h_full.stop()
+  deliver_oom_attribution(h_full, Some("svc_2"), "remote:ws:st:s9", "msg", on_warn=fn(m : String) -> Unit { drop_warns.push(m) })
+  debug_assert(drop_warns.length() == 2 && drop_warns[1].contains("remote:ws:st:s9"), "closed oom_notices drops fail-open with warning")
 }

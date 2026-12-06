@@ -24,9 +24,12 @@ pub struct ProcessWatchHandle {
   queue : Mutex[Array[host_http::Pending]]
   // Processes asked to be ended (POST /resources/processes/:pid/end): the pid, its chat, where the answer goes.
   ends : Mutex[Array[(Int, String, Channel[Result[String, String]])]]
-  // Kernel OOM kills heard from `/dev/kmsg` `(usec, pid, name)`, attributed on the watch thread and forwarded as StationNotice.
+  // Kernel OOM kills heard from `/dev/kmsg` `(usec, pid, name)`, attributed on the watch thread and forwarded to
+  // `host_main` -> `host_sessions` single writer (`(job_id, session, text)`).
   oom_kills : Mutex[Array[(Int64, Int, String)]]
-  oom_notices : Channel[(String, String)]
+  oom_notices : Channel[(Option[String], String, String)]
+  // Counting semaphore (capacity 64) so `deliver_oom_attribution` never blocks when `oom_notices` is full or closed.
+  oom_notice_slots : Channel[Int]
   // Active SSE followers (`GET /resources` with `accept: text/event-stream`), keyed by stream token.
   followers : Mutex[Map[Int64, Channel[String]]]
   stopped : AtomicInt
@@ -40,94 +43,102 @@ pub struct ProcessWatchHandle {
 let ASKS_MOST : Int = 64
 
 pub fn ProcessWatchHandle::new(most : Int) -> ProcessWatchHandle {
-  ProcessWatchHandle::{queue:Mutex::new([]),ends:Mutex::new([]),oom_kills:Mutex::new([]),oom_notices:Channel::new(64),followers:Mutex::new(Map::new()),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),need_dir_woken:AtomicInt::new(0),need_dir:Channel::new(1),most:most}
+  let oom_notice_slots : Channel[Int] = Channel::new(64)
+  for _ in 0..<64 { let _ = oom_notice_slots.send(0) }
+  ProcessWatchHandle::{queue:Mutex::new([]),ends:Mutex::new([]),oom_kills:Mutex::new([]),oom_notices:Channel::new(64),oom_notice_slots:oom_notice_slots,followers:Mutex::new(Map::new()),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),need_dir_woken:AtomicInt::new(0),need_dir:Channel::new(1),most:most}
 }
 
+// Fail-open OOM notice enqueue: never blocks the upkeep thread if the consumer exited or the channel is full.
 fn deliver_oom_attribution(
   h : ProcessWatchHandle,
-  data : String,
-  now : Int64,
   job_id : Option[String],
   session : String,
   text : String,
   on_warn : (String) -> Unit = fn(_ : String) -> Unit { () },
 ) -> Unit {
-  if session.starts_with("remote:") {
-    match job_id {
-      Some(jid) if jid != "" => {
-        match sql_db::Db::attach(data + "/stillfail.db") {
-          Ok(db) => {
-            match station_store::add_job_notice(db, jid, now, text) {
-              Ok(_) => ()
-              Err(e) => on_warn("memory: remote job OOM notice not written: " + e.message)
-            }
-            db.close()
-          }
-          Err(e) => on_warn("memory: remote job OOM store open failed: " + e.message)
-        }
+  match h.oom_notice_slots.try_recv() {
+    Ok(Some(_)) => {
+      if !h.oom_notices.send((job_id, session, text)) {
+        on_warn("memory: OOM notice queue full or closed; dropped for " + session)
       }
-      _ => ()
     }
-    return
+    _ => on_warn("memory: OOM notice queue full or closed; dropped for " + session)
   }
-  let _ = h.oom_notices.send((session, text))
 }
 
 fn process_oom_kills(
   h : ProcessWatchHandle,
   watch : ProcessWatch,
-  data : String,
   now : Int64,
   resolve_session : (Array[Int]) -> Option[String],
-  free_b : Option[Int64],
-  total_b : Int64,
+  read_mem : () -> (Option[Int64], Int64),
   on_warn : (String) -> Unit = fn(_ : String) -> Unit { () },
 ) -> Unit {
   let ooms = h.take_oom_kills()
+  if ooms.length() == 0 { return }
+  let (free_b, total_b) = read_mem()
   for kill in ooms {
     match watch.attribute_kernel_kill(kill, now, resolve_session, free_b, total_b) {
-      Some((job_id, sess, text)) => deliver_oom_attribution(h, data, now, job_id, sess, text, on_warn=on_warn)
+      Some((job_id, sess, text)) => deliver_oom_attribution(h, job_id, sess, text, on_warn=on_warn)
       None => ()
     }
   }
 }
 
+// Named production startup hook: immediately resumes paused commands from `<data>/run/paused-commands.json`.
+fn production_on_start(paused_file : String, signal : (Int, Int) -> Unit, on_warn : (String) -> Unit) -> Unit {
+  match resume_paused_before(paused_file, signal) {
+    Ok(_) => ()
+    Err(e) => on_warn("memory: what was paused not read: " + e)
+  }
+}
+
+// Named production chores hook: drains pending OOM kills via `process_oom_kills` (reads `/proc/meminfo` only when non-empty).
+fn production_chores(
+  h : ProcessWatchHandle,
+  watch : ProcessWatch,
+  now : Int64,
+  resolve_session : (Array[Int]) -> Option[String],
+  read_mem : () -> (Option[Int64], Int64),
+  on_warn : (String) -> Unit,
+) -> Unit {
+  process_oom_kills(h, watch, now, resolve_session, read_mem, on_warn=on_warn)
+}
+
+// Named production OOM periodic-sampling toggle: enabled on Linux where `/dev/kmsg` OOM kills occur.
+fn production_oom_sample_option(os_name : String, sample : () -> Unit) -> Option[() -> Unit] {
+  if os_name == "linux" { Some(sample) } else { None }
+}
+
 pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : host_runtime::CancelToken) -> ProcessWatchHandle {
   let h = ProcessWatchHandle::new(ASKS_MOST)
-  let on_linux = station_sys::os_name() == "linux"
-  if on_linux {
+  let os_name = station_sys::os_name()
+  if os_name == "linux" {
     spawn(s, fn() -> Unit { run_kmsg_follower(w, h, token) })
   }
   spawn(s, fn() -> Unit {
     let lp = WatchLoop::new()
     let paused_file = data + "/run/paused-commands.json"
+    let warn = fn(msg : String) -> Unit { io_eprintln(w, msg) }
     let on_start = fn() -> Unit {
-      match resume_paused_before(paused_file, fn(pid : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(pid, sig, false) }) {
-        Ok(_) => ()
-        Err(e) => io_eprintln(w, "memory: what was paused not read: " + e)
-      }
+      production_on_start(paused_file, fn(pid : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(pid, sig, false) }, warn)
     }
     let chores = fn() -> Unit {
       let now = clock_now_ms(w)
       kills_due(w, data, token, lp, now)
       for e in h.take_ends() { let _ = e.2.send(end_now(w, data, token, lp, e.0, e.1)) }
-      let (free_b, total_b) = read_mem_free_total()
-      process_oom_kills(
+      production_chores(
         h,
         lp.watch,
-        data,
         now,
         fn(alive : Array[Int]) -> Option[String] { resolve_session_by_proc_cwd(data, alive) },
-        free_b,
-        total_b,
-        on_warn=fn(msg : String) -> Unit { io_eprintln(w, msg) },
+        fn() -> (Option[Int64], Int64) { read_mem_free_total() },
+        warn,
       )
     }
-    let oom_sample : Option[() -> Unit] = if on_linux {
-      Some(fn() -> Unit { oom_sample_once(w, data, token, lp.watch, on_need_dir=fn() -> Unit { h.signal_need_session_dir() }) })
-    } else {
-      None
-    }
+    let oom_sample = production_oom_sample_option(os_name, fn() -> Unit {
+      oom_sample_once(w, data, token, lp.watch, on_need_dir=fn() -> Unit { h.signal_need_session_dir() })
+    })
     drive_process_watch(
       h,
       lp,
@@ -141,8 +152,14 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
   h
 }
 
-pub fn ProcessWatchHandle::next_oom_notice(self : ProcessWatchHandle) -> Option[(String, String)] {
-  self.oom_notices.recv()
+pub fn ProcessWatchHandle::next_oom_notice(self : ProcessWatchHandle) -> Option[(Option[String], String, String)] {
+  match self.oom_notices.recv() {
+    Some(item) => {
+      let _ = self.oom_notice_slots.send(0)
+      Some(item)
+    }
+    None => None
+  }
 }
 
 fn ProcessWatchHandle::push_oom_kill(self : ProcessWatchHandle, kill : KmsgKill) -> Unit {
@@ -235,6 +252,7 @@ pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit {
   for k in f.keys() { match f.get(k) { Some(ch) => ch.close(); None => () } }
   f.clear()
   self.followers.unlock()
+  self.oom_notice_slots.close()
   self.oom_notices.close()
   self.need_dir.close()
   self.wake.close()
@@ -650,15 +668,18 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
               if n == 0 { break }
               if n == -2 || n == -3 { continue }
               if n < 0 { failed = true; stop = true; break }
-              records = records + 1
               let raw = Bytes::new(n)
               for i in 0..<n { raw[i] = ptr_read_u8(buf, i.to_int64()) as Byte }
-              match kmsg_kill(raw.to_string()) {
-                Some(kill) if kill.usec > heard_to => {
-                  heard_to = kill.usec
-                  h.push_oom_kill(kill)
+              let line = raw.to_string()
+              if kmsg_is_fresh_record(line, heard_to) {
+                records = records + 1
+                match kmsg_kill(line) {
+                  Some(kill) => {
+                    heard_to = kill.usec
+                    h.push_oom_kill(kill)
+                  }
+                  None => ()
                 }
-                _ => ()
               }
             }
           }
@@ -670,7 +691,7 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
     r.remove(w, fd)
     upkeep_kmsg_close(fd)
     if !failed || host_runtime::cancelled(token) { break }
-    quick = if records > 0 { 0 } else { quick + 1 }
+    quick = kmsg_next_quick(quick, records)
     if quick > 5 { break }
     // timer: a retry after a transient /dev/kmsg failure, with exponential backoff
     let _ = r.wait(w, 1000 << quick)

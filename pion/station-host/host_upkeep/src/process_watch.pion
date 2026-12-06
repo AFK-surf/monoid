@@ -487,20 +487,41 @@ fn is_ascii_digits(s : String) -> Bool {
   true
 }
 
-// Parses one `/dev/kmsg` record (`jobs/memory.ts` `kmsgKill`):
-// `/^\d+,\d+,(\d+),[^;]*;(?:Memory cgroup out of memory|Out of memory)[^:]*: Killed process (\d+) \((.*?)\)/`.
-fn kmsg_kill(record : String) -> Option[KmsgKill] {
+// Extracts the boot-time microsecond timestamp from one `/dev/kmsg` header (`<prio>,<seq>,<usec>,<flags>;...`).
+fn kmsg_record_usec(record : String) -> Option[Int64] {
   let mut semi = -1
   for i in 0..<record.length() {
     if record.code_unit_at(i) == 59 { semi = i; break }
   }
   if semi < 0 { return None }
-  let head = record.slice(0, semi)
-  let hparts = head.split(",")
+  let hparts = record.slice(0, semi).split(",")
   if hparts.length() < 4 || !is_ascii_digits(hparts[0]) || !is_ascii_digits(hparts[1]) || !is_ascii_digits(hparts[2]) {
     return None
   }
-  let usec = match base_codec::parse_int64_str(hparts[2]) { Some(u) => u; None => return None }
+  base_codec::parse_int64_str(hparts[2])
+}
+
+// Whether a `/dev/kmsg` record is newer than `heard_to` (replayed old ring-buffer lines do not reset reopen backoff).
+fn kmsg_is_fresh_record(record : String, heard_to : Int64) -> Bool {
+  match kmsg_record_usec(record) {
+    Some(u) => u > heard_to
+    None => false
+  }
+}
+
+fn kmsg_next_quick(quick : Int, fresh_records : Int) -> Int {
+  if fresh_records > 0 { 0 } else { quick + 1 }
+}
+
+// Parses one `/dev/kmsg` record (`jobs/memory.ts` `kmsgKill`):
+// `/^\d+,\d+,(\d+),[^;]*;(?:Memory cgroup out of memory|Out of memory)[^:]*: Killed process (\d+) \((.*?)\)/`.
+fn kmsg_kill(record : String) -> Option[KmsgKill] {
+  let usec = kmsg_record_usec(record)?
+  let mut semi = -1
+  for i in 0..<record.length() {
+    if record.code_unit_at(i) == 59 { semi = i; break }
+  }
+  if semi < 0 { return None }
   let body = record.slice(semi + 1, record.length())
   if !body.starts_with("Memory cgroup out of memory") && !body.starts_with("Out of memory") {
     return None

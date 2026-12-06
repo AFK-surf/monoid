@@ -302,8 +302,15 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     spawn(owners, fn() -> Unit {
       while true {
         match resources.next_oom_notice() {
-          Some((session, text)) => {
-            if session != "" && !session.starts_with("remote:") {
+          Some((job_id, session, text)) => {
+            if session.starts_with("remote:") {
+              match job_id {
+                Some(jid) if jid != "" => {
+                  if sessions.send(host_sessions::Request::RemoteJobNotice(jid, text)) { host_sessions::wake() } else { break }
+                }
+                _ => ()
+              }
+            } else if session != "" {
               if sessions.send(host_sessions::Request::StationNotice(session, text)) { host_sessions::wake() } else { break }
             }
           }

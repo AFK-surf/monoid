@@ -781,6 +781,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text) }
             Some(StationNotice(key,text)) => remoting.notify(key,text)
             Some(TellFixed) => if !waits.submit(Job::TellFixed(stop,data,Some(box))) { io_eprintln(w,"feedback: fixed bug reports skipped: wait pool busy") }
+            Some(RemoteJobNotice(job_id,text)) => match record_remote_job_notice(db,jobs,job_id,text,clock_now_ms(w)) {
+              Ok(_) => ()
+              Err(e) => io_eprintln(w,"memory: remote job OOM notice not written: " + e.message)
+            }
             Some(RunningSessions(ch)) => {
               let keys : Array[String] = []
               for k in owner.active.keys() { keys.push(k) }
