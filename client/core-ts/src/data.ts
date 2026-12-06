@@ -2021,6 +2021,16 @@ export class Data {
     this.of(station)?.setChats(station, false, rows.map(inWords) as Record<string, any>[], this.#host.nowMs(), places);
   }
 
+  /// Applies one page of a station's archived chats incrementally (sync.ts `#archivedFrom`).
+  mergeArchivedPage(
+    station: string,
+    pageRows: readonly unknown[],
+    opts: { seen: ReadonlySet<string>; prevOrd: number | null; upperBound: number | null; lowerBound: number | null; clearBefore: boolean; done: boolean },
+  ): number | null {
+    glanced.chatRowsWorded += pageRows.length;
+    return this.of(station)?.mergeArchivedPage(station, pageRows.map(inWords) as Record<string, any>[], { ...opts, confirmed: this.#host.nowMs() }) ?? opts.prevOrd;
+  }
+
   dropChat(station: string, id: string): void {
     this.of(station)?.dropChat(station, id);
   }
