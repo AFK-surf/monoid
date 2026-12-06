@@ -74,3 +74,22 @@ test "station.file records a redacted whole-file exchange and marks a 502 as fai
     !base_codec::json_stringify(spans[0]).contains(SF_NAME), "whole file reports only its route and response")
   core.stop()
 }
+
+test "a file read started before report opt-out stays out of telemetry" {
+  let rt = effect::Runtime::new()
+  let station = FileStation::new()
+  let core = dl_core(rt, station, KeptSim::new(rt))
+  let streams = SxStation::new()
+  core.attach_station_transport(DL_ST, station.transport(), workspace=OPS_WS, streams=Some(streams.streams()))
+  let _ = sf_ask(core, 1, sf_params(""))
+  let _ = rt.run_ready()
+  let read = streams.reads[0]
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"client.reports\",\"params\":{\"on\":false}}")
+  let _ = core.handle_wire("{\"id\":3,\"call\":\"client.reports\",\"params\":{\"on\":true}}")
+  (read.on_head)(502, [("content-type", "application/json")])
+  (read.on_piece)("{\"error\":\"unavailable\"}".to_bytes())
+  (read.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  dl_must(core.take_client_spans().length() == 0, "the old file read cannot join the new reporting generation")
+  core.stop()
+}

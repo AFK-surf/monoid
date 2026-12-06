@@ -6,6 +6,7 @@ struct FileExchangeTrace {
   attrs : Array[(String, base_codec::Json)]
   began : Int64
   epoch : Int64
+  generation : Int64
   mut ended : Bool
   mut server_error : Bool
   mut wire_bytes : Int64
@@ -34,6 +35,7 @@ fn ClientCore::file_exchange_trace(self : ClientCore, st : String, method : Stri
     ],
     began: self.rt.now(),
     epoch: self.account_epoch,
+    generation: self.client_trace_generation(),
     ended: false,
     server_error: false,
     wire_bytes: 0L,
@@ -66,7 +68,7 @@ fn ClientCore::finish_file_exchange(self : ClientCore, trace : FileExchangeTrace
     return
   }
   trace.ended = true
-  if trace.epoch != self.account_epoch {
+  if trace.epoch != self.account_epoch || trace.generation != self.client_trace_generation() {
     return
   }
   if cancelled {

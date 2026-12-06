@@ -1,6 +1,7 @@
 // The native runtime's wire entry and shell boundary. All elapsed time is virtual.
 import "base_codec"
 import "effect"
+import "store"
 import "sync"
 
 let CT_EXPORT : String = "https://cloud.example/v1/telemetry/traces"
@@ -239,6 +240,39 @@ test "client telemetry Cloud HTTP carries the exported child and redacts the rou
   let span = ct_named(batch, "DELETE /v1/auth/sessions/:id")
   ct_must(ct_get(span, "spanId") is base_codec::Json::Str(id) && id == parent.slice(36, 52), "Cloud header names the exported span")
   ct_must(!base_codec::json_stringify(batch).contains("private-session-id"), "Cloud session id stays out of span")
+}
+
+test "client telemetry exports a separate trace for the first local chat view" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Private title\"}"),
+    ]),
+  ])
+  h.canned.set(store::sql_chat_by_thread(), [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+      base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"Private title\",\"agents\":[]}"),
+    ]),
+  ])
+  send(h, sess, "{\"id\":91,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  ct_must(emitted("\"id\":91,\"value\"") > 0, "the local subscription gave its first chat view")
+  ct_pass(h, sess, 3000)
+  let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+  ct_must(ct_get(span, "parentSpanId") is base_codec::Json::Null, "chat opening is a separate root")
+  ct_must(ct_get(ct_attribute(span, "stillfail.anew"), "boolValue") is base_codec::Json::Bool(true), "the span marks a new opening")
+  ct_must(ct_get(ct_attribute(span, "stillfail.computes"), "intValue") is base_codec::Json::Str("1"), "the span counts the first view computation")
+  ct_must(ct_get(ct_attribute(span, "stillfail.work_ms"), "intValue") is base_codec::Json::Str("0"), "the span records time spent computing the view")
+  ct_must(!base_codec::json_stringify(span).contains("Private title"), "chat titles stay out of spans")
 }
 
 test "client telemetry station open and initial reads share the exported trace" {
