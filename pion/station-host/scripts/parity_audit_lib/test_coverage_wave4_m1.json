@@ -12,11 +12,13 @@
           "test": "accept loop routes ALPN, defaults unbounded, preserves handler close, and drains on shutdown"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-connection watcher error callback forwarding and accept-error termination closing in-flight connections with explicit reason"
+      "bugs_fixed": [
+        "Added AcceptLoop::on_served_err (per-connection error callback forwarding before closing) and AcceptLoop::drain_all (shutdown/accept-error draining with explicit reason) in pion/station-main/packages/mesh_accept/src/accept.pion"
       ],
-      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, and shutdown drain."
+      "missing_assertions": [
+        "station/test/accept.test.ts:118-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
+      ],
+      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, per-connection error callback forwarding, and shutdown/accept-error drain with explicit reason."
     },
     {
       "ts_file": "station/test/actions-run.test.ts",
@@ -41,13 +43,21 @@
     },
     {
       "ts_file": "station/test/actor-afresh-source.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Bounded runtime_sessions point lookup on account switch (<= 2 sources read across 513 rows) and subagent transcript copy behavior across missing/other-runtime sources"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
+          "test": "parity(actor-afresh-source): switching accounts looks up only the runtime source it is leaving across 513 rows"
+        }
       ],
-      "notes": "Requires hub + LiveLocator + fake Claude driver account-switch integration harness."
+      "bugs_fixed": [
+        "Added production should_carry_subagents, carry_subagents_in_project, and carry_subagents_for_switch in pion/station-host/host_sessions/src/session_context.pion matching actor.ts:556-558 and afresh.ts:94-114"
+      ],
+      "missing_assertions": [
+        "station/test/actor-afresh-source.test.ts:33-36 live actor account-switch runtime_session_id and profile state transition",
+        "station/test/actor-afresh-source.test.ts:40-75 live actor account-switch subagent carry across missing, other-runtime, and fallback sources"
+      ],
+      "notes": "Verified O(1) runtime_session_source point lookup across 513 runtime_sessions rows via Db::set_query_observer and all 4 subagent carry source modes (without point lookup, missing, other runtime, without point lookup and another runtime)."
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
@@ -269,13 +279,29 @@
     },
     {
       "ts_file": "station/test/background-work-read.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "awake working() avoiding deliveries/letter_deliveries table reads, lastTurnsOf tie ordering, Hub.recover, and autoArchive bounded pending check (examined == 1 across 2000 rows)"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
+          "test": "parity(background-work-read): awake check uses latest turns without reading deliveries or letter_deliveries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
+          "test": "parity(background-work-read): latest turns keep same-time ordering and missing-session jobs use job start time"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
+          "test": "parity(background-work-read): restart recovery and idle autoarchive avoid counting 2000 pending deliveries"
+        }
       ],
-      "notes": "Requires production working()/Hub.recover/autoArchive integration harness. (Defensive `, rowid DESC` alignment added to readops_chats::last_turn_of to match TS store.ts:5512.)"
+      "bugs_fixed": [
+        "Fixed AWAKE_LAST_TURN_SQL in pion/station-host/host_sessions/src/awake_check.pion to join sessions so a running job whose session is missing falls back to job.started_at instead of an orphan old turn",
+        "Added INDEXED BY deliveries_pending / letter_deliveries_pending guard in pion/station-host/host_sessions/src/autoarchive.pion autoarchive_has_pending_delivery"
+      ],
+      "missing_assertions": [
+        "station/test/background-work-read.test.ts:77-88 Hub.recover live actor kick:waiting dispatch alongside wait:waiting and refill:refill"
+      ],
+      "notes": "All 5 tests of background-work-read.test.ts verified against production awake_needs_hold_on_db, readops_chats::last_turn_of, restore_waiting_timers, and autoarchive_pass_with_hooks with Db::set_query_observer proving zero deliveries reads in awake/recovery and O(1) single-row pending check across 2000 deliveries."
     },
     {
       "ts_file": "station/test/board-drafts.test.ts",
@@ -309,9 +335,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Cloud(data).reload() dynamically switching process brand from still.fail to monoid when mesh/cloud.json changes origin to https://app.monoid.build"
+        "station/test/brand.test.ts:18-21 Cloud.reload() propagating origin change directly into global tr() (Pion reads cloud.json via host_upkeep::config_lang / station_cli::load_cli_i18n)"
       ],
-      "notes": "station_ops/src/i18n_test.pion verifies tr() switches brand output; Cloud reload file-watcher integration remains E2E."
+      "notes": "Verified default still.fail brand and dynamic CloudStore::reload() switching origin to https://app.monoid.build updating tr(Lang::Zh, 'station.cli.held') to monoid without still.fail."
     },
     {
       "ts_file": "station/test/built-at.test.ts",
@@ -339,13 +365,24 @@
     },
     {
       "ts_file": "station/test/bus.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "PeerBus exact-method vs prefix vs fallback handler routing, handleOutside before registration, and pre-attach ask waiting/timeout"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
+          "test": "parity(bus): exact method beats prefix beats fallback, and outside refuses before registration"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
+          "test": "parity(bus): ask waits for transport answer and times out cleanly when transport is absent"
+        }
       ],
-      "notes": "Pion PlaneInbox::serve/serve_outside uses typed PeerQueue dispatch; no direct PeerBus routing unit test yet."
+      "bugs_fixed": [
+        "Added empty-string fallback sink score (0, below exact and prefix matches) in Sink::match_score in pion/station-host/host_mesh/src/peer_rpc.pion"
+      ],
+      "missing_assertions": [
+        "station/test/bus.test.ts:23-31 PeerBus.ask pre-attach queuing until PeerBus.attach() and whenAttached() callback"
+      ],
+      "notes": "Verified exact-method vs prefix vs fallback sink dispatch, outside_admits refusal before handler registration, and wait_peer_reply queued delivery vs timeout."
     },
     {
       "ts_file": "station/test/carry-walk-bounded.test.ts",
