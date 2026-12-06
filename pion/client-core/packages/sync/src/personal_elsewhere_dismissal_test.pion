@@ -3,6 +3,7 @@
 import "base_codec"
 import "crypto"
 import "form"
+import "protocol"
 
 fn pe_roots_json(roots : Array[String]) -> base_codec::Json {
   let values : Array[base_codec::Json] = []
@@ -55,6 +56,23 @@ fn pe_dials(world : PrWorld) -> Array[String] {
     },
   ))
   dials
+}
+
+test "personal elsewhere: refusals during a restart decide replacement once the kept key is read" {
+  let seed = lw_seed(630)
+  let world = pr_world("elsewhere-cold-refusals", seed, true)
+  world.h.id_held = true
+  world.core.set_personal_host(world.h.host())
+  let own = pl_genesis(seed, None)
+  pl_pin(world.core, [own])
+  let remote = lw_person_genesis(lw_seed(613), "u-alice")
+  personal_keeper_refusal(world, LW_ST, [remote])
+  personal_keeper_refusal(world, LW_ST2, [remote])
+  pr_must(world.h.id_waiting.length() > 0 && world.s1.count("GET /lock/person") == 0 && world.s2.count("GET /lock/person") == 0, "both refusals arrive before the kept key can be read, without a station GET")
+  world.h.let_id_answer()
+  let _ = world.rt.run_ready()
+  pr_must(world.core.personal_standing() == "replaced" && world.core.personal_root() == Some(lw_hash(own)), "the replaced notice appears and the old root remains pinned")
+  pr_must(world.kept.length() == 0 && world.cloud.asked.length() == 0, "the refused loads neither write a pin nor ask the Cloud")
 }
 
 test "personal elsewhere: a notice join stops if its read finds the device off its lock" {
@@ -281,4 +299,67 @@ test "personal elsewhere: a root from a station off the roster is no longer offe
   let _ = world.rt.run_ready()
   pr_must(world.core.personal_elsewhere_roots().length() == 0, "the removed station's word does not show on the next read")
   pr_must(world.core.personal_standing() == "member", "the original lock remains usable")
+}
+
+
+test "personal elsewhere: dismiss and undo affect exactly the roots on the notice, including the devices dialled" {
+  let world = pe_world("elsewhere-undo-dials")
+  let pin = world.core.personal_root()
+  let a = pp_genesis(lw_seed(181), lw_seed(182), lw_seed(183))
+  let b = pp_genesis(lw_seed(184), lw_seed(185), lw_seed(186))
+  let c = pp_genesis(lw_seed(187), lw_seed(188), lw_seed(189))
+  pe_read(world, [[a]])
+  pe_dismiss(world, 663, [lw_hash(a)])
+  pe_read(world, [[a], [b]])
+  let shown = world.core.personal_elsewhere_roots()
+  pe_read(world, [[a], [b], [c]])
+  pe_dismiss(world, 664, shown)
+  pe_dismiss(world, 665, [lw_hash(lw_person_genesis(lw_seed(191), "u-alice"))])
+  pr_must(world.core.personal_elsewhere_roots() == [lw_hash(c)], "a newly heard root survives stale and unknown selections")
+  let batch = pe_current_batch(world)
+  pr_must(lw_ok(pe_undo(world, 666, batch)), "undo restores the press whose roots were shown")
+  let dials = pe_dials(world)
+  let _ = lw_call(world.core, 667, "adb.personalJoin", "{\"sub\":\"u-alice\",\"elsewhere\":true}")
+  pt_settle(world.rt)
+  pr_must(dials.length() == 2 && dials.contains(lw_pub_hex(lw_seed(185))) && dials.contains(lw_pub_hex(lw_seed(188))), "the join dials the restored and newly heard devices, while the earlier dismissal stays in place")
+  pr_must(world.core.personal_root() == pin && world.core.personal_standing() == "member", "dismissing, undoing and making the request leave membership unchanged")
+
+  let outside = pr_world("elsewhere-dismissal-outside", lw_seed(190), true)
+  outside.s1.routes.set("GET /lock/person", (200, pr_chains([[c]])))
+  outside.s2.routes.set("GET /lock/person", (200, pr_chains([[c]])))
+  outside.core.personal_read_soon(None, join=false)
+  let _ = outside.rt.run_ready()
+  pr_must(outside.core.personal_standing() == "outside", "the station chain leaves the unpinned device outside")
+  let params = base_codec::json_stringify(base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("roots", pe_roots_json([lw_hash(c)]))]))
+  let _ = lw_call(outside.core, 668, "adb.personalNotMine", params)
+  pr_must(lw_err(lw_frame(lw_frames(outside.core), 668)) == "invalid_params" && outside.h.kv.get(personal_not_mine_key("u-alice")).is_none(), "a device outside the lock cannot dismiss it")
+}
+
+
+test "personal elsewhere: a chain naming this device cannot undo a pin without approval by its own device" {
+  let world = pe_world("elsewhere-unasked-chain")
+  let known = pp_genesis(lw_seed(192), lw_seed(193), lw_seed(194))
+  let stranger_seed = lw_seed(195)
+  let offered = pp_genesis(stranger_seed, lw_seed(196), lw_seed(197))
+  let named = pr_device(stranger_seed, "u-alice", 1, lw_hash(offered), lw_seed(630), 11)
+  let chain = [offered, named]
+  let pin = world.core.personal_root()
+  pe_read(world, [[known], chain])
+  let after = world.core.personal_elsewhere_roots()
+  pr_must(after.length() == 2 && after.contains(lw_hash(offered)), "the chain is offered beside the member's pin")
+  let answers : Array[Result[Unit, protocol::CoreError]] = []
+  let record = fn(result : Result[Unit, protocol::CoreError]) -> Unit { answers.push(result) }
+  let fence = world.core.personal_fence()
+  world.core.personal_joined_k(fence, chain, None, record)
+  let _ = world.rt.run_ready()
+  pr_must(answers.length() == 1 && answers[0].is_ok() && world.core.personal_root() == pin, "an unasked approval leaves the old pin")
+  world.core.personal_joined_k(fence, chain, Some([lw_pub_hex(lw_seed(193))]), record)
+  let _ = world.rt.run_ready()
+  pr_must(answers.length() == 2, "the mismatched approval answers")
+  match answers[1] {
+    Err(e) => pr_must(e.code == "personal_outside", "the device whose code was typed is absent from the chain")
+    Ok(_) => panic("the wrong approver cannot admit this device")
+  }
+  pr_must(world.core.personal_root() == pin && world.core.personal_standing() == "member", "the original membership still stands")
+  pr_must(world.h.kv.get(personal_left_key("u-alice")).is_none() && world.kept.length() == 0, "neither unverified path writes to disk")
 }

@@ -267,6 +267,51 @@ test "personal call: overlapping opens both finish with the one committed genesi
   pr_must(w.core.personal_standing() == "member" && w.core.personal_pinned().length() == 1, "there is one pin and the device is on it")
 }
 
+test "personal call: overlapping opens without stations share one Cloud genesis" {
+  let w = pr_world("personal-cloud-genesis-overlap", lw_seed(147), true)
+  personal_keeper_view(w, LW_WS, [])
+  let params = "{\"sub\":\"u-alice\"}"
+  let _ = lw_call(w.core, 757, "adb.personalOpen", params)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "GET", "the first call checks Cloud when no station is listed")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
+  pr_must(w.cloud.asked.length() == 2 && w.cloud.asked[1].1 == "POST", "the first call signs and sends a genesis")
+  let genesis = pl_last_post(w.cloud)
+  w.rt.advance(2000)
+  let _ = lw_call(w.core, 758, "adb.personalOpen", params)
+  let _ = w.rt.run_ready()
+  let before = lw_frames(w.core)
+  pr_must(before.length() == 0, "neither call answers before the genesis commits")
+  w.cloud.reply(200, base_codec::json_obj([]))
+  while w.cloud.waiting() > 0 {
+    pr_must(w.cloud.asked[w.cloud.next].1 == "GET", "the other call never posts a second genesis")
+    w.cloud.reply(200, base_codec::json_obj([("entries", lw_codec(genesis))]))
+  }
+  let replies = lw_frames(w.core)
+  pr_must(lw_ok(lw_frame(replies, 757)) && lw_ok(lw_frame(replies, 758)), "both calls succeed")
+  pr_must(genesis.length() == 1 && w.core.person_lock_root() == lw_hash(genesis[0]) && w.core.personal_standing() == "member", "the committed genesis is the only pin")
+}
+
+test "personal call: a station's invalid chain does not count as empty when opening" {
+  let w = pr_world("personal-open-invalid-station-chain", lw_seed(148), true)
+  let foreign = lw_person_genesis(lw_seed(149), "other@example.com")
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[foreign]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  let params = "{\"sub\":\"u-alice\"}"
+  let _ = lw_call(w.core, 759, "adb.personalOpen", params)
+  let _ = w.rt.run_ready()
+  pr_must(lw_err(lw_frame(lw_frames(w.core), 759)) == "personal_unknown", "the call does not treat an invalid chain as evidence of absence")
+  pr_must(w.h.asked.length() == 0 && w.cloud.asked.length() == 0 && w.core.personal_standing() == "none", "nobody is asked and nothing is signed")
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  let _ = lw_call(w.core, 760, "adb.personalOpen", params)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "POST", "once both replies are empty the open can sign a genesis")
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  w.s2.routes.set("POST /lock/person", (200, "{}"))
+  w.cloud.reply(200, base_codec::json_obj([]))
+  pr_must(lw_ok(lw_frame(lw_frames(w.core), 760)) && w.core.personal_standing() == "member", "the valid second open succeeds")
+}
+
 test "personal begin: one station refusal leaves a previous read too old to start another genesis" {
   let w = pr_world("personal-begin-refused-uncertain", lw_seed(128), true)
   for station in [w.s1, w.s2] {
@@ -497,6 +542,111 @@ test "personal call: leaving the personal lock signs no workspace entry" {
   for request in station.seen {
     pr_must(!request.starts_with("POST /lock "), "the station receives no workspace lock entry")
   }
+}
+
+test "personal call: silent stations do not hold up signed removals and catch up after reconnect" {
+  for removals in [1, 2] {
+    let seed = lw_seed(139)
+    let w = pr_world("personal-remove-while-silent-" + removals.to_string(), seed, true)
+    let g = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+    let peer1 = lw_seed(140)
+    let peer2 = lw_seed(141)
+    let first = pr_device(seed, "u-alice", 1, lw_hash(g), peer1, 142)
+    let second = pr_device(seed, "u-alice", 2, lw_hash(first), peer2, 143)
+    let original = [g, first, second]
+    pl_pin(w.core, original)
+    let mut head = lw_hash(second)
+    let peers = [peer1, peer2]
+    for i in 0..<removals {
+      let id = 751 + i
+      let key = ed25519_key_id(peers[i])
+      let _ = lw_call(w.core, id, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + key + "\"}")
+      let _ = w.rt.run_ready()
+      pr_must(w.cloud.asked.length() == i + 1 && w.cloud.asked[i].2 == PERSONAL_LOCK_PATH, "the next removal starts one personal CAS")
+      let entries = pl_last_post(w.cloud)
+      pr_must(entries.length() == 1 && lock_entry_prev(entries[0]) == Some(head) && form_str(entries[0], "kind") == Some("device.remove") && base_codec::json_stringify(form_to_codec(entries[0])).contains(key), "the removal names its device and extends the current head")
+      head = lw_hash(entries[0])
+      w.cloud.reply(200, base_codec::json_obj([]))
+      w.rt.advance(LOCK_ASKED_MS)
+      pr_must(lw_ok(lw_frame(lw_frames(w.core), id)), "the removal answers without a station response")
+    }
+    let now = w.core.personal_pinned()
+    pr_must(now.length() == 3 + removals && lw_hash(now[now.length() - 1]) == head, "the signed removals are pinned")
+    let sent = w.s1.seen.length()
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([original])))
+    w.s1.routes.set("POST /lock/person", (200, "{}"))
+    personal_station_read(w, join=true)
+    let mut caught_up = false
+    for i in sent..<w.s1.seen.length() {
+      let request = w.s1.seen[i]
+      if request.starts_with("POST /lock/person ") {
+        let body = ad_json(request.slice("POST /lock/person ".length(), request.length()))
+        let carried = ad_j(base_codec::json_get(body, "chain"))
+        caught_up = base_codec::json_stringify(carried) == base_codec::json_stringify(lw_codec(now))
+      }
+    }
+    pr_must(caught_up, "the reconnecting station receives the complete chain with every removal")
+    let people = vj_arr(base_codec::json_get(pt_topic(w.core, "adbShare", ""), "personal"))
+    pr_must(people.length() == 1 && vj_arr(base_codec::json_get(people[0], "pending")).length() == 0, "there is no pending lock write")
+  }
+}
+
+test "personal call: device removal and later removal of its silent station both complete through Cloud CAS" {
+  let w = b6b1b2_cloud_world("personal-remove-device-and-station", 0)
+  let ops = b6b1b2_roster_ops(w)
+  let seed = lw_seed(144)
+  let peer_key = lw_seed(145)
+  let host = PlHost::new(seed)
+  host.id = Some(ed25519_key_id(seed))
+  w.core.set_personal_host(host.host())
+  w.core.set_on_person_lock_pinned(fn(_sub : String, entries : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    host.kv.set("personal-chain", base_codec::json_stringify(base_codec::json_arr(entries)))
+    done(true)
+  })
+  let g = pl_genesis(seed, Some(ed25519_key_id(w.keys.a1_sign)))
+  let peer = pr_device(seed, "u-alice", 1, lw_hash(g), peer_key, 29)
+  pl_pin(w.core, [g, peer])
+  let ws = w.chain[0]
+  let bound = lw_entry(w.keys.a1_sign, LW_WS, 1, Some(lw_hash(ws)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(g))),
+  ]))
+  match w.core.apply_lock_chain([ws, bound], lw_hash(ws)) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let removed = b6b1b2_personal_cloud_remove(w, 753, peer_key)
+  pr_must(lock_entry_prev(removed) == Some(lw_hash(peer)), "the personal removal extends the verified chain")
+  w.cloud.reply(200, base_codec::json_obj([]))
+  w.rt.advance(LOCK_ASKED_MS)
+  let requests : Array[String] = []
+  for request in w.cloud.asked {
+    requests.push(request.1 + " " + request.2)
+  }
+  pr_must(w.cloud.asked.length() == 2 && w.cloud.asked[1].1 == "POST", "one workspace CAS follows the personal removal: " + requests.join(", "))
+  let posted = w.cloud.asked[1].3
+  let entries = lw_posted_entries(posted)
+  pr_must(posted.contains("\"cas\":true") && entries.length() > 0, "the workspace removal uses CAS")
+  let removal = entries[entries.length() - 1]
+  pr_must(form_str(removal, "kind") == Some("device.remove") && lock_entry_prev(removal) == Some(lw_hash(bound)), "the workspace removal extends the binding")
+  let out = lw_hash(removal)
+  w.cloud.reply(200, base_codec::json_obj([]))
+  w.rt.advance(LOCK_ASKED_MS)
+  pr_must(lw_ok(b6b1b2_cloud_result(w, 753)), "both removals finish with the station silent")
+  let _ = b6b1b2_cloud_call(w, 754, "workspace.removeStation", params=[("account", base_codec::json_str("u-alice")), ("station", base_codec::json_str(LW_ST))])
+  let last = b6b1b2_expect_cas(w, 2, "station.remove", out)
+  w.rt.advance(LOCK_ASKED_MS)
+  pr_must(ops.asked.length() == 1 && ops.asked[0].contains("DELETE /v1/workspaces/" + LW_WS + "/stations/" + LW_ST), "the roster update follows its signed CAS")
+  ops.reply(Ok(base_codec::json_obj([])))
+  pr_must(lw_ok(b6b1b2_cloud_result(w, 754)), "the station removal finishes")
+  match w.core.current_lock() {
+    Some(state) => pr_must(state.head == last && state.stations.length() == 0 && !state.devices.contains(lw_pub_hex(lw_seed(29))), "the workspace pin contains both changes")
+    None => panic("the workspace lock must remain pinned")
+  }
+  let own = w.core.personal_pinned()
+  pr_must(own.length() == 3 && lw_hash(own[2]) == lw_hash(removed), "the personal pin stays on the committed removal")
+  pr_must(host.kv.get("personal-chain") == Some(base_codec::json_stringify(lw_codec(own))), "the committed personal chain is durable")
+  let people = vj_arr(base_codec::json_get(pt_topic(w.core, "adbShare", ""), "personal"))
+  pr_must(w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0 && vj_arr(base_codec::json_get(people[0], "pending")).length() == 0, "neither lock has a pending row")
 }
 
 test "personal call: unsigned grants share one prompt and lend after the station accepts the signatures" {

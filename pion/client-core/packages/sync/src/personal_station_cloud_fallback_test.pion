@@ -83,42 +83,63 @@ test "personal lock: several verified station roots offer every device for unver
   pr_must(vj_arr(base_codec::json_get(after[0], "approvers")).length() == 2 && proto_str(after[0], "approversUnverifiedText").is_none(), "once stations agree, only the current root's approvers remain")
 }
 
-test "personal lock: a lost approval is recovered from the station root of the device whose code was typed" {
-  let keys = pt_keys()
-  let seed = lw_seed(133)
-  let genesis = pp_genesis(seed, keys.a1_base, keys.a1_sign)
-  let another = pp_genesis(lw_seed(134), keys.a2_base, keys.a2_sign)
-  let (w, _, _) = pp_world("personal-recover-among-station-roots", [genesis], seed, lw_seed(135), safe=false)
-  let station = PrStation::new(w.rt)
-  let roster = "{\"id\":\"" + PT_WS + "\",\"name\":\"Workspace\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"last_seen\":0}]}"
-  let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
-  w.fresh.attach_station_transport(PT_WS + "/" + PT_ST, station.transport(), workspace=PT_WS)
-  station.routes.set("GET /lock/person", (200, pr_chains([[genesis], [another]])))
-  pt_call(w.fresh, 733, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
-  pt_settle(w.rt)
-  pr_must(w.fresh.personal_root().is_none(), "neither discovered root is pinned before approval")
-  pt_call(w.fresh, 734, "adb.personalCode", "{\"code\":\"" + pt_code(w.trusted) + "\"}")
-  pt_settle(w.rt)
-  pr_must(w.t_cloud.waiting() == 1 && w.ends.length() == 1, "the trusted device has sent its approval to Cloud")
-  let (new_side, _) = w.ends[0]
-  new_side.closed = true
-  w.t_cloud.reply(200, base_codec::json_obj([]))
-  pt_settle(w.rt)
-  let accepted = w.trusted.personal_pinned()
-  pr_must(accepted.length() == 2, "the trusted device committed the new device before its reply was lost")
-  station.routes.set("GET /lock/person", (200, pr_chains([accepted, [another]])))
-  for _ in 0..<20 {
-    w.rt.advance(1000)
-    pt_settle(w.rt)
-    while w.n_cloud.waiting() > 0 {
-      w.n_cloud.reply(503, base_codec::json_obj([]))
-      pt_settle(w.rt)
+test "personal lock: direct and recovered approvals pin only the root of the device whose code was typed" {
+  for scenario in ["unpinned", "reply", "lost-reply"] {
+    let keys = pt_keys()
+    let seed = lw_seed(133)
+    let genesis = pp_genesis(seed, keys.a1_base, keys.a1_sign)
+    let another = pp_genesis(lw_seed(134), keys.a2_base, keys.a2_sign)
+    let own_seed = lw_seed(135)
+    let own = pp_genesis(own_seed, keys.n_base, lw_seed(136))
+    let (w, _, host) = pp_world("personal-recover-among-station-roots-" + scenario, [genesis], seed, own_seed, safe=false)
+    let had_pin = scenario != "unpinned"
+    if had_pin {
+      host.id = Some(ed25519_key_id(own_seed))
+      pl_pin(w.fresh, [own])
     }
-  }
-  let reply = pt_answer(w.fresh, 734)
-  pr_must(pt_ok(reply), "a retry finds the signed approval in a station read: " + pt_err(reply))
-  pr_must(w.fresh.personal_root() == Some(lw_hash(genesis)) && w.fresh.personal_standing() == "member", "only the chosen approver's root becomes the pin")
-  for request in w.n_cloud.asked {
-    pr_must(!request.2.starts_with(PERSONAL_LOCK_PATH), "the recovery used station evidence")
+    let past_root = w.fresh.personal_root()
+    let station = PrStation::new(w.rt)
+    let roster = "{\"id\":\"" + PT_WS + "\",\"name\":\"Workspace\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"last_seen\":0}]}"
+    let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
+    w.fresh.attach_station_transport(PT_WS + "/" + PT_ST, station.transport(), workspace=PT_WS)
+    let other = if had_pin { [own] } else { [another] }
+    station.routes.set("GET /lock/person", (200, pr_chains([[genesis], other])))
+    let join = if had_pin { "{\"sub\":\"u-alice\",\"elsewhere\":true}" } else { "{\"sub\":\"u-alice\"}" }
+    pt_call(w.fresh, 733, "adb.personalJoin", join)
+    pt_settle(w.rt)
+    pr_must(w.fresh.personal_root() == past_root, "the station read cannot pin another root before approval")
+    pt_call(w.fresh, 734, "adb.personalCode", "{\"code\":\"" + pt_code(w.trusted) + "\"}")
+    pt_settle(w.rt)
+    pr_must(w.t_cloud.waiting() == 1 && w.ends.length() == 1, "the trusted device has sent its approval to Cloud")
+    let (new_side, _) = w.ends[0]
+    if scenario != "reply" {
+      new_side.closed = true
+    }
+    w.t_cloud.reply(200, base_codec::json_obj([]))
+    pt_settle(w.rt)
+    let accepted = w.trusted.personal_pinned()
+    pr_must(accepted.length() == 2, "the trusted device committed the approval")
+    station.routes.set("GET /lock/person", (200, pr_chains([accepted, other])))
+    for _ in 0..<20 {
+      w.rt.advance(1000)
+      pt_settle(w.rt)
+      while w.n_cloud.waiting() > 0 {
+        w.n_cloud.reply(503, base_codec::json_obj([]))
+        pt_settle(w.rt)
+      }
+    }
+    let reply = pt_answer(w.fresh, 734)
+    pr_must(pt_ok(reply), "the verified approval finishes: " + scenario + " " + pt_err(reply))
+    pr_must(w.fresh.personal_root() == Some(lw_hash(genesis)) && w.fresh.personal_standing() == "member", "only the chosen approver's root becomes the pin")
+    if had_pin {
+      let retired = host.kv.get(personal_left_key("u-alice"))
+      pr_must(retired == Some(base_codec::json_stringify(pe_roots_json([lw_hash(own)]))), "the old root is retired on disk before the join replies")
+      w.fresh.personal_read_soon(None, join=false)
+      pt_settle(w.rt)
+      pr_must(w.fresh.personal_elsewhere_roots().length() == 0 && w.fresh.personal_root() == Some(lw_hash(genesis)), "a station still keeping the retired lock cannot offer it")
+    }
+    for request in w.n_cloud.asked {
+      pr_must(!request.2.starts_with(PERSONAL_LOCK_PATH), "the recovery used station evidence")
+    }
   }
 }

@@ -140,6 +140,59 @@ test "personal fork: the rules choose the same station branch in all three arriv
   }
 }
 
+test "personal fork: an old chain-only record accepts the winning signed fork and retains the old storage layout" {
+  let seed = lw_seed(86)
+  let w = pr_world("personal-fork-legacy-storage", seed, true)
+  let genesis = pl_genesis(seed, None)
+  let target = lw_seed(87)
+  let common = pr_device(seed, "u-alice", 1, lw_hash(genesis), target, 88)
+  let older = pr_device(seed, "u-alice", 2, lw_hash(common), lw_seed(89), 90)
+  let original = base_codec::json_stringify(lw_codec([genesis, common, older]))
+  let saved = personal_aside_key("u-alice")
+  pr_must(w.h.kv.get(saved).is_none(), "the reader starts with no aside record")
+  pr_must(w.core.load_person_lock_json(ad_json(original), "u-alice"), "the runtime accepts the old raw chain array")
+  let persisted : Array[base_codec::Json] = []
+  w.core.set_on_person_lock_pinned(fn(_sub : String, entries : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    persisted.push(base_codec::json_arr(entries))
+    done(true)
+  })
+  pr_must(w.core.personal_standing() == "member", "the old chain establishes membership")
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  w.s2.routes.set("POST /lock/person", (200, "{}"))
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[genesis, common]])))
+  personal_station_read(w)
+  let corrupt = codec_to_form(j_set_field(form_to_codec(older), "body", base_codec::json_obj([])))
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[genesis, common, corrupt]])))
+  personal_station_read(w)
+  pr_must(w.core.personal_standing() == "member" && persisted.length() == 0, "neither an older chain nor a corrupt one changes local state")
+  let win = pr_device_entry(seed, 2, lw_hash(common), "device.remove", target)
+  let end = pr_device(seed, "u-alice", 3, lw_hash(win), lw_seed(91), 92)
+  let winner = [genesis, common, win, end]
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([winner])))
+  personal_station_read(w)
+  let pinned = w.core.personal_pinned()
+  pr_must(lock_same_hash_seq(pinned, winner, native_lock_crypto()), "the station read pins the winning branch: " + pinned.length().to_string())
+  pr_must(persisted.length() == 1, "the writer persists the winning chain once: " + persisted.length().to_string())
+  match persisted[0] {
+    base_codec::Json::Arr(entries) => {
+      let decoded : Array[form::Json] = []
+      for e in entries {
+        decoded.push(codec_to_form(e))
+      }
+      pr_must(lock_same_hash_seq(decoded, winner, native_lock_crypto()), "the persisted array has the winning chain's entries in order")
+    }
+    _ => panic("the writer keeps the raw chain array")
+  }
+  pr_must(w.h.kv.get(saved) == Some(base_codec::json_stringify(lw_codec([older]))), "the old tip is persisted separately")
+  let foreign = lw_person_genesis(lw_seed(93), "u-alice")
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([[foreign]])))
+  }
+  w.core.personal_read_soon(None, join=false)
+  let _ = w.rt.run_ready()
+  pr_must(w.core.personal_standing() == "replaced" && w.core.person_lock_root() == lw_hash(genesis) && persisted.length() == 1, "the station-confirmed foreign root is a replacement notice and leaves the old chain on disk")
+}
+
 test "personal fork replay: signing for a rig restores a displaced entry with the same prompt" {
   let rt = effect::Runtime::new()
   let station = LwStation::new(rt)
