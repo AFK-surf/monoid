@@ -790,6 +790,7 @@ type SessionServerEntry = {
   client: McpClient | null;
   tools: UpstreamTool[];
   settled: boolean;
+  failed: boolean;
   connectPromise: Promise<void> | null;
   generation: number;
 };
@@ -1015,6 +1016,11 @@ export class CmftConnectRuntime {
   private closed = false;
   private turnSeq = 0;
   private readonly sessionServers = new Map<string, Map<string, SessionServerEntry>>();
+  /// Sessions whose MCP `tools/list` observed zero session-scoped tools while servers were mounted
+  /// (e.g. after a handover race or transient handshake failure) and must reopen once tools arrive.
+  private readonly emptySnapshotServed = new Set<string>();
+  /// Negative cache for sessions with no persisted `session_mcp` so `resolveSessionToolsFor` skips repeated DB reads.
+  private readonly hydratedEmpty = new Set<string>();
   private readonly instructionsCache = new Map<string, string>();
   /// Each CMFT session's `outbound_mode` as last read or written (`hostIsolated`).
   private readonly outboundModeCache = new Map<string, string>();
@@ -1086,11 +1092,13 @@ export class CmftConnectRuntime {
       }
     }
     this.sessionServers.clear();
+    this.emptySnapshotServed.clear();
+    this.hydratedEmpty.clear();
     await Promise.all(closes);
   }
 
-  /// Rehydrates `session_mcp` for CMFT `/v1/connect` sessions already mid-turn across a hot handover (`running = 1`),
-  /// preserving active `cft__*` tools while validating same-origin against the owning connect's configured server URL.
+  /// Rehydrates `session_mcp` for CMFT `/v1/connect` sessions already mid-turn (`running = 1`) or waking with
+  /// pending deliveries across a hot handover, validating same-origin against the owning connect's server URL.
   private hydrateRunningSessionMcps(): void {
     if (!this.deps.connectServerUrl || !this.hasTables()) return;
     try {
@@ -1099,7 +1107,10 @@ export class CmftConnectRuntime {
           `SELECT c.chat_key, c.session_mcp_json, c.connect_id
            FROM cloud_channel_sessions c
            JOIN sessions s ON s.key = c.chat_key
-           WHERE c.transport = 'connect' AND s.running = 1 AND s.archived_at IS NULL AND length(c.session_mcp_json) > 2
+           WHERE c.transport = 'connect'
+             AND s.archived_at IS NULL
+             AND length(c.session_mcp_json) > 2
+             AND (s.running = 1 OR EXISTS (SELECT 1 FROM deliveries d WHERE d.session = c.chat_key AND d.delivered_at IS NULL))
            LIMIT 64`,
         )
         .all() as { chat_key?: string; session_mcp_json?: string; connect_id?: string }[];
@@ -1211,7 +1222,87 @@ export class CmftConnectRuntime {
     return mode === "mcp_only";
   }
 
-  /// Per-session isolated MCP tools (`McpEndpoint.setSessionTools`); a host-isolated session's withholds
+  private hasFailedSessionServer(chatKey: string): boolean {
+    const map = this.sessionServers.get(chatKey);
+    if (!map) return false;
+    for (const entry of map.values()) {
+      if (entry.failed) return true;
+    }
+    return false;
+  }
+
+  /// Lazily mounts persisted `session_mcp_json` for a `/v1/connect` session that has no in-memory servers yet
+  /// (or has a previously failed server to retry after a hot handover or a dispatch that omitted `session_mcp`).
+  private async hydrateSessionMcpFromDb(chatKey: string, waitMs: number, retryFailed = false): Promise<void> {
+    if (!chatKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) return;
+    if (this.hydratedEmpty.has(chatKey)) return;
+    if (this.sessionServers.has(chatKey) && !(retryFailed && this.hasFailedSessionServer(chatKey))) return;
+    if (!this.deps.connectServerUrl || !this.hasTables()) return;
+    const row = this.loadSessionRow(this.deps.store.db, chatKey);
+    if (!row || row.transport !== "connect" || row.connectId === "" || row.sessionMcpJson.length <= 2) {
+      this.hydratedEmpty.add(chatKey);
+      return;
+    }
+    const serverUrl = this.deps.connectServerUrl(row.connectId);
+    if (!serverUrl) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.sessionMcpJson);
+    } catch {
+      this.hydratedEmpty.add(chatKey);
+      return;
+    }
+    if (!isPlainObject(parsed) || Object.keys(parsed).length === 0) {
+      this.hydratedEmpty.add(chatKey);
+      return;
+    }
+    let validated: ValidatedSessionMcpServer[];
+    try {
+      validated = validateConnectSessionMcp(parsed, serverUrl);
+    } catch {
+      this.hydratedEmpty.add(chatKey);
+      return;
+    }
+    if (validated.length === 0) {
+      this.hydratedEmpty.add(chatKey);
+      return;
+    }
+    await this.syncSessionServers(chatKey, validated, waitMs);
+  }
+
+  /// Async per-session isolated MCP tools for `McpEndpoint.setSessionTools`: hydrates persisted `session_mcp` on
+  /// first access after a handover and awaits any in-flight handshake up to `CMFT_MCP_WAKE_TIMEOUT_MS` so an agent's
+  /// initial `tools/list` never caches an incomplete tool set (e.g. `station_tool` enum missing `cft__*`).
+  async resolveSessionToolsFor(sessionKey: string): Promise<SessionToolsSnapshot> {
+    if (sessionKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) {
+      if (!this.sessionServers.has(sessionKey)) {
+        await this.hydrateSessionMcpFromDb(sessionKey, CMFT_MCP_WAKE_TIMEOUT_MS);
+      } else {
+        const mounted = this.sessionServers.get(sessionKey);
+        if (mounted) {
+          const pending: Promise<void>[] = [];
+          for (const entry of mounted.values()) {
+            if (!entry.settled && entry.connectPromise) pending.push(entry.connectPromise);
+          }
+          if (pending.length > 0) {
+            await Promise.race([
+              Promise.all(pending),
+              wall.sleep(CMFT_MCP_WAKE_TIMEOUT_MS), // timer: bounded fail-open wait for in-flight session_mcp handshake on tools/list
+            ]);
+          }
+        }
+      }
+    }
+    const snapshot = this.sessionToolsFor(sessionKey);
+    if (this.sessionServers.has(sessionKey) && snapshot.tools.length === 0) {
+      this.emptySnapshotServed.add(sessionKey);
+    } else if (snapshot.tools.length > 0) {
+      this.emptySnapshotServed.delete(sessionKey);
+    }
+    return snapshot;
+  }
+
+  /// Per-session isolated MCP tools (synchronous in-memory snapshot); a host-isolated session's withholds
   /// `HOST_CHAT_TOOLS`.
   sessionToolsFor(sessionKey: string): SessionToolsSnapshot {
     const withheld = this.hostIsolated(sessionKey) ? HOST_CHAT_TOOL_SET : undefined;
@@ -1338,10 +1429,11 @@ export class CmftConnectRuntime {
     }
     if (closes.length > 0) void Promise.all(closes);
 
+    if (validated.length > 0) this.hydratedEmpty.delete(chatKey);
     const pendingConnects: Promise<void>[] = [];
     for (const srv of validated) {
       const existing = map.get(srv.name);
-      if (existing && existing.type === srv.config.type && existing.url === srv.config.url && existing.client) {
+      if (existing && existing.type === srv.config.type && existing.url === srv.config.url && existing.client && !existing.failed) {
         existing.headers = { ...srv.headers };
         existing.client.updateHeaders?.(existing.headers);
         if (!existing.settled && existing.connectPromise) {
@@ -1365,6 +1457,7 @@ export class CmftConnectRuntime {
         client: null,
         tools: [],
         settled: false,
+        failed: false,
         connectPromise: null,
         generation: (existing?.generation ?? 0) + 1,
       };
@@ -1380,13 +1473,19 @@ export class CmftConnectRuntime {
                 void client
                   .listTools()
                   .then((tools) => {
-                    if (entry.generation === gen && entry.client === client) entry.tools = tools;
+                    if (entry.generation === gen && entry.client === client) {
+                      entry.tools = tools;
+                      if (tools.length > 0 && this.emptySnapshotServed.delete(chatKey)) {
+                        void this.deps.hub.notifySessionChanged(chatKey, true).catch(() => {});
+                      }
+                    }
                   })
                   .catch(() => {});
               },
               onExit: () => {
                 if (entry.generation === gen && entry.client === client) {
                   entry.tools = [];
+                  entry.failed = true;
                 }
               },
             },
@@ -1395,17 +1494,22 @@ export class CmftConnectRuntime {
       entry.client = client;
       const p = client
         .connect()
-        .then((tools) => {
+        .then(async (tools) => {
           if (this.closed || entry.generation !== gen || entry.client !== client) {
             void client.close().catch(() => {});
             return;
           }
           entry.tools = tools;
           entry.settled = true;
+          entry.failed = false;
+          if (tools.length > 0 && this.emptySnapshotServed.delete(chatKey)) {
+            await this.deps.hub.notifySessionChanged(chatKey, true).catch(() => {});
+          }
         })
         .catch((error) => {
           if (entry.generation === gen) {
             entry.settled = true;
+            entry.failed = true;
             log.warn("comma", "session-scoped MCP handshake failed", {
               session: chatKey,
               server: srv.name,
@@ -1417,7 +1521,10 @@ export class CmftConnectRuntime {
       map.set(srv.name, entry);
       pendingConnects.push(p);
     }
-    if (map.size === 0) this.sessionServers.delete(chatKey);
+    if (map.size === 0) {
+      this.sessionServers.delete(chatKey);
+      this.emptySnapshotServed.delete(chatKey);
+    }
     if (pendingConnects.length > 0 && waitMs > 0) {
       await Promise.race([
         Promise.all(pendingConnects),
@@ -1427,6 +1534,8 @@ export class CmftConnectRuntime {
   }
 
   removeSessionServers(chatKey: string): void {
+    this.emptySnapshotServed.delete(chatKey);
+    this.hydratedEmpty.delete(chatKey);
     const map = this.sessionServers.get(chatKey);
     if (!map) return;
     this.sessionServers.delete(chatKey);
@@ -1600,9 +1709,11 @@ export class CmftConnectRuntime {
     if (existingN === null) return;
     if (!this.deps.store.deliveryPending(thread.id, existingN, chatKey)) return;
     const mounted = this.sessionServers.get(chatKey);
-    if (validatedMcp !== null && !mounted) {
+    if (validatedMcp !== null && (!mounted || this.hasFailedSessionServer(chatKey))) {
       await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
-    } else if (mounted) {
+    } else if (!mounted || this.hasFailedSessionServer(chatKey)) {
+      await this.hydrateSessionMcpFromDb(chatKey, CMFT_MCP_WAKE_TIMEOUT_MS, true);
+    } else {
       const pending: Promise<void>[] = [];
       for (const entry of mounted.values()) {
         if (!entry.settled && entry.connectPromise) pending.push(entry.connectPromise);
@@ -2124,7 +2235,10 @@ export class CmftConnectRuntime {
 
     // Mount/refresh per-session MCP BEFORE waking the actor so turn 1 has `cft__*` tools ready.
     if (validatedMcp !== null) {
+      this.hydratedEmpty.delete(chatKey);
       await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
+    } else if (!this.sessionServers.has(chatKey) || this.hasFailedSessionServer(chatKey)) {
+      await this.hydrateSessionMcpFromDb(chatKey, CMFT_MCP_WAKE_TIMEOUT_MS, true);
     }
 
     // Wake the actor for the atomically persisted pending delivery (`retryPending: true`): a session held for its tier
