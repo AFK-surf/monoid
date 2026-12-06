@@ -139,6 +139,7 @@ fn Plane::bind_anew(self : Plane, secs : Int64) -> Unit {
   self.ways_sync.relay_retry = 0L
   self.ways_sync.relay.binding = self.ways_sync.relay.token
   self.ways_sync.relay.giving = ""
+  self.ways_sync.peer_relays.reset()
 }
 
 fn Plane::relay_call(self : Plane, op : String, ep : base_codec::Json, url : String, urls : Array[String]) -> Unit {
@@ -165,7 +166,9 @@ fn Plane::relay_call(self : Plane, op : String, ep : base_codec::Json, url : Str
 /// may hold its relays without it) is given every relay it keeps, and the keepers asked for only once that is done:
 /// they hand on the token the endpoint holds as they start (the full station's `give_relay_token`).
 fn Plane::sync_bound_relays(self : Plane, secs : Int64) -> Unit {
-  if self.net.endpoint < 0L || self.ways_sync.relay_calls.length() > 0 { return }
+  if self.net.endpoint < 0L { return }
+  self.sync_peer_relays(secs)
+  if self.ways_sync.relay_calls.length() > 0 { return }
   let next = self.bind_relays(secs)
   let was = self.ways_sync.bound
   let relay = self.ways_sync.relay

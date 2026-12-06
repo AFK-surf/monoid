@@ -68,7 +68,7 @@ fn cloud_error_key(code : String) -> Option[String] {
 /// The error for a cloud error code, in the person's language where there are words for it (`cloud.ts` `cloudError`).
 pub fn cloud_error(lang : String, origin : String, code : String) -> protocol::CoreError {
   let message = if code == "invalid_email" {
-    i18n::tr(lang, "core-misc.cloud.invalid_email", [("brand", i18n::branded("still.fail", i18n::product_of(origin)))])
+    i18n::tr(lang, "core-misc.cloud.invalid_email", [("brand", brand_name(i18n::product_of(origin), cloud_channel_is_beta(), true))])
   } else {
     match cloud_error_key(code) {
       Some(key) => i18n::tr(lang, key)

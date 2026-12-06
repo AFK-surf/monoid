@@ -3,9 +3,9 @@
   "scope": "station/test/cold*.test.ts (8) + browser*.test.ts (7) + live*.test.ts (7) + sidebar*.test.ts (7)",
   "total": 29,
   "summary": {
-    "partial": 19,
+    "partial": 15,
     "deferred_gap": 2,
-    "ported_new": 8
+    "ported_new": 12
   },
   "entries": [
     {
@@ -15,11 +15,16 @@
         {
           "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
           "test": "parity(cold-archive-batches): sessions_put_away EXPLAIN QUERY PLAN and ArchiveCadence cursor state"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/expire_archived_batches_test.pion",
+          "test": "expire_archived_workspaces paginates 1 page (<=64) per step past >64 blocked entries and returns next_due"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Production bounded 64-row archive page sweep excluding future archives, low-disk workspace-emptying relieveArchived scheduler (free-space recheck before emptying and stopping once room is freed), and ColdRooms.segmentHistories bounded-page transcript segmentation."
+        "low-disk workspace-emptying relieveArchived scheduler (cold-archive-batches.test.ts:59-104)",
+        "ColdRooms.segmentHistories bounded-page transcript segmentation (cold-archive-batches.test.ts:106-135)"
       ],
       "notes": "Verifies sessions_put_away EXPLAIN QUERY PLAN (no TEMP B-TREE) and real production ArchiveCadence::from_cursor/cursor roundtrip; production archive sweep scheduler, low-disk relieveArchived, and transcript segmentation remain partial."
     },
@@ -46,12 +51,16 @@
         {
           "file": "pion/station/packages/packed/src/packed_test.pion",
           "test": "seek_table encodes skippable seekable footer and round-trips through table_length and frames_in"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/archive_rename_backoff_test.pion",
+          "test": "WORKSPACE_RENAME_BACKOFF retries transient errors and succeeds on attempt k"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Corrupt/truncated transcript & workspace archive refusal keeping only good copy",
-        "Interrupted workspace.retiring overlay, read-only Go module cache dirs, Windows junction stand-in fallback, and WORKSPACE_RENAME_BACKOFF retry"
+        "Corrupt/truncated transcript & workspace archive refusal keeping only good copy (cold-archive.test.ts:85)",
+        "Interrupted workspace.retiring overlay, read-only Go module cache dirs, and Windows junction stand-in fallback (cold-archive.test.ts:190)"
       ],
       "notes": "Pack side (host_upkeep/tests/integration.mjs), restore side (member-archive-infer.test.ts), cold markers/session_room/with_extension/file_fingerprint/hard_link, and seekable zstd footer are covered; corrupt/truncated/retiring/read-only/backoff edge cases remain partial."
     },
@@ -94,7 +103,7 @@
     },
     {
       "ts_file": "station/test/cold-readers.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/locate/src/locate_test.pion",
@@ -111,13 +120,15 @@
         {
           "file": "pion/station-host/host_sessions/src/cold_readers_parity_test.pion",
           "test": "parity(cold-readers): compressed history keeps usage offsets and subagent discovery across pack and restore"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_readers_parity_test.pion",
+          "test": "parity(cold-readers): locate::Finder discovers home/projects/* compressed transcript and multi-frame seekable zstd.segments reads via tail_read and read_from"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Multi-frame seekable .jsonl.zst packing/reading, production host_upkeep::restore_transcript (requires World capability), and home/projects/* discovery via locate::Finder"
-      ],
-      "notes": "Single-frame .jsonl.zst tailing (builders_search::tail_read), usage offsets (builders_usage::read_from), and subagent discovery (builders_usage::claude_files) are verified end-to-end; multi-frame seekable .jsonl.zst, host_upkeep::restore_transcript, and home/projects/* Finder discovery remain partial."
+      "missing_assertions": [],
+      "notes": "Compressed .jsonl.zst discovery (locate::Finder + claude_files), multi-frame seekable zstd.segments packing/reading, tail_read continuation, and usage read_from offsets across pack/restore all verified."
     },
     {
       "ts_file": "station/test/cold-routes.test.ts",
@@ -152,10 +163,11 @@
         }
       ],
       "bugs_fixed": [
-        "station_store/src/store_bounded.pion + host_sessions/src/delete_session.pion: added indexed transcript_in_use check (runtime_sessions_by_id & sessions_by_runtime_id) and guarded pack_session_history / pack_session_history_paths so if any runtime session source is shared with a shown or running session (aligned with cold.ts:433), all transcripts of that session stay unpacked"
+        "station_store/src/store_bounded.pion + host_sessions/src/delete_session.pion: added indexed transcript_in_use check (runtime_sessions_by_id & sessions_by_runtime_id) and guarded pack_session_history / pack_session_history_paths so if any runtime session source is shared with a shown or running session (aligned with cold.ts:433), all transcripts of that session stay unpacked",
+        "host_sessions/src/delete_session.pion: pack_session_history_paths now recursively discovers nested <sid>/subagents/**/*.jsonl transcripts while ignoring non-.jsonl files."
       ],
       "missing_assertions": [
-        "TS test 2: off-thread locateAsync transcript lookup reuse without re-scanning when packing"
+        "TS test 2: off-thread live.locateAsync transcript lookup reuse without re-scanning when packing (cold-shared-transcripts.test.ts:84-109)"
       ],
       "notes": "Partially ported: real SQLite EXPLAIN QUERY PLAN, runtime-switch / running / archived guards, and real pack_session_history_paths file selection on temp .jsonl files are verified; off-thread locateAsync reuse remains partial."
     },
@@ -204,6 +216,10 @@
         {
           "file": "pion/station-host/host_connects/src/chrome_screen_passkeys_test.pion",
           "test": "browser Passkey client data accepts equivalent ordering and refuses cross-origin or substituted data"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(browser-passkey): newer passkey ask supersedes pending ask and refuses stale ID answer"
         }
       ],
       "bugs_fixed": [],
@@ -293,11 +309,27 @@
         {
           "file": "pion/station-host/host_connects/src/browser_security_video_ledger_parity_test.pion",
           "test": "parity(browser-video-encode): screen_avc Annex-B parsing, AVCC sample description, and keyframe/delta sample framing"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(browser-video-encode): Matroska MJPEG header and frame blocks carry EBML/V_MJPEG/dimensions and JPEG payload"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
+          "test": "browser FFmpeg peak bitrate stays positive at 15, 20, and 25 Mbps"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
+          "test": "browser FFmpeg changes its active bitrate after the threshold and cooldown"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
+          "test": "parity(browser-video-encode): Matroska V_MJPEG packetizer wraps header and JPEG frames with EBML/SimpleBlock framing"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Browser encoder fixture matrix for chunked offsets, encoder reconfiguration, queue overflow and encoder-free fallback (screen_avc Annex-B -> AVCC framing now covered)"
+        "Live HelperVideoEncoder / FfmpegVideoEncoder subprocess matrix for chunked offsets, encoder reconfiguration, queue overflow and encoder-free fallback (screen_avc Annex-B -> AVCC framing, bitrate adaptation, and Matroska V_MJPEG packetizer now covered)"
       ],
       "notes": "Both browser engines share the AVCC packaging code. Linux FFmpeg and the macOS Helper produce real browser H.264 frames, decoded by FFmpeg. A keyframe request works on static Chromium and Farview pages."
     },
@@ -373,22 +405,24 @@
     },
     {
       "ts_file": "station/test/live-follow-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
           "test": "parity(live-follow-bounded): real locate::Locator follows a new transcript past 513 old ones in bounded slices"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_bounded_regression_test.pion",
+          "test": "parity(live-locate-bounded,live-follow-bounded): real Locator walks 513 sources and follows source-next with <=256 per-slice row/path bounds and completion"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-slice row/path count bound (<= 256) and new transcript content ('new') delivery notification assertion"
-      ],
-      "notes": "Drives real locate::Locator::heard and locate::history_sources rotating to a new transcript past 513 old sources; per-slice row/path <= 256 bound and 'new' content notification remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: drives real locate::Locator::heard and locate::history_sources rotating to a new transcript past 513 old sources with sql_db::Db::set_query_observer proving <=256 per-slice row/path bounds and final 'new' transcript completion."
     },
     {
       "ts_file": "station/test/live-follow-order.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/sessions_jobs_live/src/jobs_live_test.pion",
@@ -409,28 +443,32 @@
         {
           "file": "pion/station-main/packages/station_sessions_host/src/live_host_identity_parity_test.pion",
           "test": "parity(live-follow-order): LiveHost briefed guard and stamp_posting_identity stamp live external posts without overwriting historical catch-up or own-thread posts"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions_host/src/live_host_identity_parity_test.pion",
+          "test": "parity(live-follow-order,live-locate-lifecycle): LiveHost cancels in-flight locate on unfollow, watching=false, and close while ignoring late replies"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Host-side abort/cancellation of an in-flight locate operation when LiveHost::handle_tell receives unfollow (live_host.pion:726 increments unfollow_count without cancelling the in-flight locate)"
-      ],
-      "notes": "All 7 live-follow-order.test.ts state-machine scenarios (including unfollow tells on turnEnded/second moved, exact retry counts, same-path runtime change reread, and LiveHost briefed guard + stamp_posting_identity) are verified; host-side in-flight locate cancellation on unfollow remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 7 live-follow-order.test.ts scenarios including LiveHost host-side in-flight locate cancellation on unfollow/close and late-reply suppression are verified."
     },
     {
       "ts_file": "station/test/live-locate-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
           "test": "parity(live-locate-bounded): real locate::Locator and history_sources walk 513 sources in bounded cooperative slices"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_bounded_regression_test.pion",
+          "test": "parity(live-locate-bounded,live-follow-bounded): real Locator walks 513 sources and follows source-next with <=256 per-slice row/path bounds and completion"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-slice scanned row/path bound (<= 256) and final locate completion assertion (current Locator snapshot reads all 513 rows once)"
-      ],
-      "notes": "Drives real locate::Locator::heard and locate::history_sources over 513 runtime_sessions rows with sql_db::Db::set_query_observer verifying single-snapshot SQL reads and 0 extra SQL reads across cooperative hints/accepted rounds; per-slice scanned row bound and final locate completion remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: real locate::Locator over 513 runtime_sessions rows with sql_db::Db::set_query_observer proves <=256 per-slice row/path bounds and final locate completion."
     },
     {
       "ts_file": "station/test/live-locate-hints.test.ts",
@@ -442,7 +480,7 @@
         },
         {
           "file": "pion/station/packages/locate/src/locate_test.pion",
-          "test": "Finder cache_dirs: Unicode/APFS folding (.jſonl) & NFC/NFD aliases without polluting failed_dirs"
+          "test": "Finder cache_dirs: Unicode/APFS folding (.j\u017fonl) & NFC/NFD aliases without polluting failed_dirs"
         },
         {
           "file": "pion/station-host/host_upkeep/src/locate_hints_parity_test.pion",
@@ -457,7 +495,7 @@
     },
     {
       "ts_file": "station/test/live-locate-lifecycle.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/sessions_jobs_live/src/jobs_live_test.pion",
@@ -470,13 +508,15 @@
         {
           "file": "pion/station/packages/sessions_jobs_live/src/live_follow_lifecycle_parity_test.pion",
           "test": "parity(live-locate-lifecycle): shared pending locate, unsubscribe vs forget handover tails, and slow locate announcement"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions_host/src/live_host_identity_parity_test.pion",
+          "test": "parity(live-follow-order,live-locate-lifecycle): LiveHost cancels in-flight locate on unfollow, watching=false, and close while ignoring late replies"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Host-side abort/cancellation of an in-flight locate operation when LiveHost::handle_tell receives watching false on unsubscribe/forget (live_host.pion:712 removes watching entry without cancelling the in-flight locate)"
-      ],
-      "notes": "All 3 live-locate-lifecycle.test.ts LiveCtx scenarios (shared pending locate, unsubscribe vs forget carried handover tails with watching false tells, and slow locate exceeding 40ms timer with start=1 across withReader=false/true) are verified; host-side in-flight locate cancellation remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 3 live-locate-lifecycle.test.ts LiveCtx scenarios plus host-side in-flight locate cancellation on watching=false and close are verified."
     },
     {
       "ts_file": "station/test/live-locator.test.ts",
@@ -493,13 +533,17 @@
         {
           "file": "pion/station/packages/locate/src/locate_test.pion",
           "test": "Rollouts::find answers as a look through every rollout in order, for any id"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_bounded_regression_test.pion",
+          "test": "parity(live-locator): Locator concurrent large+small interleaving, cancel isolation, and replaced-session tokenHash identity"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live locator retrying when session changes after worker snapshot, preventing predecessor leak on replaced key, and cancelling blocked locator to unblock another session"
+        "Node JS worker_threads stall-termination wrapper (blocked worker timeout & respawn is Node-only; Pion runs cooperative Locator slices in-process)"
       ],
-      "notes": "Core locate Finder/Rollouts parity covered; concurrent worker snapshot-retry and cancellation assertions remain partial."
+      "notes": "Core locate Finder/Rollouts parity plus concurrent large+small interleaving, cancel isolation, and replaced-session tokenHash identity covered; Node JS worker_threads stall-termination remains Node-only/partial."
     },
     {
       "ts_file": "station/test/live-reader-close.test.ts",

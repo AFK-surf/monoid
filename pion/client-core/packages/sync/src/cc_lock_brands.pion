@@ -10,55 +10,12 @@ import "i18n"
 import "sql"
 import "store"
 import "form"
+import "views"
 
-/// The apps a device names itself as (`prefs.ts` `APPS`, `core-misc.device.*`).
-let DEVICE_APPS : Array[String] = ["desktop", "android", "ios", "web"]
-
-/// An app's words in a device's name, after its brand, in `lang` (`prefs.ts` `appWords`): " 桌面版", " Web".
-fn device_app_words(lang : String, app : String) -> String {
-  let said = match app {
-    "desktop" => i18n::tr(lang, "core-misc.device.desktop", [("brand", ""), ("browser", "\u{0000}"), ("more", "")])
-    "android" => i18n::tr(lang, "core-misc.device.android", [("brand", ""), ("browser", "\u{0000}"), ("more", "")])
-    "ios" => i18n::tr(lang, "core-misc.device.ios", [("brand", ""), ("browser", "\u{0000}"), ("more", "")])
-    _ => i18n::tr(lang, "core-misc.device.web", [("brand", ""), ("browser", "\u{0000}"), ("more", "")])
-  }
-  let parts = said.split(" · ")
-  if parts.length() > 0 {
-    parts[0]
-  } else {
-    ""
-  }
-}
-
-/// The brand before the app's words in a device's name made by `client.device` (`deviceLabelMatch`'s `rawBrand`):
-/// where the first of the apps' words, in any language, stands after something (a web page's machine may end in
-/// Android); none where the name says no app, or says its machine before it.
 pub fn device_label_brand(label : String) -> Option[String] {
-  let mut at = -1
-  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
-    for app in DEVICE_APPS {
-      let words = device_app_words(lang, app)
-      let before = label.index_of(words + " · ")
-      let here = if before >= 0 {
-        before
-      } else if words.length() <= label.length() && label.ends_with(words) {
-        label.length() - words.length()
-      } else {
-        -1
-      }
-      if here > 0 && (at < 0 || here < at) {
-        at = here
-      }
-    }
-  }
-  if at < 0 {
-    return None
-  }
-  let brand = label.slice(0, at)
-  if brand.contains(" · ") {
-    None
-  } else {
-    Some(brand)
+  match views::lock_device_label(label) {
+    Some(label) => Some(label.brand)
+    None => None
   }
 }
 

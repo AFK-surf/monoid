@@ -195,13 +195,17 @@
         {
           "file": "pion/station-host/host_connects/src/group_worker_test.pion",
           "test": "group upload_file_nofollow rejects leaf symlinks, parent-dir symlinks, and traversal"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/group-worker.test.ts",
+          "test": "Group iroh im/2 Worker full E2E on real Pion ELF (handshake, mention/thread, post/edit/card, files/O_NOFOLLOW, auth refusal+recover, disable/delete, workspace isolation)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full mock Group IM server 15-case E2E flow (live picture upload/download roundtrip, reconnect catch-up, card decision reply loop)"
+        "station/test/group-connect.test.ts:348-421,601-687 (512 MiB chunked file resume/cap, live-state Stop button roundtrip, and E2E device-bound secret file delivery)"
       ],
-      "notes": "Group Ed25519 signing/verification, mentions, card words, SSE parsing, v2 thread store, and nofollow uploads covered in host_connects."
+      "notes": "Group Ed25519 signing/verification, mentions, card words, SSE parsing, v2 thread store, O_NOFOLLOW uploads, and compiled Pion ELF E2E (handshake, mention/thread, post/edit/card, auth refusal+recover, workspace isolation) verified; 512 MiB chunk resume, live Stop button, and E2E secret delivery remain partial."
     },
     {
       "ts_file": "station/test/heap.test.ts",
@@ -352,13 +356,17 @@
         {
           "file": "pion/station-host/host_sessions/src/connects_releases_test.pion",
           "test": "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted plain & preserves owner, keeps v2 on post-commit retry, and rejects corrupt JSON untouched"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/cli_status_parity_test.pion",
+          "test": "parity(json-startup): status, channel, and update refuse unreadable cloud.json and config.json without leaking contents or clobbering config"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "CLI subprocess exit-code/stderr assertions for `status`, `channel`, and `update` on encrypted/unreadable cloud.json and config.json without leaking contents"
+        "station/test/json-startup.test.ts:27-30 Subprocess `run --app ... --launcher-pipe unused` writing matching stderr to <data>/run/handoff-error"
       ],
-      "notes": "Corrupt JSON fail-closed behavior covered in host_main/host_sessions; CLI subprocess stderr redaction checks remain deferred."
+      "notes": "CLI dispatch_cli status/channel/update refusal on encrypted cloud.json and config.json without leaking contents or clobbering config verified; launcher-pipe handoff-error subprocess (lines 27-30) remains partial."
     },
     {
       "ts_file": "station/test/keep-relays.test.ts",
@@ -394,13 +402,17 @@
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
           "test": "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept marks and covering index plan"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/state_question_parity_test.pion",
+          "test": "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL uses covering index across 5000 rows and isolates viewer marks"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "SQLite UDF row-visit counter proxy assertion (visited == 2 across 5,000 rows) and null-viewer full-set enumeration"
+        "station/test/kept-viewer-bounded.test.ts:18-35,42-49 JS Proxy SQLite UDF visit_kept row-visit counter (visited == 2) and null-viewer full-set enumeration via keptChats dispatch"
       ],
-      "notes": "Covering index EXPLAIN QUERY PLAN (SEARCH kept_chats USING COVERING INDEX ... (viewer=?), no SCAN) and viewer filtering verified on real SQLite."
+      "notes": "Covering index EXPLAIN QUERY PLAN (SEARCH kept_chats USING COVERING INDEX ... (viewer=?)), 5000-row viewer isolation, and absent viewer verified on production KEPT_CHATS_BY_VIEWER_SQL; JS Proxy UDF visit counter and null-viewer keptChats dispatch (lines 18-35, 42-49) remain partial."
     },
     {
       "ts_file": "station/test/kiro.test.ts",
@@ -564,7 +576,7 @@
     },
     {
       "ts_file": "station/test/link-preview.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
@@ -572,19 +584,11 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "html_text reads entities and folds whitespace as htmlText"
+          "test": "mapped IPv4 addresses keep their public-address decision in every IPv6 spelling"
         },
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "head_of reads og tags, title, icon and picture as headOf"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "links say which kind of preview they are"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "fetch_public refuses private addresses before dialing"
+          "test": "a page's head as station/test/link-preview.test.ts reads it"
         },
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
@@ -592,28 +596,43 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
-          "test": "a page's head as station/test/link-preview.test.ts reads it"
+          "test": "parity(link-preview): inline_picture boxes tall 500x2000 noisy PNG within 192 KiB JPEG data URL"
         },
         {
-          "file": "pion/station-host/tests/e2e/blackbox-http-link-preview.test.ts",
-          "test": "blackbox HTTP: GET /link-preview validates URLs and blocks loopback, private, and IPv4-mapped IPv6 SSRF before dialing"
+          "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
+          "test": "parity(link-preview): video oEmbed endpoint mapping and JSON preview extraction"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "192 KiB JPEG thumbnail recompression and video-site oEmbed preview extraction"
-      ],
-      "notes": "SSRF public-IP checks (both unit and live GET /link-preview zero-dial sentinel in blackbox-http-link-preview.test.ts), HTML/OG head parsing, encoding refusal, redirect checking, and link classification covered; 192 KiB JPEG compression and video oEmbed remain partial."
+      "missing_assertions": [],
+      "notes": "Full link-preview parity verified: SSRF public-IP and mapped-IPv6 checks, HTML/OG head parsing, chunked </head> cutoff, content-encoding refusal, 500x2000 noisy PNG -> <=192 KiB JPEG thumbnail via shell image.thumb, and YouTube/Vimeo oEmbed extraction."
     },
     {
       "ts_file": "station/test/links.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Windows EPERM symlink fallback to directory junction or file copy when caller allows, refusal when disallowed, and EEXIST propagation"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_ops/src/links_test.pion",
+          "test": "links parity: refused, a directory is linked as a junction to it and a file is copied, as the caller allows, and said so"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/links_test.pion",
+          "test": "links parity: a stand-in the caller does not allow is not made and refusal is said"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/links_test.pion",
+          "test": "links parity: anything but LinkErr::Refused propagates without fallback (EEXIST, ENOENT, EACCES)"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/links_os_test.pion",
+          "test": "links os parity: link_with refusing maker falls back to real junction/copy and link_os propagates EEXIST/ENOENT"
+        }
       ],
-      "notes": "Windows symlink-refusal junction/copy fallback (station/src/ops/links.ts) has no dedicated Pion unit test yet."
+      "bugs_fixed": [
+        "Ported station/src/ops/links.ts (StandIns/Made/LinkErr/TargetKind/link_with_fs/link_with/link_os) and sts_symlink_err (Windows ERROR_PRIVILEGE_NOT_HELD-only LinkRefused + NTFS junction) and wired production callers in acp_runtimes, cursor/rules-folder, agent_transcripts, unarchive, and share_skill_copies"
+      ],
+      "missing_assertions": [],
+      "notes": "1:1 parity for Windows EPERM/LinkRefused junction and file-copy stand-ins, dangling target Missing, disallowed stand-in Refused without creating files, and direct propagation of non-Refused errors (AlreadyExists/NotFound/PermissionDenied) across link_with and link_os."
     },
     {
       "ts_file": "station/test/linux-gpu.test.ts",

@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
 import "station_jobs"
 import "station_store"
@@ -26,8 +27,8 @@ fn caller_thread_id(db : sql_db::Db, caller : String) -> Result[Option[Int64],sq
     Some(r) => return Ok(Some(row_id(r,"id")?))
     None => ()
   }
-  match db.first("SELECT m.thread AS id FROM thread_sessions m WHERE m.session=?1 ORDER BY COALESCE((SELECT d.rowid FROM deliveries d WHERE d.session=m.session AND d.thread=m.thread ORDER BY d.rowid DESC LIMIT 1),-1) DESC, m.joined_at DESC, m.rowid DESC LIMIT 1",[base_codec::json_str(caller)])? {
-    Some(r) => Ok(Some(row_id(r,"id")?))
+  match station_store::latest_thread_with_request(db, caller, request_latest_thread)? {
+    Some((t, _)) => Ok(Some(t.id))
     None => Ok(None)
   }
 }
@@ -57,10 +58,14 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   let now = clock_now_ms(w)
   let lang = host_upkeep::config_lang(w,data)
   let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  let cfg = disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null())
+  let statuses = statuses_kept(db)
   create_chat_in_db(db,data,session,args,now,lang,cloud,
     fn(name : String, ws : Option[String]) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,data,name,ws=ws) },
     fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] { peer_profile(w,data,ws,home,rt,mod,"") },
     fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
+    cfg=cfg,
+    statuses=statuses,
   )
 }
 
@@ -75,6 +80,8 @@ fn create_chat_in_db(
   find_preset : (String, Option[String]) -> Option[base_codec::Json],
   pick_profile : (String, String, String, Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError],
   mkdir_fn : (String) -> Bool,
+  cfg : base_codec::Json = base_codec::json_null(),
+  statuses : Map[String, (base_codec::Json, base_codec::Json)] = Map::new(),
 ) -> Result[String,sql_db::SqlError] {
   let text = field(args,"text").trim()
   let mode = field(args,"for")
@@ -118,26 +125,42 @@ fn create_chat_in_db(
       }
       None => ()
     }
+    let opener_str = resolve_chat_opener(t,session,sql_db::row_val(src,"created_by"))?
     let ws = optional(text_column(src,"ws")).unwrap_or(field(cloud,"workspace"))
     let model = match preset_opt { Some(p) => prop(p,"model"); None => base_codec::json_null() }
     if preset_opt.is_none() {
       let caller_runtime = text_column(src,"runtime")
-      let rt = optional(field(args,"runtime")).unwrap_or(caller_runtime)
-      if rt != caller_runtime {
-        use_model = base_codec::json_null()
-        use_effort = base_codec::json_null()
-      }
-      match base_codec::json_get(args,"model") { Some(v) => use_model=v; _ => () }
-      match base_codec::json_get(args,"effort") { Some(v) => use_effort=v; _ => () }
-      if rt != caller_runtime || base_codec::json_get(args,"model").is_some() {
-        let mod = match use_model { Str(s) => optional(s); _ => None }
-        let profile = pick_profile(ws,field(cloud,"workspace"),rt,mod)?
-        use_rt = base_codec::json_str(rt)
+      let explicit_rt = optional(field(args,"runtime"))
+      let explicit_mod = match base_codec::json_get(args,"model") { Some(Str(s)) => optional(s); _ => None }
+      let has_cfg_profiles = values(prop(cfg,"profiles")).length() > 0
+      if explicit_mod.is_none() && has_cfg_profiles {
+        let chosen = chosen_here(t,cfg,statuses,opener_str,optional(text_column(src,"ws")),optional(field(cloud,"workspace")),explicit_rt,now)?
+        if chosen.runtime != caller_runtime {
+          use_effort = base_codec::json_null()
+        }
+        match base_codec::json_get(args,"effort") { Some(v) => use_effort=v; _ => () }
+        let profile = pick_profile(ws,field(cloud,"workspace"),chosen.runtime,chosen.model)?
+        use_rt = base_codec::json_str(chosen.runtime)
         use_prof = base_codec::json_str(profile.id)
+        use_model = match chosen.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+      } else {
+        let rt = explicit_rt.unwrap_or(caller_runtime)
+        if rt != caller_runtime {
+          use_model = base_codec::json_null()
+          use_effort = base_codec::json_null()
+        }
+        match base_codec::json_get(args,"model") { Some(v) => use_model=v; _ => () }
+        match base_codec::json_get(args,"effort") { Some(v) => use_effort=v; _ => () }
+        if rt != caller_runtime || base_codec::json_get(args,"model").is_some() {
+          let mod = match use_model { Str(s) => optional(s); _ => None }
+          let profile = pick_profile(ws,field(cloud,"workspace"),rt,mod)?
+          use_rt = base_codec::json_str(rt)
+          use_prof = base_codec::json_str(profile.id)
+        }
       }
     }
     let title = prop(args,"title")
-    let opener = base_codec::json_str(resolve_chat_opener(t,session,sql_db::row_val(src,"created_by"))?)
+    let opener = base_codec::json_str(opener_str)
     let (key,thread) = new_chat_with_mkdir(t,data,field(args,"title"),opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn)?
     set_created_chat_options(t,key,args,model,field(model,"profile")!="",false)?
     match preset_opt {
@@ -276,6 +299,29 @@ fn format_unfetched_files_for_entry(
   sb.to_string()
 }
 
+fn format_card_labels(card_raw : String, options_raw : String) -> String {
+  let labels : Array[String] = []
+  let collect = fn(arr : base_codec::Json) -> Unit {
+    for item in values(arr) {
+      let lbl = field(item, "label")
+      if lbl != "" { labels.push(lbl) }
+    }
+  }
+  if card_raw != "" {
+    match base_codec::json_parse(card_raw) {
+      Ok(j) if j is Obj(_) => collect(prop(j, "options"))
+      _ => ()
+    }
+  }
+  if labels.length() == 0 && options_raw != "" {
+    match base_codec::json_parse(options_raw) {
+      Ok(j) if j is Arr(_) => collect(j)
+      _ => ()
+    }
+  }
+  labels.join(", ")
+}
+
 fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
   let lines = StringBuilder()
   let from = thread_before(db,th,before,reference)?
@@ -287,11 +333,30 @@ fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, referen
     }
     None => reference
   }
-  let rows = db.all("SELECT n,ts,author,text FROM (SELECT n,ts,author,text FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
+  let rows = db.all("SELECT n,ts,author,text,card,options FROM (SELECT n,ts,author,text,card,options FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
+  let mut has_card = false
+  for r in rows {
+    if text_column(r, "card") != "" || text_column(r, "options") != "" { has_card = true; break }
+  }
+  let pending_n : Option[Int64] = if has_card {
+    match readops_core::pending_card_number(db, th) {
+      Ok(Num(d, repr)) => Some(sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()))
+      _ => None
+    }
+  } else { None }
   for r in rows {
     let body = text_column(r,"text")
     let unfetched = format_unfetched_files_for_entry(db, th, sql_db::row_val(r, "n"), address)
-    let full = if unfetched == "" { body } else if body == "" { unfetched } else { body + "\n\n" + unfetched }
+    let card_raw = text_column(r, "card")
+    let opts_raw = text_column(r, "options")
+    let card_note = if card_raw != "" || opts_raw != "" {
+      let n_val = row_id(r, "n").unwrap_or(-1L)
+      let status = if pending_n == Some(n_val) { "Answer card: pending" } else { "Answer card: no longer pending" }
+      let lbls = format_card_labels(card_raw, opts_raw)
+      if lbls != "" { status + " (" + lbls + ")" } else { status }
+    } else { "" }
+    let mut full = if unfetched == "" { body } else if body == "" { unfetched } else { body + "\n\n" + unfetched }
+    if card_note != "" { full = if full == "" { card_note } else { full + "\n" + card_note } }
     lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+full+"\n")
   }
   Ok(lines.to_string())

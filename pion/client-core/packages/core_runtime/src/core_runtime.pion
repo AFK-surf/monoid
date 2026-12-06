@@ -13,6 +13,7 @@
 import "base_codec"
 import "core_abi"
 import "protocol"
+import "sync"
 
 extern "C" fn mb_core_emit(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Int
 extern "C" fn pion_core_wall_now_ms() -> Int64
@@ -212,7 +213,7 @@ pub extern "C" fn pion_core_runtime_send(
         let _ = drain_and_emit(sess)
         return
       }
-      if call_name == "auth.begin" || call_name == "auth.cancel" {
+      if call_name == "auth.cancel" || (call_name == "auth.begin" && sync::auth_begin_params(params).is_ok()) {
         // Unify `login_gen` lifecycle: every new `auth.begin` or `auth.cancel` immediately
         // invalidates any in-flight `auth.complete` (token exchange, DB staging, or accounts write)!
         sess.login_gen += 1L

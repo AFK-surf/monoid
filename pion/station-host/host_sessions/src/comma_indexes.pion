@@ -62,6 +62,7 @@ struct IndexKeeper {
   all : Map[String, WsIndex]
   mut notify_at : Int64
   notify_gen : AtomicInt
+  stopping : AtomicInt
   // What each workspace's other stations are told of this station's reads (`Active`).
   active : Map[String, String]
   mut reads : Option[sql_db::Db]
@@ -73,8 +74,12 @@ fn comma_indexes_dir(data : String) -> Unit {
   let _ = station_sys::mkdir_mode(data + "/comma-indexes", 448)
 }
 
+fn comma_index_path_u16(data : String, units : Array[Int]) -> String {
+  data + "/comma-indexes/" + bytes_hex_lower(crypto::sha256(js_json::utf16le_bytes(units))) + ".db"
+}
+
 fn comma_index_path(data : String, ws : String) -> String {
-  data + "/comma-indexes/" + bytes_hex_lower(crypto::sha256(js_json::utf16le_bytes(js_json::utf16_units(ws)))) + ".db"
+  comma_index_path_u16(data, js_json::utf16_units(ws))
 }
 
 fn cloud_of(data : String) -> base_codec::Json {
@@ -202,12 +207,44 @@ fn comma_collect_peer_results[T](ids : Array[String], results : Map[Int, Result[
   (ok_rows, unread)
 }
 
+fn comma_build_scope_still_valid(data : String, initial_home : String, stopping : AtomicInt) -> Bool {
+  if stopping.load() != 0 { return false }
+  field(cloud_of(data), "workspace") == initial_home
+}
+
+fn comma_apply_rows(
+  idb : sql_db::Db,
+  stations : Array[StationRows],
+  unread : Array[String],
+  from_day : String,
+  usage : Bool,
+  valid : () -> Bool = fn() -> Bool { true },
+  yield_step : () -> Unit = fn() -> Unit { () },
+  sleep_retry : (Int64) -> Unit = fn(_ms : Int64) -> Unit { () },
+) -> Result[(Int, Int), String] {
+  let stats_rows : Array[(String, String, String)] = []
+  let task_rows : Array[(String, String, String)] = []
+  for s in stations {
+    for r in comma_stats_rows_of(s, from_day) { stats_rows.push(r) }
+    for r in comma_task_rows_of(s) { task_rows.push(r) }
+  }
+  let stats = RevIndex::open(idb, "stats_index")?
+  let tasks = RevIndex::open(idb, "task_index")?
+  match comma_prepare_and_apply_stats(idb, stats, tasks, stats_rows, task_rows, unread, from_day, usage, valid, yield_step, sleep_retry)? {
+    Some(v) => Ok(v)
+    None => Ok((0, 0))
+  }
+}
+
 // A build of workspace `ws` (`CommaStats.build` + `#apply`): this station's rows and those of each other station that
 // answers, read with bounded-2 parallelism while preserving roster order; (stations unread, Stats rows changed, Task rows changed).
-fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64) -> Result[(Int, Int, Int), String] {
+fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt) -> Result[(Int, Int, Int), String] {
   let cloud = cloud_of(data)
   let here = field(cloud, "station")
-  let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(field(cloud, "workspace") == ws))])
+  let initial_home = field(cloud, "workspace")
+  let is_home = initial_home == ws
+  let still_valid = fn() -> Bool { comma_build_scope_still_valid(data, initial_home, stopping) }
+  let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(is_home))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
   let rdb = ix(sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000))?
   let mine = comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
@@ -291,22 +328,27 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
     None => ()
   }
   let from_day = comma_day_of(from)
-  let stats_rows : Array[(String, String, String)] = []
-  let task_rows : Array[(String, String, String)] = []
-  for s in stations {
-    for r in comma_stats_rows_of(s, from_day) { stats_rows.push(r) }
-    for r in comma_task_rows_of(s) { task_rows.push(r) }
+  if !still_valid() {
+    return Ok((0, 0, 0))
   }
   comma_indexes_dir(data)
   let idb = ix(sql_db::Db::create(comma_index_path(data, ws), wait_ms=5000))?
-  let stats = RevIndex::open(idb, "stats_index")?
-  let tasks = RevIndex::open(idb, "task_index")?
-  let read = fn(row : base_codec::Json) -> Bool { !unread.contains(field(row, "station")) }
-  let changed = idb.tx_err(fn(_t : sql_db::Db) -> Result[(Int, Int), String] {
-    let sc = if usage { stats.write(stats_rows, fn(row : base_codec::Json) -> Bool { match prop(row, "day") { Str(d) => d >= from_day && read(row); _ => false } })? } else { stats.write(stats_rows, fn(_row : base_codec::Json) -> Bool { false }, scan=false)? }
-    let tc = tasks.write(task_rows, read)?
-    Ok((sc, tc))
-  }, index_db_err)
+  let changed = comma_apply_rows(
+    idb,
+    stations,
+    unread,
+    from_day,
+    usage,
+    valid=still_valid,
+    sleep_retry=fn(ms : Int64) -> Unit {
+      let mut left = ms
+      while left > 0L && still_valid() {
+        let step = if left > 20L { 20L } else { left }
+        sleep_ms(w, step.to_int())
+        left = left - step
+      }
+    },
+  )
   idb.close()
   let (sc, tc) = changed?
   Ok((unread.length(), sc, tc))
@@ -330,8 +372,9 @@ fn IndexKeeper::build(self : IndexKeeper, ws : String, x : WsIndex, usage : Bool
   let data = self.data
   let plane = self.plane
   let bridge = self.bridge
+  let stopping = self.stopping
   spawn(self.s, fn() -> Unit {
-    let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w)) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
+    let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
     let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Built(ws, usage, unread, sc, tc))
   })
 }
@@ -467,8 +510,8 @@ fn take_active(active : Map[String, String], by : String, notify_at : Int64, now
 }
 
 // The keeper's thread: until the bridge's asks close (the sessions actor stopping).
-fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox]) -> Unit {
-  let k = IndexKeeper::{ w: w, s: s, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: AtomicInt::new(0), active: Map::new(), reads: None }
+pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox]) -> Unit {
+  let k = IndexKeeper::{ w: w, s: s, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: AtomicInt::new(0), stopping: AtomicInt::new(0), active: Map::new(), reads: None }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   while true {
     let wait = k.due(clock_now_ms(w))
@@ -477,6 +520,7 @@ fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects
     }
     match got { Some(m) => k.take(m); None => () }
   }
+  k.stopping.store(1)
   let _ = bridge.index_kept.fetch_add(-1)
   let _ = k.notify_gen.fetch_add(1)
   for ws in k.all.keys() { k.all[ws].db.close() }

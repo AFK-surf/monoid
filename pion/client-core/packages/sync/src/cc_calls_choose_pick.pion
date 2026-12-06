@@ -757,7 +757,6 @@ fn ClientCore::choose_lent_now_run(self : ClientCore, station : String) -> Unit 
 /// asked to be checked, once a run (a sync task, whatever is shown); and its pages read again.
 pub fn ClientCore::choose_overview_came(self : ClientCore, station : String) -> Unit {
   self.logins_moved(station)
-  self.read_profile_pace_if_shown(station)
   self.arm_station_updates_stale_wake()
   self.choose_lent_now_run(station)
   let overview = match self.choose_overview(station) {

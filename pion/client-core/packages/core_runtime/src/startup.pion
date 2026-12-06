@@ -125,6 +125,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
   wire_core_storage(core, sh, prefs_map, tables)
   wire_drive_kept(core, sh)
+  core.set_browse_collation(host_collate_names)
   wire_adb_kept(core, sh)
   wire_cap_revs(core, sh)
   wire_asks_host(core, sh, beta)

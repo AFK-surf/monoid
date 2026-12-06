@@ -127,7 +127,27 @@ fn ClientCore::focus_window_matches_chat(
     Some(c) => {
       let c_canon = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
       if c.station == station || c_canon == canon {
-        present::attend_is(c, c.station, Some(thread.to_int64()), session)
+        if present::attend_is(c, c.station, Some(thread.to_int64()), session) {
+          return true
+        }
+        match c.session {
+          Some(cs) if cs.starts_with("new:") => {
+            match self.local_outbox.pending_of(cs) {
+              Some(op) => match op.made {
+                Some((_, mth)) => mth == thread
+                None => false
+              }
+              None => match self.resolve_made_pending_session(c_canon, cs) {
+                Some((_, mth)) => mth == thread
+                None => false
+              }
+            }
+          }
+          Some(cs) if cs.length() > 0 && c.thread.is_none() => {
+            self.lookup_thread_for_session(c_canon, cs) == Some(thread)
+          }
+          _ => false
+        }
       } else {
         false
       }
@@ -249,12 +269,17 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
         let (showing, visible) = self.focus_showing_chat(slot.station, slot.thread, None)
         if !showing {
           if slot.visit_started {
-            if slot.said_seqs.length() > 0 {
+            if slot.said_seqs.length() > 0 || slot.started_agents.length() > 0 {
               cleared_any_said = true
-              slot.said_seqs.clear()
             }
+            slot.said_seqs.clear()
+            slot.agent_statuses.clear()
+            slot.agent_turns.clear()
+            slot.started_agents.clear()
             slot.visit_started = false
             slot.visit_again = false
+            slot.visit_made = false
+            slot.visit_settled_epoch = None
             slot.initial_unread_line = None
           }
         } else if !slot.visit_started && slot.view_rendered {
@@ -267,10 +292,12 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
             self.clear_attend_failed_thread(slot.station, slot.thread)
           }
         } else if slot.visit_started && visible != slot.visit_visible {
-          if slot.said_seqs.length() > 0 {
+          if slot.said_seqs.length() > 0 || slot.started_agents.length() > 0 {
             cleared_any_said = true
-            slot.said_seqs.clear()
           }
+          slot.said_seqs.clear()
+          slot.started_agents.clear()
+          slot.visit_made = false
           if visible {
             self.clear_attend_failed_thread(slot.station, slot.thread)
             let cur_latest = self.chat_latest(slot.station, slot.thread)
@@ -295,10 +322,20 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
   let front_chats = self.focus_front_chats()
   for i in 0..<front_chats.length() {
     let ac = front_chats[i]
-    match ac.thread {
-      Some(th_i64) => {
-        let th = th_i64.to_int()
-        let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
+    let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
+    let resolved_th : Option[Int] = match ac.thread {
+      Some(th_i64) => Some(th_i64.to_int())
+      None => match ac.session {
+        Some(sk) if sk.starts_with("new:") => match self.local_outbox.pending_of(sk) {
+          Some(op) => match op.made { Some((_, mth)) => Some(mth); None => None }
+          None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth); None => None }
+        }
+        Some(sk) if sk.length() > 0 => self.lookup_thread_for_session(st_c, sk)
+        _ => None
+      }
+    }
+    match resolved_th {
+      Some(th) => {
         if explicit_focused_true {
           self.clear_attend_failed_thread(st_c, th)
         }
@@ -314,8 +351,129 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
   }
 }
 
-/// Apply `Attend` live-message motion (`said: true`), stable `unreadLine` preservation across open-visit updates,
-/// and view-bounded auto-read check (`attend.ts:338-466`).
+/// Record that a `new:...` pending chat was rendered while a visible window was showing it (`attend.ts` `#making`),
+/// so when its station creates the thread with an agent already at work, that first turn animates `started: true`.
+pub fn ClientCore::note_pending_chat_shown(self : ClientCore, station : String, sess_key : String) -> Unit {
+  if sess_key.length() == 0 {
+    return
+  }
+  let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
+  for f in self.focus_windows_all() {
+    if !f.visible {
+      continue
+    }
+    match f.chat {
+      Some(c) => {
+        let c_canon = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
+        if (c.station == station || c_canon == canon) && c.session == Some(sess_key) {
+          self.chat_open_sync.making.set(canon + "\u{01}" + sess_key, true)
+          return
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn ClientCore::apply_slot_agent_started(
+  self : ClientCore,
+  slot : ChatOpenSlot,
+  st : String,
+  view : base_codec::Json,
+  caught_up_messages : Bool,
+) -> base_codec::Json {
+  let offline = present::cj_bool(view, "offline").unwrap_or(false)
+  let catching = self.history_catching(st).is_some()
+  let epoch = match self.station_events(st) {
+    Some(ev) => ev.woke.stream
+    None => 0
+  }
+  let epoch_mismatch = slot.visit_settled_epoch != Some(epoch)
+  let is_catch_up = offline || catching || epoch_mismatch || caught_up_messages
+  if offline || catching {
+    slot.visit_settled_epoch = None
+  } else {
+    slot.visit_settled_epoch = Some(epoch)
+  }
+  let agents = present::cj_arr(view, "agents")
+  if agents.length() == 0 {
+    return view
+  }
+  let mut any_started = false
+  for i in 0..<agents.length() {
+    let a = agents[i]
+    let sess_j = match base_codec::json_get(a, "session") {
+      Some(sj) => sj
+      None => continue
+    }
+    let k = match present::cj_string(sess_j, "key") {
+      Some(s) if s.length() > 0 => s
+      _ => continue
+    }
+    let status = present::cj_string(a, "status").unwrap_or("")
+    let working = status == "running" || status == "queued"
+    let cur_id = match base_codec::json_get(sess_j, "lastTurn") {
+      Some(lt) => present::cj_string(lt, "id").unwrap_or("")
+      None => ""
+    }
+    let cur_since : Option[Int64] = match base_codec::json_get(a, "since") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    let was = slot.agent_statuses.get(k)
+    let prev_turn = slot.agent_turns.get(k)
+    slot.agent_statuses.set(k, status)
+    let new_turn = match prev_turn {
+      Some(pt) =>
+      (cur_id.length() > 0 && pt.id.length() > 0 && cur_id != pt.id) ||
+      (match (cur_since, pt.since) { (Some(cs), Some(ps)) => cs != ps; _ => false })
+      None => false
+    }
+    if cur_id.length() > 0 || cur_since.is_some() {
+      let next_id = if cur_id.length() > 0 {
+        cur_id
+      } else {
+        match prev_turn { Some(pt) => pt.id; None => "" }
+      }
+      let next_since = match cur_since {
+        Some(cs) => Some(cs)
+        None => match prev_turn { Some(pt) => pt.since; None => None }
+      }
+      slot.agent_turns.set(k, SlotTurnSeen::{ id: next_id, since: next_since })
+    } else if !working {
+      slot.agent_turns.remove(k)
+    }
+    let was_working = was == Some("running") || was == Some("queued")
+    if !working {
+      slot.started_agents.remove(k)
+    } else if !is_catch_up && (if was.is_none() { slot.visit_made } else { !was_working || new_turn }) && slot.visit_visible {
+      slot.started_agents.set(k, true)
+    }
+    if slot.started_agents.get(k) == Some(true) {
+      any_started = true
+    }
+  }
+  if !any_started {
+    return view
+  }
+  let next_agents : Array[base_codec::Json] = []
+  for i in 0..<agents.length() {
+    let a = agents[i]
+    let k = match base_codec::json_get(a, "session") {
+      Some(sj) => present::cj_string(sj, "key").unwrap_or("")
+      None => ""
+    }
+    if k.length() > 0 && slot.started_agents.get(k) == Some(true) {
+      next_agents.push(present::cj_with(a, "started", base_codec::json_bool(true)))
+    } else {
+      next_agents.push(a)
+    }
+  }
+  present::cj_with(view, "agents", base_codec::json_arr(next_agents))
+}
+
+/// Apply `Attend` live-message motion (`said: true`), `agents[].started`, stable `unreadLine` preservation across
+/// open-visit updates, and view-bounded auto-read check (`attend.ts:338-466`).
 pub fn ClientCore::attend_chat_view(
   self : ClientCore,
   st : String,
@@ -337,20 +495,39 @@ pub fn ClientCore::attend_chat_view(
     if slot.visit_started {
       slot.visit_started = false
       slot.visit_again = false
+      slot.visit_made = false
+      slot.visit_settled_epoch = None
       slot.said_seqs.clear()
+      slot.agent_statuses.clear()
+      slot.agent_turns.clear()
+      slot.started_agents.clear()
       slot.initial_unread_line = None
     }
     return view
   }
   let msgs = present::cj_arr(view, "messages")
   if !slot.visit_started {
+    let made = match sess {
+      Some(s) if s.length() > 0 => {
+        let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+        let mk1 = canon + "\u{01}" + s
+        let mk2 = st + "\u{01}" + s
+        let had = self.chat_open_sync.making.get(mk1).is_some() || self.chat_open_sync.making.get(mk2).is_some()
+        self.chat_open_sync.making.remove(mk1)
+        self.chat_open_sync.making.remove(mk2)
+        had
+      }
+      _ => false
+    }
     slot.visit_started = true
     slot.visit_visible = visible
     slot.visit_again = false
+    slot.visit_made = made
     slot.visit_top = shown_newest
     slot.initial_unread_line = slot.view_initial_unread_candidate
+    let out0 = self.apply_slot_agent_started(slot, st, view, false)
     self.attend_check_due_read(st, th, sess, shown_newest, short)
-    return view
+    return out0
   }
   if slot.visit_again {
     if shown_newest > slot.visit_top {
@@ -358,13 +535,16 @@ pub fn ClientCore::attend_chat_view(
     }
     slot.visit_again = false
   }
+  let prev_top = slot.visit_top
+  let mut any_live_msg = false
   if slot.visit_visible {
     for i in 0..<msgs.length() {
       match base_codec::json_get(msgs[i], "seq") {
         Some(base_codec::Json::Num(n, _)) => {
           let seq = n.to_int()
-          if seq > slot.visit_top && slot.live_seqs.get(seq) == Some(true) {
+          if seq > prev_top && slot.live_seqs.get(seq) == Some(true) {
             slot.said_seqs.set(seq, true)
+            any_live_msg = true
           }
         }
         _ => ()
@@ -396,6 +576,7 @@ pub fn ClientCore::attend_chat_view(
       out = present::cj_with(out, "messages", base_codec::json_arr(next_msgs))
     }
   }
+  out = self.apply_slot_agent_started(slot, st, out, shown_newest > prev_top && !any_live_msg)
   match slot.initial_unread_line {
     Some(ul) if ul > 0 && ul <= shown_newest => {
       let mut has_ul_msg = false

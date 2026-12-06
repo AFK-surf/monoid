@@ -266,6 +266,14 @@ fn project_shared_chat_row(
   row
 }
 
+/// `rows-made.ts` `sharedPlace`; snapshots of before the shared list can supply an explicit `ord`.
+fn shared_row_place(row : base_codec::Json) -> Option[Double] {
+  match base_codec::json_get(row, "lastActiveAt") {
+    Some(base_codec::Json::Num(at, _)) => Some(if at == 0.0 { 0.0 } else { -at })
+    _ => if j_has(row, "ord") { None } else { Some(0.0) }
+  }
+}
+
 fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None) -> sql::SqlResult[ChatPut] {
   // Some old fixtures and stations send viewer-shaped rows under the shared event name.
   if !is_shared_chat_row(payload) {
@@ -305,7 +313,8 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
       None => read_shared_mark_in_burst(b, self.station, kind, key)
     }
   }
-  upsert_chat_change_in_burst(b, self.station, project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known))
+  let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known)
+  upsert_chat_change_in_burst(b, self.station, projected, place=shared_row_place(row))
 }
 
 fn StationEvents::shared_visibility_in_burst(self : StationEvents, b : sql::Burst) -> (Bool, Bool) {
@@ -370,6 +379,39 @@ fn shared_marks_in_burst(
   }
 }
 
+// Reproject the shared rows of a thread after writing its viewer mark.
+fn StationEvents::reproject_shared_thread_in_burst(
+  self : StationEvents,
+  b : sql::Burst,
+  thread : Int,
+  affected : Array[String],
+) -> sql::SqlResult[Unit] {
+  if self.shared_refetch { return sql::SqlResult::Ok(()) }
+  let viewer = match self.shared_viewer {
+    Some(v) => v
+    None => {
+      let rows = match b.all(
+        "SELECT me, selves FROM shared_meta WHERE station = ?",
+        params=[base_codec::json_str(self.station)],
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => rows
+      }
+      if rows.length() == 0 || sql::col_text(rows[0], 0) != self.viewer_email { return sql::SqlResult::Ok(()) }
+      let selves : Array[String] = []
+      match shared_object_from_sql(rows[0], 1) {
+        base_codec::Json::Arr(items) => {
+          for item in items { if item is base_codec::Json::Str(alias) { selves.push(alias) } }
+        }
+        _ => return sql::SqlResult::Ok(())
+      }
+      let (hidden_known, muted_known) = self.shared_visibility_in_burst(b)
+      SharedViewer::{ me: self.viewer_email, selves, hidden_known, muted_known }
+    }
+  }
+  self.reproject_shared_marks_in_burst(b, false, [], [thread], viewer.selves, viewer.hidden_known, viewer.muted_known, affected, Map::new())
+}
+
 fn StationEvents::reproject_shared_marks_in_burst(
   self : StationEvents,
   b : sql::Burst,
@@ -382,19 +424,26 @@ fn StationEvents::reproject_shared_marks_in_burst(
   affected : Array[String],
   seen : Map[String, Bool],
 ) -> sql::SqlResult[Unit] {
+  if !whole && sessions.length() == 0 && threads.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
   let address = base_codec::json_str(self.station)
+  let has_kept = b.db.verified_tables.contains("chat_row")
+  let cols = "SELECT c.json, s.said, c.ord, c.unread, c.mine, c.pinned_at, c.running, c.tone, c.asks, c.desk" + (if has_kept { ", r.key" } else { "" })
+  let kept = if has_kept { " LEFT JOIN chat_row r ON r.station = c.station AND r.id = c.id" } else { "" }
+  let sidecar = " CROSS JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id"
   let rows = if whole {
-    b.all("SELECT c.json, s.said FROM shared_sidecar s CROSS JOIN chat c ON c.station = s.station AND c.id = s.id AND c.archived = 0 WHERE s.station = ?", params=[address])
+    b.all(cols + " FROM shared_sidecar s CROSS JOIN chat c ON c.station = s.station AND c.id = s.id AND c.archived = 0" + kept + " WHERE s.station = ?", params=[address])
   } else {
     let ids : Array[base_codec::Json] = []
     for session in sessions { ids.push(base_codec::json_str(session)) }
     let ts : Array[base_codec::Json] = []
     for thread in threads { ts.push(base_codec::json_int(thread)) }
     b.all(
-      "SELECT c.json, s.said FROM chat c CROSS JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id " +
-      "WHERE c.station = ?1 AND c.archived = 0 AND c.id IN (SELECT value FROM json_each(?2)) " +
-      "UNION ALL SELECT c.json, s.said FROM chat c INDEXED BY chat_thread CROSS JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id " +
-      "WHERE c.station = ?1 AND c.archived = 0 AND c.thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))",
+      cols + " FROM chat c" + sidecar + kept +
+      " WHERE c.station = ?1 AND c.archived = 0 AND c.id IN (SELECT value FROM json_each(?2))" +
+      " UNION ALL " + cols + " FROM chat c INDEXED BY chat_thread" + sidecar + kept +
+      " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))",
       params=[address, base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ts)))],
     )
   }
@@ -415,9 +464,17 @@ fn StationEvents::reproject_shared_marks_in_burst(
   let mark = fn(kind : String, key : String) -> Option[String] { marks.get(kind + ":" + key) }
   for i in 0..<chats.length() {
     let projected = project_shared_marks(held_rows[i], shared_object_from_sql(chats[i], 1), self.viewer_email, selves, mark, hidden_known, muted_known)
-    match upsert_chat_change_in_burst(b, self.station, projected) {
+    let source = chats[i]
+    let prior : Array[base_codec::Json] = []
+    for col in 2..<10 { prior.push(source[col]) }
+    prior.push(source[0])
+    if has_kept { prior.push(source[10]) }
+    match upsert_chat_change_in_burst(b, self.station, projected, prior=Some(prior), place=shared_row_place(projected)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(put) => if put.changed { push_unique_str(affected, seen, put.id) }
+      sql::SqlResult::Ok(put) => if put.changed {
+        push_unique_str(affected, seen, put.id)
+        if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
+      }
     }
   }
   sql::SqlResult::Ok(())

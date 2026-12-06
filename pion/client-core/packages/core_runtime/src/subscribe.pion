@@ -180,6 +180,7 @@ fn runtime_subscribe(
         source: val_opt,
         walks: protocol::DiffWork::new(),
         last_err: err_opt,
+        unseen_change: false,
         kept_token: None,
         auth_gen: ag,
         vault_gen: vg,

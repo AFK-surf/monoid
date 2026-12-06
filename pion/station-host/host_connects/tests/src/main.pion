@@ -699,7 +699,7 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
-  let base = "/tmp/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
   if args.length() >= 2 && args[1] == "--agy-version-probe" {
     match test_agy_version_probe_deadline(w, base) {
@@ -710,6 +710,12 @@ pub fn main(w : World) -> Int {
   if args.length() >= 2 && args[1] == "--agy-proxy" {
     match test_agy_proxy_e2e(w, base) {
       Ok(_) => { io_println(w, "PASS: agy_proxy_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--comma-ws" {
+    match test_comma_ws_inflight_and_surface_scope(w, base) {
+      Ok(_) => { io_println(w, "PASS: comma_ws_inflight_and_surface_scope"); return 0 }
       Err(e) => return fail(w, e)
     }
   }
@@ -790,6 +796,14 @@ pub fn main(w : World) -> Int {
   }
   match test_screen_stream_release_parity(w) {
     Ok(_) => io_println(w, "PASS: screen_stream_release_parity")
+    Err(e) => return fail(w, e)
+  }
+  match test_feishu_api_files_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: feishu_api_files_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_comma_ws_inflight_and_surface_scope(w, base) {
+    Ok(_) => io_println(w, "PASS: comma_ws_inflight_and_surface_scope")
     Err(e) => return fail(w, e)
   }
   0

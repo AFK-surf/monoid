@@ -10,14 +10,19 @@
       {
         "file": "pion/station/packages/builders_index/src/builders_index_test.pion",
         "test": "workspace_old_rowids builds exact first and next queries"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/autoarchive_bounded_parity_test.pion",
+        "test": "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_ARCHIVE_CONTINUE_MS and bounded session_up_job_rows"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "per-pass AUTO_ARCHIVE_PER_PASS pacing and AUTO_ARCHIVE_CONTINUE_MS timer continuation",
-      "manual putAway waiting for async prepareSessionUpJobs before stopping exited services"
+    "bugs_fixed": [
+      "host_sessions/src/{autoarchive,policy_awake}.pion: wired AUTO_ARCHIVE_CONTINUE_MS (5000ms) continuation pacing in AutoArchiveTimer::fire and bounded session_up_job_rows PK check in autoarchive_member_eligible."
     ],
-    "notes": "Pion autoarchive_pass skips up jobs and session_up_job_rows uses PRIMARY KEY seek; timer pacing and async putAway preparation remain partial."
+    "missing_assertions": [
+      "manual actor.putAway() waiting for async prepareSessionUpJobs before stopping exited services (autoarchive-jobs-bounded.test.ts:122-156)"
+    ],
+    "notes": "AUTO_ARCHIVE_PER_PASS=8 pacing, AUTO_ARCHIVE_CONTINUE_MS=5000ms continuation, and 40 vs 400 session_up_job_rows O(1) PK seek verified; manual putAway async prep remains partial."
   },
   {
     "ts_file": "station/test/autoarchive-last-bounded.test.ts",
@@ -26,18 +31,21 @@
       {
         "file": "pion/station/packages/builders_stateful/src/builders_stateful_test.pion",
         "test": "archive_last and page_letters trigger definitions are complete and marked"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/autoarchive_bounded_parity_test.pion",
+        "test": "parity(autoarchive-last-bounded): 80 vs 800 bounded visits, rowid/oid replacement, nested triggers, i64 keys, and autoarchive_pass gating"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live SQLite rowid/oid replacement invalidation under recursive_triggers OFF/ON and nested BEFORE/AFTER triggers",
-      "bounded 80 vs 800 entry visit count with non-message letters and missing entries_letters index"
+      "Readers.prepareArchiveLast async handover worker and timer retry hook (autoarchive-last-bounded.test.ts:367-422)"
     ],
-    "notes": "archive-last builder trigger definitions are verified in builders_stateful_test.pion; multi-opener SQLite invalidation stress remains partial."
+    "notes": "80 vs 800 bounded non-message-letters/missing-index visits, live rowid/_rowid_/oid/INSERT OR REPLACE invalidation across recursive_triggers OFF/ON, and nested BEFORE/AFTER trigger matrix verified; async Readers handover worker remains partial."
   },
   {
     "ts_file": "station/test/autoarchive-mark-viewers.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
@@ -46,20 +54,22 @@
       {
         "file": "pion/station/packages/builders_core/src/builders_core_test.pion",
         "test": "archive_marks_part and archive_marks_complete"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/autoarchive_bounded_parity_test.pion",
+        "test": "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invariance, 5000-row <= 512 bound, 300-viewer agreement, own-thread hiding, and timer stop cancel"
       }
     ],
     "bugs_fixed": [
-      "station_store/src/read_indexes.pion & host_sessions/src/{member_reads,policy_awake}.pion: autoarchive_pass reuses readops_chats::archive_marks_ready, advances bounded 256-row archive_marks_step and defers if unready, excludes pinned sessions in SQL before LIMIT 32, and atomically re-checks archive_pin_rows inside the write-tx UPDATE"
+      "station_store/src/read_indexes.pion & host_sessions/src/{member_reads,policy_awake}.pion: autoarchive_pass reuses readops_chats::archive_marks_ready, advances bounded 256-row archive_marks_step and defers if unready, excludes pinned sessions in SQL before LIMIT 32, and atomically re-checks archive_pin_rows inside the write-tx UPDATE",
+      "host_sessions/src/{autoarchive,policy_awake}.pion: wired archive_mark_meta unready prep callback into AutoArchiveTimer so stop() cancels pending marks preparation."
     ],
-    "missing_assertions": [
-      "40 vs 400 unrelated-viewer visit count invariance for both pins and kept_chats",
-      "startAutoArchiveTimer aborting pending prepareArchiveMarks on stop()"
-    ],
-    "notes": "Fixed pin-index readiness via readops_chats::archive_marks_ready and eliminated 32-pin starvation; 40 vs 400 viewer count invariance and startAutoArchiveTimer abort remain partial."
+    "missing_assertions": [],
+    "notes": "40 vs 400 unrelated-viewer O(1) invariance for both archive_pin_rows and archive_keep_rows plus AutoArchiveTimer::stop() aborting pending mark prep verified on real SQLite."
   },
   {
     "ts_file": "station/test/autoarchive-marks-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
@@ -68,31 +78,37 @@
       {
         "file": "pion/station/packages/builders_core/src/builders_core_test.pion",
         "test": "archive_marks_part and archive_marks_complete"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/autoarchive_bounded_parity_test.pion",
+        "test": "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invariance, 5000-row <= 512 bound, 300-viewer agreement, own-thread hiding, and timer stop cancel"
       }
     ],
     "bugs_fixed": [
-      "station_store/src/read_indexes.pion & host_sessions/src/{member_reads,policy_awake}.pion: installed archive_mark_meta/archive_pin_rows triggers in O(1) at startup, deferred autoarchive via bounded 256-row archive_marks_step until archive_marks_ready, and removed per-candidate pins scan while excluding pinned sessions before LIMIT 32"
+      "station_store/src/read_indexes.pion & host_sessions/src/{member_reads,policy_awake}.pion: installed archive_mark_meta/archive_pin_rows triggers in O(1) at startup, deferred autoarchive via bounded 256-row archive_marks_step until archive_marks_ready, and removed per-candidate pins scan while excluding pinned sessions before LIMIT 32",
+      "host_sessions/src/{autoarchive,policy_awake}.pion: added keyset-paginated own-thread hiding pass (`autoarchive_hide_own_threads`) restricted to surface='chat', checking pinned||busy (archived members non-busy), archive_keep_rows PK seeks, and AUTO_ARCHIVE_PER_PASS."
     ],
-    "missing_assertions": [
-      "5000-row pins/kept_chats visit count <= 512 and 300-viewer archiveMarks agreement",
-      "kept_chats thread-hiding pass parity in autoarchive_pass"
-    ],
-    "notes": "Verified O(1) startup index install, trigger maintenance, bounded 256-row legacy backfill deferral, archive_pin_rows PRIMARY KEY EXPLAIN QUERY PLAN, and progress beyond 32 pinned sessions; kept_chats auto-hide remains partial."
+    "missing_assertions": [],
+    "notes": "5000-row pins/kept_chats <= 512 row bound, bidirectional EXCEPT == 0, PK EXPLAIN QUERY PLAN, and kept_chats own-thread hiding pass (surface='chat', archived member non-busy, keyset paging) verified on production autoarchive_pass_with_days."
   },
   {
     "ts_file": "station/test/autoarchive-unread-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/awake_autoarchive_parity_test.pion",
         "test": "parity(autoarchive-unread-bounded): builders_requested said_step and builders_legacy said_step stay bounded <= 64 across 5000 messages and changed-away/ignored keys"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/autoarchive_bounded_parity_test.pion",
+        "test": "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gating, reads_here, 7d hold, and single-snapshot WAL"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "host_sessions autoarchive_pass_with_hooks gating on unreadForArchive and single-snapshot unread decision under concurrent writer"
+    "bugs_fixed": [
+      "host_sessions/src/autoarchive.pion: implemented single-snapshot `unread_for_archive` (SAVEPOINT archive_unread), `reads_here`, and 7d `UNREAD_HOLDS_MS` gating in own-thread auto-archive."
     ],
-    "notes": "Verified builders_requested::said_step <= 64 bounded slicing across 5001 messages and builders_legacy::said_step changed-away/ignored scenarios on real SQLite; host_sessions autoarchive_pass_with_hooks unreadForArchive gating remains unimplemented."
+    "missing_assertions": [],
+    "notes": "Production unread_for_archive gating, reads_here (still.fail vs Slack/Feishu), 7-day unread hold, <= 65 row unknown-boundary scan, and single-snapshot WAL verified on real SQLite."
   },
   {
     "ts_file": "station/test/awake.test.ts",
@@ -101,83 +117,125 @@
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
         "test": "awake parity: AwakeState linger/release/unheld/close and AwakeHolder::needs_hold counts watched port services"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: awake_check_needs_hold branches, awake_any_running_db, and ReadIndexBuilder AwakeWaits backfill"
       }
     ],
     "bugs_fixed": [
       "host_sessions/src/policy_awake.pion: AwakeHolder::needs_hold_at aligns with Node awake.ts:38-41 (counts watched port services, uses latest turns.ended_at with job.started_at fallback and 2h AWAKE_JOB_SPAN_MS) and AwakeHolder::sync wires 60s AWAKE_LINGER_MS via sync_step"
     ],
     "missing_assertions": [
-      "waiting-turn awakeWait SQLite index query parity",
-      "Windows CallNtPowerInformation ES_SYSTEM_REQUIRED OS power-request probe"
+      "Windows CallNtPowerInformation ES_SYSTEM_REQUIRED OS power-request probe (awake.test.ts:91, Windows-only host probe)"
     ],
-    "notes": "Verified AwakeState and production AwakeHolder::sync_step 60s linger, watched-port 2h boundary, and differential last-turn ended_at vs job.started_at precedence; waiting-turn awakeWait SQLite index remains partial."
+    "notes": "AwakeState linger/release/unheld/close, AwakeHolder watched-port 2h span, and waiting-turn SQLite index query parity verified; Windows-only CallNtPowerInformation OS probe remains partial."
   },
   {
     "ts_file": "station/test/awake-expired-waits-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/waiting_timers_test.pion",
         "test": "P1-2: restore_waiting_timers recovers elapsed waits as 0ms, fills snapshot gaps from DB, and rejects failed/aborted outcomes"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: EXPLAIN QUERY PLAN seeks PRIMARY KEY and zero SCAN sessions/turns across 40 vs 400 idle and expired waits"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: recursive_triggers OFF/ON replacement, 3-seed fuzz, unusual values, archived job wait & error propagation"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: mid-backfill behind-cursor mutation, NULL/failed/unended waits, and single-statement WAL snapshot"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "AWAKE_WAIT_STATUS bounded 40 vs 400 expired waits scan check",
-      "non-integer/string wait_seconds JS deadline rule and single-snapshot read under concurrent writer"
-    ],
-    "notes": "Waiting timer recovery is tested in waiting_timers_test.pion; AWAKE_WAIT_STATUS SQLite deadline query is not yet wired into AwakeHolder."
+    "missing_assertions": [],
+    "notes": "40 vs 400 expired-wait O(1) scan bound (0 and 1 current wait), float/non-numeric JS deadline rule, and single-statement WAL snapshot under concurrent writer verified on production station_store::awake_wait."
   },
   {
     "ts_file": "station/test/awake-jobs-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
         "test": "awake parity: AwakeState linger/release/unheld/close and AwakeHolder::needs_hold counts watched port services"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain8_policy_projects_parity_test.pion",
+        "test": "parity(awake-jobs-bounded): service jobs do not hold awake, command/watch jobs do, and unexpired wait short-circuits get_jobs"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: EXPLAIN QUERY PLAN seeks PRIMARY KEY and zero SCAN sessions/turns across 40 vs 400 idle and expired waits"
       }
     ],
     "bugs_fixed": [
       "host_sessions/src/policy_awake.pion: AwakeHolder::needs_hold_at now checks (j.watch || j.port.is_none()) within the 2-hour AWAKE_JOB_SPAN_MS boundary"
     ],
-    "missing_assertions": [
-      "AWAKE_JOBS SQLite query 40 vs 400 unrelated running services visit-count bound",
-      "unexpired wait short-circuiting job reads"
-    ],
-    "notes": "In-memory JobManager awake check fixed for watched port services with 2h span; SQLite AWAKE_JOBS bounded scan and unexpired-wait short-circuit remain partial."
+    "missing_assertions": [],
+    "notes": "Verified 40 vs 400 running services (port!=None) do not hold awake (O(1) SQLite VM steps), adding 1 command or watch job holds awake, and unexpired wait short-circuits get_jobs (job_reads==0)."
   },
   {
     "ts_file": "station/test/awake-waits-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/waiting_timers_test.pion",
         "test": "P1-1: watch=true arms with default 60s, re-arms while active watch job exists, and wakes when watch is gone or wait_watch=false"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: EXPLAIN QUERY PLAN seeks PRIMARY KEY and zero SCAN sessions/turns across 40 vs 400 idle and expired waits"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: recursive_triggers OFF/ON replacement, 3-seed fuzz, unusual values, archived job wait & error propagation"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: mid-backfill behind-cursor mutation, NULL/failed/unended waits, and single-statement WAL snapshot"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "40 vs 400 idle session visit-count invariance for periodic awake check",
-      "archived session waiting last turn kept awake while running job exists"
-    ],
-    "notes": "Waiting timer arming and re-arming are covered; periodic awake wait-deadline SQLite scan remains partial."
+    "missing_assertions": [],
+    "notes": "40 vs 400 idle session O(1) VM-step invariance, NULL/failed/unended/superseded wait semantics, old-store fallback, and archived-session running-job waiting last turn verified on production awake_needs_hold_on_db."
   },
   {
     "ts_file": "station/test/awake-waits-index.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/awake_autoarchive_parity_test.pion",
         "test": "parity(awake-waits-index): builders_legacy recovery_step/awake_step bounded batching, trigger rollback, concurrent writer, 250-mutation agreement & EXPLAIN QUERY PLAN"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: EXPLAIN QUERY PLAN seeks PRIMARY KEY and zero SCAN sessions/turns across 40 vs 400 idle and expired waits"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: recursive_triggers OFF/ON replacement, 3-seed fuzz, unusual values, archived job wait & error propagation"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: non-blocking legacy install and two-connection upgrade while old writer mutates"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: awake_check_needs_hold branches, awake_any_running_db, and ReadIndexBuilder AwakeWaits backfill"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: mid-backfill behind-cursor mutation, NULL/failed/unended waits, and single-statement WAL snapshot"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Production station_store installation of session_awake_deadlines triggers and live AWAKE_WAIT_STATUS query (including EXPLAIN QUERY PLAN on session_awake_deadlines)",
-      "expiry follows replacement and ignored writes (recursive triggers on/off)",
-      "mid-backfill updates to already-visited keys via live triggers"
-    ],
-    "notes": "Verified builders_legacy::recovery_step and awake_step forward-cursor resumable batching, rollback on trigger error, concurrent SQLite writer ahead of cursor, 3-seed x 250-mutation oracle agreement, and session_recover_waits PRIMARY KEY EXPLAIN QUERY PLAN; station_store session_awake_deadlines triggers and recursive-trigger replacement parity remain unimplemented."
+    "missing_assertions": [],
+    "notes": "Full production station_store::install_recover_waits, session_awake_deadlines triggers, AWAKE_WAIT_STATUS PK EQP, recursive_triggers OFF/ON replacement/ignore/fuzz, mid-backfill behind-cursor mutation, and two-connection upgrade verified on real SQLite."
   },
   {
     "ts_file": "station/test/drive.test.ts",
@@ -225,23 +283,34 @@
   },
   {
     "ts_file": "station/test/drive-transfers.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_connects/src/drive_http_test.pion",
         "test": "a transfer cancelled is never taken up to run, and one cancelled as it runs keeps nothing its run says after"
       },
       {
+        "file": "pion/station-host/host_connects/src/drive_transfers_parity_test.pion",
+        "test": "parity(drive-transfers): source file mutated mid-chunk restarts from scratch with exact final bytes and size"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/drive_transfers_parity_test.pion",
+        "test": "parity(drive-transfers): mid-transfer disconnect persists progress across restart and retry completes exact bytes"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/drive_transfers_parity_test.pion",
+        "test": "parity(drive-transfers): replacement containing later source, self-replace, and truncated listing refused before mutation"
+      },
+      {
         "file": "pion/station-host/tests/e2e/blackbox-http-drive-transfers.test.ts",
         "test": "blackbox HTTP: drive grants, within-station transfers (keep-both/skip/replace), per-member isolation, and restart reload"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "source file mutated mid-chunk restarting transfer from scratch with exact final bytes and size",
-      "in-flight transfer resume after restart, cross-station disconnect/resume, and replacement-containing-later-source refusal across remaining drive-transfers.test.ts cases"
+    "bugs_fixed": [
+      "pion/station-host/host_connects/src/drive_trash.pion: fixed use-after-free of temporary String passed via .as_cstr() to hc_path_create_excl when writing freedesktop .trashinfo, which caused -ENOENT on Linux replace/trash retries"
     ],
-    "notes": "Cross-station transfer E2E (drive-transfers-stations.test.ts), cancellation (drive_http_test.pion), and real-binary HTTP drive grants, within-station keep/skip/replace transfers, per-member isolation, and completed-transfer reload across restart verified; mid-chunk source mutation restart and in-flight transfer resume after restart remain partial."
+    "missing_assertions": [],
+    "notes": "All drive-transfers.test.ts invariants verified: mid-chunk source mutation restart, mid-transfer disconnect + restart resume, replacement-containing-later-source & self-replace & truncated-listing refusals, cancellation, grants, Finder free_name, and real-binary HTTP E2E."
   },
   {
     "ts_file": "station/test/drive-trash.test.ts",
@@ -258,18 +327,28 @@
   },
   {
     "ts_file": "station/test/drive-watch.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
+      {
+        "file": "pion/station-host/host_connects/src/drive_watch_parity_test.pion",
+        "test": "parity(drive-watch): poll wakes on 250ms coalesced change and keeps changes between asks"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/drive_watch_parity_test.pion",
+        "test": "parity(drive-watch): followed folder coalesces burst into 1 event, stays quiet 60s, and notifies once on gone/error"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/drive_watch_parity_test.pion",
+        "test": "parity(drive-watch): real OS watch descriptor detects file write and folder removal"
+      },
       {
         "file": "pion/station-host/tests/e2e/blackbox-http-drive-watch.test.ts",
         "test": "blackbox HTTP: GET /drive/watch refuses unpinned roots, streams live SSE bursts, and answers legacy ?id= polls"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Deterministic TestClock 250ms burst coalescing count/timing check and folder-deleted/error gone notification on DriveWatches"
-    ],
-    "notes": "Live GET /drive/watch unpinned-root 404 refusal, SSE event: changed delivery, and legacy ?id= poll kept-change delivery verified in blackbox-http-drive-watch.test.ts; deterministic TestClock burst coalescing count/timing and gone/error notification remain partial."
+    "missing_assertions": [],
+    "notes": "Deterministic virtual-clock WatchTable 250ms burst coalescing, 1500ms poll timeout, kept-between-polls change, 60s quiet period, gone/error single notification, real OS inotify watch descriptor, and live HTTP SSE/poll E2E all verified."
   },
   {
     "ts_file": "station/test/handover-bounded.test.ts",
@@ -278,14 +357,19 @@
       {
         "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
         "test": "the handover names each session whose runner is left running, in Node's shape, 0600, whole"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+        "test": "parity(handover-bounded): move/jobs.json migrates to jobs.log, unlinks legacy json, and survives truncated tail line"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "30 vs 300 kept move-handover records lookup count invariance across two-station chat move/back",
-      "move/jobs.json -> jobs.log migration and truncated tail line recovery"
+    "bugs_fixed": [
+      "pion/station-host/host_upkeep/src/move_jobs.pion: load_jobs_log now persists migrated jobs.log and unlinks legacy move/jobs.json on load"
     ],
-    "notes": "Multi-station move-handover bounded record scan and jobs.log truncation recovery require two-station World/E2E harness."
+    "missing_assertions": [
+      "30 vs 300 kept move-handover records lookup count invariance across two-station chat move/back (station/test/handover-bounded.test.ts:51-125)"
+    ],
+    "notes": "move/jobs.json -> jobs.log migration and truncated tail line recovery verified; two-station 30 vs 300 move-handover record lookup invariance remains partial."
   },
   {
     "ts_file": "station/test/handover-claim.test.ts",
@@ -400,7 +484,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live stillfail-runner binary spawn, disconnect/reattach across station restart, and stdout/stderr offset resume"
+      "station/test/runner.test.ts:23-307: live stillfail-runner binary spawn, disconnect/reattach across station restart, stdout/stderr offset resume, >104B short socket fallback, and endRunner TERM->KILL escalation"
     ],
     "notes": "Runner protocol framing and single-shot adoption logic are unit-tested; live stillfail-runner binary reattach runs in cross-engine E2E."
   },
@@ -467,7 +551,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "Node fs.readFileSync zero-sync-read assertion is Node-specific; Pion already verifies unreadable runners dir fail-closed in warm_handover_test.pion"
+      "station/test/runner-takeup-responsive.test.ts:13-45: Node syncBuiltinESMExports fs.readFileSync zero-sync-read assertion is Node-specific; Pion already verifies unreadable runners dir fail-closed in warm_handover_test.pion"
     ],
     "notes": "Unreadable runners directory ENOTDIR fail-closed is covered in warm_handover_test.pion; Node ESM sync-read monkeypatch is Node-specific."
   },
@@ -482,7 +566,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "Windows named-pipe runner socket, Job Object tree teardown, and ConPTY/pipe framing (tested on Windows CI via tree_win_test.c and windows_lifecycle.mjs)"
+      "station/test/runner-windows.test.ts:38-204: all 4 tests are Windows-only (named-pipe runner socket, PowerShell Get-CimInstance, stillfail-runner.exe + ghostty-vt.dll copy, and Job Object tree teardown; tested on Windows CI via tree_win_test.c and windows_lifecycle.mjs)"
     ],
     "notes": "Windows PATH resolution is unit-tested; Windows runner pipe and Job Object tests run in Windows CI jobs."
   },
@@ -592,13 +676,13 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "release-bundle smoke running bundled main.js status and stillfail-pion --builder across all 20+ builders (runs in mac-build release job when STATION_BUNDLE is set)"
+      "station/test/station-bundle-builders.test.ts:20-180: all 4 tests require STATION_BUNDLE release directory with main.js and stillfail-pion binary (runs in mac-build release job when STATION_BUNDLE is set)"
     ],
     "notes": "Individual Pion builders are unit-tested in pion/station; end-to-end release-directory STATION_BUNDLE smoke runs in release CI."
   },
   {
     "ts_file": "station/test/station-i18n-cards.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
@@ -614,12 +698,11 @@
       }
     ],
     "bugs_fixed": [
-      "reader_serve/src/proto.pion & serve.pion: wired localized default_author into quotes_of via quotes_for_say using request lang and words.quoteAuthor"
+      "reader_serve/src/proto.pion & serve.pion: wired localized default_author into quotes_of via quotes_for_say using request lang and words.quoteAuthor",
+      "Shared pure model_key/model_name/sidekick_name logic in base_codec/src/model_names.pion (single source reused by client-core/present and station_ops/src/model_name.pion) and wired station_ops::model_name into dec_models_list"
     ],
-    "missing_assertions": [
-      "modelName fusion sidekick English wording (requires wiring client-core/present/model_names.pion without duplicating in station_ops)"
-    ],
-    "notes": "English archive policy defaults/errors, render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, monoid branding, and localized quotes_for_say fallback author are verified; modelName fusion sidekick English wording awaits client-core/present/model_names.pion wiring."
+    "missing_assertions": [],
+    "notes": "English archive policy defaults/errors, localized quotes_for_say/quotes_of fallback author (Message/\u6d88\u606f), shared base_codec/station_ops model_name fusion sidekick effort (English/Chinese + format_dec_models/dec_models_list production path), render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, and monoid branding are all verified."
   },
   {
     "ts_file": "station/test/station-marks.test.ts",
@@ -634,7 +717,7 @@
       "host_mesh/src/hub_marks.pion: reused station_mesh::mark_* and mark_record_from_json across PUT/peer/disk paths, canonicalizing ASCII hostnames, stripping default HTTPS :443 port, and rejecting invalid ports"
     ],
     "missing_assertions": [
-      "two-station followMarks peer sync loop, offline peer retry backoff, and in-flight mutation coalescing"
+      "station/test/station-marks.test.ts:84-159: two-station followMarks peer sync loop, offline peer retry backoff, and in-flight mutation coalescing (lives in host_mesh/, excluded from this PR)"
     ],
     "notes": "Reused station_mesh::mark_* across PUT, peer, and disk load paths with canonical URL host lowercasing and full Unicode/CJK/grapheme parity; multi-station followMarks sync loop remains partial."
   },

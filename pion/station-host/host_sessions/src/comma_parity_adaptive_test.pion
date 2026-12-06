@@ -360,3 +360,111 @@ test "comma-adaptive-page: full-page retry discards tentative snapshot on concur
   db2.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root2)
 }
+
+test "comma-adaptive-page: custom encoder 200-call count, mid-encoding lock at thread 13, and 600-row deepEqual parity" {
+  // 1. Custom encoder retains full page size (200) and is called exactly once per considered row (1..=200).
+  let (db1, idx1) = ad_open("stats_index")
+  for n in 1..=201 {
+    ad_put(db1, "stats_index", "chat" + n.to_string(), n.to_int64(), "{\"thread\":" + n.to_string() + "}")
+  }
+  ad_set_rev(db1, "stats_index", 201L)
+  let calls : Array[Int64] = []
+  let wire1 = fn(row : IndexRow) -> Option[base_codec::Json] {
+    calls.push(row.rev)
+    Some(base_codec::json_obj([("rev", sql_db::int64_to_json(row.rev))]))
+  }
+  let sync1 = IndexSync::new(idx1)
+  let first1 = match ad_next(sync1, idx1, IndexHeld::{ epoch: None, through: 0L }, wire1) { Some(p) => p; None => panic("first1") }
+  debug_assert(ad_rows(first1).length() == 200 && calls.length() == 200, "custom encoder called exactly 200 times")
+  for i in 0..<200 {
+    debug_assert(calls[i] == (i + 1).to_int64(), "custom encoder invoked in rev order")
+  }
+  idx1.gone(sync1.token)
+  db1.close()
+
+  // 2. Row-by-row exact JSON parity between adaptive IndexSync and full read_next_page across 600 mixed rows.
+  let big = ad_repeat("x", 16384)
+  for name in ["stats_index", "task_index"] {
+    let (db2, idx2) = ad_open(name)
+    debug_assert(db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for n in 1..=600 {
+        let title = if n <= 12 || n % 71 == 0 { big } else { "small" }
+        let json = if n % 113 == 0 { "not json" } else { "{\"thread\":" + n.to_string() + ",\"task\":\"task" + n.to_string() + "\",\"title\":\"" + title + "\"}" }
+        let rem = if n % 97 == 0 { 1 } else { 0 }
+        let _ = t.run("INSERT INTO " + name + " (key,source,kind,rev,json,removed) VALUES (?1,'stillfail','task',?2,?3,?4)", [base_codec::json_str("chat" + n.to_string()), sql_db::int64_to_json(n.to_int64()), base_codec::json_str(json), base_codec::json_int(rem)])?
+      }
+      let _ = t.run("INSERT INTO meta (key,value) VALUES (?1,'600')", [base_codec::json_str(name + ".rev")])?
+      Ok(())
+    }).is_ok(), "seed 600 " + name)
+    let wire = if name == "stats_index" {
+      index_stats_wire
+    } else {
+      fn(r : IndexRow) -> Option[base_codec::Json] { comma_task_wire(r, "", "") }
+    }
+    let sync2 = IndexSync::new(idx2)
+    let mut held = IndexHeld::{ epoch: None, through: 0L }
+    let mut pages = 0
+    while true {
+      let actual = match sync2.next(idx2, held, wire, omit_tombstone_body=true) { Ok(v) => v; Err(e) => panic(e) }
+      let expected = match read_next_page(idx2, held, wire, fn(_f : Int64, _r : Int64, _e : String) -> Bool { false }, INDEX_PAGE_ROWS, omit_tombstone_body=true) { Ok(np) => np.page; Err(e) => panic(e) }
+      debug_assert(actual == expected, name + " adaptive page matches full read byte-for-byte at page " + pages.to_string())
+      match actual {
+        None => break
+        Some(raw) => {
+          let j = ad_json(raw)
+          held = IndexHeld::{ epoch: Some(field(j, "epoch")), through: ad_num(j, "through") }
+          pages += 1
+          debug_assert(pages < 100, "bounded page count")
+        }
+      }
+    }
+    debug_assert(held.through == 600L, name + " reached rev 600")
+    idx2.gone(sync2.token)
+    db2.close()
+  }
+
+  // 3. Mid-encoding EXCLUSIVE lock triggered right at thread 13 during full-page retry leaves held safe to retry.
+  let root3 = scratch("comma-adaptive-midlock-13")
+  let path3 = root3 + "/index.db"
+  let init3 = match sql_db::Db::create(path3, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let idx_init3 = match RevIndex::open(init3, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let seed3 : Array[(String, String, String)] = []
+  for i in 1..=32 {
+    let title = if i <= 13 { big } else { "small" }
+    seed3.push(("chat" + i.to_string(), "task", "{\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\"}"))
+  }
+  let _ = match idx_init3.write(seed3, fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
+  let _ = init3.exec("PRAGMA journal_mode = DELETE")
+  init3.close()
+
+  let db3 = match sql_db::Db::attach(path3, wait_ms=20) { Ok(d) => d; Err(e) => panic(e.message) }
+  let blocker3 = match sql_db::Db::attach(path3, wait_ms=20) { Ok(d) => d; Err(e) => panic(e.message) }
+  let idx3 = match RevIndex::open(db3, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let sync3 = IndexSync::new(idx3)
+  let mut held3 = IndexHeld::{ epoch: None, through: 0L }
+  for _ in 0..<4 {
+    let p = match ad_next(sync3, idx3, held3, index_stats_wire) { Some(p) => p; None => panic("p") }
+    held3 = IndexHeld::{ epoch: Some(field(p, "epoch")), through: ad_num(p, "through") }
+  }
+  debug_assert(held3.through == 12L, "held3 at 12 before mid-encode lock")
+  let mut locked_at_13 = false
+  let lock_wire = fn(row : IndexRow) -> Option[base_codec::Json] {
+    if !locked_at_13 && row.rev == 13L {
+      locked_at_13 = true
+      let _ = blocker3.exec("PRAGMA locking_mode = EXCLUSIVE")
+      let _ = blocker3.tx(fn(bt : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = bt.run("INSERT OR REPLACE INTO meta(key,value) VALUES('lock13','1')", [])?
+        Ok(())
+      })
+    }
+    index_stats_wire(row)
+  }
+  let res3 = sync3.next(idx3, held3, lock_wire)
+  debug_assert(locked_at_13 && res3.is_err(), "mid-encoding EXCLUSIVE lock at thread 13 aborts full-page retry")
+  blocker3.close()
+  let rec3 = match ad_next(sync3, idx3, held3, index_stats_wire) { Some(p) => p; None => panic("rec3") }
+  debug_assert(ad_num(rec3, "since") == 12L && ad_num(rec3, "through") == 32L && ad_rows(rec3).length() == 20, "retry delivers rows 13..32 cleanly")
+  idx3.gone(sync3.token)
+  db3.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root3)
+}

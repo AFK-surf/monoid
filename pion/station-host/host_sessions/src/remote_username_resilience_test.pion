@@ -1,0 +1,164 @@
+// End-to-end parity tests for `station/test/remote-username-resilience.test.ts`:
+// 1. Outbound `RemoteMetaSurface` metadata lookups (`userName`/`userEmail`/`userOf`/`channelName`):
+//    - NameBook pre-check resolves with 0 remote RPCs even when peer is down (`PeerGone`)
+//    - Uncached lookups degrade to `None` on `PeerGone` without negative caching
+//    - Recovery retries succeed and subsequent reads hit the bounded in-memory cache with 0 extra RPCs
+//    - Transient `null` `channelName` reply is never negatively cached; subsequent non-null hit is cached
+// 2. Delivery & card-choice formatting (`InputBatch::add_delivery` & `choices`) degrade to raw author ID
+//    when `userName` lookup fails (`PeerGone`).
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+test "remote-username-resilience parity: RemoteMetaSurface reuses NameBook, degrades to None on PeerGone without negative caching, and caches hits on recovery" {
+  let dir = scratch("remote-username-resilience")
+  let connect_id = "feishu1@st-origin"
+  let book_json = base_codec::json_obj([
+    (meta_person_key(connect_id, "ou_book"), base_codec::json_obj([
+      ("person", base_codec::json_obj([("name", base_codec::json_str("Book User")), ("email", base_codec::json_str("book@example.com"))])),
+      ("at", base_codec::json_int(1)),
+    ])),
+    (meta_channel_key(connect_id, "oc_book"), base_codec::json_obj([
+      ("channel", base_codec::json_str("general")),
+      ("at", base_codec::json_int(1)),
+    ])),
+  ])
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/feishu-names.json", base_codec::json_stringify(book_json).to_bytes()),
+    "write feishu-names.json",
+  )
+
+  let fail_flag : Array[Bool] = [true]
+  let flaky_calls : Array[Int] = [0]
+  let calls : Array[String] = []
+
+  let surface = RemoteMetaSurface::{
+    id: connect_id,
+    known_id: "feishu1",
+    known_origin: "st-origin",
+    station: "st-origin",
+    workspace: "ws1",
+    kind: "feishu",
+    team: "",
+    data: dir,
+    cache: RemoteMetaCache::new(),
+    ask: fn(_station : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let op = field(req, "op")
+      let arg0 = match prop(req, "args") {
+        Arr(xs) if xs.length() > 0 => match xs[0] { Str(s) => s; _ => "" }
+        _ => ""
+      }
+      calls.push(op + ":" + arg0)
+      if fail_flag[0] { return Err("PeerGone") }
+      if op == "userName" { return Ok(base_codec::json_obj([("result", base_codec::json_str("Remote Lin"))])) }
+      if op == "userEmail" { return Ok(base_codec::json_obj([("result", base_codec::json_str("lin@example.com"))])) }
+      if op == "userOf" { return Ok(base_codec::json_obj([("result", base_codec::json_str("ou_lin"))])) }
+      if op == "channelName" {
+        if arg0 == "oc_flaky" {
+          flaky_calls[0] = flaky_calls[0] + 1
+          if flaky_calls[0] == 1 {
+            return Ok(base_codec::json_obj([("result", base_codec::json_null())]))
+          }
+          return Ok(base_codec::json_obj([("result", base_codec::json_str("eng-ops"))]))
+        }
+        if arg0 == "oc_dm" {
+          return Ok(base_codec::json_obj([("result", base_codec::json_null())]))
+        }
+        return Ok(base_codec::json_obj([("result", base_codec::json_str("eng-ops"))]))
+      }
+      Ok(base_codec::json_obj([("result", base_codec::json_null())]))
+    },
+  }
+
+  // Entries already present in NameBook resolve with 0 remote RPCs even while peer is down.
+  debug_assert(surface.user_name("ou_book") == Some("Book User"), "NameBook userName")
+  debug_assert(surface.user_email("ou_book") == Some("book@example.com"), "NameBook userEmail")
+  debug_assert(surface.channel_name("oc_book") == Some("general"), "NameBook channelName")
+  debug_assert(calls.length() == 0, "NameBook hits must issue 0 RPCs")
+
+  // Uncached lookups degrade to None on PeerGone and are not negatively cached.
+  debug_assert(surface.user_name("ou_lin") is None, "PeerGone userName -> None")
+  debug_assert(surface.user_email("ou_lin") is None, "PeerGone userEmail -> None")
+  debug_assert(surface.user_of("lin@example.com") is None, "PeerGone userOf -> None")
+  debug_assert(surface.channel_name("oc_ops") is None, "PeerGone channelName -> None")
+  debug_assert(calls.length() == 4, "4 remote calls attempted while peer down")
+
+  // Once the peer recovers, retries succeed and subsequent reads hit the in-memory cache with 0 extra RPCs.
+  fail_flag[0] = false
+  debug_assert(surface.user_name("ou_lin") == Some("Remote Lin"), "recovered userName")
+  debug_assert(surface.user_email("ou_lin") == Some("lin@example.com"), "recovered userEmail")
+  debug_assert(surface.user_of("LIN@example.com") == Some("ou_lin"), "recovered userOf case-insensitive")
+  debug_assert(surface.channel_name("oc_ops") == Some("eng-ops"), "recovered channelName")
+  let after_warm = calls.length()
+  debug_assert(surface.user_name("ou_lin") == Some("Remote Lin"), "cached userName")
+  debug_assert(surface.user_email("ou_lin") == Some("lin@example.com"), "cached userEmail")
+  debug_assert(surface.user_of("lin@example.com") == Some("ou_lin"), "cached userOf lowercase")
+  debug_assert(surface.channel_name("oc_ops") == Some("eng-ops"), "cached channelName")
+  debug_assert(calls.length() == after_warm, "cached lookups must not issue repeat RPCs")
+
+  // A null channelName reply (transient upstream degradation) is never negatively cached.
+  debug_assert(surface.channel_name("oc_flaky") is None, "first flaky channelName -> None")
+  debug_assert(surface.channel_name("oc_flaky") == Some("eng-ops"), "second flaky channelName recovers")
+  let after_flaky = calls.length()
+  debug_assert(surface.channel_name("oc_flaky") == Some("eng-ops"), "recovered flaky channelName cached")
+  debug_assert(calls.length() == after_flaky, "non-null channelName hit must be cached after recovery")
+
+  // Production entry `remote_connect_meta_lookup` resolves NameBook when plane is None (peer offline)
+  // and degrades cleanly to None for uncached IDs.
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("team", base_codec::json_str("")),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, "st-origin", described).is_ok(), "learn remote connect")
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(
+    remote_connect_meta_lookup(stop, None, dir, "ws1", connect_id, "userName", "ou_book") == Some("Book User"),
+    "remote_connect_meta_lookup NameBook hit when plane is None",
+  )
+  debug_assert(
+    remote_connect_meta_lookup(stop, None, dir, "ws1", connect_id, "userName", "ou_uncached") is None,
+    "remote_connect_meta_lookup degrades to None when plane is None",
+  )
+  remote_meta_invalidate(connect_id)
+}
+
+test "remote-username-resilience parity: card choices and author helper fall back to raw author id when userName lookup fails" {
+  let dir = scratch("remote-username-delivery")
+  let db = wt_setup_db(dir)
+  let session_key = "feishu1@st-origin:oc_1:om_1"
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'feishu:app1', 'oc_1', 'om_1', 1796000000000)",
+      [],
+    ).is_ok(),
+    "seed thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO card_choices(thread, n, session, ts, viewer, option, at) VALUES(1, 1, ?1, 'om_card', 'ou_lin', 'Ship it', 1796000000000)",
+      [base_codec::json_str(session_key)],
+    ).is_ok(),
+    "seed card_choices",
+  )
+
+  let failing_lookup : Option[(String) -> Result[Option[String], String]] = Some(fn(_u : String) -> Result[Option[String], String] {
+    Err("PeerGone")
+  })
+  debug_assert(
+    resolve_delivery_author("ou_lin", failing_lookup) == "ou_lin",
+    "resolve_delivery_author falls back to raw author id on PeerGone",
+  )
+
+  match choices(db, base_codec::json_str(session_key), resolve_author=failing_lookup) {
+    Ok((prefix, rows)) => {
+      debug_assert(rows.length() == 1, "one untold card choice")
+      debug_assert(prefix.contains("ou_lin"), "choice fallback author id preserved: " + prefix)
+      debug_assert(prefix.contains("Ship it"), "choice option preserved: " + prefix)
+    }
+    Err(e) => panic("choices must not fail on PeerGone: " + e)
+  }
+  db.close()
+}

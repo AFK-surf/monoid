@@ -326,6 +326,7 @@ test("blackbox HTTP: Unix status.sock ?watch=1 streams real turn busy 0 -> 1 -> 
         if (f.agents?.busy === 1) busyFrame = f;
       }
       assert.equal(busyFrame.agents.busy, 1);
+      await given("fake runtime turn reaches HTTP gate", () => gateHits === 1, station.err);
       assert.equal(gateHits, 1, "fake runtime turn must be paused at the HTTP gate");
       assert.ok(busyFrame.tasks.some((t: any) => t.session === key && t.state === "working"), JSON.stringify(busyFrame.tasks));
 

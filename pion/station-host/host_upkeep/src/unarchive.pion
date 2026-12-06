@@ -1,5 +1,6 @@
 import "host_runtime"
 import "base_codec"
+import "station_ops"
 import "station_sys"
 
 // An archived session's files brought back (station/src/sessions/archive.ts `restoreWorkspace`, `restoreFile`,
@@ -170,7 +171,11 @@ fn overlay_entries(w : World, t : host_runtime::CancelToken, source : String, de
       }
       if entry[0] == "link" {
         let target = match station_sys::readlink(from) { Some(s) => s; None => return Err("cannot read link " + from) }
-        if !station_sys::symlink(target,into) { refused.set(into,target) }
+        match station_ops::link_os(target, into, station_ops::StandIns::none()) {
+          Ok(station_ops::Made::Refused) => refused.set(into, target)
+          Ok(_) => ()
+          Err(_) => return Err("cannot restore link " + into)
+        }
       } else {
         match station_sys::clone_file(from,into,true) { Ok(_) => (); Err(_) => return Err("cannot copy " + from) }
         let _ = station_sys::chmod(into,mode_of(entry))
@@ -181,16 +186,9 @@ fn overlay_entries(w : World, t : host_runtime::CancelToken, source : String, de
 }
 
 // What stands in for a link the machine refused to make (links.ts `link` with `junction`, `copy`): the link once more,
-// else a copy of what it names; nothing for one that names nothing.
-fn stand_in(w : World, t : host_runtime::CancelToken, target : String, at : String) -> Unit {
-  if station_sys::symlink(target,at) { return }
-  let parent = parent_of(at)
-  let named = if target.starts_with("/") { target } else { parent + "/" + target }
-  match lstat_fields(named) {
-    Some(f) if f[0] == "file" => { let _ = station_sys::clone_file(named,at,true) }
-    Some(f) if f[0] == "dir" => { let _ = command(w,t,["cp","-R","--",named,at],600000) }
-    _ => ()
-  }
+// else a junction (directory) or copy (file) of what it names; nothing for one that names nothing.
+fn stand_in(_w : World, _t : host_runtime::CancelToken, target : String, at : String) -> Unit {
+  let _ = station_ops::link_os(target, at, station_ops::StandIns::both())
 }
 
 // Where code unit `c` last is in `s`, -1 where it is not.

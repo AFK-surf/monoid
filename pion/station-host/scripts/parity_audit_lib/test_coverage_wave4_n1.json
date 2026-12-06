@@ -300,8 +300,35 @@
     {
       "ts_file": "station/test/elevation.test.ts",
       "status": "ported_new",
-      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation_kept_in and elevation_on_in strip UTF-8 BOM and parse Node format"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor enforces notAdmin, notInstalled, busy, and reconciles pre-restart step"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation PowerShell scripts carry UAC RunAs, cancellation code 4, and task cleanup"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor rolls back on disk write failure and on worker enqueue failure"}, {"file": "pion/station-host/host_upkeep/src/domain_elevation_parity_test.pion", "test": "domain(elevation): monoid data-dir task inference without windows.json and script invariants"}, {"file": "pion/station-host/host_upkeep/src/domain_elevation_parity_test.pion", "test": "domain(elevation): UAC exit codes (4 declined, -1 unanswered, 5 error, 0 applying/timeout/restarting) and already-elevated no-restart"}],
-      "bugs_fixed": ["host_upkeep/src/elevation.pion: fixed default_windows_task '.monoid' casing from 'Monoid station' to 'monoid station' matching client/i18n/brand.ts and station/src/platform/windows.ts"],
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
+          "test": "elevation_kept_in and elevation_on_in strip UTF-8 BOM and parse Node format"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
+          "test": "ElevationDoor enforces notAdmin, notInstalled, busy, and reconciles pre-restart step"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
+          "test": "elevation PowerShell scripts carry UAC RunAs, cancellation code 4, and task cleanup"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
+          "test": "ElevationDoor rolls back on disk write failure and on worker enqueue failure"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/domain_elevation_parity_test.pion",
+          "test": "domain(elevation): monoid data-dir task inference without windows.json and script invariants"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/domain_elevation_parity_test.pion",
+          "test": "domain(elevation): UAC exit codes (4 declined, -1 unanswered, 5 error, 0 applying/timeout/restarting) and already-elevated no-restart"
+        }
+      ],
+      "bugs_fixed": [
+        "host_upkeep/src/elevation.pion: fixed default_windows_task '.monoid' casing from 'Monoid station' to 'monoid station' matching client/i18n/brand.ts and station/src/platform/windows.ts"
+      ],
       "missing_assertions": [],
       "notes": "Full elevation state machine, BOM stripping, .monoid/.MONOID/.stillfail/.monoid-x task inference, UAC exit codes (4/declined, -1/unanswered, 5/error, 0/applying/timeout/restarting), already-elevated no-restart, and PowerShell script invariants covered in host_upkeep."
     },
@@ -315,14 +342,24 @@
         },
         {
           "file": "pion/station-host/host_http/src/event_log_test.pion",
-          "test": "what is no log is refused, and what is too old is let go"
+          "test": "parity(event-log): numbering, after/has/invalid since, and whole-state coalescing vs append-only"
+        },
+        {
+          "file": "pion/station-host/host_http/src/event_log_test.pion",
+          "test": "parity(event-log): 4h, 50,000-event count cap, 32 MiB byte cap, and coalescing byte stability"
+        },
+        {
+          "file": "pion/station-host/host_http/src/event_log_test.pion",
+          "test": "parity(event-log): custom keeps, handover validation, array compaction, and next_seq"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "50,000-event count cap, 32 MiB byte cap, and whole-state coalescing vs append-only event retention bounds"
+      "bugs_fixed": [
+        "Updated host_http/src/event_log.pion retention limits from 1h/20k/8MiB to TS parity 4h/50k/32MiB with immediate evicted-slot payload release and O(1) cursor compaction"
       ],
-      "notes": "Sequential numbering, replay after id, handover continuation, and 4-hour expiry covered in host_http."
+      "missing_assertions": [
+        "station/test/event-log.test.ts:116-127 EventLog.clear() lifecycle invalidation on idle/shared-state drop (not yet wired in member_events.pion)"
+      ],
+      "notes": "4h/50k/32MiB production limits, whole-state coalescing vs append-only retention, immediate evicted-slot payload release, rollover, handover snapshot, and compaction verified; EventLog.clear() lifecycle invalidation (lines 116-127) remains partial."
     },
     {
       "ts_file": "station/test/events-said-main-thread.test.ts",

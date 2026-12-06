@@ -883,14 +883,21 @@ pub fn SyncScheduler::fetch_snapshot_k(
               }
               match ex {
                 effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-                effect::Exit::Failed(e) => fk(effect::Exit::Failed(e))
+                effect::Exit::Failed(e) => {
+                  let err = if is_transient_station_transport_error(e) {
+                    effect::EffectError::IoError("shared list: " + effect_error_text(e))
+                  } else { e }
+                  fk(effect::Exit::Failed(err))
+                }
                 effect::Exit::Succeeded(reply) => {
                   match header_said(reply.headers, BUILD_HEADER) {
                     Some(b) => self.events.note_station_build(b)
                     None => ()
                   }
                   if reply.status < 200 || reply.status >= 300 {
-                    fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
+                    let msg = "shared list: status " + reply.status.to_string()
+                    let err = if reply.status >= 500 { effect::EffectError::IoError(msg) } else { effect::EffectError::Custom(msg) }
+                    fk(effect::Exit::Failed(err))
                     return
                   }
                   match base_codec::json_parse(bytes_to_str(reply.body)) {

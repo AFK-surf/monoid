@@ -68,7 +68,7 @@ test "p3(vault-pending-unicode): locked and unlocked pending lookup preserves ex
     Ok(done) => !done
     Err(_) => panic("backfill_pending_preparation failed")
   } {}
-  let rows = match db.all("SELECT id, by_owner, target FROM vault_pending_lookup WHERE ws='w' ORDER BY id", []) {
+  let rows = match db.all("SELECT id, owner_decides, decider FROM vault_pending_lookup WHERE ws='w' ORDER BY id", []) {
     Ok(rs) => rs
     Err(e) => panic(e.message)
   }
@@ -119,7 +119,7 @@ test "p3(vault-pending-index): cross-batch writes on both sides of cursor and tr
   } {}
   debug_assert(db.first("SELECT 1 FROM vault_pending_lookup WHERE ws='w' AND id='r258'", []).unwrap_or(None).is_none(), "r258 excluded")
   debug_assert(db.first("SELECT 1 FROM vault_pending_lookup WHERE ws='w' AND id='r256'", []).unwrap_or(None).is_none(), "r256 deleted")
-  let r259_target = match db.first("SELECT target FROM vault_pending_lookup WHERE ws='w' AND id='r259'", []) { Ok(Some(r)) => row_text(r, "target"); _ => "" }
+  let r259_target = match db.first("SELECT decider FROM vault_pending_lookup WHERE ws='w' AND id='r259'", []) { Ok(Some(r)) => row_text(r, "decider"); _ => "" }
   debug_assert(r259_target == "v1", "r259 target updated to v1")
 
   // Truthy vs falsy save classification on separate workspace w_save
@@ -141,10 +141,10 @@ test "p3(vault-pending-index): cross-batch writes on both sides of cursor and tr
     Ok(done) => !done
     Err(_) => panic("w_save backfill")
   } {}
-  let srows = match db.all("SELECT id, by_owner FROM vault_pending_lookup WHERE ws='w_save' ORDER BY id", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let srows = match db.all("SELECT id, owner_decides FROM vault_pending_lookup WHERE ws='w_save' ORDER BY id", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
   debug_assert(srows.length() == saves.length(), "all 9 save rows indexed")
   for i in 0..<saves.length() {
-    let got_owner = match srows[i].get("by_owner") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+    let got_owner = match srows[i].get("owner_decides") { Some(Num(n, _)) => n.to_int(); _ => -1 }
     debug_assert(got_owner == saves[i].2, "save truthiness mismatch for " + saves[i].0)
   }
   db.close()

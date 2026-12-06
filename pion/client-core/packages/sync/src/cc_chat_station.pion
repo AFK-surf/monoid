@@ -252,6 +252,15 @@ fn ClientCore::with_chat_station(
   if !offline && projects && role != "viewer" {
     out = present::cj_with(out, "projectsWritable", base_codec::json_bool(true))
   }
+  match base_codec::json_get(out, "thread") {
+    Some(base_codec::Json::Obj(_)) => {
+      out = present::cj_with(out, "publish", base_codec::json_obj([("may", base_codec::json_bool(role != "viewer"))]))
+      if base_codec::json_get(out, "unreadAbove").is_none() {
+        out = present::cj_with(out, "unreadAbove", base_codec::json_bool(false))
+      }
+    }
+    _ => ()
+  }
   if offline {
     out = present::cj_with(out, "offlineNote", base_codec::json_str(views::offline_note(link, name, lang)))
     if cj_string(link, "cause") == Some("updating") {
@@ -364,6 +373,181 @@ fn ClientCore::chat_again_in(self : ClientCore, ms : Double, now : Int64) -> Uni
     self.device_pages.cold_at = None
     self.chat_told_again()
   }, true, "chat:cache-cold")
+}
+
+/// `station/sync.ts:3188` `checkRestores`: verifies completed optimistic unarchive restores against
+/// `GET /chats?shared=1&session=<sess>[&thread=<th>]`, guarding confirmed rows or removing ghost rows.
+fn ClientCore::check_restores_for_row(self : ClientCore, st : String, row : RowTold) -> Unit {
+  let restores = self.local_outbox.restores_of(st)
+  if restores.length() == 0 {
+    return
+  }
+  for ov in restores {
+    let rid = match base_codec::json_parse(ov.raw_json) {
+      base_codec::JsonParseResult::Ok(cj) => match base_codec::json_get(cj, "restore") {
+        Some(rj) => j_str(rj, "id")
+        None => ""
+      }
+      base_codec::JsonParseResult::Err(_) => ""
+    }
+    if (rid.length() > 0 && row.id == rid) || rename_row_matches(ov, row) {
+      self.check_restores(st, change_id=Some(ov.op_id))
+    }
+  }
+}
+
+pub fn ClientCore::check_restores(
+  self : ClientCore,
+  st : String,
+  change_id : Option[Int] = None,
+  waiting_only : Bool = false,
+) -> Unit {
+  if !self.can_read_station(st) || !self.local_outbox.online {
+    return
+  }
+  let transport = match self.local_outbox.transport_for(st) {
+    Some(t) => t
+    None => return
+  }
+  let restores = self.local_outbox.restores_of(st)
+  for ov in restores {
+    match change_id {
+      Some(cid) => if ov.op_id != cid { continue }
+      None => ()
+    }
+    let vkey = st + "\u{01}" + ov.op_id.to_string()
+    if waiting_only && ov.restore_guard && self.restore_check_seqs.get(vkey).is_none() {
+      continue
+    }
+    let ver = self.restore_check_seqs.get(vkey).unwrap_or(0L) + 1L
+    self.restore_check_seqs.set(vkey, ver)
+    let sess = ov.resolved_session.unwrap_or(ov.chat_id)
+    let path = "/chats?shared=1&session=" + encode_uri_component(sess) + match ov.resolved_thread {
+      Some(th) if th > 0 => "&thread=" + th.to_string()
+      _ => ""
+    }
+    let req_fn = transport.request_k
+    let req_account_ep = self.account_epoch
+    let req_run_ep = self.run_epoch
+    let req_ws_gen = self.station_gen(st)
+    let req_st_ep = self.local_outbox.station_epoch(st)
+    let op_id = ov.op_id
+    let _ = self.rt.fork_quiet_named("check-restore:" + st + ":" + op_id.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      req_fn("GET", path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        if self.restore_check_seqs.get(vkey) != Some(ver) {
+          k(effect::Exit::Succeeded(()))
+          return
+        }
+        self.restore_check_seqs.remove(vkey)
+        if self.account_epoch != req_account_ep ||
+        self.run_epoch != req_run_ep ||
+        !self.can_read_station(st) ||
+        self.station_gen(st) != req_ws_gen ||
+        self.local_outbox.station_epoch(st) != req_st_ep {
+          k(effect::Exit::Succeeded(()))
+          return
+        }
+        match ex {
+          effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
+            let body_j = match base_codec::json_parse(bytes_to_str(reply.body)) {
+              base_codec::JsonParseResult::Ok(j) => j
+              base_codec::JsonParseResult::Err(_) => {
+                k(effect::Exit::Succeeded(()))
+                return
+              }
+            }
+            let rows_arr = match base_codec::json_get(body_j, "rows") {
+              Some(base_codec::Json::Arr(xs)) => xs
+              _ => {
+                k(effect::Exit::Succeeded(()))
+                return
+              }
+            }
+            let mut cur_ov : Option[ChangingOverlay] = None
+            for r in self.local_outbox.restores_of(st) {
+              if r.op_id == op_id {
+                cur_ov = Some(r)
+                break
+              }
+            }
+            let current = match cur_ov {
+              Some(c) => c
+              None => {
+                k(effect::Exit::Succeeded(()))
+                return
+              }
+            }
+            let row_id = match base_codec::json_parse(current.raw_json) {
+              base_codec::JsonParseResult::Ok(cj) => match base_codec::json_get(cj, "restore") {
+                Some(rj) => j_str(rj, "id")
+                None => ""
+              }
+              base_codec::JsonParseResult::Err(_) => ""
+            }
+            if row_id.length() == 0 {
+              k(effect::Exit::Succeeded(()))
+              return
+            }
+            let mut present_on_st = false
+            for rj in rows_arr {
+              if j_str(rj, "id") == row_id {
+                present_on_st = true
+                break
+              }
+            }
+            if present_on_st {
+              let listed = match current.resolved_thread {
+                Some(th) => match store::get_chat_by_thread(self.db, st, th) {
+                  sql::SqlResult::Ok(Some(_)) => true
+                  _ => false
+                }
+                None => views::chat_record_for_session(self.db, st, current.resolved_session.unwrap_or(row_id)).is_some()
+              }
+              if listed {
+                let _ = self.local_outbox.guard_restore(st, op_id)
+              }
+            } else {
+              match self.local_outbox.plan_restore_settled(st, op_id) {
+                Some((cur_ov, drop_ids, kept_ovs)) => {
+                  let tx_res = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                    match b.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(row_id)]) {
+                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                      sql::SqlResult::Ok(_) => ()
+                    }
+                    match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(row_id)]) {
+                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                      sql::SqlResult::Ok(_) => ()
+                    }
+                    for did in drop_ids {
+                      match b.run(sql_changing_delete(), params=[base_codec::json_str(st), base_codec::json_int(did)]) {
+                        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                        sql::SqlResult::Ok(_) => ()
+                      }
+                    }
+                    sql::SqlResult::Ok(())
+                  })
+                  match tx_res {
+                    sql::SqlResult::Ok(_) => {
+                      self.local_outbox.apply_restore_settled(st, cur_ov, kept_ovs)
+                      self.forget_drawn_chats(st, [row_id])
+                      self.rows_memo.begin_rows_told()
+                      self.rows_memo.row_told(st, row_id, None, None)
+                      self.outbox.tell(CoreEvent::ChatsChanged(st, [row_id]))
+                      self.refresh_chat_rows_and_fleet_for_station(st, false, [(st, row_id)])
+                    }
+                    sql::SqlResult::Err(_) => ()
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+  }
 }
 
 /// The chats shown told again: the runtime's (`take_device_touched`) and the core's own.

@@ -173,7 +173,7 @@ The overview is one for the station's own door and a member's (`overview_admin.p
 `profilesView` shape, which the core's `Overview` shape checks). Local model server discovery (`model_servers.pion`:
 Ollama, llama.cpp, LM Studio, Portato with 1 s probe timeouts and a 30 s cache refreshed off-actor by
 `releases_catalog.pion`, waking overview updates on change) feeds `overview.apiProviders`, alongside `ModelCatalog` ETag
-persistence and `If-None-Match` revalidation (`releases_catalog.pion`). A member's is of their workspace alone
+persistence, startup/refresh unpriced repricing, and `If-None-Match` revalidation (`model_catalog.pion`, `releases_catalog.pion`). A member's is of their workspace alone
 (`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the
 stations a share names, this one and those of their workspace, a home member's too), told to each member stream's
 device whenever it changes for them, and whole to a stream that comes back (`first_told`). Members' profile routes
@@ -630,8 +630,8 @@ MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
-killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (seven shards — `faults`, `moves`, `copies`,
-`live-peers` combining `live` with `peers.mjs` + `rig_tunnel.mjs`, `contracts` running `host_connects/tests` + `host_devices/tests/integration` + `host_mesh/integration` + `host_vault/tests` rebox, and `blackbox-0`/`blackbox-1` — apart from `station-host`'s build, unit tests, and CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
+killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (eight shards — `faults`, `moves`, `copies`,
+`live-peers` combining `live` with `peers.mjs` + `rig_tunnel.mjs`, `contracts` running `host_connects/tests` + `host_devices/tests/integration` + `host_mesh/integration` + `host_vault/tests` rebox, and `blackbox-0`/`blackbox-1`/`blackbox-2` — apart from `station-host`'s build, unit tests, and CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the
 launcher's mesh front, its endpoint taken up as bound at each hop, members and a peer answered over it; `cross-engine-front-stall.test.ts` a host whose sessions actor stands still (`STILLFAIL_TEST_SESSIONS_STALL_MS`) on the mesh all the same, the stall said, and gone with 0 within 3 s of handing back to Node once it goes on, or within 15 s of being handed back while it still stands still; `warm-runners-handover.test.ts`: Antigravity

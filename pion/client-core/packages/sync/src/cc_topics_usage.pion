@@ -540,55 +540,16 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
     let b = briefs[i]
     let addr = b.address
     let sname = if b.name.length() > 0 { b.name } else { addr }
-    let rate_doc = if !b.online {
-      base_codec::json_obj([("online", base_codec::json_bool(false)), ("supported", base_codec::json_bool(false)), ("items", base_codec::json_arr([]))])
-    } else {
-      match store::get_station_doc(self.db, addr, kind="rates") {
-        sql::SqlResult::Ok(Some(row)) => {
-          let doc = cctu_parse_or_null(row.json)
-          if present::cj_is_obj(doc) {
-            let with_on = if base_codec::json_get(doc, "online").is_some() { doc } else { present::cj_with(doc, "online", base_codec::json_bool(true)) }
-            if base_codec::json_get(with_on, "supported").is_some() { with_on } else { present::cj_with(with_on, "supported", base_codec::json_bool(true)) }
-          } else {
-            base_codec::Json::Null
-          }
-        }
-        _ => base_codec::Json::Null
-      }
-    }
+    let rate_doc = self.station_rates_value(addr)
     sources.push(present::RateSource::{
       address: addr,
       name: sname,
       value: rate_doc,
       named: fn(key : String) -> (Option[String], Option[String], Option[String]) {
-        let mut title_opt : Option[String] = None
-        let mut model_opt : Option[String] = None
-        let mut chat_opt : Option[String] = None
-        match rate_doc {
-          base_codec::Json::Obj(_) => {
-            for it in present::cj_arr(rate_doc, "items") {
-              if present::cj_string(it, "key") == Some(key) {
-                title_opt = present::cj_string(it, "title")
-                model_opt = present::cj_string(it, "model")
-                chat_opt = present::cj_string(it, "chat")
-                break
-              }
-            }
-          }
-          _ => ()
-        }
         match self.chat_of_job_row(addr, key) {
-          Some((cid, ctitle, _, _)) => {
-            if chat_opt.is_none() {
-              chat_opt = Some(cid)
-            }
-            if title_opt.is_none() {
-              title_opt = ctitle
-            }
-          }
-          None => ()
+          Some((cid, title, _, _)) => (title, None, Some(cid))
+          None => (None, None, None)
         }
-        (title_opt, model_opt, chat_opt)
       },
     })
   }

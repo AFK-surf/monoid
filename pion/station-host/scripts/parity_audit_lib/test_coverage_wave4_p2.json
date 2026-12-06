@@ -162,7 +162,20 @@
     {
       "ts_file": "station/test/presence-conflict.test.ts",
       "status": "ported_new",
-      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(presence-conflict): ReplacedTracker ignores handovers/held sockets, fires once on 3rd replace, and clears on steady"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(presence-conflict): PresenceClient backs off 1s -> 2s -> 60s conflict, keeps conflict until heartbeat holds, and switches origin immediately"}, {"file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion", "test": "parity(presence-conflict): SwitchOrigin disconnects active socket and clears 60s conflict backoff to immediate redial (next == now)"}],
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion",
+          "test": "parity(presence-conflict): ReplacedTracker ignores handovers/held sockets, fires once on 3rd replace, and clears on steady"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion",
+          "test": "parity(presence-conflict): PresenceClient backs off 1s -> 2s -> 60s conflict, keeps conflict until heartbeat holds, and switches origin immediately"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion",
+          "test": "parity(presence-conflict): SwitchOrigin disconnects active socket and clears 60s conflict backoff to immediate redial (next == now)"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "ReplacedTracker state machine, PresenceClient conflict backoff (1s/2s/60s) & pong heartbeat clear, and host_mesh Plane::handle_switch_origin active disconnect + 60s backoff clear to immediate redial (next == now) verified in station_cloud and host_mesh."
@@ -257,7 +270,7 @@
     },
     {
       "ts_file": "station/test/preview-redirect.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_main/src/preview_redirect_parity_test.pion",
@@ -270,13 +283,15 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-preview-redirect.test.ts",
           "test": "blackbox HTTP: preview proxy 302 Location keeps other authorities and rewrites same-service origins"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(preview-redirect): member preview filter_member_preview_resp_headers preserves other-authority redirects and rewrites all 24 same-service origins"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "end-to-end HTTP 302 proxy response header rewriting through the agents' /peer/<station>/<port>/ door (live /preview/:port/ member door covered in blackbox-http-preview-redirect.test.ts)"
-      ],
-      "notes": "All 7 other-authority and 24 same-service cases verified on host_main::rewrite_preview_location, plus live member-door GET /preview/:port/... 302 Location rewriting (7 other-authority and 12 same-service cases) in blackbox-http-preview-redirect.test.ts; peer door proxy 302 remains partial."
+      "missing_assertions": [],
+      "notes": "All 7 other-authority and 24 same-service redirect Location cases verified on both host_main::rewrite_preview_location (peer/preview proxy) and host_sessions::filter_member_preview_resp_headers (member /preview/:port/ door), plus live blackbox-http-preview-redirect.test.ts."
     },
     {
       "ts_file": "station/test/preview-route.test.ts",
@@ -464,18 +479,22 @@
     },
     {
       "ts_file": "station/test/projects-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(projects-bounded): production rename_project_batch_sql plan and 1050-noise + >500-page rename"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_policy_projects_parity_test.pion",
+          "test": "parity(projects-bounded): partial indexes threads_project & threads_tags, 500 lex-earlier noise projects, and 1001 exact count"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "500 lex-earlier noise projects + 1001 exact count assertion on workspaceProjectNames and threads_tags EXPLAIN QUERY PLAN"
+      "bugs_fixed": [
+        "host_sessions/src/peer_projects.pion: wired INDEXED BY threads_project into local_project_exists and workspace_project_names_db while preserving exact full json_each tag counting (t.tags IS NOT NULL, zero LIMIT 400 truncation)"
       ],
-      "notes": "Verified production rename_project_batch_sql EXPLAIN QUERY PLAN (including workspace EXISTS) and multi-batch >500-row rename across 1,050 noise rows (other-ws/archived/hidden/left)."
+      "missing_assertions": [],
+      "notes": "Verified threads_project and threads_tags partial index EQP, 500 lex-earlier other-workspace noise projects + 1,001 exact count in ws-a, >400 tagged threads (450 total) exact tag counts preserving oldest legacy-tag, archived/hidden exclusion, and rename pagination."
     },
     {
       "ts_file": "station/test/projects-classification.test.ts",

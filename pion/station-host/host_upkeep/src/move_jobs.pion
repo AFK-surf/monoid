@@ -42,6 +42,10 @@ fn load_jobs_log(data : String) -> station_replica::KeptLog {
           }
           _ => ()
         }
+        // Persist migrated jobs.log and remove legacy jobs.json (matching Node `move/jobs.ts`).
+        if save_jobs_log(data,log).is_ok() {
+          let _ = station_sys::unlink(move_jobs_legacy(data))
+        }
       }
       Err(_) => ()
     }

@@ -45,18 +45,20 @@ struct LinkCards {
   held : Map[String, CardSaid]
   order : Map[String, Array[String]]
   errors : Map[String, (protocol::CoreError, Int)]
+  in_flight : Map[String, (Int64, Int)]
   seqs : Map[String, Int64]
   mut next : Int64
 }
 
 fn LinkCards::new() -> LinkCards {
-  LinkCards::{ held: Map::new(), order: Map::new(), errors: Map::new(), seqs: Map::new(), next: 0L }
+  LinkCards::{ held: Map::new(), order: Map::new(), errors: Map::new(), in_flight: Map::new(), seqs: Map::new(), next: 0L }
 }
 
 fn LinkCards::clear(self : LinkCards) -> Unit {
   self.held.clear()
   self.order.clear()
   self.errors.clear()
+  self.in_flight.clear()
   self.seqs.clear()
 }
 
@@ -97,6 +99,11 @@ fn LinkCards::drop_stations(self : LinkCards, stations : Array[String]) -> Unit 
   for k in self.errors.keys() {
     if of_topic(k) {
       self.errors.remove(k)
+    }
+  }
+  for k in self.in_flight.keys() {
+    if of_topic(k) {
+      self.in_flight.remove(k)
     }
   }
   for k in self.seqs.keys() {
@@ -284,6 +291,33 @@ fn card_of(topic : protocol::Topic) -> Option[(String, String)] {
   None
 }
 
+fn ClientCore::card_in_flight_now(self : ClientCore, st : String, tkey : String) -> Bool {
+  match self.link_cards.in_flight.get(tkey) {
+    Some((_, g)) => g == self.station_gen(st)
+    None => false
+  }
+}
+
+fn ClientCore::card_error_now(self : ClientCore, st : String, tkey : String) -> Bool {
+  match self.link_cards.errors.get(tkey) {
+    Some((_, g)) => g == self.station_gen(st)
+    None => false
+  }
+}
+
+fn ClientCore::cards_station_back(self : ClientCore, st : String) -> Unit {
+  let needle = "\"station\":" + base_codec::json_stringify(base_codec::json_str(st))
+  for k in self.link_cards.errors.keys() {
+    if k.contains(needle) && k.contains("\"topic\":\"linkPreview\"") {
+      self.link_cards.errors.remove(k)
+    }
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "chatThings" && topic_text(t, "station") == st
+  })
+  self.device_touch("chatThings")
+}
+
 /// A card shown (`#cardShown`): what it is read again of its station; the answer kept, a refusal said where it is a
 /// file's (whose last answer goes, as a path may be gone) or nothing is kept; no answer, nothing.
 fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
@@ -299,7 +333,21 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.link_cards.next += 1L
   let seq = self.link_cards.next
   self.link_cards.seqs.set(key, seq)
-  let _ = self.station_get_k(st, path, "card", fn(got : StationGot) -> Unit {
+  self.link_cards.in_flight.set(key, (seq, self.station_gen(st)))
+  let clear_flight = fn() -> Unit {
+    match self.link_cards.in_flight.get(key) {
+      Some((s, _)) => if s == seq { self.link_cards.in_flight.remove(key) }
+      None => ()
+    }
+  }
+  let clear_unanswered = fn() -> Unit {
+    clear_flight()
+    if self.link_cards.seqs.get(key) == Some(seq) {
+      self.chat_page_reads.forget_card_key(key)
+    }
+  }
+  let sent = self.station_get_k(st, path, "card", fn(got : StationGot) -> Unit {
+    clear_flight()
     if self.link_cards.seqs.get(key) != Some(seq) {
       return
     }
@@ -315,6 +363,7 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
           self.link_cards.put(st, kept, said, gen)
         }
       } else if topic.name == "filePeek" || self.card_now(st, kept).is_none() {
+        self.chat_page_reads.forget_card_key(key)
         // (a path may no longer be there, or readable: what it said before must not hide what it says now)
         if topic.name == "filePeek" {
           self.link_cards.forget(st, kept)
@@ -323,10 +372,21 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
       } else {
         return
       }
-      StationGot::NotAnswered(_) => return
+      StationGot::NotAnswered(_) => {
+        self.chat_page_reads.forget_card_key(key)
+        return
+      }
     }
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
-  })
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      protocol::topic_key(t) == key || (topic.name == "linkPreview" && t.name == "chatThings" && topic_text(t, "station") == st)
+    })
+    if topic.name == "linkPreview" {
+      self.device_touch("chatThings")
+    }
+  }, on_drop=clear_unanswered, require_json=true)
+  if !sent {
+    clear_unanswered()
+  }
 }
 
 /// A `data:` URL's type and base64 (`dataUrl`); none of anything else (an address, a token already).

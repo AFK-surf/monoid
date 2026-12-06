@@ -447,6 +447,7 @@ pub fn ClientCore::chat_place_for(
             _ => None
           }
           self.cache_chat_place_lru(pk, loaded)
+          self.move_former_chat_place(station, ws, th, pk)
           match loaded {
             Some((seq, off)) => (Some(seq), off)
             None => (None, None)
@@ -490,10 +491,14 @@ fn ClientCore::set_chat_place_mem(
     None => None
   }
   let (cur_seq, cur_off) = self.chat_place_for(station, Some(thread))
+  let pk = station + "\u{01}" + thread.to_string()
+  match self.former_places_reading.get(pk) {
+    Some(changed) => changed[0] = true
+    None => ()
+  }
   if chat_place_equal(cur_seq, cur_off, seq_opt, eff_off) {
     return
   }
-  let pk = station + "\u{01}" + thread.to_string()
   let ws = self.chat_place_workspace(station)
   let dk = chat_place_pref_key(station, thread)
   match seq_opt {

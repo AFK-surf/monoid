@@ -205,10 +205,10 @@
     {
       "ts_file": "station/test/safe-mode-rig-fanout.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/join_and_rescue_test.pion", "test": "CloudStore::reload picks up newly joined workspace from apply_join_workspace_response"}, {"file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion", "test": "a rig waiting for its lock is told nothing and keeps aside a log its lock does not bind"}],
+      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/join_and_rescue_test.pion", "test": "CloudStore::reload picks up newly joined workspace from apply_join_workspace_response"}, {"file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion", "test": "a rig waiting for its lock is told nothing and keeps aside a log its lock does not bind"}, {"file": "pion/station-main/packages/station_cloud/src/domain_devices_screens_browser_test.pion", "test": "parity(safe-mode-rig-fanout): CloudStore::reload refreshes home and joinedLocks after home promotion and pending_asks requests new home lock"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Cloud.reload clearing joinedLocks after home promotion, applyState wrongHome guard, and RIG_SYNC_CONCURRENCY bounded fanout in followLock/followPersons"],
-      "notes": "Cloud reload and rig lock gating are partially covered; wrongHome and bounded rig fanout concurrency tests remain to be ported."
+      "missing_assertions": ["applyState wrongHome guard with full pinned workspace lock chain and RIG_SYNC_CONCURRENCY bounded fanout in followLock/followPersons"],
+      "notes": "CloudStore::reload home-promotion lock refresh and pending_asks verified; wrongHome full-lock test and RIG_SYNC_CONCURRENCY bounded rig fanout remain partial."
     },
     {
       "ts_file": "station/test/sandbox-name-builder.test.ts",
@@ -245,10 +245,10 @@
     {
       "ts_file": "station/test/screen-pace.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen pacing stops at two frames until the first acknowledgement or its fail-open deadline"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen acknowledgements credit viewer wait and never count a duplicate delivery"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen latency reports a median and omits foreign clock timestamps"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sizing waits for sustained traffic and preserves original quality"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sharpening waits for actual quality recovery and observes a cooldown"}, {"file": "pion/station-host/host_connects/src/screen_link_stats_test.pion", "test": "screen startup rate uses the actual selected path and honors the user's cap"}, {"file": "pion/station-host/host_connects/src/screen_link_stats_test.pion", "test": "screen loss uses sent packet deltas before and after a change of path"}],
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen pacing stops at two frames until the first acknowledgement or its fail-open deadline"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen acknowledgements credit viewer wait and never count a duplicate delivery"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen latency reports a median and omits foreign clock timestamps"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sizing waits for sustained traffic and preserves original quality"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sharpening waits for actual quality recovery and observes a cooldown"}, {"file": "pion/station-host/host_connects/src/screen_link_stats_test.pion", "test": "screen startup rate uses the actual selected path and honors the user's cap"}, {"file": "pion/station-host/host_connects/src/screen_link_stats_test.pion", "test": "screen loss uses sent packet deltas before and after a change of path"}, {"file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion", "test": "parity(screen-pace): far link carries as many frames as near link, backlogged is pure, and severe queue pauses/resumes"}, {"file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion", "test": "parity(screen-pace): bottleneck congestion ramp-down, recovery ramp-up, viewerWaitMs cap, and duplicate/keyframe storm dedup"}, {"file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion", "test": "parity(screen-pace): START_UP/UP/UP_FAST steps, idle late-ACK immunity, KEY_QUEUE_MS credit, FPS cap, viewerWaitMs cap, and metro/still-scroll sims"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Node's exact LoopStall hints and full congestion ramp matrix"],
-      "notes": "Production tests cover acknowledgement pacing, fail-open deadlines, latency, delayed resize and sharpening. The real member wire checks loss reports on both direct and launcher mesh paths."
+      "missing_assertions": ["Node LoopStall event-loop stall exclusion hints (screen-pace.test.ts:429,457; Pion runs per-view OS threads without a shared JS event loop)"],
+      "notes": "Full ScreenPacer/ScreenSizer/ScreenSharpener/ScreenLatency pure-algorithm matrix verified across screen_pace_test.pion, screen_link_stats_test.pion, and domain_devices_screens_browser_test.pion; kept partial solely for Node JS event-loop LoopStall hints."
     },
     {
       "ts_file": "station/test/screen-service.test.ts",
@@ -268,11 +268,11 @@
     },
     {
       "ts_file": "station/test/seen-devices.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_mesh/src/member_lock_parts_test.pion", "test": "SeenDevices records devices, absorbs endpoint-only rows, filters by role and workspace, and persists"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_mesh/src/member_lock_parts_test.pion", "test": "SeenDevices records devices, absorbs endpoint-only rows, filters by role and workspace, and persists"}, {"file": "pion/station-host/host_mesh/src/domain_devices_screens_browser_part1_test.pion", "test": "parity(seen-devices): 50 devices deferred-flushed and reloaded identically after restart"}, {"file": "pion/station-host/host_mesh/src/domain_devices_screens_browser_part1_test.pion", "test": "parity(seen-devices): legacy 803-row file merges to 83 on disk, endpoint rotation preserves base/timestamps/member/role"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Rewriting legacy multi-endpoint disk file into merged single-row format and verifying timestamps/fields/member/role mapping after endpoint rotation (seen-devices.test.ts:30-65)"],
-      "notes": "Core SeenDevices recording, base-key dedup, filtering, and persistence are covered; legacy file rewrite and post-rotation field/timestamp checks remain."
+      "missing_assertions": [],
+      "notes": "All seen-devices.test.ts assertions (50-device deferred flush + restart reload, 803-row legacy file merge & disk rewrite to 83 rows, real Ed25519 endpoint rotation preserving first_seen/email/role, no-proof base retention, endpoint-to-base absorption, and legacy no-base rows) verified in host_mesh."
     },
     {
       "ts_file": "station/test/selection-intent.test.ts",
@@ -292,19 +292,38 @@
     },
     {
       "ts_file": "station/test/sending-flush.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Directory filesystem flushOnce flushing a target file in the directory"],
-      "notes": "Filesystem directory flushOnce (sync -f <dir> / sync) parity test is not yet ported."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part1_test.pion", "test": "parity(sending-flush): flush_once flushes directory filesystem and writes flushed marker"}],
+      "bugs_fixed": ["Wired production flush_once (native upkeep_sync_fs syncfs/sync + atomic flushed marker) into host_upkeep/src/handover_files.pion place_carried"],
+      "missing_assertions": [],
+      "notes": "Verified flush_once runs native OS filesystem sync (syncfs on Linux, sync on macOS, no PATH dependency) and atomically writes+fsyncs the flushed marker, wired into place_carried."
     },
     {
       "ts_file": "station/test/sending-pack.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["500-file zstd pack transfer, concurrent truncation/rewrite abort, partial pack resume, 40 MiB chunked transfer, and legacy station fallback"],
-      "notes": "Pion handover streams files individually rather than zstd packs (host_sessions AGENTS.md)."
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+          "test": "parity(sending-pack): 500 small files go in 1 zstd pack (<30% wire bytes), byte-for-byte, zero .tmp"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+          "test": "parity(sending-pack): non-strict aborts truncated/rewritten/gone files mid-pack and keeps neighbors; strict fails with WENT/CHANGED"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+          "test": "parity(sending-pack): partial pack disconnect retries only what peer still lacks; legacy peer falls back to per-file put"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+          "test": "parity(sending-pack): 40 MiB file streams in bounded pieces, compresses <60%, arrives byte-for-byte"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/{handover_pack,handover_in,handover_out}.pion: implemented streaming SFP1 zstd pack transfer (256 KiB chunks via zstd.stream/open/push/close), pack:\"zstd\" negotiation in handover.begin/lacking, non-strict mid-pack truncation/rewrite/deletion abort + strict WENT/CHANGED checks, partial-pack resume, and legacy per-file fallback"
+      ],
+      "missing_assertions": [],
+      "notes": "Promoted from deferred_gap to ported_new: full production SFP1 zstd pack path wired in HandIns/handover_out and verified across all 5 sending-pack.test.ts scenarios."
     },
     {
       "ts_file": "station/test/served-programs.test.ts",
@@ -428,11 +447,11 @@
     },
     {
       "ts_file": "station/test/skills-list.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_composer_skills_frontmatter_discovery_and_invocations"}, {"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_r1_skills_unicode_ws_frontmatter_and_runtime_homes"}, {"file": "pion/station-host/tests/e2e/blackbox-http-skills-list.test.ts", "test": "blackbox HTTP: GET /skills and GET /sessions/:key/skills list runtime, plugin, workspace, and session-local skills"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_composer_skills_frontmatter_discovery_and_invocations"}, {"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_r1_skills_unicode_ws_frontmatter_and_runtime_homes"}, {"file": "pion/station-host/tests/e2e/blackbox-http-skills-list.test.ts", "test": "blackbox HTTP: GET /skills and GET /sessions/:key/skills list runtime, plugin, workspace, and session-local skills"}, {"file": "pion/station-main/packages/station_sessions/src/domain_move_drive_replica_part1_test.pion", "test": "parity(skills-list): collect_skills switches cleanly across agy, claude, copilot, cursor, and pi with exact priority"}, {"file": "pion/station-host/host_sessions/src/domain_move_drive_replica_part1_test.pion", "test": "parity(skills-list): every built-in station skill has valid YAML frontmatter without unquoted ': ' ambiguities"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Remaining 4-runtime switching integration (codex/copilot/cursor/pi) and built-in station skill YAML frontmatter audit across repo"],
-      "notes": "Frontmatter parsing, Unicode slash invocation extraction, format_skill_invocations, to_listed_skills, agy/copilot runtime homes, and live GET /skills + GET /sessions/:key/skills (agy builtins/plugins/frontmatter flags, claude switch, workspace/project/session priority, 404) are covered; remaining 4 runtimes and repo-wide YAML audit remain partial."
+      "missing_assertions": [],
+      "notes": "Full 5-runtime collect_skills switching (agy/claude/copilot/cursor/pi), priority ordering, to_listed_skills, and repo-wide built-in station skill YAML frontmatter audit verified."
     },
     {
       "ts_file": "station/test/spawn-emfile.test.ts",

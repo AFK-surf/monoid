@@ -64,6 +64,17 @@ fn clear_runtime_kept_tokens(sess : RuntimeSession, topic : protocol::Topic) -> 
   }
 }
 
+fn flush_unseen_runtime_topics(sess : RuntimeSession) -> Unit {
+  if !sess.core.attend_shown() { return }
+  let names : Array[String] = []
+  for sub in sess.runtime_subs {
+    if sub.unseen_change && !names.contains(sub.topic.name) {
+      names.push(sub.topic.name)
+    }
+  }
+  for name in names { emit_topic_refresh(sess, name) }
+}
+
 fn emit_topic_refresh(
   sess : RuntimeSession,
   topic_name : String,
@@ -71,10 +82,20 @@ fn emit_topic_refresh(
   header_only : Bool = false,
   touched_threads : Option[Map[String, Bool]] = None,
   touched_sessions : Option[Map[String, Bool]] = None,
+  focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
+  unresolved_chat_ids : Option[Map[Int64, Bool]] = None,
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
 ) -> Unit {
   let include = fn(topic : protocol::Topic) -> Bool {
-    if !only(topic) { return false }
+    if !only(topic) {
+      return false
+    }
+    match focus_targets {
+      Some(targets) => if topic_name == "chat" && !sess.core.chat_topic_matches_focus_targets(topic, targets) {
+        return false
+      }
+      None => ()
+    }
     match touched_sessions {
       None => true
       Some(owners) => {
@@ -108,12 +129,23 @@ fn emit_topic_refresh(
                 continue
               }
             }
-            _ => ()
+            _ => match unresolved_chat_ids {
+              Some(umap) => if umap.get(sub.id).is_none() { continue }
+              None => ()
+            }
           }
         }
         None => ()
       }
     }
+    if !sess.core.attend_shown() && sub.last_val.is_some() && !protocol::topic_sends_unseen(topic_name) {
+      let (ag, vg) = runtime_gens(sess, sub.topic)
+      if sub.auth_gen == ag && sub.vault_gen == vg {
+        sub.unseen_change = true
+        continue
+      }
+    }
+    sub.unseen_change = false
     match evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only) {
       // (a refusal said once as it comes, the value let go of so the next is said whole: `routing.ts`' `err`, an
       // account signed out among them)

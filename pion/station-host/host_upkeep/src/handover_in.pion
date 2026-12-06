@@ -476,7 +476,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   Ok(base_codec::json_obj([
     ("ok",base_codec::json_bool(true)),("free",free),("total",total),("git",base_codec::json_bool(false)),("usage",base_codec::json_bool(true)),
     ("rows",base_codec::json_str("batched")),("projects",base_codec::json_bool(true)),("deferredFiles",base_codec::json_bool(true)),("letterDeliveries",base_codec::json_bool(true)),
-    ("shownChats",base_codec::json_bool(true)),
+    ("shownChats",base_codec::json_bool(true)),("pack",base_codec::json_str(PACK_ENCODING)),
   ]))
 }
 
@@ -488,7 +488,7 @@ fn HandIns::lacking(self : HandIns, w : World, id : String, request : base_codec
     if !valid_hash(h) { return Err(why_in(self.lang,"badRequest",[("detail","too many hashes")])) }
     if !fs_exists(w,in_files(self.data,id) + "/" + h) { lacking.push(base_codec::json_str(h)) }
   }
-  Ok(base_codec::json_obj([("lacking",base_codec::json_arr(lacking))]))
+  Ok(base_codec::json_obj([("lacking",base_codec::json_arr(lacking)),("pack",base_codec::json_str(PACK_ENCODING))]))
 }
 
 // What a file whose bytes are not its name is refused with (sending.ts `receiveFile`): its sender leaves it for its
@@ -498,6 +498,9 @@ let CHANGED_THERE : String = "changed: its bytes are not what its name says"
 // them into as they came, hashed as they were written, put in place by a rename or removed; never a file in place
 // that is not whole. The mesh not keeping them (this station's disk failing what came) is said as it is.
 fn HandIns::put(self : HandIns, id : String, request : base_codec::Json, raw : Option[String], spool : Option[host_mesh::Spooled]) -> Result[base_codec::Json,String] {
+  if jstr(request,"pack") == PACK_ENCODING {
+    return receive_pack_put(in_files(self.data,id),request,raw,spool)
+  }
   let name = jstr(request,"name")
   if !valid_hash(name) || jstr(request,"pack") != "" || (raw.is_none() && spool.is_none()) { return Err(why_in(self.lang,"badRequest",[("detail","not a file's hash")])) }
   let to = in_files(self.data,id) + "/" + name

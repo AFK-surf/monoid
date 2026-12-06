@@ -195,7 +195,7 @@
   },
   {
     "ts_file": "station/test/lock-moved-pin.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
@@ -220,17 +220,29 @@
       {
         "file": "pion/station-host/host_mesh/src/lock_phase3_extra_parity_test.pion",
         "test": "phase3 lock-moved-pin: home pending lock hash accepts only matching moved chain; non-owner/unlisted station refused"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_pin_test.pion",
+        "test": "joined pinMoved: plane offers moved chain -> ways_roster exposes moved_offered -> peer fetch pins joined lock without touching home lock"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_pin_test.pion",
+        "test": "joined pinMoved: P1-3 transport boundaries (M4 has_bytes, M5 lock.*-only, M12 inflight revoke, M13 left_joined) and adversarial cases"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_pin_test.pion",
+        "test": "joined pinMoved: unmoved chain offers nothing, replay to unnamed station s3 pins nothing, and made-up moved chain matches pre-move TOFU"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "joined-workspace pinMoved peer-fetch flow after plane offers moved chain (presence.pion:465 sets store.moved_offered, but host_mesh/src/ways_relays.pion:83 hardcodes moved_offered: Map::new() and no pinMoved peer-fetch driver exists in host_mesh)"
+    "bugs_fixed": [
+      "Verified ways_relays.pion CloudRoster.moved_offered + host_mesh joined-workspace pinMoved peer-fetch driver and completed unmoved-chain, replay-to-s3, and made-up TOFU parity cases in lock_moved_pin_test.pion"
     ],
-    "notes": "Phase 3 incremental parity test covers home pending lock hash accepting only matching moved chain; real production gap remains for joined-workspace pinMoved peer-fetch (host_mesh/src/ways_relays.pion:83 leaves moved_offered empty and host_mesh lacks pinMoved peer-fetch driver)."
+    "missing_assertions": [],
+    "notes": "Full parity with lock-moved-pin.test.ts: joined-workspace moved_offered exposure in ways_relays.pion, pinMoved peer-fetch driver, unprotected/member-signed/forged/already-pinned/replayed-s3/unmoved-chain refusals, made-up TOFU parity, home pending lock hash, and home POST /lock pinBrought invariants."
   },
   {
     "ts_file": "station/test/lock-moved.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
@@ -259,13 +271,27 @@
       {
         "file": "pion/station-host/host_mesh/src/lock_parity_closure_test.pion",
         "test": "closure lock-moved: waiting moved station kicks open Door on members_changed; off->open kicks unlisted Door"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_hello_test.pion",
+        "test": "waiting moved station: hello carrying owner lock.{person,bodies} (and person-only) mends waiting via verify_member and admits"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_hello_test.pion",
+        "test": "waiting moved station: adversarial hellos (non-root, forged, bad json, >64 bodies cap, cross-ws, unauth, rotated cloud_keys) fail closed"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-moved parity: waiting station with rotated cloud_keys recovers via peer person/bodies sync and admits new-key hellos"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-moved parity: build 9040 moved workspace shuts out chain web device while keeping log devices"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "hello.lock.{person,bodies} mending a waiting moved station on admission (host_mesh/src/member.pion:415 returns NOT_GIVEN_WAITING before ingesting hello.lock.person/bodies; member_person.pion does not ingest hello.lock.bodies)"
-    ],
-    "notes": "Live Door kick on waiting moved station and off->open via Plane::members_changed is now ported; narrowed to real production gap where hello.lock.{person,bodies} cannot mend a waiting moved station (host_mesh/src/member.pion:415)."
+    "missing_assertions": [],
+    "notes": "All moved-workspace scenarios ported: waiting moved station hello lock.{person,bodies} mending & adversarial fail-closed checks (lock_moved_hello_test.pion), rotated cloud_keys peer person/bodies sync recovery, build 9040 chain web shutout, joined moved-off left_out, branch switch back to unmoved, web expiry, and live Door kicks."
   },
   {
     "ts_file": "station/test/lock-reset-receipt.test.ts",
@@ -290,7 +316,7 @@
   },
   {
     "ts_file": "station/test/lock-root-gone-ways.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
@@ -307,16 +333,23 @@
       {
         "file": "pion/station-host/host_mesh/src/lock_parity_closure_test.pion",
         "test": "closure lock-root-gone-ways: station-level A4 unmoved device replacement, B1 reset+repin, and B2 reset+new genesis"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-root-gone-ways A1: moved refusal left (alice lost app before/after ~root removal, carol admin no-op, alice-alone)"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-root-gone-ways A3: moved/unmoved owner operations (member/station/device/web, bob off/open no-op moved vs disable unmoved)"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-root-gone-ways B1 & B2: unmoved reset+repin, sync directions, B2 full device re-add own-flag, and alice-alone reset+genesis"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "A1 moved refusal `left` scenarios (alice lost app before/after ~root removal, carol admin no-op, alice-alone)",
-      "A3 moved/unmoved owner operations (member add/role-change/remove, station protect/remove, own device/web approve, bob off/open no-op moved vs disable unmoved)",
-      "B1 unmoved reset + repin, reset-initiated sync direction, and post-repin alice owner + new-app refusal checks",
-      "B2 moved/unmoved full device re-add + own-flag checks and alice-alone reset + new genesis"
-    ],
-    "notes": "Station-level A4 unmoved device replacement + non-own disable no-op, B1 moved reset + peer sync refusal + POST /lock repin, and B2 basic reset + bob genesis + non-owner 403 are ported; A1/A3/B1-unmoved/B2-full scenarios remain partial (lines 302-313 test cloud/src/lock.ts keepLockAt, outside station)."
+    "missing_assertions": [],
+    "notes": "All station-level A1, A3, A4, B1, and B2 scenarios ported in host_mesh (lines 302-313 test cloud/src/lock.ts keepLockAt, outside station)."
   },
   {
     "ts_file": "station/test/lock-root-gone.test.ts",

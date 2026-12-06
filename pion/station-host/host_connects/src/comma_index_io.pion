@@ -59,6 +59,20 @@ struct IndexFollow {
   mut held_through : Int64
   mut step : IndexStep
   mut seen : Int
+  mut last_refusal : String
+}
+
+fn index_safe_refusal_reason(raw : String) -> String {
+  if raw == "invalid_page" ||
+  raw == "page_too_large" ||
+  raw == "too_many_rows" ||
+  raw == "too_many_tasks" ||
+  raw == "not_this_group" ||
+  raw == "station_connection_changed" {
+    raw
+  } else {
+    "no answer or unrecognized refusal"
+  }
 }
 
 fn index_retry_delay(tries : Int) -> Int64 {
@@ -131,7 +145,7 @@ fn index_follow_all(bridge : CommaBridge, ws : String, connect : String, now : I
     let ver = bridge.index_ver.load()
     match got.recv_timeout(wait_ms) {
       Ok(Some(token)) => {
-        let f = IndexFollow::{ method: method, token: token, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::Ended, seen: ver }
+        let f = IndexFollow::{ method: method, token: token, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::Ended, seen: ver, last_refusal: "" }
         match index_ask(bridge, ws, f, connect, INDEX_PROBE, wait_ms=wait_ms) {
           Ok(p) if p != "" => { f.page = p; f.step = IndexStep::SendAt(now) }
           Ok(_) => f.step = IndexStep::Idle
@@ -142,7 +156,7 @@ fn index_follow_all(bridge : CommaBridge, ws : String, connect : String, now : I
       }
       Ok(None) => continue
       Err(_) => {
-        out.push(IndexFollow::{ method: method, token: 0L, pending_follow: Some((got, cancelled)), pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_PROBE), seen: ver })
+        out.push(IndexFollow::{ method: method, token: 0L, pending_follow: Some((got, cancelled)), pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_PROBE), seen: ver, last_refusal: "" })
       }
     }
   }
@@ -154,8 +168,18 @@ fn index_unfollow_all(bridge : CommaBridge, ws : String, follows : Array[IndexFo
   follows.clear()
 }
 
-// What is due of each index now; false when the socket failed.
-fn index_tick(ws_fd : Int64, bridge : CommaBridge, ws : String, connect : String, follows : Array[IndexFollow], now : Int64, next_req_id : Int, wait_ms : Int64 = INDEX_ASK_WAIT_MS) -> (Int, Bool) {
+// What is due of each index now; false when the socket failed or left workspace scope.
+fn index_tick(
+  ws_fd : Int64,
+  bridge : CommaBridge,
+  ws : String,
+  connect : String,
+  follows : Array[IndexFollow],
+  now : Int64,
+  next_req_id : Int,
+  wait_ms : Int64 = INDEX_ASK_WAIT_MS,
+  in_scope : () -> Bool = fn() -> Bool { true },
+) -> (Int, Bool) {
   let mut nid = next_req_id
   let ver = bridge.index_ver.load()
   for f in follows {
@@ -212,6 +236,11 @@ fn index_tick(ws_fd : Int64, bridge : CommaBridge, ws : String, connect : String
     }
     match f.step {
       SendAt(at) if now >= at => {
+        if !in_scope() {
+          index_release_follow(bridge, ws, f)
+          f.step = IndexStep::Ended
+          return (nid, false)
+        }
         let rid = "st-" + nid.to_string()
         nid = nid + 1
         let params = match base_codec::json_parse(f.page) { Ok(j) => j; Err(_) => { f.step = IndexStep::Ended; continue } }
@@ -234,7 +263,13 @@ fn index_answered(bridge : CommaBridge, ws : String, connect : String, follows :
       Asked(r, _) if r == rid => {
         if mtype == "error" {
           // (`rate_limited`: the same page a second later; any other refusal ends it until the next connection)
-          f.step = if j_str(msg, "error") == "rate_limited" { IndexStep::SendAt(now + INDEX_RATE_LIMITED_MS) } else { IndexStep::Ended }
+          let raw_err = j_str(msg, "error")
+          if raw_err == "rate_limited" {
+            f.step = IndexStep::SendAt(now + INDEX_RATE_LIMITED_MS)
+          } else {
+            f.last_refusal = index_safe_refusal_reason(raw_err)
+            f.step = IndexStep::Ended
+          }
           return true
         }
         let result = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_null())

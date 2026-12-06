@@ -1,0 +1,84 @@
+// Regression tests for comma_index_io.pion pre-send workspace scope recheck.
+
+test "comma-workspace-inflight: index_tick drops page and releases follow when workspace leaves scope while waiting for keeper" {
+  let page = "{\"epoch\":\"ep1\",\"reset\":true,\"since\":0,\"through\":1,\"rows\":[]}"
+
+  // 1. SettleUntil path: keeper returns a page, then in_scope() is false right before ws_send_json.
+  let bridge1 = CommaBridge::new()
+  let reply1 : Channel[Result[String, String]] = Channel::new(1)
+  let _ = reply1.send(Ok(page))
+  let follows1 = [
+    IndexFollow::{
+      method: "stats.index",
+      token: 7L,
+      pending_follow: None,
+      pending_next: Some((INDEX_NEXT_OR_PROBE, reply1)),
+      page: "",
+      held_epoch: None,
+      held_through: 0L,
+      step: IndexStep::SettleUntil(1000L),
+      seen: 0,
+      last_refusal: "",
+    },
+  ]
+  let (nid1, ok1) = index_tick(
+    -1L,
+    bridge1,
+    "ws-old",
+    "cm",
+    follows1,
+    2000L,
+    10,
+    wait_ms=5L,
+    in_scope=fn() -> Bool { false },
+  )
+  debug_assert(!ok1, "index_tick must return false when scope changed before send")
+  debug_assert(nid1 == 10, "must not allocate request id or write to socket when out of scope")
+  debug_assert(follows1[0].step is Ended, "follow step must transition to Ended")
+  debug_assert(follows1[0].token == 0L, "follow token must be cleared after release")
+  match bridge1.index_in.try_recv() {
+    Ok(Some(Gone(ws, method, tok))) => {
+      debug_assert(ws == "ws-old" && method == "stats.index" && tok == 7L, "Gone must release exact reader token")
+    }
+    _ => panic("expected Gone sent to keeper on out-of-scope drop")
+  }
+
+  // 2. RetryAt path: keeper returns a page on retry, then in_scope() is false right before ws_send_json.
+  let bridge2 = CommaBridge::new()
+  let reply2 : Channel[Result[String, String]] = Channel::new(1)
+  let _ = reply2.send(Ok(page))
+  let follows2 = [
+    IndexFollow::{
+      method: "task.index",
+      token: 9L,
+      pending_follow: None,
+      pending_next: Some((INDEX_PROBE, reply2)),
+      page: "",
+      held_epoch: None,
+      held_through: 0L,
+      step: IndexStep::RetryAt(1000L, 1, INDEX_PROBE),
+      seen: 0,
+      last_refusal: "",
+    },
+  ]
+  let (nid2, ok2) = index_tick(
+    -1L,
+    bridge2,
+    "ws-old",
+    "cm",
+    follows2,
+    2000L,
+    20,
+    wait_ms=5L,
+    in_scope=fn() -> Bool { false },
+  )
+  debug_assert(!ok2, "RetryAt path must also drop out-of-scope page before send")
+  debug_assert(nid2 == 20, "RetryAt path must not allocate request id when out of scope")
+  debug_assert(follows2[0].step is Ended, "RetryAt follow step must transition to Ended")
+  match bridge2.index_in.try_recv() {
+    Ok(Some(Gone(ws, method, tok))) => {
+      debug_assert(ws == "ws-old" && method == "task.index" && tok == 9L, "Gone must release exact RetryAt token")
+    }
+    _ => panic("expected Gone sent to keeper on RetryAt out-of-scope drop")
+  }
+}

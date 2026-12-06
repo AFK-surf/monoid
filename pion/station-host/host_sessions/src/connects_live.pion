@@ -450,7 +450,7 @@ fn run_connect_api_job(w : World, job : ConnectApiJob) -> Unit {
     let res = match job.hub {
       Some(plane) => hub_connect_api(job,plane,pjson)
       None if job.is_slack => host_connects::slack_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
-      None => host_connects::feishu_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
+      None => host_connects::feishu_api_call_or_save(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson)
     }
     match res {
       Ok(resp) => {

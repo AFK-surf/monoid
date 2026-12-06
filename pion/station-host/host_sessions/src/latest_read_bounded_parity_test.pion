@@ -147,4 +147,36 @@ test "parity(latest-read-bounded): rowid end-seek EXPLAIN QUERY PLAN and multi-v
     debug_assert(lrb_last_read(db_c, (chats + 1).to_int64()) is None, "matrix miss")
     db_c.close()
   }
+
+  // Bounded SQLite VM-step invariance across 50 vs 500 unrelated chats (proves O(1) seek, never full scan).
+  let steps : Array[Int] = []
+  for other_chats in [50, 500] {
+    let db_b = lrm_open_mem()
+    let _ = db_b.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for th in 1..<(other_chats + 1) {
+        let _ = t.run(
+          "INSERT INTO reads(viewer,thread,n,at) VALUES('v0',?1,?1,?1)",
+          [sql_db::int64_to_json(th.to_int64())],
+        )?
+      }
+      let _ = t.run("INSERT INTO reads(viewer,thread,n,at) VALUES('v0',999999,77,77)", [])?
+      Ok(())
+    })
+    let _ = db_b.exec("ANALYZE")
+    let mut vm_total = 0
+    let mut rows_total = 0
+    db_b.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], rows : Int, vm_steps : Int) -> Unit {
+      vm_total += vm_steps
+      rows_total += rows
+    }))
+    debug_assert(lrb_last_read(db_b, 999999L) == Some(77L), "target chat hit")
+    db_b.set_query_observer(None)
+    debug_assert(rows_total <= 3, "bounded row visits <= 3, got " + rows_total.to_string())
+    steps.push(vm_total)
+    db_b.close()
+  }
+  debug_assert(
+    steps[1] <= steps[0] + 30,
+    "LAST_READ_N_SQL VM steps must stay O(1) across 50 vs 500 unrelated chats: " + steps[0].to_string() + " vs " + steps[1].to_string(),
+  )
 }

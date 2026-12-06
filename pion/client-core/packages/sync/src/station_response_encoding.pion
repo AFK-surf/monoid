@@ -249,6 +249,8 @@ fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell
           if run.encoding.length() == 0 {
             piece(bytes)
           } else if run.queued + bytes.length() <= STATION_DECODE_MOST {
+            // Advance the idle clock even when the decoder must hold the body until EOF.
+            if bytes.length() > 0 { piece(Bytes::new(0)) }
             run.queued += bytes.length()
             let _ = run.inbox.try_offer(EncodedPiece::Chunk(bytes))
           } else {

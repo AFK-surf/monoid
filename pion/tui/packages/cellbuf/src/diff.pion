@@ -1,0 +1,142 @@
+fn move_to(out : StringBuilder, cols : Int, i : Int, origin : Int) -> Unit {
+  out.write_string("\x1b[")
+  out.write_string((i / cols + 1 + origin).to_string())
+  out.write_string(";")
+  out.write_string((i % cols + 1).to_string())
+  out.write_string("H")
+}
+
+fn color(out : StringBuilder, rgb : Int, bg : Bool, colors : Int) -> Unit {
+  if rgb < 0 {
+    return
+  }
+  let r = rgb >> 16
+  let g = (rgb >> 8) & 255
+  let b = rgb & 255
+  let channel = if bg { ";48" } else { ";38" }
+  if colors >= 3 {
+    out.write_string(channel + ";2;" + r.to_string() + ";" + g.to_string() + ";" + b.to_string())
+  } else if colors == 2 {
+    let index = 16 + (r * 5 + 127) / 255 * 36 + (g * 5 + 127) / 255 * 6 + (b * 5 + 127) / 255
+    out.write_string(channel + ";5;" + index.to_string())
+  } else {
+    let base = if bg { 40 } else { 30 }
+    let index = (if r >= 128 { 1 } else { 0 }) + (if g >= 128 { 2 } else { 0 }) + (if b >= 128 { 4 } else { 0 })
+    let bright = if r >= 192 || g >= 192 || b >= 192 { 60 } else { 0 }
+    out.write_string(";" + (base + bright + index).to_string())
+  }
+}
+
+fn sgr(out : StringBuilder, fg : Int, bg : Int, attrs : Int, colors : Int) -> Unit {
+  out.write_string("\x1b[0")
+  if (attrs & 1) != 0 { out.write_string(";1") }
+  if (attrs & 2) != 0 { out.write_string(";2") }
+  if (attrs & 4) != 0 { out.write_string(";3") }
+  if (attrs & 8) != 0 { out.write_string(";4") }
+  if (attrs & 16) != 0 { out.write_string(";7") }
+  color(out, fg, false, colors)
+  color(out, bg, true, colors)
+  out.write_string("m")
+}
+
+/// Emit a frame and swap the grids. An identical frame returns the shared empty string.
+pub fn ScreenBuf::diff(self : ScreenBuf, sync : Bool, colors : Int, row_offset? : Int) -> String {
+  let origin = row_offset.unwrap_or(0)
+  let prev = self.prev
+  let next = self.next
+  let size = self.cols * self.rows
+  let mut i = 0
+  if !self.fresh {
+    while i < size && prev.same(next, i) {
+      i = i + 1
+    }
+  }
+  if i == size {
+    return ""
+  }
+  let first = i
+  let out = StringBuilder::new()
+  if sync { out.write_string("\x1b[?2026h") }
+  if self.fresh {
+    out.write_string(if row_offset is Some(_) { "\x1b[0m" } else { "\x1b[0m\x1b[2J" })
+    self.fresh = false
+  }
+  let mut cursor = -1
+  let mut fg = -1
+  let mut bg = -1
+  let mut attrs = 0
+  let mut link = 0
+  while i < size {
+    if prev.same(next, i) || next.widths[i] == 0 {
+      i = i + 1
+      continue
+    }
+    if cursor != i {
+      move_to(out, self.cols, i, origin)
+    }
+    if next.links[i] != link {
+      link = next.links[i]
+      if link == 0 {
+        out.write_string("\x1b]8;;\x1b\\")
+      } else {
+        out.write_string("\x1b]8;id=" + link.to_string() + ";" + self.urls[link] + "\x1b\\")
+      }
+    }
+    if next.fg[i] != fg || next.bg[i] != bg || next.attrs[i] != attrs {
+      fg = next.fg[i]
+      bg = next.bg[i]
+      attrs = next.attrs[i]
+      sgr(out, fg, bg, attrs, colors)
+    }
+
+    let row_end = (i / self.cols + 1) * self.cols
+    let glyph = next.glyphs[i]
+    if glyph == " " && fg < 0 && bg < 0 && attrs == 0 && link == 0 {
+      let mut end = i + 1
+      while end < row_end && next.glyphs[end] == " " && next.fg[end] < 0 &&
+      next.bg[end] < 0 && next.attrs[end] == 0 && next.links[end] == 0 && !prev.same(next, end) {
+        end = end + 1
+      }
+      if end - i >= 5 {
+        out.write_string("\x1b[" + (end - i).to_string() + "X")
+        cursor = -1
+      } else {
+        for _ in i..<end { out.write_string(" ") }
+        cursor = if end < row_end { end } else { -1 }
+      }
+      i = end
+      continue
+    }
+    out.write_string(glyph)
+    i = i + next.widths[i]
+    cursor = if i < row_end { i } else { -1 }
+    if glyph.length() > 1 && cursor >= 0 {
+      move_to(out, self.cols, cursor, origin)
+    }
+  }
+  if link != 0 { out.write_string("\x1b]8;;\x1b\\") }
+  if fg >= 0 || bg >= 0 || attrs != 0 { out.write_string("\x1b[0m") }
+  if sync { out.write_string("\x1b[?2026l") }
+  for j in first..<size {
+    if !prev.same(next, j) {
+      prev.glyphs[j] = next.glyphs[j]
+      prev.widths[j] = next.widths[j]
+      prev.fg[j] = next.fg[j]
+      prev.bg[j] = next.bg[j]
+      prev.attrs[j] = next.attrs[j]
+      prev.links[j] = next.links[j]
+    }
+  }
+  self.prev = next
+  self.next = prev
+  out.to_string()
+}
+
+bench "unchanged-frame" {
+  let screen = ScreenBuf::new(120, 40)
+  let _ = screen.draw(0, 0, 120, "ASCII 中文 café 👩‍💻 🇨🇦 ✈️", Style::plain())
+  let _ = screen.diff(true, 3)
+  bench_loop {
+    black_box(screen.diff(true, 3)) |> ignore
+  }
+}

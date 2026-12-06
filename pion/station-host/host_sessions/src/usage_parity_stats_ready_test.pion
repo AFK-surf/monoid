@@ -476,3 +476,84 @@ test "usage-retire: bounded 256-row PK batch drop, busy writer-yield, and interr
   db4.close()
   uc_rm_rf(dir)
 }
+
+test "usage-retire: empty station silence, handover lock busy_timeout preservation, PK batch EXPLAIN, and cancel" {
+  // 1. Empty fresh station with compact usage already installed: usage_maintenance_loop does not spuriously fire on_ready.
+  let db0 = ucp_open(":memory:")
+  let tok0 = host_runtime::CancelToken::new()
+  usage_maintenance_loop(db0, tok0, fn() -> Unit { () }, fn() -> Unit { () }, now_ms=1000L)
+  let mut ready_second = 0
+  usage_maintenance_loop(db0, tok0, fn() -> Unit { () }, fn() -> Unit { ready_second += 1 }, now_ms=1000L)
+  debug_assert(ready_second == 0, "clean station with nothing to retire or fill does not notify pages")
+  debug_assert(uc_i64(db0, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'usage_contexts'") == 1L, "usage_contexts kept")
+  db0.close()
+
+  // 2. EXPLAIN QUERY PLAN on 256-row PK batch deletion of usage_detail proves SEARCH usage_detail USING PRIMARY KEY.
+  let db1 = ucp_open(":memory:")
+  uc_ins_session(db1, "a", Some("A"))
+  let _ = db1.exec(
+    "CREATE TABLE usage_detail (session TEXT NOT NULL, bucket INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, bucket)) WITHOUT ROWID;" +
+    "CREATE TRIGGER usage_detail_add AFTER INSERT ON usage BEGIN INSERT INTO usage_detail VALUES (NEW.session, NEW.rowid, NEW.calls); END;",
+  )
+  let _ = ucp_record(db1, "a", 1.0, "m", [(usr_call("c1", 1700000000000.0, 1.0, 1.0), ucp_for())])
+  debug_assert(station_store::stop_usage_indexes(db1).is_ok(), "stop_usage_indexes")
+  let captured_del : Array[String] = []
+  db1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    if sql.contains("DELETE FROM \"usage_detail\"") || sql.contains("DELETE FROM usage_detail") {
+      captured_del.push(sql)
+    }
+  }))
+  let _ = builders_core::usage_retire_drop_step(db1, batch=256)
+  db1.set_query_observer(None)
+  debug_assert(captured_del.length() >= 1, "captured usage_detail batch delete SQL")
+  // Recreate usage_detail to inspect EXPLAIN QUERY PLAN on the exact captured SQL.
+  let _ = db1.exec("CREATE TABLE IF NOT EXISTS usage_detail (session TEXT NOT NULL, bucket INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, bucket)) WITHOUT ROWID;")
+  let plan_rows = match db1.all("EXPLAIN QUERY PLAN " + captured_del[0], [base_codec::json_int(256)]) {
+    Ok(rs) => rs
+    Err(e) => panic(e.message)
+  }
+  let mut plan_str = ""
+  for r in plan_rows { plan_str = plan_str + " | " + text_column(r, "detail") }
+  debug_assert(plan_str.contains("SEARCH usage_detail USING PRIMARY KEY"), "batch delete uses PK seek: " + plan_str)
+  db1.close()
+
+  // 3. Handover lock yields via on_busy, preserves PRAGMA busy_timeout, and CancelToken stops cleanly.
+  let dir = uc_tmp_dir("usage-retire-maint")
+  let path = dir + "/station.db"
+  let db2 = ucp_open(path)
+  uc_ins_session(db2, "a", Some("A"))
+  let _ = db2.exec(
+    "CREATE TABLE usage_detail (session TEXT NOT NULL, bucket INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, bucket)) WITHOUT ROWID;" +
+    "CREATE TRIGGER usage_detail_add AFTER INSERT ON usage BEGIN INSERT INTO usage_detail VALUES (NEW.session, NEW.rowid, NEW.calls); END;",
+  )
+  let _ = ucp_record(db2, "a", 1.0, "m", [(usr_call("old", 1700000000000.0, 2.0, 1.0), ucp_for())])
+  let _ = db2.exec("PRAGMA busy_timeout = 0")
+  let blocker = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut busy_count = 0
+  let cancel_tok = host_runtime::CancelToken::new()
+  match blocker.tx(fn(_bt : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    usage_maintenance_loop(
+      db2,
+      cancel_tok,
+      fn() -> Unit {
+        busy_count += 1
+        if busy_count >= 2 { host_runtime::cancel(cancel_tok) }
+      },
+      fn() -> Unit { () },
+      now_ms=1000L,
+    )
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  blocker.close()
+  debug_assert(busy_count >= 2, "yielded on busy during handover")
+  debug_assert(uc_i64(db2, "PRAGMA busy_timeout") == 0L, "busy_timeout preserved")
+  debug_assert(uc_i64(db2, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'usage_detail_add'") == 1L, "trigger still intact while locked")
+
+  let _ = db2.exec("PRAGMA busy_timeout = 5000")
+  let run_tok = host_runtime::CancelToken::new()
+  usage_maintenance_loop(db2, run_tok, fn() -> Unit { () }, fn() -> Unit { () }, now_ms=1000L)
+  debug_assert(uc_i64(db2, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'usage_detail_add'") == 0L, "trigger dropped after handover release")
+  debug_assert(uc_i64(db2, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'usage_detail'") == 0L, "usage_detail dropped")
+  db2.close()
+  uc_rm_rf(dir)
+}

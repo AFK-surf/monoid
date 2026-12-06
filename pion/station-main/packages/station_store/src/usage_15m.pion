@@ -319,3 +319,63 @@ pub fn install_usage_15m(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db
     }
   })
 }
+
+/// The calls of workspace `from` ("" the home one) are `to`'s from now on, those of its sessions gone too:
+/// when the station's home workspace changes, all its sessions go together (`set_sessions_ws`).
+/// In the caller's write, after the sessions moved (their triggers moved their own).
+pub fn move_usage_15m(db : sql_db::Db, from : String, to : String) -> Result[Unit, sql_db::SqlError] {
+  if from == to {
+    return Ok(())
+  }
+  if !db.has_schema("table", "usage_15m")? {
+    return Ok(())
+  }
+  let _ = db.run(
+    "UPDATE usage_15m SET scope = ?1 WHERE scope = ?2",
+    [base_codec::json_str(to), base_codec::json_str(from)],
+  )?
+  Ok(())
+}
+
+/// Says the sessions of workspace `from` (`None`: those that say none, the home one's) are `to`'s (`None`: the home
+/// one's): when the station's home workspace changes. Also migrates deleted sessions' `usage_15m` and `usage_cache_15m`
+/// rows in the same write, matching Node `Store::setSessionsWs`.
+pub fn set_sessions_ws(
+  db : sql_db::Db,
+  from : Option[String],
+  to : Option[String],
+) -> Result[Array[String], sql_db::SqlError] {
+  let rows = match from {
+    None => db.all("SELECT key FROM sessions WHERE ws IS NULL", [])?
+    Some(f) => db.all("SELECT key FROM sessions WHERE ws = ?1", [base_codec::json_str(f)])?
+  }
+  let keys : Array[String] = []
+  for r in rows {
+    match sql_db::row_val(r, "key") {
+      Str(k) => keys.push(k)
+      _ => ()
+    }
+  }
+  let to_val = match to {
+    None => base_codec::json_null()
+    Some(t) => base_codec::json_str(t)
+  }
+  match from {
+    None => {
+      let _ = db.run("UPDATE sessions SET ws = ?1 WHERE ws IS NULL", [to_val])?
+    }
+    Some(f) => {
+      let _ = db.run("UPDATE sessions SET ws = ?1 WHERE ws = ?2", [to_val, base_codec::json_str(f)])?
+    }
+  }
+  let from_s = from.unwrap_or("")
+  let to_s = to.unwrap_or("")
+  move_usage_15m(db, from_s, to_s)?
+  if from_s != to_s && db.has_schema("table", "usage_cache_15m")? {
+    let _ = db.run(
+      "UPDATE usage_cache_15m SET scope = ?1 WHERE scope = ?2",
+      [base_codec::json_str(to_s), base_codec::json_str(from_s)],
+    )?
+  }
+  Ok(keys)
+}

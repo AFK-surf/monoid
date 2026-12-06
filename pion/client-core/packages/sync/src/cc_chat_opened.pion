@@ -59,6 +59,7 @@ pub fn ClientCore::chat_opened_entries(
   archived_records : Bool,
   places : Bool = false,
   draw : Option[DrawReads] = None,
+  found_ids : Option[Array[(String, String)]] = None,
 ) -> Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int)] {
   let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int)] = []
   let raw = present::hw_arr(row, "opened")
@@ -123,20 +124,27 @@ pub fn ClientCore::chat_opened_entries(
   for idx in 0..<asked.length() {
     let (o, at, session) = asked[idx]
     let f = match found.get(at + "\u{1}" + session) {
-      Some(n) =>
-      Some(present::OpenedFound::{
-        row: match n.json {
-          Some(j) =>
-          match base_codec::json_parse(j) {
-            base_codec::JsonParseResult::Ok(v) => Some(v)
-            base_codec::JsonParseResult::Err(_) => None
+      Some(n) => {
+        match found_ids {
+          Some(ids) => if n.id.length() > 0 && n.id != session {
+            ids.push((at, n.id))
           }
-          None => None
-        },
-        title: n.title,
-        thread: n.thread,
-        archived: n.archived,
-      })
+          None => ()
+        }
+        Some(present::OpenedFound::{
+          row: match n.json {
+            Some(j) =>
+            match base_codec::json_parse(j) {
+              base_codec::JsonParseResult::Ok(v) => Some(v)
+              base_codec::JsonParseResult::Err(_) => None
+            }
+            None => None
+          },
+          title: n.title,
+          thread: n.thread,
+          archived: n.archived,
+        })
+      }
       None => None
     }
     let (row_of, thread_of) = match f {

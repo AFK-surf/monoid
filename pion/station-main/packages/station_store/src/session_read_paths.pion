@@ -21,6 +21,14 @@ pub fn session_home_thread(db : sql_db::Db, session : String) -> Result[Option[(
 }
 
 pub fn latest_thread(db : sql_db::Db, session : String) -> Result[Option[(ThreadRow, String)], sql_db::SqlError] {
+  latest_thread_with_request(db, session, fn(_ : String) -> Unit {})
+}
+
+pub fn latest_thread_with_request(
+  db : sql_db::Db,
+  session : String,
+  on_request : (String) -> Unit,
+) -> Result[Option[(ThreadRow, String)], sql_db::SqlError] {
   let arg = [base_codec::json_str(session)]
   if db.has_schema("table", "latest_thread_meta")? {
     match db.first(LATEST_THREAD_ATTEMPT_SQL, arg)? {
@@ -38,6 +46,7 @@ pub fn latest_thread(db : sql_db::Db, session : String) -> Result[Option[(Thread
             _ => Ok(Some((decode_thread_row(attempt), row_str(attempt, "connect", ""))))
           }
         }
+        on_request(session)
       }
       None => ()
     }
