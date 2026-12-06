@@ -201,6 +201,17 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   cb(self.station, rows, first)
 }
 
+fn StationEvents::publish_changed_rows(self : StationEvents, ids : Array[String], first : Bool) -> Unit {
+  if ids.length() > 0 { self.outbox.tell(CoreEvent::ChatsChanged(self.station, ids)) }
+  self.take_rows_told(first)
+  if ids.length() > 0 {
+    match self.woke.on_chats_changed {
+      Some(cb) => cb(self.station, ids)
+      None => ()
+    }
+  }
+}
+
 /// Whether the station's rows were ever read whole (`list` of `chats`, `account.ts` `listed`).
 fn chats_listed_in_burst(b : sql::Burst, station : String) -> sql::SqlResult[Bool] {
   match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", params=[base_codec::json_str(station)]) {

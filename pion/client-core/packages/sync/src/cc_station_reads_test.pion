@@ -207,3 +207,22 @@ test "station rates: confirmation wakes waiting subscribers for the existing sta
   let pushed = sr_frames_text(core)
   sr_must(pushed.contains("\"id\":91") && pushed.contains("\"items\":[]"), "station confirmation releases the waiting rates subscriber: " + pushed)
 }
+
+test "station rates: denies malformed, signed-out, invalidated and revoked subscriptions" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let denied = fn(id : Int, address : String, why : String) -> Unit {
+    let frame = sr_sub(core, id, "stationRates", address)
+    sr_must(frame.contains("\"error\":") && !frame.contains("\"items\":"), why + ": " + frame)
+  }
+  denied(92, "\"station\":\"st1\"", "bare station address is refused")
+  denied(93, "\"station\":\"\"", "empty station address is refused")
+  core.membership.set_unauthenticated(true)
+  denied(94, sr_station_more(), "signed-out station rates is refused")
+  core.membership.set_unauthenticated(false)
+  core.membership.mark_session_invalidated()
+  denied(95, sr_station_more(), "invalidated station rates is refused")
+  core.membership.clear_session_invalidated()
+  let _ = core.membership.latch_purge(OPS_WS, [OPS_WS + "/st1"])
+  denied(96, sr_station_more(), "revoked station rates is refused")
+}

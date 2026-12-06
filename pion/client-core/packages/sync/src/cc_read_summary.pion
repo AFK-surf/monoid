@@ -26,8 +26,8 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
   }
   if affected.length() > 0 {
     self.mark_thread_rows_dirty(st, th)
-    self.outbox.tell(CoreEvent::ChatsChanged(st, affected))
   }
+  ev.publish_changed_rows(affected, false)
   true
 }
 

@@ -306,17 +306,10 @@ pub fn StationEvents::apply_marks_to_db(
       for id in staged_ids { push_unique_str(affected, seen, id) }
       let cb = self.on_marks_applied
       cb(payload, is_whole, affected, scoped_sessions, scoped_threads)
-      if affected.length() > 0 {
-        self.outbox.tell(CoreEvent::ChatsChanged(self.station, affected))
-        match self.woke.on_chats_changed {
-          Some(cb) => cb(self.station, affected)
-          None => ()
-        }
-      }
+      self.publish_changed_rows(affected, staged_first[0])
       if is_whole && !refetch && !self.shared_list_read {
         self.shared_events.clear()
       }
-      self.take_rows_told(staged_first[0])
       match ready {
         Some(snapshot) => self.heard_list_read("chats", snapshot.reading, true)
         None => if ready_delta.is_some() && !refetch {

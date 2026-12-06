@@ -88,8 +88,10 @@ fn ClientCore::station_rates_value(self : ClientCore, st : String) -> base_codec
 
 fn ClientCore::evaluate_station_rates_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = topic_text(topic, "station")
-  if !self.can_read_confirmed_key(choose_scope_of(st), "chats:" + st) {
-    return Some(protocol::CoreEvent::Waiting(id))
+  if st.index_of("/") <= 0 { return Some(protocol::CoreEvent::Err(id, self.gate_err())) }
+  match self.live_gate(id, st) {
+    Some(event) => return Some(event)
+    None => ()
   }
   Some(protocol::CoreEvent::Value(id, self.station_rates_value(st), None))
 }
