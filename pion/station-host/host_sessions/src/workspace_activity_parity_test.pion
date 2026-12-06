@@ -300,6 +300,7 @@ test "workspace-activity parity: missing-table upgrade under write lock stays qu
   debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,running) VALUES('s-pend','ember','thread','claude','cc','/w','s-pend',1,100,'W2',0)").is_ok(), "s-pend")
   debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,running,archived_at) VALUES('s-arch','ember','thread','claude','cc','/w','s-arch',1,300,'W2',1,1)").is_ok(), "s-arch")
   debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,running) VALUES('s-other','ember','thread','claude','cc','/w','s-other',1,400,'W3',1)").is_ok(), "s-other")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(11,'s-pend','ember',1)").is_ok(), "thread_sessions for s-pend")
   debug_assert(db.exec("INSERT INTO deliveries(thread,n,session) VALUES(11,1,'s-pend')").is_ok(), "pending delivery for s-pend")
 
   let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
