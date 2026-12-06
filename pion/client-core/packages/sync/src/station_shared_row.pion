@@ -379,6 +379,40 @@ fn shared_marks_in_burst(
   }
 }
 
+// A kept event changes the marks first. As in Sync.#remake, only a row of
+// the shared list has the data needed to derive archiveReminderDismissed.
+fn StationEvents::reproject_told_kept(
+  self : StationEvents,
+  b : sql::Burst,
+  thread : Int,
+  affected : Array[String],
+) -> sql::SqlResult[Unit] {
+  if self.shared_refetch { return sql::SqlResult::Ok(()) }
+  let viewer = match self.shared_viewer {
+    Some(v) => v
+    None => {
+      let rows = match b.all(
+        "SELECT me, selves FROM shared_meta WHERE station = ?",
+        params=[base_codec::json_str(self.station)],
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => rows
+      }
+      if rows.length() == 0 || sql::col_text(rows[0], 0) != self.viewer_email { return sql::SqlResult::Ok(()) }
+      let selves : Array[String] = []
+      match shared_object_from_sql(rows[0], 1) {
+        base_codec::Json::Arr(items) => {
+          for item in items { if item is base_codec::Json::Str(alias) { selves.push(alias) } }
+        }
+        _ => return sql::SqlResult::Ok(())
+      }
+      let (hidden_known, muted_known) = self.shared_visibility_in_burst(b)
+      SharedViewer::{ me: self.viewer_email, selves, hidden_known, muted_known }
+    }
+  }
+  self.reproject_shared_marks_in_burst(b, false, [], [thread], viewer.selves, viewer.hidden_known, viewer.muted_known, affected, Map::new())
+}
+
 fn StationEvents::reproject_shared_marks_in_burst(
   self : StationEvents,
   b : sql::Burst,

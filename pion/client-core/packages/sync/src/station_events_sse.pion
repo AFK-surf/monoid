@@ -489,11 +489,10 @@ fn StationEvents::apply_one_sse_event(
   }
   if ev_name == "kept" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
-    let kept = match j_opt_bool(payload, "kept") { Some(on) => on; None => return sql::SqlResult::Ok(0) }
-    match patch_chats_for_thread_bool_in_burst(b, self.station, th, "archiveReminderDismissed", kept) {
+    if j_opt_bool(payload, "kept").is_none() { return sql::SqlResult::Ok(0) }
+    match self.reproject_told_kept(b, th, changed_chats) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(ids) => {
-        for id in ids { changed_chats.push(id) }
+      sql::SqlResult::Ok(_) => {
         changed_chats.push("thread:" + th.to_string())
         return sql::SqlResult::Ok(1)
       }
