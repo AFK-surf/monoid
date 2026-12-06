@@ -634,6 +634,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     if relocked { p.lock_reloaded(now,secs) }
     p.drain_lock_sync_replies(now,secs)
     p.sync_locks_tick(now,secs)
+    p.sync_moved_pin_tick(now,secs)
     p.sync_persons_tick(now,secs)
     p.drain_ways_sync_replies(now,secs)
     p.sync_ways_tick(now,secs)

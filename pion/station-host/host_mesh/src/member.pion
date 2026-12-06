@@ -330,13 +330,44 @@ fn int_claim(claims : base_codec::Json, k : String) -> Int64 {
 // named, its expiry, issue time and session; or why not, and the door's reason (plus the verified viewer on lock refusal).
 fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, secs : Int64) -> Result[(Viewer,Option[String],String,Int64,Int64,String),(Option[Viewer],String,String)] {
   let store = self.client.store
-  let (viewer,named,exp,iat,sid) = match credential_member(line,station_cloud::spec_of(store.provider()).credential,store.full_memberships(secs.to_double()),store.home(),fn(ws : String, home : Bool) -> base_codec::Json {
+  let spec = station_cloud::spec_of(store.provider()).credential
+  let keys_of = fn(ws : String, home : Bool) -> base_codec::Json {
     store.grant_keys(secs.to_double(),ws=if home { None } else { Some(ws) })
-  },device,secs) {
+  }
+  let (v0,n0,e0,i0,s0) = match credential_member(line,spec,store.full_memberships(secs.to_double()),store.home(),keys_of,device,secs) {
     Ok(v) => v
     Err((why,reason)) => return Err((None,why,reason))
   }
+  let mut viewer = v0
+  let mut named = n0
+  let mut exp = e0
+  let mut iat = i0
+  let mut sid = s0
   let kept = person_kept(self.members.quarantined)
+  let ws_opt = if viewer.home { None } else { Some(viewer.workspace) }
+  let was_waiting = match store.locked(secs.to_double(),ws=ws_opt) {
+    Some(l) => l.waiting
+    None => false
+  }
+  if was_waiting {
+    // Let an authenticated hello carry missing root/bodies out of `waiting`, then re-verify against the live
+    // effective state BEFORE returning a viewer (which would leak lock metadata on refusal) or admitting the device.
+    if brought_for_state(store,viewer.workspace,ws_opt,line,secs.to_double()) {
+      kept.anew = true
+      self.members.recheck = true
+      self.mark_lock_sync_dirty()
+      let still_waiting = match store.locked(secs.to_double(),ws=ws_opt) {
+        Some(l) => l.waiting
+        None => false
+      }
+      if !still_waiting {
+        match credential_member(line,spec,store.full_memberships(secs.to_double()),store.home(),keys_of,device,secs) {
+          Ok((v2,n2,e2,i2,s2)) => { viewer = v2; named = n2; exp = e2; iat = i2; sid = s2 }
+          Err((why,reason)) => return Err((None,why,reason))
+        }
+      }
+    }
+  }
   let role = lock_role_in(self.client.store,viewer,named,Some(line),kept,secs)
   // (a person's own lock taken anew here, kept on disk or not: every door as it is by it now, a device it took off
   // closed, once this hello's answer is out: `member_completed`)
