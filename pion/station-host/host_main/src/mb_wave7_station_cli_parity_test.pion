@@ -48,6 +48,7 @@ fn w7_cli_disk_fs() -> station_cloud::CloudFs {
     mkdir_p: fn(p : String) -> Result[Unit, String] {
       if station_sys::mkdir_p(p) { Ok(()) } else { Err("cannot mkdir " + p) }
     },
+    with_lock: None,
   }
 }
 

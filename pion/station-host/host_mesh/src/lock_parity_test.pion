@@ -53,6 +53,7 @@ fn FaultFs::as_fs(self : FaultFs) -> station_cloud::CloudFs {
     },
     exists: fn(p : String) -> Bool { self.files.contains(p) },
     mkdir_p: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    with_lock: None,
   }
 }
 

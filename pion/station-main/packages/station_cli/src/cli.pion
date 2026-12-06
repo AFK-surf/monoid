@@ -114,7 +114,11 @@ pub struct CliPorts {
 }
 
 /// Build a `CloudFs` backed by an `OpsFs` (useful for tests and unified CLI FS injection).
-pub fn cloud_fs_from_ops(fs : station_ops::OpsFs, sep : String = "/") -> station_cloud::CloudFs {
+pub fn cloud_fs_from_ops(
+  fs : station_ops::OpsFs,
+  sep : String = "/",
+  with_lock : Option[(String, () -> Result[Unit, String]) -> Result[Unit, String]] = None,
+) -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
     read_text: fn(p : String) -> Result[Option[String], String] {
       match fs.read_text(p) {
@@ -153,6 +157,7 @@ pub fn cloud_fs_from_ops(fs : station_ops::OpsFs, sep : String = "/") -> station
       }
     },
     exists: fn(p : String) -> Bool { fs.exists(p) },
+    with_lock: with_lock,
   }
 }
 

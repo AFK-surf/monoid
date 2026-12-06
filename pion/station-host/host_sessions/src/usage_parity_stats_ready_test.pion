@@ -248,6 +248,70 @@ test "usage-no-historical-fill: incomplete progress stays unmodified, saved sess
   debug_assert(detail.status == 200 && detail.body.contains("\"modelCalls\":1"), "saved session_usage returned: " + detail.body)
   debug_assert(scanned_usage == 0, "admin_session_detail_reply did not scan usage/usage_main_calls")
 
+  // 2b. Install SQL observer BEFORE UsageCounter::new() and sweep_once to prove startup does not enumerate sessions;
+  //     at the exact instant mark_flushed notifies readers, read session_usage and assert outputTokens=9 is already persisted;
+  //     and verify a finished statistics batch (usage_maintenance_loop) does not recompute unchanged session_usage.
+  let _ = db.run("UPDATE usage SET output = 9 WHERE id = 'old-call'", [])
+  let mut session_enumerations = 0
+  let mut notified_at_flush = 0
+  let mut notified_saw_output_9 = false
+  let mut notified_body = ""
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    let low = jscase::lower(sql)
+    if low.contains("select key from sessions") {
+      session_enumerations += 1
+    }
+  }))
+  let uc_nf = UsageCounter::new()
+  let b_counter = builders_usage::Counter::new(builders_core::ShellClient::new(), db, "/")
+  let _ = match uc_nf.sweep_once(
+    db,
+    b_counter,
+    rstate,
+    "",
+    1L,
+    100L,
+    [],
+    ["old"],
+    false,
+    [("old", 1L)],
+    fn(_m : String) -> Unit { () },
+    on_notify=Some(fn() -> Unit {
+      notified_at_flush += 1
+      let snap = admin_session_detail_reply(db, "old")
+      notified_body = snap.body
+      if snap.status == 200 && snap.body.contains("\"outputTokens\":9") {
+        notified_saw_output_9 = true
+      }
+    }),
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("sweep_once failed: " + e)
+  }
+  db.set_query_observer(None)
+  debug_assert(uc_nf.flushed_at("old") == 1L, "sweep_once flushed after persisting")
+  debug_assert(notified_at_flush == 1, "mark_flushed notified reader exactly once")
+  debug_assert(notified_saw_output_9, "output=9 must be persisted BEFORE mark_flushed notifies readers: " + notified_body)
+  debug_assert(session_enumerations == 0, "UsageCounter startup and sweep must not enumerate all sessions")
+  // Finished statistics batch (usage_maintenance_loop completing usage_chat_progress) never writes session_usage.
+  let mut session_usage_writes = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    let low = jscase::lower(sql)
+    if low.contains("session_usage") && (low.contains("insert") || low.contains("update") || low.contains("replace")) {
+      session_usage_writes += 1
+    }
+    if low.contains("select key from sessions") {
+      session_enumerations += 1
+    }
+  }))
+  let tok_nf = host_runtime::CancelToken::new()
+  let mut maint_ready_nf = 0
+  usage_maintenance_loop(db, tok_nf, fn() -> Unit { () }, fn() -> Unit { maint_ready_nf += 1 })
+  db.set_query_observer(None)
+  debug_assert(session_usage_writes == 0, "finished statistics batch must not recompute unchanged session_usage")
+  debug_assert(session_enumerations == 0, "maintenance must not enumerate all sessions for session_usage")
+  debug_assert(maint_ready_nf >= 1, "usage_maintenance_loop completed chat stats batch")
+
   // 3. Partially built old context index (no compact context) returns [] from last_contexts without scanning usage.
   let db_ctx = ucp_open(":memory:")
   let _ = db_ctx.exec("UPDATE usage_compaction_backfill SET done = 0 WHERE id = 1")
@@ -309,6 +373,53 @@ test "usage-remote-summary-ready: remote_runs_since errors pending without readi
   db.set_query_observer(None)
   debug_assert(outflow_remote_reads == 0, "outflow_usage never reads remote_run_* tables")
   debug_assert(match base_codec::json_get(out_res, "rows") { Some(Arr(xs)) => xs.length() == 0; _ => false }, "outflow_usage returns empty rows")
+
+  // 3. remote_runs_backfill_loop respects handover gate and exits cleanly on cancel without mutating DB.
+  let prev_ho = legacy_edits_handover_ready()
+  set_legacy_edits_handover_ready(false)
+  let stop_tok = host_runtime::CancelToken::new()
+  let mut waits = 0
+  remote_runs_backfill_loop(db, stop_tok, fn() -> Unit {
+    waits += 1
+    host_runtime::cancel(stop_tok)
+  })
+  set_legacy_edits_handover_ready(prev_ho)
+  debug_assert(waits == 1, "remote_runs_backfill_loop waited on handover gate before cancel")
+  debug_assert(uc_i64(db, "SELECT done AS n FROM remote_run_progress WHERE id = 1") == 0L, "cancelled backfill left progress untouched")
+
+  // 4. Ready remote summary (builders_requested::usage_remote_ready) does not wait on unrelated chat statistics even under a write lock.
+  let ind_dir = scratch("usage-remote-independent")
+  let ind_path = ind_dir + "/stillfail.db"
+  let ind_db = ucp_open(ind_path)
+  let _ = ind_db.run("UPDATE usage_chat_progress SET done = 0 WHERE id = 1", [])
+  let lock_db = match sql_db::Db::attach(ind_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(lock_db.exec("BEGIN IMMEDIATE").is_ok(), "hold write lock so chat backfill cannot take a write permit")
+  let read_db = match sql_db::Db::attach(ind_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    match builders_requested::usage_remote_ready(read_db) { Ok(true) => true; _ => false },
+    "ready remote summary succeeds without waiting on chat stats or write permit",
+  )
+  debug_assert(uc_i64(read_db, "SELECT done AS n FROM usage_chat_progress WHERE id = 1") == 0L, "chat progress stays 0")
+  let _ = lock_db.exec("ROLLBACK")
+  read_db.close()
+  lock_db.close()
+  ind_db.close()
+
+  // 5. Incomplete remote summary does not try to backfill a missing remote_run_lookup table.
+  let miss_path = ind_dir + "/missing-lookup.db"
+  let miss_db = ucp_open(miss_path)
+  let _ = miss_db.run("INSERT INTO remote_runs(job, at, session) VALUES ('a', 10, 'remote:A:station:a')", [])
+  let _ = miss_db.run("UPDATE remote_run_progress SET done = 0 WHERE id = 1", [])
+  let _ = miss_db.exec("DROP TABLE remote_run_lookup")
+  debug_assert(match builders_requested::usage_remote_ready(miss_db) { Ok(false) => true; _ => false }, "missing lookup returns not-ready (1)")
+  debug_assert(match builders_requested::usage_remote_ready(miss_db) { Ok(false) => true; _ => false }, "missing lookup returns not-ready (2)")
+  let has_lookup = match miss_db.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_run_lookup'", []) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  debug_assert(!has_lookup, "usage_remote_ready must never backfill or recreate remote_run_lookup")
+  miss_db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(ind_dir)
   db.close()
 }
 

@@ -201,6 +201,7 @@ pub fn enroll_station(
     rig_pending: Map::new(),
     rig_due: [],
     full_pending: Map::new(),
+    home_gen: 0L,
   }
 
   let _ = station_cloud::write_state(data, state, ports.cloud_fs, sep=ports.sep)?

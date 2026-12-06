@@ -60,6 +60,7 @@ fn deep_cloud_fs(files : Map[String, String]) -> station_cloud::CloudFs {
     },
     exists: fn(path : String) -> Bool { files.contains(path) },
     mkdir_p: fn(_path : String) -> Result[Unit, String] { Ok(()) },
+    with_lock: None,
   }
 }
 

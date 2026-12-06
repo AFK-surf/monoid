@@ -105,6 +105,7 @@ test "station-marks parity: mark_name, mark_emoji, mark_icon, and normalize_mark
     rename_file: fn(_ : String, _ : String) -> Result[Unit, String] { Ok(()) },
     mkdir_p: fn(_ : String) -> Result[Unit, String] { Ok(()) },
     exists: fn(_ : String) -> Bool { true },
+    with_lock: None,
   }
   let loaded = load_hub_marks(fs, "/tmp")
   match loaded.get("st1") {

@@ -68,6 +68,8 @@ struct IndexKeeper {
   active : Map[String, String]
   mut reads : Option[sql_db::Db]
   busy_ms : Int
+  build_gate : Option[(Channel[Bool], Channel[Bool])]
+  build_gated : AtomicInt
 }
 
 // The indexes' directory, its own alone (stats.ts `makeDirs`: 0700 as made).
@@ -320,7 +322,8 @@ fn comma_apply_rows(
 
 // A build of workspace `ws` (`CommaStats.build` + `#apply`): this station's rows and those of each other station that
 // answers, read with bounded-2 parallelism while preserving roster order; (stations unread, Stats rows changed, Task rows changed).
-fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000) -> Result[(Int, Int, Int), String] {
+fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None) -> Result[(Int, Int, Int), String] {
+  match build_gate { Some((entered, release)) => { let _ = entered.send(true); let _ = release.recv() }; None => () }
   let cloud = cloud_of(data)
   let here = field(cloud, "station")
   let initial_home = field(cloud, "workspace")
@@ -409,8 +412,12 @@ fn IndexKeeper::build(self : IndexKeeper, ws : String, x : WsIndex, usage : Bool
   let bridge = self.bridge
   let stopping = self.stopping
   let busy_ms = self.busy_ms
+  let gate_once = match self.build_gate {
+    Some(g) => if self.build_gated.fetch_add(1) == 0 { Some(g) } else { None }
+    None => None
+  }
   spawn(self.s, fn() -> Unit {
-    let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
+    let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=gate_once) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
     let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Built(ws, usage, unread, sc, tc))
   })
 }
@@ -477,6 +484,38 @@ fn IndexKeeper::due(self : IndexKeeper, now : Int64) -> Int64 {
   next
 }
 
+fn notify_peers_retry_loop(
+  current : AtomicInt,
+  gen : Int,
+  retry_ms : Array[Int64],
+  lookup_roster : () -> Option[Array[String]],
+  send_peer : (String) -> Bool,
+  sleep_delay : (Int64) -> Unit,
+) -> Unit {
+  // (None: the roster not read; told again with a backoff, its stations read again then: peer.ts `scheduleRetry`)
+  let mut targets : Option[Array[String]] = None
+  let mut attempt = 0
+  while current.load() == gen {
+    let asked : Option[Array[String]] = match targets {
+      Some(t) => Some(t)
+      None => lookup_roster()
+    }
+    let failed : Option[Array[String]] = match asked {
+      Some(ids) => {
+        let f : Array[String] = []
+        for id in ids { if current.load() == gen && !send_peer(id) { f.push(id) } }
+        if f.length() == 0 { break }
+        Some(f)
+      }
+      None => None
+    }
+    if attempt >= retry_ms.length() { break }
+    sleep_delay(retry_ms[attempt])
+    attempt = attempt + 1
+    targets = failed
+  }
+}
+
 // A second after a chat here moved or was read: each workspace's other stations told (`peerChangeNotifier`), those that
 // did not take it told again with a backoff; a newer telling stops an older one.
 fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
@@ -501,39 +540,27 @@ fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
     for t in told {
       let (ws, said) = t
       let msg = match base_codec::json_parse(said) { Ok(j) => j; Err(_) => continue }
-      // (None: the roster not read; told again with a backoff, its stations read again then: peer.ts `scheduleRetry`)
-      let mut targets : Option[Array[String]] = None
-      let mut attempt = 0
-      while current.load() == gen {
-        let asked : Option[Array[String]] = match targets {
-          Some(t) => Some(t)
-          None => {
-            let queue = host_mesh::ReplyQueue::new(1)
-            let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
-            match queue.recv_timeout(5000L) {
-              Ok(Some(r)) => match r.result {
-                Ok(a) => { let ids : Array[String] = []; match prop(a.json(), "stations") { Arr(sts) => { for st in sts { let id = field(st, "id"); if id != "" && id != here { ids.push(id) } } }; _ => () }; Some(ids) }
-                Err(_) => None
-              }
-              _ => None
+      notify_peers_retry_loop(
+        current,
+        gen,
+        PEER_CHANGE_RETRY_MS,
+        fn() -> Option[Array[String]] {
+          let queue = host_mesh::ReplyQueue::new(1)
+          let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
+          match queue.recv_timeout(5000L) {
+            Ok(Some(r)) => match r.result {
+              Ok(a) => { let ids : Array[String] = []; match prop(a.json(), "stations") { Arr(sts) => { for st in sts { let id = field(st, "id"); if id != "" && id != here { ids.push(id) } } }; _ => () }; Some(ids) }
+              Err(_) => None
             }
+            _ => None
           }
-        }
-        let failed : Option[Array[String]] = match asked {
-          Some(ids) => {
-            let f : Array[String] = []
-            for id in ids { if current.load() == gen && p.ask(Some(ws), id, msg, None).is_err() { f.push(id) } }
-            if f.length() == 0 { break }
-            Some(f)
-          }
-          None => None
-        }
-        if attempt >= PEER_CHANGE_RETRY_MS.length() { break }
-        let until = clock_now_ms(w) + PEER_CHANGE_RETRY_MS[attempt] // timer: retry failed peer comma change with backoff
-        while current.load() == gen && clock_now_ms(w) < until { sleep_ms(w, 100) }
-        attempt = attempt + 1
-        targets = failed
-      }
+        },
+        fn(id : String) -> Bool { p.ask(Some(ws), id, msg, None).is_ok() },
+        fn(delay : Int64) -> Unit {
+          let until = clock_now_ms(w) + delay // timer: retry failed peer comma change with backoff
+          while current.load() == gen && clock_now_ms(w) < until { sleep_ms(w, 100) }
+        },
+      )
     }
   })
 }
@@ -546,8 +573,8 @@ fn take_active(active : Map[String, String], by : String, notify_at : Int64, now
 }
 
 // The keeper's thread: until the bridge's asks close (the sessions actor stopping).
-pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox], busy_ms : Int = 5000) -> Unit {
-  let k = IndexKeeper::{ w: w, s: s, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: AtomicInt::new(0), stopping: AtomicInt::new(0), active: Map::new(), reads: None, busy_ms: busy_ms }
+pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox], busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None) -> Unit {
+  let k = IndexKeeper::{ w: w, s: s, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: AtomicInt::new(0), stopping: AtomicInt::new(0), active: Map::new(), reads: None, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   while true {
     let wait = k.due(clock_now_ms(w))
