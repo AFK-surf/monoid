@@ -321,7 +321,7 @@ test "下方栏, at each width on either screen: removing Station takes it off t
 /// 外观's settings with faces of long names chosen (字体's row then says them, cut short where it has not the room).
 fn appearance_long_faces(s : sfbase::Source) -> sfbase::Source {
   let fonts : Array[(String, mbt_compat::MbtJson)] = [("ui", mbt_compat::MbtJson::String("local:霞鹜文楷")), ("code", mbt_compat::MbtJson::String("local:JetBrains Mono"))]
-  (s.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(fonts)))])), fn(_) { })
+  (s.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array(fonts)))])), fn(_) { })
   s
 }
 
@@ -329,7 +329,7 @@ fn appearance_long_faces(s : sfbase::Source) -> sfbase::Source {
 /// The card (a rounded box with a ground of its own) the title `title` is drawn on in `t`: the smallest such box round
 /// its words, taller than a line.
 fn appearance_card_of(t : ui::Tester, title : String) -> Option[(Double, Double, Double, Double)] {
-  let found = mbt_compat::arr_filter(t.boxes_held(), fn(b) { b.text == title })
+  let found = collections::arr_filter(t.boxes_held(), fn(b) { b.text == title })
   guard found.length() == 1 else { return Option::None }
   let w = found[0]
   let mut best : Option[(Double, Double, Double, Double)] = Option::None
@@ -357,7 +357,7 @@ test "外观, at every width, light and dark, 1.3x words and in English: four ca
     for dark in [false, true] {
       for look in [("zh", 1.0), ("en", 1.3)] {
         let (lang, scale) = look
-        let at = "\{mbt_compat::double_to_string(w)} platform \{platform} dark \{dark} \{lang} \{mbt_compat::double_to_string(scale)}x"
+        let at = "\{dmath::format_double_shortest(w)} platform \{platform} dark \{dark} \{lang} \{dmath::format_double_shortest(scale)}x"
         let t = setting_tester(.Appearance, w, platform=platform, h=2400.0, over=appearance_long_faces, ready=fn() {
           if lang != "zh" {
             sf::set_language(Some(lang))
@@ -405,7 +405,7 @@ test "外观, at every width, light and dark, 1.3x words and in English: four ca
 test "外观's 语言 row is a button named with the language chosen; it opens its menu and sets the one chosen (prefs language)" {
   for case in [(390.0, 2), (1280.0, 0)] {
     let (w, platform) = case
-    let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     let sets : Array[String] = []
     let t = setting_tester(.Appearance, w, platform=platform, h=2400.0, over=fn(s) {
       { ..s, call: fn(name, params, done) { if name == "prefs.set" { sets.push(params.stringify()) }; (s.call)(name, params, done) } }
@@ -416,7 +416,7 @@ test "外观's 语言 row is a button named with the language chosen; it opens i
       Some(n) => n
       Option::None => panic("\{at}: no 语言 button")
     }
-    if mbt_compat::arr_iter(t.all(.Link)).any(fn(n) { n.label.starts_with("语言") }) {
+    if collections::arr_iter(t.all(.Link)).any(fn(n) { n.label.starts_with("语言") }) {
       panic("\{at}: 语言 read out as a link")
     }
     t.click(.Button, label="语言, 跟随系统")
@@ -430,9 +430,9 @@ test "外观's 语言 row is a button named with the language chosen; it opens i
       panic("\{at}: \{sets.join(", ")}")
     }
     // (the same node says the one chosen now, in the words chosen)
-    let now = mbt_compat::arr_filter(t.all(.Button), fn(n) { n.id == row.id })
+    let now = collections::arr_filter(t.all(.Button), fn(n) { n.id == row.id })
     if now.length() != 1 || !now[0].label.ends_with(", English") {
-      panic("\{at}: after English the row says \{mbt_compat::arr_map(now, fn(n) { n.label }).join(" / ")}")
+      panic("\{at}: after English the row says \{collections::arr_map(now, fn(n) { n.label }).join(" / ")}")
     }
     sf::set_language(Option::None)
   }
@@ -442,12 +442,12 @@ test "外观's 语言 row is a button named with the language chosen; it opens i
 test "外观's 字体 row is a link named with the faces chosen, and 缩放's a button named with the zoom" {
   for case in [(390.0, 2), (390.0, 0), (1280.0, 0)] {
     let (w, platform) = case
-    let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     for faces in [false, true] {
       let t = setting_tester(.Appearance, w, platform=platform, h=2400.0, over=fn(s) { if faces { appearance_long_faces(s) } else { s } })
       let want = if faces { "字体, 霞鹜文楷 + JetBrains Mono" } else { "字体, 默认" }
       if !(t.query(.Link, label=want) is Some(_)) {
-        panic("\{at}: no link \{want}: \{mbt_compat::arr_map(t.all(.Link), fn(n) { n.label }).join(" / ")}")
+        panic("\{at}: no link \{want}: \{collections::arr_map(t.all(.Link), fn(n) { n.label }).join(" / ")}")
       }
       if platform == 0 && !(t.query(.Button, label="缩放, 100%") is Some(_)) {
         panic("\{at}: no button 缩放, 100%")

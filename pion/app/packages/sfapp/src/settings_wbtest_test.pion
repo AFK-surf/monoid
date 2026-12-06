@@ -231,7 +231,7 @@ test "appearance: 动画 减少 chosen, motion is reduced at once whatever the s
   t.draw()
   { let __mbt_aa_47 = ui::reduced_motion(); if __mbt_aa_47 { panic("assertion failed at settings_wbtest.mbt:219: expected false") } }
   // (动画's 跟随系统, under 主题's)
-  let follows = mbt_compat::arr_filter(t.all(.Radio), fn(r) { r.label == "跟随系统" })
+  let follows = collections::arr_filter(t.all(.Radio), fn(r) { r.label == "跟随系统" })
   let mut motion = follows[0].rect
   for r in follows {
     if r.rect.1 > motion.1 {
