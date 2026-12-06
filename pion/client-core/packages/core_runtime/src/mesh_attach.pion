@@ -173,19 +173,18 @@ fn runtime_station_topics_in_use(sess : RuntimeSession, addr : String) -> Bool {
   false
 }
 
-/// The stations' one mesh closed (the session stopping, its account let go of): its links with it, made again by the
-/// next station attached.
-fn close_station_mesh(sess : RuntimeSession) -> Unit {
+/// Separate the old mesh from the account before closing it or handing it to a departing withdrawal.
+fn take_station_mesh(sess : RuntimeSession) -> Option[sync::StationMesh] {
   sess.core.set_runtime_topics(None)
   sess.core.set_on_station_shown(None)
-  match sess.station_mesh {
-    Some(sm) => {
-      sess.station_mesh = None
-      sess.station_mesh_gen += 1
-      sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
-    }
-    None => ()
+  let departing = sess.station_mesh
+  sess.station_mesh = None
+  if departing is Some(sm) {
+    sess.station_mesh_gen += 1
+    sm.set_on_made(fn(_ : mesh::Mesh) -> Unit {})
+    sm.set_shown(fn(_ : String) -> Bool { false })
   }
+  departing
 }
 
 /// The session's one mesh told the relays and relay entries the mounted account's `/v1/me` names now (`cloud.ts`
@@ -243,7 +242,13 @@ fn runtime_attach_mesh_station(
   home_on_relays : Bool = false,
 ) -> Unit {
   let core_ref = sess.core
+  let epoch = core_ref.account_epoch
+  let current = fn() -> Bool { !sess.stopped && core_ref.account_epoch == epoch }
   let get_cred = fn(dev_id : String, fresh : Bool, claim : sync::EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    if !current() {
+      ck(effect::Exit::Interrupted)
+      return
+    }
     // (the mesh asks for a credential once it holds this device's key: its id is known from here)
     publish_mesh_device_id(sess, dev_id)
     if !core_ref.can_read_workspace(target_ws) {
@@ -265,6 +270,10 @@ fn runtime_attach_mesh_station(
     match sess.comma {
       Some(comma) => {
         runtime_comma_credential_k(sess, comma, target_ws, dev_id, fresh, fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
+          if !current() {
+            ck(effect::Exit::Interrupted)
+            return
+          }
           match ex {
             effect::Exit::Succeeded(c) => {
               give_relay_token(sess, dev_id, c)
@@ -284,7 +293,7 @@ fn runtime_attach_mesh_station(
         dev_id,
         pion_core_wall_now_ms() / 1000.to_int64(),
         fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
-          if core_ref.membership.cred_epoch_of(target_ws) != captured_epoch || !core_ref.can_read_workspace(target_ws) {
+          if !current() || core_ref.membership.cred_epoch_of(target_ws) != captured_epoch || !core_ref.can_read_workspace(target_ws) {
             ck(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
             return
           }
@@ -318,15 +327,17 @@ fn runtime_attach_mesh_station(
     device_kind=core_ref.device_kind,
     theirs=Some(theirs),
     off=Some(off),
-    on_admission=Some(fn(adm : sync::MeshAdmission) -> Unit { runtime_mesh_admitted(sess, target_ws, target_st, adm) }),
+    on_admission=Some(fn(adm : sync::MeshAdmission) -> Unit {
+      if current() { runtime_mesh_admitted(sess, target_ws, target_st, adm) }
+    }),
     get_lock_carry=Some(fn() -> sync::MeshLockCarry {
-      sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws)
+      if current() { sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws) } else { sync::MeshLockCarry::new() }
     }),
     get_cred_epoch=Some(fn() -> Int64 {
-      core_ref.membership.cred_epoch_of(target_ws)
+      if current() { core_ref.membership.cred_epoch_of(target_ws) } else { 0L }
     }),
     on_admitted_epoch=Some(fn(ep : Int64) -> Unit {
-      core_ref.on_station_admitted_cred_epoch(target_st, ep)
+      if current() { core_ref.on_station_admitted_cred_epoch(target_st, ep) }
     }),
     // (one base key for every endpoint of this device: drawn once, never by each link on a first start)
     store=Some(runtime_mesh_store(sess)),
