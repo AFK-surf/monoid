@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_upkeep"
+import "js_json"
 import "pieces"
+import "reader_serve"
 import "readops_core"
 import "readops_local"
 import "sql_db"
@@ -89,6 +91,37 @@ test "station-i18n-cards parity: English archive policy, approval cards, list se
     Ok(_) => panic("empty policy must fail")
     Err(msg) => debug_assert(!rrs_has_han(msg), "English validation error has Han: " + msg)
   }
+
+  // Quote fallback author follows station language (reader_serve::quotes_of).
+  let q_in = match js_json::parse("[{\"text\":\"earlier\"}]") {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+  let en_quotes = reader_serve::quotes_of(q_in, default_author=station_ops::tr(station_ops::Lang::En, "station.quote.author", []))
+  debug_assert(en_quotes.length() == 1, "one English quote")
+  debug_assert(js_json::stringify(en_quotes[0]).contains("\"author\":\"Message\""), "English quote fallback author must be Message")
+  let zh_quotes = reader_serve::quotes_of(q_in, default_author=station_ops::tr(station_ops::Lang::Zh, "station.quote.author", []))
+  debug_assert(zh_quotes.length() == 1, "one Chinese quote")
+  debug_assert(js_json::stringify(zh_quotes[0]).contains("\"author\":\"消息\""), "Chinese quote fallback author must be 消息")
+
+  // Model fusion sidekick effort uses localized wording matching core-ts (shared base_codec::model_name_with).
+  debug_assert(
+    station_ops::model_name("fusion-claude-opus-4-6-sidekick-claude-sonnet-4-6-xhigh") == "Opus 4.6 + Sonnet 4.6 (Extra high)",
+    "English fusion sidekick model_name",
+  )
+  debug_assert(
+    station_ops::model_name("fusion-claude-opus-4-6-sidekick-claude-sonnet-4-6-xhigh", lang=Some(station_ops::Lang::Zh)) == "Opus 4.6 + Sonnet 4.6 (超高)",
+    "Chinese fusion sidekick model_name",
+  )
+
+  // Production caller `format_dec_models` (used by `dec_models_list`) formats verified decision models via `station_ops::model_name`.
+  let by_model : Map[String, Array[String]] = Map::new()
+  by_model.set("fusion-claude-opus-4-6-sidekick-claude-sonnet-4-6-xhigh", ["p-en"])
+  let listed_en = format_dec_models(by_model, base_codec::json_obj([("language", base_codec::json_str("en"))]))
+  debug_assert(listed_en.length() == 1, "format_dec_models returns 1 model")
+  debug_assert(field(listed_en[0], "name") == "Opus 4.6 + Sonnet 4.6 (Extra high)", "format_dec_models formats English fusion name")
+  let listed_zh = format_dec_models(by_model, base_codec::json_obj([("language", base_codec::json_str("zh"))]))
+  debug_assert(field(listed_zh[0], "name") == "Opus 4.6 + Sonnet 4.6 (超高)", "format_dec_models formats Chinese fusion name")
 
   let samples = [
     station_ops::tr(station_ops::Lang::En, "station.vault.card.hintApprove", []),

@@ -218,6 +218,21 @@ fn dec_profile_usable(w : World, db : sql_db::Db, data : String, p : base_codec:
   dec_profile_usable_with(db, prof, at, home_workspace(w, data), clock_now_ms(w))
 }
 
+fn format_dec_models(by_model : Map[String, Array[String]], cfg : base_codec::Json) -> Array[base_codec::Json] {
+  let ids : Array[String] = []
+  for k in by_model.keys() { ids.push(k) }
+  ids.sort()
+  let lang_raw = field(cfg, "language")
+  let lang_opt = if lang_raw != "" { Some(station_ops::lang_of(Some(lang_raw))) } else { None }
+  let out : Array[base_codec::Json] = []
+  for m in ids {
+    let ps : Array[base_codec::Json] = []
+    for pid in by_model.get(m).unwrap_or([]) { ps.push(base_codec::json_str(pid)) }
+    out.push(base_codec::json_obj([("id", base_codec::json_str(m)), ("name", base_codec::json_str(station_ops::model_name(m, lang=lang_opt))), ("profiles", base_codec::json_arr(ps))]))
+  }
+  out
+}
+
 fn dec_models_list(w : World, db : sql_db::Db, data : String, ws : Option[Option[String]] = None) -> Array[base_codec::Json] {
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let profiles = match prop(cfg, "profiles") { Arr(xs) => xs; _ => return [] }
@@ -242,16 +257,7 @@ fn dec_models_list(w : World, db : sql_db::Db, data : String, ws : Option[Option
       by_model.set(m, list)
     }
   }
-  let ids : Array[String] = []
-  for k in by_model.keys() { ids.push(k) }
-  ids.sort()
-  let out : Array[base_codec::Json] = []
-  for m in ids {
-    let ps : Array[base_codec::Json] = []
-    for pid in by_model.get(m).unwrap_or([]) { ps.push(base_codec::json_str(pid)) }
-    out.push(base_codec::json_obj([("id", base_codec::json_str(m)), ("name", base_codec::json_str(m)), ("profiles", base_codec::json_arr(ps))]))
-  }
-  out
+  format_dec_models(by_model, cfg)
 }
 
 fn dec_candidates(w : World, db : sql_db::Db, data : String, chosen_model : String, ws : Option[Option[String]] = None) -> Array[(String, DecisionConfig)] {
