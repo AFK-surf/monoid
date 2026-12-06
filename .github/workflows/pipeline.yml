@@ -32,7 +32,7 @@ env:
   GIT_HTTP_LOW_SPEED_LIMIT: '1024'
   GIT_HTTP_LOW_SPEED_TIME: '20'
   # The parts a branch consumes, split between GitHub Linux and the Apple runners.
-  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
+  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 pdf-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
   BRANCH_WIN_READER: pion-reader:win32-x64 station-pion:win32-x64
   # Windows on ARM64's station, cross-built on Linux (aarch64-pc-windows-gnullvm, zig's aarch64-windows-gnu) as x64's
   # is, its readers too: a branch that changes the station builds it all, for station-win-arm64 to run on that machine.
@@ -357,7 +357,16 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-rescue-
             check-rust-ubuntu-24.04-rescue-
-      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
+      - if: contains(matrix.parts, 'pdf-wasm:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-pdf-wasm-${{ hashFiles('client/pdf-wasm/Cargo.lock') }}
+          restore-keys: |
+            native-cargo-reg-v2-pdf-wasm-
+      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'pdf-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
         uses: actions/cache@v4
         with:
           path: |
@@ -2175,8 +2184,8 @@ jobs:
   # pion/app/TOOLCHAIN, binaryen's wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets reading the
   # Pion asset packages; zero MoonBit/pnpm).
   mbui-web:
-    needs: [plan]
-    if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true') || needs.plan.outputs.release_smoke == 'true') }}
+    needs: [plan, natives]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true') || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -2187,12 +2196,17 @@ jobs:
         with:
           sparse-checkout: |
             .github/actions/node
+            .github/actions/natives
+            scripts/native.ts
+            scripts/download-artifact.sh
+            client/pdf-wasm
             pion/ui
             pion/app
             pion/client-core
             pion/base
             pion/rules
       - uses: ./.github/actions/node
+      - uses: ./.github/actions/natives
       - id: pin
         run: |
           sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1

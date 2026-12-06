@@ -4,12 +4,20 @@
 import { createPionRuntime } from "./pion_wasm_rt_web.mjs";
 import { attachHostBridge } from "./pion_host_bridge.mjs";
 import { attachMbcoreBridge, carryAssets } from "./pion_mbcore_bridge.mjs";
+import { createPdfProvider } from "./pdf_provider.mjs";
 
 /// Instantiates `stillfail_web.wasm` (fetched beside this module, or `wasmBytes`) and runs its `main`.
-export async function bootStillfail({ wasmUrl, wasmBytes, perfHooks = {}, print = console.log, eprint = console.error } = {}) {
+export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmUrl, perfHooks = {}, print = console.log, eprint = console.error } = {}) {
   const rt = createPionRuntime({ print, println: print, eprintln: eprint });
   const hostBridge = attachHostBridge(rt, perfHooks);
   attachMbcoreBridge(rt);
+  if (typeof globalThis.Worker === "function" && globalThis.__mbhost && !globalThis.__mbhost.pdfProvider) {
+    const search = wasmUrl ? new URL(wasmUrl, import.meta.url).search : "";
+    globalThis.__mbhost.pdfProvider = createPdfProvider({
+      workerUrl: pdfWorkerUrl ?? new URL("./pdf_worker.mjs" + search, import.meta.url),
+      wasmUrl: pdfWasmUrl ?? new URL("./pdf-worker.wasm" + search, import.meta.url),
+    });
+  }
   let instance;
   if (wasmBytes) {
     instance = (await WebAssembly.instantiate(wasmBytes, rt.imports)).instance;

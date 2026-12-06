@@ -50,7 +50,7 @@ Every channel ships it: the betas (`pipeline.yml`'s `android`, `mbui-web`, `desk
 
 ## Pinned Baselines
 
-- `AFK-surf/invar`: `main` rev `5ff1b6cd8ac03fef8bd10c85bc5bf44f50f7c3d9` (`signals`, `view`, `ui`, `figure`, `host`, `film`, ... — single repo-wide pin shared with `pion/ui/pion.toml`, zero package conflict with `effect-v0.1.0`).
+- `AFK-surf/invar`: `main` rev `ac9b8c8ce63381aa277964588d84ccb9a1fa26e8` (`signals`, `view`, `ui`, `figure`, `host`, `film`, ... — single repo-wide pin shared with `pion/ui/pion.toml`, zero package conflict with `effect-v0.1.0`).
 - `AFK-surf/pion-packages`: official release tags (`crypto-v0.4.1`, `markdown-v0.3.0`, `regex-v0.1.0`, `mermaid-v0.3.0`, `texmath-v0.2.1`, and `v0.1.0` for `base64`, `effect`, `flate`, `url`, `time`, `http1`, `json5`).
 - `packages/app_state` stays aligned with `pion/client-core` (`sync::ClientCore` / `store::MdStore`) compile and test contracts across `60 / 120 / 24 / 7` FPS (`Tester::set_frame_period`).
 
