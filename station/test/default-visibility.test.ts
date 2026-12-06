@@ -283,6 +283,34 @@ test("a new conversation joining a chat already there leaves that chat's listing
   assert.equal(rig.store.chatHiddenFor("lin@example.com", chat), false, "the chat was there before its session: kept in the lists");
 });
 
+test("a new session joining a chat already there asks no listing: none where only its listing is automatic, its tier alone where it runs by tiers", async () => {
+  for (const tiers of [false, true]) {
+    const p = await provider(jevAnswer);
+    const rig = new Rig();
+    rig.edit((raw) => {
+      const gpt = raw.connects.find((c: any) => c.id === "gpt");
+      gpt.defaultVisibility = "auto";
+      if (tiers) gpt.bind = { runtime: "codex", auto: { decisionModel: "jev-latest", tiers: { low: { runtime: "codex" }, medium: { runtime: "codex" }, high: { runtime: "codex" } } } };
+    });
+    rig.hub.firstDecisionModel = () => "jev-latest";
+    rig.hub.decisionTransport = () => p.jev();
+    try {
+      const first = say("<@UBOT> look at this", { ts: "60.1", threadTs: "60.1" });
+      await rig.accept(first);
+      await settle();
+      await rig.accept(reply(first, "60.2", "<@UGPT> nightly report", { addressed: true }), "gpt");
+      await settle();
+      if (!tiers) assert.equal(p.asked.length, 0, "only its listing automatic: nothing sent");
+      else {
+        assert.equal(p.asked.length, 1, "one request");
+        assert.deepEqual(Object.keys(p.asked[0]!.body.questions), [TIER_QUESTION], "its tier alone");
+      }
+    } finally {
+      await p.close();
+    }
+  }
+});
+
 test("a decision model's transport that throws leaves a new conversation shown, nothing left unhandled", async () => {
   const rig = visibleRig("auto");
   rig.hub.firstDecisionModel = () => "jev-latest";

@@ -1812,7 +1812,7 @@ export class Hub {
     let madeHidden: boolean | Promise<boolean> = false;
     if (wanted && !exists) {
       try {
-        if (!single) madeHidden = (await this.createSession(config, key, connect, "thread", message, null, createdBy)).hidden;
+        if (!single) madeHidden = (await this.createSession(config, key, connect, "thread", message, null, createdBy, existing !== null)).hidden;
         else {
           // A single-session connect's one session, made once: messages of two channels at once (each its own
           // thread's turn) find the one the first made and bound.
@@ -1820,7 +1820,7 @@ export class Hub {
           key = await this.oneSingle(connect.id, async () => {
             const now = this.store.binding(connect.id);
             if (now !== null && this.store.getSession(now) !== null) return now;
-            madeHidden = (await this.createSession(config, making, connect, "all", message, null, createdBy)).hidden;
+            madeHidden = (await this.createSession(config, making, connect, "all", message, null, createdBy, existing !== null)).hidden;
             this.store.setBinding(connect.id, making);
             return making;
           });
@@ -3019,11 +3019,12 @@ export class Hub {
   /// runtime, the model's first (pool.ts). A message sent to a model (`model`) starts one on that model instead, on any
   /// profile of the connect's workspace that runs it.
   /// Whether it is kept out of the lists (visibility.ts): decided as it is made where it waits for its tier anyway, else
-  /// after, the session not waiting for it; false for one made by a person (no first message).
-  async createSession(config: HubConfig, key: string, given: Connect, scope: "thread" | "all", message: InboundMessage | null, title: string | null, createdBy: string | null): Promise<{ hidden: boolean | Promise<boolean> }> {
+  /// after, the session not waiting for it; false for one made by a person (no first message) or one joining a chat
+  /// already there (`joins`), whose listing is never asked.
+  async createSession(config: HubConfig, key: string, given: Connect, scope: "thread" | "all", message: InboundMessage | null, title: string | null, createdBy: string | null, joins = false): Promise<{ hidden: boolean | Promise<boolean> }> {
     const home = this.workspaces()[0] ?? null;
     const chosen = message?.model ?? null;
-    const visibility = message === null ? "show" : visibilityOf(given, false);
+    const visibility = message === null || joins ? "show" : visibilityOf(given, false);
     // (an automatic run's: the tier its first message is, the connect's own run otherwise; its listing asked with it)
     const tiering = chosen === null && message !== null && given.bind.auto !== undefined;
     let hidden: boolean | Promise<boolean> = visibility === "hide";
