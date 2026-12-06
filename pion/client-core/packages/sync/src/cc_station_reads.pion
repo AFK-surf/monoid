@@ -28,19 +28,18 @@ fn ClientCore::station_transport_of(self : ClientCore, st : String) -> Option[St
 
 /// What station `st`'s transport carries beside whole answers: as attached, else its whole answers handed on as
 /// they come (a transport attached without them); none where no transport is mounted.
-fn ClientCore::station_streams_of(self : ClientCore, st : String) -> Option[StationStreams] {
+fn ClientCore::station_streams_of(self : ClientCore, st : String, on_wire_bytes : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> Option[StationStreams] {
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
-  match self.station_streams.get(canon) {
-    Some(x) => return Some(x)
-    None => ()
+  let raw = match self.station_streams.get(canon) {
+    Some(x) => Some(x)
+    None => self.station_streams.get(st)
   }
-  match self.station_streams.get(st) {
-    Some(x) => return Some(x)
-    None => ()
-  }
-  match self.station_transport_of(st) {
-    Some(t) => Some(streams_over(t))
-    None => None
+  match raw {
+    Some(x) => Some(x.with_decoded_streams(self.db.shell, on_wire_bytes))
+    None => match self.station_transport_of(st) {
+      Some(t) => Some(streams_over(t))
+      None => None
+    }
   }
 }
 

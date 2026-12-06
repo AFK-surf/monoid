@@ -402,5 +402,22 @@ fn ClientCore::job_topic_shown(self : ClientCore, topic : protocol::Topic) -> Un
   if st.length() == 0 || jid.length() == 0 {
     return
   }
-  self.job_unheld(st, Some(jid))
+  if !self.station_read_open(st) || store::job_held(self.db, st, jid).is_some() {
+    return
+  }
+  match self.station_events(st) {
+    Some(ev) if ev.has_authoritative_jobs() => self.job_unheld(st, Some(jid))
+    Some(_) => match self.station_sync(st) {
+      Some(sy) => {
+        // The shown card raises the station's list ahead of its background history.
+        let _ = self.rt.fork_quiet_named("jobs-card-list:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          sy.fetch_jobs_k(effect::priority_focused(), fn(_ : effect::Exit[Int]) -> Unit {
+            done(effect::Exit::Succeeded(()))
+          })
+        })
+      }
+      None => ()
+    }
+    None => ()
+  }
 }

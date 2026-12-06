@@ -623,7 +623,15 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       let mut origin_changed = false
       for i in 0..<pending_events.length() {
         match pending_events[i] {
-          CoreEvent::EntryAdded(_, th, entry, _) => (self.on_entry_written)(th, entry.n)
+          CoreEvent::EntryAdded(_, th, entry, _) => {
+            if entry.kind == "assistant" || entry.author_kind == "agent" {
+              match self.woke.reports {
+                Some(r) => if r.sends.length() > 0 { r.send_live(self.station, None, Some(th), r.clock.now()) }
+                None => ()
+              }
+            }
+            (self.on_entry_written)(th, entry.n)
+          }
           CoreEvent::OverviewChanged(_, cols) => {
             overview_written = true
             for col in cols { if col == "origin" { origin_changed = true } }
@@ -971,6 +979,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
+      self.back_opened(rt.now(), stream_resumed[0], hub_watched[0])
     }
     let on_chunk = fn(chunk : Bytes) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
@@ -986,6 +995,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         return
       }
       self.heard_at = rt.now()
+      self.back_heard(self.heard_at)
       self.heard_wall_at = self.wall(rt)
       let contact = self.on_contact
       contact()
@@ -1002,6 +1012,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       if !marked_connected {
         marked_connected = true
+        if !opened_box[0] {
+          self.back_opened(rt.now(), false, hub_watched[0])
+        }
         opened_box[0] = true
         emit_open_span(1, false)
         self.attempts = 0
@@ -1041,6 +1054,12 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       match parser.feed(chunk) {
         wire::FeedResult::Ok(raw_evs) => {
+          for ev in raw_evs {
+            if ev.name.length() > 0 && ev.id.is_some() {
+              self.back_event(rt.now())
+              break
+            }
+          }
           let evs = self.prepare_sse_chunk(raw_evs)
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
           let abort_stream = fn() -> Unit {

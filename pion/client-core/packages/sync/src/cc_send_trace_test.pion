@@ -1,0 +1,105 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "wire"
+
+fn traced_sends(core : ClientCore) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for span in core.take_client_spans() {
+    if present::hw_s(span, "name") == "chat.send.e2e" {
+      out.push(span)
+    }
+  }
+  out
+}
+
+fn span_attrs(span : base_codec::Json) -> base_codec::Json {
+  base_codec::json_get(span, "attrs").unwrap_or(base_codec::Json::Null)
+}
+
+fn send_trace_call(core : ClientCore, st : String, id : Int, thread : Int, session : String) -> Unit {
+  let _ = ch_ok(core, id, "chat.send", b6b_params(st, fields=",\"thread\":" + thread.to_string() + ",\"session\":\"" + session + "\",\"text\":\"private words\",\"idem\":\"msg-" + id.to_string() + "\""))
+  let _ = core.rt.run_ready()
+}
+
+fn send_trace_live(core : ClientCore, st : String, key : String) -> Unit {
+  let events = core.station_events(st).unwrap_or(core.events)
+  let event = wire::Event::{ id: None, name: "live", data: "{\"key\":\"" + key + "\",\"type\":\"step\",\"event\":{\"kind\":\"phase\",\"phase\":\"thinking\"}}" }
+  match events.apply_sse_batch([event]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+}
+
+test "chat.send.e2e records acknowledgement, first live, failure, supersede, timeout and opt-out" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  core.attach_station_transport(st, station.transport())
+
+  send_trace_call(core, st, 1, 7, "session-a")
+  rt.advance(120)
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  rt.advance(380)
+  send_trace_live(core, st, "session-a")
+  let spans = traced_sends(core)
+  ch_must(spans.length() == 1, "one span for the first live event")
+  let live = span_attrs(spans[0])
+  ch_must(j_str(live, "stillfail.station") == "st1" && j_str(live, "stillfail.outcome") == "live", base_codec::json_stringify(live))
+  ch_must(present::hw_num(live, "stillfail.ack_ms") == Some(120.0) && present::hw_num(live, "stillfail.first_live_ms") == Some(500.0), base_codec::json_stringify(live))
+  ch_must(!base_codec::json_stringify(spans[0]).contains("private words"), "message contents stay local")
+
+  send_trace_call(core, st, 2, 8, "session-b")
+  station.answer("POST", "/threads/8/messages", 503, "{}")
+  let failed = traced_sends(core)
+  ch_must(failed.length() == 1 && j_str(span_attrs(failed[0]), "stillfail.outcome") == "failed" && present::hw_num(failed[0], "status_code") == Some(2.0), "one failed POST trace")
+
+  send_trace_call(core, st, 3, 9, "session-c")
+  station.answer("POST", "/threads/9/messages", 200, "{\"n\":1}")
+  send_trace_call(core, st, 4, 9, "session-c")
+  let replaced = traced_sends(core)
+  ch_must(replaced.length() == 1 && j_str(span_attrs(replaced[0]), "stillfail.outcome") == "superseded", "only the earlier send is superseded")
+  station.answer("POST", "/threads/9/messages", 200, "{\"n\":2}")
+  rt.advance(29999)
+  ch_must(traced_sends(core).length() == 0, "the trace still waits at 29,999 ms")
+  rt.advance(1)
+  let timed = traced_sends(core)
+  ch_must(timed.length() == 1 && j_str(span_attrs(timed[0]), "stillfail.outcome") == "timeout", "deadline is 30 seconds")
+  send_trace_live(core, st, "session-c")
+  let _ = ch_ok(core, 5, "client.reports", "{\"on\":false}")
+  send_trace_call(core, st, 6, 10, "session-d")
+  station.answer("POST", "/threads/10/messages", 200, "{\"n\":1}")
+  send_trace_live(core, st, "session-d")
+  rt.advance(30000)
+  ch_must(traced_sends(core).length() == 0, "late live events and opted-out sends record nothing")
+  core.stop()
+}
+
+test "chat.send.e2e follows a MOVED response and ignores the source session" {
+  let rt = effect::Runtime::new()
+  let source = ChStation::new()
+  let target = ChStation::new()
+  let core = ch_core(rt, source)
+  let from = ch_st("st1")
+  let to = ch_st("st2")
+  core.attach_station_transport(from, source.transport())
+  core.attach_station_transport(to, target.transport())
+  send_trace_call(core, from, 1, 7, "moved-session")
+  rt.advance(35)
+  source.answer("POST", "/threads/7/messages", 409, "{\"error\":\"moved\",\"moved\":" + b6b_moved_row("moved-session", "st2", 7, 42) + "}")
+  let _ = rt.run_ready()
+  target.answer("POST", "/threads/42/messages", 200, "{\"n\":4}")
+  send_trace_live(core, from, "moved-session")
+  ch_must(traced_sends(core).length() == 0, "source event does not end the trace")
+  send_trace_live(core, to, "moved-session")
+  let spans = traced_sends(core)
+  ch_must(spans.length() == 1, "a single destination span")
+  let attrs = span_attrs(spans[0])
+  ch_must(j_str(attrs, "stillfail.station") == "st2" && j_str(attrs, "stillfail.outcome") == "live", base_codec::json_stringify(attrs))
+  ch_must(present::hw_num(attrs, "stillfail.ack_ms") == Some(35.0), "destination POST acknowledged")
+  rt.advance(30000)
+  ch_must(traced_sends(core).length() == 0, "ended once")
+  core.stop()
+}

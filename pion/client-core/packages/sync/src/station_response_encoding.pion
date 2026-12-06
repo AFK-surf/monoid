@@ -95,7 +95,8 @@ struct EncodedRead {
   mut queued : Int
   mut decoded_size : Int
   mut encoding : String
-  mut live : Bool
+  mut streaming : Bool
+  mut unfinished_ok : Bool
 }
 
 fn invalid_encoded_stream() -> effect::Exit[Unit] {
@@ -112,7 +113,7 @@ fn EncodedRead::take_k(self : EncodedRead, id : base_codec::Json, whole : Bool, 
           return
         }
         self.queued -= chunk.length()
-        let most = if self.live { STATION_DECODE_MOST } else { STATION_DECODE_MOST - self.decoded_size }
+        let most = if self.unfinished_ok { STATION_DECODE_MOST } else { STATION_DECODE_MOST - self.decoded_size }
         let args = base_codec::json_obj([("id", id), ("most", base_codec::json_int(most))])
         self.sh.call_k("zstd.push", args, fn(reply : effect::Exit[shell::Answer]) -> Unit {
           match reply {
@@ -123,10 +124,12 @@ fn EncodedRead::take_k(self : EncodedRead, id : base_codec::Json, whole : Bool, 
                 return
               }
               if decoded.length() > 0 {
-                if self.live {
+                if !self.unfinished_ok {
+                  self.decoded_size += decoded.length()
+                }
+                if self.streaming {
                   sink(decoded)
                 } else {
-                  self.decoded_size += decoded.length()
                   pieces.push(decoded)
                 }
               }
@@ -143,8 +146,8 @@ fn EncodedRead::take_k(self : EncodedRead, id : base_codec::Json, whole : Bool, 
             Ok(decoded) => { sink(decoded); k(effect::Exit::Succeeded(())) }
             Err(_) => k(invalid_encoded_stream())
           }
-        } else if whole || self.live {
-          if !self.live {
+        } else if whole || self.unfinished_ok {
+          if !self.streaming {
             for piece in pieces { sink(piece) }
           }
           k(effect::Exit::Succeeded(()))
@@ -187,7 +190,7 @@ fn EncodedRead::decode_k(self : EncodedRead, sink : (Bytes) -> Unit, k : (effect
   })
 }
 
-fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell) -> StationStreams {
+fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell, on_wire_bytes : (Int) -> Unit) -> StationStreams {
   StationStreams::{
     bulk_lanes: self.bulk_lanes,
     read_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -195,7 +198,7 @@ fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell
         (self.read_k)(method, path, headers, body, head, piece, k)
         return
       }
-      let run = EncodedRead::{ sh, inbox: effect::Queue::unbounded(), queued: 0, decoded_size: 0, encoding: "", live: false }
+      let run = EncodedRead::{ sh, inbox: effect::Queue::unbounded(), queued: 0, decoded_size: 0, encoding: "", streaming: false, unfinished_ok: false }
       let encoded : effect::Deferred[Bool] = effect::Deferred::new()
       effect::all_k([fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
         (self.read_k)(method, path, station_encoding_headers(path, headers), body, fn(status : Int, answer : Array[(String, String)]) -> Unit {
@@ -205,8 +208,12 @@ fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell
             let _ = encoded.succeed(false)
             return
           }
-          let content_type = response_header(answer, "content-type")
-          run.live = content_type.starts_with("text/event-stream") || content_type.starts_with("application/x-ndjson")
+          let media = media_type_of(response_header(answer, "content-type"))
+          let batch = path == "/batch" || path == "/admin/api/batch"
+          let lines = media == BATCH_LINES || media == NDJSON
+          run.unfinished_ok = !batch && (media == "text/event-stream" || media == NDJSON)
+          // Batch lines go straight to catch-up, with a complete zstd frame required at EOF.
+          run.streaming = run.unfinished_ok || (batch && lines && status >= 200 && status < 300)
           run.encoding = encoding
           let kept : Array[(String, String)] = []
           for h in answer {
@@ -217,6 +224,7 @@ fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell
           head(status, kept)
           let _ = encoded.succeed(true)
         }, fn(bytes : Bytes) -> Unit {
+          on_wire_bytes(bytes.length())
           if run.encoding.length() == 0 {
             piece(bytes)
           } else if run.queued + bytes.length() <= STATION_DECODE_MOST {

@@ -144,7 +144,7 @@ pub fn ClientCore::with_station_contact(
   let clock = self.choose.wall_now
   let rt = self.rt
   let ready = self.station_contact_due
-  let transport = transport.with_decoded_replies(self.db.shell)
+  let transport = transport.with_reported_replies(st, self.client_reports, self.db.shell)
   StationTransport::{
     request_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       let began = if on_request_done.is_some() { rt.now() } else { 0L }

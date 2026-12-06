@@ -729,6 +729,9 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
   let view = self.transcript_view_or_new(st, key)
   let now = self.choose_now().to_double()
   let kind = present::hw_s(data, "type")
+  if kind != "clear" && self.client_reports.sends.length() > 0 {
+    self.client_reports.send_live(st, Some(key), None, self.rt.now())
+  }
   if kind == "timeline" {
     let start = match tr_u64(base_codec::json_get(data, "start")) { Some(s) => s; None => 0 }
     let entries = present::hw_arr(data, "entries")
@@ -889,14 +892,15 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
   }
   let key = topic_text(topic, "key")
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
-    // (shown: last opened here, kept from now on: `topics.ts` `data.opened("transcript", …)` of the `live` topic each
-    // of them watches, `views.ts` `#sources`)
-    self.transcript_room_opened(st, key, true)
-  }
-  if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
-    self.transcript_bring(st, key, false)
-    // (a stream asks for the live events of the sessions shown alone: `spare`)
-    self.transcript_wants_again(st)
+    let epoch = self.account_epoch
+    let _ = self.rt.fork_quiet_named("transcript-shown", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if self.account_epoch == epoch && self.transcript_watched(st, key) {
+        self.transcript_room_opened(st, key, true)
+        self.transcript_bring(st, key, false)
+        self.transcript_wants_again(st)
+      }
+      done(effect::Exit::Succeeded(()))
+    })
   }
   if topic.name == "session" || topic.name == "history" || topic.name == "agentCard" {
     if store::session_detail(self.db, st, key).is_none() {

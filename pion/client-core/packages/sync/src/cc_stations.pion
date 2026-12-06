@@ -61,6 +61,11 @@ pub fn ClientCore::with_own_build_event_stream(self : ClientCore, stream : Stati
   stream.with_build(self.build_said)
 }
 
+/// Install the station's streaming HTTP side. Readers add response decoding at the point of use.
+pub fn ClientCore::set_station_streams(self : ClientCore, st : String, streams : StationStreams) -> Unit {
+  self.station_streams.set(st, streams.with_build(self.build_said))
+}
+
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
 /// binding extra stations to their own workspace (explicit `workspace` -> `MembershipAuthority` ->
 /// `self.workspace`), persisting canonical station bindings, enforcing the unified read gate, restarting
@@ -96,12 +101,13 @@ pub fn ClientCore::attach_station_transport(
   }
   self.local_outbox.register_station_transport(station, transport)
   match streams {
-    Some(x) => self.station_streams.set(station, x.with_build(self.build_said).with_decoded_streams(self.db.shell))
+    Some(x) => self.set_station_streams(station, x)
     None => self.station_streams.remove(station)
   }
   if station == self.station {
     let was_running = self.events.is_running()
     self.sync.set_transport(transport)
+    self.events.woke.reports = Some(self.client_reports)
     self.events.set_transport(transport)
     self.events.set_event_stream(event_stream)
     self.events.woke.mesh_health_k = mesh_health_k
@@ -144,6 +150,7 @@ pub fn ClientCore::attach_station_transport(
     }
     if !reuse_existing {
       let ev = StationEvents::new(target_ws, station, self.db, self.outbox, transport)
+      ev.woke.reports = Some(self.client_reports)
       ev.set_event_stream(event_stream)
       ev.woke.mesh_health_k = mesh_health_k
       ev.viewer_email = self.events.viewer_email
@@ -692,6 +699,7 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  self.client_reports.cancel_station_traces()
   let _ = self.drive_folders.clear()
   self.software_batches_stop()
   self.font_calls_let_go()

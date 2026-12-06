@@ -358,7 +358,13 @@ fn ClientCore::station_file_stream(
     k(Err(file_fail(ClientCore::pending_confirm_err(), 0)))
     return none
   }
-  let streams = match self.station_streams_of(st) {
+  let span = self.file_exchange_trace(st, method_name, path)
+  let streams = match self.station_streams_of(st, on_wire_bytes=fn(n : Int) -> Unit {
+    match span {
+      Some(trace) if !trace.ended => trace.wire_bytes += n.to_int64()
+      _ => ()
+    }
+  }) {
     Some(s) => s
     None => {
       // (not reached: its link not up here, as a mesh dial that does not reach it)
@@ -399,6 +405,10 @@ fn ClientCore::station_file_stream(
       return
     }
     over[0] = true
+    match span {
+      Some(trace) => self.finish_file_exchange(trace, came[0], false, r is Err(_))
+      None => ()
+    }
     if waiting.length() > 0 {
       self.status_end(waiting[0], came[0])
     }
@@ -426,6 +436,10 @@ fn ClientCore::station_file_stream(
           return
         }
         status[0] = s
+        match span {
+          Some(trace) => self.file_exchange_head(trace, st, s)
+          None => ()
+        }
         head_said[0] = h
         on_head(s, h)
       },
@@ -467,7 +481,13 @@ fn ClientCore::station_file_stream(
             }
             end(Err(file_fail(error, 0)))
           }
-          effect::Exit::Interrupted => end(Err(file_fail(host_failure(self.lang, "interrupted"), 0)))
+          effect::Exit::Interrupted => {
+            match span {
+              Some(trace) => self.finish_file_exchange(trace, came[0], true, false)
+              None => ()
+            }
+            end(Err(file_fail(host_failure(self.lang, "interrupted"), 0)))
+          }
         }
       },
       may=stands,
@@ -477,6 +497,10 @@ fn ClientCore::station_file_stream(
   fn() -> Unit {
     if !over[0] {
       over[0] = true
+      match span {
+        Some(trace) => self.finish_file_exchange(trace, came[0], true, false)
+        None => ()
+      }
       if waiting.length() > 0 {
         self.status_end(waiting[0], 0L)
       }

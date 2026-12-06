@@ -40,8 +40,12 @@ fn rh_station() -> RhStation {
 fn RhStation::transport(self : RhStation) -> sync::StationTransport {
   sync::StationTransport::{
     request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      if p == "/jobs?chats=0" {
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        return
+      }
       // (what is not of its history answered at once: nothing of it holds the lane)
-      if !(p.starts_with("/threads") || p.starts_with("/sessions") || p == "/batch") {
+      if !(p.starts_with("/threads") || p.starts_with("/sessions") || p == "/batch" || p == "/jobs/j1" || p == "/machine-logins") {
         k(effect::Exit::Succeeded(sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
         return
       }
@@ -406,19 +410,21 @@ test "runtime: what the history kept let go of, a batch asked before it takes no
 struct RhStreams {
   reads : Array[(String, (Int, Array[(String, String)]) -> Unit, (Bytes) -> Unit, effect::Deferred[Unit])]
   cut : Array[Bool]
+  headers : Array[Array[(String, String)]]
 }
 
 fn rh_streams() -> RhStreams {
-  RhStreams::{ reads: [], cut: [] }
+  RhStreams::{ reads: [], cut: [], headers: [] }
 }
 
 fn RhStreams::streams(self : RhStreams) -> sync::StationStreams {
   sync::StationStreams::{
     bulk_lanes: fn() -> Int { 1 },
-    read_k: fn(_m : String, p : String, _h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_k: fn(_m : String, p : String, headers : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       let d : effect::Deferred[Unit] = effect::Deferred::new()
       let at = self.reads.length()
       self.reads.push((p, on_head, on_piece, d))
+      self.headers.push(headers)
       self.cut.push(false)
       d.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {

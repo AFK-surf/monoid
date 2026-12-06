@@ -1,0 +1,53 @@
+import "base_codec"
+import "effect"
+import "present"
+
+test "download exchange spans end once at cancellation before head, during body, on success and on failure" {
+  let rt = effect::Runtime::new()
+  let station = FileStation::new()
+  let core = dl_core(rt, station, KeptSim::new(rt))
+  let streams = SxStation::new()
+  core.attach_station_transport(DL_ST, station.transport(), workspace=OPS_WS, streams=Some(streams.streams()))
+  core.set_station_way_reader(DL_ST, fn() -> Option[(Option[String], Option[String])] { Some((Some("relay"), Some("relay.example.com"))) })
+
+  for mode in 0..<4 {
+    let file = "private-" + mode.to_string() + ".mp4"
+    let id = chat_kept_id(DL_ST, "k1", file)
+    let _ = dl_call(core, mode * 2 + 1, "download.start", b6e2a_chat_download(file, 16384L))
+    let _ = rt.run_ready()
+    dl_must(core.take_client_spans().length() == 0, "an in-flight request does not have a completed span")
+    let read = streams.reads[mode]
+    rt.advance(35)
+    if mode == 1 || mode == 2 {
+      (read.on_head)(200, [("content-type", "video/mp4"), ("stillfail-total", "16384")])
+      (read.on_piece)(dl_bytes(0L, if mode == 1 { 8192L } else { 16384L }))
+    }
+    if mode < 2 {
+      let _ = dl_call(core, mode * 2 + 2, "download.cancel", dl_id_param(id))
+      let _ = rt.run_ready()
+      // A late wire end cannot finish the same exchange again.
+      (read.k)(effect::Exit::Interrupted)
+    } else if mode == 2 {
+      (read.k)(effect::Exit::Succeeded(()))
+    } else {
+      (read.k)(effect::Exit::Failed(effect::EffectError::Custom("mesh unavailable")))
+    }
+    let _ = rt.run_ready()
+    let spans = core.take_client_spans()
+    dl_must(spans.length() == 1, "exactly one span in mode " + mode.to_string())
+    let span = spans[0]
+    let attrs = span_attrs(span)
+    dl_must(j_str(span, "name") == "GET /admin/api/sessions/:id/parts", "redacted download route")
+    dl_must(!base_codec::json_stringify(span).contains("private-"), "no file name in telemetry")
+    dl_must(present::hw_is(attrs, "stillfail.cancelled", true) == (mode < 2), "cancellation attribute only on cancel")
+    let bytes = if mode == 1 { Some(8192.0) } else if mode == 2 { Some(16384.0) } else { None }
+    dl_must(present::hw_num(attrs, "http.response.body.size") == bytes, "body size matches the received bytes")
+    if mode == 1 || mode == 2 {
+      dl_must(present::hw_num(attrs, "stillfail.head_ms") == Some(35.0) && j_str(attrs, "stillfail.via") == "relay.example.com", "header timing and relay")
+    }
+    if mode == 3 {
+      dl_must(present::hw_num(span, "status_code") == Some(2.0), "typed transport failure sets error status")
+    }
+  }
+  core.stop()
+}
