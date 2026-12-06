@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "station_common"
 import "station_drivers"
 import "station_sys"
 
@@ -38,6 +39,9 @@ fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String)
   said.write_string(station_drivers::runtime_kind_to_str(spec.runtime) + "\n" + spec.cwd + "\n")
   if spec.runtime is Claude {
     match spec.opening_meta_json { Some(meta) => said.write_string(meta + "\n"); None => () }
+  }
+  if spec.runtime is Agy && spec.bridge_script.is_some() {
+    said.write_string("agy_proxy=1\n")
   }
   for k in identity_vars(spec.runtime) { said.write_string(k + "=" + station_drivers::env_get(spec.env,k).unwrap_or("") + "\n") }
   crypto::sha256_hex(said.to_string().to_bytes())
@@ -82,18 +86,71 @@ fn env_value(env : Array[String], name : String) -> String {
   ""
 }
 
+fn path_basename_lower(p : String) -> String {
+  let norm = p.replace("\\", "/")
+  let parts = norm.split("/")
+  if parts.length() == 0 { "" } else { station_common::ascii_lower(parts[parts.length() - 1]) }
+}
+
+// Classifies an Antigravity CLI runner's actual launched transport from the `program` and `args`
+// recorded by `stillfail-runner` in `<runners>/<id>.json`:
+// - `Some(true)`: launched behind the loopback CONNECT proxy (`agy-upstream-proxy` subcommand or legacy `.mjs`).
+// - `Some(false)`: launched directly (`agy` binary, or exact match to a direct `spec.program`).
+// - `None`: transport cannot be determined safely (missing/malformed/unrecognized `program` or `args`).
+fn agy_runner_transport(doc : base_codec::Json, spec : station_drivers::DriverLaunchSpec) -> Option[Bool] {
+  let program = field(doc, "program").trim()
+  if program == "" { return None }
+  let raw_args = match prop(doc, "args") {
+    Arr(items) => items
+    _ => return None
+  }
+  let args : Array[String] = []
+  for item in raw_args {
+    match item {
+      Str(s) => args.push(s)
+      _ => return None
+    }
+  }
+  if args.length() > 0 && args[0] == "agy-upstream-proxy" {
+    return Some(true)
+  }
+  for a in args {
+    if a == "--" { break }
+    if path_basename_lower(a) == "agy-upstream-proxy.mjs" {
+      return Some(true)
+    }
+  }
+  let base = path_basename_lower(program)
+  if base == "agy" || base == "agy.exe" || base == "agy.cmd" {
+    return Some(false)
+  }
+  if spec.bridge_script.is_none() && spec.program != "" && program == spec.program {
+    return Some(false)
+  }
+  None
+}
+
 // Whether the agent a runner left by the process before keeps runs as this session's would now: in its directory, on
 // the same account (its profile's home, its token or key, its endpoint), for the same session's tools, and (where this
 // host started it) on the settings it was started for, as a warm process here is kept only for them. One that cannot be
-// told is not taken up, nor a DeepSeek Harness one with no digest of its own.
+// told is not taken up, nor a DeepSeek Harness one with no digest of its own, nor an Antigravity CLI runner whose
+// recorded `program`/`args` transport (proxied vs direct) is unknown or differs from `spec`.
 fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec, signature : String) -> Bool {
-  let runner = pid_of(json_under(runners,id + ".json"),"runner")
+  let doc = json_under(runners, id + ".json")
+  let runner = pid_of(doc, "runner")
   if runner == 0 { return false }
   let who = json_under(runners,id + ".who")
   if pid_of(who,"runner") == runner { return field(who,"digest") == identity_digest(spec,signature) }
   // (DeepSeek Harness is told its model and level in its open, which neither its environment nor Node's snapshot says:
   // one with no digest of this host's is not taken up, its session opened again on the settings asked now)
   if spec.runtime is Dsh { return false }
+  if spec.runtime is Agy {
+    let want_proxied = spec.bridge_script.is_some()
+    match agy_runner_transport(doc, spec) {
+      Some(actual) if actual == want_proxied => ()
+      _ => return false
+    }
+  }
   let (pid, env) = match left_agent_env(runners,id) { Some(found) => found; None => return false }
   let cwd = match proc_said(pid,1) { Some(c) => c; None => return false }
   if cwd != spec.cwd && station_sys::realpath(spec.cwd) != Some(cwd) { return false }

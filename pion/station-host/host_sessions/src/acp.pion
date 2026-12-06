@@ -26,10 +26,15 @@ struct AcpProcess {
   mut owner : String
   // Whether a turn is opening its session or setting it up, its prompt not written yet: no next process could follow it.
   mut opening : Bool
+  // Whether this process was launched under `stillfail-station-pion agy-upstream-proxy` (never allowed to fall back to HTTP MCP).
+  mut proxied : Bool
+  // True when an adopted process's launched transport could not be confirmed from runner metadata (refuses HTTP MCP reopen).
+  mut transport_unknown : Bool
 }
 
 fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input : RunnerInput, state : AgyState) -> AcpProcess {
-  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,station_drivers::runtime_kind_to_str(spec.runtime)),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false}
+  let proxied = (spec.runtime is Agy) && spec.bridge_script.is_some()
+  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,station_drivers::runtime_kind_to_str(spec.runtime)),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false}
 }
 
 // One turn of an ACP runtime (acp.ts: Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build), its process started for
@@ -92,6 +97,9 @@ fn AcpOpening::send(self : AcpOpening, io : AgentIo, ask : AcpAsk) -> Result[Uni
 fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, run : AcpRun, input : RunnerInput, said : String) -> Result[Unit,String] {
   if self.sent < self.asks.length() { self.sent = self.sent + 1; return self.send(p.io,self.asks[self.sent-1]) }
   if self.stage == 1 {
+    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !spec.mcp_config_json.unwrap_or("").contains("unix://")) {
+      return Err("proxied Antigravity process cannot fall back to HTTP MCP")
+    }
     self.stage = 2
     let can_resume = match w { Some(world) => run.resumable(world,input,self.session); None => false }
     if !can_resume { self.session = "" }
@@ -129,7 +137,11 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.send(p.io,o.waiting)?
   } else if prompt != "" && p.tools != "" && p.tools != input.mcp_url {
     // (the station's tools told elsewhere since it opened, a station of another port taking it up: its session opened
-    // again on this process with the tools as they are now, a new one where it will not load)
+    // again on this process with the tools as they are now, a new one where it will not load; never hand an HTTP URL
+    // to a proxied or unknown-transport Antigravity process)
+    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !spec.mcp_config_json.unwrap_or("").contains("unix://")) {
+      return Err("proxied Antigravity process cannot fall back to HTTP MCP")
+    }
     o.stage = 1
     o.session = p.session
     o.next(w,p,spec,run,input,said)?
@@ -149,10 +161,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   // host_sessions has no stall reopen loop yet; keep the 15-minute ceiling here until it does.
   let stall = station_drivers::AcpTurnGuard::with_stall_ms(spec.runtime, station_drivers::ACP_STALL_MS)
   stall.stop.busy = true
+  if p.proxied { state.seed_proxy_reset() }
   let _ = stall.arm_stall(clock_monotonic_us()/1000L)
   while true {
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
+      if p.proxied && state.check_proxy_reset() { let _ = stall.arm_stall(clock_monotonic_us()/1000L) }
     }
     if stall.tick(clock_monotonic_us()/1000L).is_some() { return Err("agent stalled while waiting for model output") }
     match (p.io.read)()? {
@@ -165,6 +179,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           let pid = o.prompt_id
           let sid = o.session
           kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) })
+          if p.proxied { state.reset_proxy_rearms() }
           acp_stall_on_frame(stall,frame,o.session,o.stage,o.waiting.id,clock_monotonic_us()/1000L)
           if method != "" {
             if method == "session/update" {

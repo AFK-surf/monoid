@@ -176,7 +176,8 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   }
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "", xshare : Option[XshareHandle] = None) -> Unit {
+// Registers only `POST /mcp` (shared by the TCP agents' door and the station-owned `0600` `<data>/run/mcp.sock`).
+pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
   routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -184,6 +185,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       dispatch_later(box, Command::Mcp(auth,body), done)
     })
   }))
+}
+
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "", xshare : Option[XshareHandle] = None) -> Unit {
+  register_mcp(routes, box)
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobNotify(auth,text), done) })
