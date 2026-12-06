@@ -87,11 +87,11 @@ test("a member lists the machine's own sessions, reads one and goes on with it i
     // Refused as Node refuses: a runtime of none, a session the machine has not, a folder gone, no profile of Codex.
     assert.deepEqual((await ask("POST", "/machine-sessions", { runtime: "x", id })).json, { error: "runtime must be claude, codex or dsh", errorCode: { key: "station.admin.badRuntime" } });
     const missing = await ask("POST", "/machine-sessions", { runtime: "claude", id: "nope" });
-    assert.deepEqual([missing.status, missing.json], [404, { error: "No such local session: nope" }]);
+    assert.deepEqual([missing.status, missing.json], [404, { error: "No such local session: nope", errorCode: { key: "station.admin.noLocalSession", args: { id: "nope" } } }]);
     const gone = await ask("POST", "/machine-sessions", { runtime: "claude", id: goneId });
-    assert.deepEqual([gone.status, gone.json], [400, { error: `Its original directory ${join(project, "gone")} no longer exists` }]);
+    assert.deepEqual([gone.status, gone.json], [400, { error: `Its original directory ${join(project, "gone")} no longer exists`, errorCode: { key: "station.session.cwdGone", args: { cwd: join(project, "gone") } } }]);
     const codex = await ask("POST", "/machine-sessions", { runtime: "codex", id: codexId });
-    assert.deepEqual([codex.status, codex.json], [400, { error: "No Profile can run Codex" }]);
+    assert.deepEqual([codex.status, codex.json], [400, { error: "No Profile can run Codex", errorCode: { key: "station.session.noProfile", args: { runtime: "Codex" } } }]);
     assert.equal(one<{ n: number }>("SELECT COUNT(*) AS n FROM sessions")?.n, 0, "nothing made of a refusal");
 
     // Gone on with: a chat of its own on its folder and its runtime's conversation, named as the machine named it.
