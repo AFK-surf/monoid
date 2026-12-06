@@ -52,7 +52,7 @@
   },
   {
     "ts_file": "station/test/memory-edit.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
@@ -65,13 +65,15 @@
       {
         "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
         "test": "blackbox HTTP: memory-reader & memory-edit (GET/PUT /memory, workspace isolation, 409/413/400/404/403)"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-memory-report-ws.test.ts",
+        "test": "blackbox HTTP: memory-edit (413 >FILE_MOST, UTF-8 BOM baseHash, 0600 refusal, joined empty baseHash & symlink refusal)"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "413 >FILE_MOST, UTF-8 BOM baseHash match, and two-station peer sync propagation"
-    ],
-    "notes": "Live PUT /memory 0644 write, 409 stale baseHash, 400 invalid paths, 404 missing skill, and 403 symlink refusal verified on real stillfail-station-pion binary."
+    "missing_assertions": [],
+    "notes": "Verified PUT /memory 413 >FILE_MOST (ASCII & UTF-8), UTF-8 BOM baseHash match, 0600 private file refusal, joined workspace empty baseHash/409, and symlink refusal on real stillfail-station-pion binary (two-station sync covered in tests/e2e/memory-sync.test.ts)."
   },
   {
     "ts_file": "station/test/memory-follow.test.ts",

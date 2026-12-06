@@ -57,8 +57,9 @@ pub fn PeerAnswer::bytes(self : PeerAnswer) -> Option[Bytes] { match self.raw { 
 // station answered with an error.
 pub struct PeerReply {
   pub token : Int64
-  pub result : Result[PeerAnswer,String]
+  pub result : Result[PeerAnswer, String]
   pub unreached : Bool
+  pub stopped : Bool
 }
 
 // Strictly non-blocking queue for `PeerReply`s backed by Pion's unbounded `Channel::new(0)`:
@@ -105,13 +106,13 @@ pub struct Reply {
   pub wake : Int64
 }
 
-pub fn Reply::tell(self : Reply, result : Result[PeerAnswer,String]) -> Unit { self.told(result,false) }
+pub fn Reply::tell(self : Reply, result : Result[PeerAnswer,String]) -> Unit { self.told(result,false,false) }
 
-// The other station not reached: `why`, told as a failure of the transport.
-pub fn Reply::tell_unreached(self : Reply, why : String) -> Unit { self.told(Err(why),true) }
+// The other station not reached: `why`, told as a failure of the transport (`stopped`: true only when an already-connected peer closed without answering).
+pub fn Reply::tell_unreached(self : Reply, why : String, stopped : Bool = false) -> Unit { self.told(Err(why),true,stopped) }
 
-fn Reply::told(self : Reply, result : Result[PeerAnswer,String], unreached : Bool) -> Unit {
-  let r=PeerReply::{token:self.token,result:result,unreached:unreached}
+fn Reply::told(self : Reply, result : Result[PeerAnswer,String], unreached : Bool, stopped : Bool) -> Unit {
+  let r=PeerReply::{token:self.token,result:result,unreached:unreached,stopped:stopped}
   if self.queue.try_send(move r) && self.wake!=0L { sth_push_sys(self.wake,ptr_null(),0L) }
 }
 
@@ -482,13 +483,13 @@ fn Plane::end_exchange(self : Plane,q : Exchange,result : Result[PeerAnswer,Stri
 fn deliver(reply : Reply,result : Result[PeerAnswer,String]) -> Unit { reply.tell(result) }
 
 // An ask ended because the other station was not reached (its connection failed, timed out, was cut).
-fn Plane::end_unreached(self : Plane,q : Exchange,why : String) -> Unit {
+fn Plane::end_unreached(self : Plane,q : Exchange,why : String, stopped : Bool = false) -> Unit {
   q.let_go()
   self.on_outbound_freed(q)
   if q.connection>=0L {
     let _=self.issue(mesh_door::direct_conn_close(q.connection,0,"request complete"))
   }
-  match q.answer { Some(reply) => { q.answer=None; reply.tell_unreached(why) }; None => () }
+  match q.answer { Some(reply) => { q.answer=None; reply.tell_unreached(why, stopped=stopped) }; None => () }
 }
 
 fn decoded(raw : String) -> base_codec::Json {

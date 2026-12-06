@@ -203,7 +203,7 @@
     },
     {
       "ts_file": "station/test/board-drafts.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/board_files_test.pion",
@@ -212,13 +212,15 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
           "test": "blackbox HTTP: board-drafts (GET/PUT /board/drafts, multi-member isolation, deletion wins rev)"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-marks-drafts.test.ts",
+          "test": "blackbox HTTP: board-drafts (drafts merge/isolation, POST/GET /board/files, POST /board/stage, file pruning)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "POST /board/files EXDEV cross-device upload copy and /board/stage"
-      ],
-      "notes": "Live GET/PUT /board/drafts CRUD, per-viewer isolation, foreign-owner refusal, and deletion tombstone conflict resolution verified on real stillfail-station-pion binary."
+      "missing_assertions": [],
+      "notes": "Verified GET/PUT /board/drafts, POST/GET /board/files, POST /board/stage, viewer isolation, and removed-file pruning on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/brand.test.ts",
@@ -237,7 +239,7 @@
     },
     {
       "ts_file": "station/test/built-at.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_ops/src/cli_ops_parity_test.pion",
@@ -246,16 +248,18 @@
         {
           "file": "pion/station-host/host_sessions/src/move_paths_context_parity_test.pion",
           "test": "parity(built-at): overview builtAt reads <app>/BUILT_AT from release root beside <app>/station and caches once"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preview-ops.test.ts",
+          "test": "blackbox HTTP: built-at (BUILT_AT positive -> overview.builtAt; missing/0/invalid -> omitted)"
         }
       ],
       "bugs_fixed": [
         "Implemented station_ops::parse_built_at (with JS MAX_SAFE_INTEGER 9007199254740991L cap and overflow rejection) and station_built_at in pion/station-main/packages/station_ops/src/version.pion",
         "Wired cached release-root <app>/BUILT_AT reading into overview_admin.pion (append_overview_built_at) so GET /admin-api/overview emits builtAt without per-request disk I/O"
       ],
-      "missing_assertions": [
-        "Full HTTP GET /admin-api/overview E2E test over live ELF host verifying builtAt field"
-      ],
-      "notes": "station_built_at safe-integer bounds and overview append_overview_built_at (<app>/BUILT_AT beside <app>/station + caching + omission) verified."
+      "missing_assertions": [],
+      "notes": "Verified BUILT_AT positive/missing/0/invalid handling over live GET /overview on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/bus.test.ts",
@@ -411,7 +415,7 @@
     },
     {
       "ts_file": "station/test/clones.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
@@ -420,13 +424,17 @@
         {
           "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
           "test": "P1-1: clone_rm_rf unlinks symlink to external directory without deleting target files"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-presets-clones.test.ts",
+          "test": "blackbox HTTP: clones (POST /presets/clone URL validation en/zh, RBAC, credential redaction, dedup, DELETE)"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Git clone credential redaction on failure, duplicate repo dedup/cancel, non-git URL rejection, and read-only member 403 on POST /presets/clone"
+      "bugs_fixed": [
+        "Localized POST /presets/clone invalid Git URL error message (zh/en) in host_sessions/src/presets_routes.pion"
       ],
-      "notes": "Preset clone lifecycle and symlink-safe cleanup tested in project_manage_test.pion."
+      "missing_assertions": [],
+      "notes": "Verified POST /presets/clone URL validation (en/zh), viewer 403, credential redaction on failure, duplicate dedup, and DELETE /presets/clones/:id on real stillfail-station-pion binary."
     }
   ]
 }

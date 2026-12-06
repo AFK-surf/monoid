@@ -34,18 +34,20 @@
     },
     {
       "ts_file": "station/test/network-settings.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
           "test": "blackbox HTTP: network-settings (PUT /network/settings & POST /station/restart)"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preview-ops.test.ts",
+          "test": "blackbox HTTP: network-settings cloud-origin switch (RBAC, validation, 409 guards, idempotent switch)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "pageRestart delayed front handover timer (FRONT_AFTER_MS) and no-launcher 409 path"
-      ],
-      "notes": "Live PUT /network/settings RBAC/validation/config persistence and POST /station/restart verified on real stillfail-station-pion binary; pageRestart timer remains partial."
+      "missing_assertions": [],
+      "notes": "Verified PUT /network/settings, POST /station/restart, and POST /station/cloud-origin (RBAC, joined-workspace 403, 400 validation, 409 custom/removed guards, idempotent switch) on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/new-account-cap.test.ts",

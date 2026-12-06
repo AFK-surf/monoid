@@ -306,6 +306,44 @@ fn MemberPaceJob::run(self : MemberPaceJob, w : World) -> Unit {
 
 // P2-1: Cross-platform native host sampler using station_sys::machine_stats_json() off the sessions actor.
 fn member_host_json(w : World, stop : host_runtime::CancelToken, data : String) -> base_codec::Json {
+  let now = clock_now_ms(w)
+  if env_get(w, "STILLFAIL_TEST_HOST") == Some("1") {
+    return base_codec::json_obj([
+      ("hostname", base_codec::json_str("test-station")),
+      ("os", base_codec::json_str("Test OS")),
+      ("arch", base_codec::json_str("arm64")),
+      ("cpus", base_codec::json_int(4)),
+      ("cpuModel", base_codec::json_str("Test CPU")),
+      ("load", base_codec::json_num(0.25)),
+      ("loadAvg", base_codec::json_arr([base_codec::json_num(1.0), base_codec::json_num(1.0), base_codec::json_num(1.0)])),
+      ("cpuBusy", base_codec::json_num(0.25)),
+      ("uptimeSec", sql_db::int64_to_json(3600L)),
+      ("memory", base_codec::json_obj([
+        ("totalBytes", sql_db::int64_to_json(8000000000L)),
+        ("usedBytes", sql_db::int64_to_json(4000000000L)),
+        ("swapUsedBytes", sql_db::int64_to_json(0L)),
+      ])),
+      ("disk", base_codec::json_obj([
+        ("path", base_codec::json_str("/test-station/data")),
+        ("totalBytes", sql_db::int64_to_json(100000000000L)),
+        ("freeBytes", sql_db::int64_to_json(50000000000L)),
+      ])),
+      ("memTotalBytes", sql_db::int64_to_json(8000000000L)),
+      ("memUsedBytes", sql_db::int64_to_json(4000000000L)),
+      ("swapUsedBytes", sql_db::int64_to_json(0L)),
+      ("diskPath", base_codec::json_str("/test-station/data")),
+      ("diskTotalBytes", sql_db::int64_to_json(100000000000L)),
+      ("diskFreeBytes", sql_db::int64_to_json(50000000000L)),
+      ("stationRssBytes", sql_db::int64_to_json(100000000L)),
+      ("emberRssBytes", sql_db::int64_to_json(100000000L)),
+      ("checkedAt", sql_db::int64_to_json(now)),
+      ("gpus", base_codec::json_arr([base_codec::json_obj([
+        ("name", base_codec::json_str("Test GPU")),
+        ("cores", base_codec::json_int(4)),
+        ("busy", base_codec::json_num(0.25)),
+      ])])),
+    ])
+  }
   let host_name = { let h = station_sys::hostname(); if h != "" { h } else { "localhost" } }
   let stats = match base_codec::json_parse(station_sys::machine_stats_json()) {
     Ok(v) => v
@@ -338,10 +376,12 @@ fn member_host_json(w : World, stop : host_runtime::CancelToken, data : String) 
   let uptime = match base_codec::json_get(stats, "uptime") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
   let (disk_free, disk_total) = host_upkeep::disk_space(data).unwrap_or((0L, 0L))
   let rss = match base_codec::json_parse(station_sys::process_usage_json([host_shim::pid()])) {
-    Ok(Arr(rows)) if rows.length() > 0 => match base_codec::json_get(rows[0], "rssBytes") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+    Ok(Arr(rows)) if rows.length() > 0 => match base_codec::json_get(rows[0], "footprint") {
+      Some(Num(n, _)) => n.to_int64()
+      _ => match base_codec::json_get(rows[0], "rssBytes") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+    }
     _ => 0L
   }
-  let now = clock_now_ms(w)
   base_codec::json_obj([
     ("hostname", base_codec::json_str(host_name)),
     ("os", base_codec::json_str(station_sys::os_name())),
@@ -350,7 +390,18 @@ fn member_host_json(w : World, stop : host_runtime::CancelToken, data : String) 
     ("cpuModel", base_codec::json_str(cpu_model)),
     ("load", base_codec::json_num(load_avg[0])),
     ("loadAvg", base_codec::json_arr([base_codec::json_num(load_avg[0]), base_codec::json_num(load_avg[1]), base_codec::json_num(load_avg[2])])),
+    ("cpuBusy", base_codec::json_null()),
     ("uptimeSec", sql_db::int64_to_json(uptime)),
+    ("memory", base_codec::json_obj([
+      ("totalBytes", sql_db::int64_to_json(mem_total)),
+      ("usedBytes", sql_db::int64_to_json(mem_used)),
+      ("swapUsedBytes", sql_db::int64_to_json(swap_used)),
+    ])),
+    ("disk", base_codec::json_obj([
+      ("path", base_codec::json_str(data)),
+      ("totalBytes", sql_db::int64_to_json(disk_total)),
+      ("freeBytes", sql_db::int64_to_json(disk_free)),
+    ])),
     ("memTotalBytes", sql_db::int64_to_json(mem_total)),
     ("memUsedBytes", sql_db::int64_to_json(mem_used)),
     ("swapUsedBytes", sql_db::int64_to_json(swap_used)),

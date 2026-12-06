@@ -254,7 +254,7 @@
     },
     {
       "ts_file": "station/test/marks.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/media_marks_parity_test.pion",
@@ -263,15 +263,22 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
           "test": "blackbox HTTP: marks (read, title, keep, hidden, muted, dismissed, closed-card, session pin/title/widget-state)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/member_preview_test.pion",
+          "test": "match_close_card_option: optionId wins over label, wrong id fails, legacy card uses label"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-marks-drafts.test.ts",
+          "test": "blackbox HTTP: marks close-card optionId-first, legacy fallback, and mcpServer manager RBAC"
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/member_marks.pion: PUT /threads/:id/{hidden,muted} HTTP response now returns {hidden}/{muted} matching Node without extra thread key"
+        "host_sessions/src/member_marks.pion: PUT /threads/:id/{hidden,muted} HTTP response now returns {hidden}/{muted} matching Node without extra thread key",
+        "Implemented optionId-first close-card matching (match_close_card_option) in host_sessions/src/cards.pion so translated labels close by optionId keeping the card's own label and wrong optionIds fail 409"
       ],
-      "missing_assertions": [
-        "optionId-first close-card authorization callback (StationParts.cardChoice)"
-      ],
-      "notes": "Live HTTP member-door routes for read, hidden, muted, closed-card, session title 80-char truncation, pin, and widget-state 16KB cap verified on real stillfail-station-pion binary."
+      "missing_assertions": [],
+      "notes": "Verified all chat/session marks and optionId-first close-card matching + mcpServer RBAC on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/mcp.test.ts",

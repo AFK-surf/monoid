@@ -12,7 +12,6 @@ import "base_codec"
 import "builders_core"
 import "builders_legacy"
 import "host_runtime"
-import "host_shim"
 import "readops_core"
 import "sql_db"
 import "station_store"
@@ -27,6 +26,7 @@ pub fn set_legacy_edits_handover_ready(ready : Bool) -> Unit {
     LEGACY_EDITS_HANDOVER_READY.store(next)
     if ready {
       wake_active_legacy_edits_coordinator()
+      wake_active_post_blocks_coordinator()
     }
   }
 }
@@ -50,6 +50,7 @@ pub struct LegacyEditsCoordinator {
   wake : Channel[Bool]
   stop : host_runtime::CancelToken
   parent_stop : host_runtime::CancelToken
+  on_ready : Option[Channel[Bool]]
 }
 
 let LEGACY_EDITS_COORD_SLOT : Mutex[Array[LegacyEditsCoordinator]] = Mutex::new([])
@@ -119,6 +120,13 @@ fn LegacyEditsCoordinator::signal_wake(self : LegacyEditsCoordinator) -> Unit {
   }
 }
 
+fn has_active_legacy_edits_coordinator() -> Bool {
+  let cur = LEGACY_EDITS_COORD_SLOT.lock()
+  let has = cur.length() > 0
+  LEGACY_EDITS_COORD_SLOT.unlock()
+  has
+}
+
 fn wake_active_legacy_edits_coordinator() -> Unit {
   let cur = LEGACY_EDITS_COORD_SLOT.lock()
   let mut target : Option[LegacyEditsCoordinator] = None
@@ -127,7 +135,7 @@ fn wake_active_legacy_edits_coordinator() -> Unit {
   }
   LEGACY_EDITS_COORD_SLOT.unlock()
   match target {
-    Some(c) => c.signal_wake()
+    Some(c) => c.request_background()
     None => ()
   }
 }
@@ -135,6 +143,7 @@ fn wake_active_legacy_edits_coordinator() -> Unit {
 pub fn LegacyEditsCoordinator::new(
   db_path : String,
   parent_stop : host_runtime::CancelToken,
+  on_ready : Option[Channel[Bool]] = None,
 ) -> LegacyEditsCoordinator {
   LegacyEditsCoordinator::{
     db_path: canonical_db_path(db_path),
@@ -146,6 +155,7 @@ pub fn LegacyEditsCoordinator::new(
     wake: Channel::new(1),
     stop: host_runtime::CancelToken::new(),
     parent_stop: parent_stop,
+    on_ready: on_ready,
   }
 }
 
@@ -154,9 +164,10 @@ pub fn LegacyEditsCoordinator::start(
   db_path : String,
   parent_stop : host_runtime::CancelToken,
   handover_ready : Bool = true,
+  on_ready : Option[Channel[Bool]] = None,
 ) -> LegacyEditsCoordinator {
   LEGACY_EDITS_HANDOVER_READY.store(if handover_ready { 1 } else { 0 })
-  let c = LegacyEditsCoordinator::new(db_path, parent_stop)
+  let c = LegacyEditsCoordinator::new(db_path, parent_stop, on_ready=on_ready)
   set_active_legacy_edits_coordinator(Some(c))
   spawn(owners, fn() -> Unit { c.run() })
   c
@@ -229,6 +240,17 @@ pub fn LegacyEditsCoordinator::waiter_count(self : LegacyEditsCoordinator) -> In
   n
 }
 
+fn LegacyEditsCoordinator::wait_ms(self : LegacyEditsCoordinator, ms : Int64) -> Bool {
+  match self.wake.recv_timeout(ms) {
+    Ok(None) => false
+    Ok(Some(_)) => {
+      self.wake_notified.store(0)
+      true
+    }
+    Err(_) => true
+  }
+}
+
 pub fn LegacyEditsCoordinator::wait_ready(
   self : LegacyEditsCoordinator,
   cancel : Option[host_runtime::CancelToken],
@@ -242,9 +264,13 @@ pub fn LegacyEditsCoordinator::wait_ready(
   }
   let (id, ch) = self.register_waiter()
   while true {
-    match ch.try_recv() {
+    match ch.recv_timeout(5L) {
       Ok(Some(res)) => return res
-      _ => ()
+      Ok(None) => {
+        self.remove_waiter(id)
+        return Err("station stopping")
+      }
+      Err(_) => ()
     }
     match cancel {
       Some(tok) if host_runtime::cancelled(tok) => {
@@ -257,7 +283,6 @@ pub fn LegacyEditsCoordinator::wait_ready(
       self.remove_waiter(id)
       return Err("station stopping")
     }
-    let _ = host_shim::wait(5L)
   }
   Err("read cancelled")
 }
@@ -267,13 +292,13 @@ fn LegacyEditsCoordinator::prepare_once(self : LegacyEditsCoordinator) -> Result
   let mut delay_ms = 10
   while !self.stopped() {
     if !legacy_edits_handover_ready() {
-      let _ = host_shim::wait(10L)
+      if !self.wait_ms(10L) { break }
       continue
     }
     let wdb = match sql_db::Db::attach(self.db_path) {
       Ok(d) => d
       Err(e) if sql_db::is_busy(e) => {
-        let _ = host_shim::wait(delay_ms.to_int64())
+        if !self.wait_ms(delay_ms.to_int64()) { break }
         delay_ms = if delay_ms * 2 > 100 { 100 } else { delay_ms * 2 }
         continue
       }
@@ -284,7 +309,7 @@ fn LegacyEditsCoordinator::prepare_once(self : LegacyEditsCoordinator) -> Result
     let mut out : Result[Unit, String] = Ok(())
     while !self.stopped() {
       if !legacy_edits_handover_ready() {
-        let _ = host_shim::wait(10L)
+        if !self.wait_ms(10L) { break }
         continue
       }
       match builders_legacy::edits_step(wdb) {
@@ -300,7 +325,7 @@ fn LegacyEditsCoordinator::prepare_once(self : LegacyEditsCoordinator) -> Result
           match station_store::install_legacy_edits(wdb, prefer_native=false) {
             Ok(_) => { delay_ms = 10 }
             Err(e) if sql_db::is_busy(e) => {
-              let _ = host_shim::wait(delay_ms.to_int64())
+              if !self.wait_ms(delay_ms.to_int64()) { break }
               delay_ms = if delay_ms * 2 > 100 { 100 } else { delay_ms * 2 }
             }
             Err(e) => {
@@ -311,7 +336,7 @@ fn LegacyEditsCoordinator::prepare_once(self : LegacyEditsCoordinator) -> Result
           }
         }
         Err(builders_core::StepError::Sql(e)) if sql_db::is_busy(e) => {
-          let _ = host_shim::wait(delay_ms.to_int64())
+          if !self.wait_ms(delay_ms.to_int64()) { break }
           delay_ms = if delay_ms * 2 > 100 { 100 } else { delay_ms * 2 }
         }
         Err(e) => {
@@ -348,6 +373,10 @@ pub fn LegacyEditsCoordinator::step_once(self : LegacyEditsCoordinator) -> Bool 
   self.requested.store(0)
   let res = self.prepare_once()
   self.broadcast(res)
+  match (res, self.on_ready) {
+    (Ok(_), Some(ch)) => { let _ = ch.send(true) }
+    _ => ()
+  }
   true
 }
 
@@ -361,7 +390,7 @@ fn LegacyEditsCoordinator::run(self : LegacyEditsCoordinator) -> Unit {
       continue
     }
     if !legacy_edits_handover_ready() {
-      let _ = host_shim::wait(10L)
+      if !self.wait_ms(10L) { break }
       continue
     }
     let _ = self.step_once()

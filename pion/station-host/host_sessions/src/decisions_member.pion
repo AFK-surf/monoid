@@ -6,6 +6,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_ops"
+import "station_store"
 
 // Automatic decisions engine & member routes (station/src/api/routes/accounts.ts,
 // station/src/accounts/index.ts, station/src/sessions/archive-policy.ts, station/src/sessions/review.ts):
@@ -149,7 +150,11 @@ fn dec_read_policy_for_key(db : sql_db::Db, key : Option[String]) -> (Int64, Dec
     }
     out.to_imm()
   }
-  match db.first("SELECT id, at, policy, author, summary FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [ws_param]) {
+  let policy_sql = match station_store::has_legacy_archive_policy(db) {
+    Ok(true) => station_store::LEGACY_ARCHIVE_POLICY_SQL
+    _ => station_store::ARCHIVE_POLICY_SQL
+  }
+  match db.first(policy_sql, [ws_param]) {
     Ok(Some(row)) => {
       let id = match sql_db::row_val(row, "id") { Num(v, _) => v.to_int64(); _ => 0L }
       let at = match sql_db::row_val(row, "at") { Num(v, _) => v.to_int64(); _ => 0L }

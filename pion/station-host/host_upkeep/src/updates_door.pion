@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_runtime"
 
 // The station's updates as other parts reach them (station/src/updates/updates.ts `Updates`): host_main's updates
 // actor (`updates.pion` there) owns what is read and what runs; the members' routes and the overview ask it through
@@ -126,13 +127,31 @@ pub struct UpdatesDoor {
   // Wakes the actor's loop (its own messages come through `input` too).
   lines : Mutex[Array[SoftwareLine]]
   stopped : AtomicInt
+  // Listener id registered with host_runtime::on_update_holds_cleared (station/src/updates/holds.ts).
+  hold_listener : Int
   // The overview told it changed: once a burst, the forwarder clearing it (`changed`).
   told : AtomicInt
   changes : Channel[Bool]
 }
 
 pub fn UpdatesDoor::new() -> UpdatesDoor {
-  UpdatesDoor::{ input: Channel::new(64), lines: Mutex::new([]), stopped: AtomicInt::new(0), told: AtomicInt::new(0), changes: Channel::new(1) }
+  let input : Channel[UpdatesAsk] = Channel::new(64)
+  let stopped = AtomicInt::new(0)
+  let wake_input = input
+  let wake_stopped = stopped
+  let hold_listener = host_runtime::on_update_holds_cleared(fn() -> Unit {
+    if wake_stopped.load() == 0 {
+      let msg = UpdatesAsk::Woken
+      let _ = wake_input.send(move msg)
+    }
+  })
+  UpdatesDoor::{ input: input, lines: Mutex::new([]), stopped: stopped, hold_listener: hold_listener, told: AtomicInt::new(0), changes: Channel::new(1) }
+}
+
+/// Whether any automatic-update hold (vault command or active CLI login) is currently held.
+pub fn UpdatesDoor::is_held(self : UpdatesDoor) -> Bool {
+  let _ = self
+  host_runtime::update_holds_active()
 }
 
 /// What the pages show now, said in `lang` (with the station's brand).
@@ -184,6 +203,7 @@ pub fn UpdatesDoor::wake(self : UpdatesDoor) -> Unit {
 
 pub fn UpdatesDoor::stop(self : UpdatesDoor) -> Unit {
   self.stopped.store(1)
+  host_runtime::off_update_holds_cleared(self.hold_listener)
   self.input.close()
   self.changes.close()
 }

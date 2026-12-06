@@ -171,7 +171,7 @@
   },
   {
     "ts_file": "station/test/drive.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_connects/src/drive_http_test.pion",
@@ -192,14 +192,15 @@
       {
         "file": "pion/station-host/tests/e2e/blackbox-http-drive-vault.test.ts",
         "test": "blackbox HTTP: drive CRUD (GET /drive, /drive/list, /drive/mkdir, /drive/rename, /drive/read, path traversal)"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-memory-report-ws.test.ts",
+        "test": "blackbox HTTP: drive full CRUD & pinned roots (PUT /drive/roots add/reorder/remove, stat, range read, upload, stage)"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "full HTTP /drive CRUD route matrix (mkdir/rename/move/delete/preview/range) via member door harness",
-      "pinned root add/remove/reorder persistence through update_config"
-    ],
-    "notes": "Core drive upload, ZIP safety, staging, and workspace isolation are covered in drive_http_test.pion; full HTTP route suite remains partial."
+    "missing_assertions": [],
+    "notes": "Verified full HTTP /drive CRUD matrix (GET /drive, PUT /drive/roots add/reorder/remove persistence, list, stat, mkdir, rename, remove, full & range read, upload, stage, traversal refusal, joined isolation) on real stillfail-station-pion binary."
   },
   {
     "ts_file": "station/test/drive-helper.test.ts",
