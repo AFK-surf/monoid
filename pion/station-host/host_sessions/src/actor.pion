@@ -436,21 +436,27 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               if ask.viewer.name != "" { owner.names.set(ask.viewer.email,ask.viewer.name) }
               match member_refused(w,owner.data,db,ask,app=app) { Some(r) => { ask.answer(r.status,"application/json",r.body); continue }; None => () }
               if ask.method == "POST" && path_of(ask) == "/batch" {
-                match remoting.batch_open(w, owner.names, ask) { Some(r) => ask.answer(r.status,"application/json",r.body); None => () }
+                match remoting.batch_open(w, owner.names, ask) {
+                  Some(raw) => {
+                    let r = runtime_compatible_reply(ask.path, ask.headers, ask.body, raw)
+                    ask.answer(r.status,"application/json",r.body)
+                  }
+                  None => ()
+                }
                 continue
               }
               // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
-              let ask = match owner.once.take(ask,path_of(ask)) { Some(a) => a; None => continue }
+              let ask = match owner.once.take(ask, path_of(ask), project=Some(once_compat_project)) { Some(a) => a; None => continue }
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { continue }
               if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish,profiles.pending_overviews)) { continue }
               if answered_now(ask,connects_door.route(w,db,owner,ask,profiles.pending_overviews)) { continue }
               if answered_now(ask,machine.route(w,owner,waits,ask)) { continue }
-              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews)) { Some(x) => x; None => continue }
+              let raw_r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews)) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
               drain_archived(w,db,owner,remoting,passwords,connects)
-              ask.answer(r.status,"application/json",r.body)
-              if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+              ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
+              if raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             }
           }
           Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()

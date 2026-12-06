@@ -531,13 +531,26 @@
     },
     {
       "ts_file": "station/test/accounts-console.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/accounts_console_parity_test.pion",
+          "test": "parity(accounts-console): token renewal persists refresh token to home before config update, propagates config errors, and refuses when signed out"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/accounts_console_parity_test.pion",
+          "test": "parity(accounts-console): manual key given during in-flight renewal is not overwritten"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/accounts_console_parity_test.pion",
+          "test": "parity(accounts-console): normal profile check recovers persisted token after config write failure without overwriting manual key"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "OpenCode Console device-code OAuth sign-in flow, token renewal in home, and concurrent token-write race handling"
+        "lines 50-84, 108-117, 137-145: OpenCode Console RFC 8628 device-code OAuth sign-in flow wired into POST /logins and startLogin"
       ],
-      "notes": "Original test covers OpenCode Console OAuth login, token renewal, and write-race safety (not quota parsing); not yet ported to Pion."
+      "notes": "Token renewal (persisting single-use refresh token to opencode-console.json before config update, propagating config write errors, normal-check config recovery after failed config write, sign-out refusal, and concurrent manual-key write-race guard) is wired into profile_check.pion and covered; POST /logins device-code OAuth flow remains partial."
     },
     {
       "ts_file": "station/test/accounts-cursor.test.ts",

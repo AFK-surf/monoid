@@ -279,7 +279,7 @@
       "macOS Helper native folder-picker RPC and security-scoped bookmark pinning flow",
       "helper file read/write, post-grant retry, disconnect handling, and access backoff across all 12 drive-helper.test.ts cases"
     ],
-    "notes": "macOS Helper Drive bridge (picker, bookmarks, helper file I/O, grant retry, disconnect/backoff) is not yet wired into Pion station-host tests."
+    "notes": "macOS Helper Drive bridge (picker, bookmarks, helper file I/O, grant retry, disconnect/backoff) is not yet wired into Pion station-host production routes or tests."
   },
   {
     "ts_file": "station/test/drive-transfers.test.ts",
@@ -572,23 +572,57 @@
   },
   {
     "ts_file": "station/test/runtime-compat.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/runtime_compat_parity_test.pion",
+        "test": "parity(runtime-compat): legacy view projects overview and account routes while negotiated reader keeps original"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/runtime_compat_parity_test.pion",
+        "test": "parity(runtime-compat): unsupported sessions omitted or 426; entries strip authorRuntime; user payloads untouched"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/runtime_compat_parity_test.pion",
+        "test": "parity(runtime-compat): SSE replay and relayed frames project per reader preserving IDs and Unicode"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/runtime_compat_parity_test.pion",
+        "test": "parity(runtime-compat): batch, account wrapper, and agentIdentity stripping across routes"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/runtime_compat_parity_test.pion",
+        "test": "parity(runtime-compat): overview-patch matches full projected overview and frameOnce caches across distinct ids"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/runtime_compat_parity_test.pion",
+        "test": "parity(runtime-compat): OnceBook caches canonical response and projects per caller vocabulary (legacy-first, modern-first, and concurrent waiter)"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/runtime_compat_parity_test.pion",
+        "test": "parity(runtime-compat): MemberEvents::tell preserves MoreMany multicast for legacy clients when event is unchanged"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "legacy client compatibility across overview-patch, SSE frame-by-frame projection, enumeration, and caching (runtime-compat.test.ts)"
+      "lines 128-132: POST /changed/sessions digest refresh with runtime-filtered order"
     ],
-    "notes": "Node runtime-compat.test.ts covers legacy client compatibility (SSE frame projection, overview-patch, enumeration, caching); Pion compatibility tests for these legacy client flows remain partial."
+    "notes": "Runtime-compat projection is implemented in host_sessions/src/runtime_compat.pion and wired into actor.pion, connects_door.pion, overview_scope.pion (PendingOverviews::answer_or_park/drain), member_events.pion, and host_mesh/src/member_once.pion (OnceBook caches unprojected canonical responses and projects per recipient across initial writes, concurrent waiters, and retries); POST /changed/sessions digest refresh remains partial."
   },
   {
     "ts_file": "station/test/runtime-io-main-thread.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/runtime_io_main_thread_parity_test.pion",
+        "test": "parity(runtime-io-main-thread): events handover file is written by hand_over, taken up, and unlinked"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "cross-runtime invariants checked alongside Node fs monkeypatches: runner id generation, login link, concurrent profile selection, and post-delete directory checks"
+      "lines 78-154, 196-716: Node-only syncCalls/syncBuiltinESMExports V8 main-thread synchronous node:fs/node:zlib monkeypatching probes, live runner/Codex auth symlink/concurrent newKeyedProfile/dropLogin directory checks, and external Chrome/PTY/CLI binary harnesses"
     ],
-    "notes": "Node main-thread sync-fs monkeypatching via syncBuiltinESMExports is Node-only, while the 16 cases also assert cross-runtime runner/login/profile/directory behaviors that remain partial."
+    "notes": "Real production MemberEvents::hand_over/open_member_events handover file unlink invariant ported in Pion; Node-only syncBuiltinESMExports probes and remaining cross-runtime directory/symlink/profile cases remain partial."
   },
   {
     "ts_file": "station/test/runtime-migration-bounded.test.ts",
@@ -653,13 +687,22 @@
   },
   {
     "ts_file": "station/test/station-bundle.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/station_bundle_parity_test.pion",
+        "test": "parity(station-bundle): 5-platform release bundle verifies workers, pion-rules, pion-reader, station-pion, rescue, and companion binaries"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/station_bundle_parity_test.pion",
+        "test": "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses dist/admin and station/dist without rebuilding"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "5-platform release bundle verification asserting presence of stillfail-station-pion, stillfail-pion, stillfail-rescue, and platform companion binaries"
+      "lines 123-139: static scan of station/src/**/*.ts for esbuild-bundled new URL(..., import.meta.url) paths (TypeScript/Node bundler invariant only)"
     ],
-    "notes": "JS worker layout in scripts/station-bundle.sh is Node-specific, while 5-platform packaging also verifies Pion station/reader/rescue binaries in release artifacts."
+    "notes": "Full 5-platform scripts/station-bundle.sh packaging verification (workers, stale cleanup, pion-rules, stillfail-pion, stillfail-station-pion, stillfail-rescue, platform helpers, ghostty-vt.dll, check-win) and STILLFAIL_STATION_BUILT=1 reuse are covered via real script execution in host_upkeep; lines 123-139 are TS/esbuild-only."
   },
   {
     "ts_file": "station/test/station-bundle-builders.test.ts",
