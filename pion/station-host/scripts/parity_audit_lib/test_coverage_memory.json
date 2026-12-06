@@ -41,14 +41,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
         "test": "a look falls due however often a page asks meanwhile, and those asking between are answered from the last"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/memory_bounded_parity_test.pion",
+        "test": "phase3 memory-dirs-bounded: indexed lookup scales across 40/400 unrelated sessions and live takes precedence over archived"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "unrelated-session SQLite read-count bound (0 reads steady-state, 1 read on new session across 40/400 sessions)",
-      "live directory precedence while old archived answer remains cached"
+      "real SQLite read-count upper bound (0 reads steady-state, 1 read on new unrelated session across 40/400 sessions)"
     ],
-    "notes": "Process-to-session directory attribution and bounded look cadence are covered; SQLite unrelated-session read-count bound is not yet ported."
+    "notes": "Phase 3 incremental parity test covers builders_legacy directory_install/directory_step, EXPLAIN QUERY PLAN using session_dir_root index, dirty overlay row count, and live-over-archived precedence; exact SQLite read-count bound (0 steady-state / 1 new session) remains."
   },
   {
     "ts_file": "station/test/memory-edit.test.ts",
@@ -86,13 +89,18 @@
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
         "test": "share_memory merge_memory_3way portable_name is_private_mode and ShallowWatchSet"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion",
+        "test": "phase3 memory-follow: live inotify watch lifecycle, dir_identity inode change, and dynamic followed_dirs"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live inotify/kqueue directory create/delete watch lifecycle and ENOSPC exponential backoff retry"
+      "real inotify/kqueue event delivery on directory create/delete",
+      "ENOSPC exponential backoff retry (memory-follow.test.ts:126)"
     ],
-    "notes": "Narrow memory_followed filter and real-disk followed_dirs walk ported; live inotify ENOSPC backoff requires OS watcher harness."
+    "notes": "Phase 3 incremental parity test covers hu_memory_watch fd open/clear/unwatch, dir_identity inode detection, and dynamic followed_dirs filtering; real event delivery and ENOSPC exponential backoff remain."
   },
   {
     "ts_file": "station/test/memory-home-switch.test.ts",
@@ -145,13 +153,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
         "test": "a look counts what each used since the last, the chat's own processes endable, its agent's not"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/memory_bounded_parity_test.pion",
+        "test": "phase3 memory-runners-bounded: sandbox_name_rows index scales across 40/400 sessions and tracks dirty journal consistency"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "runner ownership recheck zero-reread bound on unrelated live sessions and pending-journal snapshot consistency"
+      "real SQLite read-count upper bound (0 rereads steady-state, 1 read on new session) during runner ownership recheck across 40/400 sessions"
     ],
-    "notes": "Runner-to-session attribution is covered in process_watch_test.pion; unrelated-session SQLite read-count bounds remain unported."
+    "notes": "Phase 3 incremental parity test covers builders_legacy sandbox_enable/sandbox_step, sandbox_name_rows lookup, dirty journal tracking on insert/delete, and key_part idempotency; exact SQLite read-count bound on runner ownership recheck remains."
   },
   {
     "ts_file": "station/test/memory-sync-history.test.ts",
@@ -160,13 +172,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
         "test": "memory-sync & history parity: rec_of validation, rec_descends, rec_after 16-cap, rec_newer, and Kept::word"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion",
+        "test": "phase3 memory-sync-history: skills restored from backup propagate via rec_descends and persist across restart"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "skills restored from backup propagating across stations and persisting after restart (memory-sync-history.test.ts:75)"
+      "real multi-station propagation of backup-restored skills and production save/load restart persistence path (memory-sync-history.test.ts:75)"
     ],
-    "notes": "rec_descends delete-then-recreate protection (via prev[0]) and edit-undo protection ported in host_upkeep/src/memory_parity_test.pion; multi-station backup-restore propagation and restart persistence remain partial."
+    "notes": "Phase 3 incremental parity test covers rec_descends ancestry for backup-restored skills and Kept JSON serialization round-trip; real multi-station sync propagation and production save/load persistence path remain."
   },
   {
     "ts_file": "station/test/memory-sync-random.test.ts",
@@ -264,13 +280,19 @@
       {
         "file": "pion/station-host/host_upkeep/src/process_watch_kill_test.pion",
         "test": "should_sigkill_proc refuses SIGKILL on PID reuse, changed owner, or agent runner"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion",
+        "test": "phase3 memory-watch: concurrent WatchLoop ask deduplication, burst answering, and long-gap baseline reset"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "concurrent look() deduplication, restart recovery of paused processes, and OOM notification to owning agent (memory-watch.test.ts:628,646,712)"
+      "restart recovery of paused processes (memory-watch.test.ts:687)",
+      "OOM notification attribution to owning agent (memory-watch.test.ts:753,786)",
+      "fresh ask after long idle gap rebuilding baseline sample"
     ],
-    "notes": "OS memory pressure (MemAvailable + Linux PSI), ps/proc parsing, process-to-unit attribution, and PID-reuse-safe kill guards are covered in host_upkeep; concurrent look/restart-recovery/OOM-notice remain partial."
+    "notes": "Phase 3 incremental parity test covers concurrent WatchLoop ask deduplication, cooldown burst reuse, and idle due-timer clear; paused-process restart recovery, OOM agent attribution, and fresh-ask baseline rebuild remain."
   },
   {
     "ts_file": "station/test/memory.test.ts",
