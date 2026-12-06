@@ -27,7 +27,7 @@ import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { Signer } from "../lock.ts";
-import { askPerson, safeMode, view as workspaceView } from "./lock.ts";
+import { OTHERS_MS, answersOf, askPerson, safeMode, view as workspaceView } from "./lock.ts";
 import type { Topic } from "../protocol.ts";
 import { Marks } from "../reactive.ts";
 import { StationAddr } from "../station/addr.ts";
@@ -771,7 +771,30 @@ function askStation(inner: Inner, address: string, method: string, path: string,
   return inner.stations.requests.call(StationAddr.parse(address), method, path, body, { quiet: true, ctx });
 }
 
-function readStation(inner: Inner, address: string): Effect.Effect<void> {
+function stationsOf(inner: Inner, ws: string): string[] {
+  const raw = get(inner.data.shared({ topic: "workspace", workspace: ws }), "stations");
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const s of raw) {
+    if (isObject(s) && typeof s.id === "string" && s.id !== "" && !seen.has(s.id)) {
+      seen.add(s.id);
+      out.push(s.id);
+    }
+  }
+  return out;
+}
+
+function settleEnded(inner: Inner, ws: string, requestId: string): void {
+  const m = mem(inner);
+  m.requests.get(ws)?.delete(requestId);
+  if (!m.settled.has(requestId)) {
+    m.settled.set(requestId, { status: "ended" });
+  }
+  notifyChanged(inner, ws);
+}
+
+function readStation(inner: Inner, address: string): Effect.Effect<boolean> {
   const ws = ofAddress(address);
   const station = address.slice(ws.length + 1);
   return Effect.gen(function* () {
@@ -779,7 +802,7 @@ function readStation(inner: Inner, address: string): Effect.Effect<void> {
       askStation(inner, address, "GET", "/passwords/requests"),
       () => null,
     );
-    if (!isObject(res) || !Array.isArray(res.requests)) return;
+    if (!isObject(res) || !Array.isArray(res.requests)) return false;
     const m = mem(inner);
     let map = m.requests.get(ws);
     if (!map) {
@@ -804,10 +827,38 @@ function readStation(inner: Inner, address: string): Effect.Effect<void> {
       for (const h of res.history) {
         if (!isObject(h) || typeof h.id !== "string") continue;
         hmap.set(h.id, h as PasswordHistoryEntry);
+        if (typeof h.status === "string" && h.status !== "" && h.status !== "pending") {
+          map.delete(h.id);
+          const prev = m.settled.get(h.id);
+          if (!prev || prev.status === "ended") {
+            const matched = isObject(h.matched) ? h.matched : null;
+            const provider = typeof matched?.provider === "string" ? matched.provider : typeof h.provider === "string" ? h.provider : undefined;
+            const matchedName = typeof matched?.name === "string" ? matched.name : typeof h.matchedName === "string" ? h.matchedName : undefined;
+            m.settled.set(h.id, {
+              status: h.status,
+              ...(provider ? { provider } : {}),
+              ...(matchedName ? { matchedName } : {}),
+            });
+          }
+        }
       }
     }
     notifyChanged(inner, ws);
+    return true;
   });
+}
+
+function refreshStations(inner: Inner, ws: string, stations: string[], requestId: string): Effect.Effect<boolean> {
+  if (stations.length === 0) return Effect.succeed(false);
+  const m = mem(inner);
+  return Effect.map(
+    answersOf(
+      inner,
+      stations.map((s) => readStation(inner, `${ws}/${s}`)),
+      () => (m.requests.get(ws)?.has(requestId) || m.settled.has(requestId) ? 0 : OTHERS_MS),
+    ),
+    (answers) => answers.length === stations.length && answers.every((r) => r._tag === "Success" && r.success),
+  );
 }
 
 function heardEvent(inner: Inner, address: string, name: string, data: unknown): void {
@@ -1698,9 +1749,19 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
         const requestId = typeof p.request === "string" ? p.request.trim() : "";
         if (requestId === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
         const m = mem(inner);
-        const entry = m.requests.get(ws)?.get(requestId);
-        if (!entry) {
+        if (m.settled.has(requestId)) {
           return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
+        }
+        let entry = m.requests.get(ws)?.get(requestId);
+        if (!entry) {
+          const allOk = yield* refreshStations(inner, ws, stationsOf(inner, ws), requestId);
+          entry = m.requests.get(ws)?.get(requestId);
+          if (!entry) {
+            if (allOk && !m.settled.has(requestId)) {
+              settleEnded(inner, ws, requestId);
+            }
+            return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
+          }
         }
         const { request: r, station } = entry;
 
@@ -1833,7 +1894,13 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
           signer,
         );
 
-        yield* askStation(inner, `${ws}/${station}`, "POST", "/passwords/grants", grant, ctx);
+        const sent = yield* Effect.result(askStation(inner, `${ws}/${station}`, "POST", "/passwords/grants", grant, ctx));
+        if (sent._tag === "Failure") {
+          if (sent.failure.status === 409) {
+            inner.runner.fork(Effect.asVoid(readStation(inner, `${ws}/${station}`)));
+          }
+          return yield* Effect.fail(sent.failure);
+        }
         m.requests.get(ws)?.delete(r.id);
         m.settled.set(r.id, { status: "granted", provider: providerId, matchedName });
         if (m.unlocked) armLockTimer(inner);
@@ -1994,9 +2061,25 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
         const requestId = typeof p.request === "string" ? p.request.trim() : "";
         if (requestId === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
         const m = mem(inner);
-        const entry = m.requests.get(ws)?.get(requestId);
+        const alreadySettled = m.settled.get(requestId);
+        if (alreadySettled) {
+          return { request: requestId, status: alreadySettled.status };
+        }
+        let entry = m.requests.get(ws)?.get(requestId);
         if (!entry) {
-          return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
+          const allOk = yield* refreshStations(inner, ws, stationsOf(inner, ws), requestId);
+          const refreshedSettled = m.settled.get(requestId);
+          if (refreshedSettled) {
+            return { request: requestId, status: refreshedSettled.status };
+          }
+          entry = m.requests.get(ws)?.get(requestId);
+          if (!entry) {
+            if (allOk) {
+              settleEnded(inner, ws, requestId);
+              return { request: requestId, status: "ended" };
+            }
+            return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
+          }
         }
         const { request: r, station } = entry;
         const signer = yield* signerOrOutside(inner, ws);
@@ -2010,7 +2093,21 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
           PASSWORD_TAG.deny,
           signer,
         );
-        yield* askStation(inner, `${ws}/${station}`, "POST", "/passwords/denials", deny, ctx);
+        const sent = yield* Effect.result(askStation(inner, `${ws}/${station}`, "POST", "/passwords/denials", deny, ctx));
+        if (sent._tag === "Failure") {
+          if (sent.failure.status === 409) {
+            const ok = yield* readStation(inner, `${ws}/${station}`);
+            const conflictSettled = m.settled.get(requestId);
+            if (conflictSettled) {
+              return { request: r.id, status: conflictSettled.status };
+            }
+            if (ok && !m.requests.get(ws)?.has(requestId)) {
+              settleEnded(inner, ws, requestId);
+              return { request: r.id, status: "ended" };
+            }
+          }
+          return yield* Effect.fail(sent.failure);
+        }
         m.requests.get(ws)?.delete(r.id);
         m.settled.set(r.id, { status: "denied" });
         notifyChanged(inner, ws);
@@ -2275,7 +2372,7 @@ export function install(inner: Inner): void {
   handlers.password = (core, call, _progress, _at, ctx) => runCall(core, call as Of, ctx);
   hooks.accountsChangedPasswords = clearUnlockedOnAccountChange;
   inner.stations.also.push({
-    read: (address) => readStation(inner, address),
+    read: (address) => Effect.asVoid(readStation(inner, address)),
     event: (address, name, data) => heardEvent(inner, address, name, data),
   });
   inner.router.owners.push(owner(inner));
