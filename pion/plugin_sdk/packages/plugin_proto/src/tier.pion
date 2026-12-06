@@ -61,7 +61,11 @@ fn join(xs : Array[String], sep : String) -> String {
   sb.to_string()
 }
 
-/// Every grant of the manifest, one line each, in a fixed order.
+/// Every grant of the manifest, one line each, in a fixed order. Tiers: 0 an ephemeral display
+/// (a message card); 1 what stays inside the workspace (schedule hooks, resident views, KV,
+/// workspace reads, providers); 2 what reaches out or acts (network, injected secrets, tools,
+/// hooks, schedule signals, an external-identity connect); 3 privileged (raw secrets, private
+/// networks, claimed identities).
 pub fn permissions(m : Manifest) -> Array[Permission] {
   let out : Array[Permission] = []
   let c = m.contributes
@@ -75,18 +79,19 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
       if s.score {
         hooks.push("score")
       }
-      out.push(perm("sched.hooks", hooks, Tier::Tier0Ephemeral, "参与调度决策（" + join(hooks, "、") + "），纯计算、无网络"))
+      out.push(perm("sched.hooks", hooks, Tier::Tier1PureWorkspace, "参与调度决策（" + join(hooks, "、") + "），纯计算、无网络"))
     }
     None => ()
   }
   for v in c.views {
-    out.push(perm("ui.view", [v.slot, v.title], Tier::Tier0Ephemeral, "显示界面：" + v.slot + (if v.title.length() > 0 { "「" + v.title + "」" } else { "" })))
+    let t = if v.slot == "message_card" { Tier::Tier0Ephemeral } else { Tier::Tier1PureWorkspace }
+    out.push(perm("ui.view", [v.slot, v.title], t, "显示界面：" + v.slot + (if v.title.length() > 0 { "「" + v.title + "」" } else { "" })))
   }
   for t in c.tools {
-    out.push(perm("tool", [t.name], Tier::Tier1PureWorkspace, "向智能体提供工具 " + t.name))
+    out.push(perm("tool", [t.name], Tier::Tier2Networked, "向智能体提供工具 " + t.name))
   }
   if c.hook_events.length() > 0 {
-    out.push(perm("hooks.events", c.hook_events, Tier::Tier1PureWorkspace, "接收工作区事件：" + join(c.hook_events, "、")))
+    out.push(perm("hooks.events", c.hook_events, Tier::Tier2Networked, "接收工作区事件：" + join(c.hook_events, "、")))
   }
   match c.provider {
     Some(k) => out.push(perm("provider", [k], Tier::Tier1PureWorkspace, "作为集成提供方：" + k))
@@ -101,7 +106,7 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
     out.push(perm("workspace.read", caps.workspace_read, Tier::Tier1PureWorkspace, "读取工作区信息：" + join(caps.workspace_read, "、")))
   }
   match caps.sched_signal_prefix {
-    Some(p) => out.push(perm("sched.signal", [p], Tier::Tier1PureWorkspace, "写入调度信号（前缀 " + p + "）"))
+    Some(p) => out.push(perm("sched.signal", [p], Tier::Tier2Networked, "写入调度信号（前缀 " + p + "）"))
     None => ()
   }
   if caps.http.outbound.length() > 0 {
@@ -117,8 +122,7 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
     match s.inject {
       Some(i) =>
       out.push(perm("secret.inject", [s.key, s.label, join(i.hosts, ",")], Tier::Tier2Networked, "使用密钥「" + s.label + "」（仅由宿主代为发往 " + join(i.hosts, "、") + "，插件看不到明文）"))
-      None =>
-      out.push(perm("secret.raw", [s.key, s.label], Tier::Tier3Privileged, "读取密钥「" + s.label + "」明文"))
+      None => out.push(perm("secret.raw", [s.key, s.label], Tier::Tier3Privileged, "读取密钥「" + s.label + "」明文"))
     }
   }
   match c.connect {
@@ -129,9 +133,6 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
       out.push(perm("connect", [cc.kind], Tier::Tier2Networked, "连接 " + cc.kind + "（外部用户以 plugin:" + m.id + ":<uid> 身份出现）"))
     }
     None => ()
-  }
-  if caps.identity_claim && c.connect.is_none() {
-    out.push(perm("connect.identity_claim", [], Tier::Tier3Privileged, "可把外部用户认作工作区成员"))
   }
   out
 }

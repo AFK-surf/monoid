@@ -7,9 +7,11 @@
 //
 // Parsing fails closed: invalid UTF-8, control characters in strings, lone surrogates in `\u`
 // escapes, duplicate object keys (two `sha256` fields must never be read two ways), trailing
-// bytes and nesting beyond `JSON_MAX_DEPTH` are errors.
+// bytes, nesting beyond `JSON_MAX_DEPTH` and more than `JSON_MAX_NODES` values are errors. Object
+// keys are checked for duplicates through a map, so no input costs quadratic time.
 
 pub let JSON_MAX_DEPTH : Int = 64
+pub let JSON_MAX_NODES : Int = 16384
 
 pub enum Json {
   Null
@@ -25,6 +27,7 @@ struct JsonParser {
   src : String
   mut pos : Int
   mut err : String
+  mut nodes : Int
 }
 
 fn jp_fail(p : JsonParser, msg : String) -> Unit {
@@ -310,18 +313,28 @@ fn jp_number(p : JsonParser) -> Json {
     }
   }
   let text = p.src.slice(start, p.pos)
-  if integral && int_end - int_start <= 18 {
+  if integral && int_end - int_start <= 19 {
+    // Accumulate negatively so INT64_MIN fits; any overflow keeps the exact text instead.
+    let limit = if neg { -9223372036854775807L - 1L } else { -9223372036854775807L }
     let mut v = 0L
     for i in int_start..<int_end {
-      v = v * 10L + ((p.src.code_unit_at(i) & 0xFF) - 48).to_int64()
+      let d = ((p.src.code_unit_at(i) & 0xFF) - 48).to_int64()
+      if v < limit / 10L {
+        return Json::Num(text)
+      }
+      v = v * 10L
+      if v < limit + d {
+        return Json::Num(text)
+      }
+      v = v - d
     }
     if neg {
       if v == 0L {
         return Json::Num(text)
       }
-      return Json::Int(0L - v)
+      return Json::Int(v)
     }
-    return Json::Int(v)
+    return Json::Int(0L - v)
   }
   Json::Num(text)
 }
@@ -331,11 +344,17 @@ fn jp_value(p : JsonParser, depth : Int) -> Json {
     jp_fail(p, "nesting too deep")
     return Json::Null
   }
+  p.nodes = p.nodes + 1
+  if p.nodes > JSON_MAX_NODES {
+    jp_fail(p, "more than " + JSON_MAX_NODES.to_string() + " values")
+    return Json::Null
+  }
   jp_ws(p)
   let c = jp_peek(p)
   if c == 123 {
     p.pos = p.pos + 1
     let fields : Array[(String, Json)] = []
+    let seen : Map[String, Bool] = Map([])
     jp_ws(p)
     if jp_peek(p) == 125 {
       p.pos = p.pos + 1
@@ -351,11 +370,11 @@ fn jp_value(p : JsonParser, depth : Int) -> Json {
       if p.err.length() > 0 {
         break
       }
-      for f in fields {
-        if f.0 == key {
-          jp_fail(p, "duplicate key \"" + key + "\"")
-        }
+      if seen.get(key).is_some() {
+        jp_fail(p, "duplicate key \"" + key + "\"")
+        break
       }
+      seen.set(key, true)
       jp_ws(p)
       if jp_peek(p) != 58 {
         jp_fail(p, "expected ':'")
@@ -428,7 +447,7 @@ fn jp_value(p : JsonParser, depth : Int) -> Json {
 
 /// Parses exactly one JSON document.
 pub fn parse_json(text : String) -> Result[Json, String] {
-  let p = JsonParser::{ src: text, pos: 0, err: "" }
+  let p = JsonParser::{ src: text, pos: 0, err: "", nodes: 0 }
   let v = jp_value(p, 0)
   if p.err.length() == 0 {
     jp_ws(p)

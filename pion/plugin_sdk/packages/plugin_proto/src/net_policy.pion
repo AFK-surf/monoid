@@ -349,34 +349,49 @@ fn v4_private(v : Int64) -> Bool {
   in4(v, v4_of(100, 64, 0, 0), 10) || in4(v, v4_of(198, 18, 0, 0), 15)
 }
 
-/// The IPv4 address an IPv6 address carries (mapped `::ffff:0:0/96`, compatible `::/96`,
-/// NAT64 `64:ff9b::/96`, 6to4 `2002::/16`).
-pub fn embedded_v4(g : Array[Int]) -> Option[Int64] {
+/// The IPv4 addresses an IPv6 address may carry: mapped `::ffff:0:0/96`, SIIT `::ffff:0:0:0/96`,
+/// compatible `::/96`, NAT64 `64:ff9b::/96`, local-use NAT64 `64:ff9b:1::/48` (read both as a
+/// /48 and as a /96 inside it, since its operator picks the length), and 6to4 `2002::/16`. An
+/// address is judged by every IPv4 it may carry, so the strictest reading wins.
+pub fn embedded_v4s(g : Array[Int]) -> Array[Int64] {
   let tail = (g[6].to_int64() << 16L) | g[7].to_int64()
   if g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && (g[5] == 0xFFFF || g[5] == 0) {
     if g[5] == 0 && g[6] == 0 && (g[7] == 0 || g[7] == 1) {
-      return None
+      return []
     }
-    return Some(tail)
+    return [tail]
+  }
+  if g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0xFFFF && g[5] == 0 {
+    return [tail]
   }
   if g[0] == 0x64 && g[1] == 0xFF9B && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 {
-    return Some(tail)
+    return [tail]
+  }
+  if g[0] == 0x64 && g[1] == 0xFF9B && g[2] == 1 {
+    // RFC 6052 /48: the IPv4 sits in bits 48..63 and 72..87, around the `u` octet.
+    let p48 = (g[3].to_int64() << 16L) | ((g[4] & 0xFF).to_int64() << 8L) | ((g[5] >> 8) & 0xFF).to_int64()
+    return [p48, tail]
   }
   if g[0] == 0x2002 {
-    return Some((g[1].to_int64() << 16L) | g[2].to_int64())
+    return [(g[1].to_int64() << 16L) | g[2].to_int64()]
   }
-  None
+  []
 }
 
 /// Never reachable by any plugin: loopback, unspecified, link-local, multicast, documentation,
-/// reserved, Teredo; and any IPv6 form carrying such an IPv4.
+/// reserved, Teredo; and any IPv6 form that may carry such an IPv4.
 pub fn is_always_blocked_ip(ip : IpAddr) -> Bool {
   match ip {
     IpAddr::V4(v) => v4_always_blocked(v)
     IpAddr::V6(g) => {
-      match embedded_v4(g) {
-        Some(v) => return v4_always_blocked(v)
-        None => ()
+      let vs = embedded_v4s(g)
+      if vs.length() > 0 {
+        for v in vs {
+          if v4_always_blocked(v) {
+            return true
+          }
+        }
+        return false
       }
       let all_zero_head = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0
       if all_zero_head && (g[7] == 0 || g[7] == 1) {
@@ -393,10 +408,17 @@ pub fn is_always_blocked_ip(ip : IpAddr) -> Bool {
 pub fn is_private_ip(ip : IpAddr) -> Bool {
   match ip {
     IpAddr::V4(v) => v4_private(v)
-    IpAddr::V6(g) =>
-    match embedded_v4(g) {
-      Some(v) => v4_private(v)
-      None => (g[0] & 0xFE00) == 0xFC00 || (g[0] & 0xFFC0) == 0xFEC0
+    IpAddr::V6(g) => {
+      let vs = embedded_v4s(g)
+      if vs.length() > 0 {
+        for v in vs {
+          if v4_private(v) {
+            return true
+          }
+        }
+        return false
+      }
+      (g[0] & 0xFE00) == 0xFC00 || (g[0] & 0xFFC0) == 0xFEC0
     }
   }
 }
@@ -620,8 +642,8 @@ pub fn parse_template(t : String) -> Result[UrlTemplate, String] {
     return Err("`*` is allowed only as a leading `*.` label")
   }
   let (host, port, ip) = parse_authority(auth2, scheme)?
-  if wildcard && (ip.is_some() || label_count(host) < 2) {
-    return Err("a wildcard covers subdomains of a registrable domain (`*.example.com`), never a bare suffix")
+  if wildcard && (ip.is_some() || label_count(host) < 2 || is_shared_suffix(host)) {
+    return Err("a wildcard covers subdomains of a registrable domain (`*.example.com`), never a bare or shared suffix")
   }
   if ip.is_none() && label_count(host) < 2 {
     return Err("name a fully qualified host")
@@ -641,6 +663,25 @@ pub fn parse_template(t : String) -> Result[UrlTemplate, String] {
     None => ()
   }
   Ok(UrlTemplate::{ scheme, host, wildcard, port, path, prefix })
+}
+
+/// Multi-label suffixes under which unrelated parties register names (country second levels and
+/// shared hosting), which a wildcard may never cover whole.
+pub let SHARED_SUFFIXES : Array[String] = [
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "com.cn", "net.cn", "org.cn", "gov.cn", "com.au", "net.au", "org.au", "co.jp",
+  "ne.jp", "or.jp", "co.kr", "com.br", "com.tw", "com.hk", "com.sg", "co.in", "co.nz", "github.io", "gitlab.io",
+  "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com", "appspot.com", "web.app", "firebaseapp.com",
+  "azurewebsites.net", "cloudfront.net", "amazonaws.com", "googleusercontent.com", "blogspot.com", "fly.dev",
+]
+
+pub fn is_shared_suffix(host : String) -> Bool {
+  for x in SHARED_SUFFIXES {
+    if host == x {
+      return true
+    }
+  }
+  // Region-style shared hosts (`s3.us-east-1.amazonaws.com`) are shared too.
+  host.ends_with(".amazonaws.com") || host.ends_with(".cloudfront.net") || host.ends_with(".googleusercontent.com")
 }
 
 pub fn host_matches(tp : UrlTemplate, host : String) -> Bool {

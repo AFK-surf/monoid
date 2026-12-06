@@ -119,8 +119,12 @@ pub fn Effects::station_rpc(self : Effects, op : String, payload : proto::Json) 
   id
 }
 
-/// Ends the call, to be resumed with every effect's result and `state` (non-empty).
+/// Ends the call, to be resumed with every effect's result and `state` (non-empty). With no
+/// effects there is nothing to wait for: `Done(null)`.
 pub fn Effects::then(self : Effects, state : String) -> proto::InvokeResult {
+  if self.items.length() == 0 {
+    return proto::InvokeResult::Done(proto::Json::Null)
+  }
   proto::InvokeResult::Pending(self.items, if state.length() == 0 { "-" } else { state })
 }
 

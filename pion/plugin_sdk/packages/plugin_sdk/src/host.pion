@@ -3,7 +3,9 @@
 // the audit can hold that against the manifest. Signatures match `plugin_proto`'s
 // `HOST_IMPORTS`.
 //
-// Addresses are passed as `Int` (Wasm i32), see abi.pion. These are Wasm imports: on a native build they are plain unresolved C symbols, so native tests
+// Addresses are passed as `Int` (Wasm i32), see abi.pion. Every status a host function returns is
+// checked (0 is success; anything else answers `None`), so an unwritten buffer is never read.
+// These are Wasm imports: on a native build they are plain unresolved C symbols, so native tests
 // drive handlers (which take the clock from `Ctx`) and never call these.
 
 #wasm_import("monoid", "log")
@@ -57,36 +59,37 @@ pub fn host_now_ms() -> Int64 {
   monoid_host_now_ms()
 }
 
-/// `n` random bytes from the host (not for schedule hooks).
-pub fn host_random_bytes(n : Int) -> Bytes {
+/// `n` random bytes from the host (not for schedule hooks); `None` when the host refuses (any
+/// non-zero status), so an unwritten buffer is never read.
+pub fn host_random_bytes(n : Int) -> Option[Bytes] {
   if n <= 0 {
-    return Bytes::new(0)
+    return Some(Bytes::new(0))
   }
   let p = ptr_alloc(n.to_int64())
-  let _ = monoid_host_random_bytes(addr_of(p), n)
-  let b = bytes_from_ptr(p, n)
+  let rc = monoid_host_random_bytes(addr_of(p), n)
+  let out = if rc == 0 { Some(bytes_from_ptr(p, n)) } else { None }
   ptr_free(p)
-  b
+  out
 }
 
-/// SHA-256 computed by the host natively.
-pub fn host_sha256(data : Bytes) -> Bytes {
+/// SHA-256 computed by the host natively; `None` when the host refuses.
+pub fn host_sha256(data : Bytes) -> Option[Bytes] {
   let src = to_mem(data)
   let out = ptr_alloc(32L)
-  let _ = monoid_host_sha256(addr_of(src), data.length(), addr_of(out))
-  let b = bytes_from_ptr(out, 32)
+  let rc = monoid_host_sha256(addr_of(src), data.length(), addr_of(out))
+  let b = if rc == 0 { Some(bytes_from_ptr(out, 32)) } else { None }
   ptr_free(src)
   ptr_free(out)
   b
 }
 
-/// HMAC-SHA-256 computed by the host natively.
-pub fn host_hmac_sha256(key : Bytes, msg : Bytes) -> Bytes {
+/// HMAC-SHA-256 computed by the host natively; `None` when the host refuses.
+pub fn host_hmac_sha256(key : Bytes, msg : Bytes) -> Option[Bytes] {
   let k = to_mem(key)
   let m = to_mem(msg)
   let out = ptr_alloc(32L)
-  let _ = monoid_host_hmac_sha256(addr_of(k), key.length(), addr_of(m), msg.length(), addr_of(out))
-  let b = bytes_from_ptr(out, 32)
+  let rc = monoid_host_hmac_sha256(addr_of(k), key.length(), addr_of(m), msg.length(), addr_of(out))
+  let b = if rc == 0 { Some(bytes_from_ptr(out, 32)) } else { None }
   ptr_free(k)
   ptr_free(m)
   ptr_free(out)
@@ -102,7 +105,11 @@ pub fn host_kv_get(key : String) -> Option[String] {
   let n = ptr_read_i32(lp, 0L)
   ptr_free(kp)
   ptr_free(lp)
-  if vp == ptr_null() || n < 0 {
+  if vp == ptr_null() {
+    return None
+  }
+  if n < 0 {
+    ptr_free(vp)
     return None
   }
   let v = bytes_from_ptr(vp, n).to_string()

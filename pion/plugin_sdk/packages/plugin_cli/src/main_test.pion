@@ -41,5 +41,5 @@ test "cli: verify reports manifest problems and malformed modules as refusals" {
     mismatch = mismatch || c == "sha256_mismatch"
   }
   ck(malformed && mismatch, "both reported")
-  ck(proto::jstr_or(v.report, "tier", "") == "Tier0Ephemeral", "tier still reported")
+  ck(proto::jstr_or(v.report, "tier", "") == "Tier1PureWorkspace", "tier still reported")
 }

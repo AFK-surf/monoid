@@ -1,7 +1,7 @@
 import "plugin_harness" as harness
 import "plugin_proto" as proto
 
-/// A copy of `manifest.json` (its hash aside: tests drive the handlers natively).
+/// A copy of `manifest.json` with a zero hash: tests drive the handlers natively.
 let MANIFEST : String =
 #|{
 #|  "schema": 1,
@@ -10,7 +10,7 @@ let MANIFEST : String =
 #|  "name": "Issue tracker tools",
 #|  "summary": "Lets agents read and comment on tracker issues; the API key is injected by the host.",
 #|  "abi": "monoid-plugin-v1",
-#|  "wasm": { "file": "plugin.wasm", "sha256": "6521d293a2c00383b1ab8c056ed6b5ea20cc82bb9dc0d226cdb83aaf3a60f7d0", "profile": "core1+bulk+signext" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
 #|  "contributes": {
 #|    "tools": [
 #|      {

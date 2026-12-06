@@ -4,10 +4,22 @@
 // Connect identities: an external user is always `plugin:<plugin id>:<external uid>`, a namespace
 // no member, station or other plugin can occupy, so a plugin can never post as a member. The uid
 // is restricted to `[A-Za-z0-9._@+-]{1,128}` so it cannot smuggle a `:` or a second identity.
+// Threads likewise: an external channel is `plugin:<plugin id>:thread:<channel>`, so a plugin can
+// never post into a workspace chat by naming its address.
 
 pub let MAX_KV_KEY : Int = 256
 pub let MAX_TIMER_MS : Int64 = 86400000L
 pub let MAX_SIGNAL_TTL_MS : Int64 = 604800000L
+pub let MAX_HTTP_BODY : Int = 1048576
+pub let MAX_WS_PAYLOAD : Int = 262144
+pub let MAX_MESSAGE_TEXT : Int = 65536
+pub let MAX_SIGNAL_TARGET : Int = 256
+pub let MAX_SIGNAL_VALUE : Int = 1024
+
+/// Address prefixes of the host's own conversations, which no external channel may resemble.
+pub let RESERVED_THREAD_PREFIXES : Array[String] = [
+  "CHAT/", "EMBER/", "SLACK/", "FEISHU/", "GROUP/", "WEIXIN/", "COMMA/", "PLUGIN:", "MEMBER:", "STATION:",
+]
 
 pub fn is_valid_external_uid(uid : String) -> Bool {
   if uid.length() == 0 || uid.length() > 128 {
@@ -33,21 +45,88 @@ pub fn connect_author(plugin_id : String, uid : String) -> Result[String, Policy
   Ok("plugin:" + plugin_id + ":" + uid)
 }
 
-fn kv_key_ok(k : String) -> Bool {
-  k.length() > 0 && k.length() <= MAX_KV_KEY && is_valid_utf8(k)
+/// The thread an external channel's messages go to: `plugin:<plugin id>:thread:<channel>`. The
+/// channel is `[A-Za-z0-9._:/-]{1,128}` and never looks like one of the host's own addresses.
+pub fn connect_thread(plugin_id : String, channel : String) -> Result[String, PolicyError] {
+  if channel.length() == 0 || channel.length() > 128 {
+    return Err(policy_err("thread", "external channel must be 1..128 bytes"))
+  }
+  for i in 0..<channel.length() {
+    let c = channel.code_unit_at(i) & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 58 ||
+    c == 47 ||
+    c == 45
+    if !ok {
+      return Err(policy_err("thread", "external channel must match [A-Za-z0-9._:/-]{1,128}"))
+    }
+  }
+  let up = ascii_upper(channel)
+  for p in RESERVED_THREAD_PREFIXES {
+    if up.starts_with(p) {
+      return Err(policy_err("thread", "external channel may not look like a host address (`" + p + "`)"))
+    }
+  }
+  Ok("plugin:" + plugin_id + ":thread:" + channel)
+}
+
+fn ascii_upper(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c >= 97 && c <= 122 {
+      sb.write_byte((c - 32) as Byte)
+    } else {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+/// The one KV rule, for KV effects and the synchronous KV imports alike: granted, the key 1..256
+/// bytes of UTF-8, and the store (`current_total_bytes` held under other keys, plus this entry)
+/// within `capabilities.kv.maxBytes`.
+pub fn check_kv_op(m : Manifest, current_total_bytes : Int64, key : String, value_len : Int) -> Result[Unit, PolicyError] {
+  match m.capabilities.kv {
+    None => Err(policy_err("capability_missing", "KV needs `capabilities.kv`"))
+    Some(kv) =>
+    if key.length() == 0 || key.length() > MAX_KV_KEY || !is_valid_utf8(key) {
+      Err(policy_err("kv_key", "KV keys are 1..256 bytes of UTF-8"))
+    } else if value_len < 0 || current_total_bytes + (value_len + key.length()).to_int64() > kv.max_bytes {
+      Err(policy_err("kv_quota", "the store would exceed `capabilities.kv.maxBytes`"))
+    } else {
+      Ok(())
+    }
+  }
+}
+
+fn bounded_utf8(s : String, max : Int, empty_ok : Bool) -> Bool {
+  (empty_ok || s.length() > 0) && s.length() <= max && is_valid_utf8(s)
+}
+
+/// Checks a request's secret: declared, injected (never raw) and bound to the URL's exact host.
+fn secret_plan(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[Option[InjectPlan], PolicyError] {
+  if secret_ref.length() == 0 {
+    return Ok(None)
+  }
+  Ok(Some(plan_secret(m, secret_ref, u)?))
 }
 
 /// Checks effect `e`, asked for while serving an operation of class `c`, against manifest `m`.
+/// KV quotas are checked here per entry; a host holding the store checks the total with
+/// `check_kv_op` as it applies a put.
 pub fn check_effect(m : Manifest, c : OpClass, e : Effect) -> Result[Unit, PolicyError] {
   if !effect_allowed_in(c, e) {
     return Err(policy_err("effect_forbidden", "a " + op_class_name(c) + " operation may not ask for `" + effect_kind(e) + "`"))
   }
   match e {
-    Effect::HttpRequest(_, method, url, headers, _, _) => {
+    Effect::HttpRequest(_, method, url, headers, body, secret_ref) => {
       let mok = method == "GET" || method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE" ||
       method == "HEAD"
       if !mok {
         return Err(policy_err("http_method", "method `" + method + "` is not allowed"))
+      }
+      if body.length() > MAX_HTTP_BODY {
+        return Err(policy_err("http_body", "request bodies are at most " + MAX_HTTP_BODY.to_string() + " bytes"))
       }
       for h in headers {
         if !is_header_token(h.name) || is_forbidden_inject_header(h.name) {
@@ -60,41 +139,63 @@ pub fn check_effect(m : Manifest, c : OpClass, e : Effect) -> Result[Unit, Polic
           }
         }
       }
-      let _ = check_outbound(m, NetKind::Http, url)?
+      let u = check_outbound(m, NetKind::Http, url)?
+      match secret_plan(m, secret_ref, u)? {
+        Some(plan) => {
+          for h in headers {
+            if ascii_lower(h.name) == ascii_lower(plan.header) {
+              return Err(policy_err("secret_header_collision", "the plugin may not set `" + plan.header + "`, which carries its secret"))
+            }
+          }
+        }
+        None => ()
+      }
       Ok(())
     }
-    Effect::WsConnect(_, url, _) => {
+    Effect::WsConnect(_, url, secret_ref) => {
       if m.contributes.connect.is_none() {
         return Err(policy_err("effect_forbidden", "only connect plugins open WebSockets"))
       }
-      let _ = check_outbound(m, NetKind::Ws, url)?
+      let u = check_outbound(m, NetKind::Ws, url)?
+      let _ = secret_plan(m, secret_ref, u)?
       Ok(())
     }
-    Effect::KvGet(_, k) => kv_check(m, k, 0)
-    Effect::KvPut(_, k, v) => kv_check(m, k, v.length())
-    Effect::KvDel(_, k) => kv_check(m, k, 0)
+    Effect::WsSend(_, _, payload) =>
+    if payload.length() > MAX_WS_PAYLOAD {
+      Err(policy_err("ws_payload", "WebSocket messages are at most " + MAX_WS_PAYLOAD.to_string() + " bytes"))
+    } else {
+      Ok(())
+    }
+    Effect::KvGet(_, k) => check_kv_op(m, 0L, k, 0)
+    Effect::KvPut(_, k, v) => check_kv_op(m, 0L, k, v.length())
+    Effect::KvDel(_, k) => check_kv_op(m, 0L, k, 0)
     Effect::SetTimer(_, ms) =>
     if ms < 0L || ms > MAX_TIMER_MS {
       Err(policy_err("timer", "timers are 0.." + MAX_TIMER_MS.to_string() + " ms"))
     } else {
       Ok(())
     }
-    Effect::EmitConnectMessage(_, uid, _, text) => {
+    Effect::EmitConnectMessage(_, uid, thread, text) => {
       if m.contributes.connect.is_none() {
         return Err(policy_err("effect_forbidden", "only connect plugins post messages"))
       }
       let _ = connect_author(m.id, uid)?
-      if text.length() > 65536 || !is_valid_utf8(text) {
+      let _ = connect_thread(m.id, thread)?
+      if !bounded_utf8(text, MAX_MESSAGE_TEXT, true) {
         return Err(policy_err("message", "message text must be UTF-8 of at most 64 KiB"))
       }
       Ok(())
     }
-    Effect::EmitSchedSignal(_, _, key, _, ttl) =>
+    Effect::EmitSchedSignal(_, target, key, value, ttl) =>
     match m.capabilities.sched_signal_prefix {
       None => Err(policy_err("capability_missing", "schedule signals need `capabilities.schedSignal`"))
       Some(p) =>
-      if !key.starts_with(p) || key.length() > 256 {
+      if !key.starts_with(p) || key.length() > 256 || !is_valid_utf8(key) {
         Err(policy_err("signal_namespace", "signal keys start with `" + p + "`"))
+      } else if !bounded_utf8(target, MAX_SIGNAL_TARGET, false) {
+        Err(policy_err("signal_target", "signal targets are 1..256 bytes of UTF-8"))
+      } else if !bounded_utf8(value, MAX_SIGNAL_VALUE, true) {
+        Err(policy_err("signal_value", "signal values are at most 1024 bytes of UTF-8"))
       } else if ttl <= 0L || ttl > MAX_SIGNAL_TTL_MS {
         Err(policy_err("signal_ttl", "signals live 1.." + MAX_SIGNAL_TTL_MS.to_string() + " ms"))
       } else {
@@ -102,19 +203,5 @@ pub fn check_effect(m : Manifest, c : OpClass, e : Effect) -> Result[Unit, Polic
       }
     }
     _ => Ok(())
-  }
-}
-
-fn kv_check(m : Manifest, k : String, value_len : Int) -> Result[Unit, PolicyError] {
-  match m.capabilities.kv {
-    None => Err(policy_err("capability_missing", "KV needs `capabilities.kv`"))
-    Some(kv) =>
-    if !kv_key_ok(k) {
-      Err(policy_err("kv_key", "KV keys are 1..256 bytes of UTF-8"))
-    } else if (value_len + k.length()).to_int64() > kv.max_bytes {
-      Err(policy_err("kv_quota", "entry exceeds `capabilities.kv.maxBytes`"))
-    } else {
-      Ok(())
-    }
   }
 }

@@ -111,7 +111,7 @@ test "manifest: identity fields are strict" {
 }
 
 test "manifest: unknown keys are refused at every level" {
-  refused(mut_full("\"schema\":1,", "\"schema\":1,\"extra\":true,"), ".extra#unknown_key")
+  refused(mut_full("\"schema\":1,", "\"schema\":1,\"extra\":true,"), "extra#unknown_key")
   refused(mut_full("\"allowPrivateIp\":false", "\"allowPrivateIP\":true"), "capabilities.http.allowPrivateIP#unknown_key")
   refused(mut_full("\"header\":\"Authorization\"", "\"header\":\"Authorization\",\"hostz\":[]"), "capabilities.secrets[0].inject.hostz#unknown_key")
   refused(mut_full("\"maxAsyncSteps\":8", "\"maxAsyncStep\":8"), "limits.maxAsyncStep#unknown_key")

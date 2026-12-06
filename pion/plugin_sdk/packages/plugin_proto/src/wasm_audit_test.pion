@@ -98,6 +98,15 @@ fn assemble(m : ModSpec) -> Bytes {
     leb(ex, e.2)
   }
   put_section(out, 7, ex)
+  // One minimal body per declared function: no locals, `end`.
+  let code : Array[Int] = []
+  leb(code, m.funcs.length())
+  for _ in m.funcs {
+    code.push(2)
+    code.push(0)
+    code.push(0x0B)
+  }
+  put_section(out, 10, code)
   to_bytes(out)
 }
 

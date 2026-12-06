@@ -9,6 +9,9 @@
 // and calls nothing back, so it may hold only effects whose result nobody waits for (no HTTP
 // request, WebSocket connect or KV read).
 //
+// `OP_CONNECT_STOP` ends a connect: once it is served the host cancels the plugin's timers and
+// delivers no timer or frame until the next `OP_CONNECT_START`.
+//
 // Wire form:
 //   {"status":"done","data":<json>}
 //   {"status":"pending","effects":[<effect>...],"state":"<continuation>"}
@@ -31,6 +34,7 @@ pub let OP_HOOK_EVENT : Int = 0x0501
 pub let OP_CRED_REQUEST : Int = 0x0601
 
 pub let MAX_EFFECTS_PER_STEP : Int = 64
+pub let MAX_RESULT_BYTES : Int = 1048576
 
 pub enum OpClass {
   Async
@@ -356,6 +360,9 @@ pub fn result_text(r : InvokeResult) -> String {
 
 /// Reads a guest's answer. Malformed answers are errors (the host treats them as a failed call).
 pub fn parse_result(text : String) -> Result[InvokeResult, String] {
+  if text.length() > MAX_RESULT_BYTES {
+    return Err("an answer is at most " + MAX_RESULT_BYTES.to_string() + " bytes")
+  }
   let j = parse_json(text)?
   let status = match jstr(j, "status") {
     Some(s) => s

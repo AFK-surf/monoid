@@ -29,6 +29,8 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   refusals, never normalised into something else. Report every manifest problem, not only the first.
 - A change to what a host enforces lands in `plugin_proto` (`net_policy`, `effect_policy`, `wasm_audit`) with
   adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
+- A host serving a `monoid` import calls `import_allowed_in` with the class of the op being served: the static audit
+  can refuse impure imports only for plugins that schedule and do nothing else.
 
 ## Tests and examples
 
@@ -36,7 +38,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 - Example plugins are reproducible: their committed `manifest.json` carries the SHA-256 of the module built by the
   pinned toolchain and the pinned `wasm-opt` (`scripts/wasm-opt.sh`; pionc otherwise takes any it finds, or none). After changing the
   SDK, an example or the toolchain pin, run `scripts/examples.sh --stamp <out>` and commit the manifests. Each
-  example's test keeps a copy of its manifest; change both together.
+  example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
 
 ## Verification
 

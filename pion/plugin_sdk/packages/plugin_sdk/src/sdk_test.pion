@@ -135,3 +135,10 @@ test "sdk: init answers the configured handler or null" {
   ck(p.init_text("{\"x\":7}") == "{\"status\":\"done\",\"data\":{\"echo\":7}}", "custom init")
   ck(p.init_text("nope").index_of("bad_config") >= 0, "bad config")
 }
+
+test "sdk: then with no effects is done, never an empty pending" {
+  match effects().then("s") {
+    proto::InvokeResult::Done(_) => ()
+    _ => ck(false, "done expected")
+  }
+}

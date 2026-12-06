@@ -1,9 +1,14 @@
 // Static audit of a plugin's `.wasm` before anything instantiates it.
 //
+// This is the install- and pack-time check of structure and permissions; it does not validate
+// instructions (the VM's validator does that before it runs anything).
+//
 // Reads only the module's structure (types, imports, functions, memory, exports), never runs it,
 // and refuses a module that:
 // - is not a well-formed Wasm 1.0 binary (bad magic or version, sections out of order or
-//   repeated, LEB128 or lengths that run past their section, names that are not UTF-8);
+//   repeated, LEB128 or lengths that run past their section, names that are not UTF-8, value
+//   types outside i32/i64/f32/f64 (no v128), a code section whose bodies do not match the
+//   declared functions, memory limits beyond 4 GiB or with max below min);
 // - imports anything from `pion_rt` (a plugin must be built with `--wasm-plugin`), from any
 //   module other than `monoid`, any non-function, or a `monoid` function outside the registry
 //   below or with another signature;
@@ -160,6 +165,7 @@ fn rname(r : R, end : Int) -> String {
   s
 }
 
+/// i32/i64/f32/f64 as letters; anything else (v128, references) is `""`, which fails the parse.
 fn valtype_letter(t : Int) -> String {
   if t == 0x7F {
     "i"
@@ -169,20 +175,40 @@ fn valtype_letter(t : Int) -> String {
     "f"
   } else if t == 0x7C {
     "F"
-  } else if t == 0x70 || t == 0x6F {
-    "r"
   } else {
-    "?"
+    ""
   }
+}
+
+fn rvaltypes(r : R, end : Int) -> String {
+  let n = rlen(r, end)
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    let t = rbyte(r, end)
+    let l = valtype_letter(t)
+    if l.length() == 0 {
+      rfail(r, "unsupported value type 0x" + t.to_string(radix=16))
+      return ""
+    }
+    sb.write_string(l)
+  }
+  sb.to_string()
 }
 
 fn rlimits(r : R, end : Int) -> (Int64, Int64) {
   let flags = rbyte(r, end)
   if flags == 0 {
-    (ru32(r, end), -1L)
+    let lo = ru32(r, end)
+    if lo > 65536L {
+      rfail(r, "memory minimum above 65536 pages")
+    }
+    (lo, -1L)
   } else if flags == 1 {
     let lo = ru32(r, end)
     let hi = ru32(r, end)
+    if lo > 65536L || hi > 65536L || hi < lo {
+      rfail(r, "memory limits must satisfy min <= max <= 65536 pages")
+    }
     (lo, hi)
   } else {
     rfail(r, "unsupported limits flags (shared or 64-bit memory)")
@@ -221,6 +247,9 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
   let imports : Array[WasmImport] = []
   let func_types : Array[Int] = [] // type index of every function, imports first
   let exports : Array[WasmExport] = []
+  let export_names : Map[String, Bool] = Map([])
+  let mut local_funcs = 0
+  let mut code_bodies = 0
   let mut mem_min = 0L
   let mut mem_max = -1L
   let mut has_memory = false
@@ -258,17 +287,9 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
           rfail(r, "type is not a function type")
           break
         }
-        let np = rlen(r, end)
-        let ps = StringBuilder::new()
-        for _ in 0..<np {
-          ps.write_string(valtype_letter(rbyte(r, end)))
-        }
-        let nr = rlen(r, end)
-        let rs = StringBuilder::new()
-        for _ in 0..<nr {
-          rs.write_string(valtype_letter(rbyte(r, end)))
-        }
-        types.push((ps.to_string(), rs.to_string()))
+        let ps = rvaltypes(r, end)
+        let rs = rvaltypes(r, end)
+        types.push((ps, rs))
       }
     } else if id == 2 {
       let count = rlen(r, end)
@@ -306,6 +327,7 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
       }
     } else if id == 3 {
       let count = rlen(r, end)
+      local_funcs = count
       for _ in 0..<count {
         let ti = ru32(r, end).to_int()
         if ti < 0 || ti >= types.length() {
@@ -334,11 +356,11 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
         let name = rname(r, end)
         let kind = rbyte(r, end)
         let index = ru32(r, end).to_int()
-        for e in exports {
-          if e.name == name {
-            rfail(r, "duplicate export `" + name + "`")
-          }
+        if export_names.get(name).is_some() {
+          rfail(r, "duplicate export `" + name + "`")
+          break
         }
+        export_names.set(name, true)
         let mut params = ""
         let mut results = ""
         if kind == 0 {
@@ -351,6 +373,20 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
         }
         exports.push(WasmExport::{ name, kind, index, params, results })
       }
+    } else if id == 10 {
+      let count = rlen(r, end)
+      for _ in 0..<count {
+        if r.err.length() > 0 {
+          break
+        }
+        let size = rlen(r, end)
+        if size == 0 || size > end - r.pos {
+          rfail(r, "function body runs past the code section")
+          break
+        }
+        r.pos = r.pos + size
+      }
+      code_bodies = count
     } else {
       r.pos = end
     }
@@ -363,6 +399,9 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
   }
   if r.err.length() > 0 {
     return Err(r.err)
+  }
+  if code_bodies != local_funcs {
+    return Err("the module declares " + local_funcs.to_string() + " functions but has " + code_bodies.to_string() + " bodies")
   }
   Ok(WasmModule::{ imports, exports, memory_min_pages: mem_min, memory_max_pages: mem_max, has_memory })
 }
@@ -381,6 +420,23 @@ fn expected_export(name : String) -> (Int, String, String) {
   } else {
     (0, "iii", "I")
   }
+}
+
+/// The one rule for host imports, at audit time and on every call a host serves: the function
+/// exists, the manifest grants what it needs, and a schedule hook calls only pure ones (no clock,
+/// randomness or KV), so a plugin with several surfaces stays pure while it schedules.
+pub fn import_allowed_in(m : Manifest, cls : OpClass, name : String) -> Result[Unit, PolicyError] {
+  let h = match find_host_import(name) {
+    Some(h) => h
+    None => return Err(policy_err("unknown_import", "`" + name + "` is not a monoid-plugin-v1 host function"))
+  }
+  if h.needs == "kv" && m.capabilities.kv.is_none() {
+    return Err(policy_err("capability_missing", "needs `capabilities.kv`"))
+  }
+  if (cls == OpClass::Sched || cls == OpClass::Unknown) && !h.pure {
+    return Err(policy_err("sched_impure", "schedule hooks are pure (no clock, randomness or KV)"))
+  }
+  Ok(())
 }
 
 pub fn find_host_import(name : String) -> Option[HostImport] {
@@ -427,11 +483,12 @@ pub fn audit_wasm(m : Manifest, wasm : Bytes, actual_sha256 : String) -> AuditRe
         if h.params != im.params || h.results != im.results {
           issues.push(Issue::{ path: "imports", code: "import_signature", message: what + " has signature (" + im.params + ")->(" + im.results + "), expected (" + h.params + ")->(" + h.results + ")" })
         }
-        if h.needs == "kv" && m.capabilities.kv.is_none() {
-          issues.push(Issue::{ path: "imports", code: "capability_missing", message: what + " needs `capabilities.kv`" })
-        }
-        if sched_only && !h.pure {
-          issues.push(Issue::{ path: "imports", code: "sched_impure", message: what + ": schedule hooks are pure (no clock, randomness or KV)" })
+        // A plugin that only has schedule hooks may never call an impure import; one with other
+        // surfaces may import it, and the host refuses it per call (`import_allowed_in`).
+        let cls = if sched_only { OpClass::Sched } else { OpClass::Tool }
+        match import_allowed_in(m, cls, im.name) {
+          Ok(_) => ()
+          Err(pe) => issues.push(Issue::{ path: "imports", code: pe.code, message: what + ": " + pe.message })
         }
       }
     }
@@ -442,7 +499,7 @@ pub fn audit_wasm(m : Manifest, wasm : Bytes, actual_sha256 : String) -> AuditRe
     for e in module.exports {
       if e.name == req {
         found = true
-        if e.kind != kind || (kind == 0 && (e.params != params || e.results != results)) {
+        if e.kind != kind || (kind == 0 && (e.params != params || e.results != results)) || (kind == 2 && e.index != 0) {
           issues.push(Issue::{ path: "exports", code: "export_signature", message: "`" + req + "` must be " + (if kind == 2 { "a memory" } else { "a function (" + params + ")->(" + results + ")" }) })
         }
       }

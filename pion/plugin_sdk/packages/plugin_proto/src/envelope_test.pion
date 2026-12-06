@@ -108,12 +108,23 @@ test "effect policy: capabilities, namespaces and identities" {
 }
 
 test "tier: classification is the highest grant and monotone" {
-  ck(classify_tier(parsed(sched_manifest(""))) == Tier::Tier0Ephemeral, "sched only is tier 0")
-  let kv_tool = sched_manifest(",\"capabilities\":{\"kv\":{\"scope\":\"station\",\"maxBytes\":1024}}").replace(
+  let card = sched_manifest("").replace(
     "{\"sched\":{\"hooks\":[\"score\"]}}",
-    "{\"tools\":[{\"name\":\"calc\",\"description\":\"d\"}]}",
+    "{\"views\":[{\"slot\":\"message_card\",\"mime\":\"application/x-card+json\"}]}",
   )
-  ck(classify_tier(parsed(kv_tool)) == Tier::Tier1PureWorkspace, "kv tool is tier 1")
+  ck(classify_tier(parsed(card)) == Tier::Tier0Ephemeral, "a message card alone is tier 0")
+  ck(classify_tier(parsed(sched_manifest(""))) == Tier::Tier1PureWorkspace, "schedule hooks are tier 1")
+  let applet = card.replace("{\"slot\":\"message_card\",\"mime\":\"application/x-card+json\"}", "{\"slot\":\"sidebar_applet\",\"id\":\"board\"}")
+  ck(classify_tier(parsed(applet)) == Tier::Tier1PureWorkspace, "a resident applet is tier 1")
+  let kv_card = sched_manifest(",\"capabilities\":{\"kv\":{\"scope\":\"station\",\"maxBytes\":1024},\"workspaceRead\":[\"projects\"]}").replace(
+    "{\"sched\":{\"hooks\":[\"score\"]}}",
+    "{\"views\":[{\"slot\":\"message_card\",\"mime\":\"application/x-card+json\"}]}",
+  )
+  ck(classify_tier(parsed(kv_card)) == Tier::Tier1PureWorkspace, "KV and workspace reads are tier 1")
+  let tool = sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"]}}", "{\"tools\":[{\"name\":\"calc\",\"description\":\"d\"}]}")
+  ck(classify_tier(parsed(tool)) == Tier::Tier2Networked, "a tool acts for agents: tier 2")
+  let hook = sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"]}}", "{\"hooks\":{\"events\":[\"turn.completed\"]}}")
+  ck(classify_tier(parsed(hook)) == Tier::Tier2Networked, "hooks are tier 2")
   ck(classify_tier(parsed(full_manifest())) == Tier::Tier2Networked, "network + injected secret is tier 2")
   let raw = full_manifest().replace(
     "\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.linear.app\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}",

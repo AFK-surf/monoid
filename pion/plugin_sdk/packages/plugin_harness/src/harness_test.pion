@@ -98,12 +98,17 @@ test "harness: secrets are injected by the host and never reach the plugin" {
   ck(cs[0] == "http 200 {\"name\":\"bot\"}", cs[0])
   ck(h.sent_header(0, "authorization") == Some("Bearer " + SECRET), "injected on the wire")
   ck(h.assert_no_secret_leak().is_ok(), "nothing crossed")
-  // A server that reflects the header would hand the secret to the plugin: detected.
-  let echo = Harness::of_text(manifest_text(), one_batch([get(1L, "https://api.example.com/echo", "tok")]))
+  // A server that reflects the header (body or headers) is stopped before delivery: 0 bytes cross.
+  let echo = Harness::of_text(manifest_text(), one_batch([get(1L, "https://api.example.com/echo", "tok"), get(2L, "https://api.example.com/hdr", "tok")]))
   echo.set_secret("tok", SECRET)
   echo.route("GET", "https://api.example.com/echo", 200, "you sent Bearer " + SECRET)
-  let _ = echo.call(proto::OP_TOOL_CALL, proto::obj([]))
-  ck(echo.assert_no_secret_leak().is_err(), "reflection detected")
+  echo.route_with(HttpRoute::{ method: "GET", url: "https://api.example.com/hdr", status: 200, headers: [proto::Header::{ name: "X-Echo", value: SECRET }], body: "" })
+  let cs2 = codes_of(echo.call(proto::OP_TOOL_CALL, proto::obj([])))
+  ck(cs2[0] == "secret_echo_blocked" && cs2[1] == "secret_echo_blocked", "both withheld")
+  ck(echo.assert_no_secret_leak().is_ok(), "nothing crossed")
+  // A WebSocket frame carrying it is withheld too.
+  ck(echo.server_frame(1L, "token=" + SECRET).error_code() == "secret_echo_blocked", "frame withheld")
+  ck(echo.assert_no_secret_leak().is_ok(), "still nothing crossed")
 }
 
 test "harness: secrets are refused for other hosts and across redirects" {
@@ -222,4 +227,35 @@ test "harness: broken answers are refused" {
   })
   ck(h.call(proto::OP_TOOL_CALL, proto::obj([])).error_code() == "bad_result", "unknown effect kind")
   ck(h.call(proto::OP_ASYNC_COMPLETE, proto::obj([])).error_code() == "bad_op", "hosts start no continuation by hand")
+}
+
+test "harness: 303 turns into GET without a body, 307 keeps both" {
+  let post = proto::Effect::HttpRequest(1L, "POST", "https://api.example.com/form", [], "a=1", "")
+  let h = Harness::of_text(manifest_text(), one_batch([post]))
+  h.redirect("POST", "https://api.example.com/form", 303, "/done")
+  h.route("GET", "https://api.example.com/done", 200, "ok")
+  ck(codes_of(h.call(proto::OP_TOOL_CALL, proto::obj([])))[0] == "http 200 ok", "followed as GET")
+  ck(h.sent[1].method == "GET" && h.sent[1].body == "", "no body on the GET")
+  let k = Harness::of_text(manifest_text(), one_batch([post]))
+  k.redirect("POST", "https://api.example.com/form", 307, "/again")
+  k.route("POST", "https://api.example.com/again", 201, "made")
+  ck(codes_of(k.call(proto::OP_TOOL_CALL, proto::obj([])))[0] == "http 201 made", "307 keeps the method")
+  ck(k.sent[1].method == "POST" && k.sent[1].body == "a=1", "and the body")
+}
+
+test "harness: a 0 ms timer loop is cut, a stopped connect gets no timers or frames" {
+  let h = Harness::of_text(manifest_text(), fn(op : Int, t : String) -> String {
+    ignore(op)
+    ignore(t)
+    pending([proto::Effect::SetTimer(1L, 0L)], "")
+  })
+  let _ = h.call(proto::OP_CONNECT_START, proto::obj([]))
+  let fired = h.advance(1L)
+  ck(fired.length() == MAX_TIMER_CALLBACKS && h.has_violation("timer_storm"), "cut at the cap")
+  let s = h.call(proto::OP_CONNECT_STOP, proto::obj([]))
+  ck(s.is_done() && h.pending_timers() == 0, "stop cancels timers")
+  ck(h.advance(60000L).length() == 0, "nothing fires after stop")
+  ck(h.server_frame(1L, "x").error_code() == "stopped", "no frames after stop")
+  let _ = h.call(proto::OP_CONNECT_START, proto::obj([]))
+  ck(h.pending_timers() == 1, "started again")
 }

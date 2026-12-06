@@ -11,7 +11,10 @@
 // - `sent`: every request as the remote server saw it (with any injected secret header);
 // - `crossed`: every byte string that went into or came out of the plugin, scanned by
 //   `assert_no_secret_leak` for every secret's plaintext;
-// - `messages`: connect posts with the author the host assigned (`plugin:<id>:<uid>`);
+// - `messages`: connect posts with the author and thread the host assigned
+//   (`plugin:<id>:<uid>`, `plugin:<id>:thread:<channel>`);
+// - responses and frames that would carry a secret's plaintext into the plugin are stopped
+//   before delivery (`secret_echo_blocked`), so none crosses even when a server reflects it;
 // - `violations`: every refused effect or broken rule, `code: message`.
 //
 // The plugin is a driver `(op, request) -> answer` over JSON text: a native `Plugin::handle` in
@@ -94,6 +97,9 @@ pub fn Outcome::error_code(self : Outcome) -> String {
 
 pub let MAX_REDIRECTS : Int = 5
 
+/// Timer callbacks one `advance` runs at most: a plugin re-arming a 0 ms timer is cut there.
+pub let MAX_TIMER_CALLBACKS : Int = 1024
+
 pub struct Harness {
   pub manifest : proto::Manifest
   driver : (Int, String) -> String
@@ -120,6 +126,7 @@ pub struct Harness {
   pub violations : Array[String]
   pub crossed : Array[String]
   mut calls : Int
+  mut stopped : Bool
 }
 
 pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String) -> Harness {
@@ -149,6 +156,7 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     violations: [],
     crossed: [],
     calls: 0,
+    stopped: false,
   }
 }
 
@@ -312,6 +320,22 @@ pub fn Harness::call(self : Harness, op : Int, req : proto::Json) -> Outcome {
     self.violate("bad_op", "op " + op.to_string() + " is not invokable")
     return Outcome::{ result: proto::InvokeResult::Err("bad_op", "not invokable"), steps: 0 }
   }
+  if op == proto::OP_CONNECT_START {
+    self.stopped = false
+  } else if self.stopped && (op == proto::OP_CONNECT_TIMER || op == proto::OP_CONNECT_WS_FRAME) {
+    self.violate("stopped", "the connect is stopped")
+    return Outcome::{ result: proto::InvokeResult::Err("stopped", "the connect is stopped"), steps: 0 }
+  }
+  let out = self.run(cls, op, req)
+  if op == proto::OP_CONNECT_STOP {
+    // A stopped connect gets no timer or frame until it is started again.
+    self.stopped = true
+    self.timers.clear()
+  }
+  out
+}
+
+fn Harness::run(self : Harness, cls : proto::OpClass, op : Int, req : proto::Json) -> Outcome {
   let mut answer = self.invoke_raw(op, self.envelope(op, req))
   let mut steps = 0
   while true {
@@ -351,6 +375,10 @@ pub fn Harness::advance(self : Harness, ms : Int64) -> Array[Outcome] {
   let target = self.now + ms
   let out : Array[Outcome] = []
   while true {
+    if out.length() >= MAX_TIMER_CALLBACKS {
+      self.violate("timer_storm", "more than " + MAX_TIMER_CALLBACKS.to_string() + " timer callbacks in one advance")
+      break
+    }
     let mut best = -1
     for i, t in self.timers {
       if t.due_ms <= target {
@@ -385,6 +413,10 @@ pub fn Harness::advance(self : Harness, ms : Int64) -> Array[Outcome] {
 
 /// A frame from the remote WebSocket server on connection `conn`.
 pub fn Harness::server_frame(self : Harness, conn : Int64, frame : String) -> Outcome {
+  if self.echoes_secret(frame) {
+    self.violate("secret_echo_blocked", "a frame carrying a secret was not delivered")
+    return Outcome::{ result: proto::InvokeResult::Err("secret_echo_blocked", "frame withheld"), steps: 0 }
+  }
   self.call(proto::OP_CONNECT_WS_FRAME, proto::obj([("conn", proto::Json::Int(conn)), ("frame", proto::js(frame))]))
 }
 
@@ -466,7 +498,9 @@ fn Harness::inject(self : Harness, secret_ref : String, u : proto::ParsedUrl, he
 
 fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
   match e {
-    proto::Effect::HttpRequest(id, method, url, headers, body, secret_ref) => {
+    proto::Effect::HttpRequest(id, method0, url, headers, body0, secret_ref) => {
+      let mut method = method0
+      let mut body = body0
       let mut u = match proto::check_outbound(self.manifest, proto::NetKind::Http, url) {
         Ok(u) => u
         Err(pe) => return fail(id, pe)
@@ -525,7 +559,21 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
               return fail(id, pe)
             }
           }
+          if st == 303 {
+            // 303 See Other: fetch the new location with GET and no body (307/308 keep both).
+            method = "GET"
+            body = ""
+          }
           continue
+        }
+        let mut echoed = self.echoes_secret(route.body)
+        for h in route.headers {
+          echoed = echoed || self.echoes_secret(h.name) || self.echoes_secret(h.value)
+        }
+        if echoed {
+          let pe = proto::policy_err("secret_echo_blocked", "the response carried a secret and was not delivered")
+          self.violate(pe.code, pe.message)
+          return fail(id, pe)
         }
         return proto::AsyncResult::HttpResponse(id, st, route.headers, route.body)
       }
@@ -588,13 +636,12 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
     }
     proto::Effect::KvGet(id, key) => proto::AsyncResult::KvValue(id, self.kv.get(key))
     proto::Effect::KvPut(id, key, value) => {
-      let quota = match self.manifest.capabilities.kv {
-        Some(k) => k.max_bytes
-        None => 0L
-      }
-      if self.kv_bytes(key) + (key.length() + value.length()).to_int64() > quota {
-        self.violate("kv_quota", "KV store would exceed " + quota.to_string() + " bytes")
-        return proto::AsyncResult::Failed(id, "kv_quota", "KV quota exceeded")
+      match proto::check_kv_op(self.manifest, self.kv_bytes(key), key, value.length()) {
+        Err(pe) => {
+          self.violate(pe.code, pe.message)
+          return fail(id, pe)
+        }
+        Ok(_) => ()
       }
       self.kv.set(key, value)
       proto::AsyncResult::Ack(id)
@@ -604,12 +651,13 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
       proto::AsyncResult::Ack(id)
     }
     proto::Effect::EmitConnectMessage(id, uid, thread, text) =>
-    match proto::connect_author(self.manifest.id, uid) {
-      Ok(author) => {
-        self.messages.push(PostedMessage::{ author, thread, text })
+    match (proto::connect_author(self.manifest.id, uid), proto::connect_thread(self.manifest.id, thread)) {
+      (Ok(author), Ok(t)) => {
+        self.messages.push(PostedMessage::{ author, thread: t, text })
         proto::AsyncResult::Ack(id)
       }
-      Err(pe) => fail(id, pe)
+      (Err(pe), _) => fail(id, pe)
+      (_, Err(pe)) => fail(id, pe)
     }
     proto::Effect::EmitSchedSignal(id, target, key, value, ttl) => {
       self.signals.push(SchedSignal::{ target, key, value, expires_ms: self.now + ttl })
@@ -632,6 +680,17 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
       proto::AsyncResult::RpcReply(id, self.rpc_reply)
     }
   }
+}
+
+/// Whether `s` holds any secret's plaintext (secrets under 4 bytes are not scanned for).
+fn Harness::echoes_secret(self : Harness, s : String) -> Bool {
+  for k in self.secrets.keys() {
+    let v = self.secrets.get(k).unwrap_or("")
+    if v.length() >= 4 && s.contains(v) {
+      return true
+    }
+  }
+  false
 }
 
 // ---- assertions ----
