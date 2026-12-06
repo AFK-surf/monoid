@@ -23,16 +23,18 @@ fn running_load(db : sql_db::Db) -> Result[station_jobs::RunningCounts,sql_db::S
 
 fn configured_sandboxes(cfg : base_codec::Json) -> Array[station_drivers::Sandbox] {
   let boxes : Array[station_drivers::Sandbox] = []
+  let seen : Map[String, Bool] = Map::new()
   match prop(cfg,"sandboxes") {
     Arr(items) => { for item in items {
-      let name = field(item,"name").trim()
-      let gpu = field(item,"gpu")
-      let target = field(item,"target")
-      if name == "" { continue }
-      if field(item,"kind") == "colab" {
-        if ["G4","L4","T4","A100","H100"].contains(gpu) { boxes.push(station_drivers::Sandbox::{name:name,kind:station_drivers::SandboxKind::Colab(gpu)}) }
-      } else if target != "" {
-        boxes.push(station_drivers::Sandbox::{name:name,kind:station_drivers::SandboxKind::L4es(target,None,None)})
+      match parse_one_sandbox(item) {
+        Ok(s) => {
+          let lower = station_common::ascii_lower(s.name)
+          if seen.get(lower) != Some(true) {
+            seen.set(lower, true)
+            boxes.push(s)
+          }
+        }
+        Err(_) => ()
       }
     } }
     _ => ()
