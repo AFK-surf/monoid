@@ -82,3 +82,25 @@ test "core-flows: dismissing an agent need is optimistic and rolls back on refus
   let after = ch_topic(core, 4, topic)
   ch_must(ch_s(after, "stateLead") == "need" && ch_s(after, "stateAsk") == "3", "the refusal restores the same need")
 }
+
+test "core-flows: a need followed by a new message remains marked at its post" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ch_core(rt, ChStation::new(), backing=Some(db))
+  let addr = ch_st("st1")
+  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":["k1"],"title":"Example","last":4,"read":0}
+  )
+  let asked = #|{"kind":"message","seq":3,"thread":7,"ts":"9.000003","authorKind":"agent","author":"k1","authorName":"Example","text":"Try it","attachments":[],"quotes":[],"createdAt":1}
+  db.put_entry_row(addr, 7, 3, asked)
+  db.put_entry_row(addr, 7, 4, #|{"kind":"message","seq":4,"thread":7,"ts":"9.000004","authorKind":"person","author":"lin@example.com","authorName":"Lin","text":"Another message","attachments":[],"quotes":[],"createdAt":3}
+  )
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"need\":{\"seq\":3,\"message\":" + asked + ",\"before\":[]}}")
+  let chat = ch_topic(core, 1, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}")
+  let messages = match base_codec::json_get(chat, "messages") {
+    Some(base_codec::Json::Arr(rows)) => rows
+    _ => panic("the chat did not show its cached messages")
+  }
+  ch_must(ch_s(chat, "stateAsk") == "absent" && ch_s(chat, "askClear") == "true", "the reminder leads to the earlier post")
+  ch_must(messages.length() == 2 && ch_s(messages[0], "seq") == "3" && ch_s(messages[0], "asked") == "true",
+    "the posted request carries the ask marker")
+}

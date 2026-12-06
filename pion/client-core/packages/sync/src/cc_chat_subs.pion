@@ -23,11 +23,17 @@ fn ClientCore::restore_notify_state(self : ClientCore) -> Unit {
 pub fn ClientCore::set_device_notify(self : ClientCore, doc : Option[base_codec::Json], save : (base_codec::Json) -> Unit) -> Unit {
   self.save_device_notify = Some(save)
   match doc {
-    Some(j) => if base_codec::json_get(j, "on") is Some(base_codec::Json::Bool(_)) {
-      self.device_notify = Some(j)
-      self.read_notify_settings(j)
-    }
+    Some(j) => self.hydrate_device_notify(j)
     None => ()
+  }
+}
+
+pub fn ClientCore::hydrate_device_notify(self : ClientCore, doc : base_codec::Json) -> Unit {
+  if self.device_notify.is_some() { return }
+  if base_codec::json_get(doc, "on") is Some(base_codec::Json::Bool(_)) {
+    self.device_notify = Some(doc)
+    self.read_notify_settings(doc)
+    self.push_topic_changes("notify")
   }
 }
 

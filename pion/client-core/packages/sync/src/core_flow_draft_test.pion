@@ -38,4 +38,8 @@ test "core-flows: successive draft edits are visible at once but write to SQLite
   let _ = rt.run_ready()
   ch_must(writes.length() == 1, "clearing a pending draft avoids its write")
   ch_must(ch_s(ch_ok(core, 5, "draft.get", "{\"key\":\"new:" + CH_WS + "\"}"), "text") == "", "the new draft is empty")
+  let _ = ch_ok(core, 6, "draft.put", "{\"key\":\"" + key + "\",\"text\":\"saved on blur\"}")
+  ch_must(writes.length() == 1, "the new edit is still queued")
+  let _ = ch_ok(core, 7, "client.focus", "{\"visible\":false}")
+  ch_must(writes.length() == 2 && writes[1].contains("saved on blur"), "the focus reply follows the draft write")
 }

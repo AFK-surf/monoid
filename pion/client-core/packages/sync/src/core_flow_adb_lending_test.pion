@@ -6,16 +6,21 @@ struct HeldPhoneOffer {
   station : String
   ports : base_codec::Json
   may : () -> Bool
-  ended : effect::Deferred[Bool]
+  ended : effect::Deferred[AdbOfferEnd]
 }
 
 fn phone_lend_host(all : Array[HeldPhoneOffer]) -> AdbLendHost {
-  AdbLendHost::{ keep_k: fn(st : String, _lang : String, ports : base_codec::Json, may : () -> Bool, show : (base_codec::Json) -> Unit, done : (effect::Exit[Bool]) -> Unit) -> Unit {
-    let ended : effect::Deferred[Bool] = effect::Deferred::new()
-    all.push(HeldPhoneOffer::{ station: st, ports: ports, may: may, ended: ended })
-    show(ad_json("{\"offered\":true,\"adb\":\"connected\",\"serial\":\"example-daemon\"}"))
-    ended.wait_k(done)
-  } }
+  AdbLendHost::{
+    transport: fn(_st : String, _may : () -> Bool) -> Option[StationTransport] { None },
+    start: fn(_core : ClientCore, st : String, _lang : String, ports : base_codec::Json, _lifetime : effect::EffectScope, may : () -> Bool, show : (base_codec::Json) -> Unit) -> ((effect::Exit[AdbOfferEnd]) -> Unit) -> Unit {
+      fn(done : (effect::Exit[AdbOfferEnd]) -> Unit) -> Unit {
+        let ended : effect::Deferred[AdbOfferEnd] = effect::Deferred::new()
+        all.push(HeldPhoneOffer::{ station: st, ports: ports, may: may, ended: ended })
+        show(ad_json("{\"offered\":true,\"adb\":\"connected\",\"serial\":\"example-daemon\"}"))
+        ended.wait_k(done)
+      }
+    },
+  }
 }
 
 fn phone_topic(core : ClientCore, id : Int) -> base_codec::Json {
@@ -36,12 +41,25 @@ test "core-flows: an Android share starts a scoped native offer and stop closes 
   ad_must(!ad_bool(ch_topic(core, 10, card), "lendable"), "desktop's own ADB cannot be lent")
   phone_device(core, 11)
   ad_must(ad_bool(ch_topic(core, 12, card), "lendable"), "Android can lend its ADB")
-  let _ = ch_ok(core, 13, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234,\"device\":\"Example phone\"}")
+  let _ = ch_ok(core, 13, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234,\"pair\":41235,\"device\":\"Example phone\"}")
   let _ = rt.run_ready()
   ad_must(offers.length() == 1 && offers[0].station == st, "starting share reaches the authenticated host offer")
   let shared = phone_topic(core, 14)
   ad_must(ad_bool(shared, "sharing") && proto_int(shared, "connectPort") == Some(41234) && (base_codec::json_get(shared, "until") is Some(base_codec::Json::Num(_, _))), "the topic shows the active timed offer")
   ad_must(adb_str(shared, "serial") == Some("example-daemon"), "station's actual state reaches the topic")
+  let ports : Array[Int] = []
+  core.set_adb_pair_host(AdbPairHost::{
+    pair_k: fn(port : Int, code : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      ad_must(code == "123456", "only digits go to Android pairing")
+      ports.push(port)
+      k(Ok(()))
+    },
+    hold_k: fn(port : Int, k : (Result[Unit, String]) -> Unit) -> Unit { ports.push(port); k(Ok(())) },
+  })
+  let _ = ch_call(core, 17, "adb.pair", "{\"code\":\"123-456\"}")
+  let _ = rt.run_ready()
+  ad_must(base_codec::json_get(ch_later(core, 17), "ok").is_some() &&
+    ports == [41235, 41234] && offers.length() == 2, "pair and hold use both ports from the manual offer")
   let _ = ch_ok(core, 15, "adb.stop", "{}")
   let _ = rt.run_ready()
   ad_must(!(offers[0].may)() && offers[0].ended.poll().is_none(), "stopping removes the offer's authority without a reply from the station")
@@ -84,9 +102,21 @@ test "core-flows: the phone lends its kept signed grants after device identifica
   phone_device(again, 27)
   let _ = rt.run_ready()
   ad_must(offers.length() == 2 && present::cj_arr(phone_topic(again, 28), "lends").length() == 1, "restored grant lends before a fresh station event")
+  let gen = again.auth.workspace_auth_gen(adb_ws_of(st).unwrap_or("")).to_int64()
+  let ws = adb_ws_of(st).unwrap_or("")
+  let _ = again.membership.install_pending_auth_confirm(ws, gen, 2L)
+  let _ = ch_ok(again, 32, "adb.ports", "{\"connect\":41236}")
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 2 && !(offers[1].may)() && again.adb.grant_offers.get(st).is_none(),
+    "pending authorization closes the old grant offer without opening another")
+  again.membership.clear_pending_auth_confirm(ws)
+  let _ = ch_ok(again, 33, "adb.ports", "{\"connect\":41236}")
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 3 && (offers[2].may)(), "the approved station gets a new offer")
   let _ = ch_ok(again, 29, "adb.on", "{\"on\":false}")
   let _ = rt.run_ready()
-  ad_must(!(offers[1].may)() && present::cj_arr(phone_topic(again, 30), "lends").length() == 0, "switching off closes every grant offer")
+  ad_must(!(offers[2].may)() && present::cj_arr(phone_topic(again, 30), "lends").length() == 0, "switching off closes every grant offer")
 }
 
 test "core-flows: ADB rows show each chat once in last-used order and unsigned rows grant nothing" {

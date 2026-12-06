@@ -1,3 +1,5 @@
+import "store"
+
 test "core-flows: cloud list events only read changed or newly added workspaces" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -31,6 +33,11 @@ test "core-flows: cloud list events only read changed or newly added workspaces"
 test "core-flows: a beta account refusal is on its workspace list and clears after admission" {
   let h = Harness::new()
   let sess = signed_in_session(h)
+  let _ = store::put_account_doc(sess.db, "me", me_json("u-a", [IT_WS1]).replace("\"sub\":\"u-a\"", "\"sub\":\"u-a\",\"beta\":true"))
+  pion_rt_test_emitted_clear()
+  send(h, sess, #|{"id":617,"subscribe":{"topic":"workspaces"}}
+  )
+  runtime_integration_must(emitted("\"beta\":true") == 1, "the cached account shows its entitlement before the cloud replies")
   b6c2e_events_connect(h, sess)
   let denied = match h.take_fetch(IT_ORIGIN + "/v1/me") {
     Some(call) => call
@@ -41,7 +48,7 @@ test "core-flows: a beta account refusal is on its workspace list and clears aft
   send(h, sess, #|{"id":603,"subscribe":{"topic":"workspaces"}}
   )
   runtime_integration_must(emitted("\"blocked\":") == 1 && emitted("\"code\":\"not_beta\"") == 1 &&
-    emitted("\"workspaces\":[]") == 1, "the first workspace frame explains the beta refusal")
+    emitted("\"workspaces\":[]") == 1 && emitted("\"beta\":true") == 0, "the live refusal supersedes the cached entitlement")
   b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
   match h.take_fetch(IT_ORIGIN + "/v1/me") {
     Some(call) => h.reply(call, 200, me_json("u-a", [IT_WS1]).replace("\"sub\":\"u-a\"", "\"sub\":\"u-a\",\"beta\":true"))

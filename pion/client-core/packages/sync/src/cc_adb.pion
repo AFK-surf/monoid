@@ -871,12 +871,15 @@ fn ClientCore::adb_ask_k(
   ask : Array[(String, base_codec::Json)],
   cap : Option[(String, Int64)],
   k : (Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
+  transport : Option[StationTransport] = None,
 ) -> Unit {
   let lang = self.lang
   let stale = fn() -> protocol::CoreError {
     protocol::CoreError::{ code: "auth_stale", message: i18n::tr(lang, "core-misc.auth.stale") }
   }
   let stands = fn() -> Bool {
+    if !may() { return false }
     match cap {
       Some(c) => self.adb_cap_valid(st, c)
       None => true
@@ -886,7 +889,8 @@ fn ClientCore::adb_ask_k(
     k(Err((stale(), false)))
     return
   }
-  let tr = match self.station_transport_of(st) {
+  let selected = match transport { Some(t) => Some(t); None => self.station_transport_of(st) }
+  let tr = match selected {
     Some(t) => t
     None => {
       k(Err((protocol::CoreError::{ code: "offline", message: i18n::tr(lang, "core-views.station.offline", [("name", self.station_display_name(st))]) }, false)))

@@ -33,6 +33,7 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
     Some(th) => if closed { self.sync.focus_thread(self.focus_sync_thread()) } else { self.focus_chat(th) }
     None => self.sync.focus_thread(self.focus_sync_thread())
   }
+  self.composers.flush_draft_saves()
   Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
 }
 

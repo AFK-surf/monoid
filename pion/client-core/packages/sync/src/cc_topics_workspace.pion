@@ -44,7 +44,8 @@ fn ClientCore::with_account_beta(self : ClientCore, value : base_codec::Json) ->
     } else {
       let err = cloud_error(self.lang, self.cloud_origin, "not_beta")
       let error = base_codec::json_obj([("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message))])
-      out.push(present::cj_with(present::cj_with(entry, "blocked", base_codec::json_str(err.message)), "error", error))
+      let blocked = present::cj_with(present::cj_without(entry, "beta"), "blocked", base_codec::json_str(err.message))
+      out.push(present::cj_with(blocked, "error", error))
     }
   }
   base_codec::json_arr(out)

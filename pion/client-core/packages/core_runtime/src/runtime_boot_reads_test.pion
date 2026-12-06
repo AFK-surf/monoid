@@ -8,7 +8,7 @@ test "core-flows: notice settings are read before the account database opens and
     Some(c) => c
     None => panic("the notice read starts beside device preferences before the database opens")
   }
-  runtime_integration_must(h.opens.length() == 0 && reads.pending == 3, "disk replies are still held")
+  runtime_integration_must(h.opens.length() == 0 && reads.pending == 7, "disk replies are still held")
   let sess = signed_in_session(h)
   h.sh.answer(notice.id, base_codec::json_obj([]), bytes=Some("{\"on\":false,\"preview\":false}".to_bytes()))
   reply_storage(h, "device/prefs", None)
@@ -45,4 +45,47 @@ test "core-flows: the active person's pinned lock is read beside the account dat
   send(h, sess, #|{"id":313,"subscribe":{"topic":"adbShare"}}
   )
   runtime_integration_must(emitted("\"label\":\"Other\"") == 1, "the first public topic carries the pinned lock device")
+}
+
+test "core-flows: a failed or late startup notice read never disables the device writer" {
+  for failed in [true, false] {
+    let h = Harness::new()
+    let reads = start_boot_reads(h.sh, "u-a")
+    let read = match h.take_storage_get("notify") {
+      Some(call) => call
+      None => panic("no notice read")
+    }
+    if failed {
+      h.sh.refuse(read.id, "temporary disk error")
+      let _ = h.rt.run_ready()
+    }
+    let sess = signed_in_session(h)
+    wire_boot_notify(sess.core, h.sh, DeviceWrites::new(h.sh), reads)
+    send(h, sess, #|{"id":320,"call":"notify.set","params":{"on":false}}
+    )
+    let mut saved : Option[Bytes] = None
+    for call in h.held {
+      if call.op == "storage.set" && base_codec::json_get(call.args, "key") is Some(base_codec::Json::Str("notify")) {
+        h.sh.answer(call.id, base_codec::json_obj([]))
+        saved = call.bytes
+      }
+    }
+    let _ = h.rt.run_ready()
+    runtime_integration_must(saved.is_some(), "the newer notice setting reaches device storage")
+    if !failed {
+      h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some("{\"on\":true,\"preview\":true}".to_bytes()))
+      let _ = h.rt.run_ready()
+      send(h, sess, #|{"id":321,"subscribe":{"topic":"notify"}}
+      )
+      runtime_integration_must(emitted("\"id\":321,\"value\":{\"on\":false") == 1, "the late read cannot replace an explicit change")
+    }
+    let reopened_h = Harness::new()
+    let reopened_reads = start_boot_reads(reopened_h.sh, "u-a")
+    reply_storage(reopened_h, "notify", saved)
+    let reopened = signed_in_session(reopened_h)
+    wire_boot_notify(reopened.core, reopened_h.sh, DeviceWrites::new(reopened_h.sh), reopened_reads)
+    send(reopened_h, reopened, #|{"id":322,"subscribe":{"topic":"notify"}}
+    )
+    runtime_integration_must(emitted("\"id\":322,\"value\":{\"on\":false") == 1, "the new value survives reopening")
+  }
 }

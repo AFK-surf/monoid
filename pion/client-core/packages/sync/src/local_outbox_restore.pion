@@ -116,7 +116,10 @@ fn LocalOutbox::restore_for_send(self : LocalOutbox, rt : effect::Runtime, msg :
       self.restore_send_failed(rt, msg, "invalid_params", reason)
       return
     }
-    OpResult::Unknown => return
+    OpResult::Unknown => {
+      self.restore_send_failed(rt, msg, "invalid_params", "chat.archive")
+      return
+    }
   }
   match self.apply_op(rt, req, session, "chat.archive", send_after_restore=Some(msg.client_key)) {
     sql::SqlResult::Ok(_) => ()
@@ -124,32 +127,41 @@ fn LocalOutbox::restore_for_send(self : LocalOutbox, rt : effect::Runtime, msg :
   }
 }
 
-fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, msg : OutboxMessage, code : String, reason : String) -> Unit {
+fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, msg : OutboxMessage, code : String, reason : String, refused : Bool = false) -> Unit {
   let lane = thread_flight_key(msg.station, msg.thread)
   if self.in_flight_threads.get(lane) == Some(msg.client_key) {
     self.in_flight_threads.remove(lane)
   }
-  self.send_failed(msg.station, msg.client_key)
-  msg.state = "failed"
-  msg.error = Some(reason)
-  msg.raw_json = j_set_field(msg.raw_json, "restoreFailed", base_codec::json_bool(true))
-  let burst = sql::Burst::new(self.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
-  })
-  self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, reason))
+  if refused {
+    self.send_failed(msg.station, msg.client_key)
+    msg.state = "failed"
+    msg.unreached = false
+    msg.error = Some(reason)
+    msg.raw_json = j_set_field(msg.raw_json, "restoreFailed", base_codec::json_bool(true))
+    let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
+    })
+    self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, reason))
+  } else {
+    msg.raw_json = j_without_keys(msg.raw_json, ["restoreFailed"])
+    self.mark_message_transient_failed(msg, code, reason)
+  }
   self.pump_thread(rt, msg.station, msg.thread)
 }
 
-fn LocalOutbox::restore_for_send_done(self : LocalOutbox, rt : effect::Runtime, change : ChangingOverlay, failure : Option[(String, String)]) -> Unit {
+fn LocalOutbox::restore_for_send_done(self : LocalOutbox, rt : effect::Runtime, change : ChangingOverlay, failure : Option[(String, String)], refused : Bool = false) -> Unit {
   let key = match restore_message_key(change) { Some(k) => k; None => return }
   let thread = match change.resolved_thread { Some(th) => th; None => return }
   let station = change.station
+  let lane = thread_flight_key(station, thread)
+  if self.in_flight_threads.get(lane) == Some(key) {
+    self.in_flight_threads.remove(lane)
+  }
   match failure {
     Some((code, reason)) => {
       match self.outbox_entry(station, thread, key) {
-        Some(msg) => self.restore_send_failed(rt, msg, code, reason)
-        None => ()
+        Some(msg) => self.restore_send_failed(rt, msg, code, reason, refused=refused)
+        None => self.pump_thread(rt, station, thread)
       }
       return
     }
@@ -173,14 +185,10 @@ fn LocalOutbox::restore_for_send_done(self : LocalOutbox, rt : effect::Runtime, 
       }
       match self.outbox_entry(station, thread, key) {
         Some(msg) => self.restore_send_failed(rt, msg, "sql_error", e.to_string())
-        None => ()
+        None => self.pump_thread(rt, station, thread)
       }
       return
     }
-  }
-  let lane = thread_flight_key(station, thread)
-  if self.in_flight_threads.get(lane) == Some(key) {
-    self.in_flight_threads.remove(lane)
   }
   self.pump_thread(rt, station, thread)
 }

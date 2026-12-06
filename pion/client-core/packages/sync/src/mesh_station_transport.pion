@@ -794,6 +794,14 @@ pub fn MeshStationTransport::endpoint_claim(self : MeshStationTransport) -> Opti
   }
 }
 
+/// Wait for this mesh connection to be replaced without closing the old link's running streams.
+pub fn MeshStationTransport::link_replaced_k(self : MeshStationTransport, link : mesh::Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  match self.mesh_inst {
+    Some(m) => m.replaced_k(link, k)
+    None => k(effect::Exit::Succeeded(()))
+  }
+}
+
 pub fn MeshStationTransport::link(self : MeshStationTransport) -> Option[mesh::Link] {
   self.active_link
 }
@@ -1211,7 +1219,7 @@ pub fn MeshStationTransport::close_k(
 
 /// Expose this `MeshStationTransport` as a standard `StationTransport` backed by
 /// `StationTransport::from_link(link)` (with real `reply.cancel()` on interruption/error).
-pub fn MeshStationTransport::transport(self : MeshStationTransport) -> StationTransport {
+pub fn MeshStationTransport::transport(self : MeshStationTransport, may : () -> Bool = fn() -> Bool { true }) -> StationTransport {
   StationTransport::{
     request_k: fn(
       method_name : String,
@@ -1226,6 +1234,7 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport) -> StationTr
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
           effect::Exit::Succeeded(link) => {
+            if !may() { k(effect::Exit::Interrupted); return }
             let tr = match self.active_transport {
               Some(t) => t
               None => {
@@ -1234,7 +1243,16 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport) -> StationTr
                 t
               }
             }
-            (tr.request_k)(method_name, path, wire_only_stripped(headers), body, k)
+            let payload = if path == "/adb" && method_name == "POST" {
+              match (base_codec::json_parse(bytes_to_str(body)), self.device_id()) {
+                (base_codec::JsonParseResult::Ok(j), Some(phone)) => match base_codec::json_get(j, "adb") {
+                  Some(ask) => base_codec::json_stringify(base_codec::json_obj([("adb", j_set_field(ask, "phone", base_codec::json_str(phone)))])).to_bytes()
+                  None => body
+                }
+                _ => body
+              }
+            } else { body }
+            (tr.request_k)(method_name, path, wire_only_stripped(headers), payload, k)
           }
         }
       })

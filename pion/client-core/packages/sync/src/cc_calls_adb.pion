@@ -105,7 +105,10 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
       self.adb_pair_here_k(adb_text(params, "code"), later)
       None
     }
-    "adb.grant" => err(invalid_params(i18n::tr(self.lang, "core-misc.adb.not_sharing")))
+    "adb.grant" => {
+      self.adb_grant_lent_k(adb_text(params, "station"), later)
+      None
+    }
     "adb.decide" | "adb.revoke" => {
       let st = adb_text(params, "station")
       if adb_ws_of(st).is_none() {

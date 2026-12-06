@@ -75,7 +75,7 @@ test "core-flows: archive restore uses the session route when the station has no
   let _ = rt.run_ready()
 }
 
-fn restore_first_db(rt : effect::Runtime) -> SimAccountDb {
+fn restore_first_db(rt : effect::Runtime, fail_promote : Array[Bool] = [false]) -> SimAccountDb {
   let backing = SimAccountDb::new(rt)
   let stored : Map[String, base_codec::Json] = Map::new()
   let mock = shell::Shell::stood_in(
@@ -84,6 +84,9 @@ fn restore_first_db(rt : effect::Runtime) -> SimAccountDb {
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let statement = j_str(args, "sql")
       let params = present::cj_arr(args, "params")
+      if fail_promote[0] && statement == sql_outbox_put() {
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected outbox write failure" })
+      }
       match statement {
         "INSERT OR REPLACE INTO first (station, session, json) VALUES (?, ?, ?)" =>
         stored.set(p_str(params, 0) + "/" + p_str(params, 1), params[2])
@@ -190,4 +193,107 @@ test "core-flows: the queued chat subscription carries rich runs with its refere
   ch_must(runs.length() == 3 && ch_s(runs[0], "text") == "See " &&
     ch_s(runs[1], "text") == "example" && present::cj_true(runs[1], "ref") &&
     ch_s(runs[2], "text") == " here", "outbox words draw the same rich chat reference as a delivered message")
+}
+
+test "core-flows: a transient archive restore failure blocks the thread until it reconnects" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  restore_thread(core)
+  restore_send(core, 1, "first")
+  restore_send(core, 2, "second")
+  let _ = rt.run_ready()
+  station.answer("DELETE", "/threads/7/archive", 503, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 1 && station.count("POST", "/threads/7/messages") == 0,
+    "a station failure never advances past the first message")
+  core.local_outbox.flush_station_offline(rt, ch_st("st1"))
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 2, "the first restore is retried on reconnect")
+  station.answer("DELETE", "/threads/7/archive", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.body_of("POST", "/threads/7/messages").contains("\"text\":\"first\""), "first in the queue is delivered first")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":1}")
+  let _ = rt.run_ready()
+  ch_must(station.body_of("POST", "/threads/7/messages").contains("\"text\":\"second\""), "the second follows the first acknowledgement")
+}
+
+test "core-flows: a refused restore releases the lane even after its message was discarded" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  restore_thread(core)
+  restore_send(core, 1, "first")
+  restore_send(core, 2, "second")
+  let _ = rt.run_ready()
+  let _ = ch_ok(core, 3, "chat.discard", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"id\":\"first\"}")
+  station.answer("DELETE", "/threads/7/archive", 403, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 2, "the next message still reaches its own restore")
+  station.answer("DELETE", "/threads/7/archive", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.body_of("POST", "/threads/7/messages").contains("\"text\":\"second\""), "the remaining message is delivered")
+}
+
+test "core-flows: a restore follows a moving chat and waits for the destination after restart" {
+  let rt = effect::Runtime::new()
+  let source = ChStation::new()
+  let dest = ChStation::new()
+  let db = SimAccountDb::new(rt)
+  let core = ch_core(rt, source, backing=Some(db))
+  core.register_station_transport(ch_st("st2"), dest.transport(), workspace=CH_WS)
+  restore_thread(core)
+  restore_send(core, 1, "first")
+  let _ = rt.run_ready()
+  source.answer("DELETE", "/threads/7/archive", 409, "{\"moved\":{\"session\":\"s1\",\"station\":\"st2\",\"thread\":7,\"there\":9}}")
+  let _ = rt.run_ready()
+  ch_must(dest.count("DELETE", "/threads/9/archive") == 1 && dest.count("POST", "/threads/9/messages") == 0,
+    "the message moves with its unfinished restore")
+  core.stop()
+  let after = ChStation::new()
+  let restarted = ch_core(rt, ChStation::new(), backing=Some(db))
+  restarted.register_station_transport(ch_st("st2"), after.transport(), workspace=CH_WS)
+  let _ = rt.run_ready()
+  ch_must(after.count("DELETE", "/threads/9/archive") == 1 && after.count("POST", "/threads/9/messages") == 0,
+    "reopening preserves the destination archive barrier")
+  after.answer("DELETE", "/threads/9/archive", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(after.body_of("POST", "/threads/9/messages").contains("\"text\":\"first\""), "only the destination's approval releases the message")
+}
+
+test "core-flows: an uncached first-send queue survives a failed atomic promotion and restart" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let fail = [false]
+  let db = restore_first_db(rt, fail_promote=fail)
+  let addr = ch_st("st1")
+  let args = "{\"station\":\"" + addr + "\",\"session\":\"unlisted\",\"text\":"
+  let core = ch_core(rt, station, backing=Some(db))
+  let first = ch_s(ch_ok(core, 1, "chat.send", args + "\"first\"}"), "id")
+  let _ = rt.run_ready()
+  station.answer("POST", "/threads", 409, "{\"message\":\"reopen the chat and retry\"}")
+  let _ = rt.run_ready()
+  ch_must(core.local_outbox.first_sends.get(first_sends_key(addr, "unlisted")).is_some(), "uncached session and refused thread keep their first send")
+  let _ = ch_ok(core, 2, "chat.retry", "{\"station\":\"" + addr + "\",\"session\":\"unlisted\",\"id\":\"" + first + "\"}")
+  let second = ch_s(ch_ok(core, 3, "chat.send", args + "\"second\"}"), "id")
+  ch_must(second != first, "queued first sends use distinct message keys")
+  let _ = rt.run_ready()
+  fail[0] = true
+  station.answer("POST", "/threads", 200, "{\"id\":9,\"sessions\":[{\"session\":\"unlisted\"}]}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/9/messages") == 0 && db.outbox_rows.get(addr + ":9").is_none(),
+    "the failed transaction publishes none of the two messages")
+  core.stop()
+  fail[0] = false
+  let after = ChStation::new()
+  let restarted = ch_core(rt, after, backing=Some(db))
+  let _ = ch_ok(restarted, 4, "chat.retry", "{\"station\":\"" + addr + "\",\"session\":\"unlisted\",\"id\":\"" + first + "\"}")
+  let _ = rt.run_ready()
+  ch_must(after.count("POST", "/threads") == 0 && after.count("POST", "/threads/9/messages") == 1, "the remembered thread takes a message without opening another")
+  ch_must(after.body_of("POST", "/threads/9/messages").contains("\"text\":\"first\""),
+    "retry reads the saved binding and the start of the queue")
+  after.answer("POST", "/threads/9/messages", 200, "{\"n\":1}")
+  let _ = rt.run_ready()
+  ch_must(after.count("POST", "/threads/9/messages") == 2, "the tail survives promotion")
+  ch_must(after.body_of("POST", "/threads/9/messages").contains("\"text\":\"second\""), "the tail is sent second")
 }

@@ -198,6 +198,13 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
+  // A known thread can have an older first queue that is loaded only on demand.
+  if !session.starts_with(PENDING_PREFIX) {
+    match self.local_outbox.load_first_send(station, session) {
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      _ => ()
+    }
+  }
   let text = match proto_str(params, "text") {
     Some(t) => t
     None => ""
@@ -261,10 +268,6 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
       match self.lookup_thread_for_session(station, session) {
         Some(th) if self.local_outbox.first_sends.get(first_sends_key(station, session)).is_none() => th
         _ => {
-          let known = store::session_summary(self.db, station, session).is_some() ||
-          store::session_detail(self.db, station, session).is_some() ||
-          views::chat_record_for_session_any(self.db, station, session).is_some()
-          if !known { return no_chat }
           match self.local_outbox.queue_first_send(self.rt, station, session, idem, queued()) {
             sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(idem))]), None))
             sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -344,7 +347,10 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
       Some(s) => s
       None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
     }
-    let _ = self.local_outbox.load_first_send(station, session)
+    match self.local_outbox.load_first_send(station, session) {
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      _ => ()
+    }
     if self.local_outbox.first_sends.get(first_sends_key(station, session)).is_some() {
       return match self.local_outbox.edit_first_send(self.rt, station, session, entry, retry) {
         sql::SqlResult::Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))

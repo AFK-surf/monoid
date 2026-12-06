@@ -31,7 +31,7 @@ fn ClientCore::adb_pair_here_k(self : ClientCore, typed : String, k : (Result[ba
     k(Err(invalid_params(i18n::tr(self.lang, "core-misc.adb.pair_code"))))
     return
   }
-  let ports = self.adb.ports.unwrap_or(base_codec::json_null())
+  let ports = self.adb_pair_ports()
   let pairing = match proto_int(ports, "pair") {
     Some(p) => p
     None => {
@@ -54,7 +54,7 @@ fn ClientCore::adb_pair_here_k(self : ClientCore, typed : String, k : (Result[ba
           self.adb_renew_offers()
           k(Ok(base_codec::json_obj([("message", base_codec::json_str(i18n::tr(self.lang, "core-misc.adb.paired")))])))
         }
-        match proto_int(self.adb.ports.unwrap_or(base_codec::json_null()), "connect") {
+        match proto_int(ports, "connect") {
           Some(port) if self.device_app == "android" =>
           (host.hold_k)(port, fn(_ : Result[Unit, String]) -> Unit { paired() })
           _ => paired()

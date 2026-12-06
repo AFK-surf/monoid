@@ -1,5 +1,6 @@
 // Independent device documents are read while the account database is opened.
 import "base_codec"
+import "effect"
 import "shell"
 import "sync"
 
@@ -8,10 +9,25 @@ struct BootReads {
   mut prefs : Option[base_codec::Json]
   mut notice : Option[Result[Option[base_codec::Json], String]]
   mut personal : Option[base_codec::Json]
+  mut notify_late : Option[(base_codec::Json) -> Unit]
+  conn_docs : Map[String, sync::HostStorageRead]
 }
 
 fn start_boot_reads(sh : shell::Shell, sub : String) -> BootReads {
-  let reads = BootReads::{ pending: if sub == "" { 2 } else { 3 }, prefs: None, notice: None, personal: None }
+  let conn_keys = ["device/conn_seq_floor", "device/auth", "conn_seq", "device/conn_seq"]
+  let reads = BootReads::{
+    pending: conn_keys.length() + (if sub == "" { 2 } else { 3 }),
+    prefs: None, notice: None, personal: None, notify_late: None, conn_docs: Map::new(),
+  }
+  for key in conn_keys {
+    let _ = sh.rt.fork_quiet_named("boot:device-storage", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      read_storage_json_state_k(sh, key, fn(got : sync::HostStorageRead) -> Unit {
+        reads.conn_docs.set(key, got)
+        reads.pending -= 1
+        done(effect::Exit::Succeeded(()))
+      })
+    })
+  }
   storage_get_json_k(sh, "device/prefs", fn(got : Result[Option[base_codec::Json], String]) -> Unit {
     match got { Ok(doc) => reads.prefs = doc; Err(_) => () }
     reads.pending -= 1
@@ -19,6 +35,12 @@ fn start_boot_reads(sh : shell::Shell, sub : String) -> BootReads {
   storage_get_json_k(sh, "notify", fn(got : Result[Option[base_codec::Json], String]) -> Unit {
     reads.notice = Some(got)
     reads.pending -= 1
+    let late = reads.notify_late
+    reads.notify_late = None
+    match (late, got) {
+      (Some(install), Ok(Some(doc))) => install(doc)
+      _ => ()
+    }
   })
   if sub != "" {
     storage_get_json_k(sh, sync::person_lock_storage_key(sub), fn(got : Result[Option[base_codec::Json], String]) -> Unit {
@@ -31,10 +53,17 @@ fn start_boot_reads(sh : shell::Shell, sub : String) -> BootReads {
 }
 
 fn wire_boot_notify(core : sync::ClientCore, sh : shell::Shell, tables : DeviceWrites, reads : BootReads) -> Unit {
+  let save = fn(kept : base_codec::Json) -> Unit { tables.queue(sh, "notify", kept) }
+  core.set_device_notify(None, save)
   match reads.notice {
-    Some(Ok(doc)) => core.set_device_notify(doc, fn(kept : base_codec::Json) -> Unit { tables.queue(sh, "notify", kept) })
+    Some(Ok(Some(doc))) => core.hydrate_device_notify(doc)
+    None => reads.notify_late = Some(fn(doc : base_codec::Json) -> Unit { core.hydrate_device_notify(doc) })
     _ => ()
   }
+}
+
+fn boot_conn_doc(reads : BootReads, key : String) -> sync::HostStorageRead {
+  reads.conn_docs.get(key).unwrap_or(sync::HostStorageRead::ReadError("storage.get timed out for " + key))
 }
 
 fn mount_boot_personal(core : sync::ClientCore, sub : String, doc : Option[base_codec::Json]) -> Unit {

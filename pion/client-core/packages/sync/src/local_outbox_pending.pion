@@ -932,6 +932,13 @@ pub fn LocalOutbox::message_key_used(self : LocalOutbox, key : String) -> Bool {
       }
     }
   }
+  for first_key in self.first_sends.keys() {
+    if self.first_sends.get(first_key) is Some(first) {
+      for message in first.queue {
+        if j_str(message, "idem") == key { return true }
+      }
+    }
+  }
   false
 }
 

@@ -560,7 +560,10 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
             }
             // A confirmed restore still guards its row until this station confirms the shared list.
             let restore = base_codec::json_get(cj, "restore").is_some() || proto_str(cj, "sendAfterRestore").is_some()
-            let done = base_codec::json_get(cj, "done")
+            let done = match base_codec::json_get(cj, "done") {
+              Some(base_codec::Json::Bool(false)) | Some(base_codec::Json::Null) => None
+              other => other
+            }
             if done.is_some() && !restore {
               let _ = self.db.run(sql_changing_delete(), params=[base_codec::json_str(cr.station), base_codec::json_int(cr.id)])
               continue
@@ -1008,7 +1011,7 @@ fn LocalOutbox::pump_thread(self : LocalOutbox, rt : effect::Runtime, station : 
     let m = self.queued_messages[i]
     if m.station == station && m.thread == thread && !m.final_failed && m.seq.is_none() {
       if m.state == "failed" {
-        if !m.unreached && (j_bool(m.raw_json, "restoreFailed") || proto_str(m.raw_json, "restore").is_some()) {
+        if !m.unreached && j_bool(m.raw_json, "restoreFailed") {
           continue
         }
         // Head-of-line is failed (transient or awaiting explicit retry/discard): block thread so later messages NEVER jump ahead!

@@ -7,8 +7,10 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   if j_bool(params, "closed") { return }
   let chat = present_focus_place(params)
   let opened = match chat {
-    Some((station, key)) if self.can_read_station(station) =>
-    Some((self.membership.station_workspace(station, fallback_ws=self.workspace), station, key))
+    Some((station, key)) if self.can_read_station(station) => {
+      let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+      Some((ws, canonical_station(ws, station), key))
+    }
     _ => None
   }
   let clear = proto_str(params, "newChat").unwrap_or("")
@@ -22,7 +24,7 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   let paths = base_codec::json_get(prefs, "lastChat").unwrap_or(base_codec::json_obj([]))
   let mut kept = before
   match opened {
-    Some((ws, station, key)) if ws.length() > 0 => {
+    Some((ws, station, key)) if station != "" => {
       let place = base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(key))])
       kept = with_field(kept, ws, Some(place))
     }
@@ -34,7 +36,8 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
     if base_codec::json_get(legacy, clear).is_some() { legacy = with_field(legacy, clear, None) }
   }
   if base_codec::json_eq(kept, before) && base_codec::json_eq(legacy, paths) { return }
-  let next = j_set_field(j_set_field(prefs, "openChat", kept), "lastChat", legacy)
+  let next = if base_codec::json_eq(kept, before) { prefs } else { j_set_field(prefs, "openChat", kept) }
+  let next = if base_codec::json_eq(legacy, paths) { next } else { j_set_field(next, "lastChat", legacy) }
   match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next)) {
     sql::SqlResult::Err(_) => return
     sql::SqlResult::Ok(_) => ()

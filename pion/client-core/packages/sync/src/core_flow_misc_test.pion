@@ -2,6 +2,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "sql"
+import "store"
 
 test "core-flows: a chat reference becomes a link only to the current workspace" {
   let rt = effect::Runtime::new()
@@ -132,11 +133,17 @@ test "core-flows: a new chat clears the workspace's last place and the clear sur
   let station = ChStation::new()
   let backing = SimAccountDb::new(rt)
   let core = ch_core(rt, station, backing=Some(backing))
-  let target = "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"session\":\"s-1\"}"
+  let target = #|{"station":"st1","thread":7,"session":"s-1"}
   let topic = "{\"topic\":\"workspaceMarks\",\"workspace\":\"" + CH_WS + "\"}"
   let _ = ch_ok(core, 1, "client.focus", "{\"visible\":true,\"workspace\":\"" + CH_WS + "\",\"chat\":" + target + "}")
   let first = ch_topic(core, 2, topic)
   ch_must(ch_text(first, ["workspaces", CH_WS, "chat", "key"]) == "s-1", "the workspace returns to the focused chat")
+  ch_must(ch_text(first, ["workspaces", CH_WS, "chat", "station"]) == ch_st("st1"), "a bare station is saved as a workspace address")
+  let kept = match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(prefs) => prefs
+    sql::SqlResult::Err(_) => panic("could not read saved preferences")
+  }
+  ch_must(base_codec::json_get(kept, "lastChat").is_none(), "opening a chat does not create an empty legacy map")
   let _ = ch_ok(core, 3, "client.focus", "{\"left\":" + target + ",\"newChat\":\"" + CH_WS + "\"}")
   let cleared = ch_topic(core, 4, topic)
   ch_must(ch_text(cleared, ["workspaces", CH_WS, "chat"]) == "absent", "showing a new chat clears the last place")

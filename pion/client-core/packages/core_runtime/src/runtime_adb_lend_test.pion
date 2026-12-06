@@ -61,6 +61,65 @@ test "core-flows: phone lending uses the station mesh offer and carries reverse 
   )
   runtime_integration_must(emitted("\"serial\":\"test-device\"") >= 1, "the first public offer gets the station's real stream state")
 
+  send(h, sess, #|{"id":405,"call":"adb.grant","params":{}}
+  )
+  phone_shell_handle(h, phone_shell_take(h, "conn.openBi", 7001), 7105)
+  let grant = phone_shell_take(h, "istream.write", 7105)
+  let grant_head = phone_shell_bytes(grant)
+  runtime_integration_must(grant_head.contains("\"adb\":{\"op\":\"grant\"") &&
+    grant_head.contains("\"path\":\"/admin/api/adb\""), "adb.grant reaches the live offer's station as a mesh ADB request")
+  phone_shell_reply(h, grant, base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.finish", 7105), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7105), base_codec::json_obj([]),
+    bytes=Some("{\"status\":200,\"headers\":{}}\n{\"message\":\"granted\"}".to_bytes()))
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7105), base_codec::json_obj([]))
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("\"id\":405,\"ok\":{\"message\":\"granted\"}") == 1, "the station's grant result reaches the caller")
+
+  phone_shell_handle(h, phone_shell_take(h, "conn.acceptBi", 7001), 7104)
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7104), base_codec::json_obj([]),
+    bytes=Some("{\"tunnel\":\"unknown\"}\n".to_bytes()))
+  let refusal = phone_shell_take(h, "istream.write", 7104)
+  runtime_integration_must(phone_shell_bytes(refusal).contains("\"error\":\"unsupported\""), "unknown reverse stream is refused")
+  phone_shell_reply(h, refusal, base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.finish", 7104), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.stopped", 7104), base_codec::json_obj([]))
+  let _ = phone_shell_take(h, "istream.reset", 7104)
+
+  sess.core.register_station_transport(st, sync::StationTransport::{
+    request_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      if method == "GET" && path == "/sessions/file-session/parts?name=phone-test.txt&offset=2&length=3" {
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [("stillfail-total", "5")], body: "end".to_bytes() }))
+      } else {
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: offline_transport().stream_k,
+  }, workspace=IT_WS1)
+  phone_shell_handle(h, phone_shell_take(h, "conn.acceptBi", 7001), 7106)
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7106), base_codec::json_obj([]),
+    bytes=Some("{\"fetch\":{\"key\":\"file-session\",\"name\":\"phone-test.txt\",\"size\":5}}\n".to_bytes()))
+  let _ = drain_and_emit(sess)
+  let progress = phone_shell_take(h, "istream.write", 7106)
+  runtime_integration_must(phone_shell_bytes(progress) == "{\"at\":5}\n", "the staged part advances from the saved offset")
+  phone_shell_reply(h, progress, base_codec::json_obj([]))
+  let path = phone_shell_take(h, "istream.write", 7106)
+  runtime_integration_must(phone_shell_bytes(path) == "{\"path\":\"/staged/phone-test.txt\"}\n", "the station receives the staged file path")
+  phone_shell_reply(h, path, base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.finish", 7106), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.stopped", 7106), base_codec::json_obj([]))
+  let _ = phone_shell_take(h, "istream.reset", 7106)
+
+  phone_shell_handle(h, phone_shell_take(h, "conn.acceptBi", 7001), 7107)
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7107), base_codec::json_obj([]),
+    bytes=Some("{\"fetch\":{\"key\":\"file-session\",\"name\":\"refused.txt\",\"size\":5}}\n".to_bytes()))
+  let _ = drain_and_emit(sess)
+  let failed = phone_shell_take(h, "istream.write", 7107)
+  runtime_integration_must(phone_shell_bytes(failed) == "{\"error\":\"stage unavailable\",\"at\":0}\n", "staging errors include the last committed offset")
+  h.sh.refuse(failed.id, "station closed its receive side")
+  let _ = h.rt.run_ready()
+  let _ = phone_shell_take(h, "istream.reset", 7107)
+
   phone_shell_handle(h, phone_shell_take(h, "conn.acceptBi", 7001), 7103)
   phone_shell_reply(h, phone_shell_take(h, "istream.read", 7103), base_codec::json_obj([]), bytes=Some("{\"tunnel\":\"connect\"}\ndaemon-request".to_bytes()))
   let hold = adb_pair_host_request(h, "adb.hold")
@@ -73,6 +132,9 @@ test "core-flows: phone lending uses the station mesh offer and carries reverse 
   let ask = phone_shell_take(h, "tcp.write", 7201)
   runtime_integration_must(phone_shell_bytes(ask) == "daemon-request", "bytes read beside the station's head reach the daemon")
   phone_shell_reply(h, ask, base_codec::json_obj([]))
+  // Only the offer response ends; the daemon pipe must still be usable.
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7102), base_codec::json_obj([]))
+  let _ = phone_shell_take(h, "istream.reset", 7102)
   phone_shell_reply(h, phone_shell_take(h, "tcp.read", 7201), base_codec::json_obj([]), bytes=Some("daemon-reply".to_bytes()))
   let answer = phone_shell_take(h, "istream.write", 7103)
   runtime_integration_must(phone_shell_bytes(answer) == "daemon-reply", "daemon bytes go back to that station")
@@ -80,5 +142,5 @@ test "core-flows: phone lending uses the station mesh offer and carries reverse 
   send(h, sess, #|{"id":404,"call":"adb.stop","params":{}}
   )
   let _ = phone_shell_take(h, "tcp.close", 7201)
-  let _ = phone_shell_take(h, "istream.reset", 7102)
+  let _ = phone_shell_take(h, "istream.reset", 7103)
 }

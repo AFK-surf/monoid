@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3278
+pub let CATALOG_COUNT : Int = 3281
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1069,8 +1069,11 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.xshare.oldStation" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 station 需要更新"), zh_tw: CatalogEntry::Plain("此 station 需要更新"), en: CatalogEntry::Plain("This station needs an update"), ja: CatalogEntry::Plain("この station はアップデートが必要です"), ko: CatalogEntry::Plain("이 station은 업데이트가 필요합니다") })
     "core-misc.xshare.otherShared" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个 agent 的另一个对话已经在分享中，请先停止分享那个对话"), zh_tw: CatalogEntry::Plain("這個 agent 的另一個對話已在分享中，請先停止分享那個對話"), en: CatalogEntry::Plain("Another chat of this agent is already shared. Stop sharing that one first"), ja: CatalogEntry::Plain("この agent の別のチャットがすでに共有されています。先にそちらの共有を停止してください"), ko: CatalogEntry::Plain("이 agent의 다른 채팅이 이미 공유 중입니다. 먼저 그 채팅의 공유를 중지하세요") })
     "core-misc.xshare.workspace" => Some(LangEntries::{ zh: CatalogEntry::Plain("workspace 与 station 不匹配"), zh_tw: CatalogEntry::Plain("workspace 與 station 不相符"), en: CatalogEntry::Plain("The workspace and station don't match"), ja: CatalogEntry::Plain("ワークスペースと station が一致しません"), ko: CatalogEntry::Plain("워크스페이스와 station이 일치하지 않습니다") })
+    "core-views.adb.card.attaching" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在连接 adb"), zh_tw: CatalogEntry::Plain("正在連接 adb"), en: CatalogEntry::Plain("Connecting adb"), ja: CatalogEntry::Plain("adb に接続中"), ko: CatalogEntry::Plain("adb 연결 중") })
+    "core-views.adb.card.connected" => Some(LangEntries::{ zh: CatalogEntry::Plain("共享中 · 剩余 {n} 分钟"), zh_tw: CatalogEntry::Plain("共享中 · 剩餘 {n} 分鐘"), en: CatalogEntry::Plural(Some("Sharing · 1 min left"), "Sharing · {n} min left"), ja: CatalogEntry::Plain("共有中 · 残り {n} 分"), ko: CatalogEntry::Plain("공유 중 · {n}분 남음") })
     "core-views.adb.card.connecting" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在连接 station"), zh_tw: CatalogEntry::Plain("正在連線至 station"), en: CatalogEntry::Plain("Connecting to station"), ja: CatalogEntry::Plain("station に接続中"), ko: CatalogEntry::Plain("station에 연결 중") })
     "core-views.adb.card.elsewhere" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在共享给另一台 station"), zh_tw: CatalogEntry::Plain("正在共享給另一台 station"), en: CatalogEntry::Plain("Shared with another station"), ja: CatalogEntry::Plain("別の station に共有中"), ko: CatalogEntry::Plain("다른 station에 공유 중") })
+    "core-views.adb.card.failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("adb 连接失败"), zh_tw: CatalogEntry::Plain("adb 連線失敗"), en: CatalogEntry::Plain("Couldn't connect adb"), ja: CatalogEntry::Plain("adb に接続できませんでした"), ko: CatalogEntry::Plain("adb 연결 실패") })
     "core-views.adb.card.missing" => Some(LangEntries::{ zh: CatalogEntry::Plain("station 上没有 adb"), zh_tw: CatalogEntry::Plain("station 上沒有 adb"), en: CatalogEntry::Plain("No adb on the station"), ja: CatalogEntry::Plain("station に adb がありません"), ko: CatalogEntry::Plain("station에 adb가 없습니다") })
     "core-views.adb.card.off" => Some(LangEntries::{ zh: CatalogEntry::Plain("未共享"), zh_tw: CatalogEntry::Plain("未共享"), en: CatalogEntry::Plain("Not shared"), ja: CatalogEntry::Plain("未共有"), ko: CatalogEntry::Plain("공유 안 됨") })
     "core-views.adb.card.shared" => Some(LangEntries::{ zh: CatalogEntry::Plain("共享中"), zh_tw: CatalogEntry::Plain("共享中"), en: CatalogEntry::Plain("Sharing"), ja: CatalogEntry::Plain("共有中"), ko: CatalogEntry::Plain("공유 중") })
@@ -1427,9 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.plain.image" => Some(LangEntries::{ zh: CatalogEntry::Plain("[图片]"), zh_tw: CatalogEntry::Plain("[圖片]"), en: CatalogEntry::Plain("[image]"), ja: CatalogEntry::Plain("[画像]"), ko: CatalogEntry::Plain("[이미지]") })
     "core-views.plain.link" => Some(LangEntries::{ zh: CatalogEntry::Plain("[链接]"), zh_tw: CatalogEntry::Plain("[連結]"), en: CatalogEntry::Plain("[link]"), ja: CatalogEntry::Plain("[リンク]"), ko: CatalogEntry::Plain("[링크]") })
     "core-views.policy.byAgent" => Some(LangEntries::{ zh: CatalogEntry::Plain("{agent}（在「{chat}」里）"), zh_tw: CatalogEntry::Plain("{agent}（在「{chat}」裡）"), en: CatalogEntry::Plain("{agent} (in “{chat}”)"), ja: CatalogEntry::Plain("{agent}（「{chat}」内）"), ko: CatalogEntry::Plain("{agent} (“{chat}” 대화)") })
-    "core-views.policy.changedBy" => Some(LangEntries::{ zh: CatalogEntry::Plain("由 {who} 修改"), zh_tw: CatalogEntry::Plain("由 {who} 修改"), en: CatalogEntry::Plain("Changed by {who}"), ja: CatalogEntry::Plain("{who} が変更"), ko: CatalogEntry::Plain("변경: {who}") })
-    "core-views.policy.checked" => Some(LangEntries::{ zh: CatalogEntry::Plain("最近 {days} 天检查了 {n} 个 chat"), zh_tw: CatalogEntry::Plain("最近 {days} 天檢查了 {n} 個 chat"), en: CatalogEntry::Plain("{n} chats checked in the last {days} days"), ja: CatalogEntry::Plain("過去 {days} 日間で {n} 件のチャットを確認"), ko: CatalogEntry::Plain("최근 {days}일간 대화 {n}개 확인함") })
-    "core-views.policy.failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个检查失败"), zh_tw: CatalogEntry::Plain("{n} 個檢查失敗"), en: CatalogEntry::Plain("{n} failed"), ja: CatalogEntry::Plain("{n} 件の確認に失敗"), ko: CatalogEntry::Plain("{n}개 확인 실패") })
     _ => catalog_entries_2(key)
   }
 }

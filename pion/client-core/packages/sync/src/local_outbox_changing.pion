@@ -675,7 +675,7 @@ pub fn LocalOutbox::apply_op(
   sql::SqlResult::Ok(op_id)
 }
 
-fn LocalOutbox::rollback_overlay(self : LocalOutbox, rt : effect::Runtime, ov : ChangingOverlay, code : String, recovery : String) -> Unit {
+fn LocalOutbox::rollback_overlay(self : LocalOutbox, rt : effect::Runtime, ov : ChangingOverlay, code : String, recovery : String, refused : Bool = false) -> Unit {
   let _ = self.remove_queued_overlay(ov.station, ov.op_id)
   // Undo may be tried again after the station has removed its row.
   let burst = sql::Burst::new(self.db)
@@ -693,7 +693,7 @@ fn LocalOutbox::rollback_overlay(self : LocalOutbox, rt : effect::Runtime, ov : 
     recovery,
   ))
   (self.on_overlay_changed)(ov.station)
-  self.restore_for_send_done(rt, ov, Some((code, recovery)))
+  self.restore_for_send_done(rt, ov, Some((code, recovery)), refused=refused)
 }
 
 fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, ov : ChangingOverlay, reply : HttpReply) -> Unit {
@@ -751,7 +751,25 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
     }
   } else {
     let (code, recovery) = parse_station_error(reply.body, reply.status)
-    self.rollback_overlay(rt, ov, code, recovery)
+    self.rollback_overlay(rt, ov, code, recovery, refused=reply.status >= 400 && reply.status < 500)
+  }
+}
+
+fn LocalOutbox::finish_overlay_reply(self : LocalOutbox, rt : effect::Runtime, sent : ChangingOverlay, reply : HttpReply) -> Unit {
+  let current = self.current_overlay(sent)
+  if current.station != sent.station && restore_message_key(current).is_some() {
+    self.dispatch_overlay(rt, current)
+  } else if !self.follow_moved_reply(rt, sent.station, reply, overlay=Some(sent)) {
+    self.settle_overlay_reply(rt, current, reply)
+  }
+}
+
+fn LocalOutbox::finish_overlay_network_error(self : LocalOutbox, rt : effect::Runtime, sent : ChangingOverlay) -> Unit {
+  let current = self.current_overlay(sent)
+  if current.station != sent.station && restore_message_key(current).is_some() {
+    self.dispatch_overlay(rt, current)
+  } else {
+    self.rollback_overlay(rt, sent, "network_error", network_error_hint(sent.station))
   }
 }
 
@@ -794,7 +812,10 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
       }
       match ex {
         effect::Exit::Interrupted => {
-          let _ = self.release_overlay_lane(lane_key, send_epoch, ov.op_id)
+          if self.release_overlay_lane(lane_key, send_epoch, ov.op_id) && restore_message_key(ov).is_some() {
+            self.finish_overlay_network_error(rt, ov)
+            self.pump_overlay_lane(rt, lane_key)
+          }
           k(effect::Exit::Interrupted)
         }
         effect::Exit::Failed(_) => {
@@ -802,7 +823,7 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
             k(effect::Exit::Succeeded(()))
             return
           }
-          self.rollback_overlay(rt, ov, "network_error", network_error_hint(ov.station))
+          self.finish_overlay_network_error(rt, ov)
           if self.online {
             self.pump_overlay_lane(rt, lane_key)
           }
@@ -822,18 +843,22 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
                     return
                   }
                   match fex {
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                    effect::Exit::Interrupted => {
+                      if restore_message_key(ov).is_some() {
+                        self.finish_overlay_network_error(rt, ov)
+                        self.pump_overlay_lane(rt, lane_key)
+                      }
+                      k(effect::Exit::Interrupted)
+                    }
                     effect::Exit::Failed(_) => {
-                      self.rollback_overlay(rt, ov, "network_error", network_error_hint(ov.station))
+                      self.finish_overlay_network_error(rt, ov)
                       if self.online {
                         self.pump_overlay_lane(rt, lane_key)
                       }
                       k(effect::Exit::Succeeded(()))
                     }
                     effect::Exit::Succeeded(freply) => {
-                      if !self.follow_moved_reply(rt, ov.station, freply, overlay=Some(ov)) {
-                        self.settle_overlay_reply(rt, self.current_overlay(ov), freply)
-                      }
+                      self.finish_overlay_reply(rt, ov, freply)
                       if self.online {
                         self.pump_overlay_lane(rt, lane_key)
                       }
@@ -850,9 +875,7 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
             k(effect::Exit::Succeeded(()))
             return
           }
-          if !self.follow_moved_reply(rt, ov.station, reply, overlay=Some(ov)) {
-            self.settle_overlay_reply(rt, self.current_overlay(ov), reply)
-          }
+          self.finish_overlay_reply(rt, ov, reply)
           if self.online {
             self.pump_overlay_lane(rt, lane_key)
           }

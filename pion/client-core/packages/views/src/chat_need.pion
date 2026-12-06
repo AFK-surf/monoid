@@ -87,3 +87,33 @@ fn push_chat_need(
     fields.push(("stateAsk", base_codec::json_int(seq)))
   }
 }
+
+fn finish_chat_asks(fields : Array[(String, base_codec::Json)], asks : Array[base_codec::Json], messages : Array[base_codec::Json], queued : Bool, newer : Bool) -> Unit {
+  if asks.length() == 0 { return }
+  let state = base_codec::json_obj(fields.copy())
+  let state_ask = j_opt_int(state, "stateAsk")
+  let last_seq = if messages.length() == 0 { None } else {
+    let last = messages[messages.length() - 1]
+    let notice = base_codec::json_get(last, "notice").unwrap_or(base_codec::Json::Null)
+    match j_opt_int(notice, "lastSeq") {
+      Some(n) => Some(n)
+      None => j_opt_int(last, "seq")
+    }
+  }
+  let mut clear = false
+  for ask in asks {
+    let seq = j_opt_int(ask, "seq")
+    if !j_bool(ask, "card") && seq != state_ask {
+      for i in 0..<messages.length() {
+        if j_opt_int(messages[i], "seq") == seq {
+          messages[i] = nv_set(messages[i], "asked", base_codec::json_bool(true))
+          break
+        }
+      }
+    }
+    if newer || (seq != state_ask && (seq != last_seq || queued || base_codec::json_get(state, "stateText").is_some())) {
+      clear = true
+    }
+  }
+  if clear { fields.push(("askClear", base_codec::json_bool(true))) }
+}
