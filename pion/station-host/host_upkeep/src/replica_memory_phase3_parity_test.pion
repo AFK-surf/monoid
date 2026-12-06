@@ -257,9 +257,11 @@ test "phase3 memory-sync-history: production Memory::save writes 0600 state file
   let r_del = mp_make_rec("", 200L, st_a, [h1], 0L, 420, false)
   let r_restored = mp_make_rec(h1, 300L, st_b, rec_after(r_del, [h1]), body.length().to_int64(), 420, false)
 
+  let prog = MemoryProgram::new("/nonexistent", data + "/shell")
   let mem = Memory::{
     data: data,
-    program: MemoryProgram::new("/nonexistent", data + "/shell"),
+    program: prog,
+    ask_program: fn(_op : String, _args : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] { Err("unused") },
     kept: Map::new(),
     mended_clean: Map::new(),
     dirty: Map::new(),
