@@ -1291,6 +1291,7 @@ test "b6b1 R8 pair: carried-unbound removal after code shown cancels confirm and
     f_cloud.reply(503, base_codec::json_obj([]))
     pt_settle(rt)
   }
+  b6b2b_accept_quiet_genesis(rt, t_cloud, thost)
   f_station.routes.remove("GET /lock?after=1")
   lw_must(ends.length() == 1 && pt_pair_state(fresh, LW_WS) == "code", "carried-unbound code shown")
   let (n_end, t_end) = ends[0]
@@ -1310,12 +1311,13 @@ test "b6b1 R8 pair: carried-unbound removal after code shown cancels confirm and
   ]))
   let st_reads_before = f_station.count("GET /lock") + f_station.count("GET /lock/person")
   let cloud_reads_before = f_cloud.asked.length()
+  let writes_before = t_station.count("POST /lock/person")
 
   pt_call(fresh, 781, "lock.pairCode", pt_code_param(LW_WS, code))
   pt_settle(rt)
 
   lw_must(!pt_any_sent(n_end, "\"t\":\"confirm\""), "0 confirm frames written after carried-unbound candidate removal: " + n_end.sent.join(" | "))
-  lw_must(thost.asked.length() == 0 && t_cloud.waiting() == 0 && t_station.count("POST /lock/person") == 0, "trusted device never prompted or committed personal lock")
+  lw_must(thost.asked.length() == 0 && t_cloud.waiting() == 0 && t_station.count("POST /lock/person") == writes_before, "candidate removal prevents a prompt and any further personal-lock commits")
   lw_must(f_station.count("GET /lock") + f_station.count("GET /lock/person") == st_reads_before && f_cloud.asked.length() == cloud_reads_before, "0 pair_signed_anyway_k rereads issued")
   let ans = pt_answer(fresh, 781)
   lw_must(ans.is_some() && !pt_ok(ans) && pt_err(ans).contains("pair_ended"), "pairCode immediately failed with pair_ended: " + pt_err(ans))

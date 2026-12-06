@@ -1,6 +1,17 @@
 import "base_codec"
+import "effect"
 import "i18n"
 import "mesh"
+
+fn b6b2b_accept_quiet_genesis(rt : effect::Runtime, cloud : LwCloud, host : PlHost) -> Unit {
+  while cloud.waiting() > 0 {
+    let (_, method, path, body) = cloud.asked[cloud.asked.length() - cloud.waiting()]
+    lw_must(method == "POST" && path == PERSONAL_LOCK_PATH && body.contains("genesis"), "before sharing the code, the approver commits only its own genesis")
+    lw_must(host.asked.length() == 0, "the quiet genesis needs no biometric prompt")
+    cloud.reply(200, base_codec::json_obj([]))
+    pt_settle(rt)
+  }
+}
 
 // The simulated station serves exactly the checked logs and bodies persisted by the approving core.
 fn b6b2b_serve_moved_approval(station : MvStation, trusted : ClientCore, ws : String) -> Unit {
@@ -38,13 +49,167 @@ fn b6b2b_serve_moved_approval(station : MvStation, trusted : ClientCore, ws : St
   ]))))
 }
 
+// lock-pair-modes-faults.test.ts:135, web branch. The browser loses the reply before its station sees the new entry.
+test "b6b2b pair modes: a moved workspace's browser recovers an approval after its station catches up" {
+  let w = ad_setup("b6b2b-moved-web-delayed")
+  let rt = w.rt
+  let station = MvStation::new(rt)
+  let peer = lw_pub_hex(lw_seed(887))
+  let chain = w.core.lock_kept_entries_for(LW_WS)
+  let fresh = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, mv_db(rt, "b6b2b-moved-web-browser"), station.transport(), fn() -> Unit {})
+  let _ = fresh.set_db_account_sub("u-alice")
+  fresh.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  fresh.membership.set_role(LW_WS, "owner")
+  b6b1_r2_confirm_workspace(fresh, [mv_st()])
+  let _ = fresh.set_device_identity(peer, None)
+  fresh.device_kind = "web"
+  fresh.set_pair_random(pt_random(887))
+  match fresh.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let refusal = b6b1_first_device([base_codec::json_str(w.me_id)], false)
+  let detail = base_codec::json_get(refusal, "left").unwrap_or(base_codec::json_null())
+  let left = with_field(refusal, "left", Some(with_field(detail, "apps", Some(base_codec::json_bool(true)))))
+  b6b1_refusal(fresh, mv_st(), left)
+  station.routes.set("GET /lock?after=1", (409, base_codec::json_stringify(left)))
+  let lost = [false]
+  fresh.set_pair_host(PairHost::new(
+    fn(ws, k) -> Unit { k(Ok(pt_jwt(w.pk.cloud, ws, peer, "u-alice", "alice@example.com", 4102444800.0))) },
+    fn(id, _, k) -> Unit {
+      lw_must(id == w.me_id, "only the browser's own trusted device is asked")
+      let (_, _, here, trusted) = pt_link(rt, 1)
+      w.core.pair_serve(peer, PairDuplex::new(fn(j) -> Unit {
+        if pair_jstr(j, "t") == Some("approved") {
+          lost[0] = true
+          trusted.close()
+        } else {
+          trusted.send(j)
+        }
+      }, trusted.listen_fn, trusted.close_fn))
+      k(Ok(here))
+    },
+  ))
+  pt_call(fresh, 991, "lock.pair", pt_ws_param(LW_WS))
+  pt_settle(rt)
+  lw_must(pt_ok(pt_answer(fresh, 991)) && pt_pair_state(fresh, LW_WS) == "code", "the browser can ask and sees the app's code")
+  let at = rt.now()
+  pt_call(fresh, 992, "lock.pairCode", pt_code_param(LW_WS, pt_code(w.core)))
+  pt_settle(rt)
+  rt.advance((at + 1500L - rt.now()).to_int())
+  pt_settle(rt)
+  lw_must(lost[0] && pt_answer(fresh, 992).is_none(), "a real signed approval is lost while the station still refuses")
+  b6b2b_serve_moved_approval(station, w.core, LW_WS)
+  let mut answer = pt_answer(fresh, 992)
+  while answer.is_none() && rt.now() < at + 7400L {
+    rt.advance(100)
+    pt_settle(rt)
+    answer = pt_answer(fresh, 992)
+  }
+  lw_must(pt_ok(answer) && rt.now() - at < 7500L, "the browser recovers its approval within the station read budget: " + pt_err(answer))
+  let me = b6b1_me(fresh)
+  lw_must(pair_jtrue(me, "confirmed") && !pair_jtrue(me, "waiting") && pt_pair_state(fresh, LW_WS) != "failed", "Security shows the browser is in")
+}
+
+// lock-pair-modes-faults.test.ts:106 and :119, bound personal-lock branches.
+test "b6b2b pair modes: a bound workspace sees approval on the personal lock even after reply loss" {
+  for mode in ["reply arrives", "station readback", "cloud readback"] {
+    let w = ad_setup("b6b2b-bound-personal-" + mode)
+    let rt = w.rt
+    let station = MvStation::new(rt)
+    let base = lw_pub_hex(lw_seed(888))
+    let signer = lw_seed(889)
+    let person = w.core.personal_pinned()
+    let chain = w.core.lock_kept_entries_for(LW_WS)
+    let db = mv_db(rt, "b6b2b-bound-fresh-" + mode)
+    let fresh = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, db, station.transport(), fn() -> Unit {})
+    let _ = fresh.set_db_account_sub("u-alice")
+    fresh.set_viewer("alice@example.com", sub="u-alice", role="owner")
+    fresh.membership.set_role(LW_WS, "owner")
+    b6b1_r2_confirm_workspace(fresh, [mv_st()])
+    let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"Team\",\"role\":\"owner\"}]}"
+    let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+    let _ = fresh.set_device_identity(base, Some(ed25519_key_id(signer)))
+    fresh.set_lock_signer(Some(b6b1_signer(signer)))
+    fresh.set_pair_random(pt_random(888))
+    let host = PlHost::new(lw_seed(890))
+    host.id = Some(ed25519_key_id(lw_seed(890)))
+    fresh.set_personal_host(host.host())
+    fresh.set_on_person_lock_pinned(fn(_, _, done) -> Unit { done(true) })
+    match fresh.apply_lock_chain(chain, lw_hash(chain[0])) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    pl_pin(fresh, person)
+    b6b2b_serve_moved_approval(station, w.core, LW_WS)
+    let cloud = LwCloud::new(rt)
+    cloud.wire(fresh)
+    let before = pr_chains([person])
+    station.routes.set("GET /lock/person", (200, before))
+    let discarded = [false]
+    fresh.set_pair_host(PairHost::new(
+      fn(_, _) -> Unit { panic("approval on the personal lock needs no workspace credential") },
+      fn(id, _, reply) -> Unit {
+        lw_must(id == w.me_id, "the bound personal lock names the approver")
+        let (_, _, here, trusted) = pt_link(rt, 1)
+        w.core.pair_serve(base, PairDuplex::new(fn(j) -> Unit {
+          if pair_jstr(j, "t") == Some("approved") {
+            b6b2b_serve_moved_approval(station, w.core, LW_WS)
+            if mode == "cloud readback" {
+              station.routes.remove("GET /lock/person")
+            } else {
+              station.routes.set("GET /lock/person", (200, pr_chains([w.core.personal_pinned()])))
+            }
+            if mode != "reply arrives" {
+              discarded[0] = true
+              trusted.close()
+              return
+            }
+          }
+          trusted.send(j)
+        }, trusted.listen_fn, trusted.close_fn))
+        reply(Ok(here))
+      },
+    ))
+    pt_call(fresh, 993, "lock.pair", pt_ws_param(LW_WS))
+    pt_settle(rt)
+    lw_must(pt_ok(pt_answer(fresh, 993)) && pt_pair_state(fresh, LW_WS) == "code", mode + ": Security offers the personal code")
+    let at = rt.now()
+    pt_call(fresh, 994, "lock.pairCode", pt_code_param(LW_WS, pt_code(w.core)))
+    pt_settle(rt)
+    let mut answer = pt_answer(fresh, 994)
+    while answer.is_none() && rt.now() < at + PAIR_SIGNED_MS.to_int64() - 100L {
+      while cloud.waiting() > 0 {
+        let req = cloud.asked[cloud.asked.length() - cloud.waiting()]
+        lw_must(req.1 == "GET", "the new device reads the signed lock")
+        cloud.reply(200, lw_chain_json(if req.2 == PERSONAL_LOCK_PATH { w.core.personal_pinned() } else { chain }))
+        pt_settle(rt)
+      }
+      rt.advance(100)
+      pt_settle(rt)
+      answer = pt_answer(fresh, 994)
+    }
+    lw_must(discarded[0] == (mode != "reply arrives"), mode + ": inject the expected reply outcome")
+    lw_must(pt_ok(answer) && rt.now() - at < PAIR_SIGNED_MS.to_int64(), mode + ": reports success without waiting out the recovery deadline: " + pt_err(answer))
+    lw_must(fresh.personal_standing() == "member" && !fresh.personal_signer_unsaid(), mode + ": preserves the approved signer and lock")
+    let view = pt_topic(fresh, "lock", LW_WS)
+    let me = base_codec::json_get(view, "me").unwrap_or(base_codec::json_null())
+    lw_must(pair_jtrue(me, "confirmed") && pair_jtrue(view, "signs") && pt_pair_state(fresh, LW_WS) != "failed", mode + ": Security reports the device as trusted in the workspace")
+  }
+}
+
 // lock-pair-modes-faults.test.ts:76 and :90. Check both workspace pages and the signed personal log.
 test "b6b1 R6 pair: same-account carried-unbound new app completes lock.pair and lock.pairCode via person workspace" {
   b6b2b_carried_projection(true)
   b6b2b_carried_projection(false)
 }
 
-fn b6b2b_carried_projection(station_ready : Bool) -> Unit {
+// lock-pair-modes-faults.test.ts:119, carried branch.
+test "b6b2b pair modes: a carried member's new app recovers when the signed reply is lost" {
+  b6b2b_carried_projection(true, lose_reply=true)
+}
+
+fn b6b2b_carried_projection(station_ready : Bool, lose_reply : Bool = false) -> Unit {
   let (trusted, t_station, thost, t_cloud) = b6b1_carried_admin("b6b1-r6-carried-trusted", role="member")
   let rt = trusted.rt
   let f_station = MvStation::new(rt)
@@ -130,6 +295,7 @@ fn b6b2b_carried_projection(station_ready : Bool) -> Unit {
     f_cloud.reply(503, base_codec::json_obj([]))
     pt_settle(rt)
   }
+  b6b2b_accept_quiet_genesis(rt, t_cloud, thost)
   f_station.routes.remove("GET /lock?after=1")
   lw_must(ends.length() == 1, "dialed carried peer once")
   let (n_end, t_end) = ends[0]
@@ -141,11 +307,12 @@ fn b6b2b_carried_projection(station_ready : Bool) -> Unit {
   lw_must(approvers.length() == 1 && pair_jtrue(approvers[0], "showing"), "Security shows the carried app's code as available")
 
   let code = pt_code(trusted)
+  let started = rt.now()
   pt_call(fresh, 761, "lock.pairCode", pt_code_param(LW_WS, code))
   pt_settle(rt)
   let mut writes = 0
   while t_cloud.waiting() > 0 && writes < 6 {
-    let (_, method, path, body) = t_cloud.asked[writes]
+    let (_, method, path, body) = t_cloud.asked[t_cloud.asked.length() - t_cloud.waiting()]
     lw_must(method == "POST" && path == PERSONAL_LOCK_PATH && body.contains("\"cas\":true"), "trusted commits personal lock via cloud CAS: " + method + " " + path)
     t_cloud.reply(200, base_codec::json_obj([]))
     pt_settle(rt)
@@ -155,16 +322,27 @@ fn b6b2b_carried_projection(station_ready : Bool) -> Unit {
   if station_ready {
     b6b2b_serve_moved_approval(f_station, trusted, LW_WS)
   }
-  approval_line[0].send(approval[0])
-  pt_settle(rt)
-  while f_cloud.waiting() > 0 {
-    f_cloud.reply(503, base_codec::json_obj([]))
+  if lose_reply {
+    lw_must(pt_any_sent(t_end, "\"roots\"") && pt_any_sent(t_end, lw_hash(trusted.personal_pinned()[0])), "the proof advertises the persisted root before the reply is lost")
+    f_station.routes.set("GET /lock/person", (200, pr_chains([trusted.personal_pinned()])))
+    approval_line[0].close()
+  } else {
+    approval_line[0].send(approval[0])
+  }
+  let mut answer = pt_answer(fresh, 761)
+  while answer.is_none() && rt.now() < started + PAIR_SIGNED_MS.to_int64() - 100L {
+    while f_cloud.waiting() > 0 {
+      f_cloud.reply(503, base_codec::json_obj([]))
+      pt_settle(rt)
+    }
+    rt.advance(100)
     pt_settle(rt)
+    answer = pt_answer(fresh, 761)
   }
 
   lw_must(thost.asked.length() == 1 && f_host.asked.length() == 0, "trusted asked person once, fresh asked zero")
   lw_must(t_station.count("POST /lock/person") > 0, "trusted pushed personal lock to station")
-  lw_must(pt_ok(pt_answer(fresh, 761)), "carried-unbound pairCode approved: " + pt_err(pt_answer(fresh, 761)))
+  lw_must(pt_ok(answer) && rt.now() - started < PAIR_SIGNED_MS.to_int64(), "carried-unbound pairCode approved within the recovery budget: " + pt_err(answer))
   let page = pt_topic(fresh, "lock", LW_WS)
   let me_view = base_codec::json_get(page, "me").unwrap_or(base_codec::json_null())
   let shown = base_codec::json_stringify(me_view)

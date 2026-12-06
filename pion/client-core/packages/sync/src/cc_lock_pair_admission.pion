@@ -268,6 +268,11 @@ fn ClientCore::pair_admission_current(self : ClientCore, y : PairTry) -> Bool {
   if !self.pair_looking(y) {
     return false
   }
+  // Station readback can expose the carried approver's genesis before its new device appears. Pause the search while
+  // `signedAnyway` recovers its proven root. The readback and reply stay on the original code call.
+  if y.on_signed.is_some() && pair_personal_requested(y) {
+    return false
+  }
   if self.pair_admission_matches(y) {
     return true
   }

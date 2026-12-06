@@ -438,7 +438,7 @@ fn ClientCore::pair_served(self : ClientCore, s : PairServe, m : Option[base_cod
 }
 
 /// The new device's `hello`: what it asks checked; its code shown, or why not.
-fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[base_codec::Json], refreshed : Option[PairHelloRefreshed] = None) -> Unit {
+fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[base_codec::Json], refreshed : Option[PairHelloRefreshed] = None, quiet_checked : Bool = false) -> Unit {
   let hello = match m {
     Some(h) => if pair_jstr(h, "t") == Some("hello") { h } else {
       self.pair_serve_over(s)
@@ -604,6 +604,26 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
       self.pair_serve_over(s)
       return
     }
+  }
+  if !quiet_checked && asked_personal.is_some() && self.personal_begins_for() && self.personal_may_begin_quietly() {
+    // `beginForQuietly` lets a carried app advertise its kept root with the proof before asking anyone.
+    s.phase = 4
+    let fence = self.personal_fence()
+    let current = fn() -> Bool { s.phase == 4 && s.epoch == self.account_epoch }
+    let resume = fn() -> Unit {
+      if current() {
+        self.pair_served_hello(s, Some(hello), refreshed=refreshed, quiet_checked=true)
+      } else {
+        self.pair_serve_over(s)
+      }
+    }
+    self.personal_refresh_k(fence, None, fn(read : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+      match read {
+        Ok(known) if current() => self.personal_begin_quietly_k(fence, true, known, fn(_ : Result[Bool, protocol::CoreError]) -> Unit { resume() }, still=current)
+        _ => resume()
+      }
+    })
+    return
   }
   let random = match self.pair.random {
     Some(r) => r
