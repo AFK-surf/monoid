@@ -424,8 +424,8 @@ pub fn ClientCore::prepare_chat_open_sync(
     _ => ()
   }
 
-  // Branch 2: Cold chat (`!has_span`, `chat-reconnect.test.ts` `[1]-[4]`).
-  if !has_span {
+  // Branch 2: Cold chat (`!has_span`, or retrying missing cold `summary` after partial fallback, `chat-reconnect.test.ts` `[1]-[4]`).
+  if !has_span || (summary_rec.is_none() && slot.retry_attempt > 0 && !slot.cold_done) {
     if known_chat && latest == 0 {
       slot.opened = true
       self.sync_page_waiting_hook(st)
@@ -486,8 +486,9 @@ pub fn ClientCore::prepare_chat_open_sync(
   None
 }
 
-/// Retry any waiting or failed open-chat reads when `st`'s `/events` stream opens or resumes (`chat-reconnect.test.ts`).
+/// Retry any waiting or failed open-chat reads (and failed focused auto-reads) when `st`'s `/events` stream opens or resumes (`chat-reconnect.test.ts`).
 pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : String) -> Unit {
+  self.clear_attend_failed_station(st)
   let pref = st + "\u{01}"
   let ks = self.chat_open_sync.slots.keys()
   for i in 0..<ks.length() {
@@ -505,6 +506,8 @@ pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : Strin
           }
         } else if slot.capped_offline {
           self.refresh_open_chat_subs(st, slot.thread)
+        } else if slot.view_rendered {
+          self.attend_check_due_read(st, slot.thread, None, slot.view_shown_newest, slot.view_short)
         }
       }
       None => ()
@@ -740,8 +743,8 @@ fn ClientCore::run_chat_open_batch_k(
       }
     } else {
       match self.station_events(st) {
-        Some(ev) => { let _ = ev.put_thread_one(b_json) }
-        None => ()
+        Some(ev) => if !ev.put_thread_one(b_json) { bad[0] = true }
+        None => bad[0] = true
       }
     }
   }
@@ -922,31 +925,66 @@ fn ClientCore::run_chat_open_direct_cold_k(
   need_summary : Bool,
   finish : (Bool) -> Unit,
 ) -> Unit {
-  if need_summary {
-    let _ = self.station_get_k(st, "/threads/" + th.to_string(), "chat-open-thread", fn(got : StationGot) -> Unit {
-      if !self.chat_open_cold_stands(st, th, ws, acct, gen, slot_id, req_gen) {
-        return
-      }
-      match got {
-        StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match self.station_events(st) {
-          Some(ev) => { let _ = ev.put_thread_one(body) }
-          None => ()
-        }
-        _ => ()
-      }
-    })
-  }
+  // Independent completion tracking for `summary` and `entries` (`P1-1`): `cold_req` stays active until BOTH legs
+  // finish (or any leg observes a broken fence), so `entries` arriving first never drops a later valid `summary`!
   let settled : Array[Bool] = [false]
-  let settle_once = fn(ok : Bool) -> Unit {
+  let summary_done : Array[Bool] = [!need_summary]
+  let entries_done : Array[Bool] = [false]
+  let entries_ok : Array[Bool] = [false]
+  let bad : Array[Bool] = [false]
+  let settle_now = fn(ok : Bool) -> Unit {
     if settled[0] {
       return
     }
     settled[0] = true
     finish(ok)
   }
-  let sent = self.station_get_k(st, entries_path(th, TRead::Latest), "chat-open-entries", fn(got : StationGot) -> Unit {
+  let maybe_settle = fn() -> Unit {
+    if summary_done[0] && entries_done[0] {
+      settle_now(entries_ok[0] && !bad[0])
+    }
+  }
+  match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(s) if s.slot_id == slot_id && s.cold_req == req_gen => {
+      s.cold_cancel = Some(fn() -> Unit { settle_now(false) })
+    }
+    _ => ()
+  }
+  if need_summary {
+    let sent_sum = self.station_get_k(st, "/threads/" + th.to_string(), "chat-open-thread", fn(got : StationGot) -> Unit {
+      if settled[0] {
+        return
+      }
+      if !self.chat_open_cold_stands(st, th, ws, acct, gen, slot_id, req_gen) {
+        settle_now(false)
+        return
+      }
+      match got {
+        StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match self.station_events(st) {
+          Some(ev) => if !ev.put_thread_one(body) { bad[0] = true }
+          None => bad[0] = true
+        }
+        StationGot::Answered(404, _) => ()
+        _ => bad[0] = true
+      }
+      summary_done[0] = true
+      maybe_settle()
+    }, on_drop=fn() -> Unit {
+      summary_done[0] = true
+      bad[0] = true
+      maybe_settle()
+    })
+    if !sent_sum {
+      summary_done[0] = true
+      bad[0] = true
+    }
+  }
+  let sent_ent = self.station_get_k(st, entries_path(th, TRead::Latest), "chat-open-entries", fn(got : StationGot) -> Unit {
+    if settled[0] {
+      return
+    }
     if !self.chat_open_cold_stands(st, th, ws, acct, gen, slot_id, req_gen) {
-      settle_once(false)
+      settle_now(false)
       return
     }
     match got {
@@ -963,14 +1001,24 @@ fn ClientCore::run_chat_open_direct_cold_k(
             Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
             _ => ()
           }
+          entries_ok[0] = true
+        } else {
+          bad[0] = true
         }
-        settle_once(applied)
       }
-      _ => settle_once(false)
+      _ => entries_ok[0] = false
     }
-  }, on_drop=fn() -> Unit { settle_once(false) })
-  if !sent {
-    settle_once(false)
+    entries_done[0] = true
+    maybe_settle()
+  }, on_drop=fn() -> Unit {
+    entries_done[0] = true
+    entries_ok[0] = false
+    maybe_settle()
+  })
+  if !sent_ent {
+    entries_done[0] = true
+    entries_ok[0] = false
+    maybe_settle()
   }
 }
 

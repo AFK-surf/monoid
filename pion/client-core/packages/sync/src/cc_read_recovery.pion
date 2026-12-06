@@ -19,14 +19,18 @@ pub struct ReadRecoveryState {
   marks_loaded : Map[String, Bool]
   /// Server-confirmed read cursor per `station + ":" + thread` (never advanced optimistically before 2xx).
   confirmed_reads : Map[String, Int]
-  /// In-run optimistic read cursor per `station + "\u{01}" + thread` held until `PUT /threads/:id/read` settles.
+  /// In-run optimistic read cursor per `station + "\u{01}" + thread` held until `PUT /threads/:id/read` settles (`Option` via presence, `0` valid).
   held_reads : Map[String, Int]
-  /// Single-flight guard per `station + "\u{01}" + thread`.
-  in_flight : Map[String, Bool]
-  /// Coalesced higher target queued while a `PUT /threads/:id/read` is in flight.
+  /// Active single-flight `(put_gen, target)` per `station + "\u{01}" + thread`.
+  in_flight : Map[String, (Int64, Int)]
+  /// Monotonic generation counter across all `PUT /threads/:id/read` calls (never reset, so dropped/re-added stations reject stale callbacks).
+  mut next_put_gen : Int64
+  /// Coalesced target queued while a `PUT /threads/:id/read` is in flight (`Option` via presence, `0` valid).
   queued_target : Map[String, Int]
   /// Last `upTo` auto-sent by `attend` while focused on `(station, thread)` (`attend.ts` `#reads`).
   attend_sent : Map[String, Int]
+  /// Last auto-read `upTo` whose `PUT` failed under current focus, preventing synchronous/passive 503 retry storms until a new retry signal.
+  attend_failed : Map[String, Int]
   /// Pending `chat.read` RPC callers waiting for `PUT /threads/:id/read` covering `>= target`.
   waiters : Map[String, Array[ReadCallWaiter]]
 }
@@ -37,8 +41,10 @@ pub fn ReadRecoveryState::new() -> ReadRecoveryState {
     confirmed_reads: Map::new(),
     held_reads: Map::new(),
     in_flight: Map::new(),
+    next_put_gen: 1L,
     queued_target: Map::new(),
     attend_sent: Map::new(),
+    attend_failed: Map::new(),
     waiters: Map::new(),
   }
 }
@@ -63,6 +69,7 @@ pub fn ReadRecoveryState::clear(self : ReadRecoveryState) -> Unit {
   self.in_flight.clear()
   self.queued_target.clear()
   self.attend_sent.clear()
+  self.attend_failed.clear()
   self.waiters.clear()
 }
 
@@ -75,7 +82,7 @@ pub fn ReadRecoveryState::drop_stations(self : ReadRecoveryState, stations : Arr
       }
     }
   }
-  let drop_pref_bool = fn(m : Map[String, Bool], pref : String) -> Unit {
+  let drop_pref_inflight = fn(m : Map[String, (Int64, Int)], pref : String) -> Unit {
     let ks = m.keys()
     for i in 0..<ks.length() {
       if ks[i].starts_with(pref) {
@@ -90,9 +97,10 @@ pub fn ReadRecoveryState::drop_stations(self : ReadRecoveryState, stations : Arr
     drop_pref(self.confirmed_reads, st + ":")
     let rk_pref = st + "\u{01}"
     drop_pref(self.held_reads, rk_pref)
-    drop_pref_bool(self.in_flight, rk_pref)
+    drop_pref_inflight(self.in_flight, rk_pref)
     drop_pref(self.queued_target, rk_pref)
     drop_pref(self.attend_sent, rk_pref)
+    drop_pref(self.attend_failed, rk_pref)
     let wks = self.waiters.keys()
     for j in 0..<wks.length() {
       if wks[j].starts_with(rk_pref) {
@@ -130,6 +138,7 @@ pub fn ClientCore::drop_read_recovery_workspace(self : ClientCore, ws : String) 
   drop_map_ws(self.read_recovery.held_reads)
   drop_map_ws(self.read_recovery.queued_target)
   drop_map_ws(self.read_recovery.attend_sent)
+  drop_map_ws(self.read_recovery.attend_failed)
   let iks = self.read_recovery.in_flight.keys()
   for i in 0..<iks.length() {
     let k = iks[i]
@@ -280,12 +289,38 @@ pub fn ClientCore::effective_read_position(self : ClientCore, station : String, 
       None => Some(floor)
     }
   }
+  let base_read : Option[Int] = match (db_read, self.read_recovery.confirmed_reads.get(mk)) {
+    (Some(r), Some(c)) => Some(if c > r { c } else { r })
+    (Some(r), None) => Some(r)
+    (None, Some(c)) => Some(c)
+    (None, None) => None
+  }
   match self.read_recovery.held_reads.get(rk) {
-    Some(h) => match db_read {
+    Some(h) => match base_read {
       Some(r) => Some(if h > r { h } else { r })
       None => Some(h)
     }
-    None => db_read
+    None => base_read
+  }
+}
+
+fn ClientCore::is_bound_wire_session(self : ClientCore) -> Bool {
+  self.membership.effective_sub().length() > 0 || self.wire_sink.is_some()
+}
+
+pub fn ClientCore::clear_attend_failed_thread(self : ClientCore, station : String, thread : Int) -> Unit {
+  let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
+  self.read_recovery.attend_failed.remove(rr_thread_key(canon, thread))
+  self.read_recovery.attend_failed.remove(rr_thread_key(station, thread))
+}
+
+pub fn ClientCore::clear_attend_failed_station(self : ClientCore, station : String) -> Unit {
+  let pref = station + "\u{01}"
+  let ks = self.read_recovery.attend_failed.keys()
+  for i in 0..<ks.length() {
+    if ks[i].starts_with(pref) {
+      self.read_recovery.attend_failed.remove(ks[i])
+    }
   }
 }
 
@@ -302,8 +337,8 @@ fn ClientCore::push_read_affected_subs(self : ClientCore, st : String, ws : Stri
   })
 }
 
-/// Dispatch `PUT /threads/<thread>/read` `{ n }` with single-flight coalescing, `#heldReads` tracking,
-/// confirmed `shared_mark` persistence on `2xx` (adopting station-returned `n`), and rollback on failure.
+/// Dispatch `PUT /threads/<thread>/read` `{ n }` with single-flight `(put_gen, target)` coalescing, `#heldReads`
+/// tracking (`Option` via presence, `0` valid), SQL-first commit before publishing in-memory marks, and rollback on failure.
 pub fn ClientCore::read_thread_reconciled(
   self : ClientCore,
   station : String,
@@ -316,12 +351,32 @@ pub fn ClientCore::read_thread_reconciled(
   let st = if station.length() > 0 { station } else { self.station }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let rk = rr_thread_key(st, thread)
+  let mk = rr_mark_key(st, thread)
   let tr_opt = self.station_transport_of(st)
+  let is_bound = self.is_bound_wire_session()
   let is_offline_mode = !self.live && !self.local_outbox.online
 
-  // Offline guard (`!self.live && !self.local_outbox.online`): NEVER write `held_reads` or lock `attend_sent`,
-  // so coming back online can dispatch `PUT /threads/:id/read` cleanly!
-  if tr_opt.is_some() && is_offline_mode {
+  // `sync.ts:4405-4408`: skip only when already station-confirmed `>= read_seq` (NOT merely held by an unconfirmed in-flight PUT).
+  let held_opt = self.read_recovery.held_reads.get(rk)
+  let held_covers = match held_opt {
+    Some(h) => h >= read_seq
+    None => false
+  }
+  match self.effective_read_position(st, thread) {
+    Some(pos) if pos >= read_seq && !held_covers && !(tr_opt.is_some() && is_offline_mode) => {
+      match on_settled {
+        Some(cb) => cb(Ok(pos))
+        None => ()
+      }
+      return sql::SqlResult::Ok(())
+    }
+    _ => ()
+  }
+
+  // Offline / unmounted secondary station guard (`P1-2` + `R2 P1-4`):
+  // When an authenticated/wire-bound session has no transport mounted for `st`, or when offline (`!live && !local_outbox.online`),
+  // NEVER write `held_reads`, `viewer_marks`, `attend_sent`, or SQLite `thread.read`, and NEVER report fake `Ok(read_seq)`!
+  if (tr_opt.is_none() && is_bound) || (tr_opt.is_some() && is_offline_mode) {
     match on_settled {
       Some(cb) => {
         let off_err = protocol::CoreError::{
@@ -332,7 +387,7 @@ pub fn ClientCore::read_thread_reconciled(
         return sql::SqlResult::Ok(())
       }
       None => {
-        if from_attend {
+        if from_attend || is_bound {
           return sql::SqlResult::Ok(())
         }
         match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
@@ -347,28 +402,16 @@ pub fn ClientCore::read_thread_reconciled(
     }
   }
 
-  // `sync.ts:4405-4408`: skip only when already confirmed `>= read_seq` (NOT merely held by an unconfirmed in-flight PUT).
-  let held_now = self.read_recovery.held_reads.get(rk).unwrap_or(0)
-  match self.effective_read_position(st, thread) {
-    Some(pos) if pos >= read_seq && !(held_now >= read_seq) => {
-      match on_settled {
-        Some(cb) => cb(Ok(pos))
-        None => ()
-      }
-      return sql::SqlResult::Ok(())
-    }
-    _ => ()
-  }
-
-  // Pure-SQLite local mode (no station transport mounted): update SQLite & viewer_marks without setting `held_reads`.
+  // Pure-SQLite anonymous local mode (no bound account, no `wire_sink`, no station transport mounted):
+  // write SQLite FIRST before mutating `viewer_marks` (`P1-4`).
   let tr = match tr_opt {
     Some(t) => t
     None => {
-      self.viewer_marks.set_read(st, thread, read_seq)
       match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+      self.viewer_marks.set_read(st, thread, read_seq)
       self.mark_thread_rows_dirty(st, thread)
       self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, read_seq, unread_count))
       match on_settled {
@@ -379,28 +422,37 @@ pub fn ClientCore::read_thread_reconciled(
     }
   }
 
-  // Optimistic local state while `PUT /threads/<thread>/read` is in flight (`sync.ts:4412-4413`).
-  if read_seq > held_now {
-    self.read_recovery.held_reads.set(rk, read_seq)
+  let already_covered_in_flight = match self.read_recovery.in_flight.get(rk) {
+    Some((_, inflight_n)) => read_seq <= inflight_n
+    None => false
   }
-  let prev_vm = self.viewer_marks.reads.get(rr_mark_key(st, thread)).unwrap_or(0)
-  if read_seq > prev_vm {
-    self.viewer_marks.set_read(st, thread, read_seq)
-  }
-  match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
-    sql::SqlResult::Err(e) => {
-      if held_now == 0 {
-        self.read_recovery.held_reads.remove(rk)
-      } else {
-        self.read_recovery.held_reads.set(rk, held_now)
-      }
-      return sql::SqlResult::Err(e)
+
+  if !already_covered_in_flight {
+    // Commit SQLite FIRST before publishing `held_reads`, `viewer_marks`, or `attend_sent` (`P1-4`),
+    // so a transient SQLite error leaves zero high-water state and retries cleanly once SQLite recovers!
+    match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
-    sql::SqlResult::Ok(_) => ()
+    match held_opt {
+      Some(h) if h >= read_seq => ()
+      _ => self.read_recovery.held_reads.set(rk, read_seq)
+    }
+    match self.viewer_marks.reads.get(mk) {
+      Some(prev_vm) if prev_vm >= read_seq => ()
+      _ => self.viewer_marks.set_read(st, thread, read_seq)
+    }
+    if from_attend {
+      let prev_as = self.read_recovery.attend_sent.get(rk).unwrap_or(0)
+      if read_seq > prev_as {
+        self.read_recovery.attend_sent.set(rk, read_seq)
+      }
+      self.read_recovery.attend_failed.remove(rk)
+    }
+    self.mark_thread_rows_dirty(st, thread)
+    self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, read_seq, unread_count))
+    self.push_read_affected_subs(st, ws, thread=thread)
   }
-  self.mark_thread_rows_dirty(st, thread)
-  self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, read_seq, unread_count))
-  self.push_read_affected_subs(st, ws, thread=thread)
 
   match on_settled {
     Some(cb) => {
@@ -417,11 +469,14 @@ pub fn ClientCore::read_thread_reconciled(
     None => ()
   }
 
-  let cur_q = self.read_recovery.queued_target.get(rk).unwrap_or(0)
-  if read_seq > cur_q {
-    self.read_recovery.queued_target.set(rk, read_seq)
+  if !already_covered_in_flight {
+    // `Option` via map presence (`P2-1`): `read_seq == 0` sets `Some(0)` cleanly instead of colliding with `unwrap_or(0)`.
+    match self.read_recovery.queued_target.get(rk) {
+      Some(cur_q) if cur_q >= read_seq => ()
+      _ => self.read_recovery.queued_target.set(rk, read_seq)
+    }
   }
-  if self.read_recovery.in_flight.get(rk) == Some(true) {
+  if self.read_recovery.in_flight.get(rk).is_some() {
     return sql::SqlResult::Ok(())
   }
   self.pump_read_thread_k(st, thread, tr, from_attend)
@@ -446,7 +501,9 @@ fn ClientCore::pump_read_thread_k(
       return
     }
   }
-  self.read_recovery.in_flight.set(rk, true)
+  let my_gen = self.read_recovery.next_put_gen
+  self.read_recovery.next_put_gen = my_gen + 1L
+  self.read_recovery.in_flight.set(rk, (my_gen, target))
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
@@ -459,23 +516,39 @@ fn ClientCore::pump_read_thread_k(
   let req_fn = tr.request_k
   let _ = self.rt.fork_quiet_named("chat-read:" + st + ":" + thread.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     req_fn(req.method, req.path, [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      // Never mutate `self.read_recovery` if account or workspace `authGen` moved (`clear` / `drop_read_recovery_workspace`
-      // already owned that transition, and a newly mounted account or bumped generation may hold fresh entries on `rk`).
-      if self.account_epoch != epoch || self.auth.workspace_auth_gen(ws) != gen {
-        fk(effect::Exit::Succeeded(()))
-        return
+      // Strictly verify `(account_epoch, authGen, my_gen)` (`P1-5`): if `st` was dropped and re-added at the same
+      // address under the same `authGen`, `in_flight` no longer holds `my_gen`, so this stale callback is inert!
+      let still_current_put = match self.read_recovery.in_flight.get(rk) {
+        Some((g, _)) => g == my_gen
+        None => false
       }
-      if !self.can_read_station(st) {
-        let gate_e = self.gate_err()
-        self.settle_read_waiters_up_to(rk, 2147483647, Err(gate_e))
-        self.read_recovery.in_flight.remove(rk)
-        self.read_recovery.queued_target.remove(rk)
-        self.read_recovery.held_reads.remove(rk)
-        self.read_recovery.attend_sent.remove(rk)
+      if self.account_epoch != epoch || self.auth.workspace_auth_gen(ws) != gen || !still_current_put {
         fk(effect::Exit::Succeeded(()))
         return
       }
       let mk = rr_mark_key(st, thread)
+      if !self.can_read_station(st) {
+        let gate_e = self.gate_err()
+        let had_attend = from_attend || self.read_recovery.attend_sent.get(rk).is_some()
+        self.settle_read_waiters_up_to(rk, 2147483647, Err(gate_e))
+        self.read_recovery.in_flight.remove(rk)
+        self.read_recovery.queued_target.remove(rk)
+        self.read_recovery.held_reads.remove(rk)
+        if had_attend {
+          self.read_recovery.attend_failed.set(rk, target)
+          self.read_recovery.attend_sent.remove(rk)
+        }
+        if self.read_recovery.marks_loaded.get(st) == Some(true) {
+          match self.read_recovery.confirmed_reads.get(mk) {
+            Some(conf) => self.viewer_marks.reads.set(mk, conf)
+            None => self.viewer_marks.reads.remove(mk)
+          }
+          self.mark_thread_rows_dirty(st, thread)
+          self.push_read_affected_subs(st, ws, thread=thread)
+        }
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
       match ex {
         effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
           let returned_n = match base_codec::json_parse(bytes_to_str(reply.body)) {
@@ -485,9 +558,12 @@ fn ClientCore::pump_read_thread_k(
             }
             base_codec::JsonParseResult::Err(_) => target
           }
-          let prev_conf = self.read_recovery.confirmed_reads.get(mk).unwrap_or(0)
-          let conf_now = if returned_n > prev_conf { returned_n } else { prev_conf }
+          let conf_now = match self.read_recovery.confirmed_reads.get(mk) {
+            Some(prev_conf) if prev_conf > returned_n => prev_conf
+            _ => returned_n
+          }
           self.read_recovery.confirmed_reads.set(mk, conf_now)
+          self.read_recovery.attend_failed.remove(rk)
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
             upsert_shared_mark_in_burst(b, st, "read", thread.to_string(), Some(conf_now.to_string()))
@@ -496,14 +572,14 @@ fn ClientCore::pump_read_thread_k(
             Some(q) if q > target => {
               self.read_recovery.held_reads.set(rk, q)
               let best = if q > conf_now { q } else { conf_now }
-              self.viewer_marks.set_read(st, thread, best)
+              self.viewer_marks.reads.set(mk, best)
               if returned_n >= q {
                 let _ = store::update_thread_read(self.db, st, thread, returned_n, 0)
               }
             }
             _ => {
               self.read_recovery.held_reads.remove(rk)
-              self.viewer_marks.set_read(st, thread, conf_now)
+              self.viewer_marks.reads.set(mk, conf_now)
               if returned_n != target {
                 let _ = store::update_thread_read(self.db, st, thread, returned_n, 0)
               }
@@ -535,20 +611,25 @@ fn ClientCore::pump_read_thread_k(
             Some(q) if q > target => {
               self.read_recovery.held_reads.set(rk, q)
               let conf = self.read_recovery.confirmed_reads.get(mk).unwrap_or(0)
-              self.viewer_marks.set_read(st, thread, if q > conf { q } else { conf })
+              self.viewer_marks.reads.set(mk, if q > conf { q } else { conf })
               if self.read_recovery.attend_sent.get(rk).unwrap_or(0) <= target {
                 self.read_recovery.attend_sent.remove(rk)
               }
             }
             _ => {
+              let had_attend = from_attend || self.read_recovery.attend_sent.get(rk).is_some()
               self.read_recovery.queued_target.remove(rk)
               self.read_recovery.held_reads.remove(rk)
-              if from_attend || self.read_recovery.attend_sent.get(rk).is_some() {
+              // Suppress synchronous / passive 503 auto-read re-entry (`P1-3`): `attend_failed` holds `target`
+              // BEFORE `push_read_affected_subs` runs, so `attend_chat_view` does not re-enqueue `<= target`
+              // until a genuine retry signal (stream reconnect, new focus, or newer message > `target`)!
+              if had_attend {
+                self.read_recovery.attend_failed.set(rk, target)
                 self.read_recovery.attend_sent.remove(rk)
               }
               if self.read_recovery.marks_loaded.get(st) == Some(true) {
                 match self.read_recovery.confirmed_reads.get(mk) {
-                  Some(conf) => self.viewer_marks.set_read(st, thread, conf)
+                  Some(conf) => self.viewer_marks.reads.set(mk, conf)
                   None => self.viewer_marks.reads.remove(mk)
                 }
                 self.mark_thread_rows_dirty(st, thread)
@@ -569,7 +650,8 @@ fn ClientCore::pump_read_thread_k(
 }
 
 /// Auto-send `read` strictly bounded by what the focused visible window(s) actually render (`attend.ts:448-464`):
-/// never past `shown_newest`, and never via `end: true` when `short` (`newer == true`) is set!
+/// never past `shown_newest`, never via `end: true` when `short` (`newer == true`) is set, and never looping on
+/// a failed `upTo` until a genuine retry signal arrives (`P1-3` & `P1-4`).
 pub fn ClientCore::attend_check_due_read(
   self : ClientCore,
   station : String,
@@ -581,7 +663,11 @@ pub fn ClientCore::attend_check_due_read(
   if shown_newest <= 0 || !self.attend_shown() || !self.focus_in_front() {
     return
   }
-  if self.station_transport_of(station).is_some() && !self.live && !self.local_outbox.online {
+  let tr_opt = self.station_transport_of(station)
+  if tr_opt.is_none() && self.is_bound_wire_session() {
+    return
+  }
+  if tr_opt.is_some() && !self.live && !self.local_outbox.online {
     return
   }
   let up_to = self.focus_due_read_up_to(station, thread, sess, shown_newest, short)
@@ -596,6 +682,9 @@ pub fn ClientCore::attend_check_due_read(
   if self.read_recovery.attend_sent.get(rk).unwrap_or(0) >= up_to {
     return
   }
-  self.read_recovery.attend_sent.set(rk, up_to)
+  match self.read_recovery.attend_failed.get(rk) {
+    Some(failed_n) if up_to <= failed_n => return
+    _ => ()
+  }
   let _ = self.read_thread_reconciled(station, thread, up_to, unread_count=0, from_attend=true)
 }

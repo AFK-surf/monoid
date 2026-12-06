@@ -119,10 +119,17 @@ pub fn ClientCore::confirm_station_auth_key(
         let st_part = body_key.slice(0, last_slash)
         let th_part = body_key.slice(last_slash + 1, body_key.length())
         match base_codec::parse_int64_str(th_part) {
-          Some(th_i64) => self.mark_chat_cold_done(st_part, th_i64.to_int())
+          Some(th_i64) => {
+            let th = th_i64.to_int()
+            self.mark_chat_cold_done(st_part, th)
+            self.clear_attend_failed_thread(st_part, th)
+          }
           None => ()
         }
       }
+    }
+    if resource_key.starts_with("chats:") {
+      self.clear_attend_failed_station(resource_key.slice(6, resource_key.length()))
     }
     self.refresh_subs_for_confirmed_key(ws, resource_key)
     // (its downloads waiting on the confirmation go on)

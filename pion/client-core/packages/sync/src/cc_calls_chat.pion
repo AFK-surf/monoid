@@ -330,6 +330,9 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
       }
     }
   }
+  if th < 0 || read_seq < 0 {
+    return Some(protocol::CoreEvent::Err(id, invalid_params("expected u64")))
+  }
   let unread = match proto_int(params, "unread") {
     Some(u) => u
     None => 0

@@ -572,10 +572,10 @@ test "b6c2a R2 P1-4: offline guard never leaks held_reads/attend_sent, failed PU
   let stale_gen_cb = put_calls[2].1
   let _ = core.auth.bump_workspace("ws")
   core.read_recovery.held_reads.set(st + "\u{01}7", 4)
-  core.read_recovery.in_flight.set(st + "\u{01}7", true)
+  core.read_recovery.in_flight.set(st + "\u{01}7", (999L, 4))
   stale_gen_cb(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"unavailable\"}".to_bytes() }))
   r2_pump(rt, 10)
-  r2_must(core.read_recovery.held_reads.get(st + "\u{01}7") == Some(4) && core.read_recovery.in_flight.get(st + "\u{01}7") == Some(true), "(c) stale authGen callback did not mutate fresh read_recovery")
+  r2_must(core.read_recovery.held_reads.get(st + "\u{01}7") == Some(4) && core.read_recovery.in_flight.get(st + "\u{01}7") == Some((999L, 4)), "(c) stale authGen callback did not mutate fresh read_recovery")
 
   // 2) Also verify `account_epoch` switch (`clear_account_scoped_runtime_state`) isolates late `u-alice` callback!
   core.read_recovery.in_flight.remove(st + "\u{01}7")
@@ -586,10 +586,10 @@ test "b6c2a R2 P1-4: offline guard never leaks held_reads/attend_sent, failed PU
   let alice_late_cb = put_calls[3].1
   core.clear_account_scoped_runtime_state()
   core.read_recovery.held_reads.set(st + "\u{01}7", 6)
-  core.read_recovery.in_flight.set(st + "\u{01}7", true)
+  core.read_recovery.in_flight.set(st + "\u{01}7", (1000L, 6))
   alice_late_cb(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"unavailable\"}".to_bytes() }))
   r2_pump(rt, 10)
-  r2_must(core.read_recovery.held_reads.get(st + "\u{01}7") == Some(6) && core.read_recovery.in_flight.get(st + "\u{01}7") == Some(true), "(c) stale u-alice callback did not mutate u-bob read_recovery")
+  r2_must(core.read_recovery.held_reads.get(st + "\u{01}7") == Some(6) && core.read_recovery.in_flight.get(st + "\u{01}7") == Some((1000L, 6)), "(c) stale u-alice callback did not mutate u-bob read_recovery")
   core.stop()
   let _ = rt.run_ready()
 }
