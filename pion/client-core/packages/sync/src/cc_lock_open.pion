@@ -519,6 +519,7 @@ fn ClientCore::bring_genesis_k(
     match hold(cloud_only) {
       Err(e) => k(Err(e))
       Ok(_) => {
+        self.lock_read_part(ws).shown.set(gh, true)
         self.lock_draft_of(ws).excluded.clear()
         self.lock_writes.draft_touched = true
         k(Ok(answer()))

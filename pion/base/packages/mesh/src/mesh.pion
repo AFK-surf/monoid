@@ -60,9 +60,9 @@ pub struct Options {
   // pinned ones: `relay_token.pion` `relay_token_for`); "": those carry none
   pub relay_hand_on : String
   // program-owned admission to further transports on the same endpoint (`mesh.ts` `MeshEnv.prepare` / `linked`):
-  // `prepare(address, endpoint, k)` before a dial, the scope it is dialled in (`meshScope`) or none; `linked(address,
+  // `prepare(address, endpoint, trace, k)` before a dial, the scope it is dialled in (`meshScope`) or none; `linked(address,
   // link, endpoint, answer, k)` once a link on the main endpoint is admitted, run until it ends, is let go of or retired
-  pub prepare : Option[(String, base_codec::Json, (effect::Exit[Option[String]]) -> Unit) -> Unit]
+  pub prepare : Option[(String, base_codec::Json, Option[PrepareTrace], (effect::Exit[Option[String]]) -> Unit) -> Unit]
   pub linked : Option[(String, Link, base_codec::Json, base_codec::Json, (effect::Exit[Unit]) -> Unit) -> Unit]
   // relay paths kept open per settled station on the main endpoint, and per settled idle one (`idle` true of every
   // open link of it), where the shell has relay controls (`mesh.ts` `hotRelays`, `idleHotRelays`; <= 0: none)
@@ -78,7 +78,7 @@ pub fn Options::new(
   says : Array[(String, base_codec::Json)] = [],
   refusal : Option[(base_codec::Json, String) -> Option[effect::EffectError]] = None,
   relay_hand_on : String = "",
-  prepare : Option[(String, base_codec::Json, (effect::Exit[Option[String]]) -> Unit) -> Unit] = None,
+  prepare : Option[(String, base_codec::Json, Option[PrepareTrace], (effect::Exit[Option[String]]) -> Unit) -> Unit] = None,
   linked : Option[(String, Link, base_codec::Json, base_codec::Json, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
   hot_relays : Int = 0,
   idle_hot_relays : Int = 0,
@@ -137,6 +137,7 @@ struct Opening {
   mut dials : Int
   mut failure : Option[effect::EffectError]
   mut span : Option[Span]
+  mut round : Option[DialRound]
 }
 
 fn Opening::new(
@@ -156,6 +157,7 @@ fn Opening::new(
     dials: 0,
     failure: None,
     span: None,
+    round: None,
   }
 }
 
@@ -637,6 +639,7 @@ fn Mesh::dial(
     None => ()
   }
   let opening = Opening::new(place, credentials, fresh)
+  opening.round = Some(self.start_dial_round(place))
   let parent_tp : Option[String] = if traceparent != "" { Some(traceparent) } else { None }
   let sp = self.span("mesh.connect", place.peer, parent=parent_tp)
   let own = sp.own_fn
@@ -673,7 +676,7 @@ fn Mesh::dial(
             }
           }
         },
-        traceparent=tp,
+        traceparent=tp, existing_round=opening.round,
       )
     }),
   )
@@ -779,7 +782,7 @@ fn Mesh::dial_again(self : Mesh, place : Place, opening : Opening) -> Unit {
             fk(effect::Exit::Succeeded(()))
           }
         }
-      })
+      }, existing_round=opening.round)
     }),
   )
 }

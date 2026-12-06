@@ -115,6 +115,56 @@ fn take_person_entries(store : station_cloud::CloudStore, genesis : String, raw 
 // the hub (each station it gives them to takes only those an entry it keeps commits to), to a station or device its
 // list names, or to a rig its person vouched for; to one a removal took out, that removal's and its `prev` chain;
 // none while it waits for the root.
+// Whether `peer` is a rig of `ws` vouched by its person under the workspace's active lock (`adds.holds` reads
+// `store.locked`, so turned-off/disabled workspaces return false — 1:1 with Node `rigs/adds.ts` "turned off reads none").
+// Never uses `rigs_of`, which while unlocked/off trusts the control plane's rig list alone.
+fn rig_vouched_in_ws(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64) -> Bool {
+  let self_id = match store.state { Some(s) => s.station; None => return false }
+  if peer == "" || peer == self_id { return false }
+  for m in store.memberships(secs.to_double()) {
+    if m.workspace != ws { continue }
+    if m.rig.is_some() { return false }
+    match m.rigs {
+      Some(rs) => {
+        for r in rs {
+          if r.id == peer {
+            let adds = make_mesh_rig_adds(store, secs)
+            return adds.holds(ws, r.id, r.owner)
+          }
+        }
+      }
+      None => ()
+    }
+    return false
+  }
+  false
+}
+
+// Vouched rigs of `ws` eligible for moved-lock person-sync (`station/src/mesh/person-sync.ts:320-324`):
+// filters control-plane-named rigs by `adds.holds` (never `rigs_of`, which would leak person logs to unvouched rigs when off).
+fn vouched_rigs_in_ws(store : station_cloud::CloudStore, ws : String, ws_opt : Option[String], secs : Int64) -> Array[String] {
+  let out : Array[String] = []
+  let self_id = match store.state { Some(s) => s.station; None => return out }
+  if store.locked(secs.to_double(), ws=ws_opt) is None { return out }
+  for m in store.memberships(secs.to_double()) {
+    if m.workspace != ws { continue }
+    if m.rig.is_some() { return out }
+    match m.rigs {
+      Some(rs) if rs.length() > 0 => {
+        let adds = make_mesh_rig_adds(store, secs)
+        for r in rs {
+          if r.id != "" && r.id != self_id && adds.holds(ws, r.id, r.owner) {
+            out.push(r.id)
+          }
+        }
+      }
+      _ => ()
+    }
+    return out
+  }
+  out
+}
+
 fn bodies_given(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64) -> Map[String, base_codec::Json] {
   let out : Map[String, base_codec::Json] = Map::new()
   if peer.length() == 0 { return out }
@@ -122,7 +172,7 @@ fn bodies_given(store : station_cloud::CloudStore, ws : String, peer : String, s
   let all = store.bodies(ws=ws_opt).all_entries()
   let given = if peer == station_mesh::HUB_PEER { LockGivenTo::All } else {
     match lock_given_to(store, ws, ws_opt, peer, secs.to_double()) {
-      LockGivenTo::Hashes(hs) if rigs_of(store, ws, secs).contains(peer) => { let _ = hs; LockGivenTo::All }
+      LockGivenTo::Hashes(hs) if rig_vouched_in_ws(store, ws, peer, secs) => { let _ = hs; LockGivenTo::All }
       g => g
     }
   }
@@ -547,7 +597,7 @@ fn Plane::sync_persons_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     for p in roster { let id = station_common::json_str_field(p, "id").unwrap_or(""); if id != "" && id != self.client.key.id { peers.push(id) } }
     let moved = match store.chain(ws=ws_opt) { Some(kl) => match kl.state { Some(s) => s.moved is Some(_); None => false }; None => false }
     let mut rigs = 0
-    if moved { for r in rigs_of(store, ws, secs) { if rigs < PERSON_SYNC_RIGS_MOST && !peers.contains(r) { peers.push(r); rigs = rigs + 1 } } }
+    if moved { for r in vouched_rigs_in_ws(store, ws, ws_opt, secs) { if rigs < PERSON_SYNC_RIGS_MOST && !peers.contains(r) { peers.push(r); rigs = rigs + 1 } } }
     for peer in peers {
       let key = ws + "|" + peer
       active.set(key, true)

@@ -377,6 +377,11 @@ pub fn compact_contexts(db : sql_db::Db, session : String, limit : Int) -> Resul
             kept.push(fields[j])
           }
         }
+        match (base_codec::json_get(calls[i], "runtime"), base_codec::json_get(calls[i], "id")) {
+          (None, Some(base_codec::Json::Str(id))) if id.starts_with("agy:") && id.length() > 4 =>
+          kept.push(("runtime", base_codec::json_str("agy")))
+          _ => ()
+        }
         out.push(base_codec::json_obj(kept))
       }
       other => out.push(other)

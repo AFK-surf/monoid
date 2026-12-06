@@ -97,7 +97,13 @@ fn ClientCore::personal_unverified_of(self : ClientCore, y : Option[PairTry]) ->
 /// `elsewhere`: on its person's own lock already, it asks to join the one their stations keep beside it, dialling these
 /// devices as the read that decided it told them. Answered once the try is under way (its keys made where none is
 /// kept); what comes of it is `personal.pair` (`personalPairState`).
-fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock::PersonDevice]], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, still : () -> Bool = fn() -> Bool { true }) -> Unit {
+fn ClientCore::personal_begin_k(
+  self : ClientCore,
+  elsewhere : Option[Array[lock::PersonDevice]],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  still : () -> Bool = fn() -> Bool { true },
+  begin_seq : Option[Int64] = None,
+) -> Unit {
   let sub = self.membership.effective_sub()
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -118,10 +124,18 @@ fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock
     k(Err(no_key))
     return
   }
+  let seq = match begin_seq {
+    Some(s) => s
+    None => self.pair_claim_begin_seq()
+  }
+  if self.pair.begin_seq != seq || !still() {
+    k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+    return
+  }
   let base = self.device_id
   let epoch = self.account_epoch
   if base.length() > 0 {
-    self.personal_begin_as_k(host, pair_host, sub, epoch, base, elsewhere, k, still)
+    self.personal_begin_as_k(host, pair_host, sub, epoch, base, elsewhere, k, seq, still)
     return
   }
   // A cold start obtains its base identity from the pairing endpoint, as personalBegin does through mesh().
@@ -131,12 +145,12 @@ fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock
         k(Err(signed_out_error(self.lang)))
         return
       }
-      if !still() {
+      if self.pair.begin_seq != seq || !still() {
         k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
         return
       }
       match r {
-        Ok(id) if id.length() > 0 => self.personal_begin_as_k(host, pair_host, sub, epoch, id, elsewhere, k, still)
+        Ok(id) if id.length() > 0 => self.personal_begin_as_k(host, pair_host, sub, epoch, id, elsewhere, k, seq, still)
         _ => k(Err(no_key))
       }
     })
@@ -153,44 +167,47 @@ fn ClientCore::personal_begin_as_k(
   base : String,
   elsewhere : Option[Array[lock::PersonDevice]],
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  seq : Int64,
   still : () -> Bool,
 ) -> Unit {
   // (this device's key on the lock, made where none is kept, nobody asked: `makeKey`)
   self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
+    match made {
+      Ok((_, Some(handle))) => (host.release)(handle)
+      _ => ()
+    }
+    if self.account_epoch != epoch || self.membership.effective_sub() != sub {
+      k(Err(signed_out_error(self.lang)))
+      return
+    }
+    if self.pair.begin_seq != seq || !still() {
+      k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+      return
+    }
     let key = match made {
-      Ok((id, h)) => {
-        match h {
-          Some(handle) => (host.release)(handle)
-          None => ()
-        }
-        id
-      }
+      Ok((id, _)) => id
       Err(e) => {
         k(Err(self.personal_key_refused(e)))
         return
       }
     }
-    if self.account_epoch != epoch {
-      k(Err(signed_out_error(self.lang)))
-      return
-    }
     // (the key it signs the workspaces' locks with, made now: a device on the person's lock puts it in those where
     // they bound it)
     self.lock_signer_made_k(fn(sr : Result[String, protocol::CoreError]) -> Unit {
+      if self.account_epoch != epoch || self.membership.effective_sub() != sub {
+        k(Err(signed_out_error(self.lang)))
+        return
+      }
+      if self.pair.begin_seq != seq || !still() {
+        k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+        return
+      }
       let signer = match sr {
         Ok(s) => s
         Err(e) => {
           k(Err(lock_err("lock_key", i18n::tr(self.lang, "core-misc.lock.keyNotKept", [("error", e.message)]))))
           return
         }
-      }
-      if self.account_epoch != epoch {
-        k(Err(signed_out_error(self.lang)))
-        return
-      }
-      if !still() {
-        k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
-        return
       }
       let person = lock::person_ws(sub)
       let several = elsewhere.is_none() && self.personal_approvers_unverified()
@@ -224,6 +241,7 @@ fn ClientCore::personal_begin_as_k(
       approvers.set(person, ids)
       let y = PairTry::{
         run: self.pair.runs,
+        begin_seq: seq,
         epoch: self.account_epoch,
         sub: sub,
         base: base,
@@ -309,13 +327,12 @@ fn ClientCore::personal_begin_as_k(
       }
       // (an app's box key made silently where none is, its certificates signed; none made says none)
       if self.vault_able() {
-        let serial = self.pair.attempt_serial
         self.vault_pair_box_certs_k(base, [sub], [], fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
           match b {
             Ok(x) => y.boxed = Some(x)
             Err(_) => ()
           }
-          if self.pair_preparation_current(y, self.pair.attempt_serial == serial) {
+          if self.pair_preparation_current(y, self.pair.begin_seq == seq) {
             go()
           } else {
             k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))

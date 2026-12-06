@@ -171,6 +171,7 @@ test "B6e-2a R2 drive: a silent directory write times out after one POST" {
       },
     }
     let streams = StationStreams::{
+      bulk_lanes: fn() -> Int { 1 },
       duplex_k: None, screen_k: None,
       read_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, done : (effect::Exit[Unit]) -> Unit) -> Unit {
         if give_head {
@@ -296,6 +297,7 @@ test "B6e-2a R2 drive: the bounded JSON reply preserves station headers" {
   let rt = effect::Runtime::new()
   let headers = [("content-type", "application/json"), ("etag", "\"folder-version\"")]
   let station = StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     duplex_k: None, screen_k: None,
     read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, done : (effect::Exit[Unit]) -> Unit) -> Unit {
       head(200, headers)

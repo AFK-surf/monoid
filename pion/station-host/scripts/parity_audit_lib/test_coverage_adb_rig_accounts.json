@@ -1,12 +1,12 @@
 {
   "track": "Test-Matrix-H",
-  "scope": "station/test/adb*.test.ts (11) + station/test/rig*.test.ts (10) + station/test/accounts*.test.ts (9)",
-  "total": 30,
+  "scope": "station/test/adb*.test.ts (11) + station/test/rig*.test.ts (10) + station/test/accounts*.test.ts (10)",
+  "total": 31,
   "summary": {
     "deferred_gap": 2,
     "deferred_parity4": 3,
-    "partial": 24,
-    "ported_new": 1
+    "partial": 23,
+    "ported_new": 3
   },
   "entries": [
     {
@@ -70,13 +70,21 @@
         {
           "file": "pion/station-host/host_devices/src/devices_test.pion",
           "test": "1. sqlite grant read error strictly fails closed and never falls back to empty list"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/adb_door_parity_test.pion",
+          "test": "parity(adb-door): gate_check admits session agent, job, station adb; refuses other chat, unknown, unreadable, missing/revoked; enforces workspace dir"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/adb_door_parity_test.pion",
+          "test": "parity(adb-door): adb_failure_frame formats ADB FAIL with 4-hex byte length"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live loopback door proxy half-close forwarding, shared-runtime PID gating, and ADB wire refusal message formatting"
+        "Live loopback openDoor proxy half-close forwarding, real child process CWD admission, and gone-server FAIL frame in unit tests (partially covered by host_devices/tests/integration)"
       ],
-      "notes": "SQLite fail-closed grant lookup, jobs(session_key, pgid) 4-tuple gating, and cross-ws phone_port_owner covered; live door half-close stream test remains partial."
+      "notes": "SQLite fail-closed grant lookup, gate_check (runner/job/station adb admission, other-chat/unknown/unreadable/expired refusal, workspace directory boundary), adb_failure_frame wire formatting, and cross-ws phone_port_owner covered; live loopback door proxy unit tests remain partial."
     },
     {
       "ts_file": "station/test/adb-grant-title-bounded.test.ts",
@@ -89,13 +97,17 @@
         {
           "file": "pion/station-host/host_devices/src/devices_test.pion",
           "test": "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitle + P2-3/P2-4"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/adb_grant_title_parity_test.pion",
+          "test": "parity(adb-grant-title): unnamed surface chat uses first words only when it is latest, and missing original chat falls back to latest or None"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Unnamed surface chat using first words only when it is the latest thread, and bounded SQL query-count assertions"
+        "Skipping latest_session_thread_row lookup when the request's own chat already has a known title (bounded SQL query-count assertions)"
       ],
-      "notes": "grant_chat_title fallback across missing original chats and shown chatTitle covered in host_devices/src/devices_test.pion."
+      "notes": "grant_chat_title across both surfaces, missing original chat fallback, and unnamed surface chat using first words only when latest covered in devices_test.pion and adb_grant_title_parity_test.pion."
     },
     {
       "ts_file": "station/test/adb-grants-bounded.test.ts",
@@ -309,22 +321,30 @@
     },
     {
       "ts_file": "station/test/rig-moved.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
-          "file": "pion/station-host/host_mesh/src/rig_store_test.pion",
-          "test": "rig_store: build_roster_json projects rigs, persist_rig_pending_lock_in_store uses lock-pending.json, persist_rig_full_pending_in_store writes and rolls back"
+          "file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion",
+          "test": "parity(rig-moved): waiting rig answers rig.added/rig.proof and lock sync methods only; whole station refuses rig.proof"
         },
         {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "R17 P1-1: dual-key workspace add + personal pin survives grant() person-state purge"
+          "file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion",
+          "test": "parity(rig-moved): station gives vouched rig all bodies and unvouched rig none"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion",
+          "test": "parity(rig-moved): turned off workspace denies bodies and person-sync to unvouched and vouched rigs (turned off reads none)"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion",
+          "test": "parity(rig-moved): rig brought level by station syncs logs and bodies, clears waiting, and installs state in force"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Full moved-workspace rig statement verification and re-enrollment E2E"
+      "bugs_fixed": [
+        "pion/station-host/host_mesh/src/peer_person_sync.pion: bodies_given and sync_persons_look (moved branch) now filter rigs via rig_vouched_in_ws / vouched_rigs_in_ws (RigAdds::holds against store.locked, never rigs_of), preventing unvouched control-plane-named rigs from receiving lock bodies or person logs when a moved workspace lock is turned off."
       ],
-      "notes": "Rig pending-lock persistence and dual-key workspace add + personal pin covered in host_mesh and station_rig."
+      "missing_assertions": [],
+      "notes": "All 4 rig-moved.test.ts cases ported in rig_moved_parity_test.pion (Node's case 3 mocks rigVouched=() => true to test givenTo's contract, while Pion verifies actual production adds.holds with real signatures where turned-off workspaces return false for both unvouched and vouched rigs, plus person-sync job gating regression)."
     },
     {
       "ts_file": "station/test/rig-requests.test.ts",
@@ -374,26 +394,28 @@
     },
     {
       "ts_file": "station/test/rig-vouch-pin.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "RigAdds: security mode vouching against workspace lock and bound personal lock"
+          "file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion",
+          "test": "parity(rig-vouch-pin): checked by its person on their own lock names workspace lock, asks plane once, and pins it (FB-45)"
         },
         {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "R17 P1-1: dual-key workspace add + personal pin survives grant() person-state purge"
+          "file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion",
+          "test": "parity(rig-vouch-pin): workspace-lock add pins only with valid person-lock pin; forged pins refused and plane lock ignored (FB-45)"
         },
         {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "4. P0 real Node personFold chain (person:sub, device, device.remove), monotonicity, & Rig idle lastUsedAt"
+          "file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion",
+          "test": "parity(rig-vouch-pin): moved workspace lock named by genesis pins moved chain and waits for state (FB-45)"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion",
+          "test": "parity(rig-vouch-pin): already pinned or named lock is never replaced, and add without lock names nothing (FB-45)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Moved-workspace vouch pinning refusal when an existing lock is already pinned or named by an earlier statement"
-      ],
-      "notes": "Security-mode vouching against workspace & personal locks and personFold chain verification covered in station_rig and host_devices."
+      "missing_assertions": [],
+      "notes": "All 4 rig-vouch-pin.test.ts cases (FB-45: person-lock vouching, workspace-lock add requiring valid person-lock pin with forged/wrong-rig/wrong-person refusal, moved-workspace genesis pinning + waiting, and non-replacement of pinned/named/lock-less adds) ported 1:1 in rig_vouch_pin_parity_test.pion."
     },
     {
       "ts_file": "station/test/rigs-ask-again.test.ts",
@@ -431,13 +453,17 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_test.pion",
           "test": "a check or probe the pool refused takes nothing from the one taken before it, nor starts a wait"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion",
+          "test": "accounts-check parity: vertex_account_project, decision-only jev endpoints, and azure-openai endpoint requirement"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live HTTP mock provider checkProfile tests for google-vertex service-account JSON, Command Code chat-completions check, OpenRouter /key check, and decision-only zero-HTTP check"
+        "Live HTTP mock provider checkProfile tests for google-vertex service-account JSON, Command Code chat-completions check, OpenRouter /key check, decision-only zero-HTTP check, opencode-go/anthropic-api/custom checks, and CLI subscription status checks"
       ],
-      "notes": "Runtime/provider check parsers and stale-ticket/pool-refusal guards covered in host_sessions; full mock-HTTP provider check suite remains partial."
+      "notes": "Runtime/provider check parsers, stale-ticket/pool-refusal guards, google-vertex service-account validation, decision-only jev endpoints, and azure-openai endpoint validation covered across host_sessions and station_drivers."
     },
     {
       "ts_file": "station/test/accounts-config.test.ts",
@@ -454,13 +480,17 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_test.pion",
           "test": "a profile whose every model is disabled serves no connect bound to none; one with a model left still does"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion",
+          "test": "accounts-config parity: provider runtime matrix, access_env, codex_overrides, gateways, and opencode-go"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full 15-case accounts-config.test.ts migration & validation suite (maxConcurrentTurns stripping, cloudflare access passthrough, pre-providers config load, key vs subscription runtime matrix)"
+        "Full checkConfig validation refusal messages, maxConcurrentTurns stripping, cloudflare access passthrough, and pre-providers config load"
       ],
-      "notes": "Served Portato profile rules, single-snapshot config reading, and disabled-model connect gating covered; full config migration suite remains partial."
+      "notes": "Served Portato profile rules, single-snapshot config reading, disabled-model connect gating, and provider runtime/env/gateway/opencode-go matrix covered across station_drivers and host_sessions."
     },
     {
       "ts_file": "station/test/accounts-console.test.ts",
@@ -624,14 +654,17 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
           "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
+          "test": "await_refill_after_failure: enforces 60s floor with exponential backoff on 0ms/past refillsAt and resets on recovery"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "0-ms refill spin-loop regression on session-capped/disabled/tools-out candidates and stale refill timestamps",
-        "end-to-end Hub + sessions_actors anti-spin backoff floor when refillsAt returns <= now"
+        "0-ms refill spin-loop regression on session-capped/disabled/tools-out candidates in Accounts.refillsAt / toolsOutOf"
       ],
-      "notes": "Core account failover, cooldowns, and session-cap selection are covered in station_drivers_test.pion; dedicated 0-ms refill spin-loop and stale-timestamp regression assertions remain to be ported."
+      "notes": "Core account failover, cooldowns, session-cap selection, and sessions_actors 60s->120s anti-spin refill backoff floor are covered across station_drivers_test.pion and actor_run_test.pion; Accounts.refillsAt / toolsOutOf candidate filtering remains partial."
     }
   ]
 }

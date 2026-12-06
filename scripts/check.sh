@@ -192,7 +192,10 @@ report() {
       [ $((w % 600)) != 0 ] || running
     done
     read -r rc took < "$tmp/step.$i.done"
-    if [ "$rc" = 0 ]; then echo "· $name … ok (${took} s)"; else
+    if [ "$rc" = 0 ]; then
+      echo "· $name … ok (${took} s)"
+      grep '^\[timing\] ' "$tmp/step.$i.log" | sed 's/^/  /' || true
+    else
       echo "· $name … FAILED (${took} s)"
       # (what a test file said of itself as it ended, before its summary: a process it left running, its station
       # ending; a file that failed whole says nothing more in the summary's last lines)

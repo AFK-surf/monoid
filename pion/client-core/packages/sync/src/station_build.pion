@@ -191,6 +191,7 @@ pub fn StationEventStream::with_build(self : StationEventStream, own : BuildSaid
 /// head said so, no piece of its body handed on, the read let go of at once).
 pub fn StationStreams::with_build(self : StationStreams, own : BuildSaid) -> StationStreams {
   StationStreams::{
+    bulk_lanes: self.bulk_lanes,
     read_k: fn(
       method_name : String,
       path : String,

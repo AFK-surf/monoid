@@ -138,3 +138,76 @@ fn last_known_in_tx(t : sql_db::Db, thread_id : Int64) -> Result[Int64, sql_db::
   }
   Ok(max_n.unwrap_or(0.to_int64()))
 }
+
+fn ws_sessions_page_sql(
+  cols : String,
+  extra_where : String,
+  include_home_null : Bool,
+  include_handed : Bool,
+) -> String {
+  let branch = fn(ws_expr : String) -> String {
+    "SELECT * FROM (SELECT " +
+    cols +
+    " FROM sessions WHERE COALESCE(ws, '') = " +
+    ws_expr +
+    " AND key > ?1 AND archived_at IS NULL" +
+    extra_where +
+    " ORDER BY key LIMIT ?2)"
+  }
+  let parts : Array[String] = []
+  if include_home_null {
+    parts.push(branch("''"))
+  }
+  parts.push(branch("?3"))
+  if include_handed {
+    parts.push(branch("?4"))
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<parts.length() {
+    if i > 0 {
+      sb.write_string(" UNION ALL ")
+    }
+    sb.write_string(parts[i])
+  }
+  sb.to_string()
+}
+
+/// Bounded page of live (`archived_at IS NULL`, not in `handed_over`) sessions in workspace `ws`
+/// via `sessions_of_ws` (`COALESCE(ws, ''), key`). Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
+pub fn live_sessions_page_of_ws(
+  db : sql_db::Db,
+  home : String,
+  ws : String,
+  after : String,
+  limit : Int,
+  include_workspace : Bool = false,
+) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let cols = if include_workspace { "key, workspace" } else { "key" }
+  let extra = " AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = sessions.key)"
+  let home_too = ws == home && ws.length() > 0
+  let sql = if home_too {
+    "SELECT " + cols + " FROM (" + ws_sessions_page_sql(cols, extra, true, false) + ") u ORDER BY u.key LIMIT ?2"
+  } else {
+    "SELECT " + cols + " FROM sessions WHERE COALESCE(ws, '') = ?3 AND key > ?1 AND archived_at IS NULL" + extra + " ORDER BY key LIMIT ?2"
+  }
+  db.all(sql, [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws)])
+}
+
+/// Bounded page of non-archived sessions (live + `handed:<ws>`) in workspace `ws` joined with `handed_over`,
+/// via `sessions_of_ws` (`store.ts` `sessionPageOfWs`). Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
+pub fn chat_sessions_page_of_ws(
+  db : sql_db::Db,
+  home : String,
+  ws : String,
+  after : String,
+  limit : Int,
+) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let home_too = ws == home && ws.length() > 0
+  let handed_ws = "handed:" + ws
+  let inner = ws_sessions_page_sql("key, title, ws, profile", "", home_too, true)
+  let sql = "SELECT u.key, u.title, u.ws, u.profile, h.station FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
+  db.all(
+    sql,
+    [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws), base_codec::json_str(handed_ws)],
+  )
+}

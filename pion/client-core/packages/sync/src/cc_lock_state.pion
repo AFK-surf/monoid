@@ -123,6 +123,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   cloud_only : Bool = false,
   drop_safe : Bool = false,
   kept : Option[MovedKept] = None,
+  clear_pending : Bool = false,
 ) -> Result[Unit, String] {
   let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
@@ -138,7 +139,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   } else {
     raw0
   }
-  let wrote = if drop_safe || kept.is_some() {
+  let wrote = if drop_safe || kept.is_some() || clear_pending {
     sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       match b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lock"), base_codec::json_str(raw)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -167,6 +168,12 @@ fn ClientCore::persist_lock_state_for_workspace(
           }
         }
         None => ()
+      }
+      if clear_pending {
+        match b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockPending")]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
       }
       if !drop_safe {
         return sql::SqlResult::Ok(())

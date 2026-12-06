@@ -124,7 +124,8 @@ fn LwCloud::new(rt : effect::Runtime) -> LwCloud {
 }
 
 fn LwCloud::wire(self : LwCloud, core : ClientCore) -> Unit {
-  core.set_cloud_lock_exec(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], may : () -> Bool, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_lock_exec_with_dispatch(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], may : () -> Bool, on_dispatch : () -> Unit, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    on_dispatch()
     self.may.push(may)
     self.asked.push((sub, m, p, match b { Some(j) => base_codec::json_stringify(j); None => "" }))
     self.held.push(k)

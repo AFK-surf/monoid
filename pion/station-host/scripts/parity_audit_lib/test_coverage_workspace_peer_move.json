@@ -4,8 +4,8 @@
   "total": 25,
   "summary": {
     "deferred_gap": 0,
-    "partial": 22,
-    "ported_new": 3
+    "partial": 19,
+    "ported_new": 6
   },
   "entries": [
     {
@@ -172,18 +172,40 @@
     },
     {
       "ts_file": "station/test/workspace-up-jobs-index.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/builders_index/src/builders_index_test.pion",
           "test": "workspace_old_rowids builds exact first and next queries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_up_jobs_index_parity_test.pion",
+          "test": "workspace-up-jobs-index parity: triggers follow session and job replacements under recursive_triggers OFF and ON"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_up_jobs_index_parity_test.pion",
+          "test": "workspace-up-jobs-index parity: replacing a session by rowid, _rowid_, and oid keeps both jobs visibility"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_up_jobs_index_parity_test.pion",
+          "test": "workspace-up-jobs-index parity: bounded batches while jobs move between cursor ranges and 64-bit rowids/types"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_up_jobs_index_parity_test.pion",
+          "test": "workspace-up-jobs-index parity: concurrent new jobs and services do not keep copy from finishing"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_up_jobs_index_parity_test.pion",
+          "test": "workspace-up-jobs-index parity: old-job rowid, same-port, and prepared workspace lookup seek in O(1) VM steps across 40/400/4000"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_up_jobs_index_parity_test.pion",
+          "test": "workspace-up-jobs-index parity: backfill survives another connection changing jobs and replacing sessions between batches"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Dedicated workspace-up-jobs-index.test.ts recursive_triggers ON/OFF session replacement sync and 64-bit rowid batch copy matrix"
-      ],
-      "notes": "station_store::install_workspace_up_jobs is installed and wired into read_indexes and ReadIndexBuilder; builders_index implements workspace_up_jobs_step and tests workspace_old_rowids SQL."
+      "missing_assertions": [],
+      "notes": "100% of workspace-up-jobs-index.test.ts assertions ported and green on production station_store::install_workspace_up_jobs, builders_index::workspace_up_jobs_step, and openJobs: recursive_triggers OFF/ON replacements & rollback, rowid/_rowid_/oid replacement, bounded batches under mid-copy mutations, NUL/invalid-UTF-8 identities, 64-bit rowids & cursor port types, concurrent new jobs/services convergence, O(1) VM-step seek across 40/400/4000 rows, and 3-connection handover survival."
     },
     {
       "ts_file": "station/test/workspace-up-jobs-reader.test.ts",
@@ -247,13 +269,21 @@
         {
           "file": "pion/station-host/host_mesh/src/peer_stream_test.pion",
           "test": "in-flight streams abort immediately on handover drop (SpoolGate) and peer revocation with zero file, fd, or budget leak"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_stream_test.pion",
+          "test": "receiver early rejection skips EOF drain and sender full-duplex receives exact structured error without sending full file"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_stream_test.pion",
+          "test": "peer-bytes-source parity: truncated source file mid-stream fails with source error instead of no answer and cleans up"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Mid-stream handler disk-full error propagation while inbound bytes are still streaming, and source-side abort cleanup"
+        "host_upkeep::send_files unheld-pass skip of truncated/rewritten/deleted files and held-pass resend (send_files requires World, unavailable in pionc test)"
       ],
-      "notes": "v2 bytes framing and peer_stream SpoolGate/revocation abort covered; mid-stream handler-failure propagation remains partial."
+      "notes": "v2 bytes framing, SpoolGate/revocation abort, full-duplex early handler disk-full error propagation without EOF drain, and mid-stream truncated source-file error propagation & cleanup verified in host_mesh/src/peer_stream_test.pion; send_files unheld/held pass remains partial due to World parameter."
     },
     {
       "ts_file": "station/test/peer-file-names.test.ts",
@@ -352,13 +382,21 @@
         {
           "file": "pion/station-host/host_mesh/src/presence_tools_test.pion",
           "test": "ways_sync: ways_fingerprint and answer_ways roundtrip"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/ways_relays_test.pion",
+          "test": "ways: a relay turned off is neither kept nor dialed, and the relays kept follow the change"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/ways_relays_test.pion",
+          "test": "peer-relays parity: multi-workspace dial_addr applies per-workspace disabled relays and bind_relays keeps union of active relays"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Per-station disabled-relay policy applied before dial, multi-workspace disabled-relay union, live ways-change re-enforcement without closing healthy connections, and legacy-endpoint fallback close"
+        "Endpoint-level iroh.set_disabled_relays live policy update across open connections without closing healthy connections, and legacy-endpoint fallback close (production gap: host_mesh/src/ways_relays.pion passes per-dial disabledRelays in stationAddr)"
       ],
-      "notes": "Relay token distribution and ways_fingerprint roundtrip covered; disabled-relay pre-dial enforcement & multi-workspace union remain partial."
+      "notes": "Relay token distribution, ways_fingerprint roundtrip, single- and multi-workspace dial_addr disabledRelays & bind_relays union verified in host_mesh/src/ways_relays_test.pion; endpoint-level set_disabled_relays live policy remains a production gap."
     },
     {
       "ts_file": "station/test/peer-streams.test.ts",
@@ -433,18 +471,20 @@
     },
     {
       "ts_file": "station/test/move-db.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/move_reads_parity_test.pion",
           "test": "move-db parity: station_store::Store reads back sessions, threads, thread_sessions, and entries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/move_reads_parity_test.pion",
+          "test": "move-db parity: ember to chat normalization, idempotent duplicate ts, and file-backed reopen roundtrip"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "openMoveDb legacy 'ember' -> 'chat' surface/connect normalization and duplicate-ts idempotent insertMessage helper"
-      ],
-      "notes": "Verified station_store::Store reads back sessions, threads, thread_sessions, and entries matching move-db.test.ts schema."
+      "missing_assertions": [],
+      "notes": "100% of move-db.test.ts assertions ported and green on production station_store::Store: legacy 'ember' -> 'chat' normalization across insert_session/ensure_thread/join_thread, idempotent thread reopen and duplicate-ts insert_message returning (1, false), and file-backed Store::open close/reopen roundtrip."
     },
     {
       "ts_file": "station/test/move-kept.test.ts",
@@ -476,13 +516,17 @@
         {
           "file": "pion/station-host/host_sessions/src/move_test.pion",
           "test": "a whole move takes only the workspace's chats in sight here"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_parity_test.pion",
+          "test": "move-plan-bounded parity: worktree_remote discovers linked git worktree origin URL and rejects invalid worktrees"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full 29-line golden plan dump across all 7 modules, 300/2384-chat paged statement & row bounds (<=16 stmts/page), main-thread yield between pages, and git worktree discovery"
+        "Full 29-line golden plan dump across all 7 modules, 300/2384-chat paged statement & row bounds (<=16 stmts/page), and main-thread yield between pages (production gap: host_upkeep/src/move_plan.pion:111-160 chat_items materializes all chats in a while loop across all workspaces before move_page slices)"
       ],
-      "notes": "Move page cursor counts and workspace chat filtering covered; 300/2384-chat bounded statement/FS-call assertions remain partial."
+      "notes": "Move page cursor counts, workspace chat filtering, and linked git worktree origin discovery (worktree_remote) covered; bounded <=16 stmts/page paging remains a real production gap in host_upkeep/src/move_plan.pion."
     },
     {
       "ts_file": "station/test/move-reads-bounded.test.ts",
@@ -491,15 +535,23 @@
         {
           "file": "pion/station-host/host_sessions/src/move_reads_parity_test.pion",
           "test": "move-reads-bounded parity: chat_page limit<=2 across seeded tables and strict EXPLAIN QUERY PLAN on production SQL"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/move_test.pion",
+          "test": "GET /moved pages every chat shown there and none gone but not shown"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/move_test.pion",
+          "test": "GET /moved finds the first visible chat after 500 rows of another workspace"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_upkeep/src/move_lend.pion: move_uses_answer now executes production constant station_store::LIVE_ON_PROFILE_SQL directly instead of an inline duplicate SQL string"
       ],
       "missing_assertions": [
-        "sessionsOfWs home (NULL + home + handed:home) merged-key pagination across page boundaries, sessionsOfConnect/handedChats EXPLAIN QUERY PLAN, and per-query SQLite proxy watch"
+        "sessionsOfWs home (NULL + home + handed:home) merged-key pagination across page boundaries, sessionsOfConnect indexed lookup, and indexed ws seek for handedChats (production gap: station_store lacks sessionsOfWs/sessionsOfConnect and host_sessions/src/move_tool_plan.pion:607 moved_rows filters COALESCE(h.ws,?2)=?1 over handed_over PK)"
       ],
-      "notes": "Verified chat_page limit<=2 across 14 tables (including seeded deferred_files, entry_proposals, proposal_outcomes), BorrowedProfileTracker::dirty_keys observable behavior, and per-line exact EXPLAIN QUERY PLAN on 4 station_store SQL constants (2 of 4 — LIVE_ON_PROFILE_SQL in host_upkeep/src/move_lend.pion and LIVE_WITNESSES_ON_PROFILES_SQL — have production call sites; LIVE_PROFILE_OF_SESSION_SQL and IN_USE_SESSION_PATHS_SQL are verified on the constants pending host wiring)."
+      "notes": "Verified chat_page limit<=2 across 14 tables with per-query db.set_query_observer zero-store-table-SCAN EXPLAIN QUERY PLAN, GET /moved 500-row workspace skipping & complete flag, BorrowedProfileTracker::dirty_keys, and exact EXPLAIN QUERY PLAN on 4 station_store SQL constants."
     },
     {
       "ts_file": "station/test/move-scheduler.test.ts",
@@ -559,13 +611,17 @@
         {
           "file": "pion/station-host/host_upkeep/src/move_parity_test.pion",
           "test": "move-sizes parity: move_sizes_answer rejects empty fromData and >MOVE_SIZES_BATCH places, and measures real rooms"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_parity_test.pion",
+          "test": "move-sizes parity: carry_sizes caps walk at most files and reports complete=false with partial bytes"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Incremental stamp-based Sizes caching across 30/3000 chats & restarts, mid-turn sizing suppression, HEADROOM 1 GiB refusal vs FLOOR_MIN reminder, and legacy peer without move.sizes fallback"
+        "Incremental stamp-based Sizes caching across 30/3000 chats & restarts, mid-turn sizing suppression, HEADROOM 1 GiB whole-move refusal vs FLOOR_MIN reminder (roomWords/belowFloor), and legacy peer without move.sizes fallback (production gap: pion/station-main/packages/station_replica/src/move_kept.pion:122 Sizes ledger is unimplemented)"
       ],
-      "notes": "move_sizes_answer batch cap, empty fromData refusal, and real room byte sizing verified in host_upkeep."
+      "notes": "move_sizes_answer batch cap, empty fromData refusal, real room byte sizing, and carry_sizes most-file cap (complete=false, partial bytes) verified in host_upkeep; Sizes incremental cache & FLOOR_MIN reminder remain production gaps."
     },
     {
       "ts_file": "station/test/move-tool-bounded.test.ts",

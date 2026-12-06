@@ -211,6 +211,44 @@ fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_code
     }
   }
   let out = fs.copy()
+  let available = base_codec::json_get(v, "available") is Some(base_codec::Json::Bool(true))
+  let owner = base_codec::json_get(v, "owner") is Some(base_codec::Json::Bool(true))
+  let signs = base_codec::json_get(v, "signs") is Some(base_codec::Json::Bool(true))
+  if available && owner && !locked {
+    let dismissed = match store::get_device_prefs(self.db) {
+      sql::SqlResult::Ok(p) => match base_codec::json_get(p, "lockNotice") {
+        Some(ln) => base_codec::json_get(ln, ws_now) is Some(base_codec::Json::Bool(true))
+        None => false
+      }
+      _ => false
+    }
+    if !dismissed {
+      base_codec::json_obj_set(out, "notice", base_codec::json_bool(true))
+    }
+  }
+  if locked && owner && signs {
+    match effective {
+      Some(ef) => if ef.moved && ef.on == "on" {
+        let root_sub = match ef.moved_root {
+          Some(r) => match self.moved_logs_of(ws_now, false) {
+            Ok(logs) => match statement_root_of(r, logs) {
+              Some(sr) => Some(sr.sub)
+              None => ef.root_sub
+            }
+            Err(_) => ef.root_sub
+          }
+          None => ef.root_sub
+        }
+        if root_sub == Some(sub) {
+          match legacy_lock_origin(ef.state.origins) {
+            Some(lo) => out.push(("legacyOrigin", base_codec::json_str(lo)))
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
   if locked && devices >= 2 && has_monoid && has_stillfail {
     out.push(("mixedBrands", base_codec::json_bool(true)))
   }

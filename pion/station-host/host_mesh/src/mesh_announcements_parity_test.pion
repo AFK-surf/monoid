@@ -1,0 +1,171 @@
+// Incremental parity tests for `station/test/mesh-announcements.test.ts`:
+// 1. Canonical workspace scope equivalence (`app.monoid.build` == `app.still.fail`, trailing slashes, negative controls).
+// 2. Global bootstrap relay validation, off-filtering, duplicate/conflict rejection, and separation from workspace announcements.
+// 3. Paged directory exchange (`meshScopes.exchange`): summary, bounded `want` page, >16 refusal, unknown node refusal, removed scope refusal.
+
+import "base_codec"
+import "station_common"
+
+test "parity(mesh-announcements): app.monoid.build and app.still.fail share canonical workspace scope" {
+  let ws = "01M3HNG540559HJG7H4RCWW0TE"
+  let still = workspace_scope("https://app.still.fail", ws)
+  debug_assert(is_mesh_key(still), "workspace scope is 64-hex")
+  debug_assert(workspace_scope("https://app.monoid.build", ws) == still, "monoid.build matches still.fail")
+  debug_assert(workspace_scope("https://app.monoid.build/", ws) == still, "trailing slash normalized")
+  debug_assert(workspace_scope("https://app.still.fail//", ws) == still, "double trailing slash normalized")
+  debug_assert(workspace_scope("https://example.test", ws) != still, "different origin produces different scope")
+  debug_assert(workspace_scope("https://app.monoid.build", "other") != still, "different workspace produces different scope")
+}
+
+test "parity(mesh-announcements): global bootstrap records validate, filter, reject conflicts, and stay out of announcements" {
+  let g_node = mpe_hex_rep("cd")
+  let g_rec = base_codec::json_obj([
+    ("node", base_codec::json_str(g_node)),
+    ("name", base_codec::json_str("global")),
+    ("generation", base_codec::json_int64(2L)),
+    ("revision", base_codec::json_int64(3L)),
+    ("address", base_codec::json_obj([
+      ("id", base_codec::json_str(g_node)),
+      ("addrs", base_codec::json_arr([base_codec::json_obj([("Ip", base_codec::json_str("127.0.0.1:4567"))])])),
+    ])),
+  ])
+  // Valid single global relay
+  match global_relays(base_codec::json_arr([g_rec]), []) {
+    Ok(Arr(xs)) => debug_assert(xs.length() == 1, "1 global relay accepted")
+    _ => panic("valid global relay rejected")
+  }
+  // Null -> empty
+  match global_relays(base_codec::json_null(), []) {
+    Ok(Arr(xs)) => debug_assert(xs.length() == 0, "null -> empty")
+    _ => panic("null global relays failed")
+  }
+  // `off: ["ours"]` and `off: ["mesh:<node>"]` filter out global relays
+  match global_relays(base_codec::json_arr([g_rec]), ["ours"]) {
+    Ok(Arr(xs)) => debug_assert(xs.length() == 0, "off=ours disables global relays")
+    _ => panic("off=ours failed")
+  }
+  match global_relays(base_codec::json_arr([g_rec]), ["mesh:" + g_node]) {
+    Ok(Arr(xs)) => debug_assert(xs.length() == 0, "off=mesh:<node> disables that relay")
+    _ => panic("off=mesh:<node> failed")
+  }
+  // Duplicate global relay node rejected
+  debug_assert(global_relays(base_codec::json_arr([g_rec, g_rec]), []).is_err(), "duplicate global relay rejected")
+  // Mismatched address.id rejected
+  let bad_addr = base_codec::json_obj([
+    ("node", base_codec::json_str(g_node)),
+    ("address", base_codec::json_obj([("id", base_codec::json_str(mpe_hex_rep("ef")))])),
+  ])
+  debug_assert(global_relays(base_codec::json_arr([bad_addr]), []).is_err(), "mismatched address.id rejected")
+
+  // Conflicting global relay matching station's own node rejected by apply_rosters,
+  // and valid global relay does not enter workspace announcements.
+  let a = md_station(51, "global-sep")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let make_rosters = fn(globals : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj([
+      ("station", base_codec::json_str(a.dir.id)), ("current", base_codec::json_bool(true)),
+      ("scopes", base_codec::json_arr([base_codec::json_obj([
+        ("workspace", base_codec::json_str(MD_WS)), ("scope", base_codec::json_str(sid)),
+        ("nodes", base_codec::json_arr([base_codec::json_str(a.dir.id)])),
+        ("relayUrls", base_codec::json_arr([])), ("off", base_codec::json_arr([])),
+        ("globals", globals),
+        ("endpoint", base_codec::json_obj([("id", base_codec::json_str(a.dir.id))])),
+      ])])),
+    ])
+  }
+  let conflict_rec = base_codec::json_obj([
+    ("node", base_codec::json_str(a.dir.id)),
+    ("address", base_codec::json_obj([("id", base_codec::json_str(a.dir.id))])),
+  ])
+  a.dir.last_rosters = make_rosters(base_codec::json_arr([conflict_rec]))
+  match a.dir.apply_rosters() {
+    Err(e) => debug_assert(e.contains("conflicting"), "conflicting global relay rejected: " + e)
+    Ok(_) => panic("conflicting global relay must be rejected")
+  }
+  a.dir.last_rosters = make_rosters(base_codec::json_arr([g_rec]))
+  debug_assert(a.dir.apply_rosters().is_ok(), "non-conflicting global relay applied")
+  a.dir.publish(sid, md_descriptor(a.seed, sid, 1L))
+  let recs = a.dir.records(sid)
+  debug_assert(recs.length() == 1 && recs[0].node() == a.dir.id, "global relay does not enter workspace announcements")
+  a.dir.db.close()
+  mep_cleanup_md_db("global-sep")
+}
+
+test "parity(mesh-announcements): paged meshScopes.exchange enforces want<=16, membership, and scope removal" {
+  let a = md_station(52, "paged-a")
+  let peer_id = md_id(md_seed(53))
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  a.dir.last_rosters = md_rosters([a.dir.id, peer_id])
+  debug_assert(a.dir.apply_rosters().is_ok(), "rosters applied")
+  a.dir.publish(sid, md_descriptor(a.seed, sid, 1L))
+
+  let ask_exchange = fn(req_body : base_codec::Json) -> Result[base_codec::Json, String] {
+    a.dir.serve(PeerRequest::local(MD_WS, peer_id, base_codec::json_stringify(req_body), a.plane), 1000L)
+    match md_answered(a.plane) {
+      Ok(ans) => match base_codec::json_parse(ans.result) {
+        Ok(v) => Ok(v)
+        Err(e) => Err("parse answer: " + e)
+      }
+      Err(e) => Err(e)
+    }
+  }
+
+  // 1) Summary request (no want) -> returns versions map and empty records.
+  match ask_exchange(base_codec::json_obj([("method", base_codec::json_str("meshScopes.exchange"))])) {
+    Ok(ans) => {
+      let recs = match base_codec::json_get(ans, "records") { Some(Arr(xs)) => xs; _ => panic("records") }
+      let ver = match base_codec::json_get(base_codec::json_get(ans, "versions").unwrap_or(base_codec::json_null()), a.dir.id) { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+      debug_assert(recs.length() == 0 && ver == 1L, "summary returns version=1 and empty records")
+    }
+    Err(e) => panic("summary failed: " + e)
+  }
+
+  // 2) Paged want=[a.dir.id] -> returns 1 signed record.
+  match ask_exchange(base_codec::json_obj([
+    ("method", base_codec::json_str("meshScopes.exchange")),
+    ("want", base_codec::json_arr([base_codec::json_str(a.dir.id)])),
+  ])) {
+    Ok(ans) => {
+      let recs = match base_codec::json_get(ans, "records") { Some(Arr(xs)) => xs; _ => panic("records") }
+      debug_assert(recs.length() == 1, "want returns 1 record")
+    }
+    Err(e) => panic("want page failed: " + e)
+  }
+
+  // 3) want with 17 items (>16 limit) rejected.
+  let too_many : Array[base_codec::Json] = []
+  for _ in 0..<17 { too_many.push(base_codec::json_str(a.dir.id)) }
+  match ask_exchange(base_codec::json_obj([
+    ("method", base_codec::json_str("meshScopes.exchange")),
+    ("want", base_codec::json_arr(too_many)),
+  ])) {
+    Err(e) => debug_assert(e.contains("invalid"), "want>16 refused: " + e)
+    Ok(_) => panic("want>16 must be refused")
+  }
+
+  // 4) want with foreign node rejected.
+  match ask_exchange(base_codec::json_obj([
+    ("method", base_codec::json_str("meshScopes.exchange")),
+    ("want", base_codec::json_arr([base_codec::json_str(mpe_hex_rep("cd"))])),
+  ])) {
+    Err(e) => debug_assert(e.contains("invalid"), "foreign want refused: " + e)
+    Ok(_) => panic("foreign want must be refused")
+  }
+
+  // 5) After removing scope, exchange is refused.
+  a.dir.last_rosters = base_codec::json_obj([
+    ("station", base_codec::json_str(a.dir.id)), ("current", base_codec::json_bool(true)),
+    ("scopes", base_codec::json_arr([])),
+  ])
+  debug_assert(a.dir.apply_rosters().is_ok(), "empty rosters applied")
+  match ask_exchange(base_codec::json_obj([
+    ("method", base_codec::json_str("meshScopes.exchange")),
+    ("want", base_codec::json_arr([base_codec::json_str(a.dir.id)])),
+  ])) {
+    Err(_) => ()
+    Ok(_) => panic("removed scope exchange must be refused")
+  }
+
+  a.dir.db.close()
+  mep_cleanup_md_db("paged-a")
+}

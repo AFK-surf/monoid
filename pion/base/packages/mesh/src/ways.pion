@@ -5,7 +5,7 @@ import "base_codec"
 import "shell"
 import "url"
 
-pub let keep_ways : Int = 2
+pub let keep_ways : Int = 3
 pub let min_samples : Int = 3
 let better_ticks : Int = 6
 pub let min_stay_ms : Int = 180000
@@ -170,6 +170,8 @@ struct Pinned {
 }
 
 struct Ways {
+  dial_history : DialHistory
+  mut bulk_explored_at : Option[Int64]
   mut all : Array[Way]
   mut theirs : Array[String]
   mut off : Array[String]
@@ -220,6 +222,8 @@ fn Mesh::ways_at(self : Mesh, place : Place) -> Ways {
     Some(ws) => ws
     None => {
       let ws = Ways::{
+        dial_history: DialHistory::{ active: -1, shown: None },
+        bulk_explored_at: None,
         all: [],
         theirs: [],
         off: [],
@@ -992,79 +996,6 @@ fn Mesh::retire(self : Mesh, place : Place, way : Way) -> Unit {
       }
     })
   })
-}
-
-fn Mesh::prune(self : Mesh, place : Place) -> Unit {
-  let cur = self.current(place.peer, link_scope=place.link_scope)
-  let is_cur = fn(w : Way) -> Bool {
-    match cur {
-      Some(c) => c.uid == w.link.uid
-      None => false
-    }
-  }
-  let live1 = self.live_ways(place)
-  for i in 0..<live1.length() {
-    if !is_cur(live1[i]) && live1[i].link.missed >= dead_pings {
-      self.retire(place, live1[i])
-    }
-  }
-  let by_key : Map[String, Way] = Map::new()
-  let live2 = self.live_ways(place)
-  for i in 0..<live2.length() {
-    let w = live2[i]
-    if !is_cur(w) && w.link.samples < min_samples {
-      continue
-    }
-    let key = w.key()
-    match by_key.get(key) {
-      None => by_key.set(key, w)
-      Some(other) => {
-        let keep = if is_cur(other) {
-          other
-        } else if is_cur(w) {
-          w
-        } else if self.score_of(place, w).cost < self.score_of(place, other).cost {
-          w
-        } else {
-          other
-        }
-        let drop = if keep.uid == w.uid { other } else { w }
-        self.retire(place, drop)
-        by_key.set(key, keep)
-      }
-    }
-  }
-  let live3 = self.live_ways(place)
-  let others : Array[Way] = []
-  for i in 0..<live3.length() {
-    if !is_cur(live3[i]) && live3[i].link.samples >= min_samples {
-      others.push(live3[i])
-    }
-  }
-  // Insertion sort by (avoided, score.cost)
-  for i in 1..<others.length() {
-    let key_w = others[i]
-    let ka = if self.avoided(place, key_w) { 1 } else { 0 }
-    let kc = self.score_of(place, key_w).cost
-    let mut j = i - 1
-    while j >= 0 {
-      let ja = if self.avoided(place, others[j]) { 1 } else { 0 }
-      let jc = self.score_of(place, others[j]).cost
-      if ja > ka || (ja == ka && jc > kc) {
-        others[j + 1] = others[j]
-        j -= 1
-      } else {
-        break
-      }
-    }
-    others[j + 1] = key_w
-  }
-  let start = keep_ways - 1
-  if start < others.length() {
-    for i in start..<others.length() {
-      self.retire(place, others[i])
-    }
-  }
 }
 
 fn Mesh::explore_k(

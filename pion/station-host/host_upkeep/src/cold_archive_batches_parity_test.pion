@@ -66,25 +66,37 @@ test "parity(live-locate-bounded): real locate::Locator and history_sources walk
 
   // Observe SQL queries while driving real `locate::Locator::heard` across cooperative hints/accepted slices.
   let mut sql_calls = 0
-  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit { sql_calls += 1 }))
+  let mut max_rows = 0
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], rows : Int, _st : Int) -> Unit {
+    sql_calls += 1
+    if rows > max_rows { max_rows = rows }
+  }))
   let loc = locate::Locator::new(builders_core::ShellClient::new(), db, dir, "/")
   let locate_msg = "{\"type\":\"locate\",\"id\":1,\"key\":\"one\",\"profiles\":[{\"id\":\"cc\",\"home\":\"" + home + "\"}]}"
   loc.heard(locate_msg)
-  // Locator reads sessions + runtime_sessions once in a snapshot, then advances cooperative hints/accepted rounds.
+  // Locator reads sessions + bounded runtime_sessions probe/page (<= 129 rows).
   debug_assert(sql_calls <= 6, "bounded snapshot queries: " + sql_calls.to_string())
+  debug_assert(max_rows <= 129, "bounded snapshot rows <= 129: " + max_rows.to_string())
   db.set_query_observer(None)
 
   let empty_hints = "{\"type\":\"hints\",\"id\":1,\"hints\":{\"elsewhere\":[],\"rollouts\":[],\"said\":[]}}"
-  let accepted = "{\"type\":\"accepted\",\"id\":1}"
-  // Cooperative hints/accepted progression performs 0 extra SQL reads after the initial snapshot.
-  let mut slice_sql = 0
-  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit { slice_sql += 1 }))
+  let accepted = "{\"type\":\"accepted\",\"id\":1,\"accepted\":true}"
+  // Cooperative hints/accepted progression reads bounded <= 128 row pages from the temp snapshot.
+  let mut slice_max_rows = 0
+  let mut slice_page_queries = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _st : Int) -> Unit {
+    if rows > slice_max_rows { slice_max_rows = rows }
+    if sql.contains("history_runtime_snapshot_") && sql.contains("LIMIT") {
+      slice_page_queries += 1
+    }
+  }))
   for _ in 0..<10 {
     loc.heard(empty_hints)
     loc.heard(accepted)
   }
   db.set_query_observer(None)
-  debug_assert(slice_sql == 0, "cooperative hints/accepted slices perform 0 extra SQL reads")
+  debug_assert(slice_max_rows <= 128, "cooperative hints/accepted slices stay <= 128 rows: " + slice_max_rows.to_string())
+  debug_assert(slice_page_queries == 4, "513 rows page 4 more times after initial page: " + slice_page_queries.to_string())
   db.close()
   cold_test_rm_rf(dir)
 }

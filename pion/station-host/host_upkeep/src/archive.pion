@@ -8,7 +8,53 @@ extern "C" fn upkeep_sync(path : Ptr) -> Int
 extern "C" fn upkeep_lock_marker(path : Ptr, marker : Ptr) -> Int
 extern "C" fn upkeep_link(old : Ptr,new : Ptr) -> Int
 extern "C" fn upkeep_file_fingerprint(path : Ptr, buf : Ptr, cap : Int) -> Int
-extern "C" fn rename(old : Ptr,new : Ptr) -> Int
+extern "C" fn upkeep_rename_status(old : Ptr, new : Ptr) -> Int
+
+let WORKSPACE_RENAME_BACKOFF : Array[Int] = [50, 100, 200, 400, 800]
+
+fn rename_retrying_with(
+  from : String,
+  to : String,
+  backoff : Array[Int],
+  do_rename : (String, String) -> Int,
+  do_wait : (Int) -> Bool,
+) -> Bool {
+  let mut attempt = 0
+  while true {
+    let rc = do_rename(from, to)
+    if rc == 0 { return true }
+    if rc != 1 || attempt >= backoff.length() { return false }
+    if !do_wait(backoff[attempt]) { return false }
+    attempt += 1
+  }
+  false
+}
+
+fn rename_workspace_retrying(w : World, t : host_runtime::CancelToken, from : String, to : String) -> Bool {
+  rename_retrying_with(
+    from,
+    to,
+    WORKSPACE_RENAME_BACKOFF,
+    fn(a : String, b : String) -> Int {
+      let rc = upkeep_rename_status(a.as_cstr(), b.as_cstr())
+      let _ = a.length()
+      let _ = b.length()
+      rc
+    },
+    fn(delay_ms : Int) -> Bool {
+      if host_runtime::cancelled(t) { return false }
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, t)
+      match opened {
+        Ok(r) => {
+          let _ = r.wait(w, delay_ms)
+          r.close(w)
+          !host_runtime::cancelled(t)
+        }
+        Err(_) => false
+      }
+    },
+  )
+}
 
 // Hard link `from` to `to`, failing if `to` already exists (POSIX link / Win32 CreateHardLinkW).
 pub fn hard_link(from : String, to : String) -> Int {
@@ -139,7 +185,7 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
   if before != workspace_manifest(w,t,ws,60000)? || !ready() || host_runtime::cancelled(t) { return Err("workspace changed during archive") }
   if upkeep_sync(temp.as_cstr()) != 0 || upkeep_link(temp.as_cstr(),archive.as_cstr()) != 0 { return Err("cannot publish verified workspace archive") }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync workspace archive") }
-  if rename(ws.as_cstr(),retiring.as_cstr()) != 0 { let _ = fs_remove(w,archive); return Err("cannot retire the workspace") }
+  if !rename_workspace_retrying(w, t, ws, retiring) { let _ = fs_remove(w,archive); return Err("cannot retire the workspace") }
   if !fs_mkdir_p(w,ws) { return Err("restore the workspace from workspace.retiring") }
   if upkeep_copy_mode(retiring.as_cstr(),ws.as_cstr()) != 0 { return Err("cannot copy workspace mode") }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync the new workspace") }

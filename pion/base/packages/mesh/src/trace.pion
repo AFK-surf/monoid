@@ -107,6 +107,12 @@ fn cut_to(text : String, most : Int) -> String {
   }
 }
 
+pub fn station_tag(address : String) -> String {
+  let parts = address.split("/")
+  let peer = parts[parts.length() - 1]
+  if parts.length() == 1 { cut_to(peer, 8) } else { cut_to(parts[0], 6) + "/" + cut_to(peer, 8) }
+}
+
 fn peer_tag(place : Place) -> String {
   let peer = cut_to(place.peer, 8)
   if place.link_scope == "" {
