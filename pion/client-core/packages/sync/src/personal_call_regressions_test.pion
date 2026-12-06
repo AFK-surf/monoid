@@ -804,3 +804,65 @@ test "personal call: a rig signs at its read deadline and pins a later station r
   let _ = rg_answer(station, "GET /lock/person", 200, pr_chains([[genesis, other]]))
   pr_must(lock_same_hash_seq(core.personal_pinned(), [genesis, other], native_lock_crypto()), "the verified station reply still advances the pin")
 }
+
+test "personal call: a reachable station waits behind the five-second workspace CAS" {
+  let w = b6b1b2_cloud_world("personal-delayed-cloud-commit", 0)
+  let target = lw_pub_hex(lw_seed(59))
+  let _ = b6b1b2_cloud_call(w, 789, "lock.removeDevice", device=target)
+  pr_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "POST", "the workspace mutation goes to Cloud first")
+  let mutation = lw_posted_entries(w.cloud.asked[0].3)
+  pr_must(mutation.length() == 1 && form_str(mutation[0], "kind") == Some("device.remove"), "the CAS contains the signed removal")
+  w.rt.advance(4000)
+  pr_must(w.station.posts() == 0 && b6b1b2_cloud_result(w, 789).is_none(), "an available station cannot receive an uncommitted mutation")
+  w.rt.advance(1000)
+  w.cloud.reply(200, base_codec::json_obj([]))
+  pr_must(w.station.posts() == 1 && b6b1b2_cloud_result(w, 789).is_none(), "the committed removal is forwarded and the call waits for the station receipt")
+  let posted = rg_answer(w.station, "POST /lock ", 200, base_codec::json_stringify(lw_chain_json([w.chain[0], mutation[0]])))
+  let body = ad_json(posted.slice("POST /lock ".length(), posted.length()))
+  let entries = vj_arr(base_codec::json_get(body, "entries"))
+  pr_must(entries.length() > 0 && lw_hash(codec_to_form(entries[entries.length() - 1])) == lw_hash(mutation[0]), "the station receives the same entry the Cloud accepted")
+  pr_must(lw_ok(b6b1b2_cloud_result(w, 789)) && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0, "the call answers at the receipt with no pending row")
+}
+
+test "personal call: an open uses its empty station read while a background read is pending" {
+  let w = pr_world("personal-open-versus-background-read", lw_seed(221), true)
+  let _ = lw_call(w.core, 790, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+  let _ = w.rt.run_ready()
+  w.core.personal_read_soon(None, join=false)
+  let _ = w.rt.run_ready()
+  w.rt.advance(LOCK_OTHERS_MS)
+  for station in [w.s1, w.s2] {
+    pr_must(station.count("GET /lock/person") == 2, "foreground and background each have a request before any reply")
+    station.routes.set("POST /lock/person", (200, "{}"))
+    station.answer("GET /lock/person", 200, pr_chains([]))
+  }
+  pr_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "POST", "the foreground read determines the genesis while the background read still waits")
+  let chain = pl_last_post(w.cloud)
+  w.cloud.reply(200, base_codec::json_obj([]))
+  pr_must(lw_ok(lw_frame(lw_frames(w.core), 790)) && w.core.personal_standing() == "member", "the initial open succeeds before the background replies")
+  for station in [w.s1, w.s2] {
+    station.answer("GET /lock/person", 200, pr_chains([chain]))
+  }
+  pr_must(w.cloud.asked.length() == 1 && w.core.personal_root() == Some(lw_hash(chain[0])), "the background read confirms that same genesis")
+}
+
+test "personal call: an open halted by a competing station root while the signing prompt is up" {
+  let w = pr_world("personal-open-competed-during-prompt", lw_seed(222), true)
+  let remote = pp_genesis(lw_seed(223), lw_seed(224), lw_seed(225))
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([])))
+  }
+  w.h.hold_unseal = true
+  let _ = lw_call(w.core, 791, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+  let _ = w.rt.run_ready()
+  pr_must(w.h.unseal_held.length() == 1 && w.cloud.asked.length() == 0, "the open is still at its prompt")
+  personal_keeper_refusal(w, LW_ST, [remote])
+  pr_must(w.core.personal_standing() == "outside", "a station told of another lock during the prompt")
+  let resume = w.h.unseal_held[0]
+  w.h.unseal_held.clear()
+  resume()
+  let _ = w.rt.run_ready()
+  pr_must(lw_err(lw_frame(lw_frames(w.core), 791)) == "personal_begun", "the open ends when the station evidence moves")
+  pr_must(w.cloud.asked.length() == 0 && w.s1.count("POST /lock/person") == 0 && w.s2.count("POST /lock/person") == 0, "nothing is published by the interrupted begin")
+  pr_must(w.core.personal_root().is_none() && w.core.personal_standing() == "outside" && w.core.personal_approvers()[0].id == lw_pub_hex(lw_seed(224)), "the other lock remains eligible to join")
+}

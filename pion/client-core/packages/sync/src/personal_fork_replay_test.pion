@@ -335,3 +335,41 @@ test "personal lock: adding and removing a web device and adding a commitment pr
   ]))
   pr_must(lock::fold_person([g, web, committed, remove_web, clear], "u-alice", c).is_err(), "a plaintext workspace statement is refused")
 }
+
+test "personal fork replay: a conflicting add adopts the verified decision without signing a duplicate" {
+  for matching in [true, false] {
+    let seed = lw_seed(161)
+    let signer = lw_seed(162)
+    let target = lw_seed(163)
+    let w = pr_world(if matching { "personal-add-equivalent" } else { "personal-add-renamed" }, seed, true)
+    let genesis = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+    let second = pr_device(seed, "u-alice", 1, lw_hash(genesis), signer, 164)
+    let start = [genesis, second]
+    pl_pin(w.core, start)
+    let id = lw_pub_hex(lw_seed(165))
+    let key = ed25519_key_id(target)
+    let won = lw_entry(signer, "person:u-alice", 2, Some(lw_hash(second)), 2.0, "device", form::Json::Obj([
+      ("id", lw_s(id)), ("key", lw_s(key)), ("label", lw_s(if matching { "Tablet" } else { "Renamed tablet" })),
+    ]))
+    let latest = [genesis, second, won]
+    for station in [w.s1, w.s2] {
+      station.routes.set("GET /lock/person", (200, pr_chains([latest])))
+      station.routes.set("POST /lock/person", (200, "{}"))
+    }
+    let host = w.h.host()
+    let answers : Array[String] = []
+    (host.unseal)("Approve device", fn(unsealed : Result[Int, String]) -> Unit {
+      let handle = match unsealed { Ok(value) => value; Err(e) => panic(e) }
+      w.core.personal_add_device_k(w.core.personal_fence(), handle, key, id, "Tablet", None, false, fn(result : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+        (host.release)(handle)
+        answers.push(match result { Ok(_) => "ok"; Err(e) => e.code })
+      })
+    })
+    let _ = w.rt.run_ready()
+    pr_must(w.cloud.asked.length() == 1 && lock_entry_prev(pl_last_post(w.cloud)[0]) == Some(lw_hash(second)), "one addition is signed against the prior head")
+    w.cloud.reply(409, lw_conflict("lock_conflict", latest))
+    pr_must(lock_same_hash_seq(w.core.personal_pinned(), latest, native_lock_crypto()), "the signed server winner is verified and pinned")
+    pr_must(answers == [if matching { "ok" } else { "lock_refused" }], "the reply respects the winner's exact decision")
+    pr_must(w.cloud.asked.length() == 1 && w.h.asked.length() == 1, "the conflict causes neither another signature nor another prompt")
+  }
+}
