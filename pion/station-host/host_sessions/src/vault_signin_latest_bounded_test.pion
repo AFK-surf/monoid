@@ -48,6 +48,7 @@ fn vslb_owner() -> TurnOwner {
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: None,
+    connect_bots: Map::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
