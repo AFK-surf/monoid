@@ -510,17 +510,31 @@ test "units: nested host entries are bounded along a cross-instance chain" {
   let l = HostLinker::new()
   l.define_instance("a", a)
   let b = inst_of(unit("ping_b", cfg), l, cfg)
-  // Each step a -> b -> a enters an instance twice; 64 entries end the chain.
-  if ret(a, "f", [10L]) != 10L {
-    panic("short ping-pong")
+  // a.f(n) from the host enters 1 + 2n times (each step enters b, then a again):
+  // n = 31 is 63 entries, n = 32 would be the 65th. A per-instance limit of 64
+  // would let it run to 64 entries of each.
+  if ret(a, "f", [31L]) != 31L {
+    panic("31 steps (63 entries)")
   }
-  if trap_of(a, "f", [1000L]) != TRAP_STACK_OVERFLOW {
-    panic("ping-pong ran past 64 nested entries")
+  if trap_of(a, "f", [32L]) != TRAP_STACK_OVERFLOW {
+    panic("32 steps (65 entries) ran")
   }
-  if ret(a, "f", [20L]) != 20L {
+  if ret(a, "f", [31L]) != 31L {
     panic("a after the overflow")
   }
   let _ = b
+}
+
+test "units: lazy local reads keep the value they read" {
+  both_fuel_modes(fn(cfg : WasmConfig) -> Unit {
+    let i = inst_of(unit("lazy_reads", cfg), HostLinker::new(), cfg)
+    if ret(i, "two_reads", [10L]) != 25L || ret(i, "dropped", [10L]) != 12L {
+      panic("lazy reads")
+    }
+    if ret(i, "sext", [10L]) != 9L {
+      panic("lazy sext")
+    }
+  })
 }
 
 test "units: released owners free their table slots for reuse" {
@@ -550,13 +564,28 @@ test "units: locals over the sandbox limit are invalid, unless the body is malfo
     Ok(_) => panic("60000 locals compiled")
     Err(e) => if !e.starts_with("invalid:") { panic(e) }
   }
-  // Same module with an illegal opcode before the final end.
+  // Same module with an illegal opcode (0xff) in its own byte before the final end:
+  // the body grows by one byte, so the code section and body sizes grow too.
   let b = big_locals_module(60000)
-  let bad = Bytes::new(b.length())
-  b.blit_to(bad, 0, 0, b.length())
-  bad[b.length() - 2] = 0xff.to_byte()
+  let bad = Bytes::new(b.length() + 1)
+  b.blit_to(bad, 0, 0, b.length() - 1)
+  bad[b.length() - 1] = 0xff.to_byte()
+  bad[b.length()] = 0x0b.to_byte()
+  bump_sizes(bad)
   match compile(bad, cfg) {
     Ok(_) => panic("malformed body compiled")
     Err(e) => if !e.starts_with("malformed:") { panic(e) }
   }
+}
+
+///| Adds 1 to the code section's size and its one body's size (`big_locals_module`
+///| layout: 8-byte header, then type, function and export sections, then code).
+fn bump_sizes(b : Bytes) -> Unit {
+  // Code section id 0x0a starts right after the 28 bytes before it.
+  let at = 8 + 7 + 4 + 9
+  if b[at].to_int() != 0x0a {
+    panic("layout")
+  }
+  b[at + 1] = (b[at + 1].to_int() + 1).to_byte()
+  b[at + 3] = (b[at + 3].to_int() + 1).to_byte()
 }

@@ -53,7 +53,8 @@ struct FnState {
   mut sp : Int
   ///| Lazy local reads (`K_LOCAL`, `K_SEXT` of a local) sit below this index.
   mut lazy_hi : Int
-  ///| Pending lazy reads per local (may overcount consumed ones, never undercount).
+  ///| Lazy reads of each local on the live stack (exact: counted on push, uncounted
+  ///| when an entry is popped, dropped or materialized).
   lazy_cnt : Array[Int]
   mut max_depth : Int
   // control stack
@@ -163,8 +164,20 @@ fn FnState::pop_any(self : FnState) -> Int {
     }
     return -1
   }
+  self.uncount(n - 1)
   self.sp = n - 1
   n - 1
+}
+
+///| Stack entry `i` stops being a lazy read (popped, dropped or materialized).
+fn FnState::uncount(self : FnState, i : Int) -> Unit {
+  let k = self.vk[i]
+  if k == K_LOCAL || k == K_SEXT {
+    let x = if k == K_LOCAL { self.vv[i].to_int() } else { self.local_of_reg(self.vv[i].to_int()) }
+    if x >= 0 && x < self.lazy_cnt.length() && self.lazy_cnt[x] > 0 {
+      self.lazy_cnt[x] = self.lazy_cnt[x] - 1
+    }
+  }
 }
 
 ///| Pops one operand that must have type `ty` (spec `pop_val(expect)`).
@@ -180,6 +193,9 @@ fn FnState::pop(self : FnState, ty : Int) -> Int {
 ///| Marks the rest of the current frame unreachable (stack-polymorphic).
 fn FnState::set_dead(self : FnState) -> Unit {
   let top = self.ch.length() - 1
+  for i in self.ch[top]..<self.sp {
+    self.uncount(i)
+  }
   self.sp = self.ch[top]
   self.cdead[top] = true
 }

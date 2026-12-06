@@ -209,6 +209,7 @@ fn FnState::materialize_at(self : FnState, i : Int) -> Unit {
   let k = self.vk[i]
   if k == K_LOCAL || k == K_CONST || k == K_SEXT {
     self.move_to(self.temp_reg(i), i)
+    self.uncount(i)
     self.vk[i] = K_TEMP
     self.vv[i] = 0L
   }
@@ -224,10 +225,6 @@ fn FnState::flush_locals(self : FnState) -> Unit {
   let hi = if self.lazy_hi < self.sp { self.lazy_hi } else { self.sp }
   for i in 0..<hi {
     if self.vk[i] == K_LOCAL || (self.vk[i] == K_SEXT && self.vv[i] < first_temp) {
-      let x = if self.vk[i] == K_LOCAL { self.vv[i].to_int() } else { self.local_of_reg(self.vv[i].to_int()) }
-      if x >= 0 && x < self.lazy_cnt.length() {
-        self.lazy_cnt[x] = 0
-      }
       self.materialize_at(i)
     }
   }
@@ -246,7 +243,6 @@ fn FnState::flush_local(self : FnState, x : Int) -> Bool {
   if x < 0 || x >= self.lazy_cnt.length() || self.lazy_cnt[x] == 0 {
     return false
   }
-  self.lazy_cnt[x] = 0
   let hi = if self.lazy_hi < self.sp { self.lazy_hi } else { self.sp }
   let first_temp = self.temp_reg(0).to_int64()
   let mut found = false
