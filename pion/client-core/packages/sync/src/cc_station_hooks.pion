@@ -278,6 +278,7 @@ fn ClientCore::wire_station_hooks(
       changed.push((st, ids[i]))
     }
     self.refresh_chat_rows_and_fleet_for_station(st, ids.length() == 0, changed)
+    self.refresh_chats_after_station_rows(st, changed)
   })
   events.set_on_overview_written(fn(st : String, origin_changed : Bool, batch_updates : Array[base_codec::Json]) -> Unit {
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)

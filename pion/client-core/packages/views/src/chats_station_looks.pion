@@ -86,7 +86,7 @@ pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
 /// `#chatsOf`'s `trouble`: the stations not working as they should, in a line, and the worst of it (`StationTrouble`);
 /// none while all are. One alone says its station; several say how many, or once what they all say (the device's
 /// network).
-pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String) -> Option[base_codec::Json] {
+pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, unknown_runtimes : Array[String] = [], web : Bool = false) -> Option[base_codec::Json] {
   // (each: its state, its line, the words said once when every one says the same, its address)
   let troubles : Array[(String, String, Option[String], String)] = []
   for s in stations {
@@ -99,6 +99,12 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String) -> Optio
     } else if state == "connecting" && s.read {
       troubles.push(("reconnecting", i18n::tr(lang, "core-views.station.reconnecting", [("name", s.name)]), None, s.address))
     }
+  }
+  if unknown_runtimes.length() > 0 {
+    let key = if web { "core-views.station.unknownRuntimePage" } else { "core-views.station.unknownRuntime" }
+    let words = unknown_runtimes.join(i18n::tr(lang, "core-views.list_separator"))
+    let warning = i18n::tr(lang, key, [("runtimes", words)])
+    troubles.push(("incompatible", warning, Some(warning), ""))
   }
   if troubles.length() == 0 {
     return None

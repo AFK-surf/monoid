@@ -92,3 +92,99 @@ test "accounts-models parity: Pi and DSH Pi-route launches honor catalog model_s
   let pi_unknown = match build_pi_launch(OpenOptions::{ ..base_pi, model: Some("custom/gpt-5-unknown-text"), model_sees_images: None }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(!pi_unknown.setup_json.unwrap_or("").contains("\"image\""), "unknown text model must stay text-only")
 }
+
+fn pair_val(pairs : Array[(String, String)], key : String) -> Option[String] {
+  for p in pairs {
+    if p.0 == key { return Some(p.1) }
+  }
+  None
+}
+
+test "accounts-check parity: vertex_account_project, decision-only jev endpoints, and azure-openai endpoint requirement" {
+  // google-vertex refuses non-JSON and non-service_account JSON, accepts valid service_account JSON.
+  debug_assert(vertex_account_project("not-json").is_none(), "non-json rejected")
+  debug_assert(
+    vertex_account_project("{\"type\":\"authorized_user\",\"project_id\":\"p\",\"client_email\":\"a@b\",\"private_key\":\"k\"}").is_none(),
+    "authorized_user rejected",
+  )
+  let valid_sa = "{\"type\":\"service_account\",\"project_id\":\"proj-1\",\"client_email\":\"a@p.iam.gserviceaccount.com\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nk\\n-----END PRIVATE KEY-----\\n\"}"
+  debug_assert(vertex_account_project(valid_sa) == Some("proj-1"), "valid service_account accepted")
+
+  // Decision-only provider (`jev`) has decision endpoint only and no chat/responses/anthropic endpoints.
+  let jev = match find_source("jev") { Some(s) => s; None => panic("missing jev source") }
+  let jev_ep = match resolve_endpoints(jev, None, None) { Some(e) => e; None => panic("missing jev endpoints") }
+  debug_assert(jev_ep.decision.is_some(), "jev has decision endpoint")
+  debug_assert(jev_ep.chat.is_none() && jev_ep.responses.is_none() && jev_ep.anthropic.is_none(), "jev is decision-only")
+
+  // azure-openai requires an endpoint address.
+  let az = match find_source("azure-openai") { Some(s) => s; None => panic("missing azure-openai source") }
+  debug_assert(resolve_endpoints(az, None, None).is_none(), "azure-openai without endpoint returns None")
+  debug_assert(resolve_endpoints(az, Some("https://r.openai.azure.com/openai/v1/"), None).is_some(), "azure-openai with endpoint resolves")
+}
+
+test "accounts-config parity: provider runtime matrix, access_env, codex_overrides, gateways, and opencode-go" {
+  let via_of = fn(prov : String) -> Via { Via::{ provider: Some(prov), endpoint: None, protocol: None } }
+
+  // OpenRouter: Claude uses ANTHROPIC_AUTH_TOKEN, Codex has no Responses endpoint.
+  let router_cl = access_env(RuntimeKind::Claude, AccessKind::ApiProvider, "k", Some("small"), via_of("openrouter"))
+  debug_assert(pair_val(router_cl, "ANTHROPIC_BASE_URL") == Some("https://openrouter.ai/api"), "openrouter claude base")
+  debug_assert(pair_val(router_cl, "ANTHROPIC_AUTH_TOKEN") == Some("k"), "openrouter claude bearer")
+  debug_assert(pair_val(router_cl, "ANTHROPIC_API_KEY") == Some(""), "openrouter clears api key")
+  debug_assert(pair_val(router_cl, "ANTHROPIC_SMALL_FAST_MODEL") == Some("small"), "openrouter small model")
+  debug_assert(access_env(RuntimeKind::Codex, AccessKind::ApiProvider, "k", None, via_of("openrouter")).length() == 0, "openrouter has no codex env")
+
+  // OpenAI & OpenCode & Azure OpenAI codex overrides.
+  let oai_ov = codex_overrides(AccessKind::ApiProvider, Some("gpt-x"), via_of("openai"))
+  debug_assert(pair_val(oai_ov, "model_providers.api.base_url") == Some("\"https://api.openai.com/v1\""), "openai base_url")
+  debug_assert(pair_val(oai_ov, "model_providers.api.wire_api") == Some("\"responses\""), "openai wire_api")
+  debug_assert(pair_val(oai_ov, "model") == Some("\"gpt-x\""), "openai model")
+  debug_assert(pair_val(oai_ov, "model_providers.api.env_http_headers").is_none(), "openai no session header")
+  debug_assert(pair_val(access_env(RuntimeKind::Codex, AccessKind::ApiProvider, "k", None, via_of("openai")), "STILLFAIL_API_KEY") == Some("k"), "openai codex key")
+
+  let zen_ov = codex_overrides(AccessKind::ApiProvider, None, via_of("opencode"))
+  debug_assert(pair_val(zen_ov, "model_providers.api.env_http_headers") == Some("{\"x-opencode-session\"=\"OPENCODE_SESSION\"}"), "opencode session header")
+
+  let az_via = Via::{ provider: Some("azure-openai"), endpoint: Some("https://r.openai.azure.com/openai/v1/"), protocol: None }
+  let az_ov = codex_overrides(AccessKind::ApiProvider, None, az_via)
+  debug_assert(pair_val(az_ov, "model_providers.api.base_url") == Some("\"https://r.openai.azure.com/openai/v1\""), "azure strips trailing slash")
+
+  // Custom local responses endpoint with empty key uses placeholder "none".
+  let custom_via = Via::{ provider: Some("custom"), endpoint: Some("http://localhost:4000/v1"), protocol: Some("responses") }
+  debug_assert(pair_val(access_env(RuntimeKind::Codex, AccessKind::ApiProvider, "", None, custom_via), "STILLFAIL_API_KEY") == Some("none"), "custom empty key -> none")
+
+  // Command Code & Open Design: gateways reached with bearer key on all 4 runtimes (claude, codex, dsh, pi).
+  let gateways = [
+    ("command-code", "Command Code", "https://api.commandcode.ai/provider"),
+    ("open-design", "Open Design", "https://amr-link.open-design.ai"),
+  ]
+  for gw in gateways {
+    let via = via_of(gw.0)
+    let cl = access_env(RuntimeKind::Claude, AccessKind::ApiProvider, "k", None, via)
+    debug_assert(pair_val(cl, "ANTHROPIC_BASE_URL") == Some(gw.2), gw.0 + " claude base")
+    debug_assert(pair_val(cl, "ANTHROPIC_AUTH_TOKEN") == Some("k"), gw.0 + " claude bearer")
+    debug_assert(pair_val(cl, "ANTHROPIC_API_KEY") == Some(""), gw.0 + " claude empty api key")
+    debug_assert(pair_val(access_env(RuntimeKind::Codex, AccessKind::ApiProvider, "k", None, via), "STILLFAIL_API_KEY") == Some("k"), gw.0 + " codex key")
+    debug_assert(pair_val(access_env(RuntimeKind::Dsh, AccessKind::ApiProvider, "k", None, via), "STILLFAIL_DSH_KEY") == Some("k"), gw.0 + " dsh key")
+    debug_assert(pair_val(access_env(RuntimeKind::Pi, AccessKind::ApiProvider, "k", None, via), "STILLFAIL_PI_KEY") == Some("k"), gw.0 + " pi key")
+    let ov = codex_overrides(AccessKind::ApiProvider, Some("m"), via)
+    debug_assert(pair_val(ov, "model_providers.api.base_url") == Some("\"" + gw.2 + "/v1\""), gw.0 + " codex base_url")
+    let prof = Profile::{
+      ..Profile::default(gw.0, Some(RuntimeKind::Claude), "homes/" + gw.0),
+      access_kind: AccessKind::ApiProvider,
+      access_provider: Some(gw.0),
+      access_key: "k",
+    }
+    let rts = profile_runtimes(prof)
+    debug_assert(rts.length() == 4, gw.0 + " supports 4 runtimes")
+    debug_assert(dsh_route(prof).is_some() && pi_route(prof).is_some(), gw.0 + " has dsh & pi routes")
+  }
+
+  // OpenCode Go sets up Claude & Codex its own way.
+  let empty_via = Via::{ provider: None, endpoint: None, protocol: None }
+  let og_cl = access_env(RuntimeKind::Claude, AccessKind::OpencodeGo, "k", None, empty_via)
+  debug_assert(pair_val(og_cl, "ANTHROPIC_BASE_URL") == Some(OPENCODE), "opencode-go claude base")
+  debug_assert(pair_val(og_cl, "ANTHROPIC_SMALL_FAST_MODEL") == Some("claude-haiku-5-5"), "opencode-go small model")
+  let og_cx = access_env(RuntimeKind::Codex, AccessKind::OpencodeGo, "k", None, empty_via)
+  debug_assert(pair_val(og_cx, "OPENCODE_SESSION") == Some("stillfail-{route}"), "opencode-go codex session")
+  debug_assert(pair_val(codex_overrides(AccessKind::OpencodeGo, Some("m"), empty_via), "model") == Some("\"m\""), "opencode-go codex model")
+}
