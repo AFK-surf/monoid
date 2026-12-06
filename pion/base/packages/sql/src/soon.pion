@@ -19,7 +19,6 @@ pub fn Sql::run_soon(
         SqlResult::Err(e) => return SqlResult::Err(e)
         SqlResult::Ok(_) => {
           self.soon_open = true
-          self.soon_turn += 1L
           opened = true
         }
       }
@@ -28,14 +27,9 @@ pub fn Sql::run_soon(
   match self.run_now(stmt, params) {
     SqlResult::Ok(n) => {
       if opened {
-        let turn = self.soon_turn
-        let cancel = schedule(fn() -> Unit {
-          if self.soon_turn == turn {
-            self.cancel_soon = None
-            let _ = self.flush_soon()
-          }
-        })
-        if self.soon_open && self.soon_turn == turn { self.cancel_soon = Some(cancel) }
+        let ready = [false]
+        self.soon_ready = Some(ready)
+        self.cancel_soon = Some(schedule(fn() -> Unit { ready[0] = true }))
       }
       SqlResult::Ok(n)
     }
@@ -47,6 +41,7 @@ pub fn Sql::run_soon(
 }
 
 fn Sql::stop_soon_timer(self : Sql) -> Unit {
+  self.soon_ready = None
   let stop = self.cancel_soon
   self.cancel_soon = None
   match stop { Some(cancel) => cancel(); None => () }
@@ -78,4 +73,15 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
 /// A caller that cached a write can recheck it after a rollback.
 pub fn Sql::soon_rollback_count(self : Sql) -> Int64 {
   self.soon_losses
+}
+
+/// Commit when this batch's deadline has been reached on the owner turn.
+pub fn Sql::flush_due_soon(self : Sql) -> SqlResult[Unit] {
+  match self.soon_ready {
+    Some(ready) if ready[0] => {
+      self.cancel_soon = None
+      self.flush_soon()
+    }
+    _ => SqlResult::Ok(())
+  }
 }

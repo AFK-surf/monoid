@@ -1,0 +1,99 @@
+import "base_codec"
+import "station_ops"
+
+// Parity tests for Wave4-M1:
+// - station/test/admin-cli.test.ts
+
+test "parity(admin-cli): whoami, email-to-sub resolution, relays rename target preservation, workspaces delete --yes guard, and FB-n resolution" {
+  let mem = MemFs::new()
+  let calls : Array[(String, String, String)] = []
+  let http = fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+    let mut auth = ""
+    for h in req.headers {
+      if h.0 == "Authorization" { auth = h.1 }
+    }
+    let body_str = match req.body { Some(b) => b.to_string(); None => "" }
+    calls.push((req.method, req.url, body_str))
+    let reply = fn(status : Int, json : String) -> Result[CliHttpResponse, String] {
+      Ok(CliHttpResponse::{ status: status, body: json.to_bytes(), headers: [("content-type", "application/json")] })
+    }
+    if auth != "Bearer sfa_test_secret_key" {
+      return reply(401, "{\"error\":\"unauthorized\"}")
+    }
+    if req.url == "http://127.0.0.1:9999/v1/admin/me" && req.method == "GET" {
+      return reply(200, "{\"email\":\"alice@example.test\",\"key\":{\"id\":\"ak_1\",\"name\":\"Ops\",\"prefix\":\"sfa_test_sec\"}}")
+    }
+    if req.url == "http://127.0.0.1:9999/v1/admin/users" && req.method == "GET" {
+      return reply(200, "{\"users\":[{\"sub\":\"sub_bob\",\"email\":\"bob@example.test\",\"name\":\"Bob\",\"plan\":\"free\",\"beta\":false,\"blocked\":false,\"admission\":\"free\",\"created_at\":1700000000,\"last_seen\":1700001000}],\"pending\":[]}")
+    }
+    if req.url == "http://127.0.0.1:9999/v1/admin/users/sub_bob/beta" && req.method == "POST" {
+      return reply(200, "{\"sub\":\"sub_bob\",\"beta\":true}")
+    }
+    if req.url == "http://127.0.0.1:9999/v1/admin/relays/list" && req.method == "POST" {
+      return reply(200, "{\"relays\":[{\"url\":\"https://hk.relay.example\",\"name\":\"HK\",\"target\":null},{\"url\":\"https://bj.relay.example:8443\",\"name\":\"BJ\",\"target\":\"https://hk.relay.example\"}],\"tokens\":[]}")
+    }
+    if req.url == "http://127.0.0.1:9999/v1/admin/relays/put" && req.method == "POST" {
+      return reply(200, body_str)
+    }
+    if req.url == "http://127.0.0.1:9999/v1/admin/workspaces/ws_1/delete" && req.method == "POST" {
+      return reply(200, "{\"ok\":true}")
+    }
+    if req.url == "http://127.0.0.1:9999/v1/admin/feedback/FB-42" && req.method == "GET" {
+      return reply(200, "{\"item\":{\"id\":\"01JD3FB0000000000000000042\",\"number\":42,\"status\":\"new\",\"title\":\"Bug\",\"body\":\"details\"}}")
+    }
+    if req.url == "http://127.0.0.1:9999/v1/admin/feedback/01JD3FB0000000000000000042/status" && req.method == "POST" {
+      return reply(200, "{\"ok\":true}")
+    }
+    reply(404, "{\"error\":\"not_found\"}")
+  }
+  let ports = make_test_ports(mem, http, fn() -> Int64 { 1700005000000L })
+  let env : Map[String, String] = Map::new()
+  env.set("STILLFAIL_ADMIN_ORIGIN", "http://127.0.0.1:9999")
+  env.set("STILLFAIL_ADMIN_KEY", "sfa_test_secret_key")
+
+  // 1. whoami --json
+  let who = run_admin_cli(["--json", "whoami"], env, ports)
+  debug_assert(who.exit_code == 0, "whoami exit=" + who.exit_code.to_string() + " err=" + who.stderr)
+  debug_assert(who.stdout.contains("alice@example.test") && who.stdout.contains("ak_1"), "whoami stdout=" + who.stdout)
+
+  // 2. users beta resolves email -> sub_bob
+  let beta = run_admin_cli(["users", "beta", "bob@example.test", "on"], env, ports)
+  debug_assert(beta.exit_code == 0, "beta exit=" + beta.exit_code.to_string() + " err=" + beta.stderr)
+  let mut hit_beta = false
+  for c in calls {
+    if c.1 == "http://127.0.0.1:9999/v1/admin/users/sub_bob/beta" && c.2.contains("true") { hit_beta = true }
+  }
+  debug_assert(hit_beta, "expected POST /v1/admin/users/sub_bob/beta")
+
+  // 3. relays rename preserves existing target when --target is omitted
+  let ren = run_admin_cli(["--json", "relays", "rename", "https://bj.relay.example:8443", "BJ-2"], env, ports)
+  debug_assert(ren.exit_code == 0, "ren exit=" + ren.exit_code.to_string() + " err=" + ren.stderr)
+  debug_assert(ren.stdout.contains("BJ-2") && ren.stdout.contains("https://hk.relay.example"), "ren stdout=" + ren.stdout)
+
+  // 4. workspaces delete requires --yes
+  let del_no = run_admin_cli(["workspaces", "delete", "ws_1"], env, ports)
+  debug_assert(del_no.exit_code != 0 && del_no.stderr.contains("--yes"), "del_no=" + del_no.stderr)
+  let del_yes = run_admin_cli(["workspaces", "delete", "ws_1", "--yes"], env, ports)
+  debug_assert(del_yes.exit_code == 0, "del_yes err=" + del_yes.stderr)
+
+  // 5. feedback status resolves FB-42 -> ULID id
+  let fb = run_admin_cli(["feedback", "status", "FB-42", "resolved"], env, ports)
+  debug_assert(fb.exit_code == 0, "fb exit=" + fb.exit_code.to_string() + " err=" + fb.stderr)
+  let mut hit_fb = false
+  for c in calls {
+    if c.1 == "http://127.0.0.1:9999/v1/admin/feedback/01JD3FB0000000000000000042/status" { hit_fb = true }
+  }
+  debug_assert(hit_fb, "expected POST /v1/admin/feedback/01JD3FB0000000000000000042/status")
+
+  // 6. Missing API key fails fast with exit 1
+  let empty_env : Map[String, String] = Map::new()
+  let no_key = run_admin_cli(["whoami"], empty_env, ports)
+  debug_assert(no_key.exit_code == 1 && no_key.stderr.contains("missing Admin API key"), "no_key=" + no_key.stderr)
+
+  // 7. Proxy resolution respects NO_PROXY / HTTPS_PROXY
+  let p_env : Map[String, String] = Map::new()
+  p_env.set("HTTPS_PROXY", "http://127.0.0.1:8888")
+  p_env.set("NO_PROXY", "localhost,127.0.0.1,.internal.example")
+  debug_assert(resolve_proxy_for_url("https://api.still.fail/v1/admin/me", p_env) == Some("http://127.0.0.1:8888"), "proxy match")
+  debug_assert(resolve_proxy_for_url("https://svc.internal.example/x", p_env).is_none(), "no_proxy bypass")
+}

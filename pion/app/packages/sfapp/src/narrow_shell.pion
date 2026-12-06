@@ -753,11 +753,11 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // (sfpages' service_page_node, preview_file_page_node)
     .Service(station, job) =>
     made("service/" + station + "/" + job, fn(p, core, _here, frame, _stint, _acts) {
-      sfpages::service_page_node(p, src, station, job, core.pop, fn() { frame().top }, fn() { frame().foot })
+      sfpages::page_of_service_node(p, src, .Service(station, job), core.pop, fn() { frame().top }, fn() { frame().foot })
     })
     .PreviewFile(station, key, path, name) =>
     made("preview-file/" + station + "/" + key + "/" + path, fn(p, core, _here, frame, _stint, _acts) {
-      sfpages::preview_file_page_node(p, src, station, key, path, name, core.pop, fn() { frame().top }, fn() {
+      sfpages::page_of_service_node(p, src, .PreviewFile(station, key, path, name), core.pop, fn() { frame().top }, fn() {
         frame().foot
       })
     })

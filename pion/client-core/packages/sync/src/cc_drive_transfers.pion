@@ -36,14 +36,25 @@ fn DriveTransfersStore::clear(self : DriveTransfersStore) -> Unit {
 /// What is held of station `st`'s transfers in its workspace's current authorization; None otherwise.
 fn ClientCore::drive_transfers_now(self : ClientCore, st : String) -> Option[views::DriveTransfersHeld] {
   match (self.drive_transfers.held.get(st), self.drive_transfers.gens.get(st)) {
-    (Some(h), Some(g)) => if g == self.station_gen(st) { Some(h) } else { None }
-    _ => None
+    (Some(h), Some(g)) if g == self.station_gen(st) => Some(h)
+    _ => {
+      let cached = self.kept_observation(st, "driveTransfers")
+      match (base_codec::json_get(cached, "supported"), base_codec::json_get(cached, "transfers")) {
+        (Some(base_codec::Json::Bool(supported)), Some(base_codec::Json::Arr(transfers))) =>
+        Some(views::DriveTransfersHeld::{ supported, transfers })
+        _ => None
+      }
+    }
   }
 }
 
 fn ClientCore::hold_drive_transfers(self : ClientCore, st : String, held : views::DriveTransfersHeld) -> Unit {
   self.drive_transfers.held.set(st, held)
   self.drive_transfers.gens.set(st, self.station_gen(st))
+  self.keep_observation(st, "driveTransfers", base_codec::json_obj([
+    ("supported", base_codec::json_bool(held.supported)),
+    ("transfers", base_codec::json_arr(held.transfers)),
+  ]))
   self.push_drive_transfers(st)
 }
 

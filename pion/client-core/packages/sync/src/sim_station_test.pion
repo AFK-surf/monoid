@@ -1080,6 +1080,19 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         ]))
       }
     }
+  } else if stmt == store::sql_search_chat_target() {
+    match self.chats.get(p_str(p, 0) + ":0:" + p_str(p, 1)) {
+      Some(c) => rows.push(sim_search_chat_row(c))
+      None => ()
+    }
+  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() {
+    for r in self.sim_search_listed_chats(p, stmt == store::sql_search_listed_recent()) {
+      rows.push(r)
+    }
+  } else if stmt == store::sql_search_listed_messages() {
+    for r in self.sim_search_listed_messages(p) {
+      rows.push(r)
+    }
   } else if stmt == store::sql_search_chats() {
     let q = p_str(p, 1)
     let limit = p_int(p, 2)
@@ -1089,7 +1102,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       match self.chats.get(self.chat_order[i]) {
         Some(c) => {
-          if c.archived == 0 && (q.length() == 0 || c.json.contains(q) || c.id.contains(q)) {
+          if c.archived == 0 && sim_chat_title_matches(c, q) {
             let th_j = match c.thread {
               Some(t) => base_codec::json_int(t)
               None => base_codec::json_null()
@@ -1973,7 +1986,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     for k in kept { self.chat_order.push(k) }
   } else if stmt.starts_with("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat") || stmt.contains("FROM moved") {
     ()
-  } else if stmt == store::sql_chat_by_thread() {
+  } else if stmt == store::sql_chat_by_thread() || stmt == store::sql_search_chat_thread() {
     let st = p_str(p, 0)
     let th = p_int(p, 1)
     for i in 0..<self.chat_order.length() {
@@ -1981,7 +1994,11 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         Some(c) => if c.station == st && c.archived == 0 {
           match c.thread {
             Some(t) => if t == th {
-              rows.push(base_codec::json_arr([base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), base_codec::json_str(c.json)]))
+              if stmt == store::sql_search_chat_thread() {
+                rows.push(sim_search_chat_row(c))
+              } else {
+                rows.push(base_codec::json_arr([base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), base_codec::json_str(c.json)]))
+              }
               break
             }
             None => ()

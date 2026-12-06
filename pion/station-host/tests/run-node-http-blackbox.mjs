@@ -47,6 +47,13 @@ if (!existsSync(stationBin)) {
 
 const meshNative = process.env.STILLFAIL_MESH_NATIVE || resolveNativePath("mesh", "mesh.node");
 const runnerBin = process.env.STILLFAIL_RUNNER || resolveNativePath("runner", "stillfail-runner");
+let pionReaderBin = process.env.STILLFAIL_PION_READER || "";
+if (!pionReaderBin) {
+  try {
+    const candidate = resolveNativePath("pion-reader", process.platform === "win32" ? "stillfail-pion.exe" : "stillfail-pion");
+    if (existsSync(candidate)) pionReaderBin = candidate;
+  } catch {}
+}
 
 const suites = readdirSync(e2eDir)
   .filter((f) => f.startsWith("blackbox-http-") && f.endsWith(".test.ts"))
@@ -74,6 +81,7 @@ for (const suite of suites) {
         STILLFAIL_MB_STATION_BIN: stationBin,
         STILLFAIL_MESH_NATIVE: meshNative,
         STILLFAIL_RUNNER: runnerBin,
+        ...(pionReaderBin ? { STILLFAIL_PION_READER: pionReaderBin } : {}),
       },
       encoding: "utf8",
       timeout: 180_000,

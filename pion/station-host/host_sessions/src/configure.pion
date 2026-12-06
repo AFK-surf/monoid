@@ -411,7 +411,7 @@ fn configure_settings(w : World, db : sql_db::Db, owner : TurnOwner, key : Strin
     let before = describe(t,k)?
     match change { Some(c) => apply_session_change(t,key,c,clock_now_ms(w),profile_picker(w,owner.data,home)(ws))?; None => () }
     let after = describe(t,k)?
-    Ok(base_codec::json_obj([("updated",base_codec::json_bool(change.is_some())),("before",before),("after",after)]))
+    Ok(base_codec::json_obj([("ok",base_codec::json_bool(true)),("profile",prop(after,"profile")),("updated",base_codec::json_bool(change.is_some())),("before",before),("after",after)]))
   })?
   if change.is_some() { told_session(owner,key) }
   Ok(out)

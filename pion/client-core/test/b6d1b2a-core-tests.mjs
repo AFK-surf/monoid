@@ -953,6 +953,63 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
     }
   });
 
+  test("subscribed search messages and groups refresh their times without SQLite reads", async () => {
+    const sql = openDb("search-message-and-group-time.db");
+    const pion = getPion();
+    const workspace = "ws";
+    const station = "ws/st";
+    const now = 3 * 86_400_000 - 240_000;
+    const at = now - 120_000;
+    const wire = msg => pion.call(sql, "core.wire", { msg });
+    const topic = kind => ({ topic: "search", scope: workspace, kind, query: "needle" });
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [
+        workspace, JSON.stringify({ id: workspace, role: "owner", stations: [{ id: "st", name: "Studio" }] }),
+      ]);
+      putChat(sql, "chat", { title: "Stored chat", session: "chat", thread: 1 });
+      sql.run("UPDATE chat SET thread=1 WHERE station=? AND id='chat'", [station]);
+      sql.run("INSERT INTO said(station,thread,seq,n,at,text) VALUES (?,1,1,1,?,'a needle')", [station, at]);
+      await pion.call(sql, "budget.open", { workspace, station, email: "lin@example.com", sub: "s1", openAccount: true, startMs: now });
+      await pion.call(sql, "budget.stationReplies", { station, workspace, replies: [
+        { path: "/search?q=needle&kinds=message&limit=50", body: { groups: [] } },
+        { path: "/search?q=needle&kinds=job&limit=50", body: {
+          groups: [{ kind: "job", hits: [{ key: "job-1", title: "needle", text: "a needle", at }] }],
+        } },
+      ] });
+      const current = new Map();
+      const take = async frames => {
+        for (const frame of frames) {
+          if (frame.id !== 10 && frame.id !== 11) continue;
+          if (frame.delta) {
+            current.set(frame.id, await pion.call(sql, "collections.applyKeyed", { value: current.get(frame.id), ops: frame.delta }));
+          } else if (frame.value) {
+            current.set(frame.id, frame.value);
+          }
+        }
+      };
+      await take([await wire({ id: 10, subscribe: topic("message") }), await wire({ id: 11, subscribe: topic("job") })]);
+      await take(await pion.call(sql, "budget.advance", { ms: 150 }));
+      const messageTime = value => value.messages[0].time.createdAt;
+      const groupTime = value => value.groups[0].items[0].time.createdAt;
+      const firstMessage = messageTime(current.get(10));
+      const firstGroup = groupTime(current.get(11));
+      const reads = [];
+      const observed = { ...sql, all(query, params) {
+        reads.push(query);
+        return sql.all(query, params);
+      } };
+      for (let i = 0; i < 3; i++) await take(await pion.call(observed, "budget.advance", { ms: 60_000 }));
+      assert.deepEqual(reads, [], "minutes do not reread SQLite");
+      assert.notEqual(messageTime(current.get(10)).ago, firstMessage.ago, "the held message ages");
+      assert.notEqual(groupTime(current.get(11)).ago, firstGroup.ago, "the held group item ages");
+      const message = await wire({ id: 20, subscribe: topic("message") });
+      const group = await wire({ id: 21, subscribe: topic("job") });
+      assert.deepEqual(messageTime(current.get(10)), messageTime(message.value));
+      assert.deepEqual(groupTime(current.get(11)), groupTime(group.value));
+    } finally { sql.close(); }
+  });
+
   test("an empty search in a non-UTC zone does not reread SQLite at the minute", async () => {
     const sql = openDb("empty-search-clock.db");
     const pion = getPion();

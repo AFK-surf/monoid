@@ -296,3 +296,26 @@ test "runtime: an id taken up by a chat keeps that chat's window; a chat's id ta
   }
   rf_must(sess.core.chat_window_for(station, Some(42), None) != 80, "the chat's window let go of")
 }
+
+test "runtime: workspaces stays live and a keep request never retains its list" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":810,\"subscribe\":{\"topic\":\"workspaces\"},\"keyed\":true}")
+  rf_must(rf_first(810).contains(IT_WS1), "the first list contains the workspace")
+  pion_rt_test_emitted_clear()
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS2, [])
+  rf_must(rf_first(810).contains(IT_WS2), "the added workspace reaches the existing subscription")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":810,\"unsubscribe\":true,\"keep\":true}")
+  rf_must(base_codec::json_get(rf_parse(rf_first(810)), "v") is Some(base_codec::Json::Null), "the unsubscribe has no kept token")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":811,\"subscribe\":{\"topic\":\"workspaces\"},\"keyed\":true,\"have\":\"from-before\"}")
+  let reopened = rf_first(811)
+  rf_must(rf_is_value(reopened) && reopened.contains(IT_WS1) && reopened.contains(IT_WS2), "reopening returns the whole live list")
+}

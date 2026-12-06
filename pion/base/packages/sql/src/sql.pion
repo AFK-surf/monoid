@@ -23,7 +23,7 @@ pub struct Sql {
   mut occupied : Option[Int64]
   mut closed : Bool
   mut soon_open : Bool
-  mut soon_turn : Int64
+  mut soon_ready : Option[Array[Bool]]
   mut soon_losses : Int64
   mut cancel_soon : Option[() -> Unit]
   /// Held read-only (a database another, newer program wrote): every `exec` and `run` is answered as done and never
@@ -44,7 +44,7 @@ pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: name == ":memory:", on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_turn: 0L, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: name == ":memory:", on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -65,7 +65,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: false, on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_turn: 0L, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: false, on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }

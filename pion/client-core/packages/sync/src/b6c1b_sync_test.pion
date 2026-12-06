@@ -457,12 +457,14 @@ test "b6d contact: cadence shares account transactions and a sync flush supersed
   rt.advance(3999)
   ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == 0, "the batch still waits before 5 seconds")
   rt.advance(1)
+  let _ = core.drain_frame()
   ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == 1, "both contacts commit at exactly five seconds")
   // This response is saved at the end of the custom cadence, without more input.
   b6b_contact_reply(core, rt, first, st1, 903)
   rt.advance(59999)
   ch_must(b6b_kept_contact(core, st1) == 5000L, "the default memory cadence does not commit this contact")
   rt.advance(535001)
+  let _ = core.drain_frame()
   ch_must(b6b_kept_contact(core, st1) == 5005L && b6b_contact_sql_since(sim, start, "COMMIT") == 1, "the custom cadence starts a second delayed batch")
   // A newer pending contact is made durable right when the link is explicitly taken down.
   rt.advance(1000)
@@ -474,6 +476,7 @@ test "b6d contact: cadence shares account transactions and a sync flush supersed
   rt.advance(1000)
   b6b_contact_reply(core, rt, first, st1, 905)
   rt.advance(3000)
+  let _ = core.drain_frame()
   ch_must(b6b_kept_contact(core, st1) == 5601L && b6b_contact_sql_since(sim, start, "COMMIT") == 2, "the old timer cannot save the newer throttled value")
   clock_shift[0] = -3600000L
   b6b_contact_reply(core, rt, first, st1, 906)
@@ -697,4 +700,28 @@ test "b6c1b moved: a confirmed rename remains in the live chat list until the ne
   let _ = events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"chat\",\"session\":\"chat\",\"thread\":42,\"title\":\"edited title\",\"at\":100}" }])
   ch_must(core.local_outbox.queued_overlays.length() == 0, "the destination row retires the rename")
   core.stop()
+}
+
+test "memory kept: latest contact is saved at the cadence without another response" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  let started = 1700000001000L
+  let now = [started]
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { now[0] })
+  let contact = core.station_contact(st)
+  contact.heard(now[0], rt, core.station_contact_due)
+  now[0] = started + 1000L
+  rt.advance(1000)
+  contact.heard(now[0], rt, core.station_contact_due)
+  now[0] = started + 5000L
+  rt.advance(4000)
+  contact.heard(now[0], rt, core.station_contact_due)
+  ch_must(b6b_kept_contact(core, st) == started / 1000L, "held latest during throttle")
+  rt.advance(595000)
+  now[0] = started + 600000L
+  let _ = rt.run_ready()
+  let _ = core.drain_frame()
+  ch_must(b6b_kept_contact(core, st) == started / 1000L + 5L, "cadence writes the exact latest contact")
 }

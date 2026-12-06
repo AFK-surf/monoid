@@ -83,6 +83,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.choose.drop_workspace(ws, stations)
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)
+  self.search_drop_workspace(ws)
   self.projects_info.remove(ws)
   // (what was said of its stations' screens and terminals, held or kept, let go of with it; and the words of the
   // messages sent to them as files, and which of them carried its settings this run)
@@ -90,6 +91,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.station_memory_forget_kept(Some(ws), clear_disk=false)
   self.ways_drop_stations(stations)
   self.gi_drop_stations(stations)
+  self.station_observation_fences.remove(ws)
+  self.discard_observations(fn(rec : StationObservation) -> Bool { rec.ws == ws }, true)
   // (its chats' copying to threads ticked, and its lists' windows, let go of with it)
   self.cc_drop_workspace(ws, stations)
   self.station_usage.drop_workspace(ws, stations)

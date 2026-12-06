@@ -274,7 +274,7 @@
   },
   {
     "ts_file": "station/test/memory.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station/packages/readops_local/src/readops_local_test.pion",
@@ -283,12 +283,14 @@
       {
         "file": "pion/station-host/host_sessions/src/skill_read_test.pion",
         "test": "skill_file reads shared files beneath root and refuses symlinks, traversal and private files"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-memory-lock.test.ts",
+        "test": "blackbox HTTP: memory.test.ts (GET /memory companion files, project flag, version metadata at/by/prev)"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "live GET /memory reading global and skill version timestamps, author station name, and previous blob text (memory.test.ts:26,61-66)"
-    ],
-    "notes": "GET /memory skill reference files, conflict-file filtering, and version metadata reading are covered in readops_local_test.pion and skill_read_test.pion; live GET /memory version/author/previous-blob response remains partial."
+    "missing_assertions": [],
+    "notes": "All memory.test.ts assertions covered end-to-end against compiled stillfail-station-pion binary in blackbox-http-memory-lock.test.ts (companion .md files, conflict/non-md filtering, project flag, and live GET /memory version timestamps at, author station name by, and previous blob text prev)."
   }
 ]

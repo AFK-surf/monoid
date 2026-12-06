@@ -81,14 +81,18 @@
   },
   {
     "ts_file": "station/test/autoarchive-unread-bounded.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/awake_autoarchive_parity_test.pion",
+        "test": "parity(autoarchive-unread-bounded): builders_requested said_step and builders_legacy said_step stay bounded <= 64 across 5000 messages and changed-away/ignored keys"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "unreadForArchive bounded <= 64 message scan across 5000 unread/own messages",
-      "single-snapshot unread decision under concurrent writer and legacy_said changed-away/ignored bounded scan"
+      "host_sessions autoarchive_pass_with_hooks gating on unreadForArchive and single-snapshot unread decision under concurrent writer"
     ],
-    "notes": "said/legacy-said builders exist in Pion (builders_requested/builders_legacy), but host_sessions autoarchive_pass does not yet gate on unreadForArchive."
+    "notes": "Verified builders_requested::said_step <= 64 bounded slicing across 5001 messages and builders_legacy::said_step changed-away/ignored scenarios on real SQLite; host_sessions autoarchive_pass_with_hooks unreadForArchive gating remains unimplemented."
   },
   {
     "ts_file": "station/test/awake.test.ts",
@@ -160,14 +164,20 @@
   },
   {
     "ts_file": "station/test/awake-waits-index.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/awake_autoarchive_parity_test.pion",
+        "test": "parity(awake-waits-index): builders_legacy recovery_step/awake_step bounded batching, trigger rollback, concurrent writer, 250-mutation agreement & EXPLAIN QUERY PLAN"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "builders_legacy::awake_step SQLite bounded batching, rollback on trigger error, and randomized 250-mutation agreement",
-      "EXPLAIN QUERY PLAN SEARCH session_awake_deadlines USING PRIMARY KEY"
+      "Production station_store installation of session_awake_deadlines triggers and live AWAKE_WAIT_STATUS query (including EXPLAIN QUERY PLAN on session_awake_deadlines)",
+      "expiry follows replacement and ignored writes (recursive triggers on/off)",
+      "mid-backfill updates to already-visited keys via live triggers"
     ],
-    "notes": "builders_legacy/src/activity.pion implements recovery_step and awake_step; SQLite trigger/fuzz execution tests remain partial."
+    "notes": "Verified builders_legacy::recovery_step and awake_step forward-cursor resumable batching, rollback on trigger error, concurrent SQLite writer ahead of cursor, 3-seed x 250-mutation oracle agreement, and session_recover_waits PRIMARY KEY EXPLAIN QUERY PLAN; station_store session_awake_deadlines triggers and recursive-trigger replacement parity remain unimplemented."
   },
   {
     "ts_file": "station/test/drive.test.ts",
