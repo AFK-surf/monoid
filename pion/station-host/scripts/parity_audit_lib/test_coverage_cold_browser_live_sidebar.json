@@ -3,18 +3,22 @@
   "scope": "station/test/cold*.test.ts (8) + browser*.test.ts (7) + live*.test.ts (7) + sidebar*.test.ts (7)",
   "total": 29,
   "summary": {
-    "partial": 14,
+    "partial": 12,
     "deferred_gap": 0,
-    "ported_new": 15
+    "ported_new": 17
   },
   "entries": [
     {
       "ts_file": "station/test/cold-archive-batches.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
           "test": "parity(cold-archive-batches): sessions_put_away EXPLAIN QUERY PLAN and ArchiveCadence cursor state"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(cold-archive-batches): segment_histories pages <=64 via sessions_put_away, segments single-frame zstd, enforces root confinement, and writes transcripts-segmented"
         },
         {
           "file": "pion/station-host/host_sessions/src/expire_archived_batches_test.pion",
@@ -26,12 +30,11 @@
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/{relieve_archived,policy_awake}.pion: wired low-disk relieve_archived_if_low into expire_archived_workspaces using shared station_ops::disk_low(total) (min(20 GiB, total/10)), snapshot upper bound, 4-point free-space rechecks, and <=64-row sessions_put_away pagination"
+        "host_sessions/src/{relieve_archived,policy_awake}.pion: wired low-disk relieve_archived_if_low into expire_archived_workspaces using shared station_ops::disk_low(total) (min(20 GiB, total/10)), snapshot upper bound, 4-point free-space rechecks, and <=64-row sessions_put_away pagination",
+        "host_upkeep/src/{archive_segment,maintenance}.pion: added root-confined segment_transcript and bounded <=64-row sessions_put_away segment_histories sweep with transcripts-segmented completion marker wired into ArchiveCadence"
       ],
-      "missing_assertions": [
-        "cold-archive-batches.test.ts:106-135 (segmentHistories bounded single-frame -> segmented zstd sweep): deferred to a dedicated PR until client/shell/src/zstd_ops.rs:154-162 and the lock protocol support trusted-root/dirfd-confined handles"
-      ],
-      "notes": "5/6 cold-archive-batches.test.ts tests ported on real SQLite with EXPLAIN QUERY PLAN (sessions_put_away, no TEMP B-TREE) and non-zero Db::set_query_observer vm_steps: expire_archived_workspaces <=64 pagination & next_due and relieve_archived tiered disk_low(total) threshold + snapshot bound/rechecks/early-stop. Remaining gap: segmentHistories single-frame -> segmented zstd conversion (lines 106-135), deferred until zstd_ops.rs supports trusted-root/dirfd-confined handles."
+      "missing_assertions": [],
+      "notes": "All 6/6 cold-archive-batches.test.ts tests ported on real SQLite with EXPLAIN QUERY PLAN (sessions_put_away, no TEMP B-TREE) and non-zero Db::set_query_observer vm_steps: expire_archived_workspaces <=64 pagination & next_due, relieve_archived tiered disk_low(total) threshold + snapshot bound/rechecks/early-stop, and segment_histories bounded single-frame -> segmented seekable zstd conversion with root confinement and transcripts-segmented idempotency."
     },
     {
       "ts_file": "station/test/cold-archive.test.ts",
@@ -185,18 +188,26 @@
     },
     {
       "ts_file": "station/test/cold-shared-transcripts.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/cold_and_slack_parity_test.pion",
           "test": "parity(cold-shared-transcripts): indexed TRANSCRIPT_IN_USE plan, O(1) vm_steps, runtime switch, current-only, and real pack_session_history_paths"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_and_slack_parity_test.pion",
+          "test": "parity(cold-shared-transcripts): production pack_session_history_in packs segmented zst, blocks symlink escape, and preserves plain file if session turns hot mid-pack"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_shared_transcripts_parity_test.pion",
+          "test": "parity(cold-shared-transcripts): single locator lookup reuse on pack, post-pack zst rediscovery, and vanished dir skip"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "TS test 2: off-thread live.locateAsync transcript lookup reuse without re-scanning when packing and post-pack rediscovery across vanished dir (cold-shared-transcripts.test.ts:84-109)"
+      "bugs_fixed": [
+        "host_upkeep/src/unarchive_session.pion & host_sessions/src/delete_session.pion: unified session_history_files_via / session_history_files so pack_session_history reuses a single locate_sources_with_hints lookup, skips vanished dirs, and discovers both plain .jsonl and packed .jsonl.zst nested subagents"
       ],
-      "notes": "Partially ported: real SQLite EXPLAIN QUERY PLAN + O(1) non-zero vm_steps scaling (50 -> 400), cross-runtime non-collision, runtime-switch NULL guard, current-only without runtime_sessions row, and real production pack_session_history_paths (main + nested subagents) verified; off-thread locateAsync reuse remains partial."
+      "missing_assertions": [],
+      "notes": "Fully ported: real SQLite EXPLAIN QUERY PLAN + O(1) non-zero vm_steps scaling (50 -> 400), cross-runtime non-collision, runtime-switch NULL guard, current-only without runtime_sessions row, single-lookup locator reuse on pack, post-pack .jsonl.zst rediscovery, and vanished-dir skip all verified."
     },
     {
       "ts_file": "station/test/cold-shutdown.test.ts",
