@@ -698,8 +698,9 @@ exit 1
   assert.match(otherRescueHandoff.res.stdout, /handing off cleanly to downstream jobs/);
 
   // 15. Cross-SHA rapid-merge (Commit A touched launcher -> main-natives-linux 300 active; Commit B did not touch
-  // launcher so same-SHA mn_run is empty, and Commit C superseded B's pipeline -> completed cancelled): B waits on A's
-  // active publish (linux-x64 · other) and exits 0 once published, or hands off cleanly at deadline.
+  // launcher so same-SHA mn_run is empty, and Commit C superseded B's pipeline -> completed cancelled): B keeps
+  // polling native.ts missing and exits 0 once its exact content key lands, but refuses blind handoff (exit 1)
+  // if the same-slot cross-SHA job (e.g. a different key K2 or runner-only) has not published K1 by deadline.
   const crossShaPublished = runWait({
     ref: "refs/heads/main",
     specs: ["launcher:linux-x64"],
@@ -715,7 +716,7 @@ exit 1
   assert.equal(crossShaPublished.res.status, 0, crossShaPublished.res.stdout + crossShaPublished.res.stderr);
   assert.match(crossShaPublished.res.stdout, /published after/);
 
-  const crossShaHandoff = runWait({
+  const crossShaSameSlotWrongKey = runWait({
     ref: "refs/heads/main",
     specs: ["launcher:linux-x64"],
     missingTicks: [["launcher:linux-x64"]],
@@ -727,12 +728,27 @@ exit 1
     branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
     sleepEpochs: [1000, 1015],
   });
-  assert.equal(crossShaHandoff.res.status, 0, crossShaHandoff.res.stdout + crossShaHandoff.res.stderr);
-  assert.match(crossShaHandoff.res.stdout, /handing off cleanly to downstream jobs/);
+  assert.equal(crossShaSameSlotWrongKey.res.status, 1, crossShaSameSlotWrongKey.res.stdout + crossShaSameSlotWrongKey.res.stderr);
+  assert.match(crossShaSameSlotWrongKey.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
 
-  // 16. Cross-SHA fallback via active branch=main pipeline.yml (Commit A's pipeline 301 is building launcher while
-  // Commit B's pipeline was cancelled by Commit C and no main-natives-linux run is active) -> clean handoff (exit 0).
-  const crossShaPipelineHandoff = runWait({
+  // 16. Cross-SHA fallback via active branch=main pipeline.yml: waits and exits 0 once B's exact content key lands,
+  // but fails fast at deadline if still missing (same-slot cross-SHA pipeline never authorizes blind handoff).
+  const crossShaPipelinePublished = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"], []],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "301 in_progress ",
+    branchPipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+    branchMnRun: "",
+    sleepEpochs: [1000, 1001, 1002],
+  });
+  assert.equal(crossShaPipelinePublished.res.status, 0, crossShaPipelinePublished.res.stdout + crossShaPipelinePublished.res.stderr);
+  assert.match(crossShaPipelinePublished.res.stdout, /published after/);
+
+  const crossShaPipelineWrongKey = runWait({
     ref: "refs/heads/main",
     specs: ["launcher:linux-x64"],
     missingTicks: [["launcher:linux-x64"]],
@@ -744,8 +760,8 @@ exit 1
     branchMnRun: "",
     sleepEpochs: [1000, 1015],
   });
-  assert.equal(crossShaPipelineHandoff.res.status, 0, crossShaPipelineHandoff.res.stdout + crossShaPipelineHandoff.res.stderr);
-  assert.match(crossShaPipelineHandoff.res.stdout, /handing off cleanly to downstream jobs/);
+  assert.equal(crossShaPipelineWrongKey.res.status, 1, crossShaPipelineWrongKey.res.stdout + crossShaPipelineWrongKey.res.stderr);
+  assert.match(crossShaPipelineWrongKey.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
 
   // 17. Negative guard: cross-SHA main-natives-linux 300 finished plan and is ONLY building mesh (not other),
   // while Commit B's pipeline was cancelled and launcher:linux-x64 is still missing -> fails fast (exit 1).

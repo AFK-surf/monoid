@@ -309,10 +309,17 @@ while :; do
       target="${spec#*:}"
       pst=""
       mst=""
+      pst_same=""
+      mst_same=""
       [ -n "$eff_pipe_jobs_json" ] && pst="$(pipe_job_state "$eff_pipe_jobs_json" "$part" "$target")"
       [ -n "$eff_mn_jobs_json" ] && mst="$(main_pub_job_state "$eff_mn_jobs_json" "$part" "$target")"
+      [ -n "$pipe_jobs_json" ] && pst_same="$(pipe_job_state "$pipe_jobs_json" "$part" "$target")"
+      [ -n "$mn_jobs_json" ] && mst_same="$(main_pub_job_state "$mn_jobs_json" "$part" "$target")"
+      # Only same-SHA in_progress builders prove our exact content key is being built and may
+      # authorize a clean handoff at deadline. Active cross-SHA branch=main runs keep us polling
+      # native.ts missing (via pipe_alive/mn_alive), but never authorize blind handoff while missing.
       spec_building=0
-      if spec_is_building "$pst" "$mst"; then
+      if spec_is_building "$pst_same" "$mst_same"; then
         spec_building=1
       else
         tick_all_building=0
@@ -383,13 +390,13 @@ while :; do
           exit 0
         fi
         remaining=("${kept[@]}")
-        tick_all_building="$(all_specs_building "$eff_pipe_jobs_json" "$eff_mn_jobs_json" "${remaining[@]}")"
+        tick_all_building="$(all_specs_building "$pipe_jobs_json" "$mn_jobs_json" "${remaining[@]}")"
       fi
     fi
     all_remaining_building="$tick_all_building"
     has_complete_obs=1
-    last_pipe_jobs_json="$eff_pipe_jobs_json"
-    last_mn_jobs_json="$eff_mn_jobs_json"
+    last_pipe_jobs_json="$pipe_jobs_json"
+    last_mn_jobs_json="$mn_jobs_json"
   else
     # PR branch: wait for same-SHA pipeline.yml natives-build receipt artifacts.
     if [ -n "$pipe_run" ]; then
