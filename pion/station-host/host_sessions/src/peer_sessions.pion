@@ -35,6 +35,7 @@ let PEER_CHAT_WRITES : Array[String] = [
 ]
 
 fn Remoting::peer_session(self : Remoting, w : World, owner : TurnOwner, waits : WaitPool, req : host_mesh::PeerRequest, request : base_codec::Json) -> Bool {
+  search_peer_heard(req.peer)
   let method = field(request,"method")
   if !PEER_CHAT_READS.contains(method) && !PEER_CHAT_WRITES.contains(method) { return false }
   let ws = match peer_workspace(req,request) { Ok(v) => v; Err(e) => { req.answer(Err(e)); return true } }

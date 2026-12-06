@@ -30,7 +30,7 @@ struct StationTool {
   done : host_http::Pending
 }
 
-fn format_search_groups(raw : String) -> String {
+fn format_search_groups(raw : String, station_id : String = "") -> String {
   let sb = StringBuilder()
   match base_codec::json_parse(raw) {
     Ok(j) => match base_codec::json_get(j, "groups") {
@@ -62,7 +62,15 @@ fn format_search_groups(raw : String) -> String {
                     let mut line = "- " + sname
                     if sdesc != "" { line = line + " — " + sdesc }
                     else if ssnip != "" { line = line + " — " + ssnip }
-                    line = line + " (read with skill_read)"
+                    if station_id != "" && sname != "" {
+                      let hint = base_codec::json_stringify(base_codec::json_obj([
+                        ("station", base_codec::json_str(station_id)),
+                        ("name", base_codec::json_str(sname)),
+                      ]))
+                      line = line + " — read with skill_read " + hint
+                    } else {
+                      line = line + " (read with skill_read)"
+                    }
                     sb.write_string(line + "\n")
                   } else if kind == "chat" || kind == "message" {
                     let title = field(h, "title")
@@ -536,18 +544,26 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   if self.name == "relays" { return relays_tool(w,self,home,params) }
   if self.name == "station_rescue" { return rescue_tool(w,self,home,params) }
   if self.name == "skill_read" {
-    if raw_station == "" { return local_skill(w,self.data,self.assets,home,self.workspace,params) }
-    return match workspace_station(self.plane,self.workspace,raw_station) {
-      Ok("") => local_skill(w,self.data,self.assets,home,self.workspace,params)
-      Ok(peer) => {
+    let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
+    let ws = self.workspace.unwrap_or(home.unwrap_or(""))
+    let stations = collect_workspace_stations(self.plane, ws, cloud)
+    return skill_read_with(
+      stations,
+      raw_station,
+      params,
+      fn() -> Result[String, String] { local_skill(w, self.data, self.assets, home, self.workspace, params) },
+      fn(peer : String, p_args : base_codec::Json) -> Result[base_codec::Json, String] {
         let p = match self.plane { Some(value) => value; None => return Err("station directory unavailable") }
-        let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("skill.read")),("name",prop(params,"name")),("session",base_codec::json_str(self.session))]
-        match base_codec::json_get(params,"file") { Some(v) => fields.push(("file",v)); None => () }
-        let answer = p.ask(self.workspace,peer,base_codec::json_obj(fields),None)?
-        match prop(answer.json(),"text") { Str(t) => Ok(t); _ => Err("the station did not return a skill") }
-      }
-      Err(_) => Err("No such station in this workspace")
-    }
+        let fields : Array[(String, base_codec::Json)] = [
+          ("method", base_codec::json_str("skill.read")),
+          ("name", prop(p_args, "name")),
+          ("session", base_codec::json_str(self.session)),
+        ]
+        match base_codec::json_get(p_args, "file") { Some(v) => fields.push(("file", v)); None => () }
+        let answer = p.ask(self.workspace, peer, base_codec::json_obj(fields), None)?
+        Ok(answer.json())
+      },
+    )
   }
   let station = if raw_station == "" {
     ""
