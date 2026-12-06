@@ -327,3 +327,190 @@ test "parity(handover-bounded): move/jobs.json migrates to jobs.log, unlinks leg
   debug_assert(after_del.length() == 1 && after_del[0].0 == "chat:k1#moved", "change after truncation persisted cleanly")
   let _ = upkeep_rm_rf_one_fs("/tmp".as_cstr(), base.as_cstr(), -1, 30000)
 }
+
+test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 300 jobs and failed_outs_by_key indexes newest failure once" {
+  let job_json = fn(sess : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("session", base_codec::json_str(sess)),
+      ("name", base_codec::json_str("dev")),
+      ("command", base_codec::json_str("npm run dev")),
+      ("cwd", base_codec::json_str("/w/" + sess)),
+      ("port", base_codec::json_null()),
+      ("watch", base_codec::json_bool(false)),
+    ])
+  }
+  let measure_jobs_delta = fn(n : Int) -> (Int64, Int64, Int64) {
+    let base = sp_tmp("jobs-bounded-" + n.to_string())
+    let mdir = base + "/move"
+    debug_assert(station_sys::mkdir_p(mdir), "mkdir move")
+    let sb = StringBuilder::new()
+    for i in 0..<n {
+      let k = "kept-" + i.to_string()
+      let m = "moved-" + i.to_string()
+      sb.write_string(station_replica::KeptLog::new().set(k + "#dev", base_codec::json_stringify(base_codec::json_obj([("kept", job_json(k))]))))
+      sb.write_string(station_replica::KeptLog::new().set(m + "#dev", base_codec::json_stringify(base_codec::json_obj([("moved", job_json(m)), ("to", base_codec::json_str("B"))]))))
+    }
+    let log_path = mdir + "/jobs.log"
+    debug_assert(station_sys::write_file_atomic(log_path, sb.to_string().to_bytes()), "seed jobs.log")
+    let sz0 = file_size(log_path)
+    debug_assert(move_jobs_set_kept(base, "fresh#dev", job_json("fresh")).is_ok(), "set kept")
+    let sz1 = file_size(log_path)
+    debug_assert(move_jobs_set_moved(base, "fresh#dev", job_json("fresh"), "B").is_ok(), "set moved")
+    let sz2 = file_size(log_path)
+    debug_assert(move_jobs_delete(base, "fresh#dev").is_ok(), "delete job")
+    let sz3 = file_size(log_path)
+    debug_assert(move_jobs_get(base, "fresh#dev").is_none(), "deleted job absent")
+    let _ = upkeep_rm_rf_one_fs("/tmp".as_cstr(), base.as_cstr(), -1, 30000)
+    (sz1 - sz0, sz2 - sz1, sz3 - sz2)
+  }
+  let (k30, m30, d30) = measure_jobs_delta(30)
+  let (k300, m300, d300) = measure_jobs_delta(300)
+  debug_assert(k30 > 0L && m30 > 0L && d30 > 0L, "each mutation appends non-zero JSONL line")
+  debug_assert(k30 == k300 && m30 == m300 && d30 == d300, "O(1) append bytes identical at 30 vs 300 jobs")
+
+  // Single-scan failed_outs_by_key resolves newest failure per chat across 300 kept handover records.
+  let hbase = sp_tmp("failed-outs-300")
+  let odir = hbase + "/replica/handover/out"
+  debug_assert(station_sys::mkdir_p(odir), "mkdir out")
+  for i in 0..<300 {
+    let rec = base_codec::json_obj([
+      ("id", base_codec::json_str("ho-" + i.to_string())),
+      ("to", base_codec::json_str("B")),
+      ("keys", station_common::json_str_arr(["other-" + i.to_string()])),
+      ("step", base_codec::json_str("done")),
+      ("at", base_codec::json_int(100 + i)),
+    ])
+    debug_assert(station_sys::write_file_atomic(odir + "/ho-" + i.to_string() + ".json", base_codec::json_stringify(rec).to_bytes()), "seed done record")
+  }
+  let fail_old = base_codec::json_obj([
+    ("id", base_codec::json_str("ho-target-1")),
+    ("to", base_codec::json_str("B")),
+    ("keys", station_common::json_str_arr(["target"])),
+    ("step", base_codec::json_str("failed")),
+    ("error", base_codec::json_str("old disk full")),
+    ("at", base_codec::json_int(500)),
+  ])
+  let fail_new = base_codec::json_obj([
+    ("id", base_codec::json_str("ho-target-2")),
+    ("to", base_codec::json_str("B")),
+    ("keys", station_common::json_str_arr(["target"])),
+    ("step", base_codec::json_str("failed")),
+    ("error", base_codec::json_str("peer unreachable")),
+    ("at", base_codec::json_int(600)),
+  ])
+  let recovered = base_codec::json_obj([
+    ("id", base_codec::json_str("ho-ok-2")),
+    ("to", base_codec::json_str("B")),
+    ("keys", station_common::json_str_arr(["recovered"])),
+    ("step", base_codec::json_str("done")),
+    ("at", base_codec::json_int(700)),
+  ])
+  let recovered_fail = base_codec::json_obj([
+    ("id", base_codec::json_str("ho-ok-1")),
+    ("to", base_codec::json_str("B")),
+    ("keys", station_common::json_str_arr(["recovered"])),
+    ("step", base_codec::json_str("failed")),
+    ("error", base_codec::json_str("transient")),
+    ("at", base_codec::json_int(400)),
+  ])
+  debug_assert(station_sys::write_file_atomic(odir + "/ho-target-1.json", base_codec::json_stringify(fail_old).to_bytes()), "fail_old")
+  debug_assert(station_sys::write_file_atomic(odir + "/ho-target-2.json", base_codec::json_stringify(fail_new).to_bytes()), "fail_new")
+  debug_assert(station_sys::write_file_atomic(odir + "/ho-ok-1.json", base_codec::json_stringify(recovered_fail).to_bytes()), "recovered_fail")
+  debug_assert(station_sys::write_file_atomic(odir + "/ho-ok-2.json", base_codec::json_stringify(recovered).to_bytes()), "recovered")
+  let idx = LazyFailedOuts::new(hbase, "B")
+  debug_assert(idx.scans == 0, "0 directory scans when no failure is queried")
+  debug_assert(idx.get("target") == Some("peer unreachable"), "newest failure wins")
+  debug_assert(idx.scans == 1, "first failure query scans directory once")
+  debug_assert(idx.get("recovered").is_none(), "newer done clears earlier failure")
+  debug_assert(idx.get("other-0").is_none(), "done records not reported failed")
+  debug_assert(idx.scans == 1, "subsequent lookups reuse cached index without rescanning")
+  let _ = upkeep_rm_rf_one_fs("/tmp".as_cstr(), hbase.as_cstr(), -1, 30000)
+
+  // Bounded auto-compaction: exceeding threshold compacts to live entries only, preserves 0600 mode, and stays readable.
+  let cbase = sp_tmp("jobs-compact")
+  let clog = cbase + "/move/jobs.log"
+  debug_assert(move_jobs_set_kept(cbase, "live#dev", job_json("live")).is_ok(), "create jobs.log via set_kept")
+  if station_sys::os_name() != "win32" {
+    match station_sys::stat_raw(clog) {
+      Some(s) => {
+        let parts = s.split("|")
+        debug_assert(parts.length() >= 7 && parts[6] == "384", "new jobs.log mode must be 0600 (384), got " + s)
+      }
+      None => panic("stat_raw jobs.log failed")
+    }
+  }
+  // Append redundant churn then trigger compaction with a small 256-byte threshold.
+  for i in 0..<8 {
+    debug_assert(move_jobs_set_kept(cbase, "churn#dev", job_json("churn-" + i.to_string())).is_ok(), "churn set")
+    debug_assert(move_jobs_delete(cbase, "churn#dev").is_ok(), "churn del")
+  }
+  let before_compact = file_size(clog)
+  debug_assert(before_compact > 256L, "log grew past 256B before compaction")
+  let live_val = base_codec::json_stringify(base_codec::json_obj([("kept", job_json("live"))]))
+  debug_assert(append_jobs_mutation(cbase, "live#dev", Some(live_val), compact_bytes=256L).is_ok(), "compact above threshold")
+  let after_compact = file_size(clog)
+  debug_assert(after_compact < before_compact, "auto-compaction shrunk jobs.log")
+  debug_assert(move_jobs_get(cbase, "live#dev").is_some(), "live entry still readable after auto-compaction")
+  debug_assert(move_jobs_get(cbase, "churn#dev").is_none(), "deleted churn absent after auto-compaction")
+  if station_sys::os_name() != "win32" {
+    match station_sys::stat_raw(clog) {
+      Some(s) => {
+        let parts = s.split("|")
+        debug_assert(parts.length() >= 7 && parts[6] == "384", "compacted jobs.log mode must remain 0600 (384), got " + s)
+      }
+      None => panic("stat_raw compacted jobs.log failed")
+    }
+  }
+  let _ = upkeep_rm_rf_one_fs("/tmp".as_cstr(), cbase.as_cstr(), -1, 30000)
+
+  // Corrupt legacy jobs.json propagates migration error instead of swallowing it.
+  let ebase = sp_tmp("jobs-migrate-err")
+  debug_assert(station_sys::mkdir_p(ebase + "/move"), "mkdir move")
+  debug_assert(station_sys::write_file_atomic(ebase + "/move/jobs.json", "{corrupt".to_bytes()), "write corrupt jobs.json")
+  debug_assert(move_jobs_set_kept(ebase, "k#dev", job_json("k")).is_err(), "corrupt legacy jobs.json surfaces error")
+  let _ = upkeep_rm_rf_one_fs("/tmp".as_cstr(), ebase.as_cstr(), -1, 30000)
+
+  // P1 #1 regression: unreadable (0200) truncated jobs.log must fail before writing instead of splicing broken JSONL.
+  if station_sys::os_name() != "win32" && station_sys::geteuid() != 0 {
+    let pbase = sp_tmp("jobs-tail-eacces")
+    let plog = pbase + "/move/jobs.log"
+    debug_assert(station_sys::mkdir_p(pbase + "/move"), "mkdir move for tail probe")
+    debug_assert(station_sys::write_file_atomic(plog, "{cut".to_bytes(), mode=384), "seed truncated jobs.log")
+    debug_assert(station_sys::chmod(plog, 128), "chmod 0200 jobs.log")
+    debug_assert(move_jobs_set_kept(pbase, "new#dev", job_json("new")).is_err(), "0200 jobs.log must fail tail probe before appending")
+    debug_assert(station_sys::chmod(plog, 384), "restore 0600 jobs.log")
+    debug_assert(sp_read(plog).to_string() == "{cut", "0200 jobs.log must remain untouched with zero spliced bytes")
+    debug_assert(move_jobs_set_kept(pbase, "new#dev", job_json("new")).is_ok(), "set_kept succeeds once readable")
+    debug_assert(move_jobs_get(pbase, "new#dev").is_some(), "new key readable after clean newline guard")
+    let _ = upkeep_rm_rf_one_fs("/tmp".as_cstr(), pbase.as_cstr(), -1, 30000)
+  }
+
+  // P1 #2 regression: temporarily unreadable jobs.log must never fall back to legacy jobs.json migration and overwrite jobs.log.
+  let legacy_other = "{\"kept\":[{\"session\":\"legacy\",\"name\":\"dev\",\"command\":\"npm run dev\",\"cwd\":\"/w\",\"port\":null,\"watch\":false}],\"moved\":[]}"
+  if station_sys::os_name() != "win32" && station_sys::geteuid() != 0 {
+    let mbase = sp_tmp("jobs-nomigrate-eacces")
+    let mlog = mbase + "/move/jobs.log"
+    let mleg = mbase + "/move/jobs.json"
+    debug_assert(move_jobs_set_kept(mbase, "orig#dev", job_json("orig")).is_ok(), "seed valid jobs.log")
+    debug_assert(station_sys::write_file_atomic(mleg, legacy_other.to_bytes(), mode=384), "seed leftover jobs.json")
+    debug_assert(station_sys::chmod(mlog, 0), "chmod 0000 jobs.log")
+    debug_assert(load_jobs_log(mbase).is_err(), "load_jobs_log returns Err on unreadable jobs.log")
+    debug_assert(move_jobs_get(mbase, "orig#dev").is_none(), "move_jobs_get returns None without migrating")
+    debug_assert(move_jobs_load(mbase).length() == 0, "move_jobs_load returns empty without migrating")
+    debug_assert(move_jobs_set_kept(mbase, "next#dev", job_json("next")).is_err(), "set_kept fails on unreadable jobs.log without migrating")
+    debug_assert(station_sys::stat_raw_err(mleg).is_ok(), "leftover jobs.json must not be migrated/unlinked")
+    debug_assert(station_sys::chmod(mlog, 384), "restore 0600 jobs.log")
+    debug_assert(move_jobs_get(mbase, "orig#dev").is_some(), "original key intact after restoring jobs.log readability")
+    debug_assert(move_jobs_get(mbase, "legacy#dev").is_none(), "legacy jobs.json must not overwrite existing jobs.log")
+    let _ = upkeep_rm_rf_one_fs("/tmp".as_cstr(), mbase.as_cstr(), -1, 30000)
+  }
+
+  // Non-ENOENT path (directory at jobs.log, works even as root/Windows) must also fail without migrating legacy jobs.json.
+  let dbase = sp_tmp("jobs-eisdir")
+  debug_assert(station_sys::mkdir_p(dbase + "/move/jobs.log"), "create directory at jobs.log")
+  debug_assert(station_sys::write_file_atomic(dbase + "/move/jobs.json", legacy_other.to_bytes(), mode=384), "seed jobs.json beside dir")
+  debug_assert(load_jobs_log(dbase).is_err(), "load_jobs_log returns Err when jobs.log is a directory")
+  debug_assert(move_jobs_set_kept(dbase, "k#dev", job_json("k")).is_err(), "set_kept returns Err when jobs.log is a directory")
+  debug_assert(station_sys::stat_raw_err(dbase + "/move/jobs.json").is_ok(), "jobs.json untouched when jobs.log is non-ENOENT")
+  let _ = upkeep_rm_rf_one_fs("/tmp".as_cstr(), dbase.as_cstr(), -1, 30000)
+}
