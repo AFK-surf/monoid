@@ -28,8 +28,9 @@ reader's language, `Said`), each change telling the sessions actor to publish it
 by station_cli's `plan_update`/`take_delta` and the installer the running release carries (run/update.started, .step,
 .exit, .log, followed by whichever process runs then), back to an earlier release by host_upkeep's `install_back`.
 Runtimes are installed, updated and removed the way they were installed (POSIX and Windows PATH rules; their latest read
-from the registry npm is told to use, `npm_config_registry`), including Codex repair (`repair_codex`) and the Windows
-scheduled-task station installer (`start_installer_windows`). Not yet here: a Node of the station's own for npm.
+from the registry npm is told to use, `npm_config_registry`), including Codex repair (`repair_codex`), the Windows
+scheduled-task station installer (`start_installer_windows`), and a station-owned Node (`updates_own_node.pion`) unpacked
+under `<data>/node/<dist>` after `SHASUMS256.txt` verification when the machine has no npm.
 
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes, the drive's) for the `Viewer` they carry, within that
