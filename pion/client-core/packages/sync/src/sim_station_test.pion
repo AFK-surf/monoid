@@ -630,6 +630,93 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       ]))
       None => ()
     }
+  } else if stmt == store::sql_chat_named_many() {
+    match base_codec::json_parse(p_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) => {
+        for pair in pairs {
+          match pair {
+            base_codec::Json::Arr(el) if el.length() >= 2 => {
+              let req_st = match el[0] { base_codec::Json::Str(s) => s; _ => "" }
+              let req_id = match el[1] { base_codec::Json::Str(s) => s; _ => "" }
+              for i in 0..<self.chat_order.length() {
+                match self.chats.get(self.chat_order[i]) {
+                  Some(c) if c.station == req_st => {
+                    let id_hit = (c.archived == 0 || c.archived == 1) && c.id == req_id
+                    let sess_hit = c.session == Some(req_id)
+                    if id_hit || sess_hit {
+                      let j = match base_codec::json_parse(c.json) {
+                        base_codec::JsonParseResult::Ok(v) => v
+                        base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+                      }
+                      let title_j = match base_codec::json_get(j, "title") {
+                        Some(base_codec::Json::Str(t)) => base_codec::json_str(t)
+                        _ => base_codec::json_null()
+                      }
+                      let th_j = match c.thread {
+                        Some(th) => base_codec::json_int(th)
+                        None => base_codec::json_null()
+                      }
+                      if id_hit {
+                        rows.push(base_codec::json_arr([
+                          base_codec::json_str(c.station),
+                          base_codec::json_int(c.archived),
+                          base_codec::json_str(c.id),
+                          base_codec::json_str(req_id),
+                          base_codec::json_num(c.ord),
+                          title_j,
+                          th_j,
+                          base_codec::json_int(0),
+                        ]))
+                      }
+                      if sess_hit {
+                        rows.push(base_codec::json_arr([
+                          base_codec::json_str(c.station),
+                          base_codec::json_int(c.archived),
+                          base_codec::json_str(c.id),
+                          base_codec::json_str(req_id),
+                          base_codec::json_num(c.ord),
+                          title_j,
+                          th_j,
+                          base_codec::json_int(0),
+                        ]))
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  } else if stmt == store::sql_chat_records_many() {
+    match base_codec::json_parse(p_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
+        for item in keys {
+          match item {
+            base_codec::Json::Arr(el) if el.length() >= 3 => {
+              let kst = match el[0] { base_codec::Json::Str(s) => s; _ => "" }
+              let karch = match el[1] { base_codec::Json::Num(n, _) => n.to_int(); _ => 0 }
+              let kid = match el[2] { base_codec::Json::Str(s) => s; _ => "" }
+              match self.chats.get(kst + ":" + karch.to_string() + ":" + kid) {
+                Some(c) => rows.push(base_codec::json_arr([
+                  base_codec::json_str(c.station),
+                  base_codec::json_int(c.archived),
+                  base_codec::json_str(c.id),
+                  base_codec::json_str(c.json),
+                ]))
+                None => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
   } else if stmt == store::sql_chat_named_by_session() || stmt == store::sql_chat_named_by_agent() {
     // (a listed chat by its own session, or by the sessions among its agents: `chat_agent` as its triggers keep it)
     let st = p_str(p, 0)
@@ -1169,12 +1256,14 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       Some(c) => rows.push(sim_search_chat_row(c))
       None => ()
     }
-  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() {
-    for r in self.sim_search_listed_chats(p, stmt == store::sql_search_listed_recent()) {
+  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() || stmt == store::sql_search_listed_recent_page() {
+    let recent = stmt == store::sql_search_listed_recent() || stmt == store::sql_search_listed_recent_page()
+    let paged = stmt == store::sql_search_listed_recent_page()
+    for r in self.sim_search_listed_chats(p, recent, recent_paged=paged) {
       rows.push(r)
     }
-  } else if stmt == store::sql_search_listed_messages() {
-    for r in self.sim_search_listed_messages(p) {
+  } else if stmt == store::sql_search_listed_messages() || stmt == store::sql_search_picker_messages() {
+    for r in self.sim_search_listed_messages(p, exclude_led=(stmt == store::sql_search_picker_messages())) {
       rows.push(r)
     }
   } else if stmt == store::sql_search_chats() {

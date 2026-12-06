@@ -685,7 +685,7 @@ pub fn ClientCore::check_restores(
                 None => views::chat_record_for_session(self.db, st, current.resolved_session.unwrap_or(row_id)).is_some()
               }
               if listed {
-                self.local_outbox.guard_restore(st, op_id)
+                let _ = self.local_outbox.guard_restore(st, op_id)
               }
             } else {
               match self.local_outbox.plan_restore_settled(st, op_id) {

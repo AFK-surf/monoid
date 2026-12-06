@@ -50,7 +50,9 @@ fn search_sim_eligible(c : SimChatRow, doc : base_codec::Json, exclude : String)
   true
 }
 
-fn SimAccountDb::sim_search_listed_chats(self : SimAccountDb, p : Array[base_codec::Json], recent : Bool) -> Array[base_codec::Json] {
+fn SimAccountDb::sim_search_listed_chats(
+  self : SimAccountDb, p : Array[base_codec::Json], recent : Bool, recent_paged : Bool = false,
+) -> Array[base_codec::Json] {
   let station = p_str(p, 0)
   let stations = if recent {
     match search_decode(station) { base_codec::Json::Arr(items) => items; _ => [] }
@@ -60,11 +62,20 @@ fn SimAccountDb::sim_search_listed_chats(self : SimAccountDb, p : Array[base_cod
   let after = if recent { "" } else { p_str(p, 1) }
   let exclude = p_str(p, if recent { 1 } else { 2 })
   let limit = p_int(p, if recent { 2 } else { 3 })
+  let cur_active = if recent_paged { p_int64(p, 3) } else { 0L }
+  let cur_st = if recent_paged { p_str(p, 4) } else { "" }
+  let cur_id = if recent_paged { p_str(p, 5) } else { "" }
   let candidates : Array[SimChatRow] = []
   for key in self.chat_order {
     let c = match self.chats.get(key) { Some(c) => c; None => continue }
     let in_scope = if recent { search_sim_station(stations, c.station) } else { c.station == station }
-    if in_scope && protocol::compare_utf16(c.id, after) > 0 && search_sim_eligible(c, search_decode(c.json), exclude) {
+    let cursor_ok = if recent_paged {
+      c.last_active < cur_active ||
+      (c.last_active == cur_active && (protocol::compare_utf16(c.station, cur_st) > 0 || (c.station == cur_st && protocol::compare_utf16(c.id, cur_id) > 0)))
+    } else {
+      protocol::compare_utf16(c.id, after) > 0
+    }
+    if in_scope && cursor_ok && search_sim_eligible(c, search_decode(c.json), exclude) {
       candidates.push(c)
     }
   }
@@ -95,13 +106,26 @@ fn search_sim_station(stations : Array[base_codec::Json], station : String) -> B
   false
 }
 
-fn SimAccountDb::sim_search_listed_messages(self : SimAccountDb, p : Array[base_codec::Json]) -> Array[base_codec::Json] {
+fn SimAccountDb::sim_search_listed_messages(
+  self : SimAccountDb, p : Array[base_codec::Json], exclude_led : Bool = false,
+) -> Array[base_codec::Json] {
   let readable = match search_decode(p_str(p, 0)) { base_codec::Json::Arr(ts) => ts; _ => [] }
   let words = search_decode(p_str(p, 1))
   let exclude = p_str(p, 2)
   let limit = p_int(p, 3)
+  let sorted_said = views::js_sort(self.said, fn(a : (String, Int, Int, Int, Int64, String), b : (String, Int, Int, Int, Int64, String)) -> Int {
+    if a.4 != b.4 {
+      if a.4 > b.4 { -1 } else { 1 }
+    } else if a.2 != b.2 {
+      b.2 - a.2
+    } else if a.0 != b.0 {
+      protocol::compare_utf16(a.0, b.0)
+    } else {
+      a.1 - b.1
+    }
+  })
   let rows : Array[base_codec::Json] = []
-  for hit in self.said {
+  for hit in sorted_said {
     if rows.length() >= limit {
       break
     }
@@ -111,7 +135,12 @@ fn SimAccountDb::sim_search_listed_messages(self : SimAccountDb, p : Array[base_
     }
     for key in self.chat_order {
       let c = match self.chats.get(key) { Some(c) => c; None => continue }
-      if c.station != station || c.thread != Some(thread) || !search_sim_eligible(c, search_decode(c.json), exclude) {
+      let doc = search_decode(c.json)
+      let led_blocked = exclude_led && (match base_codec::json_get(doc, "opener") {
+        Some(op) => present::cj_true(op, "led")
+        None => false
+      })
+      if c.station != station || c.thread != Some(thread) || led_blocked || !search_sim_eligible(c, doc, exclude) {
         continue
       }
       let mut entry = ""

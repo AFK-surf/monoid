@@ -19,7 +19,7 @@ import "views"
 /// (`topics.ts` `#wholes`), by `station \u{1} thread` (and `\u{1}letters`); whether what they show changed.
 pub struct ChatPagesState {
   wholes : Map[String, Int]
-  things_cards : Map[Int64, Map[String, Int]]
+  things_cards : Map[Int64, Map[String, (Int, Option[base_codec::Json])]]
   mut touched : Bool
   mut outline_midnight_at : Int64
   mut outline_midnight_turn : Int
@@ -42,17 +42,45 @@ fn ChatPagesState::drop_sub(self : ChatPagesState, id : Int64) -> Unit {
 
 fn ChatPagesState::saw_things_card(self : ChatPagesState, id : Int64, lp_tkey : String, gen : Int) -> Bool {
   match self.things_cards.get(id) {
-    Some(m) => m.get(lp_tkey) == Some(gen)
+    Some(m) => match m.get(lp_tkey) {
+      Some((g, _)) => g == gen
+      None => false
+    }
     None => false
   }
 }
 
-fn ChatPagesState::mark_things_card(self : ChatPagesState, id : Int64, lp_tkey : String, gen : Int) -> Unit {
+fn ChatPagesState::kept_things_card(self : ChatPagesState, id : Int64, lp_tkey : String, gen : Int) -> Option[base_codec::Json] {
   match self.things_cards.get(id) {
-    Some(m) => m.set(lp_tkey, gen)
+    Some(m) => match m.get(lp_tkey) {
+      Some((g, Some(card))) if g == gen => Some(card)
+      _ => None
+    }
+    None => None
+  }
+}
+
+fn ChatPagesState::mark_things_card(
+  self : ChatPagesState,
+  id : Int64,
+  lp_tkey : String,
+  gen : Int,
+  card : Option[base_codec::Json],
+) -> Unit {
+  match self.things_cards.get(id) {
+    Some(m) => {
+      let next_card = match card {
+        Some(c) => Some(c)
+        None => match m.get(lp_tkey) {
+          Some((g, prev)) if g == gen => prev
+          _ => None
+        }
+      }
+      m.set(lp_tkey, (gen, next_card))
+    }
     None => {
-      let m : Map[String, Int] = Map::new()
-      m.set(lp_tkey, gen)
+      let m : Map[String, (Int, Option[base_codec::Json])] = Map::new()
+      m.set(lp_tkey, (gen, card))
       self.things_cards.set(id, m)
     }
   }
@@ -565,14 +593,24 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     }
     let lp_tkey = protocol::topic_key(lp_topic)
     let gen = self.station_gen(st)
-    let card_opt = self.card_now(st, kept_key)
-    if card_opt.is_some() {
-      self.chat_page_reads.mark_things_card(id, lp_tkey, gen)
-    } else if !self.card_in_flight_now(st, lp_tkey) &&
-    !self.card_error_now(st, lp_tkey) &&
-    !self.chat_page_reads.saw_things_card(id, lp_tkey, gen) {
-      self.chat_page_reads.mark_things_card(id, lp_tkey, gen)
-      self.card_shown(lp_topic)
+    let live_opt = self.card_now(st, kept_key)
+    let card_opt = match live_opt {
+      Some(c) => {
+        self.chat_page_reads.mark_things_card(id, lp_tkey, gen, Some(c))
+        Some(c)
+      }
+      None => match self.chat_page_reads.kept_things_card(id, lp_tkey, gen) {
+        Some(c) => Some(c)
+        None => {
+          if !self.card_in_flight_now(st, lp_tkey) &&
+          !self.card_error_now(st, lp_tkey) &&
+          !self.chat_page_reads.saw_things_card(id, lp_tkey, gen) {
+            self.chat_page_reads.mark_things_card(id, lp_tkey, gen, None)
+            self.card_shown(lp_topic)
+          }
+          None
+        }
+      }
     }
     let card = match card_opt {
       Some(c) => c

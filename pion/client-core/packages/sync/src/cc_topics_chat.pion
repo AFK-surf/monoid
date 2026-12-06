@@ -530,6 +530,12 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   let station = topic_text(topic, "station")
   let briefs = self.confirmed_station_briefs(ws_scope)
   let opened = if scope_ok && ws_scope.length() > 0 { self.refs_opened_in(ws_scope) } else { [] }
+  let exclude = topic_text(topic, "exclude")
+  let state = self.search_chat_state(topic, ws_scope, briefs, messages > 0 && words.length() > 0, opened=opened, scope_ok=scope_ok)
+  let cached_hits = match self.search_picker_chat_matches(state, briefs, words, exclude, lim + 1, opened) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
   let active : Map[String, Int64] = Map::new()
   match views::project_chat_search(
     self.db,
@@ -541,9 +547,10 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
     include_messages=false,
     lang=self.lang,
     terms=Some(words),
-    exclude=topic_text(topic, "exclude"),
+    exclude=exclude,
     opened=opened,
     show_chat=Some(self.search_chat_output(active)),
+    cached_chats=Some(cached_hits),
   ) {
     sql::SqlResult::Ok(j) => {
       let items : Array[base_codec::Json] = []

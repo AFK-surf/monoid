@@ -301,7 +301,7 @@ pub fn LocalOutbox::activate_restore_guards(self : LocalOutbox, st : String, row
 }
 
 /// `local.ts:905` `guardRestore` (bounded at 32 guards) & `restoreSettled`.
-pub fn LocalOutbox::guard_restore(self : LocalOutbox, st : String, op_id : Int) -> Unit {
+pub fn LocalOutbox::guard_restore(self : LocalOutbox, st : String, op_id : Int) -> Bool {
   let mut target : Option[ChangingOverlay] = None
   for ov in self.queued_overlays {
     if ov.station == st && ov.op_id == op_id && ov.is_restore && ov.done_rev.is_some() {
@@ -311,15 +311,14 @@ pub fn LocalOutbox::guard_restore(self : LocalOutbox, st : String, op_id : Int) 
   }
   let cur = match target {
     Some(c) => c
-    None => return
+    None => return false
   }
   if cur.restore_guard {
-    return
+    return true
   }
-  cur.restore_guard = true
-  match base_codec::json_parse(cur.raw_json) {
-    base_codec::JsonParseResult::Ok(cj) => { cur.raw_json = base_codec::json_stringify(j_set_field(cj, "restoreGuard", base_codec::json_bool(true))) }
-    base_codec::JsonParseResult::Err(_) => ()
+  let next_raw_json = match base_codec::json_parse(cur.raw_json) {
+    base_codec::JsonParseResult::Ok(cj) => base_codec::json_stringify(j_set_field(cj, "restoreGuard", base_codec::json_bool(true)))
+    base_codec::JsonParseResult::Err(_) => cur.raw_json
   }
   let drop_older : Array[(String, Int)] = []
   let kept : Array[ChangingOverlay] = []
@@ -335,7 +334,7 @@ pub fn LocalOutbox::guard_restore(self : LocalOutbox, st : String, op_id : Int) 
   }
   let guards : Array[(String, Int)] = []
   for ov in kept {
-    if ov.restore_guard {
+    if ov.restore_guard || (ov.station == st && ov.op_id == cur.op_id) {
       guards.push((ov.station, ov.op_id))
     }
   }
@@ -349,22 +348,35 @@ pub fn LocalOutbox::guard_restore(self : LocalOutbox, st : String, op_id : Int) 
     evict_count -= 1
     gi += 1
   }
-  self.queued_overlays.clear()
-  for ov in kept {
-    if evict_set.get(ov.station + "\u{01}" + ov.op_id.to_string()).is_none() {
-      self.queued_overlays.push(ov)
-    }
-  }
-  self.remove_archive_row(archive_row_key(st, cur.resolved_thread, cur.resolved_session, cur.chat_id))
   let burst = sql::Burst::new(self.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    let _ = b.run(sql_changing_put(), params=[base_codec::json_str(st), base_codec::json_int(cur.op_id), base_codec::json_str(cur.raw_json)])
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run(sql_changing_put(), params=[base_codec::json_str(st), base_codec::json_int(cur.op_id), base_codec::json_str(next_raw_json)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     for pair in drop_older {
-      let _ = b.run(sql_changing_delete(), params=[base_codec::json_str(pair.0), base_codec::json_int(pair.1)])
+      match b.run(sql_changing_delete(), params=[base_codec::json_str(pair.0), base_codec::json_int(pair.1)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
     }
     sql::SqlResult::Ok(())
-  })
-  (self.on_overlay_changed)(st)
+  }) {
+    sql::SqlResult::Err(_) => false
+    sql::SqlResult::Ok(_) => {
+      cur.restore_guard = true
+      cur.raw_json = next_raw_json
+      self.queued_overlays.clear()
+      for ov in kept {
+        if evict_set.get(ov.station + "\u{01}" + ov.op_id.to_string()).is_none() {
+          self.queued_overlays.push(ov)
+        }
+      }
+      self.remove_archive_row(archive_row_key(st, cur.resolved_thread, cur.resolved_session, cur.chat_id))
+      (self.on_overlay_changed)(st)
+      true
+    }
+  }
 }
 
 pub fn LocalOutbox::plan_restore_settled(

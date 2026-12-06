@@ -153,8 +153,8 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
       None => ()
     }
-  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() {
-    let recent = stmt == store::sql_search_listed_recent()
+  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() || stmt == store::sql_search_listed_recent_page() {
+    let recent = stmt == store::sql_search_listed_recent() || stmt == store::sql_search_listed_recent_page()
     let in_st = b3_p_str(p, 0)
     let lim = b3_p_int(p, if recent { 2 } else { 3 })
     for i in 0..<self.chats.length() {
@@ -176,7 +176,7 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         }
       }
     }
-  } else if stmt == store::sql_search_listed_messages() {
+  } else if stmt == store::sql_search_listed_messages() || stmt == store::sql_search_picker_messages() {
     let lim = b3_p_int(p, 3)
     for i in 0..<self.said.length() {
       if lim >= 0 && rows.length() >= lim {

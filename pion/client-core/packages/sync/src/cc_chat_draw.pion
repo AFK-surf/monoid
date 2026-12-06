@@ -48,13 +48,24 @@ fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, St
   out
 }
 
-fn ClientCore::forget_drawn_named(self : ClientCore, prefix : String) -> Unit {
+fn ClientCore::forget_drawn_named_pages(self : ClientCore, prefix : String) -> Map[String, Bool] {
+  let touched : Map[String, Bool] = Map::new()
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
     for facts in [page.draw.opened, page.draw.linked] {
-      for key in facts.keys() { if key.starts_with(prefix) { facts.remove(key) } }
+      for key in facts.keys() {
+        if key.starts_with(prefix) {
+          facts.remove(key)
+          touched.set(page_key, true)
+        }
+      }
     }
   }
+  touched
+}
+
+fn ClientCore::forget_drawn_named(self : ClientCore, prefix : String) -> Unit {
+  let _ = self.forget_drawn_named_pages(prefix)
 }
 
 fn ClientCore::forget_drawn_workspace(self : ClientCore, ws : String) -> Unit {
@@ -74,12 +85,16 @@ fn ClientCore::forget_drawn_stations(self : ClientCore, ws : String) -> Unit {
 }
 
 pub fn ClientCore::forget_drawn_chats(self : ClientCore, st : String, ids : Array[String]) -> Unit {
+  let _ = self.forget_drawn_chats_pages(st, ids)
+}
+
+fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Array[String]) -> Map[String, Bool] {
   self.rows_memo.archive_counts.remove(st)
   let prefix = st + "\u{1}"
   if ids.length() == 0 {
-    self.forget_drawn_named(prefix)
-    return
+    return self.forget_drawn_named_pages(prefix)
   }
+  let touched : Map[String, Bool] = Map::new()
   let changed : Map[String, Bool] = Map::new()
   let params : Array[base_codec::Json] = []
   for id in ids {
@@ -98,6 +113,7 @@ pub fn ClientCore::forget_drawn_chats(self : ClientCore, st : String, ids : Arra
         let hit = facts.get(key).unwrap_or(None)
         if changed.contains(asked) || (match hit { Some(v) => changed.contains(v.id); None => false }) {
           facts.remove(key)
+          touched.set(page_key, true)
           continue
         }
         // A listed direct ID precedes every session match.
@@ -109,13 +125,20 @@ pub fn ClientCore::forget_drawn_chats(self : ClientCore, st : String, ids : Arra
               for row in rows { match sql::col_opt_text(row, 0) { Some(v) => names.set(v,true); None => () } }
               sessions = Some(names)
             }
-            sql::SqlResult::Err(_) => { self.forget_drawn_named(prefix); return }
+            sql::SqlResult::Err(_) => return self.forget_drawn_named_pages(prefix)
           }
         }
-        match sessions { Some(names) if names.contains(asked) => facts.remove(key); _ => () }
+        match sessions {
+          Some(names) if names.contains(asked) => {
+            facts.remove(key)
+            touched.set(page_key, true)
+          }
+          _ => ()
+        }
       }
     }
   }
+  touched
 }
 
 fn ClientCore::forget_drawn_file(self : ClientCore, st : String, session : String, name : Option[String]) -> Unit {

@@ -22,6 +22,14 @@ pub fn sql_search_listed_recent() -> String {
   " ORDER BY c.last_active DESC, c.station, c.id LIMIT ?3"
 }
 
+pub fn sql_search_listed_recent_page() -> String {
+  "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json FROM json_each(?1) AS scope " +
+  "CROSS JOIN chat AS c ON c.station = scope.value AND c.archived = 0 " +
+  "WHERE coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
+  " AND (c.last_active < ?4 OR (c.last_active = ?4 AND (c.station > ?5 OR (c.station = ?5 AND c.id > ?6))))" +
+  " ORDER BY c.last_active DESC, c.station, c.id LIMIT ?3"
+}
+
 pub fn sql_search_chat_target() -> String {
   "SELECT station, archived, id, thread, last_active, json FROM chat WHERE station = ? AND archived = 0 AND id = ?"
 }
@@ -68,16 +76,34 @@ pub fn search_listed_recent(db : sql::Sql, stations : Array[String], exclude : S
   ]))
 }
 
-pub fn sql_search_listed_messages() -> String {
+pub fn search_listed_recent_page(
+  db : sql::Sql, stations : Array[String], exclude : String, limit : Int,
+  before_active : Int64, after_station : String, after_id : String,
+) -> sql::SqlResult[Array[SearchChatHit]] {
+  search_chat_hits(db.all(sql_search_listed_recent_page(), params=[
+    search_words_json(stations), base_codec::json_str(exclude), base_codec::json_int(limit),
+    base_codec::json_int64(before_active), base_codec::json_str(after_station), base_codec::json_str(after_id),
+  ]))
+}
+
+fn sql_search_messages_with(extra_where : String) -> String {
   "WITH words AS (SELECT value AS word FROM json_each(?2)), " +
   "matches AS (SELECT s.station, s.thread, s.seq, s.at, s.text, c.id, c.last_active, c.json, c.pinned_at, c.unread FROM json_each(?1) AS scope " +
   "CROSS JOIN said AS s ON s.station = scope.value CROSS JOIN chat AS c ON c.station = s.station AND c.thread = s.thread AND c.archived = 0 " +
-  "WHERE s.thread > 0 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?3") +
+  "WHERE s.thread > 0 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?3") + extra_where +
   " AND NOT EXISTS (SELECT 1 FROM words WHERE instr(lower(s.text), word) = 0) " +
   "ORDER BY s.at DESC, s.seq DESC, s.station, s.thread LIMIT ?4) " +
   "SELECT m.station, m.thread, m.seq, m.at, m.text, m.id, m.last_active, m.json, e.json, m.pinned_at, m.unread FROM matches AS m " +
   "LEFT JOIN entry AS e ON e.station = m.station AND e.thread = m.thread AND e.n = m.seq " +
   "ORDER BY m.at DESC, m.seq DESC, m.station, m.thread"
+}
+
+pub fn sql_search_listed_messages() -> String {
+  sql_search_messages_with("")
+}
+
+pub fn sql_search_picker_messages() -> String {
+  sql_search_messages_with(" AND json_type(c.json, '$.opener.led') IS NOT 'true'")
 }
 
 pub struct ListedMessage {
@@ -96,11 +122,13 @@ pub struct ListedMessage {
 
 pub fn search_listed_messages(
   db : sql::Sql, stations : Array[String], words : Array[String], exclude : String, limit : Int,
+  exclude_led : Bool = false,
 ) -> sql::SqlResult[Array[ListedMessage]] {
   if stations.length() == 0 || words.length() == 0 || limit <= 0 {
     return sql::SqlResult::Ok([])
   }
-  match db.all(sql_search_listed_messages(), params=[
+  let sql_stmt = if exclude_led { sql_search_picker_messages() } else { sql_search_listed_messages() }
+  match db.all(sql_stmt, params=[
     search_words_json(stations), search_words_json(words), base_codec::json_str(exclude), base_codec::json_int(limit),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
