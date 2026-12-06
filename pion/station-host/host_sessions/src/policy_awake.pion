@@ -672,73 +672,6 @@ fn AwakeHolder::new() -> AwakeHolder {
   AwakeHolder::{ pid: 0, last_work_ms: None, last_check_mono_ms: None, last_unheld_mono_ms: None, unheld: false }
 }
 
-let AWAKE_CHECK_EVERY_MS : Int64 = 20000L
-let AWAKE_LINGER_MS : Int64 = 60000L
-let AWAKE_JOB_SPAN_MS : Int64 = 7200000L
-
-fn awake_last_turn_since(db_opt : Option[sql_db::Db], session : String, fallback : Int64, now_ms : Int64) -> Int64 {
-  match db_opt {
-    None => fallback
-    Some(db) => match db.first(
-      "SELECT l.started_at, l.ended_at FROM sessions s LEFT JOIN turns l ON l.id = (SELECT id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.key = ?1",
-      [base_codec::json_str(session)],
-    ) {
-      Ok(Some(row)) => {
-        if sql_db::is_json_null(sql_db::row_val(row, "started_at")) {
-          fallback
-        } else if sql_db::is_json_null(sql_db::row_val(row, "ended_at")) {
-          now_ms
-        } else {
-          match sql_db::row_val(row, "ended_at") {
-            Num(n, _) => n.to_int64()
-            _ => fallback
-          }
-        }
-      }
-      _ => fallback
-    }
-  }
-}
-
-fn AwakeHolder::needs_hold_at(jobs : station_jobs::JobManager, owner : TurnOwner, now_ms : Int64) -> Bool {
-  if owner.active.length() > 0 { return true }
-  let active_jobs : Array[station_jobs::JobRecord] = []
-  for j in jobs.list() {
-    if (j.watch || j.port.is_none()) && station_jobs::job_state_is_up(j.state) {
-      active_jobs.push(j)
-    }
-  }
-  if active_jobs.length() == 0 {
-    return false
-  }
-  let db_path = owner.data + "/stillfail.db"
-  let db_opt : Option[sql_db::Db] = if station_sys::stat_raw(db_path).is_some() {
-    match sql_db::Db::attach(db_path, 50) {
-      Ok(db) => Some(db)
-      Err(_) => None
-    }
-  } else {
-    None
-  }
-  let mut hold = false
-  for j in active_jobs {
-    let since = awake_last_turn_since(db_opt, j.session, j.started_at, now_ms)
-    if now_ms - since < AWAKE_JOB_SPAN_MS {
-      hold = true
-      break
-    }
-  }
-  match db_opt {
-    Some(db) => db.close()
-    None => ()
-  }
-  hold
-}
-
-fn AwakeHolder::needs_hold(jobs : station_jobs::JobManager, owner : TurnOwner) -> Bool {
-  AwakeHolder::needs_hold_at(jobs, owner, host_shim::wall_ms())
-}
-
 // The jobs whose process runs now (jobs.ts `runningCount`).
 fn running_jobs(jobs : station_jobs::JobManager) -> Int {
   let mut n = 0
@@ -824,7 +757,11 @@ fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : statio
     wall_ms,
     mono_ms,
     owner.active.length(),
-    fn(now : Int64) -> Bool { AwakeHolder::needs_hold_at(jobs, owner, now) },
+    fn(now : Int64) -> Bool {
+      awake_check_needs_hold(jobs, owner, now, fn(msg : String) -> Unit {
+        io_eprintln(w, "awake check failed: " + msg)
+      })
+    },
     fn() -> Int {
       // (Windows holds it by a power request of the process's own, runner_socket.c: no program to find)
       let use_systemd = if station_sys::os_name() == "win32" {

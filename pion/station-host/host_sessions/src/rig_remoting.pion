@@ -450,7 +450,7 @@ pub fn run_rig_remoting(
       let due = remoting.delay(now)
       let active = remoting.has_active_rig_jobs()
       let base_wait = if active { if due >= 0L && due < 250L { due } else { 250L } } else { due }
-      let wait_ms = schedule.delay(jobs, clock_now_ms(w), base_wait)
+      let wait_ms = schedule.delay(jobs, clock_now_ms(w), base_wait, on_adopted_ended=Some(fn() -> Unit { remoting.resume_jobs_queue() }))
       match engine.wait(wait_ms) {
         None => ()
         Some(Sys(id, _)) if id == 1L => drain_rig_notices(remoting, requests)

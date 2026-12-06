@@ -164,17 +164,23 @@ fn clear_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bo
 
 // The idle delivery entry uses client/core-ts/src/cache-policy.ts. Every coldAfresh match
 // already meets coldWorth through the explicit choice, zero threshold, or estimated cost.
-fn cold_above(row : Map[String,base_codec::Json], settings : base_codec::Json) -> Option[Double] {
+// The station's switch is an Antigravity CLI chat's hour's own (`agyColdAfterHour`, cache-policy.ts `stationAfresh`),
+// every other cache's `afreshWhenCold`.
+fn cold_above(row : Map[String,base_codec::Json], settings : base_codec::Json, ctx : UsageContext) -> Option[Double] {
+  let key = if text_column(row,"runtime") == "agy" && ctx.cache_ms == Some(AGY_CACHE_MS) { "agyColdAfterHour" } else { "afreshWhenCold" }
   match sql_db::row_val(row,"afresh") {
     Num(n,_) if n != 0.0 => Some(0.0)
     Num(_,_) => None
-    _ if prop(settings,"afreshWhenCold") is Bool(true) => Some(json_num_opt(settings,"afreshAbove").unwrap_or(1.0))
+    _ if prop(settings,key) is Bool(true) => Some(json_num_opt(settings,"afreshAbove").unwrap_or(1.0))
     _ => None
   }
 }
 
-fn expired_above(ctx : UsageContext, runtime : String, above : Double, now : Double) -> Option[Double] {
+// An Antigravity CLI chat's hour counts only where the station is set to (`agyColdAfterHour`, cache-policy.ts
+// `agyCacheOver`).
+fn expired_above(ctx : UsageContext, runtime : String, above : Double, now : Double, agy_hour : Bool) -> Option[Double] {
   match (ctx.at,ctx.cache_ms) {
+    (Some(_),Some(ttl)) if runtime == "agy" && ttl == AGY_CACHE_MS && !agy_hour => None
     (Some(at),Some(ttl)) if at + ttl <= now => Some(if runtime == "agy" && ttl == AGY_CACHE_MS { 0.0 } else { above })
     _ => None
   }
@@ -184,9 +190,11 @@ fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row :
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Ok(false) }
   let settings = context_view(config_now(w,owner.data))
-  let above = match cold_above(row,settings) { Some(v) => v; None => return Ok(false) }
+  // (nothing set to go afresh, by the chat or either switch: its usage not read)
+  if sql_db::row_val(row,"afresh") is Null && !(prop(settings,"afreshWhenCold") is Bool(true)) && !(prop(settings,"agyColdAfterHour") is Bool(true)) { return Ok(false) }
   let ctx = usage_context(db,key,fn(_model : String) -> Option[readops_local::Price] { None })?
-  if expired_above(ctx,text_column(row,"runtime"),above,now).is_none() { return Ok(false) }
+  let above = match cold_above(row,settings,ctx) { Some(v) => v; None => return Ok(false) }
+  if expired_above(ctx,text_column(row,"runtime"),above,now,prop(settings,"agyColdAfterHour") is Bool(true)).is_none() { return Ok(false) }
   let models = if above > 0.0 { Some(cold_catalog_models(owner.data)) } else { None }
   let said = host_upkeep::config_lang(w,owner.data).tr("station.notice.afreshCold",[])
   let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
@@ -202,7 +210,6 @@ fn recheck_cold_context_in_tx(db : sql_db::Db, key : String, left : String, now 
     Some(r) if text_column(r,"runtime_session_id") == left && count_number(r,"running") == 0.0 => r
     _ => return Ok(false)
   }
-  let above = match cold_above(row,settings) { Some(v) => v; None => return Ok(false) }
   let ctx = usage_context(db,key,fn(model : String) -> Option[readops_local::Price] {
     let snapshot = match models { Some(v) => v; None => return None }
     match catalog_price4_in(snapshot,model) {
@@ -210,7 +217,8 @@ fn recheck_cold_context_in_tx(db : sql_db::Db, key : String, left : String, now 
       None => None
     }
   })?
-  match expired_above(ctx,text_column(row,"runtime"),above,now.to_double()) {
+  let above = match cold_above(row,settings,ctx) { Some(v) => v; None => return Ok(false) }
+  match expired_above(ctx,text_column(row,"runtime"),above,now.to_double(),prop(settings,"agyColdAfterHour") is Bool(true)) {
     Some(v) if v == 0.0 || ctx.reread_cost.unwrap_or(-1.0) >= v =>
     clear_context_in_tx(db,key,left,"station.notice.afreshCold",said,now)
     _ => Ok(false)

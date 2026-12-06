@@ -550,6 +550,7 @@ fn window_key(p : Page) -> Option[String] {
 /// The page window `wid` of this run was opened to show (open_window), while it is open: what its tree shows in its
 /// first frame (sfapp's lone_window_tree).
 pub fn window_here_page(wid : Int) -> Option[Page] {
+  windows_here_version.get() |> ignore
   mbt_compat::ordered_map_get_mapkey(windows_here_show, wid)
 }
 

@@ -121,6 +121,13 @@
 - The Android delta's deflater is part of the format: JZlib's version (`pion/app/android/jzlib`) and the level and settings
   `Delta.java` deflates with must be what every installed app carries, or what it makes no longer is the release's APK
   (each delta is checked by the Java applier before it is published, so such a change only stops Android's deltas).
+- `pion-ui.yml`'s `pion-app-host-build` runs `pion/app/scripts/check-android-java.py` (staging via
+  `ANDROID_PION_STAGE_ONLY=1 pion/app/scripts/android-pion.sh` for both `ts` and `pion` cores on variant `beta`, then
+  `aapt2` + `javac 17`) beside the native Android arm64 link gate so `invar` Java or `apk.lock` drift fails on PRs
+  before breaking `main`'s Android release. Its pruned Maven/AAR cache (`~/.cache/stillfail-android-java-gate`,
+  `pion-ui-android-java-v1-<hashFiles('pion/app/android/apk.lock')>`, saved on `main`/`workflow_dispatch` only) avoids
+  network fetches on warm hits; on a cache miss or `apk.lock` change it intentionally fetches from Google Maven and
+  Maven Central fail-closed (`check-android-java.py: failed to fetch ...` on a Maven outage).
 - Keep `fetch-depth: 0` and a complete checkout on persistent `macos-ci` workspaces. A shallow job leaves
   `.git/shallow` and sends the next full-depth job through an expensive unshallow. Dedicated shallow pools
   (`quick` and `mbui-render`) use shallow checkouts. On ephemeral hosted runners that need commit history, use a

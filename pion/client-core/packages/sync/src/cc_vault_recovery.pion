@@ -1242,6 +1242,55 @@ fn ClientCore::vault_flush_for(self : ClientCore, ws : String, v : base_codec::J
   }
 }
 
+/// The signed recovery evidence a rekey and the vaults view use.
+fn vault_recovery_records(h : VaultHeldEdit) -> (Array[form::Json], Array[form::Json]) {
+  let boxes : Array[form::Json] = []
+  for box in vault_all_boxes(h) {
+    boxes.push(codec_to_form(box))
+  }
+  let vaults : Array[form::Json] = []
+  for f in h.map("vaults") {
+    vaults.push(codec_to_form(f.1))
+  }
+  (boxes, vaults)
+}
+
+/// An old client can advance a vault epoch while leaving its recovery attestation at an earlier epoch.
+/// Use the same signed evidence as a rekey to decide whether this person's recovery words still match.
+fn ClientCore::vault_has_lost_recovery(self : ClientCore, ws : String, sub : String, h : VaultHeldEdit, lock : vault::LockView) -> Bool {
+  let mut records : Option[(Array[form::Json], Array[form::Json])] = None
+  for f in h.map("vaults") {
+    let v = f.1
+    let epoch = vj_num(v, "epoch")
+    if vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || epoch <= 0L {
+      continue
+    }
+    let sealed = vj_field(v, "recovery").is_some()
+    let attested = vj_field(v, "recoveryPub").is_some() || vj_has_num(v, "recoveryEpoch")
+    if sealed && (!attested || (vj_num(v, "recoveryEpoch") == epoch && vault_core::usable_box_key(vj_text(v, "recoveryPub")))) {
+      continue
+    }
+    if !vault_trusted(lock, v) && self.vault_waiting_as(ws, lock, v).is_none() {
+      continue
+    }
+    if !sealed {
+      return true
+    }
+    let (boxes, vaults) = match records {
+      Some(xs) => xs
+      None => {
+        let xs = vault_recovery_records(h)
+        records = Some(xs)
+        xs
+      }
+    }
+    if vault_core::resolve_vault_recovery(codec_to_form(v), boxes, vaults, lock, []).is_none() {
+      return true
+    }
+  }
+  false
+}
+
 /// A box certificate's body (`{v: 1, ws, device, box, recovery?, at}`), to be signed.
 fn vault_box_cert_body(ws : String, device : String, box_key : String, recovery : Option[String], at : Int64) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [

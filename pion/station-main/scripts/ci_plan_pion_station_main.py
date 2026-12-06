@@ -7,11 +7,11 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   c_shims             c-sys-shims{,-macos,-windows} (also diff-scoped on `main`)
   main_unit           gen-i18n, codecgen, pion/station-main fmt/check/test
   test_harness        pion/station-test-harness --all (linux-x64)
-  host_unit           station-host (codecgen check, pion/station-host fmt/test, Phase 2 contracts, CLI/lifecycle)
+  host_unit           station-host (codecgen check, pion/station-host fmt/test, runtime/streams/slab contracts, CLI/lifecycle)
   host_upkeep         station-host-upkeep (host_upkeep/tests/contract + integration.mjs)
   host_portable_x64   station-host-portable (linux-x64) + pion-station-real-e2e-linux
   host_portable_arm64 station-host-portable (linux-arm64)
-  host_e2e            station-host-e2e shards (faults, moves, copies, live-peers, blackbox-0, blackbox-1)
+  host_e2e            station-host-e2e shards (faults, moves, copies, live-peers, contracts, blackbox-0, blackbox-1)
   host_token          station-host-token (claude-token-e2e + 12 workspace member suites)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   portable_targets    JSON array of targets for station-host-portable matrix
@@ -260,15 +260,21 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
                 out["host_upkeep"] = True
                 if p.endswith(".pion"):
                     out["host_unit"] = True
+            elif p.startswith((
+                "pion/station-host/host_connects/tests/",
+                "pion/station-host/host_devices/tests/",
+                "pion/station-host/host_mesh/integration/",
+                "pion/station-host/host_vault/tests/",
+            )):
+                out["host_e2e"] = True
+                if p.endswith(".pion"):
+                    out["host_unit"] = True
             elif (
                 is_test_source(p)
                 or p in HOST_UNIT_TESTS_EXACT
                 or p.startswith((
                     "pion/station-host/tests/runtime/",
                     "pion/station-host/tests/streams/",
-                    "pion/station-host/host_connects/tests/",
-                    "pion/station-host/host_devices/tests/",
-                    "pion/station-host/host_mesh/integration/",
                 ))
             ):
                 out["host_unit"] = True

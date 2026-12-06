@@ -973,7 +973,15 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
     k(Err(ClientCore::pending_confirm_err()))
     return
   }
+  let vid = vj_text(r, "vault")
+  let ws_cap = self.vault_start_ws(start, ws)
+  let src_cap = self.vault_start_cap(start, src, vid)
+  let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && self.vault_cap_ok(src_cap, epoch) }
   let go = fn() -> Unit {
+    if !ok() {
+      k(Err(self.vault_stale()))
+      return
+    }
     let sub = self.membership.effective_sub()
     let lock = match self.vault_lock_of(src) {
       Ok(l) => l
@@ -992,7 +1000,6 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
         return
       }
     }
-    let vid = vj_text(r, "vault")
     let h = match self.vault_held(src) {
       Ok(x) => VaultHeldEdit::of(x)
       Err(e) => {
@@ -1069,9 +1076,6 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
         return
       }
     }
-    let ws_cap = self.vault_start_ws(start, ws)
-    let src_cap = self.vault_start_cap(start, src, vid)
-    let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && self.vault_cap_ok(src_cap, epoch) }
     self.vault_box_key_k(i18n::tr(self.lang, "core-misc.vault.reason.approve", [("name", vj_text(listing, "name"))]), fn(b : Result[Bytes, protocol::CoreError]) -> Unit {
       let priv_key = match b {
         Ok(p) => p

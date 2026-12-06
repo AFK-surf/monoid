@@ -499,15 +499,12 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
   {
     let key = self.vault_random(32)
     let is_ws = vault_is_ws(v)
-    let vaults : Array[form::Json] = []
-    for f in h.map("vaults") {
-      vaults.push(codec_to_form(f.1))
+    let recovery = if is_ws {
+      None
+    } else {
+      let (boxes, vaults) = vault_recovery_records(h)
+      vault_core::resolve_vault_recovery(codec_to_form(v), boxes, vaults, lock, local)
     }
-    let boxes : Array[form::Json] = []
-    for c in vault_all_boxes(h) {
-      boxes.push(codec_to_form(c))
-    }
-    let recovery = if is_ws { None } else { vault_core::resolve_vault_recovery(codec_to_form(v), boxes, vaults, lock, local) }
     let next_epoch = vj_num(v, "epoch") + 1L
     let context = vault_core::key_context(ws, id, next_epoch)
     let (keys, _) = self.vault_seal_to(to, key, context)

@@ -68,6 +68,29 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   }
   self.forget_drawn_workspace(ws)
   self.forget_chat_pages(ws + "/")
+  let kept_scopes : Array[(String, ChatsChangedScope)] = []
+  for pair in self.pending_chats_changed_scopes {
+    if pair.1.st_ws != ws && !of_ws(pair.1.canon_st) {
+      kept_scopes.push(pair)
+    }
+  }
+  self.pending_chats_changed_scopes.clear()
+  for pair in kept_scopes {
+    self.pending_chats_changed_scopes.push(pair)
+  }
+  for k in self.pending_drawn_pages_by_station.keys() {
+    if of_ws(k) {
+      self.pending_drawn_pages_by_station.remove(k)
+    }
+  }
+  for tkey in self.subchats_deps.keys() {
+    match self.subchats_deps.get(tkey) {
+      Some(deps) => if deps.pst_ws == ws || of_ws(deps.canon_pst) {
+        self.subchats_deps.remove(tkey)
+      }
+      None => ()
+    }
+  }
   let _ = self.drop_station_memory(stations, of_ws)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)
@@ -92,6 +115,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.station_memory_forget_kept(Some(ws), clear_disk=false)
   self.ways_drop_stations(stations)
   self.gi_drop_stations(stations)
+  self.pills.drop_stations(stations, ws)
+  self.purge_read_recovery_workspace(ws)
   self.station_observation_fences.remove(ws)
   self.discard_observations(fn(rec : StationObservation) -> Bool { rec.ws == ws }, true)
   // (its chats' copying to threads ticked, and its lists' windows, let go of with it)
@@ -277,7 +302,7 @@ fn ClientCore::drop_workspace_locked(
   let _ = self.membership.bump_cred_epoch(ws)
   self.membership.clear_role(ws)
   self.membership.clear_pending_auth_confirm(ws)
-  let _ = self.auth.bump_workspace_and_vault(ws, emit=emit_boundary)
+  let _ = self.auth.bump_workspace_and_vault(ws, emit=emit_boundary, dependent_workspaces=self.vault_dependents(ws))
 
   let opt_tables = match detect_existing_optional_tables(self.db) {
     sql::SqlResult::Ok(ts) => ts

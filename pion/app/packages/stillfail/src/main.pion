@@ -399,6 +399,8 @@ fn main() -> Unit {
   }
   // crash reports and the bar's timing, where the host has them (reports.mbt: Android)
   reports_start()
+  // (a browser's tab keeps the workspace it shows apart from the site's other tabs: sfbase's TabWorkspace)
+  sfbase::tab_workspace_given(tab_workspace())
   sfbase::use_core_markdown(core_source)
   // the faces the app carries (code's JetBrains Mono, as Android's): before its first frame
   sf::give_faces()

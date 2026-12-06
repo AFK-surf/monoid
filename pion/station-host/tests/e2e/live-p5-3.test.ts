@@ -12,7 +12,6 @@ import { type AddressInfo, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createSocket } from "node:dgram";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
@@ -62,7 +61,7 @@ function toolsPath(): string {
 /// An environment with no Node: a PATH of its own with only TOOLS, HOME and TMPDIR as given.
 const noNode = (more: Record<string, string> = {}) => ({ PATH: toolsPath(), HOME: process.env.HOME ?? tmpdir(), TMPDIR: tmpdir(), ...more });
 
-type Launched = { child: ChildProcess; said: any[]; next: (what: string, ok: (m: any) => boolean) => Promise<any>; tell: (m: unknown) => void; ended: Promise<number | null>; err: () => string };
+type Launched = { child: ChildProcess; said: any[]; next: (what: string, ok: (m: any) => boolean) => Promise<any>; tell: (m: unknown) => void; ended: Promise<number | null>; err: () => string; meshPort: () => number | null };
 
 /// The program's `run` with the launcher's descriptors (ops/launcher.ts), its control channel the fourth's pipe.
 async function launch(data: string, app: string, env: Record<string, string> = {}): Promise<Launched> {
@@ -87,6 +86,11 @@ async function launch(data: string, app: string, env: Record<string, string> = {
   });
   let err = "";
   child.stderr!.on("data", (d) => (err += d));
+  const meshPort = (): number | null => {
+    let port: number | null = null;
+    for (const m of err.matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)) port = Number(m[1]);
+    return port;
+  };
   const next = (what: string, ok: (m: any) => boolean) =>
     new Promise<any>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`never said: ${what}; said ${JSON.stringify(said)}; stderr ${err}`)), 15_000);
@@ -101,7 +105,7 @@ async function launch(data: string, app: string, env: Record<string, string> = {
     });
   const ended = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
   const channel = (child.stdio as readonly unknown[])[5] as import("node:net").Socket;
-  return { child, said, next, tell: (m) => channel.write(`${JSON.stringify(m)}\n`), ended, err: () => err };
+  return { child, said, next, tell: (m) => channel.write(`${JSON.stringify(m)}\n`), ended, err: () => err, meshPort };
 }
 
 function http(port: number, path: string, o: { method?: string; body?: string; headers?: Record<string, string> } = {}): Promise<{ status: number; body: string }> {
@@ -641,31 +645,25 @@ function stationId(data: string): string {
   return r.stdout.trim();
 }
 
-/// A UDP port free on 127.0.0.1 (a station's mesh bound there).
-const freeUdpPort = () => new Promise<number>((resolve) => {
-  const s = createSocket("udp4");
-  s.bind(0, "127.0.0.1", () => {
-    const port = s.address().port;
-    s.close(() => resolve(port));
-  });
-});
-
 test("a task another station refuses: its words told the agent as that station said them, over the mesh", { skip }, async () => {
   const [dataA, dataB] = [fresh("p53ra"), fresh("p53rb")];
   const app = fresh("app");
   const work = fresh("work");
   writeFileSync(join(app, "BUILD"), "9503\n");
   const [idA, idB] = [stationId(dataA), stationId(dataB)];
-  const [portA, portB] = [await freeUdpPort(), await freeUdpPort()];
-  const peers = [{ id: idA, name: "alpha", ips: [`127.0.0.1:${portA}`] }, { id: idB, name: "beta", ips: [`127.0.0.1:${portB}`] }];
-  for (const [data, id, name] of [[dataA, idA, "alpha"], [dataB, idB, "beta"]] as const) {
+  const writeCloud = (data: string, id: string, name: string, peers: { id: string; name: string; ips: string[] }[]) => {
     mkdirSync(join(data, "mesh"), { recursive: true });
     writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({ origin: "http://127.0.0.1:9", station: id, workspace: "w1", workspace_name: "W", name, relay_url: "", relay_urls: [], grant_keys: null, peers, revocations: [] }));
-  }
-  const env = (port: number) => ({ STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${port}` });
-  const [a, b] = [await launch(dataA, app, env(portA)), await launch(dataB, app, env(portB))];
-  await a.next("ready", (m) => m.ready === true);
+  };
+  const meshEnv = { STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
+  // Start beta on an OS-assigned :0 port first so alpha's cloud.json carries beta's real bound port (no UDP TOCTOU).
+  writeCloud(dataB, idB, "beta", [{ id: idA, name: "alpha", ips: [] }, { id: idB, name: "beta", ips: [] }]);
+  const b = await launch(dataB, app, meshEnv);
   await b.next("ready", (m) => m.ready === true);
+  const portB = await within("beta mesh listening", 20_000, () => b.meshPort());
+  writeCloud(dataA, idA, "alpha", [{ id: idA, name: "alpha", ips: [] }, { id: idB, name: "beta", ips: [`127.0.0.1:${portB}`] }]);
+  const a = await launch(dataA, app, meshEnv);
+  await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
   const store = Store.open(join(dataA, "stillfail.db"), join(dataA, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
   try {

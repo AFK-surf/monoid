@@ -460,6 +460,9 @@ pub fn request_save_in_db(
       if starter == "" {
         return Err(Refused(403, "No one started this chat who could keep a credential."))
       }
+      if is_platform_starter(starter) {
+        return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
+      }
       let (vault_id, sealed_opt) = if is_plain {
         ("plain", None)
       } else {

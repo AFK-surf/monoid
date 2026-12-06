@@ -3011,6 +3011,16 @@ pub fn fixture(mode : String) -> sfbase::Source {
         }
         return
       }
+      // (the picture past big_file: its station's preview where one is asked for, as station/calls.ts answers it)
+      if name == "station.file" && settings::text(Some(params), "name") == preview_big && settings::flag(Some(params), "preview") {
+        fixture_fetch(name, params, fn(r) {
+          match r {
+            Ok((_, b)) => done(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::String("image/png")), ("preview", mbt_compat::MbtJson::True)])), b)))
+            Err(e) => done(Err(e))
+          }
+        })
+        return
+      }
       fixture_fetch(name, params, done)
     },
     stream: fn(name, params, _bytes, on_value, done) {

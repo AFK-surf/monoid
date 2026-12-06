@@ -6,16 +6,19 @@ import "station_jobs"
 import "station_sys"
 
 // Orthogonal lock state per room/chat:
-// - `counts`: positive = shared commands outliving HTTP handler; -1 = exclusive maintenance / in-flight handover.
+// - `counts`: positive = shared commands outliving HTTP handler; -1 = exclusive maintenance / in-flight handover / restore.
+// - `restoring`: subset of `-1` holds owned by background unarchive restore (still blocks turns/pack/delete via `held`,
+//   but allows manual archive `archive_chat_at` to write `archived_at` immediately as Node `lifecycle.ts` `archiveBy` does).
 // - `stopped`: true = chat arrived stopped waiting for its account (cleared ONLY by ReleaseStopped).
 // A chat is held (never scheduled by deliver_pending / waiting timers) while EITHER lock is active.
 struct RoomUses {
   counts : Mutex[Map[String,Int]]
   stopped : Mutex[Map[String,Bool]]
+  restoring : Mutex[Map[String,Bool]]
 }
 
 fn RoomUses::new() -> RoomUses {
-  RoomUses::{counts:Mutex::new(Map::new()),stopped:Mutex::new(Map::new())}
+  RoomUses::{counts:Mutex::new(Map::new()),stopped:Mutex::new(Map::new()),restoring:Mutex::new(Map::new())}
 }
 
 fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
@@ -23,6 +26,20 @@ fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
   let n = counts.get(key).unwrap_or(0)
   let ok = if exclusive { n == 0 } else { n >= 0 }
   if ok { counts.set(key,if exclusive { -1 } else { n+1 }) }
+  self.counts.unlock()
+  ok
+}
+
+fn RoomUses::start_restore(self : RoomUses,key : String) -> Bool {
+  let counts = self.counts.lock()
+  let n = counts.get(key).unwrap_or(0)
+  let ok = n == 0
+  if ok {
+    counts.set(key,-1)
+    let restoring = self.restoring.lock()
+    restoring.set(key,true)
+    self.restoring.unlock()
+  }
   self.counts.unlock()
   ok
 }
@@ -37,7 +54,14 @@ fn RoomUses::start_stopped(self : RoomUses,key : String) -> Bool {
 fn RoomUses::end(self : RoomUses,key : String) -> Unit {
   let counts = self.counts.lock()
   let n = counts.get(key).unwrap_or(0)
-  if n > 1 { counts.set(key,n-1) } else { let _ = counts.remove(key) }
+  if n > 1 {
+    counts.set(key,n-1)
+  } else {
+    let _ = counts.remove(key)
+    let restoring = self.restoring.lock()
+    let _ = restoring.remove(key)
+    self.restoring.unlock()
+  }
   self.counts.unlock()
 }
 
@@ -52,6 +76,23 @@ fn RoomUses::held(self : RoomUses,key : String) -> Bool {
   let excl = counts.get(key) == Some(-1)
   self.counts.unlock()
   if excl { return true }
+  let stopped = self.stopped.lock()
+  let is_stopped = stopped.contains(key)
+  self.stopped.unlock()
+  is_stopped
+}
+
+fn RoomUses::held_excluding_restore(self : RoomUses,key : String) -> Bool {
+  let counts = self.counts.lock()
+  let excl = counts.get(key) == Some(-1)
+  let is_restore = if excl {
+    let restoring = self.restoring.lock()
+    let r = restoring.contains(key)
+    self.restoring.unlock()
+    r
+  } else { false }
+  self.counts.unlock()
+  if excl && !is_restore { return true }
   let stopped = self.stopped.lock()
   let is_stopped = stopped.contains(key)
   self.stopped.unlock()

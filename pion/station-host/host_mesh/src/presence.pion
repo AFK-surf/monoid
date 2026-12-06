@@ -376,6 +376,23 @@ struct Plane {
   rescue : RescueSide
 }
 
+fn Plane::handle_switch_origin(self : Plane, origin : String, now : Int64, secs : Int64) -> Result[Bool, (Int, String)] {
+  let store = self.client.store
+  let res = store.switch_to_monoid_origin(origin)
+  match res {
+    Ok(true) => {
+      self.hub_on_change(now, secs)
+      self.ways_cloud_changed(now, secs)
+      if self.opening != 0L { self.stale_open = true }
+      if self.client.ws_handle.is_some() { self.disconnect(None, "cloud origin changed", now, secs) }
+      store.reached = false
+      self.next = now
+    }
+    _ => ()
+  }
+  res
+}
+
 fn Plane::ask_new_kept_person_locks(self : Plane, secs : Int64) -> Unit {
   // (a person's own lock kept here moved: each station of the workspaces it was heard in brought level with it)
   self.lock_sync.persons.dirty = true
@@ -634,6 +651,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     if relocked { p.lock_reloaded(now,secs) }
     p.drain_lock_sync_replies(now,secs)
     p.sync_locks_tick(now,secs)
+    p.sync_moved_pin_tick(now,secs)
     p.sync_persons_tick(now,secs)
     p.drain_ways_sync_replies(now,secs)
     p.sync_ways_tick(now,secs)
@@ -733,16 +751,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(EnrollWatchPush(eid,payload))) => p.enroll_watch_push(eid,payload,clock_monotonic_us()/1000L)
       Ok(Some(EnrollWatchClose(eid,code,reason))) => p.enroll_watch_close(eid,code,reason)
       Ok(Some(SwitchOrigin(origin, reply))) => {
-        let res = store.switch_to_monoid_origin(origin)
-        match res {
-          Ok(true) => {
-            p.hub_on_change(now,secs); p.ways_cloud_changed(now, secs)
-            if p.opening != 0L { p.stale_open = true }
-            if p.client.ws_handle.is_some() { p.disconnect(None, "cloud origin changed", now, secs) }
-            store.reached = false; p.next = now
-          }
-          _ => ()
-        }
+        let res = p.handle_switch_origin(origin, now, secs)
         let _ = reply.send(res)
       }
       Ok(Some(ReloadCloud(reply))) => {

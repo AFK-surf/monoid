@@ -2501,7 +2501,7 @@ fn ServeRunner::prepare_say(
     Some(v) => jscase::trim(js_json::stringify(v))
   }
   let given_quotes = jval_get(js, "quotes")
-  let quotes = quotes_of(given_quotes)
+  let quotes = quotes_for_say(given_quotes, words, lang)
   if said == "" && quotes.length() == 0 {
     return Ok(SayPrep::Immediate(400, error_json(word("emptyMessage"))))
   }

@@ -729,6 +729,9 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
   let view = self.transcript_view_or_new(st, key)
   let now = self.choose_now().to_double()
   let kind = present::hw_s(data, "type")
+  if kind != "clear" && self.client_reports.sends.length() > 0 {
+    self.client_reports.send_live(st, Some(key), None, self.rt.now())
+  }
   if kind == "timeline" {
     let start = match tr_u64(base_codec::json_get(data, "start")) { Some(s) => s; None => 0 }
     let entries = present::hw_arr(data, "entries")
@@ -889,18 +892,38 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
   }
   let key = topic_text(topic, "key")
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
-    // (shown: last opened here, kept from now on: `topics.ts` `data.opened("transcript", …)` of the `live` topic each
-    // of them watches, `views.ts` `#sources`)
-    self.transcript_room_opened(st, key, true)
-  }
-  if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
-    self.transcript_bring(st, key, false)
-    // (a stream asks for the live events of the sessions shown alone: `spare`)
-    self.transcript_wants_again(st)
+    let epoch = self.account_epoch
+    let _ = self.rt.fork_quiet_named("transcript-shown", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if self.account_epoch == epoch && self.transcript_watched(st, key) {
+        self.transcript_room_opened(st, key, true)
+        self.transcript_bring(st, key, false)
+        self.transcript_wants_again(st)
+      }
+      done(effect::Exit::Succeeded(()))
+    })
   }
   if topic.name == "session" || topic.name == "history" || topic.name == "agentCard" {
     if store::session_detail(self.db, st, key).is_none() {
       self.session_detail_read(st, key)
+    }
+  }
+  if topic.name == "chat" {
+    let sess = topic_text(topic, "session")
+    let eff_sess = if sess.length() > 0 { sess } else { key }
+    let has_thread = match topic.param("thread") {
+      Some(base_codec::Json::Num(_, _)) => true
+      _ => false
+    }
+    if eff_sess.length() > 0 && !eff_sess.starts_with("new:") && !has_thread {
+      if views::bound_thread_for_session(self.db, st, eff_sess).is_none() {
+        if store::session_detail(self.db, st, eff_sess).is_none() {
+          self.session_detail_read(st, eff_sess)
+        }
+        let anchor = views::conversation_of_session(self.db, st, eff_sess)
+        if anchor != eff_sess && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() {
+          self.session_detail_read(st, anchor)
+        }
+      }
     }
   }
   // (a connect's page and its choice of a session list the station's sessions: `views.ts` `#connectOf`)
@@ -1183,11 +1206,13 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
       None => -1
     }
     self.transcripts.detail_turns.set(tkey, turns)
-    let _ = store::session_detail_put(self.db, st, key, body)
+    let changed = store::session_detail_put(self.db, st, key, body)
+    let mut threads_changed = false
     // (its threads kept as it says them, listed as they were: `setDetail`'s `#upsertThread`)
     match base_codec::json_get(body, "threads") {
       Some(base_codec::Json::Arr(views)) =>
       if views.length() > 0 {
+        threads_changed = true
         let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
           for v in views {
             match put_thread_in_burst(b, st, v, None) {
@@ -1200,7 +1225,16 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
       }
       _ => ()
     }
+    let anchor = views::conversation_of_session(self.db, st, key)
+    if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
+      self.session_detail_read(st, anchor)
+    }
     self.transcript_touch(st, key)
+    if changed || threads_changed {
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+        t.name == "chat" && topic_text(t, "station") == st
+      })
+    }
   } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
     self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
     self.transcript_touch(st, key)

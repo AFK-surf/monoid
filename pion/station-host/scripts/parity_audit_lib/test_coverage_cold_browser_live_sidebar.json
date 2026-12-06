@@ -204,6 +204,10 @@
         {
           "file": "pion/station-host/host_connects/src/chrome_screen_passkeys_test.pion",
           "test": "browser Passkey client data accepts equivalent ordering and refuses cross-origin or substituted data"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(browser-passkey): newer passkey ask supersedes pending ask and refuses stale ID answer"
         }
       ],
       "bugs_fixed": [],
@@ -293,6 +297,10 @@
         {
           "file": "pion/station-host/host_connects/src/browser_security_video_ledger_parity_test.pion",
           "test": "parity(browser-video-encode): screen_avc Annex-B parsing, AVCC sample description, and keyframe/delta sample framing"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(browser-video-encode): Matroska MJPEG header and frame blocks carry EBML/V_MJPEG/dimensions and JPEG payload"
         }
       ],
       "bugs_fixed": [],
@@ -548,18 +556,22 @@
     },
     {
       "ts_file": "station/test/sidebar-said-reader.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/sidebar_unread_and_said_parity_test.pion",
           "test": "parity(sidebar-said-reader): job title skip, handover sharing, short-chat preservation, cancel, and stopped worker retry"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_unread_and_said_parity_test.pion",
+          "test": "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> WaitPool MemberSaidReadJob -> ReadIndexBuilder said_step recovery, handover gating, round-robin fairness, canonical path, cancel, busy, and stop release"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Production gap: host_sessions/src/member_reads.pion::bring_on does not handle readops_core::SAID_PENDING and host_sessions/src/read_index_builder.pion::ReadIndexBuilder has no Said work item/prepare_said for handover gating, shared waiter coalescing, per-waiter cancellation, abandoned-read skip, and closing builder release"
+      "bugs_fixed": [
+        "Wired readops_core::SAID_PENDING in host_sessions/src/member_reads.pion::bring_on + members.pion/pool.pion WaitPool MemberSaidReadJob deferral, wired real Serving handover release in actor.pion/main.pion/rig.pion, fixed ReadIndexBuilder::run double next_work() rotation, and split Said scheduling/prepare_said/stale-guard cleanup into host_sessions/src/read_index_said.pion"
       ],
-      "notes": "Partially ported: real readops_views job-title lookup (does not prepare unread boundary) and builders_requested::said_step on short vs >64-message old chats are verified; ReadIndexBuilder/bring_on wiring for SAID_PENDING is a real production gap."
+      "missing_assertions": [],
+      "notes": "All 7 sidebar-said-reader.test.ts tests ported on real SQLite against production member_reads::{answer_read_at,bring_on}, members.pion/pool.pion MemberSaidReadJob, ReadIndexBuilder::{prepare_said,run_work_with,stop,release_active_read_index_handover}, readops_chats::shared_rows, and builders_requested::said_step: job-title skip, WaitPool MemberSaidReadJob SAID_PENDING -> 200 recovery with short-chat preservation, real Serving handover gating, even-queue round-robin fairness, canonical_db_path matching, shared waiter coalescing, per-waiter cancel + abandoned-read skip + mid-scan guard cleanup, SQLITE_BUSY scan preservation, closing builder release ('station stopping'), and stopped worker retry."
     },
     {
       "ts_file": "station/test/sidebar-said-rowid.test.ts",
