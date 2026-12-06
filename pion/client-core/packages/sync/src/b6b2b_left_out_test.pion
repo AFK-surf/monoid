@@ -69,3 +69,26 @@ test "b6b2b left out: pressing approve checks a newly admitted device before ask
   lw_must(pt_ok(pt_answer(core, 974)) && asked.length() == 0, "current admission needs no pairing credentials or dial")
   lw_must(pair_jtrue(b6b1_me(core), "confirmed"), "Security shows the device already confirmed")
 }
+
+// lock-left-out.test.ts:482. Station-level failures do not tell an already trusted device to pair.
+test "b6b2b left out: a refusal of the station is not a refusal of its device" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let station = MhStation::new(rt)
+  let fx = mv_fixture(keys, [mv_st()])
+  let db = mv_db(rt, "b6b2b-station-refusal-words")
+  mh_records(db, fx)
+  let core = mh_core(rt, db, keys, station, LW_WS, fx.chain)
+  for why in ["pending", "unpinned", "home", "newer"] {
+    b6b1_refusal(core, mv_st(), base_codec::json_obj([
+      ("code", base_codec::json_str("lock_station")), ("why", base_codec::json_str(why)),
+    ]))
+    pt_call(core, 975, "lock.state", b6b1_pair_args())
+    let answer = pt_or_null(pt_answer(core, 975))
+    let view = base_codec::json_get(answer, "ok").unwrap_or(base_codec::json_null())
+    let me = base_codec::json_get(view, "me").unwrap_or(base_codec::json_null())
+    lw_must(pair_jtrue(me, "confirmed") && !pair_jtrue(me, "waiting") && base_codec::json_get(me, "pair").is_none(), why + ": the station's own refusal does not offer pairing")
+  }
+  b6b1_refusal(core, mv_st(), b6b1_left(Some(true)))
+  lw_must(core.lock_read_part(LW_WS).refusals.get(mv_st()).is_some(), "a refusal of the device records the station")
+}
