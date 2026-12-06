@@ -1,0 +1,100 @@
+import "host_sessions"
+
+// Verifies that `host_sessions::probe_agy_proxy_version` keeps its deadline in force until the
+// child actually exits — even when a fake `agy` closes stdout (and optionally stderr) and stays
+// alive — kills & reaps the process tree on timeout, and falls back to direct launch (`false`).
+
+fn write_fake_agy(w : World, dir : String, body : String) -> Result[String, String] {
+  if !fs_mkdir_p(w, dir) { return Err("mkdir " + dir) }
+  let bin = dir + "/agy"
+  fs_write(w, bin, body)?
+  if chmod(bin.as_cstr(), 493) != 0 { return Err("chmod " + bin) }
+  Ok(bin)
+}
+
+fn verify_pid_reaped(w : World, pidfile : String, label : String) -> Result[Unit, String] {
+  let raw = fs_read(w, pidfile)?.trim()
+  let pid = atoi(raw.as_cstr())
+  if pid <= 1 { return Err(label + ": invalid pidfile content '" + raw + "'") }
+  let mut gone = false
+  for _ in 0..<25 {
+    if hc_pid_gone(pid) != 0 { gone = true; break }
+    sleep_ms(w, 10)
+  }
+  if !gone { return Err(label + ": child pid " + pid.to_string() + " was not killed/reaped") }
+  Ok(())
+}
+
+pub fn test_agy_version_probe_deadline(w : World, base : String) -> Result[Unit, String] {
+  let root = base + "/agy-version-probe"
+  if !fs_mkdir_p(w, root) { return Err("mkdir agy-version-probe") }
+
+  // 1. Closes stdout & stderr after printing a verified version, then sleeps 30s:
+  //    must NOT block in child_wait; must hit the 250ms deadline, kill/reap, and return false.
+  let hang_both_dir = root + "/hang-both"
+  let pid_both = root + "/hang-both.pid"
+  let _ = write_fake_agy(
+    w,
+    hang_both_dir,
+    "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"" + pid_both + "\"\nprintf '1.5.20\\n'\nexec 1>&- 2>&-\nsleep 30\n",
+  )?
+  let t0 = clock_monotonic_us()
+  let ok_both = host_sessions::probe_agy_proxy_version(
+    w,
+    [],
+    [("PATH", hang_both_dir + ":/usr/bin:/bin")],
+    timeout_ms=400L,
+  )
+  let elapsed_both = (clock_monotonic_us() - t0) / 1000L
+  if ok_both { return Err("hang-both shim must fall back to false") }
+  if elapsed_both < 250L || elapsed_both >= 2500L {
+    return Err("hang-both shim elapsed out of bounded deadline window: " + elapsed_both.to_string() + "ms")
+  }
+  verify_pid_reaped(w, pid_both, "hang-both")?
+
+  // 2. Closes stdout only (stderr stays open silently) and sleeps 30s:
+  //    must still enforce the 400ms deadline, kill/reap, and return false.
+  let hang_stdout_dir = root + "/hang-stdout"
+  let pid_stdout = root + "/hang-stdout.pid"
+  let _ = write_fake_agy(
+    w,
+    hang_stdout_dir,
+    "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"" + pid_stdout + "\"\nprintf '1.5.20\\n'\nexec 1>&-\nsleep 30\n",
+  )?
+  let t1 = clock_monotonic_us()
+  let ok_stdout = host_sessions::probe_agy_proxy_version(
+    w,
+    [],
+    [("PATH", hang_stdout_dir + ":/usr/bin:/bin")],
+    timeout_ms=400L,
+  )
+  let elapsed_stdout = (clock_monotonic_us() - t1) / 1000L
+  if ok_stdout { return Err("hang-stdout shim must fall back to false") }
+  if elapsed_stdout < 250L || elapsed_stdout >= 2500L {
+    return Err("hang-stdout shim elapsed out of bounded deadline window: " + elapsed_stdout.to_string() + "ms")
+  }
+  verify_pid_reaped(w, pid_stdout, "hang-stdout")?
+
+  // 3. Verified version 1.5.20 exiting 0 -> true.
+  let ok_dir = root + "/ok-1520"
+  let _ = write_fake_agy(w, ok_dir, "#!/bin/sh\nprintf '1.5.20\\n'\n")?
+  if !host_sessions::probe_agy_proxy_version(w, [], [("PATH", ok_dir + ":/usr/bin:/bin")], timeout_ms=2000L) {
+    return Err("verified 1.5.20 shim must return true")
+  }
+
+  // 4. Unverified prerelease 1.5.20-rc.1 exiting 0 -> false.
+  let rc_dir = root + "/rc-1520"
+  let _ = write_fake_agy(w, rc_dir, "#!/bin/sh\nprintf '1.5.20-rc.1\\n'\n")?
+  if host_sessions::probe_agy_proxy_version(w, [], [("PATH", rc_dir + ":/usr/bin:/bin")], timeout_ms=2000L) {
+    return Err("prerelease 1.5.20-rc.1 shim must return false")
+  }
+
+  // 5. Verified version printed on stdout but non-zero exit -> false.
+  let fail_dir = root + "/fail-exit"
+  let _ = write_fake_agy(w, fail_dir, "#!/bin/sh\nprintf '1.5.20\\n'\nexit 1\n")?
+  if host_sessions::probe_agy_proxy_version(w, [], [("PATH", fail_dir + ":/usr/bin:/bin")], timeout_ms=2000L) {
+    return Err("non-zero exit shim must return false")
+  }
+
+  Ok(())
+}

@@ -200,7 +200,12 @@ fn find_on_path(w : World, prog : String, path_env : String) -> Option[String] {
   None
 }
 
-fn probe_agy_proxy_version(w : World, agent_env : Array[(String, String)], prof_env : Array[(String, String)]) -> Bool {
+pub fn probe_agy_proxy_version(
+  w : World,
+  agent_env : Array[(String, String)],
+  prof_env : Array[(String, String)],
+  timeout_ms : Int64 = 2000L,
+) -> Bool {
   let mut eff_path = env_get(w, "PATH").unwrap_or("")
   let env_map : Map[String, String] = Map::new()
   for pair in agent_env {
@@ -221,43 +226,93 @@ fn probe_agy_proxy_version(w : World, agent_env : Array[(String, String)], prof_
     Err(_) => return false
   }
   proc::child_close_stdin(w, child)
-  let out = StringBuilder::new()
-  let mut seen = 0
-  let deadline = clock_monotonic_us() / 1000L + 2000L
-  let mut done = false
-  while clock_monotonic_us() / 1000L < deadline {
-    match proc::child_read_stderr_timeout(w, child, 4096, 0) {
-      Ok(Data(bytes)) if seen < 4096 => {
-        out.write_string("\n")
-        out.write_string(bytes.to_string())
-        seen = seen + bytes.length() + 1
+  let stdout_buf = StringBuilder::new()
+  let stderr_buf = StringBuilder::new()
+  let mut stdout_seen = 0
+  let mut stderr_seen = 0
+  let mut stdout_eof = false
+  let mut stderr_eof = false
+  let mut exit_status : Option[proc::ExitStatus] = None
+  let deadline = clock_monotonic_us() / 1000L + timeout_ms
+  while true {
+    let left_ms = deadline - clock_monotonic_us() / 1000L
+    if left_ms <= 0L { break }
+    let slice = if left_ms < 25L { left_ms.to_int() } else { 25 }
+    if !stdout_eof {
+      if !stderr_eof {
+        match proc::child_read_stderr_timeout(w, child, 4096, 0) {
+          Ok(Data(bytes)) if bytes.length() > 0 => if stderr_seen < 4096 {
+            stderr_buf.write_string(bytes.to_string())
+            stderr_seen = stderr_seen + bytes.length()
+          }
+          Ok(Timeout) => ()
+          _ => stderr_eof = true
+        }
       }
-      _ => ()
+      match proc::child_read_stdout_timeout(w, child, 4096, slice) {
+        Ok(Data(bytes)) if bytes.length() > 0 => if stdout_seen < 4096 {
+          stdout_buf.write_string(bytes.to_string())
+          stdout_seen = stdout_seen + bytes.length()
+        }
+        Ok(Timeout) => ()
+        _ => stdout_eof = true
+      }
+    } else if !stderr_eof {
+      match proc::child_read_stderr_timeout(w, child, 4096, slice) {
+        Ok(Data(bytes)) if bytes.length() > 0 => if stderr_seen < 4096 {
+          stderr_buf.write_string(bytes.to_string())
+          stderr_seen = stderr_seen + bytes.length()
+        }
+        Ok(Timeout) => ()
+        _ => stderr_eof = true
+      }
+    } else {
+      sleep_ms(w, slice)
     }
-    match proc::child_read_stdout_timeout(w, child, 4096, 50) {
-      Ok(Data(bytes)) => if seen < 4096 {
-        out.write_string(bytes.to_string())
-        seen = seen + bytes.length()
-      }
-      Ok(Timeout) => ()
-      _ => { done = true; break }
+    match proc::child_try_wait(w, child) {
+      Ok(Some(st)) => { exit_status = Some(st); break }
+      Ok(None) => ()
+      Err(_) => break
     }
   }
-  if seen < 4096 {
-    match proc::child_read_stderr_timeout(w, child, 4096, 0) {
-      Ok(Data(bytes)) => {
-        out.write_string("\n")
-        out.write_string(bytes.to_string())
+  match exit_status {
+    Some(Exited(0)) => {
+      for _ in 0..<8 {
+        if stdout_seen >= 4096 || stdout_eof { break }
+        match proc::child_read_stdout_timeout(w, child, 4096, 0) {
+          Ok(Data(bytes)) if bytes.length() > 0 => {
+            stdout_buf.write_string(bytes.to_string())
+            stdout_seen = stdout_seen + bytes.length()
+          }
+          _ => break
+        }
       }
-      _ => ()
+      for _ in 0..<8 {
+        if stderr_seen >= 4096 || stderr_eof { break }
+        match proc::child_read_stderr_timeout(w, child, 4096, 0) {
+          Ok(Data(bytes)) if bytes.length() > 0 => {
+            stderr_buf.write_string(bytes.to_string())
+            stderr_seen = stderr_seen + bytes.length()
+          }
+          _ => break
+        }
+      }
+      proc::child_close(w, child)
+      let out = stdout_buf.to_string()
+      let err = stderr_buf.to_string()
+      let combined = if err == "" { out } else if out == "" { err } else { out + "\n" + err }
+      station_drivers::agy_version_supports_proxy(combined)
     }
-  }
-  if !done { let _ = proc::child_kill_tree(w, child) }
-  let status = proc::child_wait(w, child)
-  proc::child_close(w, child)
-  match status {
-    Ok(Exited(0)) => station_drivers::agy_version_supports_proxy(out.to_string())
-    _ => false
+    Some(_) => {
+      proc::child_close(w, child)
+      false
+    }
+    None => {
+      let _ = proc::child_kill_tree(w, child)
+      let _ = proc::child_wait(w, child)
+      proc::child_close(w, child)
+      false
+    }
   }
 }
 

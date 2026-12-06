@@ -197,7 +197,7 @@ export function openAgentsDoor(
       await rm(own, { force: true }).catch(() => {});
       await new Promise<void>((res, rej) => {
         candidate.once("error", rej);
-        candidate.listen(own, () => {
+        candidate.listen({ path: own }, () => {
           candidate.off("error", rej);
           res();
         });
