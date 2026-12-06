@@ -42,15 +42,15 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: err_code, message: msg }))
     }
     Ok(next_prefs) => {
-      if base_codec::json_get(params, "reports") is Some(base_codec::Json::Str("off")) {
-        self.init_client_reporting(next_prefs)
-      }
       match self.on_prefs_saved {
         Some(hook) => match hook(next_prefs) {
           Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
           Ok(_) => ()
         }
         None => ()
+      }
+      if base_codec::json_get(params, "reports") is Some(base_codec::Json::Str("off")) {
+        self.stop_client_reporting()
       }
       // (what is brought after everything else goes by these two: looked at again only as they change)
       match (base_codec::json_get(params, "fillOff"), base_codec::json_get(params, "fillMax")) {

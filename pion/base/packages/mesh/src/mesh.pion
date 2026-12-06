@@ -671,10 +671,7 @@ fn Mesh::dial(
   }
   self.changed()
   opening.dials = 1
-  let tp = match sp.traceparent {
-    Some(s) => s
-    None => ""
-  }
+  let tp = sp.traceparent_at_send
   opening.first = Some(
     self.fibers.fork_named("mesh open", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.dial_all_k(

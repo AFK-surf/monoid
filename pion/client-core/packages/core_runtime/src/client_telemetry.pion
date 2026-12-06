@@ -8,6 +8,7 @@ import "sync"
 
 let TRACE_EXPORT_MS : Int64 = 3000L
 let TRACE_RETRY_MAX_MS : Int64 = 60000L
+let TRACE_EXPORT_BYTES : Int = 524288
 
 struct ClientTelemetry {
   mut generation : Int64
@@ -67,7 +68,7 @@ fn otlp_span(span : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj(kept)
 }
 
-fn client_otlp_body(sess : RuntimeSession, spans : Array[base_codec::Json]) -> Bytes {
+fn client_otlp_batch(sess : RuntimeSession, spans : Array[base_codec::Json]) -> (Bytes, Int) {
   let web = sess.core.device_app == "web"
   let attrs = [otlp_attribute("service.name", base_codec::json_str(if web { "stillfail-web" } else { "stillfail-native" }))]
   let os = if web { "browser" } else { sess.core.device_os }
@@ -77,41 +78,59 @@ fn client_otlp_body(sess : RuntimeSession, spans : Array[base_codec::Json]) -> B
   if sess.core.device_build != "" {
     attrs.push(otlp_attribute("service.version", base_codec::json_str(sess.core.device_build)))
   }
-  let otlp : Array[base_codec::Json] = []
-  for span in spans { otlp.push(otlp_span(span)) }
-  let instrument = base_codec::json_obj([
-    ("scope", base_codec::json_obj([("name", base_codec::json_str("stillfail-core"))])),
-    ("spans", base_codec::json_arr(otlp)),
-  ])
-  base_codec::json_stringify(base_codec::json_obj([("resourceSpans", base_codec::json_arr([base_codec::json_obj([
-    ("resource", base_codec::json_obj([("attributes", base_codec::json_arr(attrs))])),
-    ("scopeSpans", base_codec::json_arr([instrument])),
-  ])]))])).to_bytes()
+  let resource = base_codec::json_stringify(base_codec::json_obj([("attributes", base_codec::json_arr(attrs))]))
+  let prefix = "{\"resourceSpans\":[{\"resource\":" + resource +
+  ",\"scopeSpans\":[{\"scope\":{\"name\":\"stillfail-core\"},\"spans\":["
+  let suffix = "]}]}]}"
+  let body = StringBuilder::new()
+  body.write_string(prefix)
+  let mut used = prefix.to_bytes().length() + suffix.length()
+  let mut count = 0
+  for span in spans {
+    if count >= sync::CLIENT_SPANS_MOST {
+      break
+    }
+    let wire = base_codec::json_stringify(otlp_span(span))
+    let size = wire.to_bytes().length() + (if count == 0 { 0 } else { 1 })
+    if used + size > TRACE_EXPORT_BYTES {
+      break
+    }
+    if count > 0 {
+      body.write_string(",")
+    }
+    body.write_string(wire)
+    used += size
+    count += 1
+  }
+  body.write_string(suffix)
+  (body.to_string().to_bytes(), count)
 }
 
-fn export_client_traces(sess : RuntimeSession, sub : String, gen : Int64, spans : Array[base_codec::Json]) -> Unit {
+fn ClientTelemetry::advance(t : ClientTelemetry, count : Int) -> Unit {
+  let left : Array[base_codec::Json] = []
+  for i in count..<t.unsent.length() {
+    left.push(t.unsent[i])
+  }
+  t.unsent = left
+}
+
+fn export_client_traces(
+  sess : RuntimeSession, origin : String, auth : sync::CloudOpAuth, current : () -> Bool,
+  body : Bytes, count : Int,
+) -> Unit {
   let t = sess.telemetry
-  let session = sess.session_gen
-  let current = fn() -> Bool {
-    !sess.stopped && sess.session_gen == session && sess.core.client_trace_generation() == gen &&
-    sess.core.client_reporting() == Some(true) && sess.core.membership.effective_sub() == sub
-  }
-  let (origin, _, auth) = match runtime_cloud_auth(sess, sub, fence=Some(current)) {
-    Some(a) => a
-    None => return
-  }
-  let body = client_otlp_body(sess, spans)
   t.sending = Some(sess.sh.rt.fork_quiet_named("client-telemetry", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     let finish = fn(retry : Bool) -> Unit {
       if current() {
         t.sending = None
         if retry {
-          t.unsent = spans
           let wait = if t.retry == 0L { TRACE_EXPORT_MS * 2L } else { t.retry * 2L }
           t.retry = if wait > TRACE_RETRY_MAX_MS { TRACE_RETRY_MAX_MS } else { wait }
           t.due = Some(sess.sh.rt.now() + t.retry)
         } else {
+          t.advance(count)
           t.retry = 0L
+          t.due = if t.unsent.length() == 0 { None } else { Some(sess.sh.rt.now()) }
         }
       }
       done(effect::Exit::Succeeded(()))
@@ -170,15 +189,34 @@ fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64]) -> Option[
   t.due = Some(due)
   // Once backing off, a full queue must still respect the retry deadline.
   if now >= due || (t.retry == 0L && sess.core.client_span_count() >= sync::CLIENT_SPANS_MOST) {
-    let spans = t.unsent
-    t.unsent = []
-    t.due = None
-    for span in sess.core.take_client_spans() {
-      if spans.length() < sync::CLIENT_SPANS_MOST {
-        spans.push(span)
+    let session = sess.session_gen
+    let current = fn() -> Bool {
+      !sess.stopped && sess.session_gen == session && sess.core.client_trace_generation() == gen &&
+      sess.core.client_reporting() == Some(true) && sess.core.membership.effective_sub() == sub
+    }
+    let (origin, _, auth) = match runtime_cloud_auth(sess, sub, fence=Some(current)) {
+      Some(a) => a
+      None => {
+        let later = now + TRACE_EXPORT_MS
+        t.due = Some(later)
+        return Some(if later < next.unwrap_or(later) { later } else { next.unwrap_or(later) })
       }
     }
-    export_client_traces(sess, sub, gen, spans)
+    // Finish this queue before taking another one. While retrying, admit new spans up to one
+    // additional core buffer, then leave further completions with the core.
+    if t.unsent.length() < sync::CLIENT_SPANS_MOST {
+      for span in sess.core.take_client_spans() {
+        t.unsent.push(span)
+      }
+    }
+    let (body, count) = client_otlp_batch(sess, t.unsent)
+    if count == 0 {
+      // A single span larger than the Cloud limit cannot be sent in any batch.
+      t.advance(1)
+      return Some(now)
+    }
+    t.due = None
+    export_client_traces(sess, origin, auth, current, body, count)
     return Some(now)
   }
   Some(if due < next.unwrap_or(due) { due } else { next.unwrap_or(due) })
@@ -188,6 +226,7 @@ fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64]) -> Option[
 struct ClientStartupTrace {
   span : mesh::Span
   began : Int64
+  /// The mounted account's read. Cold startup opens only that account's database.
   mut own_lock_read : Bool
   mut signer_read : Bool
   mut box_read : Bool
@@ -242,6 +281,7 @@ fn client_startup_step(sess : RuntimeSession, key : String, spent : Int64) -> Un
 
 struct ChatOpeningTrace {
   span : mesh::Span
+  generation : Int64
   mut computes : Int64
   mut work_ms : Int64
 }

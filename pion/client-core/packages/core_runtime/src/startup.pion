@@ -124,7 +124,14 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   )
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   let account_prefs = seed_core_prefs(db, prefs_map, core)
-  if comma.is_none() { core.init_client_reporting(account_prefs, trace_clock=Some(shell_native::now_ms)) }
+  if comma.is_none() {
+    let reporting_prefs = if prefs_map.get("reports") is Some(base_codec::Json::Str("off")) {
+      base_codec::json_obj([("reports", base_codec::json_str("off"))])
+    } else {
+      account_prefs
+    }
+    core.init_client_reporting(reporting_prefs, trace_clock=Some(shell_native::now_ms))
+  }
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
   core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
   wire_core_storage(core, sh, prefs_map, tables)

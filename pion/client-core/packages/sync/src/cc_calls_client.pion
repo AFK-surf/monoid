@@ -23,6 +23,7 @@ struct ClientReports {
   mut random_fallback : Int64
   mut current : Option[ClientSpan]
   calls : Map[Int64, ClientSpan]
+  file_spans : Map[String, Bool]
   station_traces : Map[String, StationOpeningTrace]
   mut enabled : Bool
   mut refresh_unanswered : Option[Int64]
@@ -40,7 +41,7 @@ struct ClientReports {
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, calls: Map::new(), station_traces: Map::new(), enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), started_at: clock.now() }
+  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, calls: Map::new(), file_spans: Map::new(), station_traces: Map::new(), enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), started_at: clock.now() }
 }
 
 fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -83,12 +84,16 @@ fn ClientCore::call_client_reports(self : ClientCore, id : Int64, params : base_
   }
   self.client_reports.on = Some(param_bool(p, "on"))
   if !param_bool(p, "on") {
-    self.clear_client_spans()
-    self.client_reports.cancel_station_traces()
-    // (what was counted is dropped: `useCounts.setOn(false)`)
-    self.use_counts.clear()
+    self.stop_client_reporting()
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+}
+
+fn ClientCore::stop_client_reporting(self : ClientCore) -> Unit {
+  self.client_reports.on = Some(false)
+  self.clear_client_spans()
+  self.client_reports.cancel_station_traces()
+  self.use_counts.clear()
 }
 
 /// `client.error {source, message}`.
@@ -110,12 +115,12 @@ fn ClientCore::call_client_error(self : ClientCore, id : Int64, params : base_co
   }
   if again {
     self.client_reports.reported.set(key, now)
-    self.client_span("client.error", [
+    self.client_reports.record("client.error", [
       ("stillfail.source", base_codec::json_str(source)),
       ("stillfail.message", base_codec::json_str(message)),
       ("error.type", base_codec::json_str("client")),
       ("exception.message", base_codec::json_str(message)),
-    ])
+    ], status_code=2)
   }
   answer
 }

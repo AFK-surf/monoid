@@ -2,49 +2,94 @@
 import "base_codec"
 import "effect"
 
-fn station_trace_headers(headers : Array[(String, String)], span : ClientSpan) -> Array[(String, String)] {
+fn station_trace_headers(headers : Array[(String, String)], span : ClientSpan, live : Bool = true) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   for h in headers {
     if ascii_lower(h.0) != "traceparent" {
       out.push(h)
     }
   }
-  out.push(span.header())
+  out.push(span.header(live=live))
   out
+}
+
+// Keep the trace and span IDs stable even when consent expires during a dial.
+fn sampled_header_at_send(reports : ClientReports, generation : Int64, parent : String) -> String {
+  if parent.length() == 55 && !reports.may_send_sampled(generation) {
+    return parent.slice(0, 53) + "00"
+  }
+  parent
+}
+
+fn station_headers_at_send(
+  headers : Array[(String, String)], trace : Option[(String) -> String],
+) -> Option[() -> Array[(String, String)]] {
+  match trace {
+    Some(parent) => Some(fn() -> Array[(String, String)] {
+      let out : Array[(String, String)] = []
+      for h in headers {
+        out.push(if ascii_lower(h.0) == "traceparent" { (h.0, parent(h.1)) } else { h })
+      }
+      out
+    })
+    None => None
+  }
 }
 
 // One opening and the snapshots it starts share a trace. The first request for each
 // initial route takes its context. Later refreshes start their own traces.
 struct StationOpeningTrace {
-  connect : ClientSpan
+  connect : Option[ClientSpan]
   mut read : Option[ClientSpan]
   mut read_epoch : Option[Int]
   pending : Map[String, Bool]
 }
 
-fn ClientReports::begin_station_trace(r : ClientReports, st : String, reconnect : Bool) -> StationOpeningTrace {
+fn ClientReports::begin_station_trace(r : ClientReports, st : String, reconnect : Bool) -> ClientSpan {
   let connect = r.start_span(if reconnect { "station.reconnect" } else { "station.connect" }, 1)
   connect.put("stillfail.station", base_codec::json_str(send_station_id(st)))
+  r.cancel_station_read(st)
+  let trace = StationOpeningTrace::{ connect: Some(connect), read: None, read_epoch: None, pending: Map::new() }
+  r.station_traces.set(st, trace)
+  connect
+}
+
+fn ClientReports::cancel_station_read(r : ClientReports, st : String) -> Unit {
   match r.station_traces.get(st) {
-    Some(previous) => match previous.read {
-      Some(read) if !read.ended => {
-        read.put("stillfail.cancelled", base_codec::json_bool(true))
-        r.end_span(read)
+    Some(previous) => {
+      match previous.read {
+        Some(read) if !read.ended => {
+          read.put("stillfail.cancelled", base_codec::json_bool(true))
+          r.end_span(read)
+        }
+        _ => ()
       }
-      _ => ()
+      previous.read = None
+      previous.read_epoch = None
+      previous.pending.clear()
     }
     None => ()
   }
-  let trace = StationOpeningTrace::{ connect, read: None, read_epoch: None, pending: Map::new() }
-  r.station_traces.set(st, trace)
-  trace
 }
 
-fn ClientReports::begin_station_read(r : ClientReports, st : String, trace : StationOpeningTrace) -> Unit {
-  if trace.connect.generation != r.generation {
+fn ClientReports::begin_station_read(r : ClientReports, st : String) -> Unit {
+  if !r.enabled || r.on == Some(false) {
     return
   }
-  let read = r.start_span("station.read", 1, parent=Some(trace.connect.header().1))
+  r.cancel_station_read(st)
+  let trace = match r.station_traces.get(st) {
+    Some(t) => t
+    None => {
+      let t = StationOpeningTrace::{ connect: None, read: None, read_epoch: None, pending: Map::new() }
+      r.station_traces.set(st, t)
+      t
+    }
+  }
+  let parent = match trace.connect {
+    Some(connect) if connect.generation == r.generation => Some(connect.header().1)
+    _ => None
+  }
+  let read = r.start_span("station.read", 1, parent=parent)
   read.put("stillfail.station", base_codec::json_str(send_station_id(st)))
   trace.read = Some(read)
   for route in ["/overview", "/threads", "/sessions", "/chats?marks=1&own=1", "/chats?shared=1", "/changed/shared", "/jobs?chats=0"] {
@@ -62,7 +107,7 @@ fn ClientReports::request_parent(r : ClientReports, st : String, path : String, 
     None => ()
   }
   match r.station_traces.get(st) {
-    Some(t) if t.connect.generation == r.generation && t.pending.contains(path) => {
+    Some(t) if t.pending.contains(path) => {
       t.pending.remove(path)
       match t.read {
         Some(read) => Some(read.header().1)
@@ -82,9 +127,14 @@ fn ClientReports::note_station_read_epoch(r : ClientReports, st : String, epoch 
 
 fn ClientReports::finish_station_read(r : ClientReports, st : String, epoch : Int) -> Unit {
   match r.station_traces.get(st) {
-    Some(t) if t.read_epoch == Some(epoch) => match t.read {
-      Some(read) => r.end_span(read)
-      None => ()
+    Some(t) if t.read_epoch == Some(epoch) => {
+      match t.read {
+        Some(read) => r.end_span(read)
+        None => ()
+      }
+      t.read = None
+      t.read_epoch = None
+      t.pending.clear()
     }
     _ => ()
   }
@@ -99,10 +149,17 @@ fn ClientReports::station_span(r : ClientReports, st : String, method : String, 
   trace
 }
 
+fn ClientReports::owns_file_span(r : ClientReports, headers : Array[(String, String)]) -> Bool {
+  match header_said(headers, "traceparent") {
+    Some(parent) if parent.length() == 55 => r.file_spans.contains(parent.slice(36, 52))
+    _ => false
+  }
+}
+
 fn StationTransport::with_client_trace(t : StationTransport, st : String, reports : ClientReports) -> StationTransport {
   StationTransport::{
     request_k: fn(method, path, headers, body, k) {
-      if !reports.enabled {
+      if !reports.enabled || reports.owns_file_span(headers) {
         (t.request_k)(method, path, headers, body, k)
         return
       }
@@ -183,7 +240,7 @@ fn StationStreams::with_client_trace(t : StationStreams, st : String, reports : 
   StationStreams::{
     bulk_lanes: t.bulk_lanes,
     read_k: fn(method, path, headers, body, on_head, on_piece, k) {
-      if !reports.enabled {
+      if !reports.enabled || reports.owns_file_span(headers) {
         (t.read_k)(method, path, headers, body, on_head, on_piece, k)
         return
       }

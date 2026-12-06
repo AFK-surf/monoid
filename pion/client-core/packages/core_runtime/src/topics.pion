@@ -171,19 +171,19 @@ fn emit_topic_refresh(
     sub.unseen_change = false
     let began = sess.sh.rt.now()
     let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only)
-    match sub.opening {
-      Some(t) => {
-        t.computes += 1L
-        t.work_ms += sess.sh.rt.now() - began
-        match got {
-          Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) => {
-            chat_open_trace_finish(sub.opening, got is Some(protocol::CoreEvent::Err(_, _)))
-            sub.opening = None
+    let opening = match got {
+      Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
+      take_runtime_chat_opening(sess, sub)
+      _ => {
+        match sub.opening {
+          Some(t) => {
+            t.computes += 1L
+            t.work_ms += sess.sh.rt.now() - began
           }
-          _ => ()
+          None => ()
         }
+        None
       }
-      None => ()
     }
     match got {
       // (a refusal said once as it comes, the value let go of so the next is said whole: `routing.ts`' `err`, an
@@ -270,6 +270,7 @@ fn emit_topic_refresh(
       }
       _ => ()
     }
+    finish_runtime_chat_opening(opening, sess.sh.rt.now(), began, got is Some(protocol::CoreEvent::Err(_, _)))
   }
 }
 

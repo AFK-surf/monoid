@@ -58,6 +58,8 @@ test "station.file records a redacted whole-file exchange and marks a 502 as fai
   let core = dl_core(rt, station, KeptSim::new(rt))
   let streams = SxStation::new()
   core.attach_station_transport(DL_ST, station.transport(), workspace=OPS_WS, streams=Some(streams.streams()))
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"client.reports\",\"params\":{\"on\":true}}")
   let _ = sf_ask(core, 1, sf_params(""))
   let _ = rt.run_ready()
   dl_must(streams.reads.length() == 1, "one whole-file read")
@@ -66,9 +68,15 @@ test "station.file records a redacted whole-file exchange and marks a 502 as fai
   (read.on_piece)("{\"error\":\"unavailable\"}".to_bytes())
   (read.k)(effect::Exit::Succeeded(()))
   let _ = rt.run_ready()
-  let spans = core.take_client_spans()
+  let spans : Array[base_codec::Json] = []
+  for span in core.take_client_spans() {
+    if j_str(span, "name").starts_with("GET ") { spans.push(span) }
+  }
   dl_must(spans.length() == 1 && present::hw_num(spans[0], "status_code") == Some(2.0), "a 502 ends one failed span")
   let attrs = span_attrs(spans[0])
+  let sent = header_said(read.headers, "traceparent").unwrap_or("")
+  dl_must(sent.length() == 55 && sent.ends_with("-01") && sent.slice(36, 52) == j_str(spans[0], "spanId"),
+    "the request header names the one enriched span")
   dl_must(j_str(spans[0], "name") == "GET /admin/api/sessions/:id/files" &&
     present::hw_num(attrs, "http.response.status_code") == Some(502.0) &&
     !base_codec::json_stringify(spans[0]).contains(SF_NAME), "whole file reports only its route and response")

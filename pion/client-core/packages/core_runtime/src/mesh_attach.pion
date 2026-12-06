@@ -345,6 +345,7 @@ fn runtime_attach_mesh_station(
     None => ()
   }
   let (ctrl, tr) = sync::shell_mesh_transport(sess.sh, cfg)
+  core_ref.bind_mesh_reporting(ctrl)
   sess.mesh_transports.set(target_st, ctrl)
   let station = target_st.slice(target_ws.length() + 1, target_st.length())
   let wrapped = wrap_hub_station(sess, sm, ctrl, target_ws, target_st, station, tr, get_cred)

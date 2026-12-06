@@ -920,7 +920,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let opening = match self.woke.reports {
     Some(r) if r.enabled => {
       let t = r.begin_station_trace(self.station, self.stream_no() > 0)
-      headers.push(t.connect.header())
+      headers.push(t.header())
       Some((r, t))
     }
     _ => None
@@ -993,9 +993,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     span_closed[0] = true
     match opening {
       Some((r, t)) => {
-        t.connect.failed = status_code == 2
-        if interrupted { t.connect.put("stillfail.cancelled", base_codec::json_bool(true)) }
-        r.end_span(t.connect)
+        t.failed = status_code == 2
+        if interrupted { t.put("stillfail.cancelled", base_codec::json_bool(true)) }
+        r.end_span(t)
       }
       None => ()
     }
@@ -1092,10 +1092,6 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           self.last_stream_resumed = stream_resumed[0]
           self.link.opened()
           self.set_state(ConnectionState::Connected)
-          match opening {
-            Some((r, t)) if !stream_resumed[0] => r.begin_station_read(self.station, t)
-            _ => ()
-          }
           let on_conn = self.on_connected
           on_conn()
         }

@@ -152,7 +152,7 @@ fn cloud_op_send_k(
     None => None
   }
   let span = match span_factory { Some(start) => start(); None => mesh::Span::none() }
-  match span.traceparent {
+  match (span.traceparent_at_send)() {
     Some(parent) => headers.push(("traceparent", parent))
     None => ()
   }

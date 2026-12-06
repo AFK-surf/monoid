@@ -556,6 +556,9 @@ class Loopback {
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
     if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
     if (method === "POST" && p === "/v1/telemetry/traces") {
+      if (Buffer.byteLength(raw, "utf8") > 524_288) {
+        return this.#refuse(res, "/v1/telemetry/traces exceeds 512 KiB", 413, "too_large");
+      }
       let body;
       try {
         body = this.#readJson(req, raw);
@@ -925,15 +928,22 @@ function signedIn(dataDir, server) {
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
 
-test("live contract: a signed-in startup reports its completed local reads", { timeout: 60_000 }, async (t) => {
+test("live contract: a two-account startup reports only the mounted account's completed local reads", { timeout: 60_000 }, async (t) => {
   const cloud = await new Loopback().listen();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-startup-trace-"));
   signedIn(dataDir, cloud);
+  const file = path.join(dataDir, "accounts");
+  const accounts = JSON.parse(fs.readFileSync(file, "utf8"));
+  accounts.push({ ...accounts[0], sub: "u-standby", email: "standby@example.com", name: "Standby" });
+  fs.writeFileSync(file, JSON.stringify(accounts));
   const core = new Core(dataDir, cloud.origin);
   const state = { step: "startup telemetry" };
   onAbort(t, core, cloud, state);
   try {
     await core.waitFor((m) => m.id === 0 && m.auth);
+    const accountDbs = fs.readdirSync(path.join(dataDir, "databases"))
+      .filter((name) => name.startsWith("account-") && name.endsWith(".db"));
+    assert.deepEqual(accountDbs, ["account-u-live.db"], "the cold-start handshake only opens the mounted account");
     const reports = await core.call(1, "client.reports", { on: true });
     assert.ok(reports.ok !== undefined, JSON.stringify(reports));
     const startupSpans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) =>
@@ -945,11 +955,75 @@ test("live contract: a signed-in startup reports its completed local reads", { t
     assert.equal(span.parentSpanId, undefined);
     const attrs = Object.fromEntries(span.attributes.map(({ key, value }) => [key, Object.values(value)[0]]));
     assert.equal(attrs["stillfail.own_lock_read"], true);
-    assert.equal(Number(attrs["stillfail.accounts"]), 1);
+    assert.equal(Number(attrs["stillfail.accounts"]), 2);
     for (const key of ["ms.accounts", "ms.db", "ms.install", "ms.attend", "ms.rest", "own_lock_ms", "signer_ms", "box_ms", "start_ms"]) {
       assert.ok(Number(attrs[`stillfail.${key}`]) >= 0, key);
     }
     assert.ok(!JSON.stringify(span).includes("lin@example.com"));
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: device reporting opt-out wins over a populated account prefs doc", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-trace-consent-"));
+  signedIn(dataDir, cloud);
+  let core = new Core(dataDir, cloud.origin);
+  core.signal = t.signal;
+  const state = { step: "cold-start reporting opt-out" };
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    const saved = await core.call(1, "prefs.set", { language: "en" });
+    assert.ok(saved.ok !== undefined, JSON.stringify(saved));
+    await core.stop();
+    fs.writeFileSync(path.join(dataDir, "device%2Fprefs"), JSON.stringify({ device: { reports: "off" } }));
+    core = new Core(dataDir, cloud.origin);
+    onAbort(t, core, cloud, state);
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    await core.call(2, "client.error", { source: "test", message: "before opt-in" });
+    await core.call(3, "client.reports", { on: true });
+    await core.call(4, "client.wake", { away: 1 });
+    const spans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
+    const report = await cloud.heard((e) => e.path === "/v1/telemetry/traces" && spans(e).some((s) => s.name === "client.wake"));
+    const names = spans(report).map((s) => s.name);
+    assert.ok(!names.includes("core.start") && !names.includes("client.error"), "cold startup and errors before opt-in stayed out of telemetry");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: telemetry splits UTF-8 request bodies before the Cloud limit", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-trace-batches-"));
+  signedIn(dataDir, cloud);
+  const core = new Core(dataDir, cloud.origin);
+  const state = { step: "bounded telemetry export" };
+  onAbort(t, core, cloud, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    const reports = await core.call(1, "client.reports", { on: true });
+    assert.ok(reports.ok !== undefined, JSON.stringify(reports));
+    const count = 240;
+    const payload = "观测".repeat(250);
+    await Promise.all(Array.from({ length: count }, (_, i) => core.call(10 + i, "client.error", {
+      source: "batch-test", message: `${i}:${payload}`,
+    })));
+    const traceBatches = () => cloud.seen.filter((e) => e.path === "/v1/telemetry/traces");
+    const spans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
+    const errors = () => traceBatches().flatMap(spans).filter((s) => s.name === "client.error");
+    await cloud.heard((e) => e.path === "/v1/telemetry/traces" && errors().length >= count);
+    assert.ok(traceBatches().length > 1);
+    assert.ok(traceBatches().every((e) => Buffer.byteLength(e.raw, "utf8") <= 524_288 && spans(e).length <= 1000));
+    assert.deepEqual(errors().map((s) => Number(s.attributes.find((a) => a.key === "exception.message")
+      .value.stringValue.split(":")[0])), Array.from({ length: count }, (_, i) => i));
+    assert.equal(new Set(errors().map((s) => s.spanId)).size, count);
   } finally {
     state.ended = true;
     await core.stop();

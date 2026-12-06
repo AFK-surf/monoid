@@ -1,6 +1,7 @@
 // The native runtime's wire entry and shell boundary. All elapsed time is virtual.
 import "base_codec"
 import "effect"
+import "mesh"
 import "store"
 import "sync"
 
@@ -94,6 +95,7 @@ test "client telemetry exports wake and redacted UI errors after the app consent
   ct_must(ct_get(ct_attribute(wake, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("60000"), "wake duration encoded as an OTLP integer")
   ct_must(ct_get(ct_attribute(wake, "stillfail.reset"), "boolValue") is base_codec::Json::Bool(true), "wake reset")
   let err = ct_named(batch, "client.error")
+  ct_must(ct_get(ct_get(err, "status"), "code") is base_codec::Json::Num(_, "2"), "UI fault exports ERROR status")
   ct_must(ct_get(ct_attribute(err, "exception.message"), "stringValue") is base_codec::Json::Str("UI fault"), "UI diagnostic text is reduced to its category")
   ct_must(!base_codec::json_stringify(batch).contains("secret.txt"), "raw fault detail never leaves the app")
   h.reply(fetch, 200, "{}")
@@ -266,8 +268,16 @@ test "client telemetry exports a separate trace for the first local chat view" {
   ])
   send(h, sess, "{\"id\":91,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
   ct_must(emitted("\"id\":91,\"value\"") > 0, "the local subscription gave its first chat view")
+  send(h, sess, "{\"id\":92,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  ct_must(emitted("\"id\":92,\"value\"") > 0, "the second subscriber gets its first value")
   ct_pass(h, sess, 3000)
-  let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+  let report = ct_body(ct_take(h, CT_EXPORT))
+  let span = ct_named(report, "chat.open")
+  let mut openings = 0
+  for item in ct_array(ct_get(ct_scope(report), "spans")) {
+    if opt_str_param(item, "name") == Some("chat.open") { openings += 1 }
+  }
+  ct_must(openings == 1, "a cached view does not open a second span")
   ct_must(ct_get(span, "parentSpanId") is base_codec::Json::Null, "chat opening is a separate root")
   ct_must(ct_get(ct_attribute(span, "stillfail.anew"), "boolValue") is base_codec::Json::Bool(true), "the span marks a new opening")
   ct_must(ct_get(ct_attribute(span, "stillfail.computes"), "intValue") is base_codec::Json::Str("1"), "the span counts the first view computation")
@@ -352,7 +362,10 @@ test "client telemetry station open and initial reads share the exported trace" 
   ct_must(base_codec::json_stringify(ct_get(open, "parentSpanId")) == base_codec::json_stringify(ct_get(connect, "spanId")), "the stream belongs to its opening")
   ct_must(base_codec::json_stringify(ct_get(threads, "parentSpanId")) == base_codec::json_stringify(ct_get(read, "spanId")), "the list belongs to the initial read")
   ct_must(ct_get(ct_named(batch, "GET /admin/api/memory"), "kind") is base_codec::Json::Num(_, "3"), "station operation exports a client span")
-  ct_must(ct_get(ct_named(batch, "memory.get"), "kind") is base_codec::Json::Num(_, "1"), "station operation exports its initiating call")
+  let memory = ct_named(batch, "memory.get")
+  ct_must(ct_get(memory, "kind") is base_codec::Json::Num(_, "1"), "station operation exports its initiating call")
+  let http = ct_named(batch, "GET /admin/api/memory")
+  ct_must(opt_str_param(http, "parentSpanId") == opt_str_param(memory, "spanId"), "forked Station HTTP span belongs to its call")
 }
 
 test "client telemetry drops an in-flight account batch when switching to another account" {
@@ -389,7 +402,7 @@ fn ct_shell_op(h : Harness, name : String) -> HeldCall {
   panic("missing shell op " + name)
 }
 
-test "client telemetry mesh control sends the dial traceparent" {
+fn ct_mesh_control(revoke : Bool) -> Unit {
   let h = Harness::new()
   let sess = signed_in_session(h)
   sess.core.init_client_reporting(base_codec::json_obj([]))
@@ -404,12 +417,25 @@ test "client telemetry mesh control sends the dial traceparent" {
   let cred = ct_take(h, IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential")
   h.reply(cred, 200, "{\"credential\":\"test-credential\",\"issued_at\":1000,\"expires_at\":4102444800,\"relay_url\":\"https://relay.example.com\"}")
   let open = ct_shell_op(h, "conn.openBi")
+  if revoke {
+    ct_reports(h, sess, false)
+    ct_reports(h, sess, true)
+  }
   h.sh.answer(open.id, base_codec::json_obj([("id", base_codec::json_int(502))]))
   let _ = h.rt.run_ready()
   let hello = ct_body(ct_shell_op(h, "istream.write"))
   ct_must(ct_get(hello, "credential") is base_codec::Json::Str("test-credential"), "control sends its credential")
   let traceparent = opt_str_param(hello, "traceparent").unwrap_or("")
-  ct_must(traceparent.length() == 55 && traceparent.starts_with("00-") && traceparent.ends_with("-01"), "actual mesh hello carries the sampled dial context")
+  ct_must(traceparent.length() == 55 && traceparent.starts_with("00-"), "actual mesh hello carries W3C context")
+  ct_must(traceparent.ends_with(if revoke { "-00" } else { "-01" }), "actual mesh hello honors the dial generation")
+}
+
+test "client telemetry mesh control sends the dial traceparent" {
+  ct_mesh_control(false)
+}
+
+test "client telemetry mesh control clears sampling after in-flight opt-out" {
+  ct_mesh_control(true)
 }
 
 test "client telemetry startup deadline reports an unread lock once" {
@@ -440,4 +466,161 @@ test "client telemetry Cloud calls propagate unsampled context when reports are 
   h.reply(c, 503, "{}")
   ct_pass(h, sess, 3000)
   ct_must(h.fetches_of(CT_EXPORT) == 0, "startup opt-out prevents export")
+}
+
+test "client telemetry mesh route exports categories and scores without private network details" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  let tracer = sess.core.client_mesh_trace()
+  let route = (tracer.start_fn)("mesh.route", None)
+  let own = route.own_fn
+  own("station", mesh::SpanValue::Str(IT_ST1))
+  own("from", mesh::SpanValue::Str("https://private-relay.example/route"))
+  own("from.paths", mesh::SpanValue::Str("private-relay.example 19"))
+  own("to", mesh::SpanValue::Str("direct"))
+  own("to.paths", mesh::SpanValue::Str("192.0.2.32 2"))
+  own("way", mesh::SpanValue::Str("https://fallback.example/secret"))
+  own("to.score", mesh::SpanValue::Int(2L))
+  own("unknown_field", mesh::SpanValue::Str("unexpected value"))
+  (route.end_fn)()
+  ct_pass(h, sess, 0)
+  ct_pass(h, sess, 3000)
+  let batch = ct_body(ct_take(h, CT_EXPORT))
+  let span = ct_named(batch, "mesh.route")
+  ct_must(ct_get(ct_attribute(span, "stillfail.from"), "stringValue") is base_codec::Json::Str("relay"), "relay is a category")
+  ct_must(ct_get(ct_attribute(span, "stillfail.to"), "stringValue") is base_codec::Json::Str("direct"), "direct is a category")
+  ct_must(ct_get(ct_attribute(span, "stillfail.to.score"), "intValue") is base_codec::Json::Str("2"), "route keeps its score")
+  let wire = base_codec::json_stringify(span)
+  ct_must(!wire.contains("private-relay") && !wire.contains("192.0.2") && !wire.contains("fallback.example") && !wire.contains("unknown_field"), "route drops infrastructure and unknown fields")
+}
+
+test "client telemetry splits large UTF-8 batches in order and respects full-queue backoff" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  let long = StringBuilder::new()
+  for _ in 0..<220 { long.write_string("观测") }
+  let sample = long.to_string()
+  let record = fn(i : Int) -> Unit {
+    send(h, sess, "{\"id\":" + i.to_string() + ",\"call\":\"client.error\",\"params\":{\"source\":\"test\",\"message\":\"" + i.to_string() + ":" + sample + "\"}}")
+  }
+  record(0)
+  ct_pass(h, sess, 3000)
+  let first = ct_take(h, CT_EXPORT)
+  let identity = ct_get(ct_named(ct_body(first), "client.error"), "spanId")
+  h.reply(first, 503, "{}")
+  ct_pass(h, sess, 0)
+  for i in 1..<1001 { record(i) }
+  ct_pass(h, sess, 5999)
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "even 1000 new spans cannot bypass backoff")
+  ct_pass(h, sess, 1)
+  let mut seen = 0
+  let mut requests = 0
+  while seen < 1001 {
+    let sent = ct_take(h, CT_EXPORT)
+    let spans = ct_array(ct_get(ct_scope(ct_body(sent)), "spans"))
+    ct_must(sent.bytes.unwrap_or(Bytes::new(0)).length() <= 524288 && spans.length() <= 1000, "final encoded batch stays within both Cloud limits")
+    ct_must(spans.length() > 0, "each bounded batch advances the queue")
+    if seen == 0 {
+      ct_must(base_codec::json_stringify(ct_get(spans[0], "spanId")) == base_codec::json_stringify(identity), "retry keeps the original span identity")
+    }
+    for span in spans {
+      let message = ct_get(ct_attribute(span, "exception.message"), "stringValue")
+      ct_must(message is base_codec::Json::Str(m) && m.starts_with(seen.to_string() + ":"), "split batches preserve FIFO across retry")
+      seen += 1
+    }
+    requests += 1
+    h.reply(sent, 200, "{}")
+    ct_pass(h, sess, 0)
+  }
+  ct_must(seen == 1001 && requests > 2, "export delivers all 1001 spans across byte-limited batches")
+}
+
+test "client telemetry retains queued spans while the Cloud origin is absent" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let cloud = sess.cloud
+  sess.cloud = None
+  sess.origin = ""
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  send(h, sess, "{\"id\":1,\"call\":\"client.wake\",\"params\":{\"away\":987}}")
+  ct_pass(h, sess, 3000)
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "no origin means no fetch")
+  sess.cloud = cloud
+  ct_pass(h, sess, 3000)
+  let wake = ct_named(ct_body(ct_take(h, CT_EXPORT)), "client.wake")
+  ct_must(ct_get(ct_attribute(wake, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("987"), "origin restoration uploads the retained span")
+}
+
+test "client telemetry changes reporting after prefs storage succeeds" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  sess.core.set_on_prefs_saved(fn(_) -> Result[Unit, String] { Err("device storage failed") })
+  send(h, sess, "{\"id\":19,\"call\":\"prefs.set\",\"params\":{\"reports\":\"off\"}}")
+  ct_must(emitted("\"id\":19,\"error\":{\"code\":\"storage_error\"") == 1, "the write failure reaches the caller")
+  ct_must(sess.core.client_reporting() == Some(true), "failed persistence preserves consent")
+  sess.core.set_on_prefs_saved(fn(_) -> Result[Unit, String] { Ok(()) })
+  send(h, sess, "{\"id\":20,\"call\":\"prefs.set\",\"params\":{\"reports\":\"off\"}}")
+  ct_must(sess.core.client_reporting() == Some(false), "successful persistence turns reports off")
+}
+
+test "client telemetry shares the opening for two waiting chat subscriptions" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
+  let topic = "\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":54}"
+  send(h, sess, "{\"id\":81," + topic + "}")
+  send(h, sess, "{\"id\":82," + topic + "}")
+  ct_must(emitted("\"id\":81,\"waiting\":true") == 1 && emitted("\"id\":82,\"waiting\":true") == 1,
+    "both subscriptions await the station: " + emitted_text())
+  let (first, second) = (sess.runtime_subs[0].opening, sess.runtime_subs[1].opening)
+  ct_must(first is Some(a) && second is Some(b) && physical_equal(a, b), "waiting subscribers share their opening")
+  send(h, sess, "{\"id\":81,\"unsubscribe\":true}")
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(54), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"A chat\"}"),
+    ]),
+  ])
+  h.canned.set(store::sql_chat_by_thread(), [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-54"),
+      base_codec::json_str("{\"id\":\"c-54\",\"thread\":54,\"title\":\"A chat\",\"agents\":[]}"),
+    ]),
+  ])
+  sess.core.membership.clear_pending_auth_confirm(IT_WS1)
+  emit_topic_refresh(sess, "chat")
+  ct_must(emitted("\"id\":82,\"value\"") > 0, "the remaining subscriber saw the first value")
+  ct_pass(h, sess, 3000)
+  let spans = ct_array(ct_get(ct_scope(ct_body(ct_take(h, CT_EXPORT))), "spans"))
+  let mut count = 0
+  for span in spans {
+    if opt_str_param(span, "name") == Some("chat.open") {
+      ct_must(ct_attribute(span, "stillfail.cancelled") is base_codec::Json::Null, "the first value ends the shared span")
+      count += 1
+    }
+  }
+  ct_must(count == 1, "one opening is exported for the waiting topic")
+}
+
+test "client telemetry Comma wake and refresh leave tracing disabled" {
+  let rig = CommaRig::new()
+  send(rig.h, rig.sess, "{\"id\":1,\"call\":\"client.wake\",\"params\":{\"away\":1}}")
+  let refresh = rig.sess.core.client_refresh_trace()
+  ct_must((refresh.traceparent_at_send)().is_none(), "Comma refresh has no tracing header")
+  (refresh.end_fn)()
+  ct_must(rig.sess.core.take_client_spans().length() == 0, "Comma wake and refresh do not accumulate spans")
 }

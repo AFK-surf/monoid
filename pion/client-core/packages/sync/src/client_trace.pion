@@ -47,13 +47,25 @@ fn ClientReports::trace_now(r : ClientReports) -> Int64 {
   }
 }
 
+fn trace_hex(value : String, size : Int) -> Bool {
+  value.length() == size && value == ascii_lower(value) && base_codec::hex_decode(value).is_some()
+}
+
 fn ClientReports::start_span(
   r : ClientReports, name : String, kind : Int, parent : Option[String] = None,
   began : Option[Int64] = None,
 ) -> ClientSpan {
-  let parts = parent.unwrap_or("").split("-")
-  let child = parts.length() == 4 && parts[0] == "00" && parts[1].length() == 32 && parts[2].length() == 16 &&
-  base_codec::hex_decode(parts[1]).is_some() && base_codec::hex_decode(parts[2]).is_some()
+  let parts = parent.unwrap_or("").trim().split("-")
+  let mut flags = 0
+  let child = if parts.length() == 4 && trace_hex(parts[0], 2) && parts[0] != "ff" &&
+  trace_hex(parts[1], 32) && parts[1] != "00000000000000000000000000000000" &&
+  trace_hex(parts[2], 16) && parts[2] != "0000000000000000" && trace_hex(parts[3], 2) {
+    let bits = base_codec::hex_decode(parts[3]).unwrap_or(Bytes::new(1))
+    flags = bits[0].to_int()
+    true
+  } else {
+    false
+  }
   ClientSpan::{
     trace_id: if child { parts[1] } else { r.trace_random_hex(16) },
     span_id: r.trace_random_hex(8),
@@ -61,7 +73,7 @@ fn ClientReports::start_span(
     // The TypeScript client's default sampling rate is 1. Keep local spans before consent,
     // while downstream requests continue to say 00 until consent is known.
     sampled: r.on != Some(false),
-    told: r.on == Some(true) && (!child || parts[3] == "01"),
+    told: r.on == Some(true) && (!child || flags % 2 == 1),
     generation: r.generation,
     name,
     kind,
@@ -76,10 +88,14 @@ fn ClientReports::start_span(
   }
 }
 
-fn ClientSpan::header(s : ClientSpan) -> (String, String) {
+fn ClientSpan::header(s : ClientSpan, live : Bool = true) -> (String, String) {
   let trace = base_codec::hex_decode(s.trace_id).unwrap_or(Bytes::new(16))
   let span = base_codec::hex_decode(s.span_id).unwrap_or(Bytes::new(8))
-  ("traceparent", mesh::format_traceparent(trace, span, s.told))
+  ("traceparent", mesh::format_traceparent(trace, span, s.told && live))
+}
+
+fn ClientReports::may_send_sampled(r : ClientReports, generation : Int64) -> Bool {
+  r.on == Some(true) && generation == r.generation
 }
 
 fn ClientSpan::put(s : ClientSpan, key : String, value : base_codec::Json) -> Unit {
@@ -124,6 +140,7 @@ pub fn ClientCore::clear_client_spans(self : ClientCore) -> Unit {
   self.client_reports.generation += 1L
   self.client_reports.spans.clear()
   self.client_reports.calls.clear()
+  self.client_reports.file_spans.clear()
   self.client_reports.station_traces.clear()
   self.client_reports.refresh_unanswered = None
 }
@@ -139,6 +156,13 @@ pub fn ClientCore::client_span_count(self : ClientCore) -> Int {
 // trace.ts routeBy and route.ts's collection list. Scan the escaped path exactly as it goes on the wire.
 fn client_trace_route(path : String) -> String {
   let bare = path.split("?")[0].split("#")[0]
+  // The service behind a preview owns everything after the port.
+  for prefix in ["/admin/api/preview/", "/preview/"] {
+    if bare.starts_with(prefix) {
+      let tail = bare.slice(prefix.length(), bare.length())
+      return prefix + ":port" + (if tail.contains("/") { "/:path" } else { "" })
+    }
+  }
   let parts = bare.split("/")
   let out = StringBuilder::new()
   let mut after_collection = false
@@ -199,18 +223,36 @@ fn mesh_trace_value(value : mesh::SpanValue) -> base_codec::Json {
 
 pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
   let reports = self.client_reports
+  if !reports.enabled { return mesh::Trace::none() }
   mesh::Trace::{
     peer_key: "station",
     start_fn: fn(name : String, parent : Option[String]) -> mesh::Span {
-      let s = reports.start_span(name, if name == "mesh.connect" { 3 } else { 1 }, parent=parent)
+      let s = reports.start_span(name, 1, parent=parent)
       mesh::Span::{
-        traceparent: Some(s.header().1),
-        set_fn: fn(key, value) { s.put(key, mesh_trace_value(value)) },
+        traceparent_at_send: fn() -> Option[String] { Some(s.header(live=reports.may_send_sampled(s.generation)).1) },
+        set_fn: fn(key, value) {
+          if key == "error.type" && value is mesh::SpanValue::Str("mesh") {
+            s.put(key, mesh_trace_value(value))
+          }
+        },
         own_fn: fn(key, value) {
-          // The mesh's direct addresses, path lists and error text can name private network infrastructure.
           match key {
-            "ips" | "paths" | "before.paths" | "cause" | "beside" | "relay" => ()
-            _ => s.put("stillfail." + key, mesh_trace_value(value))
+            "station" => if value is mesh::SpanValue::Str(peer) {
+              s.put("stillfail.station", base_codec::json_str(send_station_id(peer)))
+            }
+            "from" | "to" | "way" | "path" => if value is mesh::SpanValue::Str(path) {
+              let category = match path {
+                "direct" | "main" | "unpinned" | "lan" | "tailnet" => path
+                _ => "relay"
+              }
+              s.put("stillfail." + key, base_codec::json_str(category))
+            }
+            "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
+            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" =>
+            if value is mesh::SpanValue::Int(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
+            "current" | "rebound" | "hedged" | "cancelled" =>
+            if value is mesh::SpanValue::Flag(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
+            _ => ()
           }
         },
         fail_fn: fn() { s.failed = true },
@@ -222,6 +264,9 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
 
 pub fn ClientCore::client_start_trace(self : ClientCore, name : String, began : Int64) -> mesh::Span {
   let reports = self.client_reports
+  if !reports.enabled {
+    return mesh::Span::none()
+  }
   let s = reports.start_span(name, 1, began=Some(began))
   client_span_hooks(reports, s)
 }
@@ -233,6 +278,22 @@ fn ClientReports::parent_header(r : ClientReports) -> Option[String] {
       Some(s.header().1)
     }
     _ => None
+  }
+}
+
+fn ClientCore::trace_call_headers(self : ClientCore, headers : Array[(String, String)]) -> Array[(String, String)] {
+  match self.client_reports.parent_header() {
+    Some(parent) => {
+      let sent : Array[(String, String)] = []
+      for header in headers {
+        if ascii_lower(header.0) != "traceparent" {
+          sent.push(header)
+        }
+      }
+      sent.push(("traceparent", parent))
+      sent
+    }
+    None => headers
   }
 }
 
@@ -276,7 +337,7 @@ fn ClientReports::finish_call_span(r : ClientReports, event : protocol::CoreEven
   r.end_span(span)
 }
 
-pub fn ClientCore::client_cloud_trace(self : ClientCore, method : String, path : String) -> Option[() -> mesh::Span] {
+pub fn ClientCore::client_cloud_trace(self : ClientCore, method : String, path : String, mounted : Bool = true) -> Option[() -> mesh::Span] {
   let parent = self.client_reports.parent_header()
   if parent.is_none() {
     return None
@@ -288,12 +349,20 @@ pub fn ClientCore::client_cloud_trace(self : ClientCore, method : String, path :
       return mesh::Span::none()
     }
     let span = r.http_span(method, path, parent=parent)
-    client_span_hooks(r, span)
+    if mounted {
+      client_span_hooks(r, span)
+    } else {
+      // A call about a different account still has a request context, with no reporting under the mounted account.
+      mesh::Span::{ ..mesh::Span::none(), traceparent_at_send: fn() -> Option[String] { Some(span.header(live=false).1) } }
+    }
   })
 }
 
 pub fn ClientCore::client_refresh_trace(self : ClientCore) -> mesh::Span {
   let r = self.client_reports
+  if !r.enabled {
+    return mesh::Span::none()
+  }
   let now = r.trace_now()
   let span = r.start_span("auth.refresh", 3)
   match r.refresh_unanswered {
@@ -303,7 +372,7 @@ pub fn ClientCore::client_refresh_trace(self : ClientCore) -> mesh::Span {
   r.refresh_unanswered = Some(now)
   let hooks = client_span_hooks(r, span)
   mesh::Span::{
-    traceparent: hooks.traceparent,
+    traceparent_at_send: hooks.traceparent_at_send,
     own_fn: hooks.own_fn,
     fail_fn: hooks.fail_fn,
     end_fn: hooks.end_fn,
@@ -318,7 +387,7 @@ pub fn ClientCore::client_refresh_trace(self : ClientCore) -> mesh::Span {
 
 fn client_span_hooks(reports : ClientReports, span : ClientSpan) -> mesh::Span {
   mesh::Span::{
-    traceparent: Some(span.header().1),
+    traceparent_at_send: fn() -> Option[String] { Some(span.header(live=reports.may_send_sampled(span.generation)).1) },
     set_fn: fn(key, value) { span.put(key, mesh_trace_value(value)) },
     own_fn: fn(key, value) { span.put("stillfail." + key, mesh_trace_value(value)) },
     fail_fn: fn() { span.failed = true },
@@ -337,8 +406,7 @@ pub fn ClientCore::init_client_reporting(self : ClientCore, prefs : base_codec::
   }
   self.client_reports.enabled = true
   if base_codec::json_get(prefs, "reports") is Some(base_codec::Json::Str("off")) {
-    self.client_reports.on = Some(false)
-    self.clear_client_spans()
+    self.stop_client_reporting()
   }
 }
 

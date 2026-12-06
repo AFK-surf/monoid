@@ -193,6 +193,7 @@ pub fn ClientCore::attach_mesh_station_transport(
   ctrl : MeshStationTransport,
   workspace : String = "",
 ) -> Unit {
+  self.bind_mesh_reporting(ctrl)
   ctrl.set_on_admitted_epoch(fn(ep : Int64) -> Unit {
     self.on_station_admitted_cred_epoch(station, ep)
   })
@@ -613,6 +614,7 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 /// Detach a station-specific `StationTransport` from `local_outbox`, stop its SSE `/events` stream,
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
 pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
+  self.client_reports.cancel_station_read(station)
   self.client_reports.station_traces.remove(station)
   self.forget_station_contact(station)
   self.profiles_overview.forget_workspace(self.resolve_station_workspace(station))
