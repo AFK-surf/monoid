@@ -8,7 +8,7 @@ import "station_sys"
 let OWNED_PROJECT_THREAD : String = "t.hidden_at IS NULL AND t.archived_at IS NULL AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND m.left_at IS NULL AND s.archived_at IS NULL AND COALESCE(s.ws,?1)=?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key))"
 
 fn public_project_names(w : World, data : String, home : String, ws : String) -> Array[String] {
-  let root = match agent_root(w,data) { Ok(r) => r; Err(_) => return [] }
+  let root = match agent_root(data) { Ok(r) => r; Err(_) => return [] }
   let workspace_root = match station_sessions::workspace_agent_home_path(root,optional(ws),optional(home)) { Ok(r) => r; Err(_) => return [] }
   let raw = match station_sys::read_public_under_nofollow(workspace_root,"PROJECTS.jsonl",0L,524288L) {
     Some((bytes,n)) if bytes.length().to_int64() == n => bytes.to_string()

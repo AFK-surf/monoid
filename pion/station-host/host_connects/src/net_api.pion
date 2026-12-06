@@ -2,6 +2,7 @@ import "base_codec"
 import "connects_proto"
 import "host_runtime"
 import "http"
+import "station_connects"
 
 extern "C" fn hc_http_request_hdr(
   method : Ptr,
@@ -97,14 +98,7 @@ pub fn ws_connect_headers(
     return Ok(ws)
   }
   if status > 0 {
-    let mut detail = raw_err
-    match base_codec::json_parse(raw_err) {
-      Ok(j) => {
-        let e = j_str(j, "error")
-        if e != "" { detail = e }
-      }
-      Err(_) => ()
-    }
+    let detail = station_connects::refusal_words("", raw_err)
     let msg = if detail != "" {
       "HTTP " + status.to_string() + ": " + detail
     } else {

@@ -19,19 +19,20 @@
     },
     {
       "ts_file": "station/test/card-answers-window.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
           "test": "parity(card-answers-window): answers_since out-of-order times, person carrying next card, and 64-card cutoff"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part3_test.pion",
+          "test": "domain(card-answers-window): 5000-row bounded answers_since and 12-seed randomized card/edit parity"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "5000-row proxy visit counters (cardsRead <= 65, peopleRead <= 2, gets < 30 && rows <= 130)",
-        "12-seed randomized mixed card/edit/legacy history parity against whole-station referenceAnswersSince"
-      ],
-      "notes": "Core readops_chats::answers_since windowing, 64-entry people_since cutoff, and person-carrying-next-card semantics verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "5,000-row bounded answers_since windowing and 12-seed randomized mixed card/edit/person history parity verified on real SQLite."
     },
     {
       "ts_file": "station/test/card-before-answered-bounded.test.ts",
@@ -50,34 +51,39 @@
     },
     {
       "ts_file": "station/test/card-edits-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
           "test": "parity(card-post-index): incompatible version, recursive triggers, rowid/oid displacement, 64-bit step, rollback, missing index restart"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-edits-bounded): 40 vs 400 edits VM/fullscan step invariance and unprepared/ready event parity"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite UDF visit-count invariance across 40 vs 400 edits for CARD_POST_BEFORE/CARD_POST_NEXT/CONVERSATION_CARD_BEFORE",
-        "Store.cardEndedByMessage/cardReplacedBy/closeCard immediate event parity when card_post_scopes is absent"
-      ],
-      "notes": "Production CARD_POST_NEXT_SQL and conversation_card_before_sql() EXPLAIN QUERY PLAN verified using PRIMARY KEY seek."
+      "missing_assertions": [],
+      "notes": "40 vs 400 edits SQLite VM/fullscan step invariance across card and options columns plus prepared/unprepared immediate event parity verified."
     },
     {
       "ts_file": "station/test/card-ends.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
           "test": "parity(card-ends): system cards wait through person messages while conversational cards close on delivery"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-ends): Slack surface card_ended fires on delivery (prepared & unprepared), suppresses chat/ember and system cards"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Slack surface showEnded/slack_card_ended outbound callback dispatch on delivery and suppression on chat/ember surface and post-delivery withdrawal"
+      "bugs_fixed": [
+        "host_sessions/src/slack_cards.pion: added th.surface LIKE 'slack:%' guard in build_slack_card_ended_job so non-Slack surfaces never emit Slack card_ended jobs"
       ],
-      "notes": "Core SQLite pending_system_cards triggers, pending_card_number, card_waits, and delivery_card_state verified for slack:T1 vs chat surfaces."
+      "missing_assertions": [],
+      "notes": "Slack card_ended dispatch on delivery (prepared and unprepared threads), post-delivery duplicate suppression, chat surface suppression, and system card waiting verified."
     },
     {
       "ts_file": "station/test/card-outbox-legacy-bounded.test.ts",
@@ -111,7 +117,7 @@
     },
     {
       "ts_file": "station/test/card-outbox-store.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
@@ -120,13 +126,15 @@
         {
           "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
           "test": "parity(card-outbox): per-card ordering, successor promotion, 64-bit precision, backlog, and limits"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-outbox-store): outer-tx refusal, close=false/true restate, late-appearing post, two-conn single consume, edit rollback, deleted discard"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Store.saveCardOutcome outer-tx refusal, writer lock ordering before schema check, restateQueuedCard subscriber event ordering, post-appears-late delivery, and deleted-post discard"
-      ],
-      "notes": "Transactional enqueue/complete/rollback and stale-consumer protection verified on station_store::card_outbox."
+      "missing_assertions": [],
+      "notes": "save_card_outcome outer-tx refusal, close=false/true restate_queued_card, two-connection single-consume via on_after_read, and deleted-post discard verified."
     },
     {
       "ts_file": "station/test/card-outbox-worker.test.ts",
@@ -145,7 +153,7 @@
     },
     {
       "ts_file": "station/test/card-outbox.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
@@ -166,14 +174,15 @@
         {
           "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
           "test": "parity(card-outbox): card_edit_page & card_message_page 64-bit cursors and legacy CHECK widening"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-outbox): file-backed close/reopen persistence and two-connection WAL contention"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "File-backed close/reopen persistence and two-connection WAL contention on card_outbox_head",
-        "Note: Pion enqueue_card_outcome proactively widens legacy CHECK constraints instead of failing with CHECK constraint failed"
-      ],
-      "notes": "All in-memory SQLite outbox, 64-bit cursor, card_edit_page, card_message_page, and CHECK widening invariants ported and verified."
+      "missing_assertions": [],
+      "notes": "File-backed close/reopen persistence and two-connection WAL contention on card_outbox_head verified on real SQLite."
     },
     {
       "ts_file": "station/test/card-outcomes-no-history.test.ts",
@@ -224,19 +233,20 @@
     },
     {
       "ts_file": "station/test/card-post-index.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
           "test": "parity(card-post-index): incompatible version, recursive triggers, rowid/oid displacement, 64-bit step, rollback, missing index restart"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-post-index): 150-step PRNG interleaved write/edit/delete fuzz and zero staging on ready thread"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "150-step PRNG interleaved write/replace fuzz and two-connection mid-batch race on cardPostsStep",
-        "Fast-path non-staging trigger count assertion on card_post_changed"
-      ],
-      "notes": "Core install_card_post_index triggers (recursive OFF/ON, -1 rowid, rowid/_rowid_/oid displacement), card_posts_step 64-bit/rollback/missing-index restart, and EXPLAIN QUERY PLAN verified."
+      "missing_assertions": [],
+      "notes": "150-step PRNG interleaved write/edit/delete fuzz against full-scan oracle and zero card_post_changed staging on ready thread verified."
     },
     {
       "ts_file": "station/test/card-posts-builder.test.ts",

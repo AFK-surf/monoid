@@ -717,6 +717,15 @@ fn ClientCore::vault_recover_one(
       }
       None => ()
     }
+    // Keep a returning station's predecessor before changing the current header. If storage
+    // refuses it, retry from the same header after storage recovers.
+    match self.vault_keep_seen_predecessors(r, v) {
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+      Ok(_) => ()
+    }
     let ctx = vault_core::key_context(r.ws, id, vj_num(v, "epoch"))
     let keys : Array[base_codec::Json] = []
     for kk in vault_keys(v) {

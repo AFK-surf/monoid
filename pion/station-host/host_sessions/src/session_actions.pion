@@ -186,9 +186,23 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       let now_row = match db.first("SELECT * FROM sessions WHERE key=?1",[k]) { Ok(Some(r)) => r; _ => srow }
       resume_turn(w,s,e,db,owner,now_row,key,thread,station_drivers::GO_ON_AFTER_SPENT)
     }
-    None => match post_session_notice(w,db,owner.data,key,if pinned { "station.notice.reassignPinned" } else { "station.notice.reassignNone" },failed=true) {
-      Err(err) => Err((500,err.message))
-      Ok(_) => Ok(())
+    None => {
+      if !pinned {
+        let now_ms = clock_now_ms(w)
+        let refill_at = session_refills_at(w, db, owner, srow, now_ms)
+        if refill_at > now_ms {
+          let wait_ms = refill_at - now_ms
+          let secs = (wait_ms + 999L) / 1000L
+          owner.waiting.set(key, WaitingTimer::{
+            due_mono_ms: (clock_monotonic_us() / 1000L) + wait_ms,
+            seconds: if secs < 1L { 1L } else { secs },
+          })
+        }
+      }
+      match post_session_notice(w,db,owner.data,key,if pinned { "station.notice.reassignPinned" } else { "station.notice.reassignNone" },failed=true) {
+        Err(err) => Err((500,err.message))
+        Ok(_) => Ok(())
+      }
     }
   }
 }

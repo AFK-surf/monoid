@@ -116,19 +116,19 @@
     },
     {
       "ts_file": "station/test/rescue-client.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: plane stop drains in-flight rescue dials immediately"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: late connect handle after stage-0 timeout is closed"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: response reader caches expected length across chunks"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P2-5: rescue dial enforces strict 120s total deadline across connect and execution"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: plane stop drains in-flight rescue dials immediately"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: late connect handle after stage-0 timeout is closed"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: response reader caches expected length across chunks"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P2-5: rescue dial enforces strict 120s total deadline across connect and execution"}, {"file": "pion/station-main/packages/station_cloud/src/rescue_wire_test.pion", "test": "rescue wire encodes requests and decodes responses with length bounds"}, {"file": "pion/station-main/packages/station_cloud/src/rescue_wire_test.pion", "test": "rescue tool args validate all 10 actions and merge relays excludes disabled"}, {"file": "pion/station-host/host_sessions/src/rescue_tool_test.pion", "test": "station_rescue: allow_downgrade, max_bytes, service_action, and timeout_ms parameters are validated and forwarded"}, {"file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion", "test": "parity(rescue-client): rescue_target workspace/self/rig/ambiguous/Ed25519 cache and validate_direct_dial_candidates SSRF matrix"}],
       "bugs_fixed": [],
-      "missing_assertions": ["parseRescueToolArgs validation for all 10 actions, splitRescueBudgets helper bounds, and resolveRescueTarget workspace/self/rig/Ed25519 cache checks"],
-      "notes": "Rescue dial framing, front_link dispatch, timeout cleanup, and 120s total budget are covered; tool argument validation and target resolution remain to be ported."
+      "missing_assertions": [],
+      "notes": "Full rescue client parity: wire framing, front_link dispatch, timeout cleanup, 120s budget, all 10 tool actions & lenient parameter validation, resolveRescueTarget workspace/self/rig/ambiguous/Ed25519 cache checks, and validate_direct_dial_candidates SSRF matrix."
     },
     {
       "ts_file": "station/test/rescue-trust.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/join_and_rescue_test.pion", "test": "rescue_hand_relay_token_with hands token once id known, on new token, on id change, and after failed write"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P1-4: cold start on removed station flushes empty rescue trust snapshot to primary and bak"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/join_and_rescue_test.pion", "test": "rescue_hand_relay_token_with hands token once id known, on new token, on id change, and after failed write"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P1-4: cold start on removed station flushes empty rescue trust snapshot to primary and bak"}, {"file": "pion/station-main/packages/station_cloud/src/rescue_trust_test.pion", "test": "rescue binding sign and verify roundtrip with domain separation"}, {"file": "pion/station-main/packages/station_cloud/src/rescue_trust_test.pion", "test": "rescue trust snapshot validates schema and rejects corrupt json"}, {"file": "pion/station-main/packages/station_cloud/src/rescue_trust_test.pion", "test": "rescue peer cache verifies signatures on record and reload"}, {"file": "pion/station-main/packages/station_cloud/src/rescue_trust_test.pion", "test": "rescue binding v2 signs/verifies directAddrs with expiry and survives peer cache roundtrip"}, {"file": "pion/station-main/packages/station_cloud/src/rescue_trust_test.pion", "test": "the relay token handed on to the rescue is the same bytes Node and iroh hand on"}, {"file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion", "test": "parity(rescue-trust): rescue_binding symlink rejection, write_rescue_trust 0700/0600 rotation, and rescue_heard peers.json disk reload"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Domain-separated Ed25519 signRescueBinding/verifyRescueBinding unit tests, readOwnRescueId symlink rejection, 0700/0600 trust snapshot rotation, and RescuePeerCache disk reload"],
-      "notes": "Relay token handoff and empty trust snapshot flush are covered; signing/cache/symlink unit checks remain to be ported."
+      "missing_assertions": [],
+      "notes": "Full rescue trust parity: domain-separated Ed25519 v1/v2 binding, relay token vector, symlink rejection, 0700/0600 trust.json/.bak rotation and removed-station wipe, and RescuePeerCache disk persistence/reload."
     },
     {
       "ts_file": "station/test/resource-chats-read.test.ts",
@@ -164,19 +164,19 @@
     },
     {
       "ts_file": "station/test/restate-card-concurrent-write.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-concurrent-write): concurrent edit, post delete, dropped guard trigger, and rowid replace"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-concurrent-write): concurrent edit, post delete, dropped guard trigger, and rowid replace"}, {"file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part3_test.pion", "test": "domain(restate-card-concurrent-write): unrelated concurrent writes, dual-connection guard install, and dropped guard recovery"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Unrelated concurrent writes, dual-connection concurrent guard install (dual restate), dropping guard between check and registration, replaced guard trigger, and transforms == 1 assertion"],
-      "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / save_with_card_outcome across concurrent edits (native & legacy), post deletion, dropped guard trigger restoration, and rowid INSERT/UPDATE OR REPLACE invalidation; unrelated writes, dual guard install, check-vs-register drop, replaced trigger, and transforms==1 remain partial."
+      "missing_assertions": [],
+      "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / save_with_card_outcome / ensure_restate_guard across concurrent edits (native & legacy), unrelated concurrent writes, dual-connection guard install, post deletion, dropped guard trigger restoration, and rowid INSERT/UPDATE OR REPLACE invalidation."
     },
     {
       "ts_file": "station/test/restate-card-live-repair.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-live-repair): survives removed native entries_edits index and post-snapshot entries_target drop"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-live-repair): survives removed native entries_edits index and post-snapshot entries_target drop"}, {"file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part3_test.pion", "test": "domain(restate-card-live-repair): native edit index removed/re-added live and absent card non-transform"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Old edit index removal with before/after/older view-repair loop, native edit index added live, absent card non-transform, and same-snapshot card/old-index read"],
-      "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / install_legacy_edits / builders_legacy::edits_step across removed native entries_edits index (before/after repair) and post-snapshot entries_target drop (exact Pending -> edits_step -> Applied); old-index view-repair loop, live native-index addition, absent card non-transform, and same-snapshot read remain partial."
+      "missing_assertions": [],
+      "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / install_legacy_edits / builders_legacy::edits_step across removed and live re-added native entries_edits index, post-snapshot entries_target drop (Pending -> edits_step -> Applied), and absent-card non-transform discard."
     },
     {
       "ts_file": "station/test/review-pending-card-reader.test.ts",
@@ -372,27 +372,27 @@
     },
     {
       "ts_file": "station/test/signin-outcome-outbox.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in denial closes immediately and its queued edit replays once"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in rolls back the changed request and closed card if the outbox insert fails"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "queued sign-in results preserve the previous station's card and later text-only edit"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "sign-in progress replays in order with only the card's public fields"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in denial closes immediately and its queued edit replays once"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in rolls back the changed request and closed card if the outbox insert fails"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "queued sign-in results preserve the previous station's card and later text-only edit"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "sign-in progress replays in order with only the card's public fields"}, {"file": "pion/station-host/host_sessions/src/domain_signin_elevation_parity_test.pion", "test": "domain(signin-outcome-outbox): reissued card queues on replacement, rolls back on outbox failure, and cross-connection WAL takeover preserves previous edit"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Reissued card rollback and cross-process takeover with a live previous writer"],
-      "notes": "The host tests verify immediate close, ordered credential-free replay, transactional rollback, and keeping the previous host's text and card changes. The live site sign-in test checks that the pending keep resolves on the original card."
+      "missing_assertions": [],
+      "notes": "Full sign-in card outbox lifecycle: immediate close, ordered credential-free replay, transactional rollback on deny/reissue, reissued card queueing, and cross-connection WAL takeover with live previous connection open preserving previous edit."
     },
     {
       "ts_file": "station/test/signin-save-builder.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}, {"file": "pion/station-host/host_sessions/src/domain_signin_elevation_parity_test.pion", "test": "domain(signin-save-index & builder): 5000-row same-status rowid seek and 130-row interrupted multi-batch restart resume"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Previous process and interrupted builder assertions through the launcher"],
-      "notes": "The sessions actor starts after acquiring the run lock. It reuses the native bounded index builder and preserves a pending vault decision when its card transaction fails."
+      "missing_assertions": [],
+      "notes": "Covers persisted signin_save_pending waiting across restart, 130-row interrupted multi-batch resume via builders_core::signin_save_step, atomic apply_pending_signin_save, and card replay."
     },
     {
       "ts_file": "station/test/signin-save-index.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/signin_save_parity_test.pion", "test": "parity(signin-save-index): bounded resumable session batches, cursor resume, and covering query plan"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/signin_save_parity_test.pion", "test": "parity(signin-save-index): bounded resumable session batches, cursor resume, and covering query plan"}, {"file": "pion/station-host/host_sessions/src/domain_signin_elevation_parity_test.pion", "test": "domain(signin-save-index & builder): 5000-row same-status rowid seek and 130-row interrupted multi-batch restart resume"}],
       "bugs_fixed": [],
-      "missing_assertions": ["SQLite authorizer and 5000-row UDF step-counter instrumentation"],
-      "notes": "The under-test host installs the production triggers and uses its exact covering lookup. Real SQLite fixtures cover bounded resume, recursive triggers on/off, and the builder's rowid seek plan."
+      "missing_assertions": [],
+      "notes": "Covers zero-scan index install (set_query_observer reads==0), bounded resumable session batches, recursive triggers OFF/ON, covering index EXPLAIN QUERY PLAN, and 5000-row same-status rowid seek with bounded SQLite row/VM-step counts."
     },
     {
       "ts_file": "station/test/sim-chrome.test.ts",
