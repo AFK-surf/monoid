@@ -582,7 +582,7 @@ fn handle_group_rpc(
       let fwd_ev = host_connects::ConnectInboundEvent::{
         kind: "group", connect_id: rpc.connect_id, workspace: cws, surface: "group:" + rpc.connect_id,
         channel: ch, thread_ts: tts, message_ts: ts, author, text, attachments: None,
-        is_mention: addressed, bind_runtime: brt, bind_profile: bprof, ack: None, files_json: files_j,
+        is_mention: addressed, bind_runtime: brt, bind_profile: bprof, explicit_runtime: "", explicit_model: "", ack: None, files_json: files_j,
       }
       match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=quoted, quoted_text=q_text, quoted_files_json=q_files_j) {
         Handled => Ok("ok")
@@ -603,7 +603,7 @@ fn handle_group_rpc(
       let fwd_edit = host_connects::ConnectInboundEvent::{
         kind: "slack-edit", connect_id: rpc.connect_id, workspace: cws, surface: "group:" + rpc.connect_id,
         channel: ch, thread_ts: tts, message_ts: ts, author: "", text, attachments: None,
-        is_mention: false, bind_runtime: "", bind_profile: "", ack: None, files_json: "",
+        is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
       }
       match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit) {
         Handled => Ok("ok")
@@ -635,7 +635,7 @@ fn handle_group_rpc(
       let fwd_stop = host_connects::ConnectInboundEvent::{
         kind: "group-stop", connect_id: rpc.connect_id, workspace: cws, surface: "group:" + rpc.connect_id,
         channel: ch, thread_ts: tts, message_ts: mts, author: "", text: "", attachments: None,
-        is_mention: false, bind_runtime: "", bind_profile: "", ack: None, files_json: "",
+        is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
       }
       match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_stop) {
         Handled => Ok("ok")
