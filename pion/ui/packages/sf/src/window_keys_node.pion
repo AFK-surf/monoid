@@ -81,12 +81,20 @@ pub fn window_keys_node(root : view::View, whole? : () -> Bool, line? : () -> Ke
 fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -> Unit, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], loc~ : String = "") -> Unit {
   let dark = match dark { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let dock = match dock { Some(f) => f, None => fn() { Option::None } }
-  // (whether its pill holds 移回主窗口, the window's own to know (window_keys_w: its width, what is kept clear of it),
+  // (whether its pill holds 移回主窗口, keyed by this window's id (window_keys_w: its width, what is kept clear of it),
   // none once these buttons are gone)
+  let wid = ui::current_window_id()
   let docked = fn() { ui::window_keys_own_now() && dock() is Some(_) }
-  let docked_in = window_keys_docked.v
+  let docked_in = window_keys_docked_for(wid)
   root.reacts(docked, fn(d) { docked_in.set(d) })
-  root.owns(fn() { docked_in.set(false) }) |> ignore
+  root.owns(fn() {
+    docked_in.set(false)
+    match mbt_compat::ordered_map_get_mapkey(window_keys_docked_by_wid, wid) {
+      Some(s) if physical_equal(s, docked_in) => window_keys_docked_by_wid.remove(wid)
+      _ => ()
+    }
+  })
+  |> ignore
 
   let pill_owner : signals::Signal[Option[view::NodeId]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   // (report the maximize button's rect to the host for Windows' Snap Layouts, and the pill's to the tree for what goes
@@ -99,17 +107,21 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
     let width = root.window().0
     let kl = window_keys_line_for(width, whole(), line)
     let (pill_top, pill_side) = window_keys_at_line(kl, ui::tree_corner_roots_now())
-    Some((width - pill_side, pill_top, kl is .Band, pill_owner.get(), window_keys_w()))
+    Some((width - pill_side, pill_top, kl is .Band, pill_owner.get(), window_keys_w(wid=wid)))
   }, fn(pos) {
     match pos {
       Some((right, top, is_band, owner, keys_w)) => {
         // (the maximize button is second from the right: past the pill's pad, close and the gap between them)
         let x = right - window_keys_pill_pad - bar_key_side - window_keys_gap - bar_key_side
-        ui::window_snap(x, top + window_keys_pill_pad, bar_key_side, bar_key_side)
+        if ui::current_window_id() == wid {
+          ui::window_snap(x, top + window_keys_pill_pad, bar_key_side, bar_key_side)
+        }
         root.tree.keeps_away(Some((right - keys_w, top, keys_w, window_keys_pill_h)), owner?=owner, band=is_band)
       }
       None => {
-        ui::window_snap(0.0, 0.0, 0.0, 0.0)
+        if ui::current_window_id() == wid {
+          ui::window_snap(0.0, 0.0, 0.0, 0.0)
+        }
         root.tree.keeps_away(Option::None)
       }
     }

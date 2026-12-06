@@ -145,11 +145,12 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
       }, loc="src/controls/viewer_bar_node.mbt:134:7-146:9@ui")
       // (its ground on under the status bar where the system's bars are over the window: a tablet's)
       b.box(fn(s) { s.height(.By(fn() { Some(top()) }), loc="src/controls/viewer_bar_node.mbt:148:21-148:55@ui") |> ignore }, loc="src/controls/viewer_bar_node.mbt:148:7-148:68@ui") |> ignore
+      let wid = ui::current_window_id()
       let left_edge = fn() {
         bar_start_in() +
         (if ui::window_keys_left_now() { viewer_buttons_w + ui::Space::px(.S4) } else { 0.0 })
       }
-      let right_edge = fn() { bar_end_in(width()) }
+      let right_edge = fn() { bar_end_in(width(), wid=wid) }
       b.box(fn(row) {
         row
         .row(.Is(true), loc="src/controls/viewer_bar_node.mbt:155:9-156:23@ui")
@@ -157,7 +158,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
         .height(.By(fn() { Some(viewer_bar_h + bar_over()) }), loc="src/controls/viewer_bar_node.mbt:155:9-158:62@ui")
         .gap(.Is(ui::Space::px(.S4)), loc="src/controls/viewer_bar_node.mbt:155:9-159:36@ui")
         .padding(.By(fn() {
-          (bar_start_in(), bar_over(), bar_end_in(width()), hairline_h)
+          (bar_start_in(), bar_over(), bar_end_in(width(), wid=wid), hairline_h)
         }), loc="src/controls/viewer_bar_node.mbt:155:9-164:10@ui")
         |> ignore
         // clear of the window's buttons at its left, the system's (not in full screen)
@@ -336,12 +337,12 @@ pub fn viewer_bar_watch_back(parent : view::View, watch : (view::View) -> Unit) 
 /// clear of the window's buttons where they are the app's (12pt gap between pills), otherwise clear of any rounded
 /// window corner (`window_corner_past`: 28pt on macOS 16pt corners, 12pt on 8pt/square corners) so the 18pt capsule
 /// keeps `corner_faults` clean.
-fn bar_end_in(w : Double) -> Double {
+fn bar_end_in(w : Double, wid? : Int) -> Double {
   ignore(w)
   let roots = ui::tree_corner_roots_now()
   if ui::window_keys_own_now() {
     // (they stand on its line, over all the window: window_keys' whole)
-    window_keys_room(roots=roots) + viewer_bar_in
+    window_keys_room(roots=roots, wid?=wid) + viewer_bar_in
   } else {
     window_corner_past(viewer_bar_in, roots=roots)
   }

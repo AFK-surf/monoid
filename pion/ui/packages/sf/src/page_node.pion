@@ -684,12 +684,13 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
       top_scroll_edge_node(bar, fn(s) { frame().top + back_bar_h(s) + 24.0 }, fn(s) { back_bar_h(s) + 24.0 }, bg=fn() { theme().p.bg }, shield=true, loc="src/controls/page_node.mbt:759:7-765:8@ui")
       |> ignore
       bar.box(fn(row) {
+        let wid = ui::current_window_id()
         row
         .row(.Is(true), loc="src/controls/page_node.mbt:768:9-769:23@ui")
         .gap(.Is(8.0), loc="src/controls/page_node.mbt:768:9-770:22@ui")
         .padding(.By(fn() {
           let top = frame().top
-          let (top_pad, right_pad) = narrow_back_bar_pads(top)
+          let (top_pad, right_pad) = narrow_back_bar_pads(top, wid=wid)
           (pg_back_pill_x, top + top_pad, right_pad, pg_back_foot)
         }), loc="src/controls/page_node.mbt:768:9-777:10@ui")
         .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:768:9-778:36@ui")
@@ -839,9 +840,9 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
 /// (`top == 0.0`, i.e., Large narrow pane rather than Small below the 54pt window-keys band) and the app draws
 /// its own window buttons, align the 40pt back pill's centerline to 27pt (`top_pad = 7.0`) and reserve the
 /// window-controls capsule width on the right.
-fn narrow_back_bar_pads(top : Double) -> (Double, Double) {
+fn narrow_back_bar_pads(top : Double, wid? : Int) -> (Double, Double) {
   if top == 0.0 && ui::window_keys_own_now() {
-    (7.0, window_keys_room(roots=ui::tree_corner_roots_now()) + pg_back_pill_x)
+    (7.0, window_keys_room(roots=ui::tree_corner_roots_now(), wid?=wid) + pg_back_pill_x)
   } else {
     (pg_back_top, pg_back_pill_x)
   }

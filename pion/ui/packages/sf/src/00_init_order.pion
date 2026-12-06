@@ -7659,8 +7659,7 @@ let window_keys_pill_h : Double = bar_key_side + 2.0 * window_keys_pill_pad
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0
 
-// Whether the window in place has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`), kept apart for
-// each window: its pill a key wider, what stands before it kept clear of that too (window_keys_w).
-let window_keys_docked : signals::Ref[signals::Signal[Bool]] = mbt_compat::ref_new(signals::signal(false, same=fn(a, b) { a == b }))
-
-let __mbt_init_window_keys_docked : Unit = ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
+// Whether each window (keyed by window id) has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`):
+// keyed by wid rather than ui::window_kept_ref so cross-window reactive evaluations (e.g. a secondary window's bar
+// recomputing during window 0's tick) always read that window's own pill width (window_keys_w).
+let window_keys_docked_by_wid : collections::OrderedMap[Int, signals::Signal[Bool]] = mbt_compat::ordered_map_new()

@@ -84,10 +84,31 @@ fn window_keys_glass_tint() -> Int64 {
 }
 
 ///|
+/// Per-window signal tracking whether window `wid`'s window-controls pill holds 移回主窗口 (`dock`).
+fn window_keys_docked_for(wid : Int) -> signals::Signal[Bool] {
+  match mbt_compat::ordered_map_get_mapkey(window_keys_docked_by_wid, wid) {
+    Some(sig) => sig
+    Option::None => {
+      let sig = signals::signal(false, same=fn(a, b) { a == b })
+      window_keys_docked_by_wid.set(wid, sig)
+      sig
+    }
+  }
+}
+
+///|
+/// Reset per-window docked state at the start of a fresh run (`run_begin`).
+fn window_keys_docked_reset() -> Unit {
+  window_keys_docked_by_wid.clear()
+}
+
+///|
 /// Across, the pill holding the buttons: its pad at each end, the buttons 2 apart; in a window whose pill holds 移回主窗口
-/// too (window_keys_node's `dock`, followed), four of them.
-pub fn window_keys_w() -> Double {
-  let n = if window_keys_docked.v.get() { 4.0 } else { 3.0 }
+/// too (window_keys_node's `dock`, followed), four of them. Pass `wid` captured at node construction when called from a
+/// reactive closure so cross-window ticks always read the owning window's pill width.
+pub fn window_keys_w(wid? : Int) -> Double {
+  let w = match wid { Some(v) => v, None => ui::current_window_id() }
+  let n = if window_keys_docked_for(w).get() { 4.0 } else { 3.0 }
   2.0 * window_keys_pill_pad + n * bar_key_side + (n - 1.0) * window_keys_gap
 }
 
@@ -135,11 +156,11 @@ pub fn wide_bar_h_now() -> Double {
 /// window's side to before their pill: none where they are not the app's (window_end_in, window_clear_in). `roots` as
 /// window_keys_side's: a node of the window's tree asks it with its own (the old views' read is the window's corner
 /// only as they build).
-pub fn window_keys_room(roots? : paint::CornerRoots) -> Double {
+pub fn window_keys_room(roots? : paint::CornerRoots, wid? : Int) -> Double {
   let roots = match roots { Some(__mbt_v) => __mbt_v, None => ui::corner_roots() }
 
   if ui::window_keys_own_now() {
-    window_keys_side(roots=roots) + window_keys_w()
+    window_keys_side(roots=roots) + window_keys_w(wid?=wid)
   } else {
     0.0
   }
@@ -150,11 +171,11 @@ pub fn window_keys_room(roots? : paint::CornerRoots) -> Double {
 /// right holding them: sfdesk's tape_shows_right), `roots` as window_keys_room's (the old views' read where none builds
 /// put the last key of a page's bar made as nodes, sfdesk's pane_bar_node, against their pill: 20 nearer it than a
 /// chat's bar's last).
-pub fn window_keys_room_tape(roots? : paint::CornerRoots) -> Double {
+pub fn window_keys_room_tape(roots? : paint::CornerRoots, wid? : Int) -> Double {
   let roots = match roots { Some(__mbt_v) => __mbt_v, None => ui::corner_roots() }
 
   if ui::window_keys_own_now() {
-    window_keys_side_tape(roots=roots) + window_keys_w()
+    window_keys_side_tape(roots=roots) + window_keys_w(wid?=wid)
   } else {
     0.0
   }

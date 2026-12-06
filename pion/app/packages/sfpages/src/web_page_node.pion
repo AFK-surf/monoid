@@ -91,6 +91,7 @@ fn web_bar_row(parent : view::View, way : WebPageIn) -> view::View {
   if way == WebPageIn::Narrow {
     return parent
   }
+  let wid = ui::current_window_id()
   parent.box(fn(w) {
     w
     .row(.Is(true))
@@ -103,7 +104,7 @@ fn web_bar_row(parent : view::View, way : WebPageIn) -> view::View {
       let start = if ui::window_keys_left_now() { window_bar_buttons_in } else { window_bar_in }
       let roots = ui::tree_corner_roots_now()
       let end = if ui::window_keys_own_now() {
-        sf::window_keys_room(roots=roots) + window_bar_in
+        sf::window_keys_room(roots=roots, wid=wid) + window_bar_in
       } else {
         sf::window_corner_past(window_bar_in, roots=roots)
       }

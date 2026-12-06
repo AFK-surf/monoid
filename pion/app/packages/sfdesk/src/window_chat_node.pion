@@ -17,6 +17,7 @@ import "view"
 /// where they stand at its left (a Mac's), else past its corner; at its end, before the window's buttons where they are
 /// the app's, else past its corner.
 fn chat_window_bar_ends() -> ChatBarEnds {
+  let wid = ui::current_window_id()
   ChatBarEnds::{
     over: fn() { sf::window_keys_bar_over_now() },
     margins: fn() { (0.0, 0.0) },
@@ -31,11 +32,11 @@ fn chat_window_bar_ends() -> ChatBarEnds {
     end: fn(_, finding) {
       let roots = ui::tree_corner_roots_now()
       if ui::window_keys_own_now() {
-        sf::window_keys_room(roots=roots) + bar_in
+        sf::window_keys_room(roots=roots, wid=wid) + bar_in
       } else if finding {
         sf::window_corner_past(bar_in, roots=roots)
       } else {
-        sf::window_end_in(bar_in, roots=roots)
+        sf::window_end_in(bar_in, roots=roots, wid=wid)
       }
     },
     linked: fn() { if ui::window_keys_own_now() { Option::None } else { Some(sf::window_corner_key()) } },
