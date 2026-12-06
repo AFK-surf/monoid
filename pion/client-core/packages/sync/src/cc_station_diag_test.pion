@@ -146,10 +146,19 @@ test "R2 stationDiag: an open diagnostic page receives the newly sampled route a
   let station = OPS_WS + "/st1"
   let _ = sdg_value(core, 93)
   let _ = ops_frames(core)
+  core.net_sample(station)
+  sdg_must(ops_frames(core).length() == 0, "the first empty sample adds no diagnostic frame")
+  let rx = [1L]
   core.set_station_net_reader(station, fn() -> Option[base_codec::Json] {
-    Some(base_codec::json_obj([("path", base_codec::json_str("relay")), ("relay", base_codec::json_str("near.example.test")), ("rttMs", base_codec::json_int(42))]))
+    Some(base_codec::json_obj([
+      ("path", base_codec::json_str("relay")), ("relay", base_codec::json_str("near.example.test")),
+      ("rttMs", base_codec::json_int(42)), ("rxBytes", base_codec::json_int64(rx[0])),
+    ]))
   })
   core.net_sample(station)
   let changed = base_codec::json_stringify(base_codec::json_arr(ops_frames(core)))
   sdg_must(changed.contains("lastNetText") && changed.contains("42 ms"), "new sample pushed to the existing subscription: " + changed)
+  rx[0] += 1L
+  core.net_sample(station)
+  sdg_must(ops_frames(core).length() == 0, "traffic counters alone leave the diagnostic projection unchanged")
 }
