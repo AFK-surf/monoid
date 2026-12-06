@@ -2235,9 +2235,24 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
     const ws = ofAddress(address);
     const station = address.slice(ws.length + 1);
     // The plain library (a station from before keeps none: 404), whether security mode is on or not.
+    // Persist immediately so a mid-read failure on `/vault/items` or `/vault/boxes` does not drop `/vault/plain`
+    // (matching Pion's `vault_read_station_k`); `change()` short-circuits to 0 writes/flushes when unchanged.
     const plain = yield* Effect.result(ask(inner, address, "GET", "/vault/plain"));
     const plainItems = plain._tag === "Success" ? (arr(get(plain.success, "items")) as PlainRow[]) : null;
-    const plainKnown = plainItems !== null || (plain._tag === "Failure" && plain.failure.status === 404);
+    if (plainItems !== null || (plain._tag === "Failure" && plain.failure.status === 404)) {
+      change(inner, ws, (h) => {
+        for (const [id, row] of Object.entries(h.plain)) if (row.station === station) delete h.plain[id];
+        for (const i of plainItems ?? []) if (typeof i?.id === "string") h.plain[i.id] = { ...i, station };
+        if (plainItems !== null) {
+          if (!h.plainOn.includes(station)) h.plainOn.push(station);
+        } else if (h.plainOn.includes(station)) {
+          h.plainOn = h.plainOn.filter((s) => s !== station);
+        }
+        const lasts = SCOPES.find((s) => s === get(plain._tag === "Success" ? plain.success : null, "lasts"));
+        const at = get(plain._tag === "Success" ? plain.success : null, "lastsAt");
+        if (lasts && typeof at === "number" && (h.plainLasts === undefined || h.plainLasts.at < at)) h.plainLasts = { lasts, at };
+      });
+    }
     // The requests are the keeper's (a station without one answers 404: none).
     const requests = yield* Effect.orElseSucceed(Effect.map(ask(inner, address, "GET", "/vault/requests"), (r) => arr(get(r, "requests")) as Request[]), () => [] as Request[]);
     // (what it was held to hold as it was asked: a listing says nothing of a vault written there after it was asked)
@@ -2303,27 +2318,15 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
       if (uses !== null) fetchedUses.set(v, uses);
     }
     const fetchedCrossUses = yield* fetchCrossUses(inner, address);
-    // Merge plain library, uses, cross-uses, and teammates' personal chains/roles in one batched change before
+    // Merge refusal, uses, cross-uses, and teammates' personal chains/roles in one batched change before
     // computing `fit`, so their BoxCerts and workspace vaults are verified on the very first station read while
     // avoiding per-endpoint clones and redundant view flushes across multi-station reconnects.
     const cloudSubs = cloudMemberSubs(inner, ws);
     const ownerSubNow = inner.workspaces.owner(ws);
     const hasChainOrRoleUpdate =
       Object.keys(incomingChains).length > 0 || incomingOwnChains.length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null;
-    if (plainKnown || refusedCode !== null || fetchedUses.size > 0 || fetchedCrossUses.length > 0 || held(inner, ws).crossUses?.[station] !== undefined || hasChainOrRoleUpdate) {
+    if (refusedCode !== null || fetchedUses.size > 0 || fetchedCrossUses.length > 0 || held(inner, ws).crossUses?.[station] !== undefined || hasChainOrRoleUpdate) {
       change(inner, ws, (h) => {
-        if (plainKnown) {
-          for (const [id, row] of Object.entries(h.plain)) if (row.station === station) delete h.plain[id];
-          for (const i of plainItems ?? []) if (typeof i?.id === "string") h.plain[i.id] = { ...i, station };
-          if (plainItems !== null) {
-            if (!h.plainOn.includes(station)) h.plainOn.push(station);
-          } else if (h.plainOn.includes(station)) {
-            h.plainOn = h.plainOn.filter((s) => s !== station);
-          }
-          const lasts = SCOPES.find((s) => s === get(plain._tag === "Success" ? plain.success : null, "lasts"));
-          const at = get(plain._tag === "Success" ? plain.success : null, "lastsAt");
-          if (lasts && typeof at === "number" && (h.plainLasts === undefined || h.plainLasts.at < at)) h.plainLasts = { lasts, at };
-        }
         if (refusedCode !== null) {
           h.refused[station] = refusedCode;
           h.keeps = h.keeps.filter((s) => s !== station);
