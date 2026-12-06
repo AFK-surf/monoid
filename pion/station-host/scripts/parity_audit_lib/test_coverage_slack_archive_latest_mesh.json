@@ -3,8 +3,9 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "partial": 16,
-    "ported_new": 9
+    "partial": 17,
+    "ported_new": 5,
+    "deferred_gap": 3
   },
   "entries": [
     {
@@ -282,13 +283,26 @@
     },
     {
       "ts_file": "station/test/latest-read-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/latest_read_bounded_parity_test.pion",
+          "test": "parity(latest-read-bounded): includes every viewer, ignores other chats, and handles deletes and updates"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/latest_read_bounded_parity_test.pion",
+          "test": "parity(latest-read-bounded): small and sparse tables with arbitrary 64-bit rowids return exact latest read"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/latest_read_bounded_parity_test.pion",
+          "test": "parity(latest-read-bounded): rowid end-seek EXPLAIN QUERY PLAN and multi-viewer high-cardinality lookups"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Latest read of a chat across all viewers, sparse/arbitrary rowids, rowid-table end seek bound, and ignoring other chats"
+        "SQLite visit_read visit-count bounds (<=3 / <=2 / <=2048) proving bounded row visits on high-cardinality read tables"
       ],
-      "notes": "Dedicated bounded latest-read rowid-seek SQLite tests are not yet ported to Pion."
+      "notes": "Real-SQLite parity tests driving production station_store::LAST_READ_N_SQL across all viewers, negative values, deletes/updates, arbitrary 64-bit rowids, rowid end-seek EXPLAIN QUERY PLAN, and 40x1000/300x200 matrices (note: Pion LAST_READ_N_SQL selects column n whereas Node TS queries at); visit_read visit-count bounds remain partial."
     },
     {
       "ts_file": "station/test/latest-thread-bounded.test.ts",

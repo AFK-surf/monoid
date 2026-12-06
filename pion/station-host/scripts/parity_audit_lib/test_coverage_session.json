@@ -360,13 +360,26 @@
     },
     {
       "ts_file": "station/test/sessions-handover.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
+          "test": "a turn left under way is the one the handover names while open, else a running session's latest open one"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
+          "test": "a handover is claimed and let go once taken up; one that does not read is set aside as Node sets it aside, never followed through a link"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/warm_handover_test.pion",
+          "test": "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel-drain SpawnedOutcome, and unreadable runners dir fail-closed"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Multi-process turn handover across crashes, double-handover, Codex FIFO mid-write resume, ACP Grok Build crash resume, ended-while-down completion, and pre-open ACP non-adoption"
+        "Multi-process Codex FIFO mid-write resume, ACP Grok Build crash resume, ended-while-down completion, and pre-open ACP non-adoption E2E assertions (Antigravity/DSH launcher handover is separately covered by pion/station-host/tests/e2e/warm-runners-handover.test.ts)."
       ],
-      "notes": "Multi-process handover E2E (partially covered by pion/station-host/tests/e2e/warm-runners-handover.test.ts, outside pionc unit tests)."
+      "notes": "Handover snapshot claim/adoption, dead-process claim recovery, running turn adoption, wait-timer handover, unowned runner cleanup, and disk runner truth are covered in handover_file_test.pion and warm_handover_test.pion; multi-process Codex/Grok FIFO crash E2E remains outside pionc unit tests."
     },
     {
       "ts_file": "station/test/sessions-program.test.ts",
