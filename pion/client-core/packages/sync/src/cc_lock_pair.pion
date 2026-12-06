@@ -667,6 +667,23 @@ fn ClientCore::call_lock_pair(self : ClientCore, id : Int64, name : String, ws :
 
 // ── the `lock` topic's `me.pair` ──
 
+/// `coversWorkspace` in `views/pair.ts`: a person's code and approval apply where their lock admits their devices.
+fn ClientCore::pair_covers_workspace(self : ClientCore, places : Array[String], ws : String) -> Bool {
+  if places.contains(ws) {
+    return true
+  }
+  if ws.starts_with("person:") {
+    return false
+  }
+  match self.workspace_owner(ws) {
+    Some(sub) => places.contains(lock::person_ws(sub)) && match self.held_lock_state(ws) {
+      Some(state) => state.moved.is_some() || state.persons.contains(sub)
+      None => false
+    }
+    None => false
+  }
+}
+
 /// This device's try as the page of workspace `ws` shows it (`mine`): None where no try of this account waits there.
 fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::Json] {
   let y = match self.pair.trying {
@@ -698,12 +715,24 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::J
   }
   // Signed in elsewhere, not here: no trusted device that answered approves it in this one.
   match y.approved_in {
-    Some(inn) => if y.state == "done" && !inn.contains(ws) {
+    Some(inn) => if y.state == "done" && !self.pair_covers_workspace(inn, ws) {
+      let where : Array[String] = []
+      for approved in inn {
+        if approved.starts_with("person:") {
+          for owned in self.personal_owned_workspaces() {
+            if owned != ws && !where.contains(owned) && self.pair_covers_workspace([approved], owned) {
+              where.push(owned)
+            }
+          }
+        } else if !where.contains(approved) {
+          where.push(approved)
+        }
+      }
       let names : Array[String] = []
-      for i in 0..<inn.length() {
-        let n = self.pair_ws_name(inn[i])
-        if n.length() > 0 {
-          names.push(n)
+      for approved in where {
+        let name = self.pair_ws_name(approved)
+        if name.length() > 0 {
+          names.push(name)
         }
       }
       let error = if names.length() == 0 {
@@ -757,7 +786,7 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::J
   for i in 0..<ids.length() {
     let id = ids[i]
     let shows = match y.met.get(id) {
-      Some(m) => m.workspaces.contains(ws)
+      Some(m) => self.pair_covers_workspace(m.workspaces, ws)
       None => false
     }
     let (kind, label) = match st {

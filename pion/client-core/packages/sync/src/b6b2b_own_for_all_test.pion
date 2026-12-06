@@ -1,5 +1,63 @@
 import "base_codec"
 import "form"
+import "mesh"
+
+// lock-own-for-all.test.ts:318. Station presence, not the workspace roster, releases the quiet begin.
+test "b6b2b own for all: a device that never said its key stops delaying creation when it stops coming" {
+  let w = ol_world("b6b2b-own-last-seen", false)
+  let keys = lw_keys()
+  let a = lw_pub_hex(keys.a1_base)
+  let b = lw_pub_hex(lw_seed(29))
+  let c = lw_pub_hex(lw_seed(902))
+  let (first, missing, sign) = if a < b { (a, b, keys.a1_sign) } else { (b, a, keys.a2_sign) }
+  let _ = w.core.set_device_identity(first, Some(ed25519_key_id(sign)))
+  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(sign, words)
+    Some(sig)
+  }))
+  let genesis = lw_genesis(keys, LW_WS)
+  let tablet = [
+    ("id", lw_s(c)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")),
+    ("sign_key", lw_s(ed25519_key_id(lw_seed(904)))),
+  ]
+  let added = lw_entry(sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj(tablet.copy()))
+  tablet.push(("person_key", lw_s(ed25519_key_id(lw_seed(903)))))
+  let said = lw_entry(lw_seed(904), LW_WS, 2, Some(lw_hash(added)), 1.0, "device", form::Json::Obj(tablet))
+  let chain = [genesis, added, said]
+  let seen = fn(id : String) -> base_codec::Json {
+    base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("device", base_codec::json_str(id)), ("last_seen", base_codec::json_int(1))])
+  }
+  let list = fn(include_missing : Bool) -> String {
+    let devices = if include_missing { [seen(first), seen(missing), seen(c)] } else { [seen(first), seen(c)] }
+    base_codec::json_stringify(base_codec::json_obj([("devices", base_codec::json_arr(devices))]))
+  }
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+    station.routes.set("GET /lock?after=2", (200, rd_chain_answer(chain)))
+    station.routes.set("GET /lock/devices", (200, list(true)))
+    station.routes.set("POST /lock", (200, "{}"))
+  }
+  let _ = b6b1_me(w.core)
+  pt_settle(w.rt)
+  let _ = w.read()
+  pt_settle(w.rt)
+  lw_must(w.s1.count("GET /lock/devices") > 0 && w.cloud.asked.length() == 0 && w.core.personal_standing() == "none", "a present device missing its key holds creation back")
+  let _ = w.read()
+  pt_settle(w.rt)
+  lw_must(w.cloud.asked.length() == 0, "a repeated read while it still comes does not create a lock")
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/devices", (200, list(false)))
+  }
+  w.core.workspace_lock_told("u-alice", LW_WS, lock_head_json(2, lw_hash(said), lw_hash(genesis)))
+  w.rt.advance(1000)
+  pt_settle(w.rt)
+  lw_must(w.cloud.waiting() == 1 && w.cloud.asked[0].2 == PERSONAL_LOCK_PATH, "the next station read permits creation: " + w.s1.seen.join(" | ") + ", cloud requests " + w.cloud.asked.length().to_string())
+  let _ = ol_cloud_takes(w, 12)
+  pt_settle(w.rt)
+  let entries = w.core.person_lock_kept_entries()
+  let wrote = base_codec::json_stringify(base_codec::json_arr(entries))
+  lw_must(w.h.asked.length() == 0 && entries.length() == 2 && wrote.contains(first) && wrote.contains(c) && !wrote.contains(missing), "only devices with known keys join without a prompt")
+}
 
 // lock-own-for-all.test.ts:156 and :456. A is B's voucher, and B is C's voucher.
 test "b6b2b own for all: a signed workspace approval lineage puts both devices on the quiet personal lock" {

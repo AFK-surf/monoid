@@ -2,6 +2,66 @@ import "base_codec"
 import "i18n"
 import "pair"
 
+// lock-pair-faults.test.ts:194 and :410. The second approver has already shown a real code.
+test "b6b2b pair faults: one lost code and one live code are checked independently" {
+  for silent in [false, true] {
+    let keys = pt_keys()
+    let chain = [pt_genesis(keys, PT_WS, [])]
+    let name = if silent { "b6b2b-two-codes-silent" } else { "b6b2b-two-codes-cut" }
+    let w = pt_world(name, "u-alice", "alice@example.com", "owner", chain, keys)
+    let other = pt_core(w.rt, name + "-second-approver", "u-alice", "alice@example.com", "owner", chain, keys.a2_base, Some(keys.a2_sign), LwStation::new(w.rt))
+    let first_id = lw_pub_hex(keys.a1_base)
+    let second_id = lw_pub_hex(keys.a2_base)
+    let fresh_id = lw_pub_hex(keys.n_base)
+    let secondary : Array[PairDuplex] = []
+    let muted = [false]
+    let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
+    w.fresh.set_pair_host(PairHost::new(host.credential_k, fn(id, ws, reply) -> Unit {
+      if id == first_id {
+        (host.dial_k)(id, ws, reply)
+      } else if id == second_id {
+        let (_, _, fresh, trusted) = pt_link(w.rt, 1)
+        secondary.push(trusted)
+        other.pair_serve(fresh_id, trusted)
+        reply(Ok(PairDuplex::new(fn(message) -> Unit {
+          if !muted[0] {
+            fresh.send(message)
+          }
+        }, fresh.listen_fn, fresh.close_fn)))
+      } else {
+        reply(Err("unreachable"))
+      }
+    }))
+    pt_call(w.fresh, 971, "lock.pair", pt_ws_param(PT_WS))
+    pt_settle(w.rt)
+    let first_code = pt_code(w.trusted)
+    let second_code = pt_code(other)
+    lw_must(first_code != second_code && secondary.length() == 1 && pt_pair_field(w.fresh, PT_WS, "devices") == "2", "both approvers show different codes")
+    if silent {
+      muted[0] = true
+      let started = w.rt.now()
+      pt_call(w.fresh, 972, "lock.pairCode", pt_code_param(PT_WS, first_code))
+      pt_commit(w)
+      pt_new_reads(w)
+      lw_must(pt_ok(pt_answer(w.fresh, 972)) && w.rt.now() - started < 500L, "the live code is approved before the other peer times out")
+      let me = base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me").unwrap_or(base_codec::json_null())
+      lw_must(pair_jtrue(me, "confirmed") && !pair_jtrue(me, "waiting") && pt_signed_in(w).is_some(), "the page recognizes the approved signature")
+    } else {
+      secondary[0].close()
+      pt_settle(w.rt)
+      lw_must(pt_pair_state(w.fresh, PT_WS) == "code" && pt_pair_field(w.fresh, PT_WS, "devices") == "1", "the remaining code is still shown")
+      pt_call(w.fresh, 972, "lock.pairCode", pt_code_param(PT_WS, second_code))
+      pt_settle(w.rt)
+      let answer = pt_answer(w.fresh, 972)
+      let error = base_codec::json_get(pt_or_null(answer), "error").unwrap_or(base_codec::json_null())
+      let words = i18n::tr(w.fresh.lang, "core-misc.lock.pairWrongOrGone", [("n", (pair::pair_tries() - 1).to_string())])
+      lw_must(pt_err(answer) == "pair_wrong" && proto_str(error, "message") == Some(words), "the reply distinguishes a wrong or disconnected code")
+      lw_must(pt_pair_state(w.fresh, PT_WS) == "wrong" && pt_pair_field(w.fresh, PT_WS, "error") == words, "the Security page gives the same explanation")
+      lw_must(w.t_cloud.asked.length() == 0 && pt_signed_in(w).is_none(), "the unavailable code signs nothing")
+    }
+  }
+}
+
 // lock-pair-faults.test.ts:295, :320, :344 and :361. Both peers run the real pairing path.
 test "b6b2b pair faults: recovery waits only after the confirmation could have been sent" {
   for variant in ["before confirm", "confirm in flight", "approval lost", "silent after code"] {
