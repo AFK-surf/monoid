@@ -18,13 +18,24 @@ fn station_trace_headers(headers : Array[(String, String)], span : ClientSpan) -
 struct StationOpeningTrace {
   connect : ClientSpan
   mut read : Option[ClientSpan]
+  mut read_epoch : Option[Int]
   pending : Map[String, Bool]
 }
 
 fn ClientReports::begin_station_trace(r : ClientReports, st : String, reconnect : Bool) -> StationOpeningTrace {
   let connect = r.start_span(if reconnect { "station.reconnect" } else { "station.connect" }, 1)
   connect.put("stillfail.station", base_codec::json_str(send_station_id(st)))
-  let trace = StationOpeningTrace::{ connect, read: None, pending: Map::new() }
+  match r.station_traces.get(st) {
+    Some(previous) => match previous.read {
+      Some(read) if !read.ended => {
+        read.put("stillfail.cancelled", base_codec::json_bool(true))
+        r.end_span(read)
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let trace = StationOpeningTrace::{ connect, read: None, read_epoch: None, pending: Map::new() }
   r.station_traces.set(st, trace)
   trace
 }
@@ -36,7 +47,7 @@ fn ClientReports::begin_station_read(r : ClientReports, st : String, trace : Sta
   let read = r.start_span("station.read", 1, parent=Some(trace.connect.header().1))
   read.put("stillfail.station", base_codec::json_str(send_station_id(st)))
   trace.read = Some(read)
-  for route in ["/overview", "/threads", "/sessions", "/chats?marks=1&own=1", "/jobs?chats=0"] {
+  for route in ["/overview", "/threads", "/sessions", "/chats?marks=1&own=1", "/chats?shared=1", "/changed/shared", "/jobs?chats=0"] {
     trace.pending.set(route, true)
   }
 }
@@ -62,16 +73,20 @@ fn ClientReports::request_parent(r : ClientReports, st : String, path : String, 
   }
 }
 
-fn ClientReports::note_station_read_end(r : ClientReports, st : String, child : ClientSpan) -> Unit {
+fn ClientReports::note_station_read_epoch(r : ClientReports, st : String, epoch : Int) -> Unit {
   match r.station_traces.get(st) {
-    Some(t) => match t.read {
-      Some(read) if child.parent_id == read.span_id && child.generation == read.generation => {
-        // Record once the first result arrives. Later reads keep the same parent.
-        r.end_span(read)
-      }
-      _ => ()
+    Some(t) if t.read.is_some() && t.read_epoch.is_none() => t.read_epoch = Some(epoch)
+    _ => ()
+  }
+}
+
+fn ClientReports::finish_station_read(r : ClientReports, st : String, epoch : Int) -> Unit {
+  match r.station_traces.get(st) {
+    Some(t) if t.read_epoch == Some(epoch) => match t.read {
+      Some(read) => r.end_span(read)
+      None => ()
     }
-    None => ()
+    _ => ()
   }
 }
 
@@ -98,7 +113,6 @@ fn StationTransport::with_client_trace(t : StationTransport, st : String, report
           effect::Exit::Failed(_) => reports.end_http_span(trace, 0, -1, failed=true)
           effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
         }
-        reports.note_station_read_end(st, trace)
         k(answer)
       })
     },
@@ -183,7 +197,6 @@ fn StationStreams::with_client_trace(t : StationStreams, st : String, reports : 
         on_piece(bytes)
       }, fn(answer) {
         reports.end_http_span(trace, counts[0], counts[1], failed=answer is effect::Exit::Failed(_), cancelled=answer is effect::Exit::Interrupted)
-        reports.note_station_read_end(st, trace)
         k(answer)
       })
     },

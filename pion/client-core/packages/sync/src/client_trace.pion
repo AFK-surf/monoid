@@ -140,7 +140,7 @@ pub fn ClientCore::client_span_count(self : ClientCore) -> Int {
 fn client_trace_route(path : String) -> String {
   let bare = path.split("?")[0].split("#")[0]
   let parts = bare.split("/")
-  let mut out = ""
+  let out = StringBuilder::new()
   let mut after_collection = false
   for i in 0..<parts.length() {
     let segment = parts[i]
@@ -159,11 +159,11 @@ fn client_trace_route(path : String) -> String {
       _ => false
     }
     if i > 0 {
-      out = out + "/"
+      out.write_string("/")
     }
-    out = out + if id { ":id" } else { segment }
+    out.write_string(if id { ":id" } else { segment })
   }
-  out
+  out.to_string()
 }
 
 fn ClientReports::http_span(r : ClientReports, method : String, path : String, parent : Option[String] = None) -> ClientSpan {

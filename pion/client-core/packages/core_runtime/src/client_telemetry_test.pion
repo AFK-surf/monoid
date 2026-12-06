@@ -206,6 +206,7 @@ test "client telemetry station open and initial reads share the exported trace" 
   let addr = IT_WS1 + "/" + IT_ST1
   let requests : Map[String, String] = Map::new()
   let opened : Array[BudgetStream] = []
+  let sessions : Array[() -> Unit] = []
   let tr = sync::StationTransport::{
     request_k: fn(_, path, headers, _, k) {
       for h1 in headers {
@@ -215,7 +216,12 @@ test "client telemetry station open and initial reads share the exported trace" 
       else if path.starts_with("/chats?shared") || path == "/threads" || path == "/sessions" { "[]" }
       else if path.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else { "{}" }
-      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      let answer = fn() { k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() })) }
+      if path == "/sessions" && sessions.length() == 0 {
+        sessions.push(answer)
+      } else {
+        answer()
+      }
     },
     stream_k: fn(_, _, _, k) { k(effect::Exit::Failed(effect::EffectError::Custom("expected event stream"))) },
   }
@@ -246,11 +252,21 @@ test "client telemetry station open and initial reads share the exported trace" 
   rgn_settle(h, sess)
   ct_must(requests.get("/memory").unwrap_or("").ends_with("-01"), "station operation carries a sampled traceparent")
   ct_pass(h, sess, 3000)
-  let batch = ct_body(ct_take(h, CT_EXPORT))
+  let first = ct_take(h, CT_EXPORT)
+  let batch = ct_body(first)
+  h.reply(first, 200, "{}")
   let open = ct_span_id(batch, events_parent.slice(36, 52))
   let threads = ct_span_id(batch, threads_parent.slice(36, 52))
   let connect = ct_span_id(batch, opt_str_param(open, "parentSpanId").unwrap_or(""))
-  let read = ct_span_id(batch, opt_str_param(threads, "parentSpanId").unwrap_or(""))
+  for span in ct_array(ct_get(ct_scope(batch), "spans")) {
+    ct_must(opt_str_param(span, "name") != Some("station.read"), "station.read waits for its last snapshot list")
+  }
+  ct_must(sessions.length() == 1, "sessions request is still in flight")
+  (sessions[0])()
+  rgn_settle(h, sess)
+  ct_pass(h, sess, 3000)
+  let ending = ct_body(ct_take(h, CT_EXPORT))
+  let read = ct_span_id(ending, opt_str_param(threads, "parentSpanId").unwrap_or(""))
   ct_must(ct_get(connect, "name") is base_codec::Json::Str("station.connect"), "events parent is station.connect")
   ct_must(ct_get(read, "name") is base_codec::Json::Str("station.read"), "threads parent is station.read")
   ct_must(base_codec::json_stringify(ct_get(open, "parentSpanId")) == base_codec::json_stringify(ct_get(connect, "spanId")), "the stream belongs to its opening")
