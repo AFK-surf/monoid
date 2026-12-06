@@ -567,12 +567,13 @@ fn meta_sig(env : PlaceEnv, path : String) -> String {
 }
 
 fn read_ref_line(env : PlaceEnv, path : String) -> String {
+  // Require a regular file (never open a FIFO/socket/dir synchronously).
+  match kind_of(env.client, path) {
+    Ok(Some("file")) => ()
+    _ => return ""
+  }
   match meta_of(env, path) {
     Some(m) => {
-      match json_val(m, "dir") {
-        Some(base_codec::Json::Bool(true)) => return ""
-        _ => ()
-      }
       match json_val(m, "size") {
         Some(base_codec::Json::Num(sz, _)) => if sz > 1024.0 { return "" }
         _ => ()
@@ -1190,10 +1191,16 @@ fn in_repositories(
       Some(fp) => fp
       None => ""
     }
+    // For shared `<data>/repos` caches (`latest=true`) with a valid files-backend fingerprint,
+    // validate cached listings by `(HEAD, index, FETCH_HEAD)` without negative-cache busting on
+    // misses (shared caches are updated via git, not edited directly; direct repo-relative paths
+    // still resolve immediately above, and untracked short-name lookups heal within the 60s TTL).
+    // When `latest=false` or the fingerprint is unavailable (`cur_fp == ""`, e.g. worktree `.git`
+    // file or reftable), preserve the 60s TTL + single refresh-on-miss behavior.
     let (files, allow_miss_refresh) = match env.cache.listed.get(repo) {
       Some((cached_at, cached_fp, fs)) => {
-        if latest {
-          if cur_fp != "" && cached_fp == cur_fp && within_ttl(env.now, cached_at, 60000.0) {
+        if latest && cur_fp != "" {
+          if cached_fp == cur_fp && within_ttl(env.now, cached_at, 60000.0) {
             (fs, false)
           } else {
             let fresh = list_git_files(env, repo)
@@ -1210,7 +1217,7 @@ fn in_repositories(
           if env.cache.listed.length() >= 512 {
             env.cache.listed = Map::new()
           }
-          env.cache.listed.set(repo, (env.now, "", fresh))
+          env.cache.listed.set(repo, (env.now, cur_fp, fresh))
           (fresh, false)
         }
       }

@@ -878,7 +878,7 @@ function metaSig(path: string): string {
 function readRefLine(path: string): string {
   try {
     const st = statSync(path);
-    if (st.isDirectory() || st.size > 1024) return "";
+    if (!st.isFile() || st.size > 1024) return "";
     return readFileSync(path, "utf8").trim();
   } catch {
     return "";
@@ -1318,13 +1318,16 @@ function inRepositories(dirs: (string | null)[], given: string, latest = false, 
     let seen = listed.get(repo);
     const now = store.nowMs();
     let allowMissRefresh = false;
-    if (latest) {
-      if (seen === undefined || curFp === "" || seen.fp !== curFp || !withinTtl(now, seen.at, 60_000)) {
+    // Shared `<data>/repos` caches (`latest=true`) validate via `(HEAD, index, FETCH_HEAD)` when available
+    // (direct repo-relative paths still resolve above; untracked short-name lookups heal within the 60s TTL).
+    // When `latest=false` or the fingerprint is unavailable (`curFp === ""`), keep the 60s TTL + refresh-on-miss path.
+    if (latest && curFp !== "") {
+      if (seen === undefined || seen.fp !== curFp || !withinTtl(now, seen.at, 60_000)) {
         seen = listGit(repo, curFp);
       }
     } else {
       const fromCache = seen !== undefined && withinTtl(now, seen.at, 60_000);
-      if (!fromCache) seen = listGit(repo, "");
+      if (!fromCache) seen = listGit(repo, curFp);
       else allowMissRefresh = true;
     }
     let matched = false;

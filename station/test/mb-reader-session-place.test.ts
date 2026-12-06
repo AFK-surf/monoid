@@ -199,13 +199,15 @@ test("the reader finds a file a session names as the worker does", { skip: binar
       assert.equal(v4Prog.mtime, 1700000400 * 1000);
     }
 
-    // Shared <data>/repos repo without origin refs (`listed` path): staging a new file must invalidate the index fingerprint immediately.
+    // Shared <data>/repos repo without origin refs (`listed` path): staging a new file must invalidate the index
+    // fingerprint immediately even for a bare filename that bypasses direct-path lookup.
     put(join(data, "repos", "new", "src", "staged_later.ts"), "export const staged = true;\n");
     git(join(data, "repos", "new"), "add", "src/staged_later.ts");
-    const stagedProg = await read(program, { key: "empty", path: "new/src/staged_later.ts", lang: "en" }, "en");
-    const stagedWork = await read(worker, { key: "empty", path: "new/src/staged_later.ts", lang: "en" }, "en");
+    const stagedProg = await read(program, { key: "empty", path: "staged_later.ts", lang: "en" }, "en");
+    const stagedWork = await read(worker, { key: "empty", path: "staged_later.ts", lang: "en" }, "en");
     assert.deepEqual(stagedProg, stagedWork);
     assert.equal(stagedProg.status, undefined);
+    assert.ok(String(stagedProg.path).endsWith("src/staged_later.ts"));
 
     // Session whose cwd is inside a repo subdirectory resolves repo-relative paths inside cwd,
     // while still refusing sibling files outside cwd with 403 outside.
