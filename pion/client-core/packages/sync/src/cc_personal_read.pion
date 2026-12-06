@@ -1010,25 +1010,32 @@ pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], jo
     self.personal_read_now(fence, at, join)
     return
   }
-  self.personal_background_plan_k(fence, at, fn(plan : Option[Array[String]]) -> Unit {
-    if self.personal_fence_broken(fence).is_some() {
+  // Load what is kept here first (mirroring TS `personal-lock.ts` `#refresh` before `backgroundRead`):
+  // `personal_local_work()` and `personal_standing()` depend on the loaded personal lock state.
+  self.personal_loaded_k(fence, fn() -> Unit {
+    if self.personal_unloaded(fence).is_some() {
       return
     }
-    match plan {
-      None => self.personal_read_now(fence, at, join)
-      Some(addrs) => {
-        for addr in addrs {
-          self.personal_refresh_k(fence, Some(addr), fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
-            if self.personal_fence_broken(fence).is_none() {
-              self.adb_lock_changed()
-            }
-          }, join=true, cloud=false)
-        }
-        if !self.personal_local_work() {
-          self.personal_cloud_hint(fence)
+    self.personal_background_plan_k(fence, at, fn(plan : Option[Array[String]]) -> Unit {
+      if self.personal_fence_broken(fence).is_some() {
+        return
+      }
+      match plan {
+        None => self.personal_read_now(fence, at, join)
+        Some(addrs) => {
+          for addr in addrs {
+            self.personal_refresh_k(fence, Some(addr), fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+              if self.personal_fence_broken(fence).is_none() {
+                self.adb_lock_changed()
+              }
+            }, join=true, cloud=false)
+          }
+          if !self.personal_local_work() {
+            self.personal_cloud_hint(fence)
+          }
         }
       }
-    }
+    })
   })
 }
 
@@ -1064,6 +1071,10 @@ fn ClientCore::personal_background_plan_k(
   at : Option[String],
   k : (Option[Array[String]]) -> Unit,
 ) -> Unit {
+  if self.personal_local_work() {
+    k(None)
+    return
+  }
   let asked : Array[(String, String)] = []
   for st in self.personal_stations() {
     let addr = st.0 + "/" + st.1
@@ -1072,20 +1083,29 @@ fn ClientCore::personal_background_plan_k(
       None => asked.push(st)
     }
   }
-  if self.personal_local_work() {
-    k(None)
-    return
-  }
-  // Account bootstrap can precede both workspace metadata and its Hub roster:
+  // Account bootstrap can precede both `/v1/me` and workspace metadata/station rosters:
   // never fall through to Cloud and falsely record heard_none when zero stations are known yet.
   if asked.length() == 0 {
     k(Some([]))
     return
   }
-  let native_none = self.device_kind == "app" && self.personal_standing() == "none"
   // (a workspace the Hub routes counts as carried where its stations' way is not known yet, as the app starts and the
   // Hub's socket is not up: a read as a stream opens looks again with the way it opened on)
   let routes = self.hub_routes()
+  let mut any_hub = routes.length() > 0
+  if !any_hub {
+    for st in asked {
+      if self.station_way_path(st.0 + "/" + st.1) == Some("hub") {
+        any_hub = true
+        break
+      }
+    }
+  }
+  if !any_hub {
+    k(None)
+    return
+  }
+  let native_none = self.device_kind == "app" && self.personal_standing() == "none"
   let decide = fn(registered : Option[Map[String, Bool]]) -> Unit {
     let shown = self.personal_lock_shown()
     let to_read : Array[String] = []
@@ -1097,19 +1117,23 @@ fn ClientCore::personal_background_plan_k(
         Some(path) => path == "hub"
         None => routes.contains(st.0)
       } || (at.is_none() && routes.contains(st.0))
-      let unregistered = match registered {
-        Some(m) => !m.contains(addr)
-        None => false
+      let read = if later || !carried {
+        true
+      } else {
+        let unregistered = match registered {
+          Some(m) => !m.contains(addr)
+          None => false
+        }
+        personal_read_wanted(
+          true,
+          false,
+          self.vault_safe(st.0),
+          self.adb_grant_live(addr),
+          self.pair_waits_in(st.0),
+          shown.contains(st.0),
+          native_none && unregistered,
+        )
       }
-      let read = personal_read_wanted(
-        !later && carried,
-        false,
-        self.vault_safe(st.0),
-        self.adb_grant_live(addr),
-        self.pair_waits_in(st.0),
-        shown.contains(st.0),
-        native_none && unregistered,
-      )
       if !read {
         all = false
       }

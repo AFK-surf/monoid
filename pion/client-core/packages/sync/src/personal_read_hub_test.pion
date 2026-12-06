@@ -244,3 +244,19 @@ test "personal lock: Cloud workspace commit with lock:null skips GET /lock on un
   pr_must(w.s1.count("GET /lock/person") == 1 && w.s2.count("GET /lock/person") == 1, "stations verified via P2P once roster arrived")
   core.stop()
 }
+
+test "personal lock: first sign-in before /v1/me and station roster arrive does not record heard_none from empty Cloud" {
+  let w = pr_world("personal-hub-before-me", lw_seed(409), true, with_me=false)
+  let core = w.core
+  core.device_kind = "web"
+  // Neither account_doc("me") nor any stations are stored yet (first sign-in race).
+  pr_must(account_doc_json(core.db, "me").is_none(), "/v1/me must not be stored yet")
+  pr_must(core.personal_stations().length() == 0, "stations empty before /v1/me and roster")
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1, "cloud hint asked once before /v1/me")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
+  let _ = w.rt.run_ready()
+  pr_must(core.lock_writes.personal.read.last_read.is_none(), "missing /v1/me + empty roster + empty Cloud must leave last_read empty (no heard_none)")
+  core.stop()
+}
