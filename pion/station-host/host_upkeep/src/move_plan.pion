@@ -1,5 +1,6 @@
 import "base_codec"
 import "sql_db"
+import "station_store"
 import "station_sys"
 import "upkeep_move_page"
 
@@ -88,12 +89,10 @@ pub fn repo_worktree_map(w : World, db : sql_db::Db, home : String, ws : String)
   }
   let mut after = ""
   while true {
-    let rows = match db.all("SELECT s.key, s.workspace, s.ws FROM sessions s WHERE s.key>?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) ORDER BY s.key LIMIT 200",[base_codec::json_str(after)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+    let rows = match station_store::live_sessions_page_of_ws(db,home,ws,after,200,include_workspace=true) { Ok(r) => r; Err(e) => return Err(e.message) }
     for r in rows {
       let key = match sql_db::row_val(r,"key") { Str(k) => k; _ => continue }
       after = key
-      let row_ws = match sql_db::row_val(r,"ws") { Str(s) => s; _ => home }
-      if row_ws != ws || row_ws.starts_with("coming:") || row_ws.starts_with("retired:") || row_ws.starts_with("handed:") { continue }
       let wd = match sql_db::row_val(r,"workspace") { Str(s) => s; _ => "" }
       if wd == "" || !fs_is_dir(w,wd) { continue }
       add_wt(wd)
@@ -108,19 +107,44 @@ pub fn repo_worktree_map(w : World, db : sql_db::Db, home : String, ws : String)
   Ok(out)
 }
 
-fn chat_items(w : World, data : String, db : sql_db::Db, lang : Words, home : String, ws : String, to : String, moving : String, failed : (String,String), stopped_map : Map[String,base_codec::Json], chats_by_profile : Map[String,Array[String]], accounts : (String) -> String) -> Result[Array[base_codec::Json],String] {
+fn chat_needs_batch(db : sql_db::Db, ws : String, keys : Array[String]) -> Result[Map[String,Array[String]],String] {
+  let out : Map[String,Array[String]] = Map::new()
+  if keys.length() == 0 { return Ok(out) }
+  let keys_arr : Array[base_codec::Json] = []
+  for k in keys { keys_arr.push(base_codec::json_str(k)) }
+  let rows = match db.all(
+    "SELECT session, body FROM vault_grants WHERE ws=?1 AND session IN (SELECT value FROM json_each(?2))",
+    [base_codec::json_str(ws),base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys_arr)))],
+  ) { Ok(r) => r; Err(e) => return Err(e.message) }
+  for r in rows {
+    let sk = match sql_db::row_val(r,"session") { Str(s) if s != "" => s; _ => continue }
+    let owner = match sql_db::row_val(r,"body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => jstr(jget(j,"request"),"owner"); Err(_) => "" }; _ => "" }
+    if owner == "" { continue }
+    let need = "vault:" + owner + "@" + ws
+    let list = out.get(sk).unwrap_or([])
+    if !list.contains(need) { list.push(need); out.set(sk,list) }
+  }
+  Ok(out)
+}
+
+fn chat_items(db : sql_db::Db, home : String, ws : String, to : String, moving : String, failed : (String,String), stopped_map : Map[String,base_codec::Json], chats_by_profile : Map[String,Array[String]], accounts : (String) -> String, failed_err : (String) -> String) -> Result[Array[base_codec::Json],String] {
   let out : Array[base_codec::Json] = []
-  let (failed_key,failed_why) = failed
+  let (failed_key,_) = failed
   let mut after = ""
   while true {
-    let rows = match db.all("SELECT s.key, s.title, s.ws, s.profile, h.station FROM sessions s LEFT JOIN handed_over h ON h.session=s.key WHERE s.key>?1 AND s.archived_at IS NULL ORDER BY s.key LIMIT ?2",[base_codec::json_str(after),base_codec::json_int(PLAN_PAGE)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+    let rows = match station_store::chat_sessions_page_of_ws(db,home,ws,after,PLAN_PAGE) { Ok(r) => r; Err(e) => return Err(e.message) }
+    let page_keys : Array[String] = []
+    for r in rows {
+      match sql_db::row_val(r,"key") {
+        Str(k) => page_keys.push(k)
+        _ => ()
+      }
+    }
+    let page_needs = chat_needs_batch(db,ws,page_keys)?
     for r in rows {
       let key = match sql_db::row_val(r,"key") { Str(k) => k; _ => continue }
       after = key
-      let row_ws = match sql_db::row_val(r,"ws") { Str(s) => s; _ => home }
       let station = match sql_db::row_val(r,"station") { Str(s) => s; _ => "" }
-      let shown_ws = if row_ws.starts_with("handed:") { row_ws.slice(7,row_ws.length()) } else { row_ws }
-      if shown_ws != ws || row_ws.starts_with("coming:") || row_ws.starts_with("retired:") { continue }
       let title = match sql_db::row_val(r,"title") { Str(t) if t != "" => t; _ => key }
       let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(key)),("label",base_codec::json_str(title))]
       if key == moving {
@@ -133,7 +157,7 @@ fn chat_items(w : World, data : String, db : sql_db::Db, lang : Words, home : St
         match stopped_map.get(key) { Some(s) => fields.push(("waitsFor",jget(s,"waitsFor"))); None => () }
       } else if key == failed_key {
         fields.push(("state",base_codec::json_str("failed")))
-        fields.push(("error",base_codec::json_str(failed_out(w,data,key,to).unwrap_or(failed_why))))
+        fields.push(("error",base_codec::json_str(failed_err(key))))
       } else {
         fields.push(("state",base_codec::json_str("here")))
       }
@@ -149,8 +173,7 @@ fn chat_items(w : World, data : String, db : sql_db::Db, lang : Words, home : St
         }
         _ => ()
       }
-      let wanted = chat_needs(db,ws,key)?
-      for n in wanted { needs.push(base_codec::json_str(n)) }
+      for n in page_needs.get(key).unwrap_or([]) { needs.push(base_codec::json_str(n)) }
       fields.push(("needs",base_codec::json_arr(needs)))
       out.push(base_codec::json_obj(fields))
     }
@@ -349,7 +372,8 @@ fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here 
     if !used.contains(pid) { used.push(pid) }
     match profile_in(profiles,pid) { Some(p) => account_item_of(p,pid,here); None => "own:" + pid + "@" + here }
   }
-  let chats = chat_items(w,data,db,lang,home,ws,to,moving_key,failed_here,stopped_map,chats_by_profile,accounts)?
+  let (_,failed_why_here) = failed_here
+  let chats = chat_items(db,home,ws,to,moving_key,failed_here,stopped_map,chats_by_profile,accounts,fn(k : String) -> String { failed_out(w,data,k,to).unwrap_or(failed_why_here) })?
   for p in whole_accounts(w,data,here,home,ws,to,used)? { let (id,_,_) = p; if !used.contains(id) { used.push(id) } }
   let mapped = if to != "" { mapped_of(w,data,ws,to).unwrap_or(Map::new()) } else { Map::new() }
   for pid in mapped.keys() { if !used.contains(pid) { used.push(pid) } }

@@ -5,6 +5,7 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
+import "station_store"
 import "station_sys"
 
 // `station_move` tool plan/item/module formatting, outcome contract, single-item non-chat moves, and non-blocking
@@ -621,11 +622,10 @@ fn chats_in(db : sql_db::Db, home : String, ws : String) -> Array[String] {
   let out : Array[String] = []
   let mut after = ""
   while true {
-    let rows = match db.all("SELECT s.key, s.ws FROM sessions s WHERE s.key>?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) ORDER BY s.key LIMIT 200", [base_codec::json_str(after)]) { Ok(r) => r; Err(_) => break }
+    let rows = match station_store::live_sessions_page_of_ws(db, home, ws, after, 200) { Ok(r) => r; Err(_) => break }
     for r in rows {
       after = text_column(r, "key")
-      let w = text_column(r, "ws")
-      if (w == "" && ws == home) || (w != "" && w == ws) { out.push(after) }
+      if after != "" { out.push(after) }
     }
     if rows.length() < 200 { break }
   }
