@@ -491,6 +491,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     Forward(_,reply) => reply.tell(gone)
     Roster(_,reply) => reply.tell(gone)
     Rosters(reply) => reply.tell(gone)
+    ToolMemberAsk(_, _, _, _, reply) => { let _ = reply.send((503, "{\"error\":\"station stopping\"}")) }
     Stop(done) => { let _ = done.send(true) }
     CommitRigDue(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
     PersistRigPendingLock(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
