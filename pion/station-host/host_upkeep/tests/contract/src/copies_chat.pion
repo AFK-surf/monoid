@@ -81,6 +81,105 @@ fn copies_chat(w : World, root : String) -> Result[Unit, String] {
   // (no scratch database left behind)
   let left = station_sys::read_dir(data + "/replica").unwrap_or([])
   for n in left { if n.starts_with("chat-") { return Err("replica chat: scratch left: " + n) } }
+  // ── cancel vs timeout distinction: cancel kills hanging child immediately as "called off";
+  //    timeout kills hanging child past deadline as "the chat's reading took too long" and frees the slot ──
+  cc_cancel_and_timeout(w, root, data, kept, gate)?
+  Ok(())
+}
+
+fn cc_wait_file(w : World, path : String) -> Bool {
+  for _i in 0..<200 {
+    if fs_exists(w, path) { return true }
+    // timer: test helper waiting for child process start marker.
+    sleep_ms(w, 10)
+  }
+  false
+}
+
+fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String, gate : String) -> Result[Unit, String] {
+  // 1. External cancel (`reads.close()` cancels `CancelToken`): hanging child is killed immediately and returns "called off".
+  let started_cancel = root + "/cancel.started"
+  let _ = station_sys::unlink(started_cancel)
+  let hang_script = "#!/bin/sh\n" + "touch '" + started_cancel + "'\n" + "exec sleep 600\n"
+  let reader = root + "/reader.sh"
+  fs_write(w, reader, hang_script)?
+  cc_want(station_sys::chmod(reader, 493), "make hang script executable")?
+  let plane_c = host_mesh::PlaneInbox::new()
+  let reads_c = host_upkeep::ChatReads::new()
+  let cancel_err : Channel[String] = Channel::new(1)
+  let t0 = clock_monotonic_us() / 1000L
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { reads_c.serve(w, data) })
+    cc_ask(reads_c, kept, plane_c, 91)
+    if !cc_wait_file(w, started_cancel) {
+      reads_c.close()
+      let _ = cancel_err.send("replica chat cancel: child did not start")
+      return
+    }
+    reads_c.close()
+    let (tid, msg) = match cc_answer(plane_c) { Ok(v) => v; Err(e) => (-1L, e) }
+    let elapsed = clock_monotonic_us() / 1000L - t0
+    if tid != -1L || msg != "called off" {
+      let _ = cancel_err.send("replica chat cancel: expected 'called off', got " + msg)
+    } else if elapsed >= 3000L {
+      let _ = cancel_err.send("replica chat cancel: took too long (" + elapsed.to_string() + "ms)")
+    } else if reads_c.failed_count() != 0 {
+      let _ = cancel_err.send("replica chat cancel: external cancel must not count as failed reading, got " + reads_c.failed_count().to_string())
+    } else {
+      let _ = cancel_err.send("")
+    }
+  })
+  let ce = cancel_err.recv().unwrap_or("replica chat cancel: no result")
+  if ce != "" { return Err(ce) }
+  for n in station_sys::read_dir(data + "/replica").unwrap_or([]) {
+    if n.starts_with("chat-") { return Err("replica chat cancel: scratch left: " + n) }
+  }
+
+  // 2. Timeout (200ms deadline, NOT cancelled): hanging child is killed as "the chat's reading took too long" and slot is released.
+  let started_to = root + "/timeout.started"
+  let _ = station_sys::unlink(started_to)
+  fs_write(w, reader, "#!/bin/sh\ntouch '" + started_to + "'\nexec sleep 600\n")?
+  cc_want(station_sys::chmod(reader, 493), "make timeout script executable")?
+  let plane_t = host_mesh::PlaneInbox::new()
+  let reads_t = host_upkeep::ChatReads::new(timeout_ms=200L)
+  let to_err : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { reads_t.serve(w, data) })
+    let t1 = clock_monotonic_us() / 1000L
+    cc_ask(reads_t, kept, plane_t, 92)
+    let (tid, msg) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
+    let elapsed = clock_monotonic_us() / 1000L - t1
+    if tid != -1L || msg != "the chat's reading took too long" {
+      reads_t.close()
+      let _ = to_err.send("replica chat timeout: expected timeout message, got " + msg)
+      return
+    }
+    if elapsed < 150L || elapsed >= 3000L {
+      reads_t.close()
+      let _ = to_err.send("replica chat timeout: unexpected elapsed " + elapsed.to_string() + "ms")
+      return
+    }
+    if reads_t.failed_count() != 1 {
+      reads_t.close()
+      let _ = to_err.send("replica chat timeout: timeout must count as 1 failed reading, got " + reads_t.failed_count().to_string())
+      return
+    }
+    // Verify slot was released: swap back a fast reader and verify a subsequent read succeeds.
+    let _ = cc_reader(w, reader, root + "/reader-after-to.log", gate)
+    cc_ask(reads_t, kept, plane_t, 93)
+    let (tid2, msg2) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
+    reads_t.close()
+    if tid2 != 93L {
+      let _ = to_err.send("replica chat timeout: subsequent read failed after slot release: " + msg2)
+    } else {
+      let _ = to_err.send("")
+    }
+  })
+  let te = to_err.recv().unwrap_or("replica chat timeout: no result")
+  if te != "" { return Err(te) }
+  for n in station_sys::read_dir(data + "/replica").unwrap_or([]) {
+    if n.starts_with("chat-") { return Err("replica chat timeout: scratch left: " + n) }
+  }
   Ok(())
 }
 

@@ -7884,6 +7884,10 @@ let shell_gen_count : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 let first_shell_gone : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
+let tab_ws_keep : signals::Ref[Option[TabWorkspace]] = mbt_compat::ref_new(Option::None)
+
+let tab_ws_signed_in : signals::Ref[Bool] = mbt_compat::ref_new(false)
+
 let process_host : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 // window_workspace.pion: the workspaces in windows of their own, by the window's id (in the order they opened), told as

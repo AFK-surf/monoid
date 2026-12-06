@@ -7,6 +7,7 @@
 // this device keeps it). And the `connects` topic (`present`'s `connects_view.pion`).
 
 import "base_codec"
+import "effect"
 import "present"
 import "protocol"
 
@@ -22,17 +23,32 @@ struct ClientReports {
   reported : Map[String, Int64]
   mut bar_switches : Int
   spans : Array[base_codec::Json]
+  sends : Map[Int, ChatSendTrace]
+  send_targets : Map[String, Int]
+  clock : effect::Runtime
+  mut send_seq : Int
+  backs : Map[String, StationBackTrace]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
   started_at : Int64
 }
 
-fn ClientReports::new(started_at : Int64) -> ClientReports {
-  ClientReports::{ on: None, reported: Map::new(), bar_switches: 0, spans: [], started_at }
+fn ClientReports::new(clock : effect::Runtime) -> ClientReports {
+  ClientReports::{ on: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, send_seq: 0, backs: Map::new(), started_at: clock.now() }
 }
 
 fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
-  let r = self.client_reports
-  r.spans.push(base_codec::json_obj([("name", base_codec::json_str(name)), ("attrs", base_codec::json_obj(attrs))]))
+  self.client_reports.record(name, attrs)
+}
+
+fn ClientReports::record(r : ClientReports, name : String, attrs : Array[(String, base_codec::Json)], status_code : Int = 1) -> Unit {
+  if r.on == Some(false) {
+    return
+  }
+  let fields = [("name", base_codec::json_str(name)), ("attrs", base_codec::json_obj(attrs))]
+  if status_code != 1 {
+    fields.push(("status_code", base_codec::json_int(status_code)))
+  }
+  r.spans.push(base_codec::json_obj(fields))
   while r.spans.length() > CLIENT_SPANS_MOST {
     let rest = r.spans.copy()
     r.spans.clear()
@@ -67,6 +83,7 @@ fn ClientCore::call_client_reports(self : ClientCore, id : Int64, params : base_
   self.client_reports.on = Some(param_bool(p, "on"))
   if !param_bool(p, "on") {
     self.client_reports.spans.clear()
+    self.client_reports.cancel_station_traces()
     // (what was counted is dropped: `useCounts.setOn(false)`)
     self.use_counts.clear()
   }

@@ -9,7 +9,7 @@ fn dh_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
 
 fn dh_db() -> sql_db::Db {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  dh_check(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  dh_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
   dh_check(db.exec(station_store::DEFAULT_HIDDEN_ASKED).is_ok(), "trigger")
   dh_check(db.exec("CREATE TABLE IF NOT EXISTS pending_cards (thread INTEGER PRIMARY KEY, n INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS pending_system_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (thread, n))").is_ok(), "cards")
   dh_check(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack','C1','1.1',1)", []).is_ok(), "thread")

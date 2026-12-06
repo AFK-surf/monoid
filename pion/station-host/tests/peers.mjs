@@ -2,7 +2,6 @@
 // iroh. Only the QUIC response carries the other station's build number.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -56,12 +55,6 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     for (const [name, build] of [["alpha", "41"], ["beta", "42"]]) {
       const dir = join(root, name);
       const id = execFileSync(binary, ["id", "--data", dir], { encoding: "utf8" }).trim();
-      const socket = createSocket("udp4");
-      socket.bind(0, "127.0.0.1");
-      await once(socket, "listening");
-      const addr = "127.0.0.1:" + socket.address().port;
-      socket.close();
-      await once(socket, "close");
       await writeFile(join(dir, "BUILD"), build);
       await mkdir(join(dir, "agent"), { recursive: true });
       await writeFile(join(dir, "agent/PROJECTS.jsonl"), '{"name":"Fixture Project","updatedAt":1}\n');
@@ -77,11 +70,17 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
         await writeFile(join(dir, "agent/skills/peer-contract/reference.md"), "Sample reference file\n");
       }
       await writeFile(join(dir, "config.json"), JSON.stringify({ profiles, acceptAutoChats: name === "beta", language: "en", maxNudges: 0 }));
-      peers.push({ id, name, ips: [addr], dir });
+      peers.push({ id, name, ips: [], dir });
     }
-    const rows = peers.map(({ id, name, ips }) => ({ id, name, ips }));
-    const place = (peer) => ({ workspace: "team", workspace_name: "Team", name: peer.name, peers: rows, relay_urls: [], relay_url: "", revocations: [], grant_keys: null });
+    const rows = () => peers.filter((p) => p.ips.length > 0).map(({ id, name, ips }) => ({ id, name, ips }));
+    const place = (peer) => ({ workspace: "team", workspace_name: "Team", name: peer.name, peers: rows(), relay_urls: [], relay_url: "", revocations: [], grant_keys: null });
     const presence = new Map();
+    const pushPeers = () => {
+      for (const peer of peers) {
+        const ws = presence.get(peer.id);
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "state", ...place(peer) }));
+      }
+    };
     const hubLinks = new Map();
     const hubState = new Map();
     const hubAsks = new Map();
@@ -122,19 +121,44 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       const peer = peers.find((p) => p.id === req.headers["x-stillfail-station"]);
       if (!peer) return ws.close();
       presence.set(peer.id, ws);
+      ws.on("close", () => { if (presence.get(peer.id) === ws) presence.delete(peer.id); });
       ws.send(JSON.stringify({ type: "state", ...place(peer) }));
       ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
     });
     const boot = async (p) => {
+      p.ips = [];
+      presence.delete(p.id);
+      let stderrText = "";
       p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
-        env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: p.ips[0] },
-        stdio: ["ignore", "ignore", "inherit"],
+        env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      p.child.stderr.on("data", (chunk) => {
+        stderrText += String(chunk);
+        process.stderr.write(chunk);
       });
       live.add(p);
       p.ended = once(p.child, "exit");
       p.ended.then(() => live.delete(p));
       p.port = await until(async () => JSON.parse(await readFile(join(p.dir, "run/mcp.json"))).port);
-      await until(async () => assert.equal(JSON.parse(await readFile(join(p.dir, "run/presence.json"))).online, true));
+      await until(async () => {
+        const m = [...stderrText.matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)].at(-1);
+        assert.ok(m, `mesh listening not seen for ${p.name}`);
+        p.ips = [`127.0.0.1:${m[1]}`];
+      });
+      await until(async () => {
+        assert.equal(JSON.parse(await readFile(join(p.dir, "run/presence.json"))).online, true);
+        assert.equal(presence.get(p.id)?.readyState, 1);
+      });
+      pushPeers();
+      const boundAddr = p.ips[0];
+      for (const peer of live) {
+        await until(async () => {
+          const ps = JSON.parse(await readFile(join(peer.dir, "mesh/cloud.json"), "utf8")).peers;
+          const entry = Array.isArray(ps) ? ps.find((x) => x.id === p.id) : null;
+          assert.equal(entry?.ips?.[0], boundAddr);
+        });
+      }
     };
     for (const p of peers) {
       await writeFile(join(p.dir, "mesh/cloud.json"), JSON.stringify({ origin, station: p.id, ...place(p) }));
@@ -547,23 +571,17 @@ test("SIGTERM exits promptly while cloud HTTP requests hang", async () => {
     const origin = "http://127.0.0.1:" + server.address().port;
     const dir = join(root, "alpha");
     const id = execFileSync(binary, ["id", "--data", dir], { encoding: "utf8" }).trim();
-    const udp = createSocket("udp4");
-    udp.bind(0, "127.0.0.1");
-    await once(udp, "listening");
-    const addr = "127.0.0.1:" + udp.address().port;
-    udp.close();
-    await once(udp, "close");
     await writeFile(join(dir, "BUILD"), "41");
     await mkdir(join(dir, "homes/local"), { recursive: true });
     await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
-    const place = { workspace: "team", workspace_name: "Team", name: "alpha", peers: [{ id, name: "alpha", ips: [addr] }], relay_urls: [], relay_url: "", revocations: [], grant_keys: null };
+    const place = { workspace: "team", workspace_name: "Team", name: "alpha", peers: [{ id, name: "alpha", ips: [] }], relay_urls: [], relay_url: "", revocations: [], grant_keys: null };
     sockets.on("connection", (ws) => {
       ws.send(JSON.stringify({ type: "state", ...place }));
       ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
     });
     await writeFile(join(dir, "mesh/cloud.json"), JSON.stringify({ origin, station: id, ...place }));
     child = spawn(binary, ["run", "--data", dir, "--app", dir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: addr },
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
       stdio: ["ignore", "ignore", "inherit"],
     });
     ended = once(child, "exit");

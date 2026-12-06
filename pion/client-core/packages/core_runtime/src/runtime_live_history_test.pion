@@ -355,3 +355,29 @@ test "workspace revocation drops former history only for the mounted account" {
     _ => panic("missing import mark for the other account")
   }
 }
+
+test "runtime: a live subscription closed before the first turn asks for no transcript" {
+  let h = Harness::new()
+  rlh_transcripts(h)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  let st = rlh_station()
+  sess.core.attach_station_transport(station, st.transport(), workspace=IT_WS1)
+  let _ = h.rt.run_ready()
+  // Dispatch both UI messages before the runtime runs the subscription's deferred work.
+  let _ = sess.core.handle_wire("{\"id\":70,\"subscribe\":{\"topic\":\"live\",\"station\":\"" + station + "\",\"key\":\"k1\"}}")
+  let _ = sess.core.handle_wire("{\"id\":70,\"unsubscribe\":true}")
+  let _ = h.rt.run_ready()
+  rlh_must(st.count(RLH_LATEST) == 0, "the closed topic asked for no transcript")
+  for stream in st.streams {
+    rlh_must(!stream.contains("open=k1"), "the closed topic asked for no live stream")
+  }
+  let first = sess.core.handle_wire("{\"id\":71,\"subscribe\":{\"topic\":\"live\",\"station\":\"" + station + "\",\"key\":\"k1\"}}")
+  rlh_must(first.is_some() && st.count(RLH_LATEST) == 0, "the first value is ready before the request")
+  let _ = h.rt.run_ready()
+  rlh_must(st.count(RLH_LATEST) == 1, "the shown topic asks for its transcript once")
+  stop_runtime_session(sess)
+}

@@ -1391,6 +1391,11 @@ export interface StationContext {
 	 * Absent on an older station, whose on/off setting applies regardless of cost.
 	 */
 	afreshAbove?: number;
+	/**
+	 * An Antigravity CLI chat's prompt cache is taken to be over an hour after its last call (Gemini says
+	 * nothing of it); off (the default, and absent on an older station), it is never taken to be over (`context.setAfresh`).
+	 */
+	agyColdAfterHour?: boolean;
 }
 
 /** What a station sends still.fail to find its problems by (`Overview.diagnostics`). */

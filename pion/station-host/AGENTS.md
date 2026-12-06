@@ -281,11 +281,16 @@ Windows), a person's edit from a page (`PUT /memory`, host_sessions `member_memo
 door's `memory.level`, `memory.kept` and the peer `memory.get` (host_main `admin_memory_skills.pion`) answered on that thread.
 
 What of this machine the station uses (station/src/resources/watch.ts) is host_upkeep's process watch
-(`process_watch*.pion`, its own thread): looked at only while a page asks, each process put to a chat, the agents or
-the station; `GET /parts/route/resources` waits on it through `Handler::Later`. A member's `POST
-/resources/processes/:pid/end` (usage.ts `resourceRoutes`) is checked against `resourceChats` for them on the sessions
-actor, then ended on the watch's thread (`ProcessWatchHandle::end`: SIGTERM to a chat's process, never an agent's
-runner, SIGKILL `KILL_AFTER_MS` later where the same is still there).
+(`process_watch*.pion`, its own thread): full resource figures are looked at only while a page asks, each process put to
+a chat, the agents or the station (using bounded `runner_name_sessions` over `sandbox_name_rows` + `sandbox_name_dirty`
+for live runners and `session_directory_arguments` for workspace arguments); `GET /parts/route/resources` waits on it
+through `Handler::Later`. A member's `POST /resources/processes/:pid/end` (usage.ts `resourceRoutes`) is checked against
+`resourceChats` for them on the sessions actor, then ended on the watch's thread (`ProcessWatchHandle::end`: SIGTERM to
+a chat's process, never an agent's runner, SIGKILL `KILL_AFTER_MS` later where the same is still there). On startup the
+watch thread immediately resumes any PIDs a prior station paused in `<data>/run/paused-commands.json` (`SIGCONT`) and
+unlinks the file; on Linux it also samples job/agent command units every `OOM_WATCH_MS` (10 s, bounded by `OOM_FRESH_MS`
+30 s freshness) and follows `/dev/kmsg` so kernel OOM kills are attributed to the owning agent (`Request::StationNotice`)
+or remote task (`Request::RemoteJobNotice`, persisted on the sessions single writer).
 
 Members' routes Node serves through its parts (host_sessions `member_ops.pion`): `GET /usage/calls/:session` and `GET
 /usage/workload` read on the sessions actor's connection (`answer_read`, their cursors checked as usage.ts
@@ -625,8 +630,8 @@ MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
-killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (four shards — `faults`, `moves`, `copies`, and
-`live-peers` combining `live` with `peers.mjs` + `rig_tunnel.mjs` — apart from `station-host`'s build, unit tests, and CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
+killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (seven shards — `faults`, `moves`, `copies`,
+`live-peers` combining `live` with `peers.mjs` + `rig_tunnel.mjs`, `contracts` running `host_connects/tests` + `host_devices/tests/integration` + `host_mesh/integration` + `host_vault/tests` rebox, and `blackbox-0`/`blackbox-1` — apart from `station-host`'s build, unit tests, and CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the
 launcher's mesh front, its endpoint taken up as bound at each hop, members and a peer answered over it; `cross-engine-front-stall.test.ts` a host whose sessions actor stands still (`STILLFAIL_TEST_SESSIONS_STALL_MS`) on the mesh all the same, the stall said, and gone with 0 within 3 s of handing back to Node once it goes on, or within 15 s of being handed back while it still stands still; `warm-runners-handover.test.ts`: Antigravity

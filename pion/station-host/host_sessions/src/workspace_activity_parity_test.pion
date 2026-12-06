@@ -353,7 +353,8 @@ test "workspace-activity parity: missing-table upgrade under write lock stays qu
   let full_opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
   let full_box = match full_opened { Ok(b) => b; Err(e) => panic(e) }
   debug_assert(full_box.try_send(Request::PublishOverview), "fill 1-slot mailbox")
-  register_workspace_activity_sink(path, full_box)
+  let alias_path = dir + "/./stillfail.db"
+  register_workspace_activity_sink(alias_path, full_box)
   let mut steps = 0
   while steps < 64 {
     match bg.step_one(bg_db) {
@@ -365,6 +366,7 @@ test "workspace-activity parity: missing-table upgrade under write lock stays qu
   debug_assert(steps > 0 && steps < 64, "converged after unlock")
   debug_assert(match station_store::workspace_activity_ready(db) { Ok(true) => true; _ => false }, "workspace_activity_ready == true")
   debug_assert(has_undelivered_workspace_activity_ready(path), "full mailbox must retain undelivered WorkspaceActivityReady")
+  debug_assert(has_undelivered_workspace_activity_ready(alias_path), "non-canonical alias path shares canonical sink key")
   // Drain the occupying slot and flush -> WorkspaceActivityReady MUST arrive!
   match full_box.receive() {
     Some(Request::PublishOverview) => ()

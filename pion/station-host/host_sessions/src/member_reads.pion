@@ -49,6 +49,12 @@ fn member_read(w : World, db : sql_db::Db, data : String, names : Map[String, St
 // What `GET path` reads for `viewer` (a write answered with what it changed, as Node's `read(r, ...)` does too), or
 // what of a list changed since what the body says (`changed`).
 fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None) -> Option[host_http::Reply] {
+  // (a store another writer held as it opened has its read indexes made by the first read after, once it can be)
+  if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
+  member_read_view_at(db, data, names, who, headers, path, query, clock_now_ms(w), changed=changed, cancel=cancel)
+}
+
+fn member_read_view_at(db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, now_ms : Int64, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None) -> Option[host_http::Reply] {
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = match field(heads, "stillfail-lang") { "" => "en"; l => l }
@@ -63,7 +69,7 @@ fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[Strin
     Not => return None
   }
   let fields = match args { Obj(fs) => fs; _ => return None }
-  Some(answer_read(w, db, data, names, lang, op, fields, cancel=cancel))
+  Some(answer_read_at(db, data, names, lang, op, fields, now_ms, cancel=cancel))
 }
 
 // One of the reader's reads answered on the sessions actor's connection, in one read snapshot (`member_read`'s, and a
@@ -402,6 +408,67 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
     wait_legacy_edits_ready(db, cancel=cancel)?
     return Ok(true)
   }
+  match parse_said_pending_threads(refused) {
+    Some(threads) => {
+      let tok = match cancel {
+        // Never block the sessions actor thread (or run synchronous said_step / bypass handover):
+        // return 503 immediately so `member_read_or_defer` offloads to WaitPool -> `prepare_said`.
+        None => return Ok(false)
+        Some(t) => t
+      }
+      if host_runtime::cancelled(tok) {
+        return Err("read cancelled")
+      }
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => {
+          b.prepare_said(threads, tok)?
+          return Ok(true)
+        }
+        None => ()
+      }
+      // Production WaitPool post-prepare reads pass `cancel=None`; this handover-gated fallback
+      // runs only for cancellable reads on standalone/`:memory:` DBs without an active ReadIndexBuilder.
+      if !legacy_edits_handover_ready() {
+        return Err(refused)
+      }
+      for tid in threads {
+        let mut scan : Option[builders_requested::SaidScan] = None
+        let mut converged = false
+        for _ in 0..<4096 {
+          if host_runtime::cancelled(tok) {
+            match scan {
+              Some(sc) => {
+                match db.run(
+                  "DELETE FROM said_state_guard WHERE thread=? AND token=? AND ready=0",
+                  [base_codec::json_num(tid.to_double()), base_codec::json_str(sc.token())],
+                ) {
+                  Ok(_) => ()
+                  Err(e) => return Err(e.message)
+                }
+              }
+              None => ()
+            }
+            return Err("read cancelled")
+          }
+          let tok_str = next_fallback_said_token()
+          match builders_requested::said_step(db, tid, scan, fn() -> String { tok_str }, fn() -> Bool { true }, limit=builders_requested::SAID_BATCH) {
+            Ok((true, _)) => {
+              converged = true
+              break
+            }
+            Ok((false, next_scan)) => scan = next_scan
+            Err(e) => return Err(step_err(e))
+          }
+        }
+        if !converged {
+          return Err("sidebar said state preparation did not finish")
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
   match listed(readops_core::CARD_POSTS_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::card_posts_step(db, thread(t), limit=128) }); None => () }
   match listed(readops_chats::CLOSED_CARDS_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::closed_cards_step(db, thread(t), limit=64) }); None => () }
   match listed(readops_chats::PEOPLE_TIME_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::people_since_step(db, thread(t), limit=64) }); None => () }
@@ -447,6 +514,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_session_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_workspace_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_workspace_activity(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_recover_waits(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_decision_check_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_name_first(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_widget_sources(db) { Err(e) => return Err(e.message); Ok(_) => () }
@@ -456,6 +524,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   // O(1) DDL-only startup: never block hot handover on unbounded backfill loops; ReadIndexBuilder/bring_on fills on demand.
   if !made(db,"job_ends_meta") { enqueue_job_ends() }
   if !made(db,"workspace_activity_meta") { enqueue_workspace_activity() }
+  if !made(db,"session_recover_wait_meta") || !made(db,"session_awake_wait_meta") { enqueue_awake_waits() }
   if (match station_store::archive_policy_index_needs_work(db) { Ok(true) => true; _ => false }) { enqueue_archive_policy() }
   let _ = READ_INDEXES_MADE.fetch_add(1)
   Ok(())
