@@ -7,6 +7,7 @@
 import "base_codec"
 import "effect"
 import "sync"
+import "views"
 
 fn rsm_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -389,4 +390,39 @@ test "runtime station mesh: a runtime subscription naming a station tells it sho
   clear_runtime_ephemeral_caches(sess)
   let _ = h.rt.run_ready()
   rsm_must(!sess.core.station_hooks_held(), "the hooks let go of")
+}
+
+test "runtime station mesh: newly kept ways retune every linked member without a request" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  let addresses = [IT_WS1 + "/" + IT_ST1, IT_WS1 + "/" + IT_ST2, IT_WS1 + "/" + IT_ST3]
+  let before : Array[(String, (Int, Int64))] = []
+  for addr in addresses {
+    let ctrl = match sess.mesh_transports.get(addr) {
+      Some(ctrl) => ctrl
+      None => panic("runtime station mesh: station transport missing")
+    }
+    before.push((sess.autodialed.get(addr).unwrap_or(""), ctrl.live_link_identity()))
+  }
+  sess.core.ways_keep(IT_WS1, views::KeptWays::{ relays: [], off: ["lan"], at: 5.0, station: IT_ST1 })
+  let _ = drain_and_emit(sess)
+  let _ = h.rt.run_ready()
+  for i in 0..<addresses.length() {
+    let addr = addresses[i]
+    let ctrl = match sess.mesh_transports.get(addr) {
+      Some(ctrl) => ctrl
+      None => panic("runtime station mesh: retuned transport missing")
+    }
+    let (old, identity) = before[i]
+    let next = sess.autodialed.get(addr).unwrap_or("")
+    rsm_must(next != old && next.contains("lan"), "policy updated on each of the workspace's station transports")
+    rsm_must(ctrl.live_link_identity() == identity, "the serving link stays up")
+  }
+  sess.core.ways_keep(IT_WS1, views::KeptWays::{ relays: [], off: ["direct"], at: 3.0, station: IT_ST2 })
+  let _ = drain_and_emit(sess)
+  for addr in addresses {
+    let current = sess.autodialed.get(addr).unwrap_or("")
+    rsm_must(current.contains("lan") && !current.contains("direct"), "older policy did not retune a link")
+  }
 }

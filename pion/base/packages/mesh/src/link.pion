@@ -188,7 +188,7 @@ fn Control::answer_k(self : Control, k : (effect::Exit[base_codec::Json]) -> Uni
               match json_get_str(answer, "code") {
                 Some(code) =>
                 if code == "client_upgrade_required" {
-                  k(effect::Exit::Failed(MeshError::new(code, reason, "").to_effect_error()))
+                  k(effect::Exit::Failed(MeshError::new(code, reason, "", refused=true).to_effect_error()))
                   return
                 }
                 None => ()
@@ -211,6 +211,7 @@ fn Control::answer_k(self : Control, k : (effect::Exit[base_codec::Json]) -> Uni
                     "credential_refused",
                     say("credential_refused_why", [("reason", reason)]),
                     "",
+                    refused=true,
                   ).to_effect_error(),
                 ),
               )

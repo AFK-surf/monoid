@@ -9,6 +9,7 @@
 // readability and its workspace's `authGen` it was asked under.
 
 import "base_codec"
+import "mesh"
 import "present"
 import "protocol"
 import "views"
@@ -38,6 +39,7 @@ pub struct StationCardsState {
   // each station's figures as last sampled (`link.memory.get("net")`), and whether it was sampled (`#sampled`)
   nets : Map[String, base_codec::Json]
   // the read of each's current link's figures (`wire.net`), given by the host as its transport is attached
+  diag_readers : Map[String, () -> Option[mesh::PeerDiag]]
   net_readers : Map[String, () -> Option[base_codec::Json]]
   // background P2P warm-up hook (`wire.warmP2p`), invoked when a single station's detail page opens
   p2p_warmers : Map[String, () -> Unit]
@@ -63,6 +65,7 @@ pub fn StationCardsState::new() -> StationCardsState {
     log_read: Map::new(),
     log_order: Map::new(),
     nets: Map::new(),
+    diag_readers: Map::new(),
     net_readers: Map::new(),
     p2p_warmers: Map::new(),
     p2p_warm_tried: Map::new(),
@@ -549,6 +552,18 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
   }
   self.station_cards.touch("stationNet")
   self.station_cards.touch("net")
+  for sub in self.router.active_subs_snapshot() {
+    let (id, topic) = sub
+    if topic.name == "stationDiag" && topic_text(topic, "station") == st {
+      match self.router.refresh_sub(id) {
+        Some(ev) => {
+          let (j, bytes) = self.encode_sub_event(topic, ev)
+          self.emit_wire_out(j, bytes=bytes)
+        }
+        None => ()
+      }
+    }
+  }
 }
 
 /// `packetsSince`: the packets sent and lost on the same path since the last reading.

@@ -134,7 +134,7 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
   let app = sess.core.device_kind == "app"
   sess.station_mesh_gen += 1
   let gen = sess.station_mesh_gen
-  let sm = sync::StationMesh::new(sess.sh, runtime_mesh_store(sess), takes=if app { [sync::pair_alpn_text()] } else { [] })
+  let sm = sync::StationMesh::new(sess.sh, runtime_mesh_store(sess), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder())
   sm.set_on_made(fn(m : mesh::Mesh) -> Unit {
     // (its id is this device's base key: known now even before a station is linked)
     publish_mesh_device_id(sess, m.device_id())
@@ -352,12 +352,12 @@ fn runtime_attach_mesh_station(
     target_st,
     wrapped.transport(),
     workspace=target_ws,
-    on_request_done=e2e_request_observer(peer_id),
+    on_request_done=Some(record_station_request(sm, target_st, e2e_request_observer(peer_id))),
     admitted_cred_epoch_getter=Some(fn() -> Int64 { ctrl.live_admitted_cred_epoch() }),
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     // (a part of a file read as it comes, a view's stream both ways: over the same link)
     streams=Some(wrapped.streams()),
-    event_stream=Some(wrapped.event_stream()),
+    event_stream=Some(record_station_events(wrapped.event_stream(), target_st, sm.inbound())),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
       match sm.now() {
         Some(m) => m.health_change_k(peer_id, was, k, link_scope=target_ws)
@@ -369,6 +369,7 @@ fn runtime_attach_mesh_station(
   sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { wrapped.way() })
   // (its figures, sampled while its connection's card is shown: `#sampleNet`'s `net`)
   sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] { wrapped.net() })
+  sess.core.set_station_diag_reader(target_st, fn() -> Option[mesh::PeerDiag] { ctrl.diag() })
   // (warm P2P on Hub-routed stations when their single-station detail page opens)
   sess.core.set_station_p2p_warmer(target_st, fn() -> Unit { wrapped.warm_p2p() })
   // (its ways dialled and pinged again as a person asks, `station.measure`: `mesh.ts` `remeasure`)

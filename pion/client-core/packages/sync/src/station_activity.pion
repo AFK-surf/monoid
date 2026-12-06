@@ -46,12 +46,16 @@ pub fn StationActivity::note_active(self : StationActivity, addr : String, now :
 /// A read kept up in the background (`requests.ts` `NO_HEDGE`): said to the wire alone, stripped before it is sent.
 pub let NO_HEDGE_HEADER : String = "stillfail-no-hedge"
 
+/// Bulk routing marks. These stay inside the client transport.
+pub let BULK_HEADER : String = "stillfail-bulk"
+pub let BULK_LANE_HEADER : String = "stillfail-bulk-lane"
+
 /// What a request says to the wire alone taken off before it goes to the station (`mesh-wire.ts` `request`'s `sent`).
 pub fn wire_only_stripped(headers : Array[(String, String)]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   for h in headers {
     let k = ascii_lower(h.0)
-    if k != NO_HEDGE_HEADER && k != "stillfail-bulk" && k != "stillfail-bulk-lane" {
+    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER {
       out.push(h)
     }
   }

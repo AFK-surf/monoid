@@ -376,3 +376,28 @@ test "wire conformance keeps a valid chat after dropping a malformed optional fi
     _ => panic("wire conformance refused the list")
   }
 }
+
+test "station problems: diagnostic causes have distinct words and severity" {
+  let c = pst_clock(lang="zh")
+  for scenario in [
+    (false, false, None, true, false, Some("network"), "away", "red", "本机无法连接"),
+    (false, false, None, true, false, Some("unreached"), "away", "red", "可能已离线"),
+    (false, false, None, true, false, Some("station"), "away", "red", "在该机器上打开"),
+    (false, false, None, false, false, Some("station"), "away", "amber", ""),
+    (false, false, Some("等待批准"), true, false, Some("lock"), "blocked", "red", "等待批准"),
+    (false, false, None, true, true, Some("updating"), "updating", "amber", ""),
+    (true, true, None, true, false, None, "silent", "amber", ""),
+  ] {
+    let (online, silent, blocked, seen, updating, cause, key, level, words) = scenario
+    let problems = station_problems(online, silent, blocked, seen, updating, false, cause, c)
+    match problems {
+      base_codec::Json::Arr(items) => {
+        pst_must(items.length() == 1, "one diagnostic problem")
+        pst_must(cj_string(items[0], "key") == Some(key), "problem " + key)
+        pst_must(cj_string(items[0], "level") == Some(level), "severity " + level)
+        pst_must(cj_string(items[0], "text").unwrap_or("").contains(words), "diagnostic words " + words)
+      }
+      _ => panic("station problems: malformed projection")
+    }
+  }
+}

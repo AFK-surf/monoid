@@ -189,6 +189,7 @@ fn EncodedRead::decode_k(self : EncodedRead, sink : (Bytes) -> Unit, k : (effect
 
 fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell) -> StationStreams {
   StationStreams::{
+    bulk_lanes: self.bulk_lanes,
     read_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       if station_preview_path(path) {
         (self.read_k)(method, path, headers, body, head, piece, k)
