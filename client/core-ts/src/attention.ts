@@ -143,6 +143,7 @@ export class Attention implements Owner {
     const self = this;
     attend.inView = (shown) => {
       store.inView(shown);
+      core.meshNow()?.setBackground(!shown);
       if (shown) core.views.checkMoments();
       else core.data.shrinkMemory();
     };

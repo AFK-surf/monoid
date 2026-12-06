@@ -462,6 +462,12 @@ pub struct EndpointClaim {
 
 /// The device's claim for `endpoint` in `workspace` (`lock.ts` `claimBy`), signed by what holds its base key (the
 /// mesh, `Mesh::sign`, so its seed never leaves the mesh) over `stillfail-lock-endpoint/1\0<workspace>\0<endpoint>`.
+/// The same claim signed by the device's identity alone (`StationMesh::identity_k`): no endpoint bound for it.
+pub fn identity_claim(id : StationIdentity, workspace : String) -> EndpointClaim {
+  let (pk, sig) = id.sign(endpoint_signed_bytes(workspace, id.device_id))
+  EndpointClaim::{ device: base_codec::hex_encode(pk), proof: base_codec::hex_encode(sig) }
+}
+
 pub fn endpoint_claim(m : mesh::Mesh, workspace : String, endpoint : String) -> EndpointClaim {
   let (pk, sig) = m.sign(endpoint_signed_bytes(workspace, endpoint))
   EndpointClaim::{ device: base_codec::hex_encode(pk), proof: base_codec::hex_encode(sig) }

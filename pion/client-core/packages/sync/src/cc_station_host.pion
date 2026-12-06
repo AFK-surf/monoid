@@ -362,7 +362,7 @@ fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
       }
       self.maybe_warm_p2p(st, is_hub)
     } else {
-      self.station_cards.p2p_warm_tried.remove(st)
+      self.station_cards.let_p2p_go(st)
     }
     if self.net_wanted(st) {
       self.station_cards.net_shown.set(st, true)

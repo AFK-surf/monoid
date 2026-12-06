@@ -78,7 +78,13 @@ fn ClientCore::read_lock_said(self : ClientCore, ws : String, says : String) -> 
     Some((_, head, _, _)) => if says != "" && head == says {
       return
     }
-    None => ()
+    None =>
+    // Unlocked Hub-routed workspace with no lock held locally: Cloud's explicit `lock: null` (`says == ""`)
+    // must not dial every station over iroh. When a lock IS held locally (`Some(_)`), `says == ""` still
+    // runs reset verification.
+    if says == "" && self.hub_routes().contains(ws) {
+      return
+    }
   }
   if !self.lock_read_stands(self.lock_read_fence(ws)) {
     return

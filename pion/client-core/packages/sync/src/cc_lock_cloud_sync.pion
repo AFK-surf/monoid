@@ -483,9 +483,17 @@ pub fn ClientCore::personal_lock_notified(self : ClientCore, sub : String, head 
   if sub.length() == 0 || sub != self.membership.effective_sub() {
     return
   }
-  // (none pinned: nothing to read; a lock let go of here whose deletion did not go through is written again)
+  // (none pinned: retry any pending deletion write; on Hub-routed accounts where startup skipped stations, a positive
+  // cloud head push triggers P2P station verification without adopting the cloud's chain directly, personal-lock.ts)
   if self.person_lock_entries.length() == 0 {
     self.retry_person_write(sub)
+    let positive_head = match head {
+      base_codec::Json::Obj(_) => true
+      _ => false
+    }
+    if positive_head && self.lock_writes.personal_host.is_some() && self.hub_routes().length() > 0 {
+      self.personal_verify_cloud_hint(self.personal_fence())
+    }
     return
   }
   let root = self.person_lock_root()
