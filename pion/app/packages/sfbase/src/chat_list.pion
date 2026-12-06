@@ -1425,7 +1425,7 @@ pub fn tell_focus(src : Source, r : ChatRef, v : ChatView, rd : Reading, seen : 
       _ => ()
     }
   }
-  (src.call)("client.focus", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("chat", chat)])), answer_unread)
+  focus_said(src, mbt_compat::ordered_map_from_array([("chat", chat)]))
 }
 
 ///|
