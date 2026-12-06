@@ -1295,7 +1295,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           }, loc="src/sfpages/model_triple.mbt:1417:21-1420:13@stillfail")
           // (its combos by key once: each row reads its own, told only as that one changes)
           let combos_by = col.keyed_by(combos, fn(x) { triple_combo_key(Some(x)) })
-          col.each(first_keys, fn(k) { k }, fn(r, k) {
+          col.each(first_keys, fn(k) { k }, at_once=!sheet, fn(r, k) {
             let k = k.untracked()
             // (each with the room between it and the next in its own, on its side towards the panel's far end from what
             // opened it, a part of what it holds, so that room opens and closes with it)
@@ -1720,7 +1720,18 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             // (as wide as the column and as far past it as the lines across it reach: to the line between the columns
             // and to the panel's right edge, what it holds in as far)
             // (its sections end to end: the room round each line its box's own, as far over it as under it)
-            sf::capped_node(col, fn() { triple_list_h + 44.0 + sf::dmax(0.0, col.words_scale() - 1.0) * 80.0 }, bleed=false, fn(sc) {
+            let param_cap = fn() {
+              let scale = col.words_scale()
+              let rows = all_efforts().length() + (if has_speed() { all_speeds().length() } else { 0 }) + all_contexts().length()
+              let sections = (if !all_efforts().is_empty() { 1 } else { 0 }) + (if has_speed() { 1 } else { 0 }) + (if !all_contexts().is_empty() { 1 } else { 0 })
+              let line = sf::theme().t.ui_line
+              let row_pad = 2.0 * ui::Space::px(.S1)
+              let row_grow = sf::dmax(0.0, row_pad + line * scale - sf::theme().rows.pick)
+              let head_grow = sf::dmax(0.0, scale - 1.0) * line
+              let gap_extra = sf::dmax(0.0, sf::lit_apart - 1.0) * (rows + sections).to_double()
+              triple_list_h + 44.0 + gap_extra + rows.to_double() * row_grow + sections.to_double() * head_grow
+            }
+            sf::capped_node(col, param_cap, bleed=false, fn(sc) {
               sc.show(at_once=true, fn() { !all_efforts().is_empty() }, fn(sec) {
                 param_section(sec, h_effort, fn() { true }, fn(sec) {
                   triple_choices_node(sec, h_effort, all_efforts, effort_now, pick_effort)
@@ -2638,10 +2649,13 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
   sf::radio_rows_node(parent, fn() { label }, choices, now, pick, gap=sf::lit_apart, fn(b, words, row) {
     sf::style_node(b, fn() { triple_option_look() }, loc="src/sfpages/model_triple.mbt:2994:5-2994:78@stillfail")
     b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2995:5-2995:31@stillfail") |> ignore
-    triple_row_motion(b, fn() { row.picked() || row.lit() }, fn() { true })
+    sf::hover_ground_node(b, extra=fn() { row.picked() }, lit=Some(fn() { row.lit() }))
+    motion::press_feel(b, hovers=false, loc="src/sfpages/model_triple.mbt:2994:5-2994:78@stillfail") |> ignore
     let picked_w = motion::NodeWay::new(if signals::untracked(fn() { row.picked() }) { 1.0 } else { 0.0 })
     b.reacts(fn() { row.picked() }, at_start=false, fn(on) {
-      if on {
+      if view::answering_now() {
+        picked_w.put(if on { 1.0 } else { 0.0 }, loc="src/sfpages/model_triple.mbt:3005:7-3011:9@stillfail")
+      } else if on {
         picked_w.go_from(b, 0.0, 1.0, motion::snappy_damped, loc="src/sfpages/model_triple.mbt:3005:7-3011:9@stillfail")
       } else {
         picked_w.put(0.0, loc="src/sfpages/model_triple.mbt:3005:7-3011:9@stillfail")
@@ -2659,7 +2673,7 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
       e.pick(fn() { row.picked() }, fn(x, checked) {
         if checked {
           sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:3007:11-3007:82@stillfail")
-          .scale(.By(fn() { 0.35 + 0.65 * sf::dclamp(picked_w.shown(x), 0.0, 1.0) }), moves_besides=false, loc="src/sfpages/model_triple.mbt:3007:11-3007:82@stillfail")
+          .scale(.By(fn() { 0.35 + 0.65 * sf::dmax(0.0, picked_w.shown(x)) }), moves_besides=false, loc="src/sfpages/model_triple.mbt:3007:11-3007:82@stillfail")
           |> ignore
         } else {
           x.box(fn(k) { sf::style_node(k, fn() { triple_check_room }, in_row=true, loc="src/sfpages/model_triple.mbt:3009:25-3009:83@stillfail") }, loc="src/sfpages/model_triple.mbt:3009:11-3009:86@stillfail") |> ignore
@@ -2709,7 +2723,8 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
     // (across its column, as wide as its words need at least: what the column needs, the panel's columns laid out by it)
     sf::style_node(b, fn() { triple_option_look() }, loc="src/sfpages/model_triple.mbt:3063:5-3063:88@stillfail")
     b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:3064:5-3064:31@stillfail") |> ignore
-    triple_row_motion(b, fn() { on() || active() || (able() && sf::lit_node(b)) }, able)
+    sf::hover_ground_node(b, lit=Some(fn() { able() && sf::lit_node(b) }), extra=fn() { on() || active() })
+    motion::press_feel(b, live=able, hovers=false, loc="src/sfpages/model_triple.mbt:3063:5-3063:88@stillfail") |> ignore
     body(b)
     // what is at its end, at the end: the room left, never less than it needs
     b.box(fn(e) {
@@ -2727,7 +2742,9 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
       if checks {
         let picked_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
         b.reacts(on, at_start=false, fn(v) {
-          if v {
+          if view::answering_now() {
+            picked_w.put(if v { 1.0 } else { 0.0 }, loc="src/sfpages/model_triple.mbt:3080:9-3086:11@stillfail")
+          } else if v {
             picked_w.go_from(b, 0.0, 1.0, motion::snappy_damped, loc="src/sfpages/model_triple.mbt:3080:9-3086:11@stillfail")
           } else {
             picked_w.put(0.0, loc="src/sfpages/model_triple.mbt:3080:9-3086:11@stillfail")
@@ -2736,7 +2753,7 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
         e.pick(on, fn(x, checked) {
           if checked {
             sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:3082:13-3082:84@stillfail")
-            .scale(.By(fn() { 0.35 + 0.65 * sf::dclamp(picked_w.shown(x), 0.0, 1.0) }), moves_besides=false, loc="src/sfpages/model_triple.mbt:3082:13-3082:84@stillfail")
+            .scale(.By(fn() { 0.35 + 0.65 * sf::dmax(0.0, picked_w.shown(x)) }), moves_besides=false, loc="src/sfpages/model_triple.mbt:3082:13-3082:84@stillfail")
             |> ignore
           } else if keep_check {
             x.box(fn(k) { sf::style_node(k, fn() { triple_check_room }, in_row=true, loc="src/sfpages/model_triple.mbt:3084:27-3084:85@stillfail") }, loc="src/sfpages/model_triple.mbt:3084:13-3084:88@stillfail") |> ignore
@@ -2750,27 +2767,6 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
       _ => ()
     }
   }, loc="src/sfpages/model_triple.mbt:3061:3-3094:5@stillfail")
-}
-
-///|
-/// Smooth hover/selection background fade and tactile press dip shared by `triple_option_node` and `triple_choices_node`.
-fn triple_row_motion(b : view::View, lit : () -> Bool, able : () -> Bool) -> Unit {
-  let lit_w = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
-  b.reacts(lit, at_start=false, fn(on) {
-    lit_w.go_ms(b, if on { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/model_triple.mbt:3063:5-3063:88@stillfail")
-  })
-  b.ground(.By(fn() {
-    let w = sf::dclamp(lit_w.shown(b), 0.0, 1.0)
-    if w <= 0.0 {
-      0L
-    } else if w >= 1.0 {
-      sf::theme().p.hover
-    } else {
-      sf::alpha(sf::theme().p.hover, w)
-    }
-  }), loc="src/sfpages/model_triple.mbt:3063:5-3063:88@stillfail")
-  |> ignore
-  motion::press_feel(b, live=able, hovers=false, loc="src/sfpages/model_triple.mbt:3063:5-3063:88@stillfail") |> ignore
 }
 
 ///|

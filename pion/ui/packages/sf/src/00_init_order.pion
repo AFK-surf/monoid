@@ -7305,6 +7305,10 @@ let link_pane_out : Double = card_pad - ui::Space::S2_5.px() - corner_inset
 // origin: parts.mbt:732:1:39:39
 let choice_hit_in_panel : ui::Style = ui::style(px=room(card_pad), py=.S4)
 
+let choice_extra_panel_words : ui::Style = ui::style(w=.Full, px=room(card_pad))
+
+let choice_extra_panel_words_in : ui::Style = ui::style(w=.Full, pt=.S2, pb=.S4)
+
 // origin: tokens.mbt:783:5:37:37
 pub let card_mark_out : ui::Style = ui::style(ml=room(card_corner - small_corner - card_pad), mt=room(card_corner - small_corner - card_pad))
 

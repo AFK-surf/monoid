@@ -1206,7 +1206,7 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
 
         Some(fn(x) { sf::input_node(x, title, placeholder=sf::t("web-pages.connect.newSessionPlaceholder")) |> ignore })
       } else { Option::None }
-    }, loc="src/sfpages/connect.mbt:1360:7-1365:9@stillfail")
+    }, extra_capsule=true, loc="src/sfpages/connect.mbt:1360:7-1365:9@stillfail")
   }, fn(v, shut) {
     sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1368:7-1368:76@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t(if choice.get() == "new" { "web-pages.connect.createUse" } else { "web-pages.connect.useThis" }) }, fn() {
