@@ -147,25 +147,43 @@ export function choices(overview: J, session: J, now: number): J[] {
       ...makerFamily(m, madeBy(overview, ids)),
       runtimes: [runtime],
       efforts: { [runtime]: commonEfforts(offered.profiles, runtime, m) },
-      contexts: { [runtime]: contextSteps(overview, runtime, ids) },
+      contexts: { [runtime]: contextSteps(overview, runtime, ids, offered.profiles) },
       ...windowOf(overview, ids),
+      ...defaultsOf(overview, ids, [[runtime, offered.profiles]]),
       accounts: { [runtime]: profileLines(offered.profiles, runtime, m, current, now) },
     };
   });
 }
 
 /// The most context a chat can be kept to under a model's whole window, the most first (a station's sessions/context-cap.ts).
-const CONTEXT_STEPS = [500_000, 300_000, 200_000];
+const CONTEXT_STEPS = [500_000, 400_000, 300_000, 200_000];
 
 /// How much less context than its whole window model `m` (spelled as any of `ids`) can run with on `runtime`, the most
 /// first: the steps under its window as its station's model catalog says it (`contextCaps`), on a runtime that takes
 /// one. None from a station from before them, for a model whose window is not known, or one too short for any.
-export function contextSteps(overview: J, runtime: string, ids: Iterable<string>): number[] {
+/// Where the profiles that would run it keep chats that chose none to less (`contextDefault`), the whole window is a step
+/// of its own, first, so that a chat may still run with all of it.
+export function contextSteps(overview: J, runtime: string, ids: Iterable<string>, profiles: readonly J[] = []): number[] {
   const caps = get(overview, "contextCaps");
   if (!arr(get(caps, "runtimes")).includes(runtime)) return [];
   const least = typeof get(caps, "least") === "number" ? caps.least : 0;
   const window = contextWindow(overview, ids);
-  return window === null ? [] : CONTEXT_STEPS.filter((s) => s >= least && s < window);
+  if (window === null) return [];
+  const steps = CONTEXT_STEPS.filter((s) => s >= least && s < window);
+  return profilesContextDefault(profiles, window) === null ? steps : [window, ...steps];
+}
+
+/// The most context `profiles` (those that would run a model of whole window `window`) keep a chat that chose none to
+/// (their `contextDefault`, where under the window): that where they all say it, 0 where they differ (or some say
+/// none), null where none says one.
+export function profilesContextDefault(profiles: readonly J[], window: number | null): number | null {
+  if (window === null || profiles.length === 0) return null;
+  const said = profiles.map((p) => {
+    const d = get(p, "contextDefault");
+    return typeof d === "number" && d > 0 && d < window ? d : null;
+  });
+  if (said.every((d) => d === null)) return null;
+  return said.every((d) => d === said[0]) ? (said[0] as number) : 0;
 }
 
 /// Model `m`'s whole context window (spelled as any of `ids`), as its station's model catalog says it; null, not said.
@@ -185,6 +203,18 @@ export function contextWindow(overview: J, ids: Iterable<string>): number | null
 const windowOf = (overview: J, ids: Iterable<string>): { contextWindow?: number } => {
   const window = contextWindow(overview, ids);
   return window === null ? {} : { contextWindow: window };
+};
+
+/// What chats that chose none run with on each runtime where its profiles keep them to less (`contextDefaults`,
+/// `profilesContextDefault`): none where no runtime does.
+const defaultsOf = (overview: J, ids: Iterable<string>, byRuntime: [string, readonly J[]][]): { contextDefaults?: Record<string, number> } => {
+  const window = contextWindow(overview, ids);
+  const out: Record<string, number> = {};
+  for (const [r, profiles] of byRuntime) {
+    const d = profilesContextDefault(profiles, window);
+    if (d !== null) out[r] = d;
+  }
+  return Object.keys(out).length === 0 ? {} : { contextDefaults: out };
 };
 
 function profileEfforts(profile: J, runtime: string, m: string | null): string[] {
@@ -372,11 +402,11 @@ export function models(overview: J, now: number): J[] {
     for (const r of rts) {
       const offered = [...(profiles.get(r) ?? [])].sort(compareProfiles);
       efforts[r] = commonEfforts(offered, r, m);
-      contexts[r] = contextSteps(overview, r, spelled);
+      contexts[r] = contextSteps(overview, r, spelled, offered);
       accounts[r] = profileLines(offered, r, m, null, now);
     }
     const short = model.shortIfShorter(m);
-    return { model: m, name: model.name(m), ...(short !== null ? { shortName: short } : {}), ids: spelled, runtimes: rts, ...makerFamily(m, madeBy(overview, spelled)), efforts, contexts, ...windowOf(overview, spelled), accounts, spent: spent !== null ? spentView(spent, now) : null };
+    return { model: m, name: model.name(m), ...(short !== null ? { shortName: short } : {}), ids: spelled, runtimes: rts, ...makerFamily(m, madeBy(overview, spelled)), efforts, contexts, ...windowOf(overview, spelled), ...defaultsOf(overview, spelled, rts.map((r): [string, J[]] => [r, profiles.get(r) ?? []])), accounts, spent: spent !== null ? spentView(spent, now) : null };
   });
 }
 

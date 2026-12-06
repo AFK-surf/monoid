@@ -77,6 +77,8 @@ pub enum PlaneMessage {
   MeshRosters(Reply)
   MeshOp(String,String,Reply)
   MeshWatch(Reply)
+  LeafScopeUpdate(String,Option[String])
+  LeafAvailable(Bool)
   // The `relays` tool's change of a workspace's ways: workspace, action, url, by.
   WaysRelays(String,String,String,String,Reply)
   // Enrollment answer from `MeshDir` back to `Plane` (mesh_enroll.pion).
@@ -210,9 +212,66 @@ pub fn PlaneInbox::ask_batch(self : PlaneInbox, ws : Option[String], peers : Arr
 
 // `ask_to`, waited for on the calling thread (never an actor's).
 pub fn PlaneInbox::ask(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], allow_rig : Bool = false) -> Result[PeerAnswer,String] {
+  self.ask_reply(ws, peer, request, bytes, allow_rig=allow_rig).result
+}
+
+// `ask_to`, returning the typed `PeerReply` (`unreached` distinguishes transport/handover failures by type, never text).
+pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], allow_rig : Bool = false) -> PeerReply {
   let queue = ReplyQueue::new(1)
-  let _=self.ask_to(ws,peer,request,bytes,Reply::{queue:queue,token:0L,wake:0L},allow_rig=allow_rig)
-  match queue.recv_timeout(75000L) { Ok(Some(r)) => r.result; Ok(None) => Err("station mesh stopped"); Err(_) => Err("peer request timed out") }
+  let _ = self.ask_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L }, allow_rig=allow_rig)
+  match queue.recv_timeout(75000L) {
+    Ok(Some(r)) => r
+    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: false, stopped: false }
+    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false }
+  }
+}
+
+pub let RIG_HANDOVER_BACKOFF_MS : Array[Int] = [50, 150, 300]
+
+let RIG_RETRYABLE_METHODS : Array[String] = [
+  "rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added",
+]
+
+pub fn is_rig_retryable_method(method : String) -> Bool {
+  RIG_RETRYABLE_METHODS.contains(method)
+}
+
+// Bounded [50, 150, 300] ms handover retry for idempotent rig reads and owner-signed statements (`station/src/rigs/module.ts` `askRig`).
+// Retries strictly on typed `PeerReply.stopped == true` (connected peer closed without answering, never dial failure/timeout/busy or text matching);
+// never retries `rig.full`, `rig.join`, or `remote.start`.
+pub fn ask_rig_with_retry(
+  method : String,
+  ask_once : () -> PeerReply,
+  sleep_ms : (Int) -> Unit,
+) -> Result[PeerAnswer, String] {
+  let retryable = is_rig_retryable_method(method)
+  let mut attempt = 0
+  while true {
+    let rep = ask_once()
+    match rep.result {
+      Ok(v) => return Ok(v)
+      Err(e) => {
+        if !retryable || !rep.stopped || attempt >= RIG_HANDOVER_BACKOFF_MS.length() {
+          return Err(e)
+        }
+        sleep_ms(RIG_HANDOVER_BACKOFF_MS[attempt])
+        attempt = attempt + 1
+      }
+    }
+  }
+  Err("unreachable")
+}
+
+pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json) -> Result[PeerAnswer, String] {
+  let method = match base_codec::json_get(request, "method") { Some(Str(m)) => m; _ => "" }
+  ask_rig_with_retry(
+    method,
+    fn() -> PeerReply { self.ask_reply(ws, peer, request, None, allow_rig=true) },
+    fn(ms : Int) -> Unit {
+      let q = ReplyQueue::new(1)
+      let _ = q.recv_timeout(ms.to_int64())
+    },
+  )
 }
 
 // The workspace's stations as the control plane lists them (peer.ts `roster`): `{workspace, stations, current}`.
@@ -520,7 +579,7 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
 }
 
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
-  self.mesh_op_completed(d) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
+  self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
   self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.gate_completed(d, now, secs) ||
   self.forward_completed(d, now, secs)
 }
@@ -663,7 +722,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(ConnectorStream(ws,id,request,body,stop,reply))) => p.hub_connector_open(ws,id,decoded(request),body,stop,reply,now,secs)
       Ok(Some(MeshRosters(reply))) => reply.tell(Ok(PeerAnswer::of(p.mesh_rosters(secs),None)))
       Ok(Some(MeshOp(op,args,reply))) => p.mesh_op(op,decoded(args),reply)
-      Ok(Some(MeshWatch(reply))) => p.mesh_watch = Some(reply)
+      Ok(Some(MeshWatch(reply))) => { p.mesh_watch = Some(reply); p.leaf_set_available(true) }
+      Ok(Some(LeafScopeUpdate(ws,raw))) => p.leaf_scope_update(ws,raw,secs)
+      Ok(Some(LeafAvailable(avail))) => p.leaf_set_available(avail)
       Ok(Some(RescueTarget(ws,station,reply))) => reply.tell(match p.rescue_target(ws,station,secs) { Ok(v) => Ok(PeerAnswer::of(v,None)); Err(e) => Err(e) })
       Ok(Some(RescueDial(addr,frame,ms,reply))) => p.rescue_dial(decoded(addr),frame.to_bytes(),ms,reply,now)
       Ok(Some(WaysRelays(ws,action,url,by,reply))) => reply.tell(match p.ways_relays(ws,action,url,by,now,secs,clock_now_ms(w)) { Ok(v) => Ok(PeerAnswer::of(v,None)); Err(e) => Err(e) })

@@ -1764,3 +1764,92 @@ test "profile: new-account protection card, one-click disable, and maxConcurrent
   { let __mbt_aa_520 = t_bx.find("新号保护期已开启") is Option::None; if !(__mbt_aa_520) { panic("assertion failed at settings_wbtest.mbt:1797: expected true") } }
   { let __mbt_aa_521 = t_bx.find("并发上限") is Option::None; if !(__mbt_aa_521) { panic("assertion failed at settings_wbtest.mbt:1798: expected true") } }
 }
+
+///|
+test "a connect's automatic run: offered where its station verified decision models, its decision model and three tiers in its model's place once on" {
+  for w in [390.0, 1280.0] {
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-auto", w=w)
+    let said = fn() { mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|") }
+    let has = fn(word : String) { mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0 == word }) is Some(_) }
+    let has_in = fn(part : String) { mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0.contains(part) }) is Some(_) }
+    let faults = fn() { mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("connect.pion") || f.contains("自动选模") || f.contains("决策模型") }) }
+    // off: offered, its model as ever, no tiers, its runtime said below
+    if !has("按复杂度自动选模") { panic("offered at \{mbt_compat::double_to_string(w)}: " + said()) }
+    if !has("模型") || has("决策模型") || has("复杂任务") { panic("off: its model, no tiers at \{mbt_compat::double_to_string(w)}: " + said()) }
+    if !has_in("运行于") { panic("off: its runtime said at \{mbt_compat::double_to_string(w)}: " + said()) }
+    if faults() != [] { panic("off at \{mbt_compat::double_to_string(w)}: " + faults().join("; ")) }
+    // on: the first decision model, the three tiers' models where its model was, the note of several runtimes
+    t.click(.Switch, label="按复杂度自动选模")
+    t.run_for(ui::move_most_ms)
+    for word in ["决策模型", "Jev", "复杂任务", "一般任务", "简单任务"] {
+      if !has(word) { panic(word + " at \{mbt_compat::double_to_string(w)}: " + said()) }
+    }
+    if has("模型") { panic("its tiers in its model's place at \{mbt_compat::double_to_string(w)}: " + said()) }
+    if has_in("运行于") || !has_in("新会话按复杂度在上方三档中选择运行时和模型") { panic("on: no one runtime said at \{mbt_compat::double_to_string(w)}: " + said()) }
+    let (_, _, high_y, _, _, _) = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0 == "复杂任务" }))
+    let (_, _, low_y, _, _, _) = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0 == "简单任务" }))
+    if !(high_y < low_y) { panic("complex above simple at \{mbt_compat::double_to_string(w)}") }
+    if faults() != [] { panic("on at \{mbt_compat::double_to_string(w)}: " + faults().join("; ")) }
+    // off again: as before
+    t.click(.Switch, label="按复杂度自动选模")
+    t.run_for(ui::move_most_ms)
+    if has("决策模型") || !has("模型") { panic("off again at \{mbt_compat::double_to_string(w)}: " + said()) }
+  }
+  // a station that verified none, or one from before: nothing offered
+  let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect", w=1280.0)
+  if t.find("按复杂度自动选模") is Some(_) { panic("not offered without decision models") }
+}
+
+test "a Comma connect's Workers on its automatic run: following the Router's, said so, or on one of their own, its tiers shown" {
+  for w in [390.0, 1280.0] {
+    // the Router on its automatic run, the Workers with none of their own: they follow it, each by its own first message
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma-auto", w=w)
+    let said = fn() { mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|") }
+    let count = fn(word : String) { mbt_compat::arr_filter(t.words(), fn(x) { x.0 == word }).length() }
+    let has_in = fn(part : String) { mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0.contains(part) }) is Some(_) }
+    let faults = fn() { mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("connect.pion") || f.contains("自动选模") || f.contains("决策模型") || f.contains("Worker") }) }
+    if count("按复杂度自动选模") != 1 || count("Worker 按复杂度自动选模") != 1 { panic("both switches at \{mbt_compat::double_to_string(w)}: " + said()) }
+    if count("决策模型") != 1 || count("复杂任务") != 1 { panic("the Router's tiers alone at \{mbt_compat::double_to_string(w)}: " + said()) }
+    if !has_in("跟随 Router 自动选模") || !has_in("每个 Worker 按自己的第一条消息判断") { panic("the Workers follow it, said so at \{mbt_compat::double_to_string(w)}: " + said()) }
+    if faults() != [] { panic("following at \{mbt_compat::double_to_string(w)}: " + faults().join("; ")) }
+    // the Workers on one of their own: theirs shown beside the Router's, no following said
+    let t2 = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma-auto-worker", w=w)
+    let said2 = fn() { mbt_compat::arr_map(t2.words(), fn(x) { x.0 }).join("|") }
+    let count2 = fn(word : String) { mbt_compat::arr_filter(t2.words(), fn(x) { x.0 == word }).length() }
+    if count2("决策模型") != 2 || count2("复杂任务") != 2 || count2("简单任务") != 2 { panic("both runs' tiers at \{mbt_compat::double_to_string(w)}: " + said2()) }
+    if count2("Qwen3.6 Flash") != 1 || count2("Jev") != 1 { panic("each its own decision model at \{mbt_compat::double_to_string(w)}: " + said2()) }
+    if mbt_compat::arr_iter(t2.words()).find_first(fn(x) { x.0.contains("跟随 Router") }) is Some(_) { panic("no following said at \{mbt_compat::double_to_string(w)}: " + said2()) }
+    let faults2 = mbt_compat::arr_filter(t2.audit(), fn(f) { f.contains("connect.pion") || f.contains("决策模型") || f.contains("Worker") })
+    if faults2 != [] { panic("own at \{mbt_compat::double_to_string(w)}: " + faults2.join("; ")) }
+  }
+}
+
+///|
+test "a connect's new conversations shown, hidden or decided: 自动 only where its station verified a decision model, a Comma connect's said of its Workers" {
+  for w in [390.0, 1280.0] {
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-visibility", w=w)
+    let said = fn() { mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|") }
+    let has = fn(word : String) { mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0 == word }) is Some(_) }
+    let has_in = fn(part : String) { mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0.contains(part) }) is Some(_) }
+    let faults = fn() { mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("connect.pion") || f.contains("新对话在列表中") }) }
+    if !has("新对话在列表中") || !has("隐藏") || !has_in("在「已隐藏」里可以找到") { panic("hidden said at \{mbt_compat::double_to_string(w)}: " + said()) }
+    if faults() != [] { panic("hidden at \{mbt_compat::double_to_string(w)}: " + faults().join("; ")) }
+    // its menu: 显示 and 隐藏, no 自动 without a decision model
+    t.click(.Link, label="新对话在列表中")
+    t.run_for(ui::move_most_ms)
+    if !mbt_compat::arr_iter(t.words()).any(fn(x) { x.0 == "显示" }) || has("自动") { panic("menu without auto at \{mbt_compat::double_to_string(w)}: " + said()) }
+    t.click(.MenuItemRadio, label="显示")
+    t.run_for(ui::move_most_ms)
+    if !has_in("新对话出现在对话列表中") { panic("shown at \{mbt_compat::double_to_string(w)}: " + said()) }
+    // a station with decision models: 自动 offered and said
+    let a = settings_tester("connect:ws1/st1#k1", mode="settings-connect-visibility-auto", w=w)
+    let a_has_in = fn(part : String) { mbt_compat::arr_iter(a.words()).find_first(fn(x) { x.0.contains(part) }) is Some(_) }
+    if !a_has_in("判断是否需要显示在列表中") { panic("auto said at \{mbt_compat::double_to_string(w)}") }
+    // a Comma connect: its Workers alone
+    let c = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma-visibility", w=w)
+    if !(mbt_compat::arr_iter(c.words()).find_first(fn(x) { x.0.contains("仅作用于 Worker") }) is Some(_)) { panic("Workers alone at \{mbt_compat::double_to_string(w)}") }
+    // a station from before says none: no such row, as it would take the setting and do nothing
+    let old = settings_tester("connect:ws1/st1#k1", mode="settings-connect", w=w)
+    if mbt_compat::arr_iter(old.words()).find_first(fn(x) { x.0 == "新对话在列表中" }) is Some(_) { panic("a station from before offers it at \{mbt_compat::double_to_string(w)}") }
+  }
+}

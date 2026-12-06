@@ -4,13 +4,22 @@
   "files": [
     {
       "ts_file": "station/test/linux-mic.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/linux_mic_demand_test.pion",
+          "test": "PulseAudio JSON and text count only other uncorked recorders of this microphone"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/linux_mic_demand_test.pion",
+          "test": "PulseAudio cleanup accepts only the exact station module names"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "pactl JSON/text demand parsing, virtual sink/source lifecycle, 100ms pipe backpressure drop, and live virtual mic demand"
+        "virtual sink/source lifecycle, 100ms pipe backpressure drop, and live virtual mic demand"
       ],
-      "notes": "Linux virtual microphone (PulseAudio/PipeWire pactl) is not yet ported to Pion host_devices."
+      "notes": "PulseAudio JSON/text recorder selection and exact station module cleanup are verified in host_connects/src/linux_mic_demand_test.pion; live virtual sink/source lifecycle remains."
     },
     {
       "ts_file": "station/test/linux-portal.test.ts",
@@ -86,23 +95,47 @@
     },
     {
       "ts_file": "station/test/log-export.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
+          "test": "blackbox HTTP: log-export diagnostics settings (PUT /diagnostics/settings)"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "log redaction (home/email/key/quoted text), workspace id-only export, manager toggle, batching/retry/drop counters, INFO-before-WARN eviction, and traceId propagation"
+        "log redaction (home/email/key/quoted text), workspace id-only export, batching/retry/drop counters, INFO-before-WARN eviction, and traceId propagation"
       ],
-      "notes": "Telemetry log export pipeline is not yet unit-tested in Pion host_upkeep/station_ops."
+      "notes": "Live PUT /diagnostics/settings manager toggle, validation, and config.json telemetry persistence verified on real stillfail-station-pion binary; OTLP batching/redaction remains."
     },
     {
       "ts_file": "station/test/log-rotate.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "in-place O_APPEND log truncation preserving inode without sparse hole, .1 tail retention/replacement, and missing-file no-op"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_jobs/src/log_rotate_parity_test.pion",
+          "test": "parity(log-rotate): held log is truncated in place preserving inode, keeping tail in .1, and skipping within cap"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/log_rotate_parity_test.pion",
+          "test": "parity(log-rotate): cut keeps all content when keep > size and replaces previous .1"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/log_rotate_parity_test.pion",
+          "test": "parity(log-rotate): missing log file is a no-op returning Ok(false)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/log_rotate_real_fs_parity_test.pion",
+          "test": "parity(log-rotate): real sys_fs rotate_in_place preserves OS inode, truncates to 0, keeps .1 tail, and writes after without hole"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+          "test": "rotate_in_place streams in chunks across 2 passes capturing concurrent append and preserving inode"
+        }
       ],
-      "notes": "In-place log rotation helper has no direct Pion unit test yet."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "All 3 cases of log-rotate.test.ts verified against station_jobs::rotate_in_place on both MemFs and real OS filesystem via sys_fs() -> sts_truncate_in_place (preserving OS inode, truncating to 0 without sparse hole, .1 tail retention/replacement, keep > size full retention, missing-file no-op, and 2-pass concurrent append streaming)."
     },
     {
       "ts_file": "station/test/logins.test.ts",
@@ -239,38 +272,87 @@
     },
     {
       "ts_file": "station/test/many-threads-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "10x thread count invariance across release/turn/state/need/refused/cleared/resumeLost/longChat/undecided/facts/autoArchive and store.recentSessionThreads ordering/cap"
-      ],
-      "notes": "Requires StatementSync row/call counting harness and recentSessionThreads port in station_store."
-    },
-    {
-      "ts_file": "station/test/marks.test.ts",
       "status": "partial",
       "pion_tests": [
         {
-          "file": "pion/station-host/host_sessions/src/media_marks_parity_test.pion",
-          "test": "parity(marks): read positions are monotonic, personal hidden/muted/kept marks do not archive chat, and pins toggle"
+          "file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion",
+          "test": "parity(many-threads-bounded): threads_told_of stays O(1) across 10x threads and preserves home-first + newest-joined ordering"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "HTTP route validation for PUT /threads/:id/{read,title,closed-card}, POST /sessions/:key/title 80-char truncation, widget-state 16KB limit, and optionId-first close-card authorization"
+        "10x thread count invariance across full Hub release/turn/state/need/refused/undecided/facts/autoArchive multi-step flows"
       ],
-      "notes": "Core station_store mark mutations and personal_thread_mark read-only gate verified; full HTTP route & card-choice callback assertions remain."
+      "notes": "Core threads_told_of / told_addresses O(1) SQL call/row invariance across 10x threads (via Db::set_query_observer) and home-first/newest-joined ordering verified on real SQLite."
+    },
+    {
+      "ts_file": "station/test/marks.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/media_marks_parity_test.pion",
+          "test": "parity(marks): read positions are monotonic, personal hidden/muted/kept marks do not archive chat, and pins toggle"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
+          "test": "blackbox HTTP: marks (read, title, keep, hidden, muted, dismissed, closed-card, session pin/title/widget-state)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/member_preview_test.pion",
+          "test": "match_close_card_option: optionId wins over label, wrong id fails, legacy card uses label"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-marks-drafts.test.ts",
+          "test": "blackbox HTTP: marks close-card optionId-first, legacy fallback, and mcpServer manager RBAC"
+        }
+      ],
+      "bugs_fixed": [
+        "host_sessions/src/member_marks.pion: PUT /threads/:id/{hidden,muted} HTTP response now returns {hidden}/{muted} matching Node without extra thread key",
+        "Implemented optionId-first close-card matching (match_close_card_option) in host_sessions/src/cards.pion so translated labels close by optionId keeping the card's own label and wrong optionIds fail 409"
+      ],
+      "missing_assertions": [],
+      "notes": "Verified all chat/session marks and optionId-first close-card matching + mcpServer RBAC on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/mcp.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "MCP stdio/HTTP tool dispatch, bearer auth, tool budget, SPEAKS gating, and session-scoped tool visibility"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_tools/src/station_tools_test.pion",
+          "test": "mcp: auth, HTTP method, parse error, notifications, initialize, ping, tools/list, tools/call, heard"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/station_tools_test.pion",
+          "test": "speaks: unbound outward guard refuses OUTWARD and dynamic outward tools while keeping tools listed"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/station_tools_test.pion",
+          "test": "registry: fitted budget, PRIORITY ordering, HIDDEN omission, and station_tool introspection/dispatch"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/station_tools_test.pion",
+          "test": "registry: Claude loaded/ended _meta, listing_for, and typed_args coercion"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/station_tools_test.pion",
+          "test": "registry: budget accounts for loaded _meta marks"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/station_tools_test.pion",
+          "test": "a tool refused through station_tool says its parameters with the refusal; called directly, it does not"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/station_tools_test.pion",
+          "test": "host isolation: an isolated session is declared none of host_chat_tools and cannot call them; others keep them"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/mcp_negatives_parity_test.pion",
+          "test": "parity(mcp): ends_turn negative branches, listing_for agy, and station_tool refusal preserving image items"
+        }
       ],
-      "notes": "Requires full AgentsDoor MCP HTTP/tool-call integration harness."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "All 15 test cases of mcp.test.ts (bearer auth, JSON-RPC lifecycle, OUTWARD guard, typed_args coercion, AGY_TOOL_BUDGET + PRIORITY + HIDDEN + station_tool introspection/refusal parameters with image preservation, Claude loaded/ended _meta positive & negative branches + listing_for including agy, budget with _meta marks, heard count, and host isolation) are verified in station_tools_test.pion and mcp_negatives_parity_test.pion."
     },
     {
       "ts_file": "station/test/media-size.test.ts",
@@ -319,13 +401,18 @@
     },
     {
       "ts_file": "station/test/messages-page-legacy-edits.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
+          "test": "parity(messages-page-legacy-edits): 80/800 pending, short readable, 64-bit key, numeric order, 64 vs 65 dirty, and snapshot"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "messagesBefore with dropped entries_edits/entries_target: 503 legacy edit lookup pending, 64 vs 65 dirty keys, 64-bit edit key, single-snapshot concurrent writer, and Readers handover cancellation"
+        "Readers pool handover cancellation sharing edit preparation across concurrent readers"
       ],
-      "notes": "Requires legacy_edits_build + multi-connection snapshot proxy and Readers handover orchestration."
+      "notes": "80/800 503 pending + edits_step/edits_maintenance convergence, short page readable with scanned=0, 64-bit edit key, numeric order, 64 vs 65 dirty keys, and dual-connection read_snapshot_err isolation verified on real SQLite."
     },
     {
       "ts_file": "station/test/messages-page-legacy-letters.test.ts",
@@ -344,35 +431,56 @@
     },
     {
       "ts_file": "station/test/messages-page-legacy-said.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
+          "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "changed-away old message tail 65-row probe UDF count, 64 vs 65 changed keys, dual legacy_edits+legacy_said boundary, single-snapshot proxy, and Readers handover cancellation"
+        "dual-connection changed-key snapshot proxy and Readers pool handover cancellation"
       ],
-      "notes": "Requires legacy_said_build + multi-connection snapshot proxy and Readers handover orchestration."
+      "notes": "80/800 65-row bounded tail probe (via Db::set_query_observer), 64 vs 65 changed keys, recent page readable + limit=0, 64-bit entry key, and dual legacy_edits+legacy_said boundary verified on real SQLite."
     },
     {
       "ts_file": "station/test/messages-page-unprepared-said.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
+          "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "EXPLAIN QUERY PLAN on LEGACY_SAID_PAGE_STATE, 65-row unprepared tail UDF probe, 64 vs 65 boundary, initial-scan write reconciliation, and Readers handover cancellation"
+        "dual-connection unprepared-probe snapshot proxy and Readers pool handover cancellation"
       ],
-      "notes": "Requires legacy_said_build unprepared state + multi-connection snapshot proxy and Readers handover orchestration."
+      "notes": "EXPLAIN QUERY PLAN PK seek on legacy_said_dirty, 80/800 65-row bounded tail probe, 64 vs 65 boundary, short/recent readable, 64-bit key, dual legacy_edits+unprepared said, and initial-scan write reconciliation verified on real SQLite."
     },
     {
       "ts_file": "station/test/model-catalog.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/model_catalog_parity_test.pion",
+          "test": "parity(model-catalog): learn_catalog prices, facts, tiered Antigravity fallback, and price_table"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_catalog_parity_test.pion",
+          "test": "parity(model-catalog): usage_page dynamically reprices calls when ReaderState catalog updates"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
+          "test": "model_catalog: read_saved_catalog_etag restores persisted ETag from model-catalog.json"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "ETag persistence across station restart (station/test/model-catalog.test.ts:73)",
-        "Background worker price refresh updates (station/test/model-catalog.test.ts:158)",
-        "Historical usage repricing on catalog update (station/test/model-catalog.test.ts:204)"
+        "seesImages catalog check, facts('broken')=={}, facts('glm-5.3').context, modelMakers overview projection, HTTP If-None-Match 304/502 refresh loop, new-model notification callback, and historical session_usage repricing on startup"
       ],
-      "notes": "Requires readops_local::models + accounts catalog integration test."
+      "notes": "learn_catalog pricing/facts/price_table, tiered Antigravity fallback, exact entry precedence, persisted ETag restore, and live usage_page repricing verified on readops_local and readops_usage."
     },
     {
       "ts_file": "station/test/model-choice.test.ts",
@@ -391,23 +499,41 @@
     },
     {
       "ts_file": "station/test/model-servers.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
+          "test": "model_servers: discovers Ollama, llama.cpp, LM Studio, and Portato with platform and greeting checks"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
+          "test": "model_servers: strict timeout bounds probe against stalled loopback socket"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/served_profile_test.pion",
+          "test": "served source: a Portato profile keeps no address or key, runs Claude Code alone, and no session is put on it here"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Portato served model-server discovery, endpoint probing, runtime compatibility, share refusal, and profile health checks"
+        "full 1427-line Portato/model-server mock HTTP endpoint lifecycle, share refusal E2E, and profile health checks"
       ],
-      "notes": "Large 1428-line Portato/model-server suite; requires mock HTTP server and accounts/share harness."
+      "notes": "Ollama/llama.cpp/LM Studio/Portato platform discovery, stalled loopback timeout, apiProviders overview projection, and Portato served-source profile compatibility verified in model_servers_test.pion and served_profile_test.pion."
     },
     {
       "ts_file": "station/test/multi-account.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_drivers/src/multi_account_parity_test.pion",
+          "test": "parity(multi-account): pick_profile subset selection rotates on cap/spent, pins single profile, and selects healthy full-pool account"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "multi-account profile selection, quota-exhausted failover across accounts of same runtime, and per-account concurrency"
+        "Hub newSession/configure profile subset persistence, connect.bind.profiles session creation, non-leaking spend/goesOnWith enforcement, and cross-runtime model fallback"
       ],
-      "notes": "Requires multi-profile Hub/actor fake-agent harness."
+      "notes": "pick_profile subset input selection (cap-aware rotation, spent failover, single-profile pin, full-pool healthy selection) and AccountCooldowns verified on station_drivers::pick_profile."
     }
   ]
 }

@@ -1641,3 +1641,38 @@ test "sessions_jobs_live: small slot is held while a small task runs briefly, fr
   assert(p2 == 1)
   assert(w2 == "")
 }
+
+test "sessions_jobs_live: memorySeen enforces MemoryGate hysteresis before admitting ordinary tasks" {
+  let n = FakeNode::new()
+  let jstate = JobsState::new()
+  let jctx = JobsCtx::new(n.host, n.gen, jstate, n.dispatch())
+
+  n.gen.counters.now = 1000.0
+  jctx.handle_call(1.0, "memorySeen", [sessions_core::jstr("critical")])
+  n.pump()
+  assert(jstate.pressure == Some("critical"))
+
+  // Single normal reading relaxes critical -> high (small tasks unblocked, ordinary tasks still wait).
+  n.gen.counters.now = 6000.0
+  jctx.handle_call(2.0, "memorySeen", [sessions_core::jstr("normal")])
+  n.pump()
+  assert(jstate.pressure == Some("high"))
+
+  // Unread pressure (null) while pressed does NOT clear to None.
+  n.gen.counters.now = 11000.0
+  jctx.handle_call(3.0, "memorySeen", [base_codec::json_null()])
+  n.pump()
+  assert(jstate.pressure == Some("high"))
+
+  // First normal after unread still holds high.
+  n.gen.counters.now = 12000.0
+  jctx.handle_call(4.0, "memorySeen", [sessions_core::jstr("normal")])
+  n.pump()
+  assert(jstate.pressure == Some("high"))
+
+  // Second spaced normal past MEMORY_EASED_MS clears to normal.
+  n.gen.counters.now = 17000.0
+  jctx.handle_call(5.0, "memorySeen", [sessions_core::jstr("normal")])
+  n.pump()
+  assert(jstate.pressure == Some("normal"))
+}

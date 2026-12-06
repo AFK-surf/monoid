@@ -181,9 +181,9 @@ fn use_page(db : sql_db::Db, rows : Array[(String, String)], vault : String, own
   reply(200, "{\"uses\":" + js_json::stringify(js_json::JValue::Arr(uses)) + "}")
 }
 
-struct Prepare {
+struct PrepareDone {
   ws : String
-  done : Channel[Bool]
+  retryable : Bool
 }
 pub struct Read {
   query : UsesQuery
@@ -191,7 +191,15 @@ pub struct Read {
   result : ReplyTo
 }
 
-fn read_page(db : sql_db::Db, writer : Channel[Prepare], job : Read, stop : host_runtime::CancelToken) -> VaultReply {
+enum TryReadOutcome {
+  Ready(VaultReply)
+  NeedsBackfill
+}
+
+fn try_read_page_now(db : sql_db::Db, job : Read, stop : host_runtime::CancelToken) -> TryReadOutcome {
+  if host_runtime::cancelled(stop) || host_runtime::cancelled(job.cancel) {
+    return TryReadOutcome::Ready(reply(499, "vault read cancelled"))
+  }
   let ask = job.query
   let owner = jscase::lower(ask.email)
   let q = builders_vault::UseRead::{
@@ -199,17 +207,9 @@ fn read_page(db : sql_db::Db, writer : Channel[Prepare], job : Read, stop : host
     owner: if ask.vault == "plain" { Some(js_json::utf16_units(owner)) } else { None },
     limit: base_codec::json_int(ask.limit)
   }
-  while !host_runtime::cancelled(stop) && !host_runtime::cancelled(job.cancel) {
-    match builders_vault::try_read_uses_with_status(db, q) {
-      Ok(Some(rows)) => return use_page(db, rows, ask.vault, owner)
-      Err(_) => return reply(500, "cannot read vault use history")
-      Ok(None) => {
-        let done : Channel[Bool] = Channel::new(1)
-        if !writer.send(Prepare::{ ws: ask.workspace, done: done }) || done.recv() != Some(true) {
-          return reply(500, "cannot prepare vault use history")
-        }
-      }
-    }
+  match builders_vault::try_read_uses_with_status(db, q) {
+    Ok(Some(rows)) => TryReadOutcome::Ready(use_page(db, rows, ask.vault, owner))
+    Err(_) => TryReadOutcome::Ready(reply(500, "cannot read vault use history"))
+    Ok(None) => TryReadOutcome::NeedsBackfill
   }
-  reply(499, "vault read cancelled")
 }

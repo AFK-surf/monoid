@@ -770,8 +770,15 @@ fn ov_disabled(v : base_codec::Json) -> Bool {
   off("enabled") || off("serves")
 }
 
-/// `poolSpecs`: each pool's accounts and their slots, with their hours (`h`).
-pub fn ov_pool_specs(items0 : Array[base_codec::Json], now : Double, h : (base_codec::Json) -> OvHours) -> Array[OvSpec] {
+/// A pool's accounts and the slots they make once their hours are needed.
+struct OvPoolRows {
+  title : String
+  items : Array[base_codec::Json]
+  slots : ((base_codec::Json) -> OvHours) -> Array[OvSlot]
+}
+
+/// `poolSpecs`: select accounts without reading their stations' hours.
+fn ov_pool_rows(items0 : Array[base_codec::Json], now : Double) -> Array[OvPoolRows] {
   let active : Array[base_codec::Json] = []
   for i0 in items0 {
     let i = ov_pooled_item(i0)
@@ -793,67 +800,72 @@ pub fn ov_pool_specs(items0 : Array[base_codec::Json], now : Double, h : (base_c
       active.push(i)
     }
   }
-  let specs : Array[OvSpec] = []
-  let push = fn(title : String, slots : Array[OvSlot]) -> Unit {
-    if slots.length() > 0 {
-      specs.push(OvSpec::{ title, slots })
-    }
-  }
+  let pools : Array[OvPoolRows] = []
   let own = fn(group : String, title : String, weight : Option[Double]) -> Unit {
-    let slots : Array[OvSlot] = []
+    let items : Array[base_codec::Json] = []
     for i in active {
-      if ov_str(i, "group") == group {
-        let ws = ov_windows_of(i)
-        slots.push(ov_slot(i, h(i), now, "", ov_find(ws, "", true), ov_find(ws, "", false), weight, 0.0, None))
-      }
+      if ov_str(i, "group") == group { items.push(i) }
     }
-    push(title, slots)
+    if items.length() == 0 { return }
+    let slots = fn(h : (base_codec::Json) -> OvHours) -> Array[OvSlot] {
+      let out : Array[OvSlot] = []
+      for i in items {
+        let ws = ov_windows_of(i)
+        out.push(ov_slot(i, h(i), now, "", ov_find(ws, "", true), ov_find(ws, "", false), weight, 0.0, None))
+      }
+      out
+    }
+    pools.push(OvPoolRows::{ title, items, slots })
   }
   own("claude", "Claude", None)
-  // Fable: a model's own week, on accounts whose week of their own must have room too.
-  let fable : Array[OvSlot] = []
+  let fable : Array[base_codec::Json] = []
   for i in active {
-    let ws = ov_windows_of(i)
-    let mut mine : Option[OvWin] = None
-    for w in ws {
-      if w.sco == "Fable" {
-        mine = Some(w)
-        break
-      }
+    if ov_fable_window(ov_windows_of(i)).is_some() || (ov_str(i, "group") == "claude" && ov_needs_fix(i)) {
+      fable.push(i)
     }
-    if mine.is_none() && !(ov_str(i, "group") == "claude" && ov_needs_fix(i)) {
-      continue
-    }
-    let week = ov_find(ws, "", true)
-    let short = ov_find(ws, "", false)
-    let locked = match week {
-      Some(wk) => if !ov_gated_together(mine, week) && wk.used >= 100.0 {
-        let at = match wk.resets_at { Some(a) => a; None => now }
-        ov_max(0.0, (at - now) / OV_HOUR_MS)
-      } else {
-        0.0
-      }
-      None => 0.0
-    }
-    fable.push(ov_slot(i, h(i), now, "Fable", mine, short, None, locked, week))
   }
-  push("Fable", fable)
+  if fable.length() > 0 {
+    pools.push(OvPoolRows::{ title: "Fable", items: fable, slots: fn(h : (base_codec::Json) -> OvHours) -> Array[OvSlot] {
+      let out : Array[OvSlot] = []
+      for i in fable {
+        let ws = ov_windows_of(i)
+        let mine = ov_fable_window(ws)
+        let week = ov_find(ws, "", true)
+        let short = ov_find(ws, "", false)
+        let locked = match week {
+          Some(wk) if !ov_gated_together(mine, week) && wk.used >= 100.0 =>
+          ov_max(0.0, (wk.resets_at.unwrap_or(now) - now) / OV_HOUR_MS)
+          _ => 0.0
+        }
+        out.push(ov_slot(i, h(i), now, "Fable", mine, short, None, locked, week))
+      }
+      out
+    } })
+  }
   own("chatgpt", "Codex", None)
-  let gemini : Array[OvSlot] = []
+  let gemini : Array[base_codec::Json] = []
   for i in active {
     if ov_str(i, "group") != "agy" || ov_str(cj_at(cj_at(i, "profile"), "access"), "kind") == "service" {
       continue
     }
     let ws = ov_windows_of(i)
-    let long = ov_find(ws, "gemini", true)
-    let short = ov_find(ws, "gemini", false)
-    // (an allowance read that has no Gemini window: an account of none, not one to wait for)
-    if long.is_none() && short.is_none() && ov_str(cj_at(cj_at(i, "profile"), "quota"), "state") == "ok" && !ov_needs_fix(i) {
+    // An allowance read with no Gemini window does not belong to the Gemini pool.
+    if ov_find(ws, "gemini", true).is_none() && ov_find(ws, "gemini", false).is_none() &&
+    ov_str(cj_at(cj_at(i, "profile"), "quota"), "state") == "ok" && !ov_needs_fix(i) {
       continue
     }
-    gemini.push(ov_slot(i, h(i), now, "gemini", long, short, None, 0.0, None))
+    gemini.push(i)
   }
-  push("Gemini", gemini)
+  if gemini.length() > 0 {
+    pools.push(OvPoolRows::{ title: "Gemini", items: gemini, slots: fn(h : (base_codec::Json) -> OvHours) -> Array[OvSlot] {
+      let out : Array[OvSlot] = []
+      for i in gemini {
+        let ws = ov_windows_of(i)
+        out.push(ov_slot(i, h(i), now, "gemini", ov_find(ws, "gemini", true), ov_find(ws, "gemini", false), None, 0.0, None))
+      }
+      out
+    } })
+  }
   own("grok", "SuperGrok", Some(1.0))
   own("kimi", "Kimi Code", Some(1.0))
   own("opencode", "OpenCode Go", Some(1.0))
@@ -861,12 +873,35 @@ pub fn ov_pool_specs(items0 : Array[base_codec::Json], now : Double, h : (base_c
   own("devin", "Devin", Some(1.0))
   own("copilot", "GitHub Copilot", Some(1.0))
   own("kiro", "Kiro", Some(1.0))
-  specs
+  pools
 }
 
-/// `hoursOf` of an account as `profilesOverview`'s `h` makes them (the same of the same account whenever asked).
-pub fn ov_hours_by(pace : (String) -> base_codec::Json) -> (base_codec::Json) -> OvHours {
-  fn(i : base_codec::Json) -> OvHours { ov_hours_of(i, pace) }
+fn ov_fable_window(ws : Array[OvWin]) -> Option[OvWin] {
+  for w in ws {
+    if w.sco == "Fable" { return Some(w) }
+  }
+  None
+}
+
+/// `hoursOf` as `profilesOverview` reads it, once of each account per pass.
+fn ov_hours_by(pace : (String) -> base_codec::Json) -> (base_codec::Json) -> OvHours {
+  let held : Map[String, OvHours] = Map::new()
+  fn(i : base_codec::Json) -> OvHours {
+    let members : Array[base_codec::Json] = []
+    for member in cj_arr(i, "members") {
+      members.push(base_codec::json_str(ov_str(member, "station")))
+      members.push(base_codec::json_str(ov_str(member, "profileId")))
+    }
+    let key = base_codec::json_stringify(base_codec::json_arr(members))
+    match held.get(key) {
+      Some(hours) => hours
+      None => {
+        let hours = ov_hours_of(i, pace)
+        held.set(key, hours)
+        hours
+      }
+    }
+  }
 }
 
 // ── how fast their models wrote ──

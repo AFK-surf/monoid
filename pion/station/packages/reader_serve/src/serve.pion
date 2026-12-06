@@ -2260,6 +2260,19 @@ fn ServeRunner::mark(
           "DELETE FROM " + table + " WHERE viewer = ? AND thread = ?"
         }
         match tx.run(sql, [as_kept, thread]) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        if what != "hidden" {
+          return Ok(())
+        }
+        // (a chat its connect hid by default kept shown for this viewer alone, or no longer: store.ts setChatHidden)
+        let shown = if on {
+          "DELETE FROM shown_chats WHERE viewer = ?1 AND thread = ?2"
+        } else {
+          "INSERT OR IGNORE INTO shown_chats (viewer, thread) SELECT ?1, id FROM threads WHERE id = ?2 AND default_hidden = 1"
+        }
+        match tx.run(shown, [as_kept, thread]) {
           Ok(_) => Ok(())
           Err(e) => Err(e.message)
         }

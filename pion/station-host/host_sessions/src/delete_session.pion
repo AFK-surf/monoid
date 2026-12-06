@@ -154,33 +154,36 @@ fn collect_session_sources(db : sql_db::Db, key : String, default_runtime : Stri
   out
 }
 
-fn profile_homes_in_data(w : World, data : String, real_data : String) -> Array[String] {
+fn profile_homes_in_data(real_data : String) -> Array[String] {
   let out : Array[String] = []
   let homes = real_data + "/homes"
-  if fs_exists(w, homes) {
-    for name in fs_list_dir(w, homes) {
-      if name.starts_with(".") { continue }
-      let hp = homes + "/" + name
-      match station_sys::realpath(hp) {
-        Some(rh) if del_within(rh, real_data) => out.push(rh)
-        _ => ()
+  match station_sys::read_dir(homes) {
+    Some(names) => {
+      for name in names {
+        if name.starts_with(".") { continue }
+        let hp = homes + "/" + name
+        match station_sys::realpath(hp) {
+          Some(rh) if del_within(rh, real_data) => out.push(rh)
+          _ => ()
+        }
       }
     }
+    None => ()
   }
   out
 }
 
-fn claude_project_dirs(w : World, real_data : String, places : Array[String]) -> Array[String] {
+fn claude_project_dirs(real_data : String, places : Array[String]) -> Array[String] {
   let dirs : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   let add_dir = fn(d : String) -> Unit {
-    if !seen.contains(d) && fs_exists(w, d) {
+    if !seen.contains(d) && station_sys::lstat_raw(d).is_some() {
       seen.set(d, true)
       dirs.push(d)
     }
   }
   let roots : Array[String] = [real_data + "/transcripts/claude"]
-  for h in profile_homes_in_data(w, real_data, real_data) {
+  for h in profile_homes_in_data(real_data) {
     roots.push(h + "/projects")
   }
   for place in places {
@@ -218,46 +221,69 @@ fn remove_if_inside_data(w : World, path : String, real_data : String, is_dir : 
   }
 }
 
+fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> Result[Array[String], String] {
+  let row = match db.first("SELECT runtime, profile, workspace, cwd FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok([])
+    Err(e) => return Err(e.message)
+  }
+  let real_data = station_sys::realpath(data).unwrap_or(data)
+  let rt = text_column(row, "runtime")
+  let prof = text_column(row, "profile")
+  let ws = text_column(row, "workspace")
+  let cwd = text_column(row, "cwd")
+  let places : Array[String] = []
+  if ws != "" { places.push(ws) }
+  if cwd != "" && cwd != ws { places.push(cwd) }
+  let sources = collect_session_sources(db, key, rt, prof)
+  // Align with Node cold.ts `historyFilesSoon`: if any runtime session source is shared
+  // with another shown or running session, leave all transcripts of this session hot.
+  for src in sources {
+    let (srt, sid, _) = src
+    match station_store::transcript_in_use(db, srt, sid, key) {
+      Ok(true) => return Ok([])
+      Ok(false) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  let out : Array[String] = []
+  for src in sources {
+    let (srt, sid, _) = src
+    if srt == "claude" {
+      for proj_dir in claude_project_dirs(real_data, places) {
+        let plain = proj_dir + "/" + sid + ".jsonl"
+        if station_sys::lstat_raw(plain).is_some() && station_sys::lstat_raw(plain + ".zst").is_none() {
+          match station_sys::realpath(plain) {
+            Some(rp) if del_within(rp, real_data) => out.push(rp)
+            _ => ()
+          }
+        }
+      }
+    }
+  }
+  Ok(out)
+}
+
 pub fn pack_session_history(w : World, data : String, key : String) -> Result[Unit, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db") {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let res = fn() -> Result[Unit, String] {
-    let row = match db.first("SELECT runtime, profile, workspace, cwd FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
-      Ok(Some(r)) => r
-      Ok(None) => return Ok(())
-      Err(e) => return Err(e.message)
-    }
-    let real_data = station_sys::realpath(data).unwrap_or(data)
-    let rt = text_column(row, "runtime")
-    let prof = text_column(row, "profile")
-    let ws = text_column(row, "workspace")
-    let cwd = text_column(row, "cwd")
-    let places : Array[String] = []
-    if ws != "" { places.push(ws) }
-    if cwd != "" && cwd != ws { places.push(cwd) }
-    let sources = collect_session_sources(db, key, rt, prof)
-    for src in sources {
-      let (srt, sid, _) = src
-      if srt == "claude" {
-        for proj_dir in claude_project_dirs(w, real_data, places) {
-          let plain = proj_dir + "/" + sid + ".jsonl"
-          if fs_exists(w, plain) && !fs_exists(w, plain + ".zst") {
-            match station_sys::realpath(plain) {
-              Some(rp) if del_within(rp, real_data) => {
-                // (a transcript left unpacked keeps its chat from being marked cold, to be packed the next round, as
-                // Node's packHistory leaves it: never marked cold over a zstd that failed or is not there)
-                if !del_run_cmd(w, ["zstd", "-q", "-f", "--rm", "--", rp]) { return Err("transcript not packed: " + rp) }
-              }
-              _ => ()
-            }
-          }
+  let res = match pack_session_history_paths(db, data, key) {
+    Err(e) => Err(e)
+    Ok(paths) => {
+      let mut err : Option[String] = None
+      for rp in paths {
+        // (a transcript left unpacked keeps its chat from being marked cold, to be packed the next round, as
+        // Node's packHistory leaves it: never marked cold over a zstd that failed or is not there)
+        if !del_run_cmd(w, ["zstd", "-q", "-f", "--rm", "--", rp]) {
+          err = Some("transcript not packed: " + rp)
+          break
         }
       }
+      match err { Some(e) => Err(e); None => Ok(()) }
     }
-    Ok(())
-  }()
+  }
   db.close()
   res
 }
@@ -335,7 +361,7 @@ fn delete_session_locked(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
   let sources = collect_session_sources(db, key, rt, prof)
   let exclusive_files : Array[String] = []
   let exclusive_dirs : Array[String] = []
-  let proj_dirs = claude_project_dirs(w, real_data, places)
+  let proj_dirs = claude_project_dirs(real_data, places)
   for src in sources {
     let (srt, sid, _) = src
     if transcript_used_elsewhere(db, srt, sid, key) { continue }

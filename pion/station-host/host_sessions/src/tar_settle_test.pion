@@ -13,6 +13,8 @@ fn tar_owner(d : String) -> TurnOwner {
     opener: None,
     remote_live: None,
     cmft: CmftState::new(),
+    tiers: TierWaits::new(),
+    told: None,
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),

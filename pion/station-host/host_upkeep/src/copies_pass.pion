@@ -28,7 +28,7 @@ fn Copies::told(self : Copies, rows : String, now : Int64) -> Unit {
       "letters" => ()
       "threadRemoved" => self.removed_threads.push(base_codec::json_obj([("id",jget(c,"id")),("ws",ws_of())]))
       "read" => mark("reads",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))])
-      "hidden" => mark("hidden_chats",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))])
+      "hidden" => { mark("hidden_chats",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))]); mark("shown_chats",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))]) }
       "muted" => mark("muted_chats",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))])
       "pins" => match base_codec::json_get(c,"session") { Some(s) => mark("pins",[("viewer",jget(c,"viewer")),("session",s)]); None => continue }
       "dismissed" => {

@@ -498,6 +498,16 @@ fn nh_last_by(row : base_codec::Json, me : base_codec::Json, slack_users : Array
   Some(("person", name, mine))
 }
 
+/// The displayed author of a search hit, as the last message of its chat would name them.
+pub fn search_author_name(entry : base_codec::Json, chat : base_codec::Json, me : base_codec::Json, slack_users : Array[String], members : Array[base_codec::Json], lang : String, brand : String) -> String {
+  let row = base_codec::json_obj([("last", entry), ("agents", cj_at(chat, "agents"))])
+  match nh_last_by(row, me, slack_users, members, lang) {
+    Some(("station", _, _)) => brand
+    Some((_, name, _)) => name
+    None => ""
+  }
+}
+
 /// `noticed`: what a row's change is worth telling its person, and in what words.
 pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base_codec::Json, slack_users : Array[String], members : Array[base_codec::Json], lang : String) -> Option[(String, String)] {
   let mine_row = match base_codec::json_get(row, "mine") {

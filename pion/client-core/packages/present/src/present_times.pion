@@ -129,6 +129,18 @@ fn pt_left_level(used : Double) -> (Int64, String) {
   (ch_round(if rest > 0.0 { rest } else { 0.0 }), if used >= 90.0 { "red" } else if used >= 70.0 { "amber" } else { "ok" })
 }
 
+/// `refillsOf`: the live part of a window already named and marked in a kept profile row.
+pub fn kept_window_refills(w : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  match cj_num(w, "resetsAt") {
+    Some(at) => {
+      let out = cj_with(w, "refills", base_codec::json_str(refills_in(at, c.now, c.lang)))
+      if cj_num(w, "left") == Some(0.0) { cj_with(out, "refillShort", base_codec::json_str(refill_short(at, c.now))) }
+      else { out }
+    }
+    None => cj_with(w, "refills", base_codec::Json::Null)
+  }
+}
+
 /// `windows`: a quota's windows as they are drawn: named and marked, what is left and how full, when each refills,
 /// sorted by their order (a stable sort).
 fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_codec::Json] {
@@ -148,15 +160,7 @@ fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_co
     out = cj_with(out, "order", base_codec::json_int(order))
     out = cj_with(out, "left", base_codec::json_int64(left))
     out = cj_with(out, "level", base_codec::json_str(level))
-    match cj_num(w, "resetsAt") {
-      Some(at) => {
-        out = cj_with(out, "refills", base_codec::json_str(refills_in(at, c.now, c.lang)))
-        if left == 0L {
-          out = cj_with(out, "refillShort", base_codec::json_str(refill_short(at, c.now)))
-        }
-      }
-      None => out = cj_with(out, "refills", base_codec::Json::Null)
-    }
+    out = kept_window_refills(out, c)
     made.push((order, out))
   }
   // (a stable sort by `order`: `u64(order) ?? 1`)

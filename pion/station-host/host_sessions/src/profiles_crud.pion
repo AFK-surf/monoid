@@ -156,10 +156,17 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
       Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
   }
-  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "access"]
+  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "access", "contextDefault"]
   let patch : Map[String, base_codec::Json] = Map::new()
   for kv in body {
     if allowed.contains(kv.0) { patch.set(kv.0, kv.1) }
+  }
+  // The most context its chats that chose none run with (context-cap.ts): whole tokens within configure.pion's
+  // bounds, null clearing it.
+  match patch.get("contextDefault") {
+    None | Some(Null) => ()
+    Some(Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n && n.to_int64() >= CONTEXT_LEAST && n.to_int64() <= CONTEXT_MOST => ()
+    Some(_) => return Some(said_json(400, "contextDefault is a whole number of tokens, " + CONTEXT_LEAST.to_string() + " or more, or null"))
   }
   match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let mut found = false
@@ -180,7 +187,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
             }
             for pk in patch.keys() {
               let v = patch[pk]
-              if (pk == "workspaces" || pk == "withheld") && v is Null { continue }
+              if (pk == "workspaces" || pk == "withheld" || pk == "contextDefault") && v is Null { continue }
               merged.push((pk, v))
             }
             next_ps.push(base_codec::json_obj(merged))

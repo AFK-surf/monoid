@@ -123,7 +123,11 @@ fn read_decision_policy(w : World, db : sql_db::Db, data : String, ws : Option[S
   ensure_archive_policy_table(db)
   let key = policy_ws_key(w, data, ws)
   let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-  match db.first("SELECT policy FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [ws_param]) {
+  let policy_sql = match station_store::has_legacy_archive_policy(db) {
+    Ok(true) => station_store::LEGACY_ARCHIVE_POLICY_SQL
+    _ => station_store::ARCHIVE_POLICY_SQL
+  }
+  match db.first(policy_sql, [ws_param]) {
     Ok(Some(row)) => {
       let raw = text_column(row, "policy")
       match base_codec::json_parse(raw) {
@@ -376,20 +380,32 @@ fn session_is_pinned_for_archive(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-fn autoarchive_pass(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, data : String, now : Int64) -> Unit {
+fn autoarchive_config(w : World, data : String) -> (Double, Bool) {
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let days = match base_codec::json_get(cfg, "autoArchiveDays") {
     Some(Num(d, _)) if d > 0.0 => d
-    _ => return
+    _ => 0.0
   }
   let reviewed = match base_codec::json_get(cfg, "autoArchiveReviewed") {
     Some(Bool(b)) => b
     _ => false
   }
-  autoarchive_pass_with_days(db, jobs, owner, days, reviewed, now)
+  (days, reviewed)
 }
 
 fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, days : Double, reviewed : Bool, now : Int64) -> Unit {
+  autoarchive_pass_with_hooks(db, jobs, owner, days, reviewed, now, fn() -> Unit { enqueue_session_bindings() })
+}
+
+pub fn autoarchive_pass_with_hooks(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  days : Double,
+  reviewed : Bool,
+  now : Int64,
+  on_need_bindings : () -> Unit,
+) -> Unit {
   if days <= 0.0 || reviewed { return }
   if !archive_pin_index_ready(db) {
     let _ = station_store::install_archive_mark_index(db)
@@ -401,6 +417,21 @@ fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, 
     }
   }
   let cutoff = now - (days * 86400000.0).to_int64()
+  // Wait for session_binding_rows before archiving sessions so we never guess which sessions are bound.
+  if !(db.has_schema("table", "session_binding_meta").unwrap_or(false)) {
+    let _ = station_store::install_session_binding_index(db)
+  }
+  let bindings_ready = match station_store::session_bindings_ready(db) {
+    Ok(true) => true
+    Ok(false) => {
+      on_need_bindings()
+      false
+    }
+    Err(_) => false
+  }
+  if !bindings_ready {
+    return
+  }
   let candidate_sql = "SELECT key FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?1 AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key) ORDER BY last_active_at ASC LIMIT 32"
   let rows = match db.all(candidate_sql, [base_codec::json_int64(cutoff)]) {
     Ok(rs) => rs
@@ -410,6 +441,11 @@ fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, 
     let key = text_column(r, "key")
     if key == "" || owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) { continue }
     if session_is_pinned_for_archive(db, key) { continue }
+    match station_store::session_has_binding(db, key) {
+      Ok(true) => continue
+      Ok(false) => ()
+      Err(_) => continue
+    }
     let mut has_up_job = false
     for j in jobs.list(Some(key)) {
       if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
@@ -442,6 +478,67 @@ fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, 
     })
     match archived_tx { Ok(true) => { told_session(owner, key); owner.archived.push(key) }; _ => () }
   }
+}
+
+/// Coordinates auto-archive timer retry & cancellation when `session_binding_rows` preparation is pending
+/// (matching `station/src/sessions/lifecycle.ts` `startAutoArchiveTimer`).
+pub struct AutoArchiveTimer {
+  mut next_delay_ms : Option[Int64]
+  mut prep_in_flight : Bool
+  mut prep_calls : Int
+  mut stopped : Bool
+  cancel : host_runtime::CancelToken
+}
+
+pub fn AutoArchiveTimer::new() -> AutoArchiveTimer {
+  AutoArchiveTimer::{
+    next_delay_ms: Some(60000L),
+    prep_in_flight: false,
+    prep_calls: 0,
+    stopped: false,
+    cancel: host_runtime::CancelToken::new(),
+  }
+}
+
+pub fn AutoArchiveTimer::fire(
+  self : AutoArchiveTimer,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  days : Double,
+  now : Int64,
+  start_prep : (host_runtime::CancelToken) -> Bool,
+) -> Unit {
+  if self.stopped { return }
+  self.next_delay_ms = None
+  let mut needed = false
+  autoarchive_pass_with_hooks(db, jobs, owner, days, false, now, fn() -> Unit { needed = true })
+  if needed && !self.prep_in_flight {
+    if start_prep(self.cancel) {
+      self.prep_in_flight = true
+      self.prep_calls += 1
+    }
+  }
+  if !self.stopped && self.next_delay_ms.is_none() {
+    self.next_delay_ms = Some(600000L)
+  }
+}
+
+pub fn AutoArchiveTimer::on_bindings_ready(self : AutoArchiveTimer) -> Unit {
+  self.prep_in_flight = false
+  if !self.stopped {
+    self.next_delay_ms = Some(0L)
+  }
+}
+
+pub fn AutoArchiveTimer::on_bindings_failed(self : AutoArchiveTimer) -> Unit {
+  self.prep_in_flight = false
+}
+
+pub fn AutoArchiveTimer::stop(self : AutoArchiveTimer) -> Unit {
+  self.stopped = true
+  self.next_delay_ms = None
+  host_runtime::cancel(self.cancel)
 }
 
 extern "C" fn host_awake_spawn(use_systemd : Int) -> Int

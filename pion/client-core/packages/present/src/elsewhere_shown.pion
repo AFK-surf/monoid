@@ -188,7 +188,7 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
         }
         let sf = hw_str(named, "surface").unwrap_or("")
         let surface = if sf == "" { "slack" } else { sf }
-        let name = match hp_place_name(surface, channel, hw_str(named, "channelName").unwrap_or(""), cx.lang) {
+        let name = match place_name(surface, channel, hw_str(named, "channelName").unwrap_or(""), cx.lang) {
           Some(n) => n
           None => "#" + channel
         }

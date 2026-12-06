@@ -496,6 +496,8 @@ fn vault_request_asked(rv : Option[mbt_compat::MbtJson]) -> settings::Asked {
     cross_workspace: settings::text(settings::field(rv, "cross"), "workspace"),
     cross_workspace_name: settings::text(settings::field(rv, "cross"), "workspaceName"),
     cross_vault_name: settings::text(settings::field(rv, "cross"), "vaultName"),
+    hosts: settings::strings(rv, "hosts"),
+    save_plain: settings::text(rv, "vault") == "plain",
   }
 }
 
@@ -512,7 +514,7 @@ fn vault_request_node(card : view::View, core : settings::Core, ws : () -> Strin
       }, tone=.Ghost, loc="src/sfpages/vault.mbt:614:7-622:8@stillfail")
       |> ignore
     }, loc="src/sfpages/vault.mbt:613:5-624:7@stillfail")
-  })
+  }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
 }
 
 ///|

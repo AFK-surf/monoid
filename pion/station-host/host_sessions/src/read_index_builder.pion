@@ -1,24 +1,43 @@
 import "builders_core"
 import "builders_index"
 import "builders_legacy"
+import "builders_requested"
 import "host_runtime"
 import "readops_core"
 import "sql_db"
 import "station_store"
 
-// Background coalescing index builder for read signals (`prepareWorkspaceUpJobs`, `prepareUpJobs`) and
-// bounded `job_ends` backfill (`builders_legacy::job_ends_step`), matching Node `station/src/read/pool.ts:369`.
-// Startup `read_indexes` installs DDL only and member reads return immediately without waiting on write locks.
+// Background coalescing index builder for read signals (`prepareWorkspaceUpJobs`, `prepareUpJobs`),
+// session indexes (`session_bindings`, `session_list`, `session_chat`, `session_directory`),
+// workspace activity, and bounded `job_ends` backfill (`builders_legacy::job_ends_step`), matching Node
+// `station/src/read/pool.ts`. Supports handover gating (`previous_gone`), waiter coalescing with
+// per-waiter cancellation (abandoned reads never start indexing), round-robin short-before-long
+// `SessionUp` scheduling, non-retry incompatible-version error propagation, and SQLITE_BUSY retry backoff.
 
 let KEY_JOB_ENDS : String = "\u{0}job_ends"
 let KEY_WORKSPACE_ACTIVITY : String = "\u{0}workspace_activity"
+let KEY_ARCHIVE_POLICY : String = "\u{0}archive_policy"
 let KEY_WORKSPACE_UP : String = "\u{0}workspace_up"
+let KEY_SESSION_BINDINGS : String = "\u{0}session_bindings"
+let KEY_SESSION_LIST : String = "\u{0}session_list"
+let KEY_SESSION_DIR : String = "\u{0}session_dir"
 let KEY_SESSION_PREFIX : String = "s:"
-let KEY_WOKEN : String = "\u{0}woken"
+let KEY_CHAT_PREFIX : String = "c:"
+
+struct IndexWaiter {
+  cancel : host_runtime::CancelToken
+  done : Channel[Result[Unit, String]]
+}
 
 pub struct ReadIndexBuilder {
   db_path : String
+  // Lock order: pending -> bg_keys -> waiters -> session_up_queue
   pending : Mutex[Map[String, Bool]]
+  bg_keys : Mutex[Map[String, Bool]]
+  waiters : Mutex[Map[String, Array[IndexWaiter]]]
+  session_up_queue : Mutex[Array[String]]
+  handover_open : AtomicInt
+  woken : AtomicInt
   wake : Channel[Bool]
   stop : host_runtime::CancelToken
   parent_stop : host_runtime::CancelToken
@@ -33,6 +52,16 @@ let READ_INDEX_BUILDER_SLOT : Mutex[Array[ReadIndexBuilder]] = Mutex::new([])
 let WORKSPACE_ACTIVITY_SINKS : Mutex[WorkspaceActivitySinkState] = Mutex::new(
   WorkspaceActivitySinkState::{ sinks: Map::new(), undelivered: Map::new() },
 )
+let AUTOARCHIVE_BINDINGS_GEN : AtomicInt = AtomicInt::new(0)
+let AUTOARCHIVE_BINDINGS_FAIL_GEN : AtomicInt = AtomicInt::new(0)
+
+pub fn bindings_ready_gen() -> Int {
+  AUTOARCHIVE_BINDINGS_GEN.load()
+}
+
+pub fn bindings_fail_gen() -> Int {
+  AUTOARCHIVE_BINDINGS_FAIL_GEN.load()
+}
 
 fn register_workspace_activity_sink(db_path : String, box : host_runtime::Mailbox[Request]) -> Unit {
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
@@ -124,7 +153,7 @@ fn clear_active_read_index_builder(db_path : String) -> Unit {
   READ_INDEX_BUILDER_SLOT.unlock()
 }
 
-fn active_read_index_builder() -> Option[ReadIndexBuilder] {
+pub fn active_read_index_builder() -> Option[ReadIndexBuilder] {
   let cur = READ_INDEX_BUILDER_SLOT.lock()
   let out = if cur.length() > 0 { Some(cur[0]) } else { None }
   READ_INDEX_BUILDER_SLOT.unlock()
@@ -134,15 +163,29 @@ fn active_read_index_builder() -> Option[ReadIndexBuilder] {
 pub fn ReadIndexBuilder::new(
   db_path : String,
   parent_stop : host_runtime::CancelToken,
+  handover_open : Bool = true,
 ) -> ReadIndexBuilder {
   let init : Map[String, Bool] = Map::new()
+  let bg : Map[String, Bool] = Map::new()
   init.set(KEY_JOB_ENDS, true)
+  bg.set(KEY_JOB_ENDS, true)
   ReadIndexBuilder::{
     db_path: db_path,
     pending: Mutex::new(init),
+    bg_keys: Mutex::new(bg),
+    waiters: Mutex::new(Map::new()),
+    session_up_queue: Mutex::new([]),
+    handover_open: AtomicInt::new(if handover_open { 1 } else { 0 }),
+    woken: AtomicInt::new(0),
     wake: Channel::new(1),
     stop: host_runtime::CancelToken::new(),
     parent_stop: parent_stop,
+  }
+}
+
+fn ReadIndexBuilder::wake_now(self : ReadIndexBuilder) -> Unit {
+  if self.woken.fetch_add(1) == 0 {
+    let _ = self.wake.send(true)
   }
 }
 
@@ -150,18 +193,28 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
   if keys.length() == 0 {
     return
   }
-  let m = self.pending.lock()
+  let p = self.pending.lock()
+  let bg = self.bg_keys.lock()
+  let q = self.session_up_queue.lock()
   for k in keys {
-    m.set(k, true)
+    if !p.contains(k) {
+      p.set(k, true)
+      if k.starts_with(KEY_SESSION_PREFIX) {
+        q.push(k)
+      }
+    }
+    bg.set(k, true)
   }
-  let notify = !m.contains(KEY_WOKEN)
-  if notify {
-    m.set(KEY_WOKEN, true)
-  }
+  self.session_up_queue.unlock()
+  self.bg_keys.unlock()
   self.pending.unlock()
-  if notify {
-    let _ = self.wake.send(true)
-  }
+  self.wake_now()
+}
+
+/// Releases the handover gate so pending index preparations may write to SQLite.
+pub fn ReadIndexBuilder::release_handover(self : ReadIndexBuilder) -> Unit {
+  self.handover_open.store(1)
+  self.wake_now()
 }
 
 pub fn ReadIndexBuilder::start(
@@ -170,9 +223,23 @@ pub fn ReadIndexBuilder::start(
   db_path : String,
   parent_stop : host_runtime::CancelToken,
 ) -> ReadIndexBuilder {
-  let b = ReadIndexBuilder::new(db_path, parent_stop)
+  ReadIndexBuilder::start_with_gate(w, owners, db_path, parent_stop, true)
+}
+
+fn startup_preenqueue_keys() -> Array[String] {
+  [KEY_JOB_ENDS, KEY_WORKSPACE_ACTIVITY, KEY_ARCHIVE_POLICY]
+}
+
+pub fn ReadIndexBuilder::start_with_gate(
+  w : World,
+  owners : Scope,
+  db_path : String,
+  parent_stop : host_runtime::CancelToken,
+  handover_open : Bool,
+) -> ReadIndexBuilder {
+  let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
   set_active_read_index_builder(Some(b))
-  b.enqueue_keys([KEY_JOB_ENDS, KEY_WORKSPACE_ACTIVITY])
+  b.enqueue_keys(startup_preenqueue_keys())
   spawn(owners, fn() -> Unit { b.run(w) })
   b
 }
@@ -180,7 +247,153 @@ pub fn ReadIndexBuilder::start(
 pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
   clear_active_read_index_builder(self.db_path)
   host_runtime::cancel(self.stop)
+  let ws_map = self.waiters.lock()
+  for k in ws_map.keys() {
+    match ws_map.get(k) {
+      Some(ws) => {
+        for waiter in ws {
+          let _ = waiter.done.send(Err("read cancelled"))
+        }
+      }
+      None => ()
+    }
+  }
+  ws_map.clear()
+  self.waiters.unlock()
   self.wake.close()
+}
+
+/// Registers a coalesced waiter for `key` if neither `cancel` nor the builder is stopped.
+pub fn ReadIndexBuilder::try_register_waiter(
+  self : ReadIndexBuilder,
+  key : String,
+  cancel : host_runtime::CancelToken,
+) -> Option[Channel[Result[Unit, String]]] {
+  if host_runtime::cancelled(cancel) {
+    return None
+  }
+  let p = self.pending.lock()
+  let ws_map = self.waiters.lock()
+  let q = self.session_up_queue.lock()
+  if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
+    self.session_up_queue.unlock()
+    self.waiters.unlock()
+    self.pending.unlock()
+    return None
+  }
+  let ch : Channel[Result[Unit, String]] = Channel::new(1)
+  if !p.contains(key) {
+    p.set(key, true)
+    if key.starts_with(KEY_SESSION_PREFIX) {
+      q.push(key)
+    }
+  }
+  let list = ws_map.get(key).unwrap_or([])
+  list.push(IndexWaiter::{ cancel: cancel, done: ch })
+  ws_map.set(key, list)
+  self.session_up_queue.unlock()
+  self.waiters.unlock()
+  self.pending.unlock()
+  self.wake_now()
+  Some(ch)
+}
+
+/// Registers a coalesced waiter for `key` and returns its result channel without blocking.
+pub fn ReadIndexBuilder::register_waiter(
+  self : ReadIndexBuilder,
+  key : String,
+  cancel : host_runtime::CancelToken,
+) -> Channel[Result[Unit, String]] {
+  match self.try_register_waiter(key, cancel) {
+    Some(ch) => ch
+    None => {
+      let ch : Channel[Result[Unit, String]] = Channel::new(1)
+      let _ = ch.send(Err("read cancelled"))
+      ch
+    }
+  }
+}
+
+/// Coalesces a caller waiting on `key`. If `cancel` fires before completion, returns `Err("read cancelled")`.
+/// If all waiters for a non-background key cancel before work starts, the work is never executed.
+pub fn ReadIndexBuilder::wait_key(
+  self : ReadIndexBuilder,
+  key : String,
+  cancel : host_runtime::CancelToken,
+) -> Result[Unit, String] {
+  if host_runtime::cancelled(cancel) {
+    return Err("read cancelled")
+  }
+  let ch = self.register_waiter(key, cancel)
+  while true {
+    if host_runtime::cancelled(cancel) {
+      self.prune_cancelled_key(key)
+      return Err("read cancelled")
+    }
+    // timer: short poll slice to observe caller cancellation while awaiting index builder channel
+    match ch.recv_timeout(10L) {
+      Ok(Some(res)) => return res
+      Ok(None) => return Err("read cancelled")
+      Err(_) => ()
+    }
+  }
+  Err("read cancelled")
+}
+
+fn ReadIndexBuilder::prune_cancelled_key(self : ReadIndexBuilder, key : String) -> Unit {
+  let p = self.pending.lock()
+  let bg = self.bg_keys.lock()
+  let ws_map = self.waiters.lock()
+  match ws_map.get(key) {
+    Some(ws) => {
+      let alive : Array[IndexWaiter] = []
+      for waiter in ws {
+        if !host_runtime::cancelled(waiter.cancel) {
+          alive.push(waiter)
+        }
+      }
+      if alive.length() == 0 {
+        let _ = ws_map.remove(key)
+        if !bg.contains(key) {
+          let _ = p.remove(key)
+        }
+      } else {
+        ws_map.set(key, alive)
+      }
+    }
+    None => ()
+  }
+  self.waiters.unlock()
+  self.bg_keys.unlock()
+  self.pending.unlock()
+}
+
+pub fn ReadIndexBuilder::prepare_session_bindings(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  self.wait_key(KEY_SESSION_BINDINGS, cancel)
+}
+
+pub fn ReadIndexBuilder::prepare_session_list(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  self.wait_key(KEY_SESSION_LIST, cancel)
+}
+
+pub fn ReadIndexBuilder::prepare_session_directory(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  self.wait_key(KEY_SESSION_DIR, cancel)
+}
+
+pub fn ReadIndexBuilder::prepare_session_up_jobs(self : ReadIndexBuilder, sessions : Array[String], cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  for s in sessions {
+    if s == "" { continue }
+    self.wait_key(KEY_SESSION_PREFIX + s, cancel)?
+  }
+  Ok(())
+}
+
+pub fn ReadIndexBuilder::prepare_session_chat(self : ReadIndexBuilder, sessions : Array[String], cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  for s in sessions {
+    if s == "" { continue }
+    self.wait_key(KEY_CHAT_PREFIX + s, cancel)?
+  }
+  Ok(())
 }
 
 pub fn enqueue_job_ends() -> Unit {
@@ -193,6 +406,42 @@ pub fn enqueue_job_ends() -> Unit {
 pub fn enqueue_workspace_activity() -> Unit {
   match active_read_index_builder() {
     Some(b) => b.enqueue_keys([KEY_WORKSPACE_ACTIVITY])
+    None => ()
+  }
+}
+
+pub fn enqueue_archive_policy() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_ARCHIVE_POLICY])
+    None => ()
+  }
+}
+
+pub fn enqueue_session_bindings() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_SESSION_BINDINGS])
+    None => ()
+  }
+}
+
+pub fn enqueue_session_bindings_with_cancel(cancel : host_runtime::CancelToken) -> Bool {
+  match active_read_index_builder() {
+    Some(b) => b.try_register_waiter(KEY_SESSION_BINDINGS, cancel).is_some()
+    None => false
+  }
+}
+
+pub fn enqueue_session_directory() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_SESSION_DIR])
+    None => ()
+  }
+}
+
+pub fn enqueue_session_chat(session : String) -> Unit {
+  if session == "" { return }
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_CHAT_PREFIX + session])
     None => ()
   }
 }
@@ -217,49 +466,157 @@ pub fn enqueue_read_signals(signals : readops_core::ReadSignals) -> Unit {
 
 enum ReadIndexWork {
   NoneWork
+  SessionList
+  SessionBindings
   WorkspaceUp
   SessionUp(String)
+  SessionChat(String)
+  SessionDir
   JobEnds
   WorkspaceActivity
+  ArchivePolicy
+}
+
+fn work_key(work : ReadIndexWork) -> String {
+  match work {
+    SessionList => KEY_SESSION_LIST
+    SessionBindings => KEY_SESSION_BINDINGS
+    WorkspaceUp => KEY_WORKSPACE_UP
+    SessionUp(s) => KEY_SESSION_PREFIX + s
+    SessionChat(s) => KEY_CHAT_PREFIX + s
+    SessionDir => KEY_SESSION_DIR
+    JobEnds => KEY_JOB_ENDS
+    WorkspaceActivity => KEY_WORKSPACE_ACTIVITY
+    ArchivePolicy => KEY_ARCHIVE_POLICY
+    NoneWork => ""
+  }
 }
 
 fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
-  let m = self.pending.lock()
-  let work = if m.contains(KEY_WORKSPACE_UP) {
+  let p = self.pending.lock()
+  let bg = self.bg_keys.lock()
+  let ws_map = self.waiters.lock()
+  let q = self.session_up_queue.lock()
+  let keys : Array[String] = []
+  for k in ws_map.keys() { keys.push(k) }
+  for k in keys {
+    match ws_map.get(k) {
+      Some(ws) => {
+        let alive : Array[IndexWaiter] = []
+        for waiter in ws {
+          if !host_runtime::cancelled(waiter.cancel) {
+            alive.push(waiter)
+          }
+        }
+        if alive.length() == 0 {
+          let _ = ws_map.remove(k)
+          if !bg.contains(k) {
+            let _ = p.remove(k)
+          }
+        } else {
+          ws_map.set(k, alive)
+        }
+      }
+      None => ()
+    }
+  }
+  if self.handover_open.load() == 0 {
+    self.session_up_queue.unlock()
+    self.waiters.unlock()
+    self.bg_keys.unlock()
+    self.pending.unlock()
+    return ReadIndexWork::NoneWork
+  }
+  let work = if p.contains(KEY_SESSION_LIST) {
+    ReadIndexWork::SessionList
+  } else if p.contains(KEY_SESSION_BINDINGS) {
+    ReadIndexWork::SessionBindings
+  } else if p.contains(KEY_WORKSPACE_UP) {
     ReadIndexWork::WorkspaceUp
   } else {
-    let mut found : Option[String] = None
-    for k in m.keys() {
-      if k.starts_with(KEY_SESSION_PREFIX) {
-        found = Some(k.slice(KEY_SESSION_PREFIX.length(), k.length()))
-        break
+    let mut picked : Option[String] = None
+    let kept : Array[String] = []
+    for k in q {
+      if p.contains(k) {
+        if picked.is_none() {
+          picked = Some(k)
+        } else {
+          kept.push(k)
+        }
       }
     }
-    match found {
-      Some(s) => ReadIndexWork::SessionUp(s)
-      None => if m.contains(KEY_JOB_ENDS) {
-        ReadIndexWork::JobEnds
-      } else if m.contains(KEY_WORKSPACE_ACTIVITY) {
-        ReadIndexWork::WorkspaceActivity
-      } else {
-        ReadIndexWork::NoneWork
+    match picked {
+      Some(pk) => {
+        kept.push(pk)
+        q.clear()
+        for k in kept { q.push(k) }
+        ReadIndexWork::SessionUp(pk.slice(KEY_SESSION_PREFIX.length(), pk.length()))
+      }
+      None => {
+        q.clear()
+        let mut found_chat : Option[String] = None
+        for k in p.keys() {
+          if k.starts_with(KEY_CHAT_PREFIX) {
+            found_chat = Some(k.slice(KEY_CHAT_PREFIX.length(), k.length()))
+            break
+          }
+        }
+        match found_chat {
+          Some(cs) => ReadIndexWork::SessionChat(cs)
+          None => if p.contains(KEY_SESSION_DIR) {
+            ReadIndexWork::SessionDir
+          } else if p.contains(KEY_JOB_ENDS) {
+            ReadIndexWork::JobEnds
+          } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
+            ReadIndexWork::WorkspaceActivity
+          } else if p.contains(KEY_ARCHIVE_POLICY) {
+            ReadIndexWork::ArchivePolicy
+          } else {
+            ReadIndexWork::NoneWork
+          }
+        }
       }
     }
   }
+  self.session_up_queue.unlock()
+  self.waiters.unlock()
+  self.bg_keys.unlock()
   self.pending.unlock()
   work
 }
 
 fn ReadIndexBuilder::finish_work(self : ReadIndexBuilder, work : ReadIndexWork) -> Unit {
-  let m = self.pending.lock()
-  match work {
-    WorkspaceUp => { let _ = m.remove(KEY_WORKSPACE_UP) }
-    SessionUp(s) => { let _ = m.remove(KEY_SESSION_PREFIX + s) }
-    JobEnds => { let _ = m.remove(KEY_JOB_ENDS) }
-    WorkspaceActivity => { let _ = m.remove(KEY_WORKSPACE_ACTIVITY) }
-    NoneWork => ()
-  }
+  self.finish_work_with(work, Ok(()))
+}
+
+fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexWork, result : Result[Unit, String]) -> Unit {
+  let k = work_key(work)
+  if k == "" { return }
+  let p = self.pending.lock()
+  let bg = self.bg_keys.lock()
+  let ws_map = self.waiters.lock()
+  let _ = p.remove(k)
+  let _ = bg.remove(k)
+  let ws = ws_map.get(k).unwrap_or([])
+  let _ = ws_map.remove(k)
+  self.waiters.unlock()
+  self.bg_keys.unlock()
   self.pending.unlock()
+  for waiter in ws {
+    let _ = waiter.done.send(result)
+  }
+  match work {
+    SessionBindings => {
+      if result.is_ok() {
+        let _ = AUTOARCHIVE_BINDINGS_GEN.fetch_add(1)
+      } else {
+        let _ = AUTOARCHIVE_BINDINGS_FAIL_GEN.fetch_add(1)
+      }
+      wake()
+    }
+    WorkspaceActivity if result.is_ok() => notify_workspace_activity_ready(self.db_path)
+    _ => ()
+  }
 }
 
 fn is_step_busy(e : builders_core::StepError) -> Bool {
@@ -269,13 +626,27 @@ fn is_step_busy(e : builders_core::StepError) -> Bool {
   }
 }
 
+fn step_error_text(e : builders_core::StepError) -> String {
+  match e {
+    builders_core::StepError::Sql(sq) => sq.message
+    builders_core::StepError::App(m) => m
+    builders_core::StepError::Fallback => "index step fell back"
+  }
+}
+
 fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  self.step_one_with(db, builders_requested::Cc::new())
+}
+
+fn ReadIndexBuilder::step_one_with(self : ReadIndexBuilder, db : sql_db::Db, cc : builders_requested::Cc) -> Result[Bool, builders_core::StepError] {
   let work = self.next_work()
   match work {
     NoneWork => return Ok(false)
     _ => ()
   }
   let stepped = match work {
+    SessionList => builders_index::session_list_step(db, limit=64)
+    SessionBindings => builders_core::session_bindings_step(db, limit=64)
     WorkspaceUp => {
       match station_store::install_workspace_up_jobs(db) {
         Ok(_) => builders_index::workspace_up_jobs_step(db, limit=64)
@@ -288,6 +659,11 @@ fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Resul
         Err(e) => Err(builders_core::StepError::Sql(e))
       }
     }
+    SessionChat(s) => cc.names_step(db, s, existing=true, limit=64)
+    SessionDir => match builders_legacy::directory_install(db) {
+      Ok(_) => builders_legacy::directory_step(db, limit=64)
+      Err(e) => Err(e)
+    }
     JobEnds => builders_legacy::job_ends_step(db)
     WorkspaceActivity => {
       match station_store::install_workspace_activity(db) {
@@ -295,15 +671,17 @@ fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Resul
         Err(e) => Err(builders_core::StepError::Sql(e))
       }
     }
+    ArchivePolicy => {
+      match station_store::install_archive_policy_index(db) {
+        Ok(_) => builders_legacy::policy_step(db)
+        Err(e) => Err(builders_core::StepError::Sql(e))
+      }
+    }
     NoneWork => Ok(true)
   }
   match stepped {
     Ok(true) => {
-      self.finish_work(work)
-      match work {
-        WorkspaceActivity => notify_workspace_activity_ready(self.db_path)
-        _ => ()
-      }
+      self.finish_work_with(work, Ok(()))
       Ok(true)
     }
     Ok(false) => Ok(true)
@@ -311,7 +689,7 @@ fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Resul
       if is_step_busy(e) {
         Err(e)
       } else {
-        self.finish_work(work)
+        self.finish_work_with(work, Err(step_error_text(e)))
         Ok(true)
       }
     }
@@ -320,6 +698,7 @@ fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Resul
 
 fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {
   let mut db_opt : Option[sql_db::Db] = None
+  let cc = builders_requested::Cc::new()
   while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
     if should_retry_workspace_activity_ready(self.db_path) {
       let _ = flush_workspace_activity_ready(self.db_path)
@@ -333,9 +712,7 @@ fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {
         }
         match self.wake.recv() {
           Some(_) => {
-            let m = self.pending.lock()
-            let _ = m.remove(KEY_WOKEN)
-            self.pending.unlock()
+            self.woken.store(0)
             continue
           }
           None => break
@@ -362,10 +739,14 @@ fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {
         }
       }
     }
-    match self.step_one(db) {
+    match self.step_one_with(db, cc) {
       Ok(_) => ()
       Err(e) => {
         if is_step_busy(e) {
+          match db_opt {
+            Some(d) => { d.close(); db_opt = None }
+            None => ()
+          }
           // timer: SQLITE_BUSY retry backoff for background read-index builder
           sleep_ms(w, 25)
         }

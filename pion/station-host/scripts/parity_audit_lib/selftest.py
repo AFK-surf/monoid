@@ -534,7 +534,8 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
             failures.append(f"{x['path']} covered while its module has items not carried")
     for sub, chk in a["map_check"].items():
         _check(not chk["absent"], f"every counterpart named for {sub} exists: {chk['absent']}", failures)
-    n += 2
+    _check(a["status_counts"].get("missing", 0) == 0, f"Part A station/src has zero missing modules: {a['status_counts']}", failures)
+    n += 3
 
     # F: all three Pion roots scanned; the known dirsync stub in pion/station/packages is found.
     _check(f["scanned_roots"] == ["pion/station-host", "pion/station-main/packages", "pion/station/packages"], "Part F scans all three Pion roots", failures)

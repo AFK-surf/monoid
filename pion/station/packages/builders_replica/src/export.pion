@@ -44,11 +44,12 @@ fn small_tables() -> Array[String] {
     "dismissed",
     "pins",
     "opened_chats",
+    "shown_chats",
   ]
 }
 
 fn thread_marks() -> Array[String] {
-  ["reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed"]
+  ["reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed", "shown_chats"]
 }
 
 fn page_of(table : String) -> String {

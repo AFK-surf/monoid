@@ -114,20 +114,35 @@ fn feedback_send_tool(w : World, stop : host_runtime::CancelToken, data : String
   }
 }
 
-// feedback_reply (tools/feedback.ts): an answer on a report this station sent, when the person asks for it.
-fn feedback_reply_tool(w : World, stop : host_runtime::CancelToken, data : String, key : String, args : base_codec::Json) -> Result[String,String] {
-  let _ = feedback_session(data,key)?
+// Core validation, payload construction, and error-wording logic for `feedback_reply` (tools/feedback.ts).
+fn feedback_reply_run(
+  key : String,
+  args : base_codec::Json,
+  cloud_origin : String,
+  post : (base_codec::Json) -> Result[base_codec::Json, String],
+) -> Result[String, String] {
   let number = match prop(args,"number") { Num(n,_) if n >= 1.0 && n.to_int64().to_double() == n => n.to_int64(); _ => return Err("number must be the report's number (12 for FB-12)") }
   let text = field(args,"text").trim()
   if text == "" { return Err("text is required") }
-  match disk_json(w,data + "/mesh/cloud.json") {
-    Ok(c) if field(c,"origin") != "" => ()
-    _ => return Err("this station is not connected to still.fail cloud, so the answer cannot be sent; give the person the text to pass on themselves")
+  if cloud_origin == "" {
+    return Err("this station is not connected to still.fail cloud, so the answer cannot be sent; give the person the text to pass on themselves")
   }
   let body = base_codec::json_obj([("number",base_codec::json_int64(number)),("text",base_codec::json_str(text)),("session",base_codec::json_str(key))])
-  match signed_cloud_post(w,stop,data,"/v1/feedback/reply","stillfail-station-feedback-reply-v1",body) {
+  match post(body) {
     Ok(_) => Ok("Sent to the still.fail team as a reply on FB-" + number.to_string() + ".")
     Err(e) if e.contains("feedback_not_found") => Err("FB-" + number.to_string() + " is not a report this station sent, so it cannot be answered from here")
     Err(e) => Err("the answer was not sent (" + e + "); give the person the text to pass on themselves")
   }
+}
+
+// feedback_reply (tools/feedback.ts): an answer on a report this station sent, when the person asks for it.
+fn feedback_reply_tool(w : World, stop : host_runtime::CancelToken, data : String, key : String, args : base_codec::Json) -> Result[String,String] {
+  let _ = feedback_session(data,key)?
+  let origin = match disk_json(w,data + "/mesh/cloud.json") {
+    Ok(c) => field(c,"origin")
+    _ => ""
+  }
+  feedback_reply_run(key,args,origin,fn(body : base_codec::Json) -> Result[base_codec::Json,String] {
+    signed_cloud_post(w,stop,data,"/v1/feedback/reply","stillfail-station-feedback-reply-v1",body)
+  })
 }

@@ -20,6 +20,8 @@ fn wt_test_owner(d : String) -> TurnOwner {
     opener: None,
     remote_live: None,
     cmft: CmftState::new(),
+    tiers: TierWaits::new(),
+    told: None,
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,

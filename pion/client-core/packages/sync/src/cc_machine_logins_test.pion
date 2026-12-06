@@ -129,8 +129,8 @@ test "machine logins: one told in place, a read begun before it dropped; a stati
   let _ = rt.run_ready()
   let old = mlc_value(mlc_sub(core, 5, "machineLogins", ""))
   mlc_must(mlc_field(old, "supported") == "false" && mlc_field(old, "loaded") == "true", "from before: " + base_codec::json_stringify(old))
-  // the account's state let go of; a refusal with nothing held is said on its topics
-  core.machine_logins.clear()
+  // A different account has no cached list. Show a refusal when the station answers.
+  let core = mlc_core(rt, st)
   let _ = core.read_machine_logins(station)
   let _ = rt.run_ready()
   rdc_answer(st, "GET /machine-logins", rdc_asked(st, "GET /machine-logins") - 1, 500, "{\"error\":\"boom\"}")

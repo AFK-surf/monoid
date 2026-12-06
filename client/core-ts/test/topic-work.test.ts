@@ -117,12 +117,14 @@ const OVER_READ: Record<string, number> = {
   // 2026-11-27)
   vaults: 224,
   vaultItems: 224,
-  chatThings: 48,
-  "chatThings q": 48,
+  // (each connect's autoModels and the first Slack connect's automatic run on station overviews crossed 48 KB to
+  // 48.2 KB and 472 KB to 472.3 KB, 2026-12-05)
+  chatThings: 56,
+  "chatThings q": 56,
   "start 小屏/waited": 472,
   "start 小屏/idle": 472,
-  "start 大屏/waited": 472,
-  "start 大屏/idle": 472,
+  "start 大屏/waited": 480,
+  "start 大屏/idle": 480,
   "switch 大屏 to 新对话/waited": 128,
   "place vault/waited": 224,
   "place vault/idle": 224,
@@ -156,8 +158,9 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   "profile key": { profiles: 200, stations: 216 },
   newChat: { profiles: 64 },
   // (merged #7744 acceptAutoChats + #7730 startsOnStations across 15 station overviews crossed 416.0 KB, 2026-11-20;
-  // +mcpServers on station overviews crossed 424.0 KB to 424.3 KB, 2026-11-26)
-  pick: { profiles: 272, stations: 432 },
+  // +mcpServers on station overviews crossed 424.0 KB to 424.3 KB, 2026-11-26; each connect's autoModels and an
+  // automatic run crossed 272 KB to 273.9 KB and 432 KB to 435.2 KB, 2026-12-05)
+  pick: { profiles: 280, stations: 440 },
   settings: { stations: 96 },
   history: { profiles: 72 },
   agentCard: { profiles: 72 },

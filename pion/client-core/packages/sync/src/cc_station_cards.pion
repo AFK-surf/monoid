@@ -34,6 +34,7 @@ pub struct StationCardsState {
   log_errors : Map[String, protocol::CoreError]
   // the logs read this run (`link.memory.fresh`)
   log_read : Map[String, Bool]
+  log_order : Map[String, Array[String]]
   // each station's figures as last sampled (`link.memory.get("net")`), and whether it was sampled (`#sampled`)
   nets : Map[String, base_codec::Json]
   // the read of each's current link's figures (`wire.net`), given by the host as its transport is attached
@@ -60,6 +61,7 @@ pub fn StationCardsState::new() -> StationCardsState {
     logs: Map::new(),
     log_errors: Map::new(),
     log_read: Map::new(),
+    log_order: Map::new(),
     nets: Map::new(),
     net_readers: Map::new(),
     p2p_warmers: Map::new(),
@@ -104,6 +106,7 @@ fn StationCardsState::drop_stations(self : StationCardsState, stations : Array[S
     self.log_read.remove(k)
   }
   for st in stations {
+    self.log_order.remove(st)
     self.nets.remove(st)
     self.net_last.remove(st)
     self.net_samples.remove(st)
@@ -131,6 +134,7 @@ fn StationCardsState::clear(self : StationCardsState) -> Unit {
   self.logs.clear()
   self.log_errors.clear()
   self.log_read.clear()
+  self.log_order.clear()
   self.nets.clear()
   self.net_last.clear()
   self.net_samples.clear()
@@ -209,6 +213,32 @@ fn ClientCore::missing_param(self : ClientCore, field : String) -> protocol::Cor
 
 // ── jobLog ──
 
+// Job logs are ephemeral (`station/link.ts`'s LOGS_KEPT). Like TS Memory, keep the latest opened per station.
+let JOB_LOGS_KEPT : Int = 40
+
+fn StationCardsState::log_opened(self : StationCardsState, st : String, key : String) -> Unit {
+  let order : Array[String] = []
+  for old in self.log_order.get(st).unwrap_or([]) {
+    if old != key {
+      order.push(old)
+    }
+  }
+  order.push(key)
+  if order.length() > JOB_LOGS_KEPT {
+    let drop = order[0]
+    self.logs.remove(drop)
+    self.log_errors.remove(drop)
+    self.log_read.remove(drop)
+    let kept : Array[String] = []
+    for i in 1..<order.length() {
+      kept.push(order[i])
+    }
+    self.log_order.set(st, kept)
+  } else {
+    self.log_order.set(st, order)
+  }
+}
+
 fn sc_lines_of(topic : protocol::Topic) -> Int {
   match topic.param("lines") {
     Some(base_codec::Json::Num(n, _)) => n.to_int()
@@ -274,10 +304,12 @@ fn ClientCore::read_job_log(self : ClientCore, st : String, job : String, lines 
           self.station_cards.logs.set(key, present::log_logged(self.station_cards.logs.get(key), text, present::cj_at(said, "outputAt")))
         }
         self.station_cards.log_read.set(key, true)
+        self.station_cards.log_opened(st, key)
         self.station_cards.touch("jobLog")
       } else {
         self.station_cards.logs.remove(key)
         self.station_cards.log_errors.set(key, self.station_refusal(status, said))
+        self.station_cards.log_opened(st, key)
         self.station_cards.touch("jobLog")
       }
       StationGot::NotAnswered(_) => self.station_cards.log_read.remove(key)
@@ -320,6 +352,7 @@ pub fn ClientCore::job_log_told(self : ClientCore, st : String, data : base_code
   let text = match present::cj_text(data, "text") { Some(t) => t; None => "" }
   self.station_cards.logs.set(key, present::log_logged(self.station_cards.logs.get(key), text, present::cj_at(data, "outputAt")))
   self.station_cards.log_read.set(key, true)
+  self.station_cards.log_opened(st, key)
   self.station_cards.touch("jobLog")
 }
 
@@ -337,7 +370,10 @@ fn ClientCore::evaluate_job_log_topic(self : ClientCore, id : Int64, topic : pro
     None => ()
   }
   match self.station_cards.logs.get(key) {
-    Some(v) => Some(protocol::CoreEvent::Value(id, present::as_shaped("JobLogView", present::job_log_shown(v, self.choose_now().to_double(), lines.to_double(), self.lang)), None))
+    Some(v) => {
+      self.station_cards.log_opened(st, key)
+      Some(protocol::CoreEvent::Value(id, present::as_shaped("JobLogView", present::job_log_shown(v, self.choose_now().to_double(), lines.to_double(), self.lang)), None))
+    }
     None => Some(protocol::CoreEvent::Waiting(id))
   }
 }
@@ -410,7 +446,7 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
     None => None
   }
   let now = self.rt.now()
-  let was = self.station_cards.nets.get(st)
+  let was = self.net_last_value(st)
   let value = match reading {
     None => {
       self.station_cards.net_last.remove(st)
@@ -506,9 +542,13 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
     base_codec::Json::Null => if was.is_none() {
       self.station_cards.nets.set(st, value)
     }
-    _ => self.station_cards.nets.set(st, value)
+    _ => {
+      self.station_cards.nets.set(st, value)
+      self.keep_observation(st, "net", value)
+    }
   }
   self.station_cards.touch("stationNet")
+  self.station_cards.touch("net")
 }
 
 /// `packetsSince`: the packets sent and lost on the same path since the last reading.
@@ -521,13 +561,27 @@ fn sc_packets_since(was : base_codec::Json, now : base_codec::Json) -> (Double, 
 }
 
 /// The `stationNet` topic (`views.ts` `stationNet`): the station's connection with every figure as last sampled
+fn ClientCore::net_last_value(self : ClientCore, st : String) -> Option[base_codec::Json] {
+  match self.station_cards.nets.get(st) {
+    Some(v) => Some(v)
+    None => {
+      let kept = self.kept_observation(st, "net")
+      if present::cj_is_obj(kept) { Some(kept) } else { None }
+    }
+  }
+}
+
 /// (`present.net`, a relay named by the account's `/v1/me`); null once sampled with none; nothing before.
 fn ClientCore::evaluate_station_net_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = topic_text(topic, "station")
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
-  match self.station_cards.nets.get(st) {
+  if !self.station_read_open(st) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  match self.net_last_value(st) {
+    Some(v) if topic.name == "net" => Some(protocol::CoreEvent::Value(id, v, None))
     Some(v) => {
       let shown = present::present_net(v, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang)
       Some(protocol::CoreEvent::Value(id, match shown { base_codec::Json::Null => shown; _ => present::as_shaped("StationNet", shown) }, None))

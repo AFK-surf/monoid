@@ -63,13 +63,11 @@
     },
     {
       "ts_file": "station/test/devices-screens-elevation-main-thread.test.ts",
-      "status": "deferred_gap",
+      "status": "node_only",
       "pion_tests": [],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Node single-threaded event-loop sync-FS call budget assertions via timeFiles() for PhoneDisplays, GrantServers, DeviceTools, Elevation, ModelCatalog, and rig grants"
-      ],
-      "notes": "Node main-thread sync-FS budget test; Pion station-host uses dedicated OS actor threads and WaitPool instead of Node's single-threaded event loop."
+      "missing_assertions": [],
+      "notes": "Node single-threaded JS event-loop sync-FS call budget test via timeFiles(); Pion host runs blocking I/O on WaitPool/dedicated OS actor threads."
     },
     {
       "ts_file": "station/test/devices.test.ts",
@@ -183,7 +181,7 @@
     },
     {
       "ts_file": "station/test/disabled-runtimes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -192,13 +190,15 @@
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
           "test": "parity(disabled-runtimes): disabled_runtimes_view canonicalizes and filters unknown runtimes"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preview-ops.test.ts",
+          "test": "blackbox HTTP: disabled-runtimes (canonical overview order, localized en/zh rejection, re-enable switching)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "AccountPool runOn/repick/change localized en/zh rejection wording and re-enable switching (partial E2E coverage in pion/station-host/tests/e2e/ops-members.test.ts:128)"
-      ],
-      "notes": "Profile filtering, overview disabledRuntimes canonical ordering, and POST /sessions refusal (ops-members.test.ts:128) covered; runOn/repick/change zh/en localized assertions remain partial."
+      "missing_assertions": [],
+      "notes": "Verified canonical disabledRuntimes ordering in GET /overview, PUT /runtimes disable/re-enable, and session settings switch rejection/recovery on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/door.test.ts",
@@ -345,13 +345,11 @@
     },
     {
       "ts_file": "station/test/events-said-main-thread.test.ts",
-      "status": "deferred_gap",
+      "status": "node_only",
       "pion_tests": [],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Node single-threaded main-thread sync-FS call budget assertions for Events/entryViews, pionBinary cache, staged cleanup, vault incoming, and search start"
-      ],
-      "notes": "Node main-thread sync-FS budget test; Pion station-host runs event streaming and file staging on dedicated actor/wait-pool threads."
+      "missing_assertions": [],
+      "notes": "Node single-threaded JS event-loop sync-FS call budget test via timeFiles(); Pion host runs event streaming and file staging on dedicated actor/wait-pool threads."
     },
     {
       "ts_file": "station/test/events.test.ts",
@@ -401,13 +399,18 @@
     },
     {
       "ts_file": "station/test/farview-release.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/farview_gamepad_parity_test.pion",
+          "test": "parity(farview-release): manifest rev/sha256, gh repo validation, and archive SHA-256 verification"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Farview release single-flight download, SHA-256 verification, cache unpack, and manifest rev/sha256 validation"
+        "Live single-flight concurrent download deduplication, multi-source HTTP fallback unpack, and agent file-transfer prompt instructions"
       ],
-      "notes": "Farview browser release downloader (station/src/browser/farview-release.ts) is not yet ported to Pion host."
+      "notes": "FARVIEW_REV 12-hex, 3 platform 64-hex SHA-256 manifest entries, farview_gh_name validation, and O_NOFOLLOW verified_farview_archive SHA-256 acceptance/rejection verified in host_connects."
     },
     {
       "ts_file": "station/test/farview.test.ts",

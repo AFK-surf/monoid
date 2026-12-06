@@ -359,31 +359,33 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
   text_result(base_codec::json_stringify(base_codec::json_obj(fields)), false)
 }
 
-fn catalog_price_for(w : World, data : String, model : String) -> Option[(Double, Double, Double)] {
+fn catalog_price_for_data(data : String, model : String) -> Option[(Double, Double, Double)] {
   // 1. Check data/model-catalog.json first.
-  match fs_read(w, data + "/model-catalog.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(doc) => match base_codec::json_get(doc, "models") {
-        Some(models) => match base_codec::json_get(models, model) {
-          Some(entry) => match base_codec::json_get(entry, "cost") {
-            Some(cost) => {
-              let inp = match base_codec::json_get(cost, "input") { Some(Num(v, _)) => Some(v); _ => None }
-              let outp = match base_codec::json_get(cost, "output") { Some(Num(v, _)) => Some(v); _ => None }
-              let cr = match base_codec::json_get(cost, "cacheRead") { Some(Num(v, _)) => Some(v); _ => None }
-              match (inp, outp) {
-                (Some(i), Some(o)) => return Some((i, o, cr.unwrap_or(i)))
-                _ => ()
+  if data != "" {
+    match station_sys::read_file_strict(data + "/model-catalog.json") {
+      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+        Ok(doc) => match base_codec::json_get(doc, "models") {
+          Some(models) => match base_codec::json_get(models, model) {
+            Some(entry) => match base_codec::json_get(entry, "cost") {
+              Some(cost) => {
+                let inp = match base_codec::json_get(cost, "input") { Some(Num(v, _)) => Some(v); _ => None }
+                let outp = match base_codec::json_get(cost, "output") { Some(Num(v, _)) => Some(v); _ => None }
+                let cr = match base_codec::json_get(cost, "cacheRead") { Some(Num(v, _)) => Some(v); _ => None }
+                match (inp, outp) {
+                  (Some(i), Some(o)) => return Some((i, o, cr.unwrap_or(i)))
+                  _ => ()
+                }
               }
+              None => ()
             }
             None => ()
           }
           None => ()
         }
-        None => ()
+        Err(_) => ()
       }
       Err(_) => ()
     }
-    Err(_) => ()
   }
   // 2. Fallback to built-in default price table.
   let built_in : Array[(String, Double, Double, Double)] = [
@@ -416,6 +418,11 @@ fn catalog_price_for(w : World, data : String, model : String) -> Option[(Double
     }
   }
   None
+}
+
+fn catalog_price_for(w : World, data : String, model : String) -> Option[(Double, Double, Double)] {
+  let _ = w
+  catalog_price_for_data(data, model)
 }
 
 fn catalog_entry_sees_images(entry : base_codec::Json) -> Bool {
@@ -476,6 +483,7 @@ fn compute_row_cost(w : World, data : String, model : String, inp : Double, cr :
 }
 
 fn reprice_all_sessions(w : World, data : String) -> Unit {
+  let _ = w
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(_) => return
@@ -484,47 +492,12 @@ fn reprice_all_sessions(w : World, data : String) -> Unit {
     Ok(rs) => rs
     Err(_) => { db.close(); return }
   }
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
   for sr in sess_rows {
     let key = text_column(sr, "session")
     if key == "" { continue }
     let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let rows = t.all("SELECT model, calls, input, cache_read, cache_write, cache_write_long, output FROM usage_totals WHERE session=?1", [base_codec::json_str(key)])?
-      let mut calls = 0.0
-      let mut input = 0.0
-      let mut cached = 0.0
-      let mut output = 0.0
-      let mut cost = 0.0
-      let mut unpriced = 0.0
-      for r in rows {
-        let m = text_column(r, "model")
-        let rc = count_number(r, "calls")
-        let ri = count_number(r, "input")
-        let rcr = count_number(r, "cache_read")
-        let rcw = count_number(r, "cache_write")
-        let rcwl = count_number(r, "cache_write_long")
-        let ro = count_number(r, "output")
-        calls += rc
-        input += ri + rcr + rcw + rcwl
-        cached += rcr
-        output += ro
-        match compute_row_cost(w, data, m, ri, rcr, rcw, rcwl, ro) {
-          Some(c) => cost += c
-          None => unpriced += rc
-        }
-      }
-      let _ = t.run(
-        "INSERT INTO session_usage(session,usage) VALUES(?1,json_object('model',NULL,'contextWindow',NULL,'modelCalls',?2,'inputTokens',?3,'cachedTokens',?4,'outputTokens',?5,'cost',?6,'unpricedCalls',?7)) ON CONFLICT(session) DO UPDATE SET usage=json_set(session_usage.usage,'$.modelCalls',?2,'$.inputTokens',?3,'$.cachedTokens',?4,'$.outputTokens',?5,'$.cost',?6,'$.unpricedCalls',?7)",
-        [
-          base_codec::json_str(key),
-          base_codec::json_num(calls),
-          base_codec::json_num(input),
-          base_codec::json_num(cached),
-          base_codec::json_num(output),
-          base_codec::json_num(cost),
-          base_codec::json_num(unpriced),
-        ],
-      )?
-      Ok(())
+      save_count(t, state, key, data=data)
     })
   }
   db.close()
@@ -552,17 +525,36 @@ fn encode_uri_component(s : String) -> String {
   sb.to_string()
 }
 
+fn read_saved_catalog_etag(data : String) -> String {
+  match station_sys::read_file_strict(data + "/model-catalog.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => station_common::json_str_field(j, "etag").unwrap_or("")
+      Err(_) => ""
+    }
+    Err(_) => ""
+  }
+}
+
 fn fetch_model_catalog_once(w : World, data : String, last_etag : String, stop : host_runtime::CancelToken, want_etag : Option[String] = None) -> String {
+  match want_etag {
+    Some(v) if v != "" && v == last_etag => return last_etag
+    _ => ()
+  }
   let origin = cloud_origin(w, data)
   if origin == "" { return last_etag }
   let url = match want_etag {
     Some(v) if v != "" => origin + "/v1/models?v=" + encode_uri_component(v)
     _ => origin + "/v1/models"
   }
-  let (st, body, etag) = match host_connects::http_request_cancel(w, stop, "GET", url, [], "", 8000) {
+  let headers : Array[(String, String)] = [("user-agent", "stillfail-station")]
+  if last_etag != "" {
+    headers.push(("if-none-match", last_etag))
+  }
+  let (st, body, etag) = match host_connects::http_request_cancel(w, stop, "GET", url, headers, "", 8000) {
     Ok(r) => r
     Err(_) => return last_etag
   }
+  // 304 Not Modified or non-200 keeps last_etag.
   if st != 200 || body == "" { return last_etag }
   if etag != "" && etag == last_etag { return last_etag }
   match base_codec::json_parse(body) {
@@ -727,7 +719,12 @@ fn run_catalog_and_feed_watcher(
   let _ = fetch_release_feed(w, data, stop)
   if host_runtime::cancelled(stop) { return }
   let mut last_channel = current_update_channel(w, data)
-  let mut last_etag = fetch_model_catalog_once(w, data, "", stop)
+  let saved_etag = read_saved_catalog_etag(data)
+  let mut last_etag = fetch_model_catalog_once(w, data, saved_etag, stop)
+  if host_runtime::cancelled(stop) { return }
+  if maybe_refresh_model_servers_bg(w, stop, clock_monotonic_us() / 1000L) {
+    let _ = on_change.send(true)
+  }
   if host_runtime::cancelled(stop) { return }
   let mut last_cfg = fs_read(w, data + "/config.json").unwrap_or("")
   let rig_watch = RigWatchState::{
@@ -756,6 +753,9 @@ fn run_catalog_and_feed_watcher(
       None => ()
     }
     let now_ms = clock_monotonic_us() / 1000L
+    if maybe_refresh_model_servers_bg(w, stop, now_ms) {
+      let _ = on_change.send(true)
+    }
     let mcp_ready = fs_read(w, data + "/run/mcp.json").is_ok()
     let cloud_now = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
     let (should_yield, cloud_changed) = step_rig_watch(

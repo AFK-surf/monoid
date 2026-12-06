@@ -25,7 +25,12 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       } else {
         protocol::CoreRequest::Subscribe(id, topic, keyed, None, None, gen)
       }
+      let previous = self.router.active_sub_topic(id)
       let ev = self.router.handle(asked)
+      match previous {
+        Some(was) if protocol::topic_key(was) != protocol::topic_key(topic) => self.topic_hidden(was)
+        _ => ()
+      }
       self.topic_shown(topic)
       ev
     }
@@ -134,6 +139,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "password.approve" => return self.call_passwords(id, call_name, params)
     "password.deny" => return self.call_passwords(id, call_name, params)
     "password.signinFill" => return self.call_passwords(id, call_name, params)
+    "password.saveFromVault" => return self.call_passwords(id, call_name, params)
     "preset.setProject" => return self.call_preset_set_project(id, params)
     "history.tool" => return self.call_steps(id, call_name, params)
     "chat.publishPreview" => return self.call_steps(id, call_name, params)

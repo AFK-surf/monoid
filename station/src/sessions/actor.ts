@@ -13,6 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { sessionTmpDir } from "./footprint.ts";
 import { Clock } from "effect";
 import type { MbActor } from "./mb-actor.ts";
+import { contextDefaultOf, contextOfRun } from "./context-cap.ts";
 import type { AgentDriver, AgentSession, BackgroundTask, FailureReason, LiveEvent, OpenOptions, Profile, RuntimeEvent, TurnOutcome } from "../agents/runtime.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
 import { type CommaMemory, afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, isolatedSessionInstructions, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
@@ -870,7 +871,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     cwd: row.cwd ?? row.workspace,
     model,
     effort: row.effort ?? undefined,
-    ...(typeof row.context === "number" ? { context: row.context } : {}),
+    ...((context) => (context === undefined ? {} : { context }))(contextOfRun(row.runtime, row.context, contextDefaultOf(profile.contextDefault))),
     ...(row.tui ? { tui: true } : {}),
     ...(typeof row.fast === "boolean" ? { fast: row.fast } : {}),
     // A session continued from a terminal keeps the system prompt it began with (its cache holds).

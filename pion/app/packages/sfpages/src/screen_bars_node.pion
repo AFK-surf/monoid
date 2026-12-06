@@ -617,6 +617,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
   let sim_wide = fn() { pg.sim_wide(p) }
   let middle_shown = fn() { tabs_shown() || sim_wide() }
   let ink = fn() { sf::page_viewer_ink() }
+  let wid = ui::current_window_id()
   p.box(fn(room) {
     room.height(.By(fn() { Some(sf::viewer_bar_h_now()) }), loc="src/sfpages/screen_bars_node.mbt:624:5-624:59@stillfail") |> ignore
     sf::viewer_bar_node(room, // (alone in a window of its own, nowhere to go back to: its window's close and 控制中心's 断开 close it)
@@ -651,6 +652,16 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
           screen_asked(t, pg, ["center", "logs", "apps"], fn(asked) { center_open(pg, .Node(t), asked) })
         }, loc="src/sfpages/screen_bars_node.mbt:662:9-666:11@stillfail")
         r.show(at_once=true, fn() { s.taking_over_now() }, fn(k) { take_over_node(k, pg, in_bar=true, placed=false) }, loc="src/sfpages/screen_bars_node.mbt:667:9-667:119@stillfail")
+        // (alone in a window of this run beside the first: 移回主窗口, the screen back on top there, its view as it is)
+        // (none where the window's own buttons are the app's: it is among them, sf's window_keys_node's `dock`)
+        if pg.lone && wid > 0 {
+          r.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(k) {
+            sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "window-dock", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, fn() {
+              screen_window_back()
+            }, tip=pg.tips)
+            |> ignore
+          })
+        }
       }, fn() { (pg.close)() }, pg.tips, middle=fn(m) {
         m.pick(at_once=true, sim_wide, fn(slot, is_sim) {
           slot.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:673:11-673:29@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:673:11-673:56@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:673:11-673:70@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:673:11-673:86@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:673:11-673:111@stillfail") |> ignore
@@ -1546,5 +1557,16 @@ fn center_wait_give_up() -> Unit {
       w.give_up()
     }
     Option::None => ()
+  }
+}
+
+///|
+/// The page alone in the window of this run this is (a station's screen, its browser, a terminal) taken back to the first
+/// window (移回主窗口): on top of its stack there, what it shows handed back as it is (sfbase's window_take_back), the
+/// window closed.
+pub fn screen_window_back() -> Unit {
+  guard sfbase::lone_page.v is Some(page) else { return }
+  if sfbase::window_take_back(page) {
+    sfbase::window_page_on_top(page)
   }
 }

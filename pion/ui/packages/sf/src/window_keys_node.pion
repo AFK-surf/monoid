@@ -65,19 +65,28 @@ fn window_keys_at_line(kl : KeysLine, roots : paint::CornerRoots) -> (Double, Do
 /// glass pill), shown while `@ui.window_keys_own_now()` holds. `line`: shell-driven band (`Bar`, `Tape`, or `Band`);
 /// when omitted, falls back to `whole` + `layout(width)`. `dark`: when true in Light mode (e.g. over a dark full-window
 /// video stage), switches the pill glass, solid fallback, and button icons/hover wash to dark-surface styling.
+/// `dock`: in a window of the run beside the first, what takes what it shows back there (移回主窗口), its key first in
+/// the pill, before minimize (`[移回主窗口 | − | □ | ×]`); none (the first window's, a window run alone), the three.
 
-pub fn window_keys_node(root : view::View, whole? : () -> Bool, line? : () -> KeysLine, dark? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn window_keys_node(root : view::View, whole? : () -> Bool, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], loc~ : String = "") -> Unit {
   let whole = match whole { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let dark = match dark { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
-  window_keys_made(loc=loc, root, whole, fn(_) { }, line?=line, dark=dark)
+  window_keys_made(loc=loc, root, whole, fn(_) { }, line?=line, dark=dark, dock?=dock)
 }
 
 ///|
 /// window_keys_node's buttons, `made` given their pill as it is made (a test's hold on it).
 
-fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -> Unit, line? : () -> KeysLine, dark? : () -> Bool, loc~ : String = "") -> Unit {
+fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -> Unit, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], loc~ : String = "") -> Unit {
   let dark = match dark { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let dock = match dock { Some(f) => f, None => fn() { Option::None } }
+  // (whether its pill holds 移回主窗口, the window's own to know (window_keys_w: its width, what is kept clear of it),
+  // none once these buttons are gone)
+  let docked = fn() { ui::window_keys_own_now() && dock() is Some(_) }
+  let docked_in = window_keys_docked.v
+  root.reacts(docked, fn(d) { docked_in.set(d) })
+  root.owns(fn() { docked_in.set(false) }) |> ignore
 
   let pill_owner : signals::Signal[Option[view::NodeId]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   // (report the maximize button's rect to the host for Windows' Snap Layouts, and the pill's to the tree for what goes
@@ -90,14 +99,14 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
     let width = root.window().0
     let kl = window_keys_line_for(width, whole(), line)
     let (pill_top, pill_side) = window_keys_at_line(kl, ui::tree_corner_roots_now())
-    Some((width - pill_side, pill_top, kl is .Band, pill_owner.get()))
+    Some((width - pill_side, pill_top, kl is .Band, pill_owner.get(), window_keys_w()))
   }, fn(pos) {
     match pos {
-      Some((right, top, is_band, owner)) => {
+      Some((right, top, is_band, owner, keys_w)) => {
         // (the maximize button is second from the right: past the pill's pad, close and the gap between them)
         let x = right - window_keys_pill_pad - bar_key_side - window_keys_gap - bar_key_side
         ui::window_snap(x, top + window_keys_pill_pad, bar_key_side, bar_key_side)
-        root.tree.keeps_away(Some((right - window_keys_w(), top, window_keys_w(), window_keys_pill_h)), owner?=owner, band=is_band)
+        root.tree.keeps_away(Some((right - keys_w, top, keys_w, window_keys_pill_h)), owner?=owner, band=is_band)
       }
       None => {
         ui::window_snap(0.0, 0.0, 0.0, 0.0)
@@ -123,6 +132,17 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
     |> ignore
     let on_dark = fn() { theme().dark || dark() }
     let pill = bar_pill_group_with(loc=loc, layer, height=window_keys_pill_h, pad=window_keys_pill_pad, gap=window_keys_gap, tint=Some(fn() { if dark() { media_dark_glass_tint } else { window_keys_glass_tint() } }), solid=fn() { if dark() { media_dark_ground } else { panel_ground() } }, solid_edge=fn() { if dark() { (control_edge_w, media_dark_edge) } else { (control_edge_w, panel_edge()) } }, adaptive=true, fn(r) {
+      // (移回主窗口 first, as the window's own: the maximize button still second from the right)
+      r.show(at_once=true, docked, fn(k) {
+        k.row(.Is(true)) |> ignore
+        icon_button_by(loc=loc, k, "window-dock", fn() { t("web-pages.window.backToMain") }, fn(_) {
+          match signals::untracked(dock) {
+            Some(f) => f()
+            Option::None => ()
+          }
+        }, tips, bar_key_side, 16.0, Option::None, never_disabled, dark_surface=on_dark)
+        |> ignore
+      })
       icon_button_by(loc=loc, r, "minus", fn() { t("desktop.menu.minimize") }, fn(_) { ui::window_act(1) }, tips, bar_key_side, 16.0, Option::None, never_disabled, dark_surface=on_dark)
       |> ignore
       // (pressed with the keys alone: the pointer's press on it is the host's, the pill's press as the host says it is held)

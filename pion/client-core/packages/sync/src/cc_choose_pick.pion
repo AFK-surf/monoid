@@ -143,7 +143,12 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       let r = present::resolve_choice(options, asked, lang, subsets=present::cj_true(ov, "accountSubsets"))
       Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }
-    present::ChooseOf::Connect(id, worker) => {
+    present::ChooseOf::Connect(_, _) | present::ChooseOf::ConnectTier(_, _, _) => {
+      let (id, worker, tier) = match o {
+        present::ChooseOf::Connect(a, b) => (a, b, "")
+        present::ChooseOf::ConnectTier(a, b, c) => (a, b, c)
+        _ => ("", false, "")
+      }
       let ov = match self.choose_overview(station) {
         Some(x) => x
         None => return Ok(None)
@@ -160,7 +165,10 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
         return Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-logic.choose.error.no_connect") })
       }
       let worker_bind = if worker { present::cj_at(connect, "workerBind") } else { base_codec::Json::Null }
-      let bind = if present::cj_none(worker_bind) { present::cj_at(connect, "bind") } else { worker_bind }
+      let own = if present::cj_none(worker_bind) { present::cj_at(connect, "bind") } else { worker_bind }
+      // (a tier of its automatic run: that tier's run, else its own)
+      let tiered = if tier == "" { base_codec::Json::Null } else { present::cj_at(present::cj_at(present::cj_at(own, "auto"), "tiers"), tier) }
+      let bind = if present::cj_none(tiered) { own } else { tiered }
       // (a station from before keeps a connect on the runtime it was made with)
       let switchable = present::cj_true(ov, "connectRuntimeChange")
       let all = self.choose_models_of(station, ov, choose_scope_of(station), None)
