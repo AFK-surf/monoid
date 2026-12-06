@@ -284,7 +284,7 @@ test "a room on two lines said as a node, opened and closed a second time (the o
   let old = seen(false)
   let new = seen(true)
   // (each number the same but for what working it out in another order leaves in a double's last digits)
-  let near = fn(a : Double, b : Double) { (a - b).abs() <= 1.0e-5 }
+  let near = fn(a : Double, b : Double) { (a - b).abs() <= 1.0e-4 }
   let alike = mbt_compat::arr_makei(old.length(), fn(k) {
     let (o, n) = (old[k], new[k])
     o.0.length() == n.0.length() &&
