@@ -206,6 +206,172 @@ fn ad_core(rt : effect::Runtime, name : String, pseed : Bytes, st : LwStation, k
   (core, h)
 }
 
+test "adb grants: unreadable and legacy unowned grants survive live updates unchanged" {
+  let disk_values = [
+    "{",
+    "[{\"id\":\"unowned\",\"status\":\"pending\"}]",
+    "{\"" + ad_station() + "\":{\"sub\":\"u-alice\",\"grants\":null}}",
+    "{\"" + ad_station() + "\":{\"sub\":\"u-alice\",\"grants\":[{}]}}",
+  ]
+  for i in 0..<disk_values.length() {
+    let rt = effect::Runtime::new()
+    let station = LwStation::new(rt)
+    let kept = AdKept::new()
+    let bytes = disk_values[i]
+    kept.kv.set(ADB_GRANTS_KEY, bytes)
+    let (core, _) = ad_core(rt, "adb-grants-disk-" + i.to_string(), lw_seed(216), station, kept)
+    ad_must(ad_rows(ad_value(core)).length() == 0, "no unowned disk grants enter the account")
+    core.station_stream_opened(ad_station())
+    let _ = rt.run_ready()
+    ad_answer(station, 200, "{\"grants\":[{\"id\":\"live\",\"status\":\"pending\",\"at\":2}],\"signs\":true}")
+    ad_must(kept.kv.get(ADB_GRANTS_KEY) == Some(bytes), "an invalid grants record must survive unchanged")
+    ad_must(ad_rows(ad_value(core)).length() == 1 && adb_str(ad_rows(ad_value(core))[0], "id") == Some("live"),
+      "the verified owner still gets the live station reply")
+    core.stop()
+  }
+}
+
+test "adb grants: an unreadable lending switch survives startup" {
+  let rt = effect::Runtime::new()
+  let disk = AdKept::new()
+  let bytes = "{\"on\":true}"
+  disk.kv.set(ADB_ON_KEY, bytes)
+  let (core, _) = ad_core(rt, "adb-switch-disk", lw_seed(216), LwStation::new(rt), disk)
+  ad_must(disk.kv.get(ADB_ON_KEY) == Some(bytes), "the unreadable lending switch is preserved")
+  core.stop()
+}
+
+test "adb grants: taking back a chat survives an old snapshot and restart" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let disk = AdKept::new()
+  let seed = lw_seed(219)
+  let (core, h) = ad_core(rt, "adb-chat-revoke", seed, st, disk)
+  let address = ad_station()
+  let grants = [
+    ad_grant("first", address + "/chat", "pending", 1, []),
+    ad_grant("second", address + "/chat", "pending", 2, []),
+    ad_grant("other", address + "/other", "pending", 3, []),
+  ]
+  let snapshot = base_codec::json_stringify(base_codec::json_obj([("grants", base_codec::json_arr(grants)), ("signs", base_codec::json_bool(true))]))
+  core.station_stream_opened(address)
+  let _ = rt.run_ready()
+  ad_answer(st, 200, snapshot)
+  ad_must(ad_rows(ad_value(core)).length() == 2, "one row for each chat")
+  let _ = lw_call(core, 1, "adb.revoke", "{\"station\":\"" + address + "\",\"request\":\"second\"}")
+  let _ = rt.run_ready()
+  for id in ["first", "second"] {
+    let ask = ad_last_ask(st)
+    ad_must(adb_str(ask, "request") == Some(id) && base_codec::json_get(ask, "signed").is_none(), "all waiting requests of that chat are taken back unsigned")
+    ad_answer(st, 200, "{\"request\":{\"id\":\"" + id + "\",\"status\":\"ended\"}}")
+  }
+  ad_must(h.asked.length() == 0 && lw_ok(lw_frame(lw_frames(core), 1)), "pending requests did not ask the person")
+  ad_must(ad_rows(ad_value(core)).length() == 1, "the other chat remains")
+  core.stop()
+  let restart_rt = effect::Runtime::new()
+  let restart_station = LwStation::new(restart_rt)
+  let (restart, _) = ad_core(restart_rt, "adb-chat-restarted", seed, restart_station, disk)
+  restart.station_stream_opened(address)
+  let _ = restart_rt.run_ready()
+  ad_answer(restart_station, 200, snapshot)
+  let rows = ad_rows(ad_value(restart))
+  ad_must(rows.length() == 1 && adb_str(rows[0], "id") == Some("other"), "an old snapshot cannot revive requests after restart")
+  restart.stop()
+}
+
+test "adb revoke disk: delayed reads merge and unreadable records survive" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let disk = AdKept::new()
+  let seed = lw_seed(223)
+  let (core, _) = ad_core(rt, "adb-revoke-disk", seed, st, disk)
+  let station = ad_station()
+  let expiry = (rt.now() / 1000L + 600L).to_string()
+  let original = "{\"previous\":" + expiry + "}"
+  disk.kv.set(ADB_REVOKED_KEY, original)
+  disk.hold = true
+  core.set_adb_host(disk.host())
+  let _ = lw_call(core, 1, "adb.revoke", "{\"station\":\"" + station + "\",\"request\":\"new\"}")
+  let _ = rt.run_ready()
+  ad_must(disk.kv.get(ADB_REVOKED_KEY) == Some(original), "wait for a whole revoke read before writing")
+  disk.release()
+  let _ = rt.run_ready()
+  let merged = ad_t(disk.kv.get(ADB_REVOKED_KEY))
+  ad_must(merged.contains("\"previous\"") && merged.contains("\"new\""), "retain both revocations after the read")
+  ad_answer(st, 200, "{}")
+  let raw = "{\"previous\":" + expiry + ",\"invalid\":null}"
+  disk.kv.set(ADB_REVOKED_KEY, raw)
+  core.set_adb_host(disk.host())
+  let _ = lw_call(core, 2, "adb.revoke", "{\"station\":\"" + station + "\",\"request\":\"later\"}")
+  let _ = rt.run_ready()
+  ad_answer(st, 200, "{}")
+  ad_must(disk.kv.get(ADB_REVOKED_KEY) == Some(raw), "an unreadable revoke record is preserved byte for byte")
+  let expires = rt.now() / 1000L + 600L
+  let grant = ad_grant("active", station + "/chat", "granted", 3, [
+    ("scope", base_codec::json_str("chat")),
+    ("exp", base_codec::json_int64(expires)),
+  ])
+  core.station_memory_told(station, "adb-grant", j_set_field(grant, "signed", ad_sign_grant(seed, station, grant, "chat", expires)))
+  ad_must(!ad_bool(ad_row(ad_value(core), "active"), "held"), "unreadable revocations keep even a signed grant from being held")
+  core.stop()
+}
+
+test "adb revoke disk: an in-flight write cannot replace a newer revocation list" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let disk = AdKept::new()
+  let (core, _) = ad_core(rt, "adb-revoke-order", lw_seed(225), st, disk)
+  let host = disk.host()
+  let writes : Array[() -> Unit] = []
+  core.set_adb_host(KeptHost::{
+    ..host,
+    set_k: fn(key : String, body : Bytes, done : (Result[Unit, String]) -> Unit) -> Unit {
+      if key == ADB_REVOKED_KEY {
+        writes.push(fn() -> Unit { (host.set_k)(key, body, done) })
+      } else {
+        (host.set_k)(key, body, done)
+      }
+    },
+  })
+  let params = "{\"station\":\"" + ad_station() + "\",\"request\":"
+  let _ = lw_call(core, 1, "adb.revoke", params + "\"first\"}")
+  let _ = rt.run_ready()
+  ad_answer(st, 200, "{}")
+  let _ = lw_call(core, 2, "adb.revoke", params + "\"second\"}")
+  let _ = rt.run_ready()
+  ad_answer(st, 200, "{}")
+  ad_must(writes.length() == 1, "the next revoke write waits for the in-flight write")
+  let first = writes[0]
+  writes.clear()
+  first()
+  ad_must(writes.length() == 1, "the revocations queued during the write go next")
+  let second = writes[0]
+  writes.clear()
+  second()
+  let bytes = ad_t(disk.kv.get(ADB_REVOKED_KEY))
+  ad_must(bytes.contains("\"first\"") && bytes.contains("\"second\""), "the final durable list keeps both revocations")
+  core.stop()
+}
+
+test "adb calls: validate a share address and dispatch pair and job stop to their own handlers" {
+  let rt = effect::Runtime::new()
+  let station = LwStation::new(rt)
+  let (core, _) = ad_core(rt, "adb-call-routing", lw_seed(217), station, AdKept::new())
+  let _ = lw_call(core, 1, "adb.share", "{\"station\":\"ws/st\",\"connect\":41234,\"minutes\":10000}")
+  let _ = lw_call(core, 2, "adb.share", "{}")
+  let _ = lw_call(core, 3, "adb.pair", "{\"code\":\"123456\"}")
+  let frames = lw_frames(core)
+  ad_must(lw_err(lw_frame(frames, 1)) == "unsupported", "this host cannot offer the parsed share")
+  ad_must(lw_err(lw_frame(frames, 2)) == "invalid_params", "a share requires a station address")
+  ad_must(lw_err(lw_frame(frames, 3)) == "invalid_params", "pair reports that no share is open")
+  match ops_request("job.stop", ad_json("{\"station\":\"ws/st\",\"id\":\"fixture-job\"}")) {
+    OpResult::Ok(req) => ad_must(req.method == "POST" && req.path == "/jobs/fixture-job/stop", "job stop has its own route")
+    _ => panic("job stop must route as a job operation")
+  }
+  ad_must(station.seen.length() == 0, "none of these calls send a request to the station")
+  core.stop()
+}
+
 test "adb: what the person's device signs for a grant and for a taking back are the TypeScript core's bytes" {
   let seed = Bytes::new(32)
   for i in 0..<32 {
@@ -322,6 +488,13 @@ test "adb: a station's grants read as it is reached; a request allowed and a gra
   ad_must(ad_t(kept.kv.get(ADB_REVOKED_KEY)).contains("\"r2\""), "kept as taken back")
   ad_answer(st, 200, "{\"request\":{\"id\":\"r2\",\"status\":\"revoked\"}}")
   ad_must(lw_ok(lw_frame(lw_frames(core), 6)), "answered")
+  let sent = st.seen.length()
+  h.refuse = Some("user_cancelled")
+  let _ = lw_call(core, 7, "adb.revoke", "{\"station\":\"" + station + "\",\"request\":\"r1\"}")
+  let refused = lw_frame(lw_frames(core), 7)
+  ad_must(lw_err(refused).length() > 0, "declining a live revoke answers a refusal")
+  ad_must(st.seen.length() == sent && ad_rows(ad_value(core)).length() == 1, "a refused prompt neither sends nor revokes")
+  h.refuse = None
   // a taking back another device signed, told by a station: checked, then r1 off this phone too
   let rbody = base_codec::json_obj([
     ("v", base_codec::json_int(1)),

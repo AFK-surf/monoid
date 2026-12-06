@@ -74,6 +74,25 @@ fn rsm_three(h : Harness, sess : RuntimeSession) -> Unit {
   pr_answer_store_and_binds(h)
 }
 
+test "runtime station mesh: its events use the transport's admission retry deadline" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  let addr = IT_WS1 + "/" + IT_ST1
+  let ctrl = match sess.mesh_transports.get(addr) {
+    Some(transport) => transport
+    None => panic("missing mesh transport")
+  }
+  let ev = match sess.core.station_events(addr) {
+    Some(events) => events
+    None => panic("missing station events")
+  }
+  match ev.woke.mesh_lock_retry_at {
+    Some(retry_at) => rsm_must(retry_at() == ctrl.ordinary_lock_retry_at(), "the idle transport has no retry deadline")
+    None => panic("runtime mesh attachment must install the admission retry deadline callback")
+  }
+}
+
 test "runtime station mesh: three stations and the pairing share one endpoint, bound once with lookup, /v1/me's relay entries and pair_alpn" {
   let h = Harness::new()
   let sess = signed_in_session(h)

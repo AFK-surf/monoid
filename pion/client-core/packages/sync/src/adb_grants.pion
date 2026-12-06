@@ -66,6 +66,9 @@ struct AdbState {
   mut buckets : form::OrderedMap[AdbBucket]
   refreshing : Map[String, AdbRefresh]
   revoked : Map[String, Int64]
+  mut revoked_known : Bool
+  mut revoked_dirty : Bool
+  mut revoked_writing : Bool
   /// Signed takings back the lock pinned here could not check yet, with the station each came of.
   mut pending_revokes : Array[(base_codec::Json, String)]
   /// The head of the lock they were last checked against.
@@ -104,6 +107,9 @@ fn AdbState::new() -> AdbState {
     buckets: form::OrderedMap::new(),
     refreshing: Map::new(),
     revoked: Map::new(),
+    revoked_known: false,
+    revoked_dirty: false,
+    revoked_writing: false,
     pending_revokes: [],
     pending_checked: None,
     old: Map::new(),

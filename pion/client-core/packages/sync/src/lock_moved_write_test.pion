@@ -9,7 +9,9 @@ import "base_codec"
 import "effect"
 import "form"
 import "lock"
+import "protocol"
 import "sql"
+import "views"
 
 fn mw_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -38,10 +40,10 @@ fn mw_view(stations : Array[String]) -> String {
 
 /// Alice's core holding a moved lock whose root log is her own lock pinned here (this device's key the host's), its
 /// state in force said and naming `named`, the view listing `listed`.
-fn mw_world(name : String, named : Array[String], listed : Array[String], web : Option[String] = None, own : Option[form::Json] = None, bob_web : Option[String] = None, carried : Option[form::Json] = None) -> MwWorld {
+fn mw_world(name : String, named : Array[String], listed : Array[String], web : Option[String] = None, own : Option[form::Json] = None, bob_web : Option[String] = None, carried : Option[form::Json] = None, confirm_signer : Bool = false) -> MwWorld {
   let rt = effect::Runtime::new()
   let k = lw_keys()
-  let fx00 = mv_fixture(k, named)
+  let fx00 = mv_fixture(k, named, confirm_signer=confirm_signer)
   // (a chain whose genesis also names a web page of bob's, carried as it moved, where one is asked for)
   let added = match (bob_web, carried) {
     (Some(id), _) => Some(form::Json::Obj([("id", lw_s(id)), ("sub", lw_s("u-bob")), ("kind", lw_s("web")), ("label", lw_s("Bob Web")), ("exp", form::Json::Num(2000000.0))]))
@@ -212,6 +214,53 @@ test "moved write: the cloud refusing drops the body kept for it; a lost answer 
   let _ = w3.call(1, "lock.disable", "")
   mw_must(w3.cloud.asked.length() == 0, "nothing sent to the cloud")
   mw_must(lw_err(w3.frame(1)) == "storage", "refused for the disk: " + lw_err(w3.frame(1)))
+}
+
+test "lock statements: a failed cloud roster write keeps an accepted removal and its body" {
+  let bob = form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(lw_seed(59)))),
+    ("sub", lw_s("u-bob")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Fixture app")),
+    ("sign_key", lw_s(ed25519_key_id(lw_keys().b_sign))),
+  ])
+  for answers in [true, false] {
+    let w = mw_world("statement-roster-refused-" + answers.to_string(), [mv_st()], [mv_st()], carried=Some(bob), confirm_signer=true)
+    mw_must(w.force().members.get("u-bob").is_some(), "the member is carried in the moved lock")
+    w.core.auth_store.register_account(views::StoredAccount::{
+      sub: "u-alice",
+      email: "alice@example.com",
+      name: "Alice",
+      picture: "",
+      access: "fixture-access",
+      refresh: "fixture-refresh",
+      access_expires: 0L,
+    })
+    let roster = LrOps::new(w.rt)
+    roster.wire(w.core)
+    if !answers {
+      w.st1.holds.set("POST /lock/person", true)
+    }
+    let _ = lr_op(w.core, 1, "workspace.removeMember", ",\"member\":\"u-bob\"")
+    let _ = w.rt.run_ready()
+    w.rt.advance(LOCK_ASKED_MS)
+    let _ = w.rt.run_ready()
+    if w.cloud.asked.length() != 1 || roster.asked.length() != 0 {
+      panic("the signed removal precedes the roster DELETE: " + base_codec::json_stringify(w.frame(1).unwrap_or(base_codec::json_null())))
+    }
+    mw_must(!w.cloud.asked[0].3.contains("\"salt\"") && w.bodies().contains("\"kind\":\"member.remove\""), "the body is durable before CAS and is absent from the cloud request")
+    let bodies = w.bodies()
+    w.cloud.reply(200, base_codec::json_obj([]))
+    w.rt.advance(LOCK_ASKED_MS)
+    let _ = w.rt.run_ready()
+    mw_must(roster.asked.length() == 1 && roster.asked[0].contains("DELETE"), "the post-commit roster DELETE was sent")
+    roster.reply(Err(protocol::CoreError::{ code: "roster_refused", message: "fixture refused the roster change" }))
+    mw_must(lw_err(w.frame(1)) == "roster_refused", "the roster refusal reaches the caller")
+    mw_must(w.force().members.get("u-bob").is_none() && w.bodies() == bodies, "a roster refusal keeps the committed removal and its durable body")
+    let state = w.call(2, "lock.state", "").unwrap_or("")
+    mw_must(state.contains("\"pending\":[]"), "a committed statement has no pending row on the lock topic")
+    w.core.stop()
+  }
 }
 
 test "moved write: only the root's person turns it off; a device off its own lock says nothing" {

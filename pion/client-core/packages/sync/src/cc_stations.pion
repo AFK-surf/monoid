@@ -208,12 +208,7 @@ pub fn ClientCore::attach_mesh_station_transport(
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     streams=Some(ctrl.streams()),
     event_stream=Some(ctrl.event_stream()),
-    mesh_lock_retry_at=Some(fn() -> Option[Int64] {
-      match ctrl.ordinary_lock_refusal {
-        Some(refusal) => refusal.retry_at
-        None => None
-      }
-    }),
+    mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
       match ctrl.mesh_inst {
         Some(m) => m.health_change_k(ctrl.config.peer_id, was, k, link_scope=ctrl.config.link_scope)

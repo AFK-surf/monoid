@@ -17,7 +17,11 @@ fn lr_must(cond : Bool, msg : String) -> Unit {
 }
 
 /// A lock of `ws` owned by `u-a`, naming this device (`RFC_PUB`) with the sealed signing key `sign_seed`'s.
-fn lr_genesis(ws : String, sign_seed : Bytes, signer : String) -> form::Json {
+fn lr_genesis(ws : String, sign_seed : Bytes, signer : String, station : Option[String] = None) -> form::Json {
+  let stations = match station {
+    Some(id) => [form::Json::Obj([("key", form::Json::Str(id)), ("name", form::Json::Str("Protected station"))])]
+    None => []
+  }
   let unsigned = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str(ws)),
@@ -36,7 +40,7 @@ fn lr_genesis(ws : String, sign_seed : Bytes, signer : String) -> form::Json {
         ("label", form::Json::Str("Alice Mac")), ("sign_key", form::Json::Str(signer)),
       ])])),
       ("passkeys", form::Json::Arr([])),
-      ("stations", form::Json::Arr([])),
+      ("stations", form::Json::Arr(stations)),
       ("gateways", form::Json::Arr([])),
     ])),
   ])

@@ -1,0 +1,87 @@
+import "base_codec"
+import "effect"
+import "i18n"
+import "mesh"
+import "present"
+import "sql"
+import "store"
+
+fn unprotected_topic(core : ClientCore, id : Int, topic : String, addr : String) -> base_codec::Json {
+  let station = if topic == "station" { ",\"station\":\"" + addr + "\"" } else { "" }
+  let wire_message = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"" + topic + "\",\"scope\":\"" + LW_WS + "\"" + station + "}}"
+  match core.handle_wire(wire_message) {
+    Some((reply, _)) => base_codec::json_get(lr_parse(reply), "value").unwrap_or(base_codec::Json::Null)
+    None => panic("no subscription reply for " + topic)
+  }
+}
+
+fn unprotected_row(core : ClientCore, id : Int, addr : String) -> base_codec::Json {
+  let value = unprotected_topic(core, id, "stations", addr)
+  let rows = match value {
+    base_codec::Json::Arr(xs) => xs
+    _ => panic("no station list: " + base_codec::json_stringify(value))
+  }
+  for i in 0..<rows.length() {
+    if cj_string(rows[i], "station") == Some(addr) {
+      return rows[i]
+    }
+  }
+  panic("no station listed: " + base_codec::json_stringify(value))
+}
+
+test "station unprotected: the list and page agree on protection and current refusal" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let transport = LwStation::new(rt)
+  let core = lr_core(rt, "unprotected-topics", keys, transport)
+  let address = LW_WS + "/" + LW_ST2
+  let stations = lr_parse("[{\"id\":\"" + LW_ST + "\"},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Workshop\",\"version\":\"0.1.13000\",\"online\":false}]")
+  let view = j_set_field(lr_parse(LR_VIEW), "stations", stations)
+  match store::upsert_workspace(core.db, LW_WS, base_codec::json_stringify(view)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  core.attach_station_transport(address, transport.transport(), workspace=LW_WS)
+  let events = match core.station_events(address) { Some(e) => e; None => panic("station events missing") }
+  let mut id = 400
+  for words in ["unknown credential key", "credential expired", "timed out"] {
+    let code = if words == "timed out" { "mesh" } else { "credential_refused" }
+    let error = mesh::MeshError::new(code, words).to_effect_error()
+    events.link.put("offline", LinkWhy::Failed(error), false)
+    core.note_station_link(address, ConnectionState::Disconnected("offline"))
+    let row = unprotected_row(core, id, address)
+    let page = unprotected_topic(core, id + 1, "station", address)
+    id += 2
+    for shown in [row, page] {
+      lw_must(present::cj_true(shown, "unprotected") && present::cj_true(shown, "protect"),
+        "signing owner must see protection on both station topics: " + base_codec::json_stringify(shown))
+      let blocked = if words == "unknown credential key" { Some(i18n::tr(core.lang, "core-logic.mesh.lock_station.waiting")) } else { None }
+      lw_must(cj_string(shown, "blocked") == blocked, "only the current legacy waiting refusal qualifies: " + base_codec::json_stringify(shown))
+    }
+  }
+  let _ = core.set_device_identity(core.device_id, None)
+  let unsigned = unprotected_row(core, id, address)
+  lw_must(present::cj_true(unsigned, "unprotected") && !present::cj_true(unsigned, "protect"), "an owner without a signing key has no protect action")
+  let protected_addr = LW_WS + "/" + LW_ST
+  lw_must(base_codec::json_get(unprotected_row(core, id + 1, protected_addr), "safeModeBlock").is_none(), "the lock already names the protected station")
+  id += 2
+  let error = mesh::MeshError::new("credential_refused", "unknown credential key").to_effect_error()
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  events.link.put("offline", LinkWhy::Failed(error), false)
+  core.note_station_link(address, ConnectionState::Disconnected("offline"))
+  lw_must(base_codec::json_get(unprotected_row(core, id, address), "blocked").is_none(), "the current network cause wins over a credential refusal")
+  core.status_socket_up()
+  id += 1
+  events.link.put("offline", LinkWhy::Failed(error), false, old=Some("station"))
+  core.note_station_link(address, ConnectionState::Disconnected("offline"))
+  for shown in [unprotected_row(core, id, address), unprotected_topic(core, id + 1, "station", address)] {
+    lw_must(cj_string(present::cj_at(shown, "safeModeBlock"), "reason") == Some("tooOld") &&
+      !present::cj_true(shown, "protect"), "an old station must update before protection")
+  }
+  events.link.put("online", LinkWhy::Nothing, false)
+  core.note_station_link(address, ConnectionState::Connected)
+  core.lock_draft_of(LW_WS).probes.set(LW_ST2, "old")
+  let from_probe = unprotected_row(core, id + 2, address)
+  lw_must(cj_string(present::cj_at(from_probe, "safeModeBlock"), "reason") == Some("tooOld"), "a lock probe can mark a current build too old")
+  core.stop()
+}

@@ -19,6 +19,7 @@ pub struct StationPageIn {
   link_cause : Option[String]
   /// Why, in words, as its stream said it last (a refusal's for a security mode among them: `blocked`).
   link_message : Option[String]
+  legacy_lock_wait : Bool
   /// Found down and tried again now (`link.ts` `#retrying`): the page's 重试 turning.
   link_retrying : Bool
   /// Which side is too old (`link.ts` `TooOld`: `"app"` or `"station"`), when answered 426.
@@ -77,7 +78,7 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
   let unreadable = (read.is_some() && cj_none(shown)) || input.host_unreadable
   let overview : Option[base_codec::Json] = if read.is_some() && cj_none(shown) { None } else { read }
   let cause = input.link_cause
-  let lock_blocked = !s.online && cause == Some("lock")
+  let lock_blocked = !s.online && (cause == Some("lock") || input.legacy_lock_wait)
   let summary = if !s.online && cause == Some("updating") {
     i18n::tr(lang, "core-views.station.updating_short")
   } else if !s.online && cause == Some("network") {
@@ -113,7 +114,9 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
     i18n::tr(lang, "core-views.station.connecting")
   }
   // (down for a security mode: why, as the station's refusal said it, the link's `message`, or the lock summary)
-  let blocked : Option[String] = if lock_blocked {
+  let blocked : Option[String] = if input.legacy_lock_wait {
+    Some(i18n::tr(lang, "core-logic.mesh.lock_station.waiting"))
+  } else if lock_blocked {
     match input.link_message {
       Some(m) => if m.length() > 0 { Some(m) } else { Some(summary) }
       None => Some(summary)

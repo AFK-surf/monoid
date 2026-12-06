@@ -52,6 +52,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut chat_commit = false
     let mut refresh_chats = false
     let mut refresh_stations = false
+    let mut refresh_station_list = false
     let mut refresh_marks = false
     let mut refresh_lock = false
     let mut refresh_jobs = false
@@ -90,6 +91,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat = true
           refresh_chat_all = true
           refresh_stations = true
+          refresh_station_list = true
           refresh_marks = true
           // (the cards of a station's screens and terminals say whether it is reached: `topics.ts` `LINKED`)
           refresh_cards = true
@@ -122,6 +124,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::OverviewChanged(_, changed) => {
           refresh_stations = true
           for col in changed {
+            if col == "row" || col == "part" || col == "fit" || col == "software" { refresh_station_list = true }
             if col == "formerly" || col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
               refresh_chat = true
               refresh_chat_all = true
@@ -199,6 +202,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           emit_topic_refresh(sess, "composer")
         } else if kind == "overview" {
           refresh_stations = true
+          refresh_station_list = true
           // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)
           refresh_live = true
           // (a chat's notices are said with its station's overview: `feedback`, `continueFailed`, `updates`)
@@ -382,8 +386,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_chats || refresh_stations {
       emit_topic_refresh(sess, "agentCard")
     }
-    if refresh_stations {
+    if refresh_station_list || refresh_lock {
       emit_topic_refresh(sess, "stations")
+    }
+    if refresh_stations {
       emit_topic_refresh(sess, "settings")
       // (a shared thing's sheet lists the stations up: `share-in.ts` `#stations`)
       emit_topic_refresh(sess, "shareIn")
