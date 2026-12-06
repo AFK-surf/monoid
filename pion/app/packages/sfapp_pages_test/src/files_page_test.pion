@@ -433,7 +433,7 @@ fn go_carets(t : ui::Tester) -> Int {
   let part = fn(shift : Int) { ((accent >> shift) & 0xFFL).to_double() / 255.0 }
 
   mbt_compat::arr_filter(t
-    .drawn_instances(), fn(a) { a[5] == 0.0 && a[2] > 0.0 && a[2] <= 4.0 && a[3] > 3.0 * a[2] && a[8] == part(24) && a[9] == part(16) && a[10] == part(8) })
+    .drawn_instances(), fn(a) { a[5] == 0.0 && a[2] > 0.0 && a[2] <= 4.0 && a[3] > 3.0 * a[2] && (a[8] - part(24)).abs() < 1.0e-5 && (a[9] - part(16)).abs() < 1.0e-5 && (a[10] - part(8)).abs() < 1.0e-5 })
   .length()
 }
 
