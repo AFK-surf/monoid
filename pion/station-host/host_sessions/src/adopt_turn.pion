@@ -167,6 +167,12 @@ fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner,
 // runner whose signature no turn matches, so nothing else is written to it but the turn's steers. Once it ends, the
 // runner is let go again and kept as one left (`Request::FollowedEnded`): the next turn takes it up as any left one,
 // checked to run as its session would now (warm_agents.pion `runs_as`). Antigravity CLI and DeepSeek Harness are
+fn left_turn_tools_lost(runners : String, id : String, said : String, port : Int) -> Bool {
+  let env = match left_agent_env(runners, id) { Some((_, was)) => Some(was); None => None }
+  let argv = left_agent_argv(runners, id)
+  tools_moved(said, env, "http://127.0.0.1:" + port.to_string() + "/mcp", argv=argv)
+}
+
 // followed as their session's launch now says them (`plan`), on the session open on their process.
 fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String) -> Result[Unit, String] {
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
@@ -190,8 +196,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let (socket, pid) = match read_left_runner(runners, id, true)? { Some(found) => found; None => return Err("its runner is gone") }
   // (told the station's tools where a station before had them: its turn goes on there, reaching nobody, and its process
   // is not kept for the next; a turn of its own on one told this door follows, hub.ts `toolsAt`, TOOLS_LOST)
-  let env = match left_agent_env(runners, id) { Some((_, was)) => Some(was); None => None }
-  let lost = tools_moved(said, env, "http://127.0.0.1:" + owner.port.to_string() + "/mcp")
+  let lost = left_turn_tools_lost(runners, id, said, owner.port)
   let slot_box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
   let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L }
   let link = match runner_link(w, socket, pid, slot.stop) {
@@ -228,7 +233,10 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     let followed = WarmTurn::{ input: input, prompt: "", warm_only: false }
     // (what a Claude process holds is not known: the profile's token now may be one rotated since it started)
     let agent = match planned {
-      Some(spec) => warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true)
+      Some(spec) => {
+        let r_proxied = if spec.runtime is Agy { agy_runner_transport(json_under(runners, id + ".json"), spec) } else { None }
+        warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, runner_proxied=r_proxied)
+      }
       None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID")))
     }
     let result = match agent { Ok(a) => (a.turn)(followed); Err(why) => Err(why) }

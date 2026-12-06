@@ -191,7 +191,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   ]
   match present::connect_auto(connect) { Some(a) => fs.push(("auto", a)); None => () }
   match present::connect_visibility(connect) { Some(v) => fs.push(("defaultVisibility", base_codec::json_str(v))); None => () }
-  let chat_of = fn(key : String) -> Option[Int] { store::thread_of_session(self.db, st, key) }
+  let chat_of = fn(key : String) -> Option[Int] { store::listed_thread_for_session(self.db, st, key) }
   for f in present::connect_sessions(connect, sessions, shown, chat_of, self.lang) {
     fs.push(f)
   }

@@ -80,7 +80,7 @@ test "b6e3 made-key: all 7 session-addressed topics (chat, chatRow, chatPeek, ch
   b6e3_mk_must(pre_peek.contains("\"value\":null") && cold_session_gets == 0, "pre-made chatPeek null with 0 cold HTTP fetches: " + pre_peek)
   b6e3_mk_must(pre_fb.contains("\"reports\":[]"), "pre-made chatFeedback empty: " + pre_fb)
   b6e3_mk_must(pre_chat.contains("\"value\":"), "pre-made chat value: " + pre_chat)
-  b6e3_mk_must(pre_jobs.contains("\"hasJobs\":false"), "pre-made chatJobs empty: " + pre_jobs)
+  b6e3_mk_must(pre_jobs.contains("\"jobs\":[]"), "pre-made chatJobs empty: " + pre_jobs)
   b6e3_mk_must(pre_img.contains("\"value\":"), "pre-made imageNear value: " + pre_img)
   b6e3_mk_must(pre_sub.contains("\"value\":"), "pre-made chatSubchats value: " + pre_sub)
   let _ = core.drain_pending_wire_events()

@@ -245,8 +245,13 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
     StationGate::Said(ev) => Some(ev)
     StationGate::Listed(_, s) => {
       let part = topic_text(topic, "part")
-      let overview = if part == "archiving" || part == "automaticDecisions" { self.overview_part(s.address, "settings") } else { self.station_overview_read(s.address) }
-      Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, self.station_clock()), None))
+      let fit = if part == "archiving" || part == "automaticDecisions" { self.overview_readable(s.address) } else { None }
+      let overview = match fit {
+        Some(true) => self.overview_part(s.address, "settings")
+        Some(false) => None
+        None => self.station_overview_read(s.address)
+      }
+      Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, self.station_clock(), settings_only=fit == Some(true)), None))
     }
   }
 }

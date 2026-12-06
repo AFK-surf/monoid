@@ -90,6 +90,11 @@ test "prefs.set: groundTint, glass and the screen's bitrate, 4:4:4 and gamepad m
   ps_must(ps_err(empty, "{\"screenBitrate\":30}") == "invalid:screenBitrate", "bitrate")
   ps_must(ps_err(empty, "{\"screenChroma444\":\"off\"}") == "invalid:screenChroma444", "4:4:4")
   ps_must(ps_err(empty, "{\"screenGamepadMouse\":true}") == "invalid:screenGamepadMouse", "gamepad")
+  // 长按右键: `on` kept, cleared by null, nothing else taken
+  let h = ps_ok(empty, "{\"screenHoldMenu\":\"on\"}")
+  ps_must(ps_field(h, "screenHoldMenu") == "\"on\"", "hold menu kept: " + base_codec::json_stringify(h))
+  ps_must(ps_field(ps_ok(h, "{\"screenHoldMenu\":null}"), "screenHoldMenu") == "absent", "hold menu cleared")
+  ps_must(ps_err(empty, "{\"screenHoldMenu\":\"off\"}") == "invalid:screenHoldMenu", "hold menu")
   // values prefs.ts takes that were refused here
   ps_must(ps_field(ps_ok(empty, "{\"screenQuality\":\"uhd\"}"), "screenQuality") == "\"uhd\"", "uhd")
   ps_must(ps_field(ps_ok(empty, "{\"screenFps\":120}"), "screenFps") == "120", "120 fps")

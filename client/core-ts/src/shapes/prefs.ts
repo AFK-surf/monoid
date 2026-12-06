@@ -91,6 +91,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["screenBitrate", opt("u32"), { doc: "The maximum video bitrate (Mbps) a station's screen is asked to encode at: 5, 10, 20, 35, 50, 80 or 100,\nor (none) automatic." }],
     ["screenChroma444", opt("String"), { doc: "Whether full-chroma 4:4:4 encoding is requested on Apple H.265 hosts: `on`, or (none) standard 4:2:0." }],
     ["screenGamepadMouse", opt("String"), { doc: "Whether a connected game controller emulates the remote desktop mouse and keyboard instead of native virtual\ncontroller passthrough: `on`, or (none) native controller only." }],
+    ["screenHoldMenu", opt("String"), { doc: "What a finger held still does on a station's screen driven as a trackpad: `on`, let go there it right-clicks and\nheld on it opens the menu there (moved, it drags); or (none) the left button pressed at once, as a drag." }],
     ["screenFps", opt("u32"), { doc: "The most frames a second a station's screen is asked to send this device: 120, 90, 60, 30 or 15, or\n(none) as many as the station and the link give." }],
     ["screenCodec", opt("String"), { doc: "The codec a station's screen is asked in on this device: `h264` (H.264 only), or (none) the best both ends\nhave (H.265 where they do)." }],
     ["screenMouse", opt("String"), { doc: "Whether the mouse's left and right buttons show over a station's screen driven by touch (the keys row's,\nand the floating pair in 全屏 and sideways): `off` hidden, or (none) shown." }],

@@ -29,12 +29,12 @@ fn PeerConnectForward::run(self : PeerConnectForward, w : World) -> Unit {
   }
   match self.plane.ask_cancel(self.stop, Some(self.workspace), self.target, self.request, None) {
     Ok(ans) => {
-      let delivered = match prop(ans.json(), "delivered") { Bool(false) => false; _ => true }
-      match self.on_done { Some(cb) => cb(w, delivered); None => () }
+      let ok = peer_connect_forward_ok(Ok(ans.json()))
+      match self.on_done { Some(cb) => cb(w, ok); None => () }
     }
     Err(e) => {
       io_eprintln(w, "connect.event forward to " + self.target + " failed: " + e)
-      match self.on_done { Some(cb) => cb(w, false); None => () }
+      match self.on_done { Some(cb) => cb(w, peer_connect_forward_ok(Err(e))); None => () }
     }
   }
 }
@@ -265,7 +265,7 @@ fn build_forward_connect_event(
       ("ts", base_codec::json_str(ev.message_ts)),
       ("text", base_codec::json_str(ev.text)),
     ])
-  } else if ev.kind == "group-stop" {
+  } else if ev.kind == "group-stop" || ev.kind == "slack-stop" {
     base_codec::json_obj([
       ("type", base_codec::json_str("stop")),
       ("channel", base_codec::json_str(ev.channel)),
@@ -357,12 +357,12 @@ fn maybe_forward_connect_inbound(
   quoted_text : String = "",
   quoted_files_json : String = "",
 ) -> ConnectInboundRoute {
-  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" { return ConnectInboundRoute::Local }
+  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" { return ConnectInboundRoute::Local }
   let home_ws = home_workspace(w, data)
   let here = field(remoting.cloud_state(), "station")
   let ws = if ev.workspace != "" { ev.workspace } else { home_ws.unwrap_or("") }
   maybe_broadcast_connect_bots(data, here, home_ws, remoting, connects, plane, connect_pool, stop, ws)
-  if ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && is_told_bot_notice(remoting.told_bots, ev.author, ev.text) {
+  if ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" && is_told_bot_notice(remoting.told_bots, ev.author, ev.text) {
     return ConnectInboundRoute::Handled
   }
   let entry = match local_connect_entry(data, ev.connect_id) {
@@ -435,7 +435,7 @@ fn dispatch_connect_inbound(
       false
     }
     Local => {
-      let v = handle_connect_inbound(w, db, owner, ev)
+      let v = handle_connect_inbound(Some(w), db, owner, ev)
       if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, v) }
       v
     }

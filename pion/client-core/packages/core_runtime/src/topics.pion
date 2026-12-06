@@ -98,7 +98,7 @@ fn flush_unseen_runtime_topics(sess : RuntimeSession) -> Unit {
       names.push(sub.topic.name)
     }
   }
-  for name in names { emit_topic_refresh(sess, name) }
+  for name in names { emit_topic_refresh(sess, name, deferred_only=true) }
 }
 
 fn emit_topic_refresh(
@@ -111,6 +111,7 @@ fn emit_topic_refresh(
   focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
   unresolved_chat_ids : Option[Map[Int64, Bool]] = None,
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
+  deferred_only : Bool = false,
 ) -> Unit {
   let include = fn(topic : protocol::Topic) -> Bool {
     if !only(topic) {
@@ -134,16 +135,17 @@ fn emit_topic_refresh(
     sess.core.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == topic_name && include(t) })
     return
   }
-  let deltas = if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
+  let deltas = if deferred_only { [] } else if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
   for i in 0..<deltas.length() {
     let (topic, ev) = deltas[i]
     clear_runtime_kept_tokens(sess, topic)
     let (dj, db) = sess.core.encode_sub_event(topic, ev)
     emit_wire(dj, payload=db)
   }
+  let chat_work = if topic_name == "chats" { sess.core.start_chat_list_work() } else { None }
   for i in 0..<sess.runtime_subs.length() {
     let sub = sess.runtime_subs[i]
-    if sub.topic.name != topic_name || !include(sub.topic) {
+    if sub.topic.name != topic_name || (deferred_only && !sub.unseen_change) || !include(sub.topic) {
       continue
     }
     if topic_name == "chat" {
@@ -177,7 +179,7 @@ fn emit_topic_refresh(
     }
     sub.unseen_change = false
     let began = sess.sh.rt.now()
-    let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only)
+    let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work)
     let opening = match got {
       Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
       take_runtime_chat_opening(sess, sub)
@@ -279,6 +281,7 @@ fn emit_topic_refresh(
     }
     finish_runtime_chat_opening(opening, sess.sh.rt.now(), began, got is Some(protocol::CoreEvent::Err(_, _)))
   }
+  sess.core.finish_chat_list_work(chat_work)
 }
 
 /// What only the runtime knows as `sess.core` answers `chats`, `chat` and `stations` for it: the wall clock and
@@ -304,9 +307,10 @@ fn evaluate_runtime_topic(
   changed_keys : Option[Array[(String, String)]] = None,
   header_only : Bool = false,
   shown : Bool = false,
+  chat_work : Option[sync::ChatListWork] = None,
 ) -> Option[protocol::CoreEvent] {
   match topic.name {
-    "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only)
+    "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work)
     "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess))
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
     "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))

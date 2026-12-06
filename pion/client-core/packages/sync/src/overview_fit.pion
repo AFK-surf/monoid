@@ -10,6 +10,16 @@ fn keep_overview_fit(db : sql::Sql, station : String, value : base_codec::Json) 
     params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })])
 }
 
+/// A narrow station view can use a stored projection only once the whole source was validated.
+fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[Bool] {
+  if !self.db.verified_tables.contains("station_fit") { return None }
+  match self.db.all("SELECT readable FROM station_fit WHERE address = ? AND shapes = ?",
+    params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => Some(sql::col_int(rows[0], 0) == 1)
+    _ => None
+  }
+}
+
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Unit {
   if !self.db.verified_tables.contains("station_fit") { return }
   let rows = match self.db.all("SELECT s.address,s.json FROM station s WHERE s.kind='overview' AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/') AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2)",

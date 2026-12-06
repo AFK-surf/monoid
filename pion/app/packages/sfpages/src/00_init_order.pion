@@ -6338,6 +6338,44 @@ let screen_again_near : Double = screen_slop * 5.5
 let screen_hold_ms : Double = 400.0
 
 ///|
+/// On the trackpad with 长按右键 on: how long a finger held still is held before the right button is clicked where it
+/// points (a menu there), past the hold that lifts the pointer; how long a first finger is down before a second's tap
+/// clicks (two fingers down together are the two fingers' own: their tap the right button, their way a scroll); how
+/// long that second finger's tap may be.
+let screen_menu_hold_ms : Double = 850.0
+
+///|
+let screen_second_after_ms : Double = 120.0
+
+///|
+let screen_second_tap_ms : Double = 250.0
+
+///|
+/// The trackpad's pointer lifted while its left button is held by a finger (or about to be): a ring round its point
+/// spreading in as it is lifted and gathering back as it is let go, how large and how long.
+let grab_r : Double = 18.0
+
+///|
+let grab_in_ms : Double = 160.0
+
+///|
+let grab_out_ms : Double = 200.0
+
+// screen_gestures.pion: 手势说明's rows (in by a panel's words' padding, as its notes are), each its picture at the top
+// of its words (what it is called, 500, over what it does, muted: both going on in another line, never cut short)
+let gesture_glyph_size : Double = 40.0
+
+let gesture_rows : ui::Style = ui::css("w=Full pt=S1 pb=S3 gap=S3_5")
+
+let gesture_row : ui::Style = ui::css("row w=Full gap=S3 align=AStart")
+
+let gesture_words_box : ui::Style = ui::style(w=sf::grow, gap=.S0_5)
+
+let gesture_title_words : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, w=.Full)
+
+let gesture_note_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark=ui::text_patch(color=.Over(.Muted, .A(.Fg, .O95))), w=.Full)
+
+///|
 /// How long an arrow of the keys row is held before it goes on by itself (a keyboard's delay), then how often.
 let screen_arrow_repeat_after : Double = 380.0
 
@@ -6814,7 +6852,7 @@ let net_name_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wr
 let net_value_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, tabular=true)
 
 // origin: screen_styles.mbt:740:1:29:29
-let tiles_box : ui::Style = ui::css("w=Full px=S4 py=S1 gap=S2")
+let tiles_box : ui::Style = ui::css("w=Full py=S1 gap=S2")
 
 // origin: screen_styles.mbt:746:1:29:29
 let keys_foot : ui::Style = ui::style(w=ui::Len::Full, h=.Fixed(sf::r_menu - sf::panel_pad))

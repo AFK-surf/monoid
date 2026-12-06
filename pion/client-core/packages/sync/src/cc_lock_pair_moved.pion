@@ -776,23 +776,29 @@ fn ClientCore::pair_read_workspace_view_k(self : ClientCore, sub : String, ws : 
   })
 }
 
-fn ClientCore::pair_read_lock_status_k(self : ClientCore, sub : String, ws : String, k : (Bool) -> Unit) -> Unit {
+enum PairLockRefresh {
+  Ready
+  Refused
+  TimedOut
+}
+
+fn ClientCore::pair_read_lock_status_k(self : ClientCore, sub : String, ws : String, k : (PairLockRefresh) -> Unit) -> Unit {
   let epoch = self.account_epoch
   let settled = [false]
-  let done = fn(ok : Bool) -> Unit {
+  let done = fn(outcome : PairLockRefresh) -> Unit {
     if !settled[0] {
       settled[0] = true
-      k(ok)
+      k(outcome)
     }
   }
   if self.moved_held(ws).is_some() {
-    self.pair_after(LOCK_ASKED_MS, "pair lock read", fn() -> Unit { done(false) })
-    self.read_lock_k(ws, fn(out : LockReadOut) -> Unit { done(out.got && out.err.is_none()) })
+    self.pair_after(LOCK_ASKED_MS, "pair lock read", fn() -> Unit { done(PairLockRefresh::TimedOut) })
+    self.read_lock_k(ws, fn(out : LockReadOut) -> Unit { done(if out.got && out.err.is_none() { PairLockRefresh::Ready } else { PairLockRefresh::Refused }) })
     return
   }
   self.cloud_lock_req_k(sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.account_epoch == epoch }, fn(step : CloudLockStep) -> Unit {
     if self.account_epoch != epoch || sub != self.membership.effective_sub() || !self.can_read_workspace(ws) {
-      done(false)
+      done(PairLockRefresh::Refused)
       return
     }
     match step {
@@ -800,15 +806,15 @@ fn ClientCore::pair_read_lock_status_k(self : ClientCore, sub : String, ws : Str
         Some(entries) => {
           let _ = self.hold_cloud_chain(ws, entries)
           if self.moved_held(ws).is_some() {
-            self.pair_after(LOCK_ASKED_MS, "pair lock read", fn() -> Unit { done(false) })
-            self.read_lock_k(ws, fn(out : LockReadOut) -> Unit { done(out.got && out.err.is_none()) })
+            self.pair_after(LOCK_ASKED_MS, "pair lock read", fn() -> Unit { done(PairLockRefresh::TimedOut) })
+            self.read_lock_k(ws, fn(out : LockReadOut) -> Unit { done(if out.got && out.err.is_none() { PairLockRefresh::Ready } else { PairLockRefresh::Refused }) })
             return
           }
-          done(true)
+          done(PairLockRefresh::Ready)
         }
-        None => done(false)
+        None => done(PairLockRefresh::Refused)
       }
-      CloudLockStep::Refused(_, _, _) => done(false)
+      CloudLockStep::Refused(e, _, _) => done(if e.code == "cloud_silent" { PairLockRefresh::TimedOut } else { PairLockRefresh::Refused })
     }
   })
 }
@@ -978,8 +984,8 @@ fn ClientCore::pair_refresh_for_hello(
       }
       for i in 0..<extra.lock_ws.length() {
         let ws = extra.lock_ws[i]
-        self.pair_read_lock_status_k(sub, ws, fn(ok : Bool) -> Unit {
-          if ok {
+        self.pair_read_lock_status_k(sub, ws, fn(outcome : PairLockRefresh) -> Unit {
+          if outcome is PairLockRefresh::Ready {
             if !refreshed_locks.contains(ws) { refreshed_locks.push(ws) }
           } else if !failed_locks.contains(ws) {
             failed_locks.push(ws)
@@ -1033,11 +1039,13 @@ fn ClientCore::pair_refresh_for_hello(
     let advanced = [false]
     for i in 0..<stale_now.length() {
       let ws = stale_now[i]
-      self.pair_read_lock_status_k(sub, ws, fn(ok : Bool) -> Unit {
-        if ok {
-          if !refreshed_locks.contains(ws) { refreshed_locks.push(ws) }
-        } else if !failed_locks.contains(ws) {
-          failed_locks.push(ws)
+      self.pair_read_lock_status_k(sub, ws, fn(outcome : PairLockRefresh) -> Unit {
+        // A completed known-head lookup does not authorize its cached predecessor. A timeout
+        // can still yield a newer chain later, so the caller can retry.
+        if outcome is PairLockRefresh::TimedOut {
+          if !failed_locks.contains(ws) { failed_locks.push(ws) }
+        } else if !refreshed_locks.contains(ws) {
+          refreshed_locks.push(ws)
         }
         rem[0] -= 1
         if advanced[0] {

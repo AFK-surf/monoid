@@ -93,6 +93,8 @@ struct MemberEvents {
   told_overviews : Map[String,String]
   // LocalStatus door inbox woken on session/turn/overview changes so `/v1/status?watch=1` pushes debounced updates.
   mut status_sink : Option[host_runtime::Mailbox[host_http::Publication]]
+  // Shared process & waiting-tracker change bridge for the LocalStatus door.
+  mut status_procs : Option[StatusProcesses]
   // Last `rows_made_with(config)` fingerprint: only changes to connects or review settings invalidate shared chat rows.
   mut last_rows_made_with : Option[String]
 }
@@ -114,7 +116,7 @@ fn previous_pid(data : String) -> Option[Int64] {
 // before (`from`) and it is recent; else a run of its own.
 fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> MemberEvents {
   let run = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => "0" + host_shim::pid().to_string() }
-  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,local_listened:false,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new(),status_sink:None,last_rows_made_with:None}
+  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,local_listened:false,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new(),status_sink:None,status_procs:None,last_rows_made_with:None}
   let file = data + "/run/events.json"
   let text = match station_sys::read_file_strict(file) { Ok(raw) => raw.to_string(); Err(_) => return ev }
   let _ = station_sys::unlink(file)
@@ -575,11 +577,23 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
   let sees = fn(k : String, v : base_codec::Json) -> base_codec::Json { base_codec::json_obj([("sees",base_codec::json_obj([(k,v)]))]) }
   for c in rows {
     match base_codec::json_get(c,"type") {
-      Some(Str("session")) => match base_codec::json_get(c,"pending") {
-        Some(p) => self.tell("session-pending",base_codec::json_obj([("key",str(c,"key")),("pending",p)]),sees("session",str(c,"key")),None)
-        None => ()
+      Some(Str("session")) => {
+        if let Some(sp) = self.status_procs {
+          let k = field(c, "key")
+          if k != "" { sp.note_session(k) }
+        }
+        match base_codec::json_get(c,"pending") {
+          Some(p) => self.tell("session-pending",base_codec::json_obj([("key",str(c,"key")),("pending",p)]),sees("session",str(c,"key")),None)
+          None => ()
+        }
       }
-      Some(Str("sessionRemoved")) => self.tell("session-removed",base_codec::json_obj([("key",str(c,"key"))]),sees("ws",str(c,"ws")),Some("session\u{0}" + field(c,"key")))
+      Some(Str("sessionRemoved")) => {
+        if let Some(sp) = self.status_procs {
+          let k = field(c, "key")
+          if k != "" { sp.note_session_removed(k) }
+        }
+        self.tell("session-removed",base_codec::json_obj([("key",str(c,"key"))]),sees("ws",str(c,"ws")),Some("session\u{0}" + field(c,"key")))
+      }
       Some(Str("thread")) => self.tell("chat-changed",base_codec::json_obj([("thread",str(c,"id"))]),sees("thread",str(c,"id")),None)
       Some(Str("threadRemoved")) => self.tell("thread-removed",base_codec::json_obj([("id",str(c,"id"))]),sees("ws",str(c,"ws")),None)
       Some(Str("moved")) => self.tell("chat-moved",base_codec::json_obj([("session",str(c,"key")),("station",str(c,"station")),("thread",str(c,"thread")),("there",str(c,"there"))]),sees("ws",str(c,"ws")),None)

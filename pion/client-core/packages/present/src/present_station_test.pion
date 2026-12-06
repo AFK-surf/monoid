@@ -356,6 +356,18 @@ test "station_part: a part's times put in words again as its topic goes out, as 
   pst_has(window("en"), "{\"label\":\"5 hours\",\"mark\":\"5H\"}", "en")
 }
 
+test "station_part decorates archiving from the narrow settings projection" {
+  let settings = pst_parse(
+    #|{"archiving":{"days":7,"slackDays":14,"reviewed":true,"canEdit":true},"automaticDecisions":{"canEdit":true,"canReview":true,"settings":{"completion":{"enabled":true,"model":"model-a"}},"models":[{"id":"model-a","name":"Example model","profiles":[]}],"recent":[]}}
+  )
+  let value = station_part(Some(settings), "ws/st", "archiving", pst_clock(lang="en"), settings_only=true)
+  pst_must(cj_num(value, "days") == Some(7.0) && cj_string(value, "mode") == Some("reviewed"), "the settings row supplies an archiving policy")
+  pst_must(cj_arr(value, "modes").length() == 3 && cj_true(value, "canEdit"), "the projected policy offers all modes and preserves editability")
+  let decisions = station_part(Some(settings), "ws/st", "automaticDecisions", pst_clock(lang="en"), settings_only=true)
+  pst_must(cj_true(cj_at(cj_at(decisions, "settings"), "completion"), "enabled"), "the settings row supplies the completion rule")
+  pst_must(cj_arr(decisions, "models").length() == 1, "the decision model remains available")
+}
+
 test "wire conformance keeps a valid chat after dropping a malformed optional field and its malformed sibling" {
   let chat = SchTy::Named("ChatItem")
   let list = SchTy::Vec(chat)

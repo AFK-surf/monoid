@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "proc"
 import "sql_db"
 import "station_drivers"
 import "station_sessions"
@@ -93,7 +94,7 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
     }
     let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
     let share = prop(j,"share")
-    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
+    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,agy_fast_reset:prop(j,"agyFastReset") is Bool(true),claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
   }
   Err("unknown session profile")
 }
@@ -201,6 +202,110 @@ fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json
   }
 }
 
+extern "C" fn host_unix_socket_listening(path : Ptr) -> Int
+extern "C" fn host_unix_listen_0600(path : Ptr) -> Int
+
+/// Binds a non-blocking, FD_CLOEXEC, owner-only (`0600`) AF_UNIX listener at `path` (POSIX).
+pub fn agy_listen_unix_socket_0600(path : String) -> Result[Int, String] {
+  let fd = host_unix_listen_0600(path.as_cstr())
+  let _ = path.length()
+  if fd < 0 { Err("failed to bind 0600 unix socket at " + path) } else { Ok(fd) }
+}
+
+/// Probes `agy --version` using the single shared helper in `agy_proxy_cli.pion`.
+pub fn probe_agy_proxy_version(
+  w : World,
+  agent_env : Array[(String, String)],
+  prof_env : Array[(String, String)],
+  timeout_ms : Int64 = AGY_PROXY_VERSION_PROBE_TIMEOUT_MS,
+) -> Bool {
+  probe_agy_proxy_version_with_clock(w, agent_env, prof_env, timeout_ms=timeout_ms)
+}
+
+/// Same as `probe_agy_proxy_version` with injectable clock and poll hook for deterministic tests.
+pub fn probe_agy_proxy_version_with_clock(
+  w : World,
+  agent_env : Array[(String, String)],
+  prof_env : Array[(String, String)],
+  timeout_ms~ : Int64 = AGY_PROXY_VERSION_PROBE_TIMEOUT_MS,
+  clock~ : AgyProxyClock = AgyProxyClock::real(),
+  on_poll~ : Option[(Bool, Bool) -> Unit] = None,
+) -> Bool {
+  let merged : Array[(String, String)] = []
+  for pair in agent_env { merged.push(pair) }
+  for pair in prof_env { merged.push(pair) }
+  probe_agy_command_version(w, "agy", merged, clear_env=false, timeout_ms=timeout_ms, clock=clock, on_poll=on_poll)
+}
+
+fn agy_proxy_binary(w : World, assets : String) -> Option[String] {
+  for key in ["STILLFAIL_STATION_PION", "STILLFAIL_MB_STATION_BIN"] {
+    match env_get(w, key) {
+      Some(p) if p.trim() != "" => {
+        let clean = p.trim()
+        return if station_sys::is_executable(clean) { Some(clean) } else { None }
+      }
+      _ => ()
+    }
+  }
+  match host_self_executable() {
+    Some(exe) if exe != "" && station_sys::is_executable(exe) => {
+      let norm = exe.replace("\\", "/")
+      let parts = norm.split("/")
+      let base = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
+      if base.starts_with("stillfail-station-pion") {
+        return Some(exe)
+      }
+    }
+    _ => ()
+  }
+  let bundled = assets + "/stillfail-station-pion"
+  if assets != "" && station_sys::is_executable(bundled) { return Some(bundled) }
+  None
+}
+
+fn agy_proxy_eligible(
+  w : World,
+  data : String,
+  assets : String,
+  sep : String,
+  profile : station_drivers::Profile,
+  agent_env : Array[(String, String)],
+  text_only : Bool,
+  probe : Bool,
+) -> Option[String] {
+  if !(profile.runtime is Some(station_drivers::RuntimeKind::Agy)) ||
+  !profile.agy_fast_reset ||
+  station_sys::os_name() == "win32" ||
+  !(profile.access_kind is station_drivers::AccessKind::Subscription) ||
+  text_only || probe {
+    return None
+  }
+  let proxy_bin = match agy_proxy_binary(w, assets) {
+    Some(b) => b
+    None => return None
+  }
+  let agy_mcp_sock = station_drivers::agy_mcp_socket_path(data, sep)
+  if host_unix_socket_listening(agy_mcp_sock.as_cstr()) <= 0 {
+    return None
+  }
+  let tok_path = station_drivers::agy_token_path(profile.home, sep)
+  let is_consumer = match station_sys::read_file_strict(tok_path) {
+    Ok(raw) => station_drivers::agy_is_consumer_token(raw.to_string())
+    Err(_) => false
+  }
+  if is_consumer && probe_agy_proxy_version(w, agent_env, station_drivers::profile_env(profile, station_drivers::RuntimeKind::Agy, sep)) {
+    Some(proxy_bin)
+  } else {
+    None
+  }
+}
+
+pub fn agy_proxy_for_profile(w : World, data : String, assets : String, profile_id : String) -> Result[Bool, String] {
+  let profile = profile_config(w, data, profile_id, "agy")?
+  let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+  Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, false, false).is_some())
+}
+
 fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
@@ -227,6 +332,9 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     }
   }
   let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
+  let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+  let agy_proxy_bin = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only, opts.probe)
+  let agy_proxy = agy_proxy_bin.is_some()
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
     "copilot" => find_copilot_sdk(w, data)
@@ -246,14 +354,14 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   let spec = build_planned_launch_spec(
     kind,
-    opts,
+    station_drivers::OpenOptions::{ ..opts, agy_upstream_proxy: agy_proxy, agy_upstream_proxy_bin: agy_proxy_bin },
     data,
     profile,
     row,
     instructions,
     skills,
     assets,
-    agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())),
+    agent_env,
     node_exec,
     sdk_dir,
     ckey,
@@ -263,7 +371,16 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     external,
     session_git_identity(data, db, row, home),
   )?
-  apply_own_node_path_to_launch(spec, runtime, env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name())?
+  let base_path = env_get(w, "PATH").unwrap_or("")
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch)?
+  if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
+    let effective_path = host_upkeep::path_with_own_nodes_for(base_path, data, os, arch)
+    if !host_upkeep::program_on_path_for_os(effective_path, "agy", os) {
+      return Err(missing_runtime_error(runtime, "agy"))
+    }
+  }
   match kind {
     station_drivers::RuntimeKind::Dsh => dsh_prepare_launch(profile.home, skey, spec)?
     station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instructions, skills)?

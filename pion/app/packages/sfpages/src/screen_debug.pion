@@ -1372,7 +1372,11 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
             Err(e) => d.said.set(settings::text(Some(e), "message"))
           }
         })
-      }, icon=fn() { "phone" }, note=fn() { if a.get().2 { sf::t("web-pages.screen.debug.appRunning") } else { "" } }, loc="src/sfpages/screen_debug.mbt:1413:9-1450:10@stillfail")
+      }, icon=fn() { "phone" }, note=fn() { if a.get().2 { sf::t("web-pages.screen.debug.appRunning") } else { "" } }, last=fn() {
+        // (the panel's last: the last app, nothing said under it)
+        let all = d.apps.get().unwrap_or([])
+        all.length() > 0 && settings::text(Some(all[all.length() - 1]), "id") == a.get().0 && d.said.get() == ""
+      }, loc="src/sfpages/screen_debug.mbt:1413:9-1450:10@stillfail")
     }, loc="src/sfpages/screen_debug.mbt:1408:5-1452:6@stillfail")
     g.show(at_once=true, fn() { d.said.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.said.get() }, loc="src/sfpages/screen_debug.mbt:1453:63-1453:108@stillfail") }, loc="src/sfpages/screen_debug.mbt:1453:5-1453:111@stillfail")
   }, loc="src/sfpages/screen_debug.mbt:1403:3-1454:5@stillfail")

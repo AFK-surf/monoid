@@ -331,7 +331,7 @@ fn runtime_attach_mesh_station(
       if current() { runtime_mesh_admitted(sess, target_ws, target_st, adm) }
     }),
     get_lock_carry=Some(fn() -> sync::MeshLockCarry {
-      if current() { sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws) } else { sync::MeshLockCarry::new() }
+      if current() { sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws, station=target_st) } else { sync::MeshLockCarry::new() }
     }),
     get_cred_epoch=Some(fn() -> Int64 {
       if current() { core_ref.membership.cred_epoch_of(target_ws) } else { 0L }

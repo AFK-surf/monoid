@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
+import { stationPionBinary } from "../src/read/mb-reader.ts";
+import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
-import { ACP_STALL_MS } from "../src/agents/acp.ts";
+import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
+import { runnerId } from "../src/agents/process.ts";
 import { billedPerUse, profileRuntimes, vertexKeyFile } from "../src/agents/profiles.ts";
 import { Accounts, accountEmailSoon } from "../src/accounts/index.ts";
 import { uncheckOutdated } from "../src/accounts/models.ts";
@@ -20,6 +25,7 @@ import { LoginManager, type LoginState, agyCallbackCode } from "../src/accounts/
 import { fakeBrowser } from "./accounts-fakes.ts";
 import { checkQuota } from "../src/accounts/quota.ts";
 import { ConfigFile } from "../src/ops/config.ts";
+import { readAgentEnvFrom } from "../src/ops/agent-env.ts";
 import { Accounts as SessionAccounts } from "../src/sessions/accounts.ts";
 import { urgency } from "../src/sessions/pool.ts";
 import { hubConfig } from "../src/sessions/config.ts";
@@ -3598,4 +3604,690 @@ test("Antigravity open() throws ModelUnsupportedError (not AgyNoCatalog) when no
   assert.match((setErr as Error).message, /Unknown model ID: gemini-3\.1-pro/);
   assert.equal(rpc(rejected.dump).filter((m) => m.method === "session/set_model").length, 1);
   assert.equal(isNonSessionOpenError(setErr), true);
+});
+
+test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and AgyDriver upstreamProxy launch scoping", async () => {
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "consumer", token: { access_token: "ya29.ok" } })), true);
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "oauth", token: { access_token: "ya29.ok" } })), true);
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "consumer", project_id: "gcp-proj", token: { access_token: "ya29.ok" } })), false);
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "gcp", token: { access_token: "ya29.ok" } })), false);
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "consumer", token: {} })), false);
+
+  assert.equal(agyHasCustomUpstreamEnv({ PATH: "/usr/bin" }), false);
+  assert.equal(agyHasCustomUpstreamEnv({ CLOUD_CODE_URL: "https://custom.example" }), true);
+  assert.equal(agyHasCustomUpstreamEnv({ AGY_LLM_GATEWAY_PROXY_URL: "http://127.0.0.1:8080" }), true);
+  assert.equal(agyHasCustomUpstreamEnv({ https_proxy: "http://127.0.0.1:8080" }), true);
+  assert.equal(agyHasCustomUpstreamEnv({ HTTP_PROXY: "http://127.0.0.1:8080" }), true);
+  assert.equal(agyHasCustomUpstreamEnv({ ALL_PROXY: "socks5://127.0.0.1:1080" }), true);
+  assert.equal(agyHasCustomUpstreamEnv({ CLOUD_CODE_URL: "   " }), false);
+
+  assert.equal(agyVersionSupportsProxy("1.5.20\n"), true);
+  assert.equal(agyVersionSupportsProxy("1.5.25"), true);
+  assert.equal(agyVersionSupportsProxy("1.5.20-rc.1"), false);
+  assert.equal(agyVersionSupportsProxy("1.5.25+dirty"), false);
+  assert.equal(agyVersionSupportsProxy("1.5.21"), false);
+  assert.equal(agyVersionSupportsProxy("1.5.19"), false);
+  assert.equal(agyVersionSupportsProxy("1.6.0"), false);
+
+  const makeSub = (tokenObj: Record<string, unknown>, extraEnv: Record<string, string> = {}, agyFastReset?: boolean) => {
+    const id = ++n;
+    const dump = join(data, `dump-proxy-${id}`);
+    const home = join(data, `home-proxy-${id}`);
+    mkdirSync(dirname(agyToken(home)), { recursive: true });
+    writeFileSync(agyToken(home), JSON.stringify(tokenObj));
+    const options: OpenOptions = {
+      key: `agy-proxy-${id}`,
+      profile: {
+        id: "sub",
+        runtime: "agy",
+        home,
+        access: { kind: "subscription" },
+        ...(agyFastReset !== undefined ? { agyFastReset } : {}),
+        env: { PATH: fake, FAKE_DUMP: dump, ...extraEnv },
+      },
+      cwd: data,
+      instructions: "Use chat_post.",
+      mcpToken: "test-token",
+      mcpUrl: "http://127.0.0.1:12345/mcp",
+      route: "test",
+    };
+    return { options, dump };
+  };
+
+  // Use the real compiled `stillfail-station-pion` binary when present (release/STILLFAIL_STATION_PION), or a minimal
+  // executable wrapper stub on test shards that do not build `station-pion` (the real binary's proxy protocol, drain,
+  // and SIGKILL semantics are tested directly in `pion/station-host/host_connects/tests` and `tests/lifecycle.mjs`).
+  let testProxyBin = stationPionBinary();
+  if (!testProxyBin && process.platform !== "win32") {
+    const stub = join(data, "fake-stillfail-station-pion");
+    writeFileSync(
+      stub,
+      [
+        "#!/bin/sh",
+        'if [ "$1" != "agy-upstream-proxy" ] || [ "$2" != "--verified" ] || [ "$3" != "--" ]; then exit 99; fi',
+        "shift 3",
+        "export AGY_LLM_GATEWAY_PROXY_URL=http://p:0123456789abcdef0123456789abcdef0123456789abcdef@127.0.0.1:1",
+        'exec "$@"',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    testProxyBin = stub;
+  }
+
+  // 0. Without a live, owner-only 0o600 `<data>/run/mcp.sock`, AgyDriver MUST NOT enable the proxy (never hand
+  //    the station MCP bearer to an HTTP URL on a proxied launch).
+  const noSockDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
+  drivers.push(noSockDriver);
+  assert.equal(await isUnixSocketListening(mcpSocket(data)), false);
+  const noSockSub = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { NODE_DEBUG: "http" }, true);
+  const sNoSock = await noSockDriver.open(noSockSub.options, () => {});
+  const startNoSock = JSON.parse(readFileSync(noSockSub.dump, "utf8").trim().split("\n")[0]!);
+  assert.equal(startNoSock.agyProxyUrl, null, "proxy must stay off when <data>/run/mcp.sock is not listening");
+  assert.equal(startNoSock.nodeDebug, "http", "diagnostic env preserved when proxy is inactive");
+  const openNoSock = readFileSync(`${noSockSub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+  assert.equal(openNoSock?.params?.mcpServers?.[0]?.url, noSockSub.options.mcpUrl);
+  await sNoSock.dispose();
+
+  if (process.platform !== "win32") {
+    // Non-0o600 socket and stale (closed) socket must both be rejected by isUnixSocketListening.
+    const badSockDir = mkdtempSync("/tmp/agy-bad-");
+    const badSockPath = mcpSocket(badSockDir);
+    mkdirSync(dirname(badSockPath), { recursive: true });
+    const tmpSrv = createServer();
+    try {
+      await new Promise<void>((res, rej) => { tmpSrv.once("error", rej); tmpSrv.listen(badSockPath, () => res()); });
+      chmodSync(badSockPath, 0o644);
+      assert.equal(await isUnixSocketListening(badSockPath), false, "group/world-readable socket must be rejected");
+      chmodSync(badSockPath, 0o600);
+      assert.equal(await isUnixSocketListening(badSockPath), true, "live 0o600 socket accepted");
+      await new Promise<void>((res) => tmpSrv.close(() => res()));
+      assert.equal(await isUnixSocketListening(badSockPath), false, "closed/removed socket rejected");
+    } finally {
+      tmpSrv.close();
+      rmSync(badSockDir, { recursive: true, force: true });
+    }
+  }
+
+  // Start the station's own `<data>/run/mcp.sock` beside the TCP door so proxy-enabled launches route MCP over unix://.
+  const door = await openAgentsDoor(
+    { port: 0 },
+    new McpEndpoint(() => "s1", []),
+    () => ({ status: 404, body: undefined }),
+    () => null,
+    () => [],
+    () => ({ status: 404, body: undefined }),
+    mcpSocket(data),
+  );
+  try {
+    // 0a. Missing `stillfail-station-pion` binary (`proxyBinary: null`) fails open cleanly even when `agyFastReset: true`.
+    const noBinDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: null });
+    drivers.push(noBinDriver);
+    const noBinSub = makeSub(
+      { auth_method: "consumer", token: { access_token: "ya29.consumer" } },
+      { NODE_DEBUG: "http" },
+      true,
+    );
+    const sNoBin = await noBinDriver.open(noBinSub.options, () => {});
+    const startNoBin = JSON.parse(readFileSync(noBinSub.dump, "utf8").trim().split("\n")[0]!);
+    assert.equal(startNoBin.agyProxyUrl, null, "missing stillfail-station-pion binary must fail open to direct agy");
+    assert.equal(startNoBin.nodeDebug, "http", "diagnostic env preserved when binary is absent");
+    assert.equal(existsSync(`${noBinSub.dump}.version`), false, "agy --version must NOT be probed when binary is absent");
+    const openNoBin = readFileSync(`${noBinSub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+    assert.equal(openNoBin?.params?.mcpServers?.[0]?.url, noBinSub.options.mcpUrl, "fail-open keeps HTTP MCP URL");
+    await sNoBin.dispose();
+
+    const proxyDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
+    drivers.push(proxyDriver);
+
+    // 0b. Off by default (`agyFastReset` absent): even with live 0o600 mcp.sock, valid consumer token, and verified
+    //     agy CLI, launch stays byte-identical to direct launch — no wrapper, no --version probe, no unix:// mcp.sock.
+    const defaultOff = makeSub(
+      { auth_method: "consumer", token: { access_token: "ya29.consumer" } },
+      { NODE_DEBUG: "http" },
+    );
+    const sDefaultOff = await proxyDriver.open(defaultOff.options, () => {});
+    const startDefaultOff = JSON.parse(readFileSync(defaultOff.dump, "utf8").trim().split("\n")[0]!);
+    assert.equal(startDefaultOff.agyProxyUrl, null, "proxy must stay off by default when agyFastReset is unset");
+    assert.equal(startDefaultOff.nodeDebug, "http", "diagnostic env untouched when agyFastReset is unset");
+    assert.equal(existsSync(`${defaultOff.dump}.version`), false, "agy --version must NOT be probed when agyFastReset is unset");
+    assert.equal(existsSync(join(data, "run", "agy-state", runnerId("agy", defaultOff.options.key))), false, "direct launch must not eagerly mkdir proxy stateDir");
+    const openDefaultOff = readFileSync(`${defaultOff.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+    assert.equal(openDefaultOff?.params?.mcpServers?.[0]?.url, defaultOff.options.mcpUrl, "default off keeps HTTP MCP URL");
+    await sDefaultOff.dispose();
+
+    // 1. Turned on (`agyFastReset: true`): consumer subscription wraps with `stillfail-station-pion agy-upstream-proxy`,
+    //    probes --version ONCE per launch (--verified), passes per-process authenticated AGY_LLM_GATEWAY_PROXY_URL only
+    //    in child env (never HTTPS_PROXY, CLOUD_CODE_URL, AGY_CA_CERT, or argv), routes stillfail MCP over the station's
+    //    `unix://<data>/run/mcp.sock` for both `session/new` and `session/load`, and scrubs Node diagnostic env vars
+    //    while keeping NODE_EXTRA_CA_CERTS.
+    const sub = makeSub(
+      { auth_method: "consumer", token: { access_token: "ya29.consumer" } },
+      { NODE_DEBUG: "http,child_process", NODE_OPTIONS: "--inspect", NODE_EXTRA_CA_CERTS: "/tmp/custom-ca.pem" },
+      true,
+    );
+    const s1 = await proxyDriver.open(sub.options, () => {});
+    const start1 = JSON.parse(readFileSync(sub.dump, "utf8").trim().split("\n")[0]!);
+    assert.ok(!start1.args.includes("--cloud_code_endpoint"), "proxy URL must not be in argv");
+    assert.equal(start1.nodeDebug, null, "NODE_DEBUG must be scrubbed from wrapper launch env");
+    assert.equal(start1.nodeOptions, null, "NODE_OPTIONS must be scrubbed from wrapper launch env");
+    assert.equal(start1.nodeExtraCaCerts, "/tmp/custom-ca.pem", "NODE_EXTRA_CA_CERTS must be preserved");
+    assert.equal(start1.cloudCodeUrl, null, "CLOUD_CODE_URL must never be overridden");
+    assert.equal(start1.agyCaCert, null, "AGY_CA_CERT must never be set");
+    assert.equal(start1.httpsProxy, null, "HTTPS_PROXY must stay unset so child tools are unaffected");
+    if (process.platform !== "win32") {
+      assert.ok(testProxyBin && existsSync(testProxyBin));
+      assert.equal(existsSync(join(data, "run", "agy-state", runnerId("agy", sub.options.key))), true, "proxied launch creates stateDir before starting wrapper");
+      const expectedUnixUrl = mcpUnixUrl(data);
+      assert.match(start1.agyProxyUrl ?? "", /^http:\/\/p:[0-9a-f]{48}@127\.0\.0\.1:\d+$/);
+      assert.equal(readFileSync(`${sub.dump}.version`, "utf8").trim().split("\n").length, 1, "agy --version must be probed once per launch");
+      const rpcs = readFileSync(`${sub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      const openRpc = rpcs.find((r) => r.method === "session/new");
+      assert.equal(openRpc?.params?.mcpServers?.[0]?.url, expectedUnixUrl, "session/new must route station MCP over unix://<data>/run/mcp.sock");
+      assert.equal(statSync(mcpSocket(data)).mode & 0o777, 0o600);
+      assert.equal(s1.toolsUrl, sub.options.mcpUrl, "toolsUrl continues tracking the station HTTP MCP URL");
+      const sid1 = s1.id();
+      await s1.dispose();
+
+      // 1b. Handover (`freeze` + `detach` + `adopt`) preserves proxied flag in snapshot and keeps station mcp.sock alive.
+      const subHand = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, {}, true);
+      const handDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
+      drivers.push(handDriver);
+      const sHand = await handDriver.open(subHand.options, () => {});
+      await handDriver.freeze();
+      const snap = sHand.snapshot();
+      assert.equal((snap as any).proxied, true, "snapshot records proxied launch across handover");
+      handDriver.detach();
+      await allLeft();
+      assert.equal(existsSync(mcpSocket(data)), true, "station mcp.sock stays alive across handover");
+      const adoptDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
+      drivers.push(adoptDriver);
+      const sAdopted = await adoptDriver.adopt(subHand.options, snap, () => {});
+      await sAdopted.dispose();
+      await sHand.dispose();
+
+      // 1c. Abrupt proxy death (`SIGKILL` on the wrapper pid): session closes immediately instead of hanging, and
+      //     reopen via `session/load` also uses `unix://<data>/run/mcp.sock` (never HTTP).
+      const subKill = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, {}, true);
+      const killEvents: RuntimeEvent[] = [];
+      const sKill = await proxyDriver.open(subKill.options, (e) => killEvents.push(e));
+      const runnerPid: number = (sKill as any).proc.info.pid;
+      assert.ok(typeof runnerPid === "number" && runnerPid > 0);
+      process.kill(runnerPid, "SIGKILL");
+      await until(() => closed(killEvents));
+      const reopened = await proxyDriver.open({ ...subKill.options, resume: sKill.id() }, () => {});
+      assert.equal(reopened.id(), sKill.id());
+      const loadRpc = readFileSync(`${subKill.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/load");
+      assert.equal(loadRpc?.params?.mcpServers?.[0]?.url, expectedUnixUrl, "session/load must also route station MCP over unix://<data>/run/mcp.sock");
+      await reopened.dispose();
+
+      // Reopening s1 via session/load also gets unix://<data>/run/mcp.sock.
+      const s1Load = await proxyDriver.open({ ...sub.options, resume: sid1 }, () => {});
+      const loadRpc1 = readFileSync(`${sub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/load");
+      assert.equal(loadRpc1?.params?.mcpServers?.[0]?.url, expectedUnixUrl);
+      await s1Load.dispose();
+
+      // 1d. Toggled back off (`agyFastReset: false`): returns to direct launch with no wrapper, no --version probe,
+      //     and HTTP MCP URL.
+      const toggledOff = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { NODE_DEBUG: "http" }, false);
+      const sToggledOff = await proxyDriver.open(toggledOff.options, () => {});
+      const startToggledOff = JSON.parse(readFileSync(toggledOff.dump, "utf8").trim().split("\n")[0]!);
+      assert.equal(startToggledOff.agyProxyUrl, null, "toggled off agyFastReset=false must disable proxy");
+      assert.equal(startToggledOff.nodeDebug, "http", "diagnostic env preserved when agyFastReset is toggled off");
+      assert.equal(existsSync(`${toggledOff.dump}.version`), false, "agy --version must NOT be probed when agyFastReset is false");
+      const openToggledOff = readFileSync(`${toggledOff.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+      assert.equal(openToggledOff?.params?.mcpServers?.[0]?.url, toggledOff.options.mcpUrl, "toggled off restores HTTP MCP URL");
+      await sToggledOff.dispose();
+    } else {
+      assert.equal(start1.agyProxyUrl, null, "Windows falls back directly to agy");
+      await s1.dispose();
+    }
+
+    // 2. Unverified / prerelease agy CLI versions fail open without wrapping and keep diagnostic env untouched.
+    for (const ver of ["1.5.19", "1.5.20-rc.1", "1.5.21", "1.6.0", "fail"]) {
+      const unver = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { FAKE_AGY_CLI_VERSION: ver, NODE_DEBUG: "http" }, true);
+      const su = await proxyDriver.open(unver.options, () => {});
+      const startU = JSON.parse(readFileSync(unver.dump, "utf8").trim().split("\n")[0]!);
+      assert.equal(startU.agyProxyUrl, null, `unverified agy version ${ver} must skip proxy`);
+      assert.equal(startU.nodeDebug, "http", `diagnostic env must stay intact when proxy is inactive (${ver})`);
+      const openU = readFileSync(`${unver.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+      assert.equal(openU?.params?.mcpServers?.[0]?.url, unver.options.mcpUrl, "direct agy uses station HTTP MCP URL");
+      await su.dispose();
+    }
+
+    // 3. Enterprise / GCP project subscription skips wrapper and leaves AGY_LLM_GATEWAY_PROXY_URL unset.
+    const gcp = makeSub({ auth_method: "gcp", project_id: "corp-1", token: { access_token: "ya29.gcp" } }, {}, true);
+    const s2 = await proxyDriver.open(gcp.options, () => {});
+    const start2 = JSON.parse(readFileSync(gcp.dump, "utf8").trim().split("\n")[0]!);
+    assert.equal(start2.agyProxyUrl, null);
+    await s2.dispose();
+
+    // 4. Explicit CLOUD_CODE_URL, HTTPS_PROXY, HTTP_PROXY, or AGY_LLM_GATEWAY_PROXY_URL in effective env skips wrapper.
+    const custom = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { HTTPS_PROXY: "http://127.0.0.1:8888" }, true);
+    const s3 = await proxyDriver.open(custom.options, () => {});
+    const start3 = JSON.parse(readFileSync(custom.dump, "utf8").trim().split("\n")[0]!);
+    assert.equal(start3.agyProxyUrl, null);
+    assert.equal(start3.httpsProxy, "http://127.0.0.1:8888");
+    await s3.dispose();
+
+    const customGw = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { AGY_LLM_GATEWAY_PROXY_URL: "http://127.0.0.1:8889" }, true);
+    const s3b = await proxyDriver.open(customGw.options, () => {});
+    const start3b = JSON.parse(readFileSync(customGw.dump, "utf8").trim().split("\n")[0]!);
+    assert.equal(start3b.agyProxyUrl, "http://127.0.0.1:8889");
+    await s3b.dispose();
+
+    readAgentEnvFrom(() => ({ agentEnv: { CLOUD_CODE_URL: "https://agent-env.example" } }));
+    try {
+      const viaAgentEnv = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, {}, true);
+      const s4 = await proxyDriver.open(viaAgentEnv.options, () => {});
+      const start4 = JSON.parse(readFileSync(viaAgentEnv.dump, "utf8").trim().split("\n")[0]!);
+      assert.equal(start4.agyProxyUrl, null);
+      assert.equal(start4.cloudCodeUrl, "https://agent-env.example");
+      await s4.dispose();
+    } finally {
+      readAgentEnvFrom(() => null);
+    }
+  } finally {
+    await door.close(0);
+  }
+});
+
+test("direct AgySession ignores _proxy_reset.json while proxied AgySession re-arms up to ACP_PROXY_MAX_REARMS cap", async () => {
+  const time = testClock();
+
+  // 1. Direct (non-proxied) session MUST ignore _proxy_reset.json and stall out at AGY_STALL_MS.
+  const directDriver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(directDriver);
+  const directSetup = setup();
+  const sDirect = await directDriver.open(directSetup.options, (e) => directSetup.events.push(e));
+  const directStateDir: string = JSON.parse(readFileSync(directSetup.dump, "utf8").trim().split("\n")[0]!).stateDir;
+  await sDirect.prompt("deaf");
+  await until(() => directSetup.events.some((e) => e.type === "live" && e.event.kind === "delta"));
+  await settle(5);
+  await time.adjust(AGY_STALL_MS - 40_000);
+  await settle(10);
+  assert.equal(existsSync(directStateDir), false, "direct launch must not create stateDir eagerly");
+  mkdirSync(directStateDir, { recursive: true });
+  const directResetFile = join(directStateDir, "_proxy_reset.json");
+  writeFileSync(`${directResetFile}.1.tmp`, JSON.stringify({ seq: 1, event: "reset", level: 1, at: Date.now() }));
+  renameSync(`${directResetFile}.1.tmp`, directResetFile);
+  await settle(20);
+  assert.equal(sDirect.lastProxySeq, 0, "direct session must not advance lastProxySeq");
+  assert.equal(sDirect.proxyRearms, 0, "direct session must not re-arm stall watchdog on _proxy_reset.json");
+  await time.adjust(40_000);
+  await until(() => closed(directSetup.events));
+  const directOutcome = ended(directSetup.events)[0]?.outcome;
+  assert.equal(directOutcome?.kind, "failed");
+  if (directOutcome?.kind === "failed") assert.equal(directOutcome.stalled, true);
+
+  if (!platform.hasUnixSockets) return;
+
+  // 2. Proxied session re-arms AGY_STALL_MS on valid bounded _proxy_reset.json signals up to ACP_PROXY_MAX_REARMS.
+  const door = await openAgentsDoor(
+    { port: 0 },
+    new McpEndpoint(() => "s1", []),
+    () => ({ status: 404, body: undefined }),
+    () => null,
+    () => [],
+    () => ({ status: 404, body: undefined }),
+    mcpSocket(data),
+  );
+  try {
+    let proxyBin = stationPionBinary();
+    if (proxyBin === null) {
+      const stubPath = join(data, `stillfail-station-pion-rearm-stub-${n}`);
+      writeFileSync(
+        stubPath,
+        `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--" ]; then shift; break; fi
+  shift
+done
+exec "$@"
+`,
+      );
+      chmodSync(stubPath, 0o755);
+      proxyBin = stubPath;
+    }
+    const proxyDriver = new AgyDriver({ data, clock: time.clock, upstreamProxy: true, proxyBinary: proxyBin });
+    drivers.push(proxyDriver);
+    const id = ++n;
+    const dump = join(data, `dump-proxied-rearm-${id}`);
+    const home = join(data, `home-proxied-rearm-${id}`);
+    const tokFile = agyToken(home);
+    mkdirSync(dirname(tokFile), { recursive: true });
+    writeFileSync(tokFile, JSON.stringify({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }));
+    const events: RuntimeEvent[] = [];
+    const options: OpenOptions = {
+      key: `agy-proxied-rearm-${id}`,
+      profile: {
+        id: "ag-rearm",
+        runtime: "agy",
+        home,
+        access: { kind: "subscription" },
+        agyFastReset: true,
+        env: { PATH: fake, FAKE_DUMP: dump },
+      },
+      cwd: data,
+      instructions: "be helpful",
+      mcpToken: "tok-rearm",
+      mcpUrl: `http://127.0.0.1:${door.port}/mcp`,
+      route: "chat",
+    };
+    const s = await proxyDriver.open(options, (e) => events.push(e));
+    const startLine = JSON.parse(readFileSync(dump, "utf8").trim().split("\n")[0]!);
+    const stateDir: string = startLine.stateDir;
+    assert.ok(existsSync(stateDir), "stateDir must be created before turn starts so watcher attaches");
+    const openRpc = readFileSync(`${dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+    assert.equal(openRpc?.params?.mcpServers?.[0]?.url, mcpUnixUrl(data), "proxied re-arm test must actually launch proxied over unix://");
+
+    await s.prompt("deaf");
+    await until(() => events.some((e) => e.type === "live" && e.event.kind === "delta"));
+    await settle(5);
+
+    const writeReset = (seq: number, event: "reset" | "retry", level: number) => {
+      const file = join(stateDir, "_proxy_reset.json");
+      const tmp = `${file}.${seq}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ seq, event, level, at: Date.now() }));
+      renameSync(tmp, file);
+    };
+
+    // Symlink, FIFO (must not block open on POSIX), and >4 KiB files must be rejected.
+    const targetOutside = join(data, `outside-reset-${n}.json`);
+    writeFileSync(targetOutside, JSON.stringify({ seq: 99, event: "reset", level: 1, at: Date.now() }));
+    symlinkSync(targetOutside, join(stateDir, "_proxy_reset.json"));
+    assert.equal(await readBoundedRegularFile(join(stateDir, "_proxy_reset.json"), 4096), null, "symlink rejected");
+    rmSync(join(stateDir, "_proxy_reset.json"), { force: true });
+    const fifoPath = join(stateDir, "_proxy_reset.json");
+    const mk = spawnSync("mkfifo", [fifoPath]);
+    if (mk.status === 0) {
+      assert.equal(await readBoundedRegularFile(fifoPath, 4096), null, "FIFO must return null without blocking");
+      rmSync(fifoPath, { force: true });
+    }
+    writeFileSync(join(stateDir, "_proxy_reset.json"), `${JSON.stringify({ seq: 98, event: "reset", level: 1 })}${" ".repeat(4200)}`);
+    assert.equal(await readBoundedRegularFile(join(stateDir, "_proxy_reset.json"), 4096), null, ">4 KiB file rejected");
+    rmSync(join(stateDir, "_proxy_reset.json"), { force: true });
+    assert.equal(s.lastProxySeq, 0);
+    assert.equal(s.proxyRearms, 0);
+
+    for (let i = 1; i <= ACP_PROXY_MAX_REARMS; i++) {
+      await time.adjust(AGY_STALL_MS - 40_000);
+      await settle(10);
+      assert.equal(closed(events), false, `must stay alive before signal ${i}`);
+      writeReset(i, i % 2 === 1 ? "reset" : "retry", i <= 2 ? 1 : 2);
+      await until(() => s.proxyRearms === i);
+      await settle(10);
+    }
+
+    // A 5th signal without genuine ACP output exceeds ACP_PROXY_MAX_REARMS and must NOT extend the deadline again.
+    await time.adjust(AGY_STALL_MS - 40_000);
+    await settle(10);
+    const sawFifthWatch = new Promise<void>((resolve) => {
+      const w = watch(stateDir, (_event, name) => {
+        if (name === "_proxy_reset.json" || name === null) {
+          w.close();
+          resolve();
+        }
+      });
+    });
+    writeReset(ACP_PROXY_MAX_REARMS + 1, "reset", 2);
+    await sawFifthWatch;
+    await settle(10);
+    assert.equal(s.proxyRearms, ACP_PROXY_MAX_REARMS);
+    assert.equal(closed(events), false, "still before final 40s remainder");
+
+    await time.adjust(40_000);
+    await until(() => closed(events));
+    const outcome = ended(events)[0]?.outcome;
+    assert.equal(outcome?.kind, "failed");
+    if (outcome?.kind === "failed") assert.equal(outcome.stalled, true);
+  } finally {
+    await door.close(0);
+  }
+});
+
+test("agyRunnerIsProxied classifies proxied and direct runners", () => {
+  assert.equal(agyRunnerIsProxied({ program: "/opt/stillfail-station-pion", args: ["agy-upstream-proxy", "--verified", "--", "agy"] }), true);
+  assert.equal(agyRunnerIsProxied({ program: "node", args: ["/app/assets/agents/agy-upstream-proxy.mjs", "--", "agy"] }), true);
+  assert.equal(agyRunnerIsProxied({ program: "node", args: ["C:\\stillfail\\agy-upstream-proxy.mjs", "--", "agy"] }), true);
+  assert.equal(agyRunnerIsProxied({ program: "agy", args: ["acp", "--", "agy-upstream-proxy.mjs"] }), false);
+  assert.equal(agyRunnerIsProxied({ program: "agy", args: ["acp"] }), false);
+});
+
+test("probeAgyProxyVersion validates version output and enforces soft SIGTERM and hard SIGKILL deadlines deterministically", async () => {
+  type TimerEntry = { at: number; fn: () => void; cancelled: boolean };
+  const makeClock = () => {
+    let now = 0;
+    const entries: TimerEntry[] = [];
+    return {
+      after(ms: number, fn: () => void) {
+        const entry: TimerEntry = { at: now + ms, fn, cancelled: false };
+        entries.push(entry);
+        return () => {
+          entry.cancelled = true;
+        };
+      },
+      advance(ms: number) {
+        now += ms;
+        while (true) {
+          let nextIdx = -1;
+          for (let i = 0; i < entries.length; i++) {
+            const e = entries[i]!;
+            if (e.cancelled || e.at > now) continue;
+            if (nextIdx < 0 || e.at < entries[nextIdx]!.at) nextIdx = i;
+          }
+          if (nextIdx < 0) break;
+          const [fired] = entries.splice(nextIdx, 1);
+          fired!.fn();
+        }
+      },
+      pending() {
+        return entries.filter((e) => !e.cancelled).length;
+      },
+    };
+  };
+
+  const makeChild = (pid: number) => {
+    const emitter = new EventEmitter();
+    const stdoutEmitter = new EventEmitter();
+    const stderrEmitter = new EventEmitter();
+    let stdoutDestroyed = false;
+    let stderrDestroyed = false;
+    const childKills: Array<NodeJS.Signals | number | undefined> = [];
+    const child: AgyVersionProbeChild = {
+      pid,
+      stdout: {
+        on: (ev, fn) => stdoutEmitter.on(ev, fn),
+        destroy: () => {
+          stdoutDestroyed = true;
+        },
+      },
+      stderr: {
+        on: (ev, fn) => stderrEmitter.on(ev, fn),
+        destroy: () => {
+          stderrDestroyed = true;
+        },
+      },
+      on: (ev, fn) => emitter.on(ev, fn as (...args: unknown[]) => void),
+      kill: (sig) => {
+        childKills.push(sig);
+        return true;
+      },
+    };
+    return {
+      child,
+      emitter,
+      stdoutEmitter,
+      stderrEmitter,
+      childKills,
+      destroyed: () => stdoutDestroyed && stderrDestroyed,
+    };
+  };
+
+  // (a) Verified version exiting 0 resolves true, cancels timers, sends no signals, and destroys stdio.
+  {
+    const clock = makeClock();
+    const fake = makeChild(1001);
+    const kills: Array<[number, NodeJS.Signals]> = [];
+    const probe = probeAgyProxyVersion("/usr/bin/agy", { PATH: "/usr/bin" }, 500, 200, {
+      spawn: () => fake.child,
+      kill: (pid, sig) => kills.push([pid, sig]),
+      after: clock.after,
+    });
+    assert.equal(clock.pending(), 1, "soft timeout timer armed");
+    fake.stdoutEmitter.emit("data", Buffer.from("1.5.20\n"));
+    fake.emitter.emit("exit", 0, null);
+    fake.emitter.emit("close", 0, null);
+    assert.equal(await probe, true);
+    assert.equal(clock.pending(), 0, "soft timer cancelled on normal close");
+    assert.deepEqual(kills, []);
+    assert.deepEqual(fake.childKills, []);
+    assert.equal(fake.destroyed(), true);
+  }
+
+  // (b) Unverified version or non-zero exit resolves false without signals.
+  {
+    const clock = makeClock();
+    const fake = makeChild(1002);
+    const kills: Array<[number, NodeJS.Signals]> = [];
+    const probe = probeAgyProxyVersion("/usr/bin/agy", {}, 500, 200, {
+      spawn: () => fake.child,
+      kill: (pid, sig) => kills.push([pid, sig]),
+      after: clock.after,
+    });
+    fake.stdoutEmitter.emit("data", Buffer.from("1.5.20-rc.1\n"));
+    fake.emitter.emit("exit", 0, null);
+    fake.emitter.emit("close", 0, null);
+    assert.equal(await probe, false);
+    assert.equal(clock.pending(), 0);
+    assert.deepEqual(kills, []);
+
+    const fakeErr = makeChild(1003);
+    const killsErr: Array<[number, NodeJS.Signals]> = [];
+    const probeErr = probeAgyProxyVersion("/usr/bin/agy", {}, 500, 200, {
+      spawn: () => fakeErr.child,
+      kill: (pid, sig) => {
+        killsErr.push([pid, sig]);
+      },
+      after: clock.after,
+    });
+    fakeErr.stdoutEmitter.emit("data", Buffer.from("1.5.20\n"));
+    fakeErr.emitter.emit("exit", 1, null);
+    assert.equal(await probeErr, false);
+    assert.equal(clock.pending(), 0);
+    assert.deepEqual(killsErr, []);
+  }
+
+  // (c) SIGTERM-ignoring shim: sends SIGTERM at timeoutMs, waits hardKillMs, then sends SIGKILL and settles false.
+  {
+    const clock = makeClock();
+    const fake = makeChild(2042);
+    const kills: Array<[number, NodeJS.Signals]> = [];
+    let settled = false;
+    const probe = probeAgyProxyVersion("/usr/bin/agy", {}, 500, 200, {
+      spawn: () => fake.child,
+      kill: (pid, sig) => kills.push([pid, sig]),
+      after: clock.after,
+    }).then((v) => {
+      settled = true;
+      return v;
+    });
+    fake.stdoutEmitter.emit("data", Buffer.from("1.5.20\n"));
+    clock.advance(499);
+    await Promise.resolve();
+    assert.equal(settled, false);
+    assert.deepEqual(kills, []);
+    assert.deepEqual(fake.childKills, []);
+
+    clock.advance(1);
+    await Promise.resolve();
+    if (platform.os !== "windows") {
+      assert.deepEqual(kills, [[-2042, "SIGTERM"]]);
+    } else {
+      assert.deepEqual(fake.childKills, ["SIGTERM"]);
+    }
+    assert.equal(settled, false, "probe stays pending until hardKillMs or child exit");
+    assert.equal(clock.pending(), 1, "hard SIGKILL timer armed");
+
+    clock.advance(199);
+    await Promise.resolve();
+    assert.equal(settled, false);
+
+    clock.advance(1);
+    assert.equal(await probe, false, "hard SIGKILL deadline settles false");
+    if (platform.os !== "windows") {
+      assert.deepEqual(kills, [[-2042, "SIGTERM"], [-2042, "SIGKILL"]]);
+    } else {
+      assert.deepEqual(fake.childKills, ["SIGTERM", "SIGKILL"]);
+    }
+    assert.equal(clock.pending(), 0);
+    assert.equal(fake.destroyed(), true);
+  }
+
+  // (d) Leader exits immediately on SIGTERM (grandchild may still trap SIGTERM in same process group):
+  //     probe settles false right away while hard SIGKILL stays armed and still fires at +hardKillMs.
+  {
+    const clock = makeClock();
+    const fake = makeChild(3099);
+    const kills: Array<[number, NodeJS.Signals]> = [];
+    const probe = probeAgyProxyVersion("/usr/bin/agy", {}, 500, 200, {
+      spawn: () => fake.child,
+      kill: (pid, sig) => {
+        kills.push([pid, sig]);
+        if (sig === "SIGTERM") {
+          fake.emitter.emit("exit", null, "SIGTERM");
+          fake.emitter.emit("close", null, "SIGTERM");
+        }
+      },
+      after: clock.after,
+    });
+    if (platform.os === "windows") {
+      const origKill = fake.child.kill;
+      fake.child.kill = (sig) => {
+        const res = origKill(sig);
+        if (sig === "SIGTERM") {
+          fake.emitter.emit("exit", null, "SIGTERM");
+          fake.emitter.emit("close", null, "SIGTERM");
+        }
+        return res;
+      };
+    }
+
+    clock.advance(500);
+    assert.equal(await probe, false, "leader exit on SIGTERM settles probe false immediately");
+    assert.equal(clock.pending(), 1, "hard SIGKILL timer remains armed for grandchildren in process group");
+    clock.advance(200);
+    if (platform.os !== "windows") {
+      assert.deepEqual(kills, [[-3099, "SIGTERM"], [-3099, "SIGKILL"]]);
+    } else {
+      assert.deepEqual(fake.childKills, ["SIGTERM", "SIGKILL"]);
+    }
+    assert.equal(clock.pending(), 0);
+  }
+
+  // (e) POSIX fallback to child.kill when process-group kill(-pid) throws, and synchronous spawn error returns false.
+  {
+    const clock = makeClock();
+    const fake = makeChild(4123);
+    const probe = probeAgyProxyVersion("/usr/bin/agy", {}, 100, 50, {
+      spawn: () => fake.child,
+      kill: () => {
+        throw new Error("ESRCH");
+      },
+      after: clock.after,
+    });
+    clock.advance(100);
+    clock.advance(50);
+    assert.equal(await probe, false);
+    assert.deepEqual(fake.childKills, ["SIGTERM", "SIGKILL"]);
+
+    const probeThrow = await probeAgyProxyVersion("/missing/agy", {}, 100, 50, {
+      spawn: () => {
+        throw new Error("ENOENT");
+      },
+      after: clock.after,
+    });
+    assert.equal(probeThrow, false);
+    assert.equal(clock.pending(), 0);
+  }
 });

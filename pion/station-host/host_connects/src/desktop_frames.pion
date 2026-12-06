@@ -30,6 +30,7 @@ pub struct DesktopFrames {
   mut height : Int
   mut started : Bool
   mut asked : Bool
+  mut closed : Bool
   audio : Option[DesktopAudio]
   clipboard : Option[DesktopClipboard]
   cursor : DesktopCursor
@@ -60,9 +61,13 @@ fn DesktopFrames::fill(self : DesktopFrames, data : Bytes, until : Int64) -> Res
     if self.at == self.buffer.length() {
       let remaining = (until-clock_monotonic_us()+999L)/1000L
       if remaining <= 0L { return Ok(false) }
-      self.buffer = match self.read(remaining.to_int())? { Some(bytes) => bytes; None => return Ok(false) }
+      self.buffer = match self.read(remaining.to_int()) {
+        Ok(Some(bytes)) => bytes
+        Ok(None) => return Ok(false)
+        Err(e) => { self.closed = true; return Err(e) }
+      }
       self.at = 0
-      if self.buffer.length() == 0 { return Err("the desktop helper closed before sending a picture") }
+      if self.buffer.length() == 0 { self.closed = true; return Err("the desktop helper closed before sending a picture") }
     }
     let have = self.buffer.length() - self.at
     let left = data.length()-self.filled
@@ -231,7 +236,7 @@ fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : 
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads}
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {

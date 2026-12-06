@@ -7,6 +7,8 @@ import "i18n"
 
 struct ListReads {
   mut body : Option[base_codec::Json]
+  mut moves : base_codec::Json
+  mut unknown_runtimes : Array[String]
   mut expires : Int64
   mut query : Option[store::ChatWindowQuery]
   mut filter : store::ChatListFilter
@@ -17,7 +19,7 @@ struct ListReads {
 }
 
 fn ListReads::new() -> ListReads {
-  ListReads::{body: None, expires: 0L, query: None, filter: store::chat_list_filter_none(), window: None, counts: Map::new(), told: Map::new(), slack_users: Map::new()}
+  ListReads::{body: None, moves: base_codec::Json::Null, unknown_runtimes: [], expires: 0L, query: None, filter: store::chat_list_filter_none(), window: None, counts: Map::new(), told: Map::new(), slack_users: Map::new()}
 }
 
 fn same_list_args(a : Array[String], b : Array[String]) -> Bool {
@@ -150,7 +152,6 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
     let working = list.counts.get(st.address).unwrap_or((0, 0)).1 > 0
     if working { out_working.push(st.address) }
     let sf : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st.address))]
-    sf.push(("state",base_codec::json_str(if st.online { "online" } else { "connecting" })))
     if !st.online {
       dim_n += 1
       let off_txt = match st.offline_text {

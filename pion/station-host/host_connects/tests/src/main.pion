@@ -701,6 +701,18 @@ pub fn main(w : World) -> Int {
   }
   let base = station_sys::tmpdir() + "/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
+  if args.length() >= 2 && args[1] == "--agy-version-probe" {
+    match test_agy_version_probe_deadline(w, base) {
+      Ok(_) => { io_println(w, "PASS: agy_version_probe_deadline"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--agy-proxy" {
+    match test_agy_proxy_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: agy_proxy_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 && args[1] == "--comma-ws" {
     match test_comma_ws_inflight_and_surface_scope(w, base) {
       Ok(_) => { io_println(w, "PASS: comma_ws_inflight_and_surface_scope"); return 0 }
@@ -784,6 +796,14 @@ pub fn main(w : World) -> Int {
   }
   match test_machine_sessions_concurrency(w, base) {
     Ok(_) => io_println(w, "PASS: machine_sessions_concurrency")
+    Err(e) => return fail(w, e)
+  }
+  match test_agy_version_probe_deadline(w, base) {
+    Ok(_) => io_println(w, "PASS: agy_version_probe_deadline")
+    Err(e) => return fail(w, e)
+  }
+  match test_agy_proxy_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: agy_proxy_e2e")
     Err(e) => return fail(w, e)
   }
   match test_screen_stream_release_parity(w) {

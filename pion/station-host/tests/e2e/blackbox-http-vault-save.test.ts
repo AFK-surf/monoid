@@ -70,11 +70,11 @@ test("blackbox HTTP: /vault/plain/{saves,grants,denials,described,removed} & loc
     assert.equal(badTimeout.status, 409, badTimeout.text);
     assert.equal(badTimeout.json?.code, "vault_refused");
 
-    // 3. Locked decision routes enforce 409 vault_needs_lock in unlocked workspace.
+    // 3. Locked decision routes under personalVaultLock refuse unsigned/unknown decisions with 409 vault_refused.
     for (const ep of ["/vault/grants", "/vault/denials", "/vault/saves", "/vault/described", "/vault/removed"]) {
       const r = await ask(owner, "POST", ep, { request: "r1" });
       assert.equal(r.status, 409, `${ep}: ${r.text}`);
-      assert.equal(r.json?.code, "vault_needs_lock");
+      assert.equal(r.json?.code, "vault_refused");
     }
   } finally {
     await Promise.all(eps.map((e) => e.close()));

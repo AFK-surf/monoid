@@ -596,6 +596,7 @@ pub fn project_settings(
   allow_station : Option[(String) -> Bool] = None,
   include_workspace_doc : Bool = true,
   lang : String = "zh",
+  online_station : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let st_rows = if include_workspace_doc {
     match store::workspace_page_documents(db, ws_scope, "settings") {
@@ -627,9 +628,12 @@ pub fn project_settings(
       None => ()
     }
     let doc = parse_json_or_null(r.json)
-    let online = match base_codec::json_get(doc, "online") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => true
+    let online = match online_station {
+      Some(is_online) => is_online(r.address)
+      None => match base_codec::json_get(doc, "online") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => true
+      }
     }
     let sname = match j_opt_str(doc, "name") {
       Some(nm) => nm
@@ -651,15 +655,12 @@ pub fn project_settings(
       Some(x) => x
       None => base_codec::json_null()
     }
-    if j_bool(comp, "enabled") {
+    let review_enabled = j_bool(comp, "enabled")
+    if review_enabled {
       decisions_on += 1
     }
     if online {
-      let arch = match base_codec::json_get(ad_settings, "archiveReview") {
-        Some(x) => x
-        None => base_codec::json_null()
-      }
-      if j_bool(arch, "enabled") {
+      if review_enabled {
         review_on.push(sname)
       } else {
         review_off.push(sname)
@@ -671,7 +672,7 @@ pub fn project_settings(
   } else {
     i18n::tr(lang, "core-views.settings.decisions.off")
   }
-  let (hint_no_review, hint_review_text) = if (review_on.length() == 0 && review_off.length() == 0) || review_off.length() == 0 {
+  let (hint_no_review, hint_review_text) = if review_off.length() == 0 {
     (false, "")
   } else if review_on.length() == 0 {
     (true, i18n::tr(lang, "web-pages.archiving.hintNoReview"))

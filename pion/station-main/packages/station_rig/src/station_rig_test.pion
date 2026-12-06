@@ -3727,3 +3727,105 @@ test "R17 P1-1: dual-key workspace add + personal pin survives grant() person-st
   }
   assert_true(grants.proof(ws) is None, "revoked outer add must be purged")
 }
+
+test "rig_form & RigGrants: signed AirPlay and Android TV devices validate protocols, target, model, paired" {
+  let rc = default_rig_crypto()
+  let ws = "01RIGTV"
+  let rig_id = hex_repeat("aa", 32)
+  let owner = make_person("pat", 61, rc.lock_crypto)
+  let now_s = 1800000000L
+  let now_ms = now_s * 1000L
+
+  let tv = Device::{
+    id: "1122334455667788",
+    name: "Shield TV",
+    kind: DeviceKind::AndroidTv,
+    target: "192.168.1.52:5555",
+    baud: None,
+    model: Some("SHIELD Android TV"),
+    protocols: Some(["atv_remote", "adb"]),
+    paired: Some(true),
+  }
+  let ap = Device::{
+    id: "8877665544332211",
+    name: "Living Room Apple TV",
+    kind: DeviceKind::AirPlay,
+    target: "AA:BB:CC:DD:EE:FF",
+    baud: None,
+    model: Some("Apple TV 4K"),
+    protocols: Some(["airplay", "companion", "raop"]),
+    paired: Some(true),
+  }
+  match parse_device(device_to_json(tv)) {
+    Ok(parsed) => {
+      assert_str_eq(device_kind_str(parsed.kind), "android_tv", "android_tv kind roundtrip")
+      assert_str_eq(parsed.model.unwrap_or(""), "SHIELD Android TV", "android_tv model roundtrip")
+      assert_int_eq(parsed.protocols.unwrap_or([]).length(), 2, "android_tv protocols roundtrip")
+      assert_true(parsed.paired == Some(true), "android_tv paired roundtrip")
+    }
+    Err(e) => panic("valid android_tv rejected: " + e)
+  }
+  match parse_device(device_to_json(ap)) {
+    Ok(parsed) => {
+      assert_str_eq(device_kind_str(parsed.kind), "airplay", "airplay kind roundtrip")
+      assert_int_eq(parsed.protocols.unwrap_or([]).length(), 3, "airplay protocols roundtrip")
+    }
+    Err(e) => panic("valid airplay rejected: " + e)
+  }
+  // Invalid android_tv target & protocols rejected
+  let bad_tv_target = form::Json::Obj([
+    ("id", form::Json::Str("1122334455667788")),
+    ("name", form::Json::Str("TV")),
+    ("kind", form::Json::Str("android_tv")),
+    ("target", form::Json::Str("bad/host")),
+  ])
+  assert_true(parse_device(bad_tv_target).is_err(), "invalid android_tv target rejected")
+  let bad_tv_proto = form::Json::Obj([
+    ("id", form::Json::Str("1122334455667788")),
+    ("name", form::Json::Str("TV")),
+    ("kind", form::Json::Str("android_tv")),
+    ("target", form::Json::Str("192.168.1.52")),
+    ("protocols", form::Json::Arr([form::Json::Str("airplay")])),
+  ])
+  assert_true(parse_device(bad_tv_proto).is_err(), "airplay proto rejected on android_tv")
+  let dup_tv_proto = form::Json::Obj([
+    ("id", form::Json::Str("1122334455667788")),
+    ("name", form::Json::Str("TV")),
+    ("kind", form::Json::Str("android_tv")),
+    ("target", form::Json::Str("192.168.1.52")),
+    ("protocols", form::Json::Arr([form::Json::Str("adb"), form::Json::Str("adb")])),
+  ])
+  assert_true(parse_device(dup_tv_proto).is_err(), "duplicate android_tv proto rejected")
+  let proto_on_tcp = form::Json::Obj([
+    ("id", form::Json::Str("1122334455667788")),
+    ("name", form::Json::Str("Cam")),
+    ("kind", form::Json::Str("tcp")),
+    ("target", form::Json::Str("192.168.1.20:554")),
+    ("protocols", form::Json::Arr([form::Json::Str("adb")])),
+  ])
+  assert_true(parse_device(proto_on_tcp).is_err(), "protocols rejected on tcp device")
+
+  // Attach both signed AirPlay and Android TV devices to RigGrants via rig.device
+  let grants = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { None },
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws { Some(RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: owner.genesis }) } else { None }
+    },
+    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: owner.genesis }] },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+  let s_tv = sign_rig_stmt(Kind::Device, make_device_body("pat", ws, rig_id, tv, false, now_s), owner.first)
+  let s_ap = sign_rig_stmt(Kind::Device, make_device_body("pat", ws, rig_id, ap, false, now_s), owner.first)
+  match grants.device(ws, s_tv, Some(owner.chain)) { Ok(_) => (); Err(r) => panic("attach android_tv failed: " + r.message) }
+  match grants.device(ws, s_ap, None) { Ok(_) => (); Err(r) => panic("attach airplay failed: " + r.message) }
+  assert_int_eq(grants.devices(ws).length(), 2, "both airplay and android_tv attached on rig")
+}

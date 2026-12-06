@@ -729,3 +729,26 @@ test "pick of a tier of a connect's automatic run (connect-tier:, connect-worker
   let worker = st1.body_of("PUT", "/connects/c1")
   ch_must(worker.contains("\"workerBind\":{\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{") && worker.contains("\"effort\":\"medium\"") && !worker.contains("\"high\""), "the Workers' tier: " + worker)
 }
+
+test "other presets read the station records and show only presets from other people" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let topic = "{\"topic\":\"otherPresets\",\"scope\":\"" + CH_WS + "\"}"
+  let _ = ch_topic(core, 1, topic)
+  let _ = rt.run_ready()
+  ch_must(st.count("GET", "/presets/others") == 1, "first subscription reads others from the mounted station")
+  st.answer("GET", "/presets/others", 200, "{\"records\":[" +
+    "{\"id\":\"p-other\",\"owner\":\"u-bob\",\"rev\":1,\"name\":\"Review\",\"createdBy\":\"bob@example.com\",\"createdAt\":10,\"updatedAt\":10,\"home\":\"st1\",\"dirs\":[]}, " +
+    "{\"id\":\"p-own\",\"owner\":\"u-alice\",\"rev\":1,\"name\":\"My preset\",\"createdBy\":\"lin@example.com\",\"createdAt\":10,\"updatedAt\":10,\"home\":\"st1\",\"dirs\":[]}]}")
+  let _ = rt.run_ready()
+  let view = ch_at(ch_later(core, 1), ["value"])
+  let presets = match base_codec::json_get(view, "presets") {
+    Some(base_codec::Json::Arr(rows)) => rows
+    _ => panic("missing presets: " + base_codec::json_stringify(view))
+  }
+  ch_must(ch_s(view, "reading") == "false" && presets.length() == 1, "the response clears reading and excludes the viewer's own preset")
+  ch_must(ch_s(presets[0], "id") == "p-other" && ch_s(presets[0], "stationName") == "Maple", "the listed preset uses its station's name")
+  let one = ch_topic(core, 2, "{\"topic\":\"preset\",\"scope\":\"" + CH_WS + "\",\"id\":\"p-other\"}")
+  ch_must(ch_s(one, "name") == "Review", "the same workspace's preset detail uses the station's record")
+}

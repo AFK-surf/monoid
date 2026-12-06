@@ -12,6 +12,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "present"
 import "protocol"
 import "sql"
 import "store"
@@ -394,7 +395,11 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
     None => ()
   }
   match store::job_held(self.db, st, jid) {
-    Some(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    Some(j) => {
+      let clock = self.station_clock()
+      let shown = present::as_shaped("Job", present::present_times(present::job_shown(j, clock), clock))
+      return Some(protocol::CoreEvent::Value(id, shown, None))
+    }
     None => ()
   }
   let name = self.station_display_name(st)

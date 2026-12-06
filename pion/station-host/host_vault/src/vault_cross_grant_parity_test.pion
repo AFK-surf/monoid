@@ -644,7 +644,7 @@ test "parity(vault-cross-workspace): cross-workspace browser lease with collidin
     Ok(g) => g
     Err(e) => panic("claim cross browser: " + grant_error(e))
   }
-  let buse = BrowserUse::{ use: run_g, caller: caller, home: ws_b }
+  let buse = BrowserUse::{ use: run_g, caller: caller, home: ws_b, grant_ws: ws_b }
   let renewed_cookies = "[{\"name\":\"sid\",\"value\":\"alice-refreshed-cookie\"}]"
   match actor.keep_sealed_browser_renewal(buse, run_g.until, renewed_cookies, lock_st, (run_g.until + 1L) * 1000L) {
     Ok(_) => ()
