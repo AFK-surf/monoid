@@ -79,7 +79,7 @@ fn chat_asks_with_sending(messages : Array[base_codec::Json], asks : Array[base_
     asks.clear()
     let you = i18n::tr(lang, "core-logic.decisions.you")
     let replied = i18n::tr(lang, "core-logic.decisions.replied", [("name", you)])
-    let decision = base_codec::json_obj([("resolved", base_codec::json_bool(true)), ("answeredBy", base_codec::json_str(you)), ("text", base_codec::json_str(replied))])
+    let decision = base_codec::json_obj([("resolved", base_codec::json_bool(true)), ("text", base_codec::json_str(replied))])
     let mut i = messages.length()
     while i > 0 {
       i -= 1

@@ -654,7 +654,8 @@ fn ClientCore::vault_lock_all(self : ClientCore, ws : String) -> Unit {
   self.vault_wipe_keys(None)
   self.vault_bump_all_vaults()
   let _ = ws
-  self.vault_touched_all()
+  // The boundary has already sent fresh values for topics carrying vaultGen.
+  self.vault_touched_all(generation_sent=true)
 }
 
 /// Every vault's generation moved on (`bumpAllVaults`): the global vault generation, the workspaces' own left as
