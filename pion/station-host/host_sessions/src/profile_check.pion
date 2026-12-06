@@ -146,7 +146,13 @@ fn parse_model_ids(body : String, drop_batch : Bool) -> Array[String] {
         }
       }
       for m in items {
-        let id = match m { Str(s) => s; _ => field(m, "id") }
+        let id = match m {
+          Str(s) => s
+          _ => {
+            let v = field(m, "id")
+            if v != "" { v } else { field(m, "name") }
+          }
+        }
         if id != "" && !(drop_batch && id.ends_with(":batch")) {
           out.push(id)
         }
