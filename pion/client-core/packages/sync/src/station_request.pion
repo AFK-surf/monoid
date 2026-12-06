@@ -190,17 +190,14 @@ pub fn read_within_k(
 /// Collect a JSON response with the same idle deadline for its head and each piece of its body.
 fn read_json_reply_k(
   streams : StationStreams, method_name : String, path : String, headers : Array[(String, String)], body : Bytes,
-  k : (effect::Exit[HttpReply]) -> Unit, may : () -> Bool, on_bytes : (Int64) -> Unit = fn(_n : Int64) -> Unit {},
+  k : (effect::Exit[HttpReply]) -> Unit, may : () -> Bool,
 ) -> Unit {
   let head : Array[(Int, Array[(String, String)])] = [(0, [])]
   let pieces : Array[Bytes] = []
   read_within_k(
     streams, method_name, path, headers, body,
     fn(status : Int, hs : Array[(String, String)]) -> Unit { head[0] = (status, hs) },
-    fn(piece : Bytes) -> Unit {
-      pieces.push(piece)
-      on_bytes(piece.length().to_int64())
-    },
+    fn(piece : Bytes) -> Unit { pieces.push(piece) },
     fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Succeeded(_) => {

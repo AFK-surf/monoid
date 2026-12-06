@@ -7,13 +7,17 @@ import "sql"
 import "store"
 import "sync"
 
-fn b6c2e_events_open(h : Harness, sess : RuntimeSession, stations : Bool = true) -> Unit {
+fn b6c2e_events_connect(h : Harness, sess : RuntimeSession) -> Unit {
   let cs = match sess.cloud { Some(c) => c; None => panic("no cloud") }
   cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, "u-a", ev) })
   let _ = h.rt.run_ready()
   let opened = rdp_take_op(h, "ws.open")
   h.sh.answer(opened.id, base_codec::json_obj([("id", base_codec::json_int(123))]))
   let _ = h.rt.run_ready()
+}
+
+fn b6c2e_events_open(h : Harness, sess : RuntimeSession, stations : Bool = true) -> Unit {
+  b6c2e_events_connect(h, sess)
   answer_me(h, [IT_WS1])
   if stations {
     rct_reply(h, rct_ws_url(), 200, rct_view(1, "full"))
@@ -124,9 +128,14 @@ test "B6c-2e a bare notification refreshes open station memberships after an unr
   rgn_settle(h, sess)
   b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\",\"rev\":[1,2],\"set\":{\"name\":\"Name only\"}}")
   rcw_must(st.count("GET", "/workspaces") == 1, "an unrelated delta keeps station reads unchanged")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\",\"rev\":[\"bad\",\"bad\"]}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "an invalid tuple still requires a full view")
+  rct_reply(h, rct_ws_url(), 200, rct_view(3, "full", name="Name only"))
+  rgn_settle(h, sess)
+  rcw_must(st.count("GET", "/workspaces") == 1, "an invalid tuple does not refresh station memberships")
   b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
   rcw_must(h.fetches_of(rct_ws_url()) == 1, "read the Cloud once")
-  rct_reply(h, rct_ws_url(), 200, rct_view(3, "full", name="Name only"))
+  rct_reply(h, rct_ws_url(), 200, rct_view(4, "full", name="Name only"))
   rgn_settle(h, sess)
   rcw_must(st.count("GET", "/workspaces") == 2, "bare event renews station-side membership data even at a new revision")
 }
@@ -219,7 +228,7 @@ test "B6c-2e a held peer's mode change rereads the open station membership once"
   let peer_url = IT_ORIGIN + "/v1/workspaces/" + IT_WS2
   b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
   answer_me(h, [IT_WS1, IT_WS2])
-  rct_reply(h, peer_url, 200, "{\"id\":\"" + IT_WS2 + "\",\"name\":\"Peer\",\"role\":\"owner\",\"rev\":1,\"members\":[],\"stations\":[],\"rigs\":[{\"id\":\"" + IT_ST1 + "\",\"name\":\"Peer box\",\"owner\":\"u-a\"}]}")
+  rct_reply(h, peer_url, 200, "{\"id\":\"" + IT_WS2 + "\",\"name\":\"Peer\",\"role\":\"owner\",\"rev\":1,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[],\"rigs\":[{\"id\":\"" + IT_ST1 + "\",\"name\":\"Peer box\",\"owner\":\"u-a\"}]}")
   rgn_settle(h, sess)
   send(h, sess, "{\"id\":285,\"subscribe\":{\"topic\":\"memberships\",\"station\":\"" + addr + "\"}}")
   rgn_settle(h, sess)
@@ -319,4 +328,102 @@ test "B6c-2e a network-change call resets connections and reopens the Cloud sock
   send(h, sess, "{\"id\":288,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true}}")
   rcw_must(emitted("\"id\":288,\"ok\"") == 1, "the wake is answered")
   rcw_must(b6c2e_socket_open_count(h) == 2 && rsm_ops(h, "reset") == resets_before + 1, "the native host reset connections and reopened without time advancing")
+}
+
+fn r2_list_entry(h : Harness) -> Unit {
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 + "\",\"name\":\"Pushed name\"}}")
+}
+
+test "B6c-2e R2 an offline roster stays unconfirmed until the first authoritative read" {
+  let h = Harness::new()
+  let workspaces = h.workspaces
+  h.extra_sql.push(fn(statement : String, params : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if statement == "SELECT id, json, confirmed FROM workspace ORDER BY id" {
+      let rows : Array[base_codec::Json] = []
+      for id in workspaces.keys() {
+        rows.push(base_codec::json_arr([base_codec::json_str(id), base_codec::json_str(workspaces.get(id).unwrap_or("")), base_codec::Json::Null]))
+      }
+      Some(rows)
+    } else if statement == "DELETE FROM workspace WHERE id = ?" {
+      workspaces.remove(param_text(params, 0))
+      Some([base_codec::Json::Null])
+    } else { None }
+  })
+  let sess = signed_in_session(h)
+  let held = match sync::parse_cloud_me_strict(b6c2e_event_json(me_json("u-a", [IT_WS1, IT_WS2]))) {
+    Ok(me) => me
+    Err(e) => panic(e)
+  }
+  rcw_must(sess.core.commit_cloud_me(held).is_ok() && store::get_workspace(sess.core.db, IT_WS2) is sql::SqlResult::Ok(Some(_)), "seed the persisted roster")
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  rcw_must(emitted("\"loaded\":false") > 0, "the offline list is unconfirmed")
+  b6c2e_events_connect(h, sess)
+  let authoritative = match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(fetch) => fetch
+    None => panic("no initial GET /v1/me")
+  }
+  pion_rt_test_emitted_clear()
+  r2_list_entry(h)
+  rcw_must(emitted("Pushed name") == 0 && h.fetches_of(IT_ORIGIN + "/v1/me") == 1, "the cold list event requires a full read")
+  h.reply(authoritative, 200, me_json("u-a", [IT_WS1]))
+  rcw_must(sess.core.membership.has_loaded_cloud_me(), "the first authoritative answer is accepted")
+  rcw_must(store::get_workspace(sess.core.db, IT_WS2) is sql::SqlResult::Ok(None), "the workspace revoked while offline is purged")
+  send(h, sess, "{\"id\":210,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  rcw_must(emitted("\"loaded\":true") > 0, "the workspace list is now loaded")
+}
+
+test "B6c-2e R2 a warm list entry keeps earlier unrelated Cloud reads in flight" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [])
+  answer_workspace(h, IT_WS2, [])
+  read_me(h, sess)
+  let ws_url = IT_ORIGIN + "/v1/workspaces/" + IT_WS2
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS2 + "\"}")
+  let before_me = sess.core.membership.cloud_commit_seq()
+  let before_other = sess.core.membership.ws_commit_seq_of(IT_WS2)
+  let before_write = sess.core.membership.ws_write_seq_of(IT_WS1)
+  send(h, sess, "{\"id\":202,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  pion_rt_test_emitted_clear()
+  r2_list_entry(h)
+  rcw_must(emitted("Pushed name") > 0 && h.fetches_of(IT_ORIGIN + "/v1/me") == 1, "the warm entry is patched without another GET")
+  rcw_must(sess.core.membership.ws_write_seq_of(IT_WS1) > before_write, "advance only the patched workspace write")
+  rcw_must(sess.core.membership.cloud_commit_seq() == before_me && sess.core.membership.ws_commit_seq_of(IT_WS2) == before_other, "no unrelated read sequence moves")
+  rct_reply(h, ws_url, 200, "{\"id\":\"" + IT_WS2 + "\",\"name\":\"Unrelated detail\",\"rev\":2,\"role\":\"owner\",\"members\":[],\"stations\":[]}")
+  rcw_must(sess.core.membership.ws_commit_seq_of(IT_WS2) > before_other, "the unrelated detail response commits")
+  answer_me(h, [IT_WS1, IT_WS2])
+  rcw_must(sess.core.membership.cloud_commit_seq() > before_me, "the earlier authoritative list commits")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":203,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  rcw_must(emitted("Pushed name") > 0, "the in-flight snapshot does not roll back the updated entry")
+}
+
+test "B6c-2e R2 a workspace delta with an inconsistent self role needs the whole view" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_open(h, sess)
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\",\"rev\":[1,2],\"put\":{\"members\":[{\"sub\":\"u-a\",\"role\":\"member\"}]}}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1 && rct_held(sess).contains("\"rev\":1"), "an inconsistent self role leaves the held view intact")
+  rct_reply(h, rct_ws_url(), 200, rct_view(2, "full", role="member"))
+  rcw_must(rct_held(sess).contains("\"role\":\"member\""), "the full view can move the role")
+}
+
+test "B6c-2e R2 a reentrant bare roster notification schedules an authoritative retry" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_open(h, sess, stations=false)
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  rcw_must(sess.core.membership.enter_commit_guard().is_ok(), "hold the membership commit guard")
+  let listed = match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(fetch) => fetch
+    None => panic("no list read")
+  }
+  h.reply(listed, 200, me_json("u-a", [IT_WS1, IT_WS2]))
+  sess.core.membership.leave_commit_guard()
+  let _ = h.rt.run_ready()
+  rcw_must(h.fetches_of(IT_ORIGIN + "/v1/me") == 1, "a reentrant list commit is retried")
+  answer_me(h, [IT_WS1, IT_WS2])
+  rcw_must(sess.core.can_read_workspace(IT_WS2), "the retried list adds the new workspace")
 }

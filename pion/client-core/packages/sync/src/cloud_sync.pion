@@ -601,7 +601,11 @@ pub fn CloudSync::start_events_ws(
           } else {
             let wants_hint = match base_codec::json_get(j, "rev") {
               None => true
-              Some(base_codec::Json::Arr(rev)) if rev.length() == 2 => cloud_event_rev(rev[0]) == cloud_event_rev(rev[1])
+              Some(base_codec::Json::Arr(rev)) if rev.length() == 2 =>
+              match (cloud_event_rev(rev[0]), cloud_event_rev(rev[1])) {
+                (Some(a), Some(b)) => a == b
+                _ => false
+              }
               _ => false
             }
             if wants_hint {

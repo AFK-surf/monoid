@@ -31,6 +31,7 @@ fn finish_verified_auth_complete_k(
   done : () -> Unit,
   answer_null : Bool = false,
   answer_account : Bool = false,
+  mount_refresh : Bool = false,
 ) -> Unit {
   if sess.login_gen != req_login_gen {
     emit_call_err(id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
@@ -147,6 +148,11 @@ fn finish_verified_auth_complete_k(
       new_stored,
       session_id,
       fn(ures : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
+        if sess.stopped {
+          release_staged_db(sess, staged_opt)
+          done()
+          return
+        }
         match ures {
           Err(msg) => {
             release_staged_db(sess, staged_opt)
@@ -212,19 +218,19 @@ fn finish_verified_auth_complete_k(
               sess.core.start()
             }
             let _ = sess.core.auth.bump_all()
-            emit_account_switch_refresh(sess)
+            if mount_refresh { emit_account_mount_refresh(sess) } else { emit_account_switch_refresh(sess) }
             if answer_null {
               emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
               done()
               return
             }
-            sign_in_profile_k(sess, eff_origin, new_stored, session_id, fn(picture : String) -> Unit {
+            sign_in_profile_k(sess, eff_origin, all_accts[0], session_id, fn(profile : views::StoredAccount) -> Unit {
               // NEVER expose `access_token`, `refresh_token`, `code`, or `verifier`!
               let account_view = base_codec::json_obj([
                 ("sub", base_codec::json_str(new_stored.sub)),
                 ("email", base_codec::json_str(new_stored.email)),
-                ("name", base_codec::json_str(new_stored.name)),
-                ("picture", base_codec::json_str(picture)),
+                ("name", base_codec::json_str(profile.name)),
+                ("picture", base_codec::json_str(profile.picture)),
               ])
               let ok_ev = if answer_account {
                 // (`auth.password` answers the account alone: `execute.ts` `authPassword`)
@@ -238,11 +244,12 @@ fn finish_verified_auth_complete_k(
               }
               emit_reply(ok_ev)
               done()
-            })
+            }, done)
           }
         }
       },
       pre_write_check=Some(fn() -> Result[Unit, String] {
+        if sess.stopped { return Err("interrupted") }
         if sess.login_gen != req_login_gen {
           return Err("login_expired")
         }
@@ -286,9 +293,8 @@ fn add_signed_in_account_k(
   runtime_switch_to_unauth_memory_db(sess, clear_desired_stations=true)
   sess.desired_live_sync = live
   let torn_gen = sess.login_gen
-  finish_verified_auth_complete_k(sess, id, torn_gen, req_origin, new_stored, session_id, return_to, answer_null=answer_null, answer_account=answer_account, fn() -> Unit {
+  finish_verified_auth_complete_k(sess, id, torn_gen, req_origin, new_stored, session_id, return_to, answer_null=answer_null, answer_account=answer_account, mount_refresh=true, fn() -> Unit {
     if sess.stopped || sess.login_gen != torn_gen || sess.core.db_account_sub.is_some() {
-      emit_account_mount_refresh(sess)
       done()
       return
     }
@@ -299,7 +305,7 @@ fn add_signed_in_account_k(
           Ok(_) => ()
           Err((code, msg)) => log_runtime_warn("auth.complete: " + a.sub + " not mounted again (" + code + "): " + msg)
         }
-        emit_account_mount_refresh(sess)
+        if !sess.stopped { emit_account_mount_refresh(sess) }
         done()
       })
       None => {

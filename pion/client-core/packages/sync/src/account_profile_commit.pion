@@ -9,7 +9,7 @@ pub fn AccountRefreshCoordinator::update_profile_k(
   host : AccountRefreshHost,
   sub : String,
   session : String,
-  picture : String,
+  picture : Option[String],
   name : Option[String],
   current : () -> Bool,
   k : (Option[views::StoredAccount]) -> Unit,
@@ -32,7 +32,13 @@ pub fn AccountRefreshCoordinator::update_profile_k(
       }
       // Start with the disk's account. An earlier refresh may have changed either token.
       let before = accounts[index]
-      let next = views::StoredAccount::{ ..before, picture, name: name.unwrap_or(before.name) }
+      let next_picture = picture.unwrap_or(before.picture)
+      let next_name = name.unwrap_or(before.name)
+      if next_picture == before.picture && next_name == before.name {
+        done(effect::Exit::Succeeded(None))
+        return
+      }
+      let next = views::StoredAccount::{ ..before, picture: next_picture, name: next_name }
       accounts[index] = next
       let encoded = serialize_stored_accounts(accounts, sessions=Some(sessions))
       (host.write_accounts_k)(encoded, fn(wrote : Result[Unit, String]) -> Unit {

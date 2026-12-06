@@ -93,7 +93,7 @@ fn header_says(headers : Array[(String, String)], name : String, value : String)
 
 /// A station reached only by whole answers (a stand-in, a transport of a test): its answer read whole and handed on
 /// as one piece; no stream both ways.
-pub fn streams_over(tr : StationTransport) -> StationStreams {
+pub fn streams_over(tr : StationTransport, on_wire_bytes : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> StationStreams {
   StationStreams::{
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
@@ -110,6 +110,7 @@ pub fn streams_over(tr : StationTransport) -> StationStreams {
           effect::Exit::Succeeded(r) => {
             on_head(r.status, r.headers)
             if r.body.length() > 0 {
+              on_wire_bytes(r.body.length())
               on_piece(r.body)
             }
             k(effect::Exit::Succeeded(()))

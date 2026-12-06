@@ -113,18 +113,13 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
       message: "cloud_op_requires_cloud_transport: " + call_name + " (account=" + sub + ")",
     }))
   }
-  // A locked workspace's roster: signed into its lock by this device first, or refused (`cc_lock_roster.pion`).
-  match locked_ws {
-    Some(ws) => return self.call_cloud_op_signed(id, req, sub, ws, exec)
-    None => ()
-  }
   let epoch = self.account_epoch
   let doing = if req.method == "GET" { None } else {
     let started = self.doing.start(call_name, params, self.choose_now())
     self.push_topic_changes("doing")
     Some(started)
   }
-  exec(sub, req.method, req.path, req.body, true, fn() -> Bool { self.account_epoch == epoch }, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  let answer = fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     // An answer for an account the core has since let go of goes nowhere a later account sees.
     if self.account_epoch != epoch {
       self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
@@ -166,7 +161,12 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
       }
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
     }
-  })
+  }
+  // A locked workspace's roster is signed by this device before its Cloud write.
+  match locked_ws {
+    Some(ws) => self.call_cloud_op_signed(req, sub, ws, exec, answer)
+    None => exec(sub, req.method, req.path, req.body, true, fn() -> Bool { self.account_epoch == epoch }, answer)
+  }
   None
 }
 
@@ -320,7 +320,7 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
   let fence_err = fn() -> protocol::CoreError { self.station_op_fence_err(st, ws, is_write) }
   // (waited on until it is answered: what is brought after everything else yields to it)
   let waiting = self.status_begin(st, req.method, req.path)
-  let on_bytes = fn(n : Int64) -> Unit { self.status_receive(waiting, n) }
+  let on_wire_bytes = fn(n : Int) -> Unit { self.status_receive(waiting, n.to_int64()) }
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.status_end(waiting, 0L)
     if !still_readable() {
@@ -395,15 +395,15 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
       fk(effect::Exit::Succeeded(()))
       return
     }
-    let streams = self.station_streams_of(st).unwrap_or(streams_over(tr))
+    let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
     read_json_reply_k(streams, req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       match (ex, req.fallback) {
         (effect::Exit::Succeeded(reply), Some(fb)) if reply.status == 404 && still_readable() =>
         read_json_reply_k(streams, fb.method, fb.path, headers, Bytes::new(0),
-          fn(ex2 : effect::Exit[HttpReply]) -> Unit { finish(ex2, fk) }, still_readable, on_bytes=on_bytes)
+          fn(ex2 : effect::Exit[HttpReply]) -> Unit { finish(ex2, fk) }, still_readable)
         _ => finish(ex, fk)
       }
-    }, still_readable, on_bytes=on_bytes)
+    }, still_readable)
   })
   None
 }

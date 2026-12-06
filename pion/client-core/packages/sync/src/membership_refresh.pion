@@ -110,9 +110,16 @@ pub fn AccountRefreshCoordinator::upsert_account_cas_k(
           }
         }
         let next_list : Array[views::StoredAccount] = [account]
-        for i in 0..<disk_list.length() {
-          if disk_list[i].sub != account.sub {
-            next_list.push(disk_list[i])
+        for previous in disk_list {
+          if previous.sub == account.sub {
+            // Token exchanges may omit the profile while this sign-in reads it again.
+            next_list[0] = views::StoredAccount::{
+              ..account,
+              name: if account.name.length() > 0 { account.name } else { previous.name },
+              picture: if account.picture.length() > 0 { account.picture } else { previous.picture },
+            }
+          } else {
+            next_list.push(previous)
           }
         }
         if session_id.length() > 0 {

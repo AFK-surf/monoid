@@ -18,10 +18,10 @@ fn cloud_patch_fields(held : base_codec::Json, changed : base_codec::Json, skip 
 }
 
 /// A list event can update an entry already held under this sign-in. An unknown entry requires a full list read.
-pub fn ClientCore::cloud_list_patch(self : ClientCore, sub : String, event : base_codec::Json) -> Option[CloudMe] {
+pub fn ClientCore::cloud_list_patch(self : ClientCore, sub : String, event : base_codec::Json) -> Option[(String, CloudMe)] {
   let entry = base_codec::json_get(event, "entry").unwrap_or(base_codec::Json::Null)
   let ws = j_str(entry, "id")
-  if ws.length() == 0 || self.membership.effective_sub() != sub || self.membership.is_session_invalidated() {
+  if !self.membership.cloud_me_loaded || ws.length() == 0 || self.membership.effective_sub() != sub || self.membership.is_session_invalidated() {
     return None
   }
   let me = match store::get_account_doc(self.db, "me") {
@@ -37,7 +37,7 @@ pub fn ClientCore::cloud_list_patch(self : ClientCore, sub : String, event : bas
       let next = items.copy()
       next[i] = cloud_patch_fields(items[i], entry)
       return match parse_cloud_me_strict(j_set_field(me, "workspaces", base_codec::json_arr(next))) {
-        Ok(parsed) if parsed.sub == sub => Some(parsed)
+        Ok(parsed) if parsed.sub == sub => Some((ws, parsed))
         _ => None
       }
     }
@@ -149,6 +149,16 @@ pub fn ClientCore::cloud_workspace_patch(self : ClientCore, sub : String, ws : S
       None => ()
     }
   }
+  // The roster delta cannot change what the held view says about its own reader.
+  let role = j_str(held, "role")
+  let mut own_role = ""
+  for member in present::cj_arr(view, "members") {
+    if j_str(member, "sub") == sub {
+      own_role = j_str(member, "role")
+      break
+    }
+  }
+  if role.length() == 0 || own_role != role || j_str(view, "role") != role { return None }
   view = j_set_field(view, "rev", base_codec::json_int64(after))
   match self.took_cloud_write(self.cloud_write_fence("/v1/workspaces/" + ws), view, now_ms=now_ms) {
     Ok(true) => {
