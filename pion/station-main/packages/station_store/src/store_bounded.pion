@@ -172,6 +172,28 @@ fn ws_sessions_page_sql(
   sb.to_string()
 }
 
+/// Bounded page of session keys belonging to `connect_id` after `after` (`store.ts` `sessionsOfConnect`),
+/// using `sessions_by_connect`.
+pub fn sessions_of_connect(
+  db : sql_db::Db,
+  connect_id : String,
+  limit : Int,
+  after : String = "",
+) -> Result[Array[String], sql_db::SqlError] {
+  let rows = db.all(
+    "SELECT key FROM sessions WHERE connect = ?1 AND key > ?2 ORDER BY key LIMIT ?3",
+    [base_codec::json_str(connect_id), base_codec::json_str(after), base_codec::json_int(limit)],
+  )?
+  let out : Array[String] = []
+  for r in rows {
+    let k = row_str(r, "key", "")
+    if k != "" {
+      out.push(k)
+    }
+  }
+  Ok(out)
+}
+
 /// Bounded page of live (`archived_at IS NULL`, not in `handed_over`) sessions in workspace `ws`
 /// via `sessions_of_ws` (`COALESCE(ws, ''), key`). Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
 pub fn live_sessions_page_of_ws(
