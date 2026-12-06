@@ -1144,6 +1144,29 @@ int upkeep_link(const char *from, const char *to) {
     return rc;
 }
 
+// Rename a file or directory, distinguishing transient lock errors (1: EPERM/EBUSY/EACCES)
+// from permanent errors (-1: ENOENT/EXDEV/etc.) and success (0).
+int upkeep_rename_status(const char *from, const char *to) {
+    if (!from || !to) return -1;
+    wchar_t *wfrom = wf_utf8_to_wide(from);
+    wchar_t *wto = wf_utf8_to_wide(to);
+    if (!wfrom || !wto) {
+        free(wfrom);
+        free(wto);
+        return -1;
+    }
+    BOOL ok = MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING);
+    DWORD err = ok ? 0 : GetLastError();
+    free(wfrom);
+    free(wto);
+    if (ok) return 0;
+    if (err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION ||
+        err == ERROR_LOCK_VIOLATION || err == ERROR_BUSY) {
+        return 1;
+    }
+    return -1;
+}
+
 // Nanosecond-resolution regular-file fingerprint (dev:ino:size:mtimeNs:ctimeNs).
 // Returns: >0 (written length) for a regular file, 0 ONLY for ENOENT/ERROR_FILE_NOT_FOUND, -2 for non-regular file, -1 on other errors.
 int upkeep_file_fingerprint(const char *path, char *buf, int cap) {
@@ -1963,6 +1986,13 @@ int upkeep_compare_trees(const char *src_root, const char *dst_root, int wake_fd
 }
 
 int upkeep_link(const char *from, const char *to) { return link(from, to); }
+
+int upkeep_rename_status(const char *from, const char *to) {
+    if (!from || !to) return -1;
+    if (rename(from, to) == 0) return 0;
+    if (errno == EPERM || errno == EBUSY || errno == EACCES) return 1;
+    return -1;
+}
 
 // Nanosecond-resolution regular-file fingerprint (dev:ino:size:mtimeSec.mtimeNsec:ctimeSec.ctimeNsec).
 // Returns: >0 (written length) for a regular file, 0 ONLY for ENOENT, -2 for non-regular file (e.g. symlink/dir), -1 on other errors.
