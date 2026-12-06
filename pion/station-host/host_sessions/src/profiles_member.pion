@@ -778,21 +778,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       true
     }
     QuotaResetDone(token,id,key,status,body_text,quota_text,notify_share) => {
-      let ask = self.asker(token)
-      if quota_text != "" {
-        match base_codec::json_parse(quota_text) {
-          Ok(q) => keep_quota(w,db,id,q)
-          Err(_) => ()
-        }
-      }
-      if notify_share {
-        match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::QuotaReset(id,key)) }; None => () }
-      }
-      match ask {
-        Some(a) => a.answer(status,"application/json",body_text)
-        None => ()
-      }
-      notify_share
+      self.apply_quota_reset_done(Some(w),db,owner,token,id,key,status,body_text,quota_text,notify_share)
     }
     QuotaChecked(token,id,text,ticket,login_gen) => {
       let ask = self.asker(token)
@@ -800,6 +786,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
       let (changed, out, notify_err) = self.apply_quota_checked(db, id, text, clock_now_ms(w), ticket, login_gen, prof_opt, cloud_opt, host_upkeep::config_lang(w, self.data))
       match notify_err { Some(e) => io_eprintln(w, e); None => () }
+      on_quota_updated(w, db, owner, id)
       answer_json(ask, out)
       changed
     }
@@ -864,6 +851,49 @@ fn strip_quota_internal(quota : base_codec::Json) -> base_codec::Json {
     }
     _ => quota
   }
+}
+
+fn ProfileDoor::apply_quota_reset_done(
+  self : ProfileDoor,
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  token : Int64,
+  id : String,
+  key : String,
+  status : Int,
+  body_text : String,
+  quota_text : String,
+  notify_share : Bool,
+) -> Bool {
+  let ask = self.asker(token)
+  // Only clear spent/credit strikes when the provider confirmed an actual reset or re-read open headroom (`notify_share == true`, accounts/index.ts:2870).
+  if status >= 200 && status < 300 && notify_share {
+    let acc_key = stored_account_key(db, id).unwrap_or("")
+    owner.failover.reset_allowance(db, id, account_key=acc_key)
+  }
+  if quota_text != "" {
+    match base_codec::json_parse(quota_text) {
+      Ok(q) => match w_opt {
+        Some(w) => keep_quota(w, db, id, q)
+        None => {
+          let _ = db.run(
+            "INSERT INTO profile_status(profile,quota_json,updated_at) VALUES(?1,?2,0) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
+            [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(q))],
+          )
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  if notify_share {
+    match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::QuotaReset(id, key)) }; None => () }
+  }
+  match ask {
+    Some(a) => a.answer(status, "application/json", body_text)
+    None => ()
+  }
+  notify_share
 }
 
 fn ProfileDoor::apply_quota_checked(

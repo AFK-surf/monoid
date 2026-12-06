@@ -190,3 +190,23 @@ test "parity(accounts-console): normal profile check recovers persisted token af
   debug_assert(field(acc_manual, "key") == "sk-manual" && (prop(acc_manual, "login") is Null), "manual key untouched by recovery path")
   ac_cleanup(dir, ["go"])
 }
+
+test "parity(accounts-console): profile_view_with reads opencode-console.json email for opencode-go login profiles" {
+  let suffix = station_sys::random_hex(6).unwrap_or("000009")
+  let dir = station_sys::tmpdir() + "/console-view-" + suffix
+  let home = dir + "/homes/opencode-go"
+  let _ = station_sys::mkdir_p(home)
+  debug_assert(write_console(home, ConsoleLogin::{ access: "st_1", refresh: "rt_1", expires_at: 1800000000000L, org: Some("wrk_1"), email: Some("go@example.com"), workspace: Some("Personal") }).is_ok(), "write opencode-console.json")
+  let p = match base_codec::json_parse("{\"id\":\"opencode-go\",\"name\":\"go@example.com\",\"access\":{\"kind\":\"opencode-go\",\"key\":\"st_1\",\"login\":true},\"home\":\"homes/opencode-go\",\"env\":{}}") { Ok(j) => j; Err(e) => panic(e) }
+  let read_fn = fn(path : String) -> Result[base_codec::Json, String] {
+    match station_sys::read_file_strict(path) {
+      Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => Ok(j); Err(e) => Err(e) }
+      Err(_) => Err("missing")
+    }
+  }
+  let v = profile_view_with(dir, p, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), [], None, None, read_fn, fn(path : String) -> Bool { station_sys::read_file_strict(path).is_ok() })
+  debug_assert(prop(prop(v, "access"), "login") is Bool(true), "access.login == true")
+  debug_assert(field(v, "email") == "go@example.com", "email read from opencode-console.json, got: " + field(v, "email"))
+  debug_assert(field(v, "loginCommand") == "", "loginCommand empty for opencode-go")
+  ac_cleanup(dir, ["opencode-go"])
+}

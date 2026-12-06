@@ -101,7 +101,10 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json) -> Unit {
       if bare { state.refused.set(key,if turn.restarting { 2 } else { 1 }) }
       let info = match js_json::parse(base_codec::json_stringify(prop(prop(final_turn,"error"),"codexErrorInfo"))) { Ok(j) => Some(j); _ => None }
       let reason = parse_codex::classify_error(info,message)
-      codex_finish(state,turn,Some(if reason=="model_unsupported" { reason } else if bare { "{\"detail\":\"Bad Request\"}" } else { "Codex turn failed" }))
+      let why = if reason == "model_unsupported" {
+        if message.trim() != "" { "model_unsupported: " + message.trim() } else { reason }
+      } else if bare { "{\"detail\":\"Bad Request\"}" } else { "Codex turn failed" }
+      codex_finish(state,turn,Some(why))
     }
     break
   }
@@ -183,8 +186,12 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
     Started(turn) => {
       turn.turn_id=field(prop(prop(frame,"result"),"turn"),"id")
       if !matches_null(prop(frame,"error")) {
-        let reason = parse_codex::classify_error(None,field(prop(frame,"error"),"message"))
-        codex_finish(state,turn,Some(if reason=="model_unsupported" { reason } else { "Codex refused to start the turn" }))
+        let err_msg = field(prop(frame,"error"),"message")
+        let reason = parse_codex::classify_error(None,err_msg)
+        let why = if reason == "model_unsupported" {
+          if err_msg.trim() != "" { "model_unsupported: " + err_msg.trim() } else { reason }
+        } else { "Codex refused to start the turn" }
+        codex_finish(state,turn,Some(why))
       }
       Ok(())
     }

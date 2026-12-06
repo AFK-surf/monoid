@@ -377,6 +377,8 @@ fn resolve_due_refill(
   last : Map[String, base_codec::Json],
   now_ms : Int64,
   now_mono_ms : Int64,
+  home~ : Option[String] = None,
+  w_opt~ : Option[World] = None,
 ) -> Option[(String, String)] {
   let since_ms = match sql_db::row_val(last, "ended_at") {
     Num(e, _) if e > 0.0 => e.to_int64()
@@ -387,6 +389,8 @@ fn resolve_due_refill(
     let id = owner.active[k].profile
     active.set(id, active.get(id).unwrap_or(0) + 1)
   }
+  let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  let listed = parse_session_profiles(srow)
   let refill_at = session_refills_at_with_config(
     db,
     cfg,
@@ -397,6 +401,12 @@ fn resolve_due_refill(
     now_ms,
     since_ms,
     fn(_id : String, _rt : String) -> Bool { false },
+    owner=Some(owner),
+    listed=listed,
+    pinned=pinned,
+    ws=optional(text_column(srow, "ws")),
+    home=home,
+    w_opt=w_opt,
   )
   if refill_at > now_ms {
     let wait_ms = refill_at - now_ms
@@ -412,6 +422,16 @@ fn resolve_due_refill(
 // - Active watch jobs (when `wait_watch` is not explicitly false) re-arm for `secs` without waking.
 // - Otherwise the timer is cleared before starting a single follow-up turn (`nudge` with `waitOver`, or `resume` with
 //   `GO_ON_AFTER_OVERLOADED` for overloaded retrying waits).
+fn defer_due_waiting_if_blocked(owner : TurnOwner, key : String, secs : Int64, now_mono_ms : Int64, borrow_waiting : Bool) -> Bool {
+  if owner.cmft.has_settling(key) || borrow_waiting {
+    // Previous CMFT turn usage is still settling, or borrowed login is being lent: retry once ready without dropping wakeup.
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + 500L, seconds: if secs > 0L { secs } else { 1L } })
+    true
+  } else {
+    false
+  }
+}
+
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
   let _ = poll_mid_turn_waits(db, owner, now_mono_ms)
   let mut freed = owner.cmft.settle(w, now_mono_ms)
@@ -452,18 +472,15 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let retrying = is_retrying_wait(last)
     let mut refill_spec : Option[(String, String)] = None
     if refill {
-      let now_ms = clock_now_ms(w)
       let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-      match resolve_due_refill(db, cfg, owner, key, srow, last, now_ms, now_mono_ms) {
+      match resolve_due_refill(db, cfg, owner, key, srow, last, clock_now_ms(w), now_mono_ms, home=home_workspace(w, owner.data), w_opt=Some(w)) {
         Some(spec) => refill_spec = Some(spec)
         None => continue
       }
     } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { continue }
     let rt = text_column(srow, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-    if owner.cmft.has_settling(key) || owner.borrow.waits(w, owner, text_column(srow, "profile"), rt, text_column(srow, "ws")) {
-      // Previous CMFT turn usage is still settling, or borrowed login is being lent: retry once ready without dropping wakeup.
-      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + 500L, seconds: if secs > 0L { secs } else { 1L } })
+    if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, owner.borrow.waits(w, owner, text_column(srow, "profile"), rt, text_column(srow, "ws"))) {
       continue
     }
     let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) {

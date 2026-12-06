@@ -92,7 +92,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),projects_told:Map::new()}
+    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),projects_told:Map::new(),failover:FailoverState::new()}
     refresh_connect_bots(owner, data, connects)
     match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
     match take_up_left(w,db,owner,grace,handed.agents) {
@@ -153,6 +153,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let machine = MachineDoor::new()
     let screens = ScreenUpdates::new(connects)
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
+    wire_failover_profile_hooks(db, owner, profiles)
     register_session_counts_sink(data + "/stillfail.db", box)
     register_workspace_activity_sink(data + "/stillfail.db", box)
     let awaiting_workspace_activity : Map[String, Bool] = Map::new()
@@ -1043,45 +1044,25 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 _ => ()
               }
               Some(Ended(key,turn,error)) => {
-                match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => continue }
-                cancel_mid_turn_wait(owner, key)
-                match owner.warm.get(key) { Some(r) => r.idle_at = clock_monotonic_us()/1000L; None => () }
-                let run = owner.active[key]
-                run.input.release(w)
-                let _ = owner.active.remove(key)
-                // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
-                // Must run BEFORE rate_limit/model_unsupported failover so a stopped turn never restarts a new runner.
-                if owner.stopping.get(key) == Some(turn) {
-                  let _ = owner.stopping.remove(key)
-                  let _ = owner.nudging.remove(key)
+                match actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,clock_now_ms(w),clock_monotonic_us()/1000L,on_stopping=fn(run : Running) -> Unit {
                   let usage_gen = counter.changed_seq(key)
                   match finish_stopped(w,engine,db,data,key,turn) { Err(e) => io_eprintln(w,e); _ => () }
                   cmft_turn_ended(w,db,owner,key,turn,usage_gen)
                   group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
                   remoting.events.end_live(key)
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-                  continue
-                }
-                match ended_failover_reason(owner, key, turn, error) {
-                  Some(reason) if switch_on_failure(w,s,engine,db,owner,key,run,reason) => {
-                    owner.active[key].pending = run.pending
-                    owner.active[key].thread_id = run.thread_id
-                    owner.active[key].trigger_ts = run.trigger_ts
-                    continue
-                  }
+                },on_finished=fn() -> Unit {
+                  let usage_gen = counter.changed_seq(key)
+                  comma_bridge.nudge_index(false)
+                  cmft_turn_ended(w,db,owner,key,turn,usage_gen)
+                  // (followers told the turn is over once the store says so: one that reads it on `clear` finds it ended)
+                  remoting.events.end_live(key)
+                  match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+                },on_suspended=fn() -> Unit {
+                  remoting.events.end_live(key)
+                }) {
                   _ => ()
                 }
-                match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key,p.newest); _ => () }
-                let usage_gen = counter.changed_seq(key)
-                comma_bridge.nudge_index(false)
-                if error.is_some() { let _ = owner.nudging.remove(key) } else if nudge_undeclared(w,s,engine,db,owner,key,run) { continue }
-                match finish(w,engine,db,key,turn,error,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener,remote_live=owner.remote_live) { Err(e) => io_eprintln(w,e); _ => () }
-                surface_asked(db,owner,key)
-                cmft_turn_ended(w,db,owner,key,turn,usage_gen)
-                if error.is_none() { arm_waiting_after_turn(db,owner,key,turn,clock_monotonic_us()/1000L) }
-                // (followers told the turn is over once the store says so: one that reads it on `clear` finds it ended)
-                remoting.events.end_live(key)
-                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               }
               None => ()
             }
@@ -1171,4 +1152,83 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
     deliver()
   }
   req
+}
+
+fn wire_failover_profile_hooks(db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor) -> Unit {
+  owner.failover.on_refresh_models = Some(fn(id : String) -> Unit {
+    let (ticket, before) = profiles.tokens.begin_check(id)
+    if !profiles.submit(CheckAny(id, "", false, ticket, ""), None) {
+      profiles.tokens.undo_check(id, before)
+    }
+  })
+  owner.failover.on_recheck_profile = Some(fn(id : String, force : Bool, _reason : String) -> String {
+    let (ticket, before) = profiles.tokens.begin_check(id)
+    if !profiles.submit(CheckAny(id, "", force, ticket, ""), None) {
+      profiles.tokens.undo_check(id, before)
+    }
+    let h = candidate_health_at(db, id, Some(owner), 0L)
+    match h.check { Some(c) => c.state; None => "ok" }
+  })
+}
+
+fn actor_handle_ended_with(
+  w_opt : Option[World],
+  s_opt : Option[Scope],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  error : Option[String],
+  data : String,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+  on_stopping~ : (Running) -> Unit = fn(_ : Running) -> Unit {},
+  on_finished~ : () -> Unit = fn() -> Unit {},
+  on_suspended~ : () -> Unit = fn() -> Unit {},
+  on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+) -> Bool {
+  match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return false }
+  cancel_mid_turn_wait(owner, key)
+  match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
+  let run = owner.active[key]
+  match w_opt { Some(w) => run.input.release(w); None => () }
+  let _ = owner.active.remove(key)
+  // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
+  // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
+  if owner.stopping.get(key) == Some(turn) {
+    let _ = owner.stopping.remove(key)
+    let _ = owner.nudging.remove(key)
+    on_stopping(run)
+    return false
+  }
+  if error.is_none() {
+    owner.failover.note_turn_succeeded(run.profile)
+  } else if handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start) {
+    if owner.active.contains(key) {
+      owner.active[key].pending = run.pending
+      owner.active[key].thread_id = run.thread_id
+      owner.active[key].trigger_ts = run.trigger_ts
+    } else {
+      on_suspended()
+    }
+    return true
+  }
+  match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key, p.newest); _ => () }
+  if error.is_some() {
+    let _ = owner.nudging.remove(key)
+  } else {
+    match (w_opt, s_opt) {
+      (Some(w), Some(s)) => if nudge_undeclared(w, s, engine, db, owner, key, run) { return true }
+      _ => ()
+    }
+  }
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live) {
+    Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
+    _ => ()
+  }
+  surface_asked(db, owner, key)
+  if error.is_none() { arm_waiting_after_turn(db, owner, key, turn, now_mono_ms) }
+  on_finished()
+  false
 }
