@@ -332,3 +332,16 @@ test "client telemetry startup deadline reports an unread lock once" {
   ct_must(ct_get(ct_attribute(start, "stillfail.own_lock_read"), "boolValue") is base_codec::Json::Bool(false), "unread lock is reported at the deadline")
   ct_must(ct_attribute(start, "stillfail.own_lock_ms") is base_codec::Json::Null, "an unfinished read has no elapsed time")
 }
+
+test "client telemetry Cloud calls propagate unsampled context when reports are off" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([("reports", base_codec::json_str("off"))]))
+  send(h, sess, "{\"id\":1,\"call\":\"loginSession.revoke\",\"params\":{\"account\":\"u-a\",\"id\":\"sample-session\"}}")
+  let c = ct_take(h, IT_ORIGIN + "/v1/auth/sessions/sample-session")
+  let parent = call_header(c, "traceparent")
+  ct_must(parent.length() == 55 && parent.ends_with("-00"), "Cloud still propagates unsampled context")
+  h.reply(c, 503, "{}")
+  ct_pass(h, sess, 3000)
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "startup opt-out prevents export")
+}

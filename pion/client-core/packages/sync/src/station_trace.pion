@@ -133,6 +133,7 @@ fn StationEventStream::with_client_trace(t : StationEventStream, st : String, re
     k : (effect::Exit[Unit]) -> Unit) -> (Array[(String, String)], (Array[(String, String)]) -> Unit, (effect::Exit[Unit]) -> Unit) {
     if !reports.enabled { return (headers, on_head, k) }
     let trace = reports.station_span(st, "GET", path, parent=reports.request_parent(st, path, headers))
+    trace.put("stillfail.stream", base_codec::json_bool(true))
     (station_trace_headers(headers, trace), fn(hs) {
       reports.end_http_span(trace, 200, -1)
       on_head(hs)
@@ -154,6 +155,14 @@ fn StationEventStream::with_client_trace(t : StationEventStream, st : String, re
       None => None
     },
   }
+}
+
+fn ClientReports::station_duplex_span(r : ClientReports, st : String, path : String, headers : Array[(String, String)], kind : String) -> ClientSpan {
+  let route = client_trace_route(admin_api_path(path))
+  let trace = r.start_span(kind + " " + route, 3, parent=r.request_parent(st, path, headers))
+  trace.put("url.path", base_codec::json_str(route))
+  trace.put("stillfail.stream", base_codec::json_bool(true))
+  trace
 }
 
 fn StationStreams::with_client_trace(t : StationStreams, st : String, reports : ClientReports) -> StationStreams {
@@ -181,7 +190,17 @@ fn StationStreams::with_client_trace(t : StationStreams, st : String, reports : 
     duplex_k: match t.duplex_k {
       Some(open) => Some(fn(method, path, headers, more, k) {
         if !reports.enabled { open(method, path, headers, more, k); return }
-        let trace = reports.station_span(st, method, path, parent=reports.request_parent(st, path, headers))
+        let full = admin_api_path(path)
+        let kind = if full.starts_with("/admin/api/preview/") {
+          "SOCKET"
+        } else if full.starts_with("/admin/api/terminals/") {
+          "TERMINAL"
+        } else if full.starts_with("/admin/api/farview/") {
+          "FARVIEW"
+        } else {
+          method
+        }
+        let trace = reports.station_duplex_span(st, path, headers, kind)
         open(method, path, station_trace_headers(headers, trace), more, fn(answer) {
           match answer {
             effect::Exit::Succeeded(r) => reports.end_http_span(trace, r.status, -1)
@@ -196,7 +215,7 @@ fn StationStreams::with_client_trace(t : StationStreams, st : String, reports : 
     screen_k: match t.screen_k {
       Some(open) => Some(fn(path, headers, peek, ask, k) {
         if !reports.enabled { open(path, headers, peek, ask, k); return }
-        let trace = reports.station_span(st, "POST", path, parent=reports.request_parent(st, path, headers))
+        let trace = reports.station_duplex_span(st, path, headers, "SCREEN")
         open(path, station_trace_headers(headers, trace), peek, ask, fn(answer) {
           match answer {
             effect::Exit::Succeeded(r) => reports.end_http_span(trace, r.d.status, -1)

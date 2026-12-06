@@ -240,13 +240,13 @@ fn ClientCore::trace_call(
   self : ClientCore, req : protocol::CoreRequest, id : Int64, name : String, params : base_codec::Json, bytes : Option[Bytes],
 ) -> Option[protocol::CoreEvent] {
   let r = self.client_reports
-  if !r.enabled || r.on == Some(false) || name.starts_with("client.") {
+  if !r.enabled || name.starts_with("client.") {
     return self.handle_call(req, id, name, params, bytes)
   }
   let span = r.start_span(name, 1)
   let before = r.current
   r.current = Some(span)
-  if r.calls.length() < CLIENT_SPANS_MOST {
+  if span.sampled && r.calls.length() < CLIENT_SPANS_MOST {
     r.calls.set(id, span)
   }
   let answer = self.handle_call(req, id, name, params, bytes)
