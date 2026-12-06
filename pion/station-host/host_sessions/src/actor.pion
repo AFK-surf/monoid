@@ -330,7 +330,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
         }
         tell_terminal_changes(remoting.events,term_ev.drain())
-        tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,now_tick)
+        tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
         tell_vault_browser_changes(remoting.events,vault)
         let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain())
         if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
