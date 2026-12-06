@@ -299,6 +299,25 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let drives = host_connects::DriveService::start(w,owners,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)
     spawn(owners, fn() -> Unit { while resources.next_need_session_dir() { host_sessions::enqueue_session_directory() } })
+    spawn(owners, fn() -> Unit {
+      while true {
+        match resources.next_oom_notice() {
+          Some((job_id, session, text)) => {
+            if session.starts_with("remote:") {
+              match job_id {
+                Some(jid) if jid != "" => {
+                  if sessions.send(host_sessions::Request::RemoteJobNotice(jid, text)) { host_sessions::wake() } else { break }
+                }
+                _ => ()
+              }
+            } else if session != "" {
+              if sessions.send(host_sessions::Request::StationNotice(session, text)) { host_sessions::wake() } else { break }
+            }
+          }
+          None => break
+        }
+      }
+    })
     let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane))
     // (the agents' memory kept level with the workspaces' other stations: share/memory.ts, its worker `reader`'s)
     let memory = host_upkeep::MemoryHandle::start(w,owners,data,reader,plane)
