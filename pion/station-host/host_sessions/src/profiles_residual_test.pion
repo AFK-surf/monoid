@@ -81,15 +81,18 @@ test "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real mac
   let dir = "/tmp/sf-slice2-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  match db.exec(station_store::core_schema_ddl() + "ALTER TABLE usage ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0; ALTER TABLE usage ADD COLUMN gen_output INTEGER NOT NULL DEFAULT 0;") { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
-  match db.run(
-    "INSERT INTO sessions(key, connect, runtime, profile, scope, workspace, token, created_by, created_at, last_active_at, ws) VALUES('s_w1', 'chat', 'claude', 'p1', 'chat', ?1, 'tok1', 'alice@example.com', 1000, 1000, 'w1')",
-    [base_codec::json_str(dir)],
-  ) { Ok(_) => (); Err(e) => panic("insert session failed: " + e.message) }
-  match db.run(
-    "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log) VALUES('job_w1', 's_w1', 'build', 'sleep 10', ?1, 'jtok1', 'running', 1000, '/tmp/j.log')",
-    [base_codec::json_str(dir)],
-  ) { Ok(_) => (); Err(e) => panic("insert job failed: " + e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.exec(station_store::core_schema_ddl() + "ALTER TABLE usage ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0; ALTER TABLE usage ADD COLUMN gen_output INTEGER NOT NULL DEFAULT 0;")?
+    let _ = t.run(
+      "INSERT INTO sessions(key, connect, runtime, profile, scope, workspace, token, created_by, created_at, last_active_at, ws) VALUES('s_w1', 'chat', 'claude', 'p1', 'chat', ?1, 'tok1', 'alice@example.com', 1000, 1000, 'w1')",
+      [base_codec::json_str(dir)],
+    )?
+    let _ = t.run(
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log) VALUES('job_w1', 's_w1', 'build', 'sleep 10', ?1, 'jtok1', 'running', 1000, '/tmp/j.log')",
+      [base_codec::json_str(dir)],
+    )?
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic("ddl/seed failed: " + e.message) }
   // Insert usage rows in TWO different 15-minute quarters of the same hour.
   let base_ms = 1700000000000L
   let hr_start = (base_ms / 3600000L) * 3600000L
