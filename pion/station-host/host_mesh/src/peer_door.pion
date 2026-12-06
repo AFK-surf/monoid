@@ -119,7 +119,7 @@ pub fn register_peer_door(routes : host_http::Routes, inbox : PlaneInbox) -> Uni
     if port <= 0 { return host_http::HijackDecision::Reject(host_http::Reply::{ status: 503, body: "this station is not on the mesh yet; try again shortly\n" }) }
     let upgrade = station_common::ascii_lower(req.head.header("upgrade").unwrap_or("")) != ""
     let head = StringBuilder::new()
-    head.write_string(req.head.method + " " + t.path + " HTTP/1.1\r\nhost: 127.0.0.1:" + t.port.to_string() + "\r\n")
+    head.write_string(req.head.method + " " + t.path + " HTTP/1.1\r\nhost: localhost:" + t.port.to_string() + "\r\n")
     // (and those its Connection header names: they are the door's hop too, but an upgrade's own)
     let pairs : Array[(String,String)] = []
     for h in req.head.headers { pairs.push((h.name,h.value)) }
@@ -138,7 +138,7 @@ pub fn register_peer_door(routes : host_http::Routes, inbox : PlaneInbox) -> Uni
     let line = base_codec::json_stringify(base_codec::json_obj([("station", base_codec::json_str(t.station)), ("port", base_codec::json_int(t.port))])) + "\n"
     let under = "/peer/" + t.given + "/" + t.port.to_string()
     host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
-      relay(w, fd, initial, token, port, line, request, bodiless, under)
+      relay(w, fd, initial, token, port, line, request, bodiless, under, t.port)
     })
   }))
 }
@@ -174,7 +174,7 @@ fn read_line(w : World, r : host_runtime::Reactor[Int], fd : Int) -> String {
 
 // One request through the gateway: its answer's head with a redirect to the service kept under its /peer path
 // (a request with a body or an upgrade is carried as it is from the start: its answer may come before its end).
-fn relay(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken, port : Int, line : String, request : String, bodiless : Bool, under : String) -> Unit {
+fn relay(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken, port : Int, line : String, request : String, bodiless : Bool, under : String, target_port : Int) -> Unit {
   let gw = tcp_connect(w, "127.0.0.1", port)
   if gw < 0 { let _ = write_all(w, fd, plain("503 Service Unavailable", "this station's way to the others is gone; try again shortly")); return }
   let reactor : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
@@ -200,7 +200,7 @@ fn relay(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken
       let text = got.to_string()
       let end = text.index_of("\r\n\r\n")
       if end >= 0 || text.length() >= HEAD_MOST {
-        let _ = write_all(w, fd, if end >= 0 { kept_under(text.slice(0, end + 4), under) + text.slice(end + 4, text.length()) } else { text })
+        let _ = write_all(w, fd, if end >= 0 { kept_under(text.slice(0, end + 4), under, target_port) + text.slice(end + 4, text.length()) } else { text })
         break
       }
     }
@@ -211,14 +211,34 @@ fn relay(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken
 }
 
 // An answer's head, a redirect to the service itself kept under its /peer path (peer-http.ts `answerHeaders`).
-fn kept_under(head : String, under : String) -> String {
+fn kept_under(head : String, under : String, target_port : Int = 0) -> String {
   let lines = head.split("\r\n")
   let out : Array[String] = []
+  let ps = target_port.to_string()
+  let prefixes = if target_port > 0 {
+    ["http://localhost:" + ps, "http://127.0.0.1:" + ps, "http://[::1]:" + ps]
+  } else {
+    []
+  }
   for l in lines {
     let colon = l.index_of(":")
     if colon > 0 && station_common::ascii_lower(l.slice(0, colon)) == "location" {
       let v = l.slice(colon + 1, l.length()).trim()
       if v.starts_with("/") && !v.starts_with("//") { out.push(l.slice(0, colon) + ": " + under + v); continue }
+      let mut rewritten = ""
+      let low = station_common::ascii_lower(v)
+      for pref in prefixes {
+        if low == pref {
+          rewritten = under + "/"
+          break
+        }
+        if low.starts_with(pref + "/") || low.starts_with(pref + "?") {
+          let rest = v.slice(pref.length(), v.length())
+          rewritten = under + (if rest.starts_with("?") { "/" + rest } else { rest })
+          break
+        }
+      }
+      if rewritten != "" { out.push(l.slice(0, colon) + ": " + rewritten); continue }
     }
     out.push(l)
   }
