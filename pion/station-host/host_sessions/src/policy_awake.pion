@@ -432,51 +432,59 @@ pub fn autoarchive_pass_with_hooks(
   if !bindings_ready {
     return
   }
-  let candidate_sql = "SELECT key FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?1 AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key) ORDER BY last_active_at ASC LIMIT 32"
-  let rows = match db.all(candidate_sql, [base_codec::json_int64(cutoff)]) {
-    Ok(rs) => rs
-    Err(_) => return
-  }
-  for r in rows {
-    let key = text_column(r, "key")
-    if key == "" || owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) { continue }
-    if session_is_pinned_for_archive(db, key) { continue }
-    match station_store::session_has_binding(db, key) {
-      Ok(true) => continue
-      Ok(false) => ()
-      Err(_) => continue
-    }
-    let mut has_up_job = false
-    for j in jobs.list(Some(key)) {
-      if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
-        has_up_job = true
-        break
+  let first_page_sql = "SELECT key, last_active_at FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?1 AND COALESCE(shown_at,0) <= ?1 AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key) ORDER BY last_active_at ASC, key ASC LIMIT 32"
+  let next_page_sql = "SELECT key, last_active_at FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?1 AND COALESCE(shown_at,0) <= ?1 AND (last_active_at > ?2 OR (last_active_at = ?2 AND key > ?3)) AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key) ORDER BY last_active_at ASC, key ASC LIMIT 32"
+  let seen_anchors : Map[String, Bool] = Map::new()
+  let mut archived_count = 0
+  let mut has_cursor = false
+  let mut cursor_at = 0L
+  let mut cursor_key = ""
+  for _page in 0..<AUTO_ARCHIVE_MAX_PAGES {
+    if archived_count >= AUTO_ARCHIVE_PER_PASS { break }
+    let rows = if has_cursor {
+      match db.all(next_page_sql, [base_codec::json_int64(cutoff), base_codec::json_int64(cursor_at), base_codec::json_str(cursor_key)]) {
+        Ok(rs) => rs
+        Err(_) => break
+      }
+    } else {
+      match db.all(first_page_sql, [base_codec::json_int64(cutoff)]) {
+        Ok(rs) => rs
+        Err(_) => break
       }
     }
-    if has_up_job { continue }
-    let archived_tx = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-      let n = t.run(
-        "UPDATE sessions SET archived_at=?1, archived_by='auto' WHERE key=?2 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key)",
-        [base_codec::json_int64(now), base_codec::json_str(key)],
-      )?
-      if n <= 0 {
-        return Ok(false)
+    if rows.length() == 0 { break }
+    for r in rows {
+      let key = text_column(r, "key")
+      let row_at = match sql_db::row_val(r, "last_active_at") { Num(v, _) => v.to_int64(); _ => cursor_at }
+      has_cursor = true
+      cursor_at = row_at
+      cursor_key = key
+      if key == "" || archived_count >= AUTO_ARCHIVE_PER_PASS { continue }
+      let anchor = match station_store::conversation_of(db, key) { Ok(a) => a; Err(_) => continue }
+      if seen_anchors.contains(anchor) { continue }
+      seen_anchors.set(anchor, true)
+      let members = match station_store::members_of(db, anchor) { Ok(ms) => ms; Err(_) => continue }
+      if members.length() == 0 { continue }
+      let mut all_ok = true
+      for m in members {
+        if !autoarchive_member_eligible(db, jobs, owner, m, cutoff) { all_ok = false; break }
       }
-      let has_pw = t.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='password_requests'", [])?.is_some()
-      if has_pw {
-        let now_sec = now / 1000L
-        let _ = t.run(
-          "UPDATE password_requests SET status='withdrawn', body=json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?2, '$.archivePendingNotify', 1) WHERE session=?1 AND status='pending'",
-          [base_codec::json_str(key), base_codec::json_int64(now_sec)],
-        )?
-        let _ = t.run(
-          "UPDATE password_requests SET body=json_set(body, '$.revokedAt', ?2) WHERE session=?1 AND status='granted' AND json_extract(body, '$.revokedAt') IS NULL",
-          [base_codec::json_str(key), base_codec::json_int64(now_sec)],
-        )?
+      if !all_ok { continue }
+      let archived_tx = db.tx(fn(t : sql_db::Db) -> Result[Option[station_store::ArchiveOutcome], sql_db::SqlError] {
+        autoarchive_commit_tx(t, anchor, members, cutoff, now)
+      })
+      match archived_tx {
+        Ok(Some(outcome)) => {
+          archived_count += 1
+          for ak in outcome.sessions { told_session(owner, ak); owner.archived.push(ak) }
+          if outcome.home_threads.length() > 0 {
+            match owner.told { Some(tell) => tell(thread_ids_json(outcome.home_threads)); None => () }
+          }
+        }
+        _ => ()
       }
-      Ok(true)
-    })
-    match archived_tx { Ok(true) => { told_session(owner, key); owner.archived.push(key) }; _ => () }
+    }
+    if rows.length() < AUTO_ARCHIVE_PAGE_SIZE { break }
   }
 }
 

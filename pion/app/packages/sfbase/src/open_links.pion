@@ -542,10 +542,18 @@ pub fn open_slack(app : String, web : String) -> Bool {
 
 ///|
 /// A link tapped in a message (AppState.openLink): one of still.fail's opens here as the core
-/// says (open_link_in); any other is handed to the system (its browser, or the app that takes it: mbui's open_url), said
-/// when nothing took it.
+/// says (open_link_in); any other a page of the open web in the app's browser, or the system's (its browser, or the
+/// app that takes it: open_web_link), said when nothing took it, any it refuses said so; one of a scheme that runs or
+/// reads something here (web_scheme_refused) never even asked of the core.
 pub fn open_link(href : String) -> Unit {
-  let elsewhere = fn() { if !ui::open_url(href) { toast_later(sf::t("android-misc.link.cantOpen")) } }
+  if web_scheme_refused(href) {
+    toast_later(sf::t("web-pages.webPage.refused"))
+    return
+  }
+  // (the account it is of and its sign-in: its workspace's owner as it was tapped, not as the core's answer finds the
+  // app; opened nowhere where that sign-in ended in between, open_web_link)
+  let tap = web_tap_now()
+  let elsewhere = fn() { open_web_link(href, tap) }
   match link_src.v {
     Some(src) => open_link_in(src, href, or_else=elsewhere)
     Option::None => elsewhere()

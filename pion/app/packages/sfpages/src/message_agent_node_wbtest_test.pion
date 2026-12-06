@@ -185,7 +185,8 @@ test "a link in what an agent said opens where it leads tapped; right clicked, i
   let (x, y) = said_piece(t, "说明")
   t.tap(x, y)
   t.draw()
-  { let __mbt_aa_10 = t.opened(); let __mbt_aa_11 = ["https://example.com/notes"]; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at message_agent_node_wbtest.mbt:216") } }
+  // (a page of the open web, no workspace's owner known here to open it in the app's browser for: the system's)
+  { let __mbt_aa_10 = t.opened(); if !(__mbt_aa_10 == ["https://example.com/notes"] && sfbase::web_sessions_held() == 0) { panic("assert_eq failed at message_agent_node_wbtest.mbt:216") } }
   t.right_click(x, y)
   t.draw()
   { let __mbt_aa_12 = sf::presenting(); let __mbt_aa_13 : String = "its menu"; if !(__mbt_aa_12) { panic("assertion failed at message_agent_node_wbtest.mbt:219: " + __mbt_aa_13) } }

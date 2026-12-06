@@ -437,13 +437,17 @@
         {
           "file": "pion/station-host/host_sessions/src/logins_parity_test.pion",
           "test": "parse_wait_spec_json parses all 5 station_version wait condition kinds and rejects invalid specs"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-override-replace.test.ts",
+          "test": "blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /updates/auto enable, clears restoreAuto, and supports /updates/wait"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "overrideBaseBuild floor against cloud downgrade, stillfail replace CLI overlay/rollback/--revert/--wait/status, and Updates.setAuto refusal while overridden"
+        "overrideBaseBuild floor against cloud downgrade and stillfail replace CLI overlay/rollback/--revert/--wait/status"
       ],
-      "notes": "Wait spec parsing and OVERRIDE file + restoreAuto preservation verified in logins_parity_test.pion; full replace CLI E2E remains."
+      "notes": "Wait spec parsing, OVERRIDE file metadata in GET /overview, POST /updates/auto enable refusal & restoreAuto clearing while overridden, and POST /updates/wait set/clear verified; replace CLI E2E and overrideBaseBuild floor remain partial."
     },
     {
       "ts_file": "station/test/overview-count-maintained.test.ts",

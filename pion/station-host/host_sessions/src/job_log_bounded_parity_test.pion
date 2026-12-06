@@ -1,0 +1,86 @@
+// Parity test for `station/test/job-log-bounded.test.ts`:
+// Real-FS concurrent append mid-`read_range` proving `read_log_file` stops at initial
+// stat size while the next read sees the appended line.
+
+import "station_jobs"
+import "station_sys"
+
+test "parity(job-log-bounded): real-FS concurrent append mid-read stops at initial stat size and later read sees appended line" {
+  let base = station_jobs::sys_fs()
+  let dir = scratch("job-log-bounded")
+  let log_path = dir + "/job.log"
+
+  // Write >64 KiB of numbered lines so tail reads from the end via read_range
+  let sb = StringBuilder::new()
+  for i in 0..<2500 {
+    sb.write_string("line-")
+    sb.write_string(i.to_string())
+    sb.write_string("-padding-0123456789abcdef0123456789abcdef\n")
+  }
+  debug_assert((base.write_file)(log_path, sb.to_string()), "write initial log")
+
+  let mut appended = false
+  let mut range_calls = 0
+  let hook_fs = station_jobs::FsPort::{
+    sep: base.sep,
+    exists: base.exists,
+    lstat: base.lstat,
+    lstat_err: base.lstat_err,
+    stat: base.stat,
+    realpath: base.realpath,
+    read_file: base.read_file,
+    read_bytes: base.read_bytes,
+    read_range: fn(p : String, off : Int64, len : Int64) -> Option[Bytes] {
+      range_calls = range_calls + 1
+      let out = (base.read_range)(p, off, len)
+      if !appended && p == log_path {
+        appended = true
+        debug_assert((base.append_file)(log_path, "appended-mid-read-line\n"), "append mid-read")
+      }
+      out
+    },
+    write_file: base.write_file,
+    write_bytes: base.write_bytes,
+    write_file_mode: base.write_file_mode,
+    append_file: base.append_file,
+    truncate_in_place: base.truncate_in_place,
+    rename: base.rename,
+    remove_file: base.remove_file,
+    rmdir: base.rmdir,
+    mkdir_p: base.mkdir_p,
+    read_dir: base.read_dir,
+    remove_dir_all: base.remove_dir_all,
+    readlink: base.readlink,
+    chmod: base.chmod,
+    clone_file: base.clone_file,
+    now_ms: base.now_ms,
+  }
+  let backend = station_jobs::real_proc_backend()
+  let mgr = station_jobs::JobManager::new(
+    dir,
+    hook_fs,
+    backend,
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+
+  // First read must stop at the initial lstat size and NOT include the mid-read append
+  let first = match mgr.read_log_file(log_path, lines=20) {
+    Ok(t) => t
+    Err(e) => panic("first read_log_file failed: " + e)
+  }
+  debug_assert(appended, "mid-read append hook must have fired")
+  debug_assert(range_calls >= 1, "read_range was used")
+  debug_assert(!first.contains("appended-mid-read-line"), "first tail must stop at initial stat size")
+  debug_assert(first.contains("line-2499-"), "first tail ends at last initial line")
+
+  // Subsequent read sees the appended line
+  let second = match mgr.read_log_file(log_path, lines=20) {
+    Ok(t) => t
+    Err(e) => panic("second read_log_file failed: " + e)
+  }
+  debug_assert(second.contains("appended-mid-read-line"), "second tail sees appended line")
+
+  let _ = (base.remove_dir_all)(dir)
+}
