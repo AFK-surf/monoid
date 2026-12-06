@@ -4,7 +4,9 @@ import "host_connects"
 import "host_shim"
 import "base_codec"
 import "sql_db"
+import "parse_claude"
 import "station_drivers"
+import "station_ops"
 import "station_sessions"
 import "station_store"
 
@@ -118,20 +120,73 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
   }
 }
 
-// `keep_running`: a nudge turn follows at once (nudge.pion), so the session does not show stopped between them.
-fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None) -> Result[Unit,String] {
-  e.app.gen().counters.now = clock_now_ms(w).to_double()
+fn first_line_trimmed(s : String) -> String {
+  let t = s.trim()
+  let mut nl = -1
+  for i in 0..<t.length() {
+    let c = t.code_unit_at(i)
+    if c == 10 || c == 13 { nl = i; break }
+  }
+  if nl >= 0 { t.slice(0, nl).trim() } else { t }
+}
+
+fn failed_turn_notice_payload(msg : String) -> (String, station_store::EntryNotice) {
+  let trimmed = msg.trim()
+  let why = first_line_trimmed(trimmed)
+  let cls = parse_claude::classify_result(trimmed)
+  if trimmed == "" {
+    let code = station_ops::notice_code("station.notice.failed", failed=true)
+    return ("⚠️ The turn failed.", station_store::EntryNotice::coded(code))
+  }
+  if trimmed == "rate_limit" || trimmed.starts_with("rate_limit:") || cls == "rate_limit" {
+    let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ Rate limit reached: " + why }
+    let code = station_ops::notice_code("station.notice.rateLimit", failed=true)
+    return (text, station_store::EntryNotice::coded(code))
+  }
+  if trimmed == "auth" || trimmed.starts_with("auth:") || cls == "auth" {
+    let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ Authentication failed: " + why }
+    let code = station_ops::notice_code("station.notice.auth", failed=true)
+    return (text, station_store::EntryNotice::coded(code))
+  }
+  if trimmed.starts_with("API Error") || trimmed.starts_with("model:") || trimmed == "model_unsupported" || cls == "model_unsupported" || trimmed.contains("model is not supported") {
+    let clean_why = if trimmed.starts_with("model:") { first_line_trimmed(trimmed.slice(6, trimmed.length())) } else { why }
+    let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ The model failed: " + clean_why }
+    let code = station_ops::notice_code("station.notice.modelWhy", args=[("why", base_codec::json_str(clean_why))], failed=true)
+    return (text, station_store::EntryNotice::coded(code))
+  }
+  let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ The turn failed: " + why }
+  let code = station_ops::notice_code("station.notice.failedWhy", args=[("why", base_codec::json_str(why))], failed=true)
+  (text, station_store::EntryNotice::coded(code))
+}
+
+fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false) -> Result[Option[Map[String, base_codec::Json]], String] {
+  e.app.gen().counters.now = now_ms.to_double()
   let id = base_codec::json_str(turn)
   let row = match db.first("SELECT thread,declared,need,wait_seconds,about_thread FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(r)) => r
-    Ok(None) => return Ok(())
+    Ok(None) => return Ok(None)
     Err(err) => return Err(err.message)
   }
-  match error { Some(msg) => { let _ = turn_notice(w,db,key,turn,msg) }; None => () }
+  match error {
+    Some(msg) => {
+      let (text, coded) = failed_turn_notice_payload(msg)
+      let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(coded))
+    }
+    None => ()
+  }
   let detail = match error { Some(msg) => base_codec::json_str(msg); None => base_codec::json_null() }
   e.store("endTurn",[id,base_codec::json_str(if error.is_none() { "completed" } else { "failed" }),detail,sql_db::row_val(row,"declared"),sql_db::row_val(row,"wait_seconds")])?
-  if keep_running { return Ok(()) }
+  if keep_running { return Ok(None) }
   e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
+  Ok(Some(row))
+}
+
+// `keep_running`: a nudge turn follows at once (nudge.pion), so the session does not show stopped between them.
+fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None) -> Result[Unit,String] {
+  let row = match finish_turn_core(e, db, key, turn, error, clock_now_ms(w), keep_running=keep_running)? {
+    Some(r) => r
+    None => return Ok(())
+  }
   let turn_tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
   match group_bridge {
     Some(gb) if data != "" => group_notify_live(gb, db, home_workspace(w, data).unwrap_or(""), key, turn_tid, "", data=data, remote_live=remote_live)
@@ -176,12 +231,21 @@ fn turn_afresh_plan(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_c
   }
 }
 
+fn build_turn_prompt(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, given : String, compact : Bool) -> (Option[String], String, Map[String,base_codec::Json], String) {
+  let (afresh_note, resume_id, plan_row) = turn_afresh_plan(db, owner, row, key, compact)
+  let base_prompt = match afresh_note { Some(note) => noted_prompt(given,note); None => given }
+  let prompt = match take_pending_long_chat(owner.data, key) {
+    Some(long_note) if !base_prompt.contains("This chat is long") => noted_prompt(base_prompt, long_note)
+    _ => base_prompt
+  }
+  (afresh_note, resume_id, plan_row, prompt)
+}
+
 fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None, cmft_prepared : Option[CmftPrepared] = None) -> Result[Unit,String] {
   cancel_waiting(owner,key)
   let profile_id = text_column(row,"profile")
   // (a conversation begun anew after its context was cleared or its runtime/profile changed is told so first: session_context.pion)
-  let (afresh_note, resume_id, plan_row) = turn_afresh_plan(db, owner, row, key, compact)
-  let prompt = match afresh_note { Some(note) => noted_prompt(given,note); None => given }
+  let (afresh_note, resume_id, plan_row, prompt) = build_turn_prompt(db, owner, row, key, given, compact)
   owner.borrow.take_slot(key,profile_id)?
   let (spec,home,instructions) = match preplanned {
     Some(p) => p
@@ -405,19 +469,22 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   }
 }
 
-fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true) -> Result[Unit,sql_db::SqlError] {
+fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, at : Int64, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None) -> Result[Unit,sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
     let tid = row_id(row,"thread")?
-    let at = clock_now_ms(w)
     let msg = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
-    let (n, _) = station_store::insert_message_in_tx(t,msg)?
+    let (n, _) = station_store::insert_message_in_tx(t,msg,notice=notice)?
     if bind_retry {
       let ts = station_store::format_message_ts(at, n)
       let _ = t.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)])?
     }
     Ok(())
   })
+}
+
+fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None) -> Result[Unit,sql_db::SqlError] {
+  turn_notice_at(db, key, turn, text, clock_now_ms(w), bind_retry=bind_retry, notice=notice)
 }
 
 // `since`: when the first of the turns it ended without a state started; an agent's post since then is its reply.

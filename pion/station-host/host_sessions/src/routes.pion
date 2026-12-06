@@ -82,6 +82,7 @@ pub enum Request {
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
   Notice(String,String,String)
+  Compacted(String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.

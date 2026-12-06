@@ -107,12 +107,36 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json) -> Unit {
   }
 }
 
-fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_codec::Json) -> Result[Unit,String] {
-  let method = field(frame,"method")
+fn codex_is_compaction_item(method : String, params : base_codec::Json) -> Bool {
+  method == "item/completed" && field(prop(params, "item"), "type") == "contextCompaction"
+}
+
+fn codex_handle_notification(state : CodexState, frame : base_codec::Json) -> Bool {
+  let method = field(frame, "method")
   if method == "turn/completed" {
-    codex_turn_completed(state,prop(frame,"params"))
+    codex_turn_completed(state, prop(frame, "params"))
+    return true
+  }
+  if codex_is_compaction_item(method, prop(frame, "params")) {
+    let tid = field(prop(frame, "params"), "threadId")
+    let turn_id = field(prop(frame, "params"), "turnId")
+    for key in state.turns.keys() {
+      let turn = state.turns[key]
+      if (tid == "" || turn.thread_id == tid) && (turn_id == "" || turn.turn_id == "" || turn.turn_id == turn_id) {
+        if state.sessions.send(Request::Compacted(turn.request.input.key, turn.request.input.turn)) { wake() }
+        break
+      }
+    }
+    return true
+  }
+  false
+}
+
+fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_codec::Json) -> Result[Unit,String] {
+  if codex_handle_notification(state, frame) {
     return Ok(())
   }
+  let method = field(frame,"method")
   let id = match prop(frame,"id") { Num(n,_) => n.to_int(); _ => return Ok(()) }
   if method != "" {
     // The station advertises only its MCP server. Unsupported app-server
