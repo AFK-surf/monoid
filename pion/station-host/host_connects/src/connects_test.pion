@@ -749,7 +749,21 @@ test "P2-2: TerminalEventsQueue clears notified in drain() so slow consumers avo
   debug_assert(q.wait().is_some(), "push after direct drain wakes cleanly")
   let d4 = q.drain()
   debug_assert(d4.length() == 1 && d4[0].1 == "{\"seq\":14}", "final snapshot delivered")
+  debug_assert(q.wait_timeout(1L).is_err(), "idle wait_timeout returns timeout Err")
+  q.push("ws-a", "{\"seq\":15}")
+  let woken = match q.wait_timeout(50L) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  debug_assert(woken, "wait_timeout wakes immediately on push")
+  let d5 = q.drain()
+  debug_assert(d5.length() == 1 && d5[0].1 == "{\"seq\":15}", "snapshot drained after wait_timeout")
   q.close()
+  let closed_none = match q.wait_timeout(50L) {
+    Ok(None) => true
+    _ => false
+  }
+  debug_assert(closed_none, "closed wait_timeout returns Ok(None)")
 }
 
 test "term_pace_wait_ms rounds remaining delay up to avoid double wakeups" {

@@ -812,6 +812,10 @@ pub fn TerminalEventsQueue::wait(self : TerminalEventsQueue) -> Option[Unit] {
   self.wake.recv()
 }
 
+pub fn TerminalEventsQueue::wait_timeout(self : TerminalEventsQueue, ms : Int64) -> Result[Option[Unit], Unit] {
+  self.wake.recv_timeout(ms)
+}
+
 pub fn TerminalEventsQueue::drain(self : TerminalEventsQueue) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   let m = self.pending.lock()

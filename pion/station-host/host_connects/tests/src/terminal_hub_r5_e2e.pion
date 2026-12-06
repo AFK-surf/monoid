@@ -486,39 +486,41 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       let _ = hc_runner_write(probe_fd, attach_line.as_cstr(), attach_line.length())
       sleep_ms(w, 50)
       let _ = hc_fs_close_root(probe_fd)
-      // Detach fd_a (last view leaves Hub 1) and poll until Hub 1 finishes processing
-      // `RunnerDetached` + `Detach` (bounded wait instead of a fixed 100ms sleep so slow CI
-      // scheduling does not race the 20ms runner-exit confirmation), then assert metadata file
-      // is STILL preserved on disk while Hub 1's active list no longer exposes it (R9 P2-1)!
+      // Detach fd_a (last view leaves Hub 1) and wait on the subscribed `term_events` queue for
+      // Hub 1's empty-workspace snapshot (bounded deadline, zero fixed sleep), then assert Hub 1's
+      // active list excludes the detached terminal (R9 P2-1) while metadata stays on disk (R7 P1-2)!
       tcp_close(w, fd_a)
-      let mut detached_hidden = false
+      let detach_deadline = clock_monotonic_us() + 2000000L
       let mut saw_empty_ev = false
-      for _ in 0..<80 {
+      while !saw_empty_ev {
         for item in term_events.drain() {
           let (ws, body) = item
           if ws == "ws-r5" && body == "{\"terminals\":[]}" { saw_empty_ev = true }
         }
-        if !h.list_terminals("ws-r5").to_json().contains(live_term_id) {
-          detached_hidden = true
-          if saw_empty_ev { break }
+        if saw_empty_ev { break }
+        let rem_us = detach_deadline - clock_monotonic_us()
+        if rem_us <= 0L { break }
+        let rem_ms = (rem_us + 999L) / 1000L
+        match term_events.wait_timeout(rem_ms) {
+          Ok(Some(_)) => ()
+          Ok(None) | Err(_) => break
         }
-        sleep_ms(w, 25)
       }
       for item in term_events.drain() {
         let (ws, body) = item
         if ws == "ws-r5" && body == "{\"terminals\":[]}" { saw_empty_ev = true }
       }
       term_events.close()
-      if !detached_hidden {
+      if !saw_empty_ev {
+        err_msg = Some("R12: missing empty terminals event after detach")
+        host_runtime::cancel(http_tok); return
+      }
+      if h.list_terminals("ws-r5").to_json().contains(live_term_id) {
         err_msg = Some("R9 P2-1: Hub 1 list_terminals still contains detached " + live_term_id)
         host_runtime::cancel(http_tok); return
       }
       if !fs_exists(w, data_dir + "/run/terminals/" + live_term_id + ".json") {
         err_msg = Some("R7 P1-2: control socket disconnect deleted metadata of still-live runner!")
-        host_runtime::cancel(http_tok); return
-      }
-      if !saw_empty_ev {
-        err_msg = Some("R12: missing empty terminals event after detach")
         host_runtime::cancel(http_tok); return
       }
 
