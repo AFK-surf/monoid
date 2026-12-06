@@ -90,8 +90,7 @@ export class HubShown implements Owner {
     };
     // Sampled while shown and the app in view, as a station's connection is (topics.ts `#sampleNet`).
     const inView = Effect.suspend(() => core.attention?.attend.untilShown() ?? Effect.void);
-    // timer: sample this device's Hub link figures (round trip, bytes) while its row is shown
-    const fiber = core.runner.fork(Effect.forever(Effect.andThen(inView, Effect.andThen(Effect.sync(sampleOnce), laterSleep(NET_EVERY_MS)))));
+    const fiber = core.runner.fork(Effect.forever(Effect.andThen(inView, Effect.andThen(Effect.sync(sampleOnce), laterSleep(NET_EVERY_MS))))); // timer: sample this device's Hub link figures (round trip, bytes) while its row is shown
     this.#sampling.set(workspace, { fiber, sample: sampleOnce });
   }
 
