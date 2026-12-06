@@ -10,6 +10,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -1072,6 +1073,10 @@ test("overview writes tell exactly the projections that changed and retain uncha
     const cols = PART_COLUMNS.map(([name]) => name);
     assert.deepEqual(Object.keys(changes).sort(), [...cols].sort());
     const profile = new Set(PROFILE_PART_COLUMNS.map(([c]) => c));
+    const chatListPart = values => {
+      const { connects, ...chatList } = JSON.parse(values[cols.indexOf("part")]);
+      return chatList;
+    };
     const projection = suffix => db.all("SELECT " + cols.map(c => (profile.has(c) ? "p." : "h.") + c + suffix).join(",") +
       " FROM station_part h JOIN station_part_profiles p USING(address) WHERE h.address='w/s'")[0];
     const send = async doc => {
@@ -1097,13 +1102,15 @@ test("overview writes tell exactly the projections that changed and retain uncha
       assert.deepEqual(after, expectProjection(), column);
       const changed = cols.filter((_, i) => before[i] !== after[i]);
       assert.ok(changed.includes(column), column);
-      assert.deepEqual(told, [...changed, "fit"].sort(), column);
+      const expected = [...changed, "fit", "chatsPartKnown"];
+      if (!isDeepStrictEqual(chatListPart(before), chatListPart(after))) expected.push("chatsPart");
+      assert.deepEqual(told, expected.sort(), column);
       assert.deepEqual(projection("_rev"), revisions.map((n, i) => n + Number(before[i] !== after[i])), column);
       assert.deepEqual(db.all("SELECT part FROM writes ORDER BY part").flat(),
         [...new Set(changed.map(c => profile.has(c) ? "cold" : "hot"))].sort(), column);
     }
     assert.deepEqual(await send(doc), []);
-    assert.deepEqual(await send({...doc, name:"Renamed desk", icon:"laptop"}),["fit"]);
+    assert.deepEqual(await send({...doc, name:"Renamed desk", icon:"laptop"}),["chatsPartKnown", "fit"]);
     db.exec("DROP TRIGGER station_part_set; CREATE TRIGGER station_part_set AFTER UPDATE ON station BEGIN UPDATE station_part SET part_rev=NULL WHERE address=new.address; END");
     db.run("UPDATE station SET json=? WHERE address='w/s'", [JSON.stringify({ ...doc, counts: { running: 11 } })]);
     assert.notDeepEqual(projection(""), expectProjection());
