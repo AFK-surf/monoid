@@ -1,0 +1,425 @@
+// Per-window chat visit tracking, bounded live `said: true` motion, stable `unreadLine` preservation,
+// and view-bounded auto-read (`client/core-ts/src/attend.ts:292-466`).
+
+import "base_codec"
+import "present"
+import "protocol"
+
+let MAX_SLOT_LIVE_SEQS : Int = 512
+
+/// Record live (non-resumed) SSE `event: thread` entry sequence numbers (`attend.ts` `told` without `again`),
+/// strictly bounded to currently open/active `ChatOpenSlot`s so unopened chats retain `0` entries and
+/// unsubscribing evicts all tracked entries immediately (`P2-2`).
+pub fn ClientCore::note_live_thread_entries(self : ClientCore, station : String, thread : Int, seqs : Array[Int]) -> Unit {
+  let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
+  let slot_opt = match self.chat_open_sync.slots.get(cos_slot_key(canon, thread)) {
+    Some(s) => Some(s)
+    None => self.chat_open_sync.slots.get(cos_slot_key(station, thread))
+  }
+  let slot = match slot_opt {
+    Some(s) => s
+    None => return
+  }
+  for i in 0..<seqs.length() {
+    slot.live_seqs.set(seqs[i], true)
+  }
+  if slot.live_seqs.length() > MAX_SLOT_LIVE_SEQS {
+    let ks = slot.live_seqs.keys()
+    ks.sort()
+    let drop_n = ks.length() - MAX_SLOT_LIVE_SEQS
+    for i in 0..<drop_n {
+      slot.live_seqs.remove(ks[i])
+    }
+  }
+}
+
+/// Total number of live SSE entry sequence numbers currently retained across open chat slots (`0` when unsubscribed).
+pub fn ClientCore::live_tracked_entry_count(self : ClientCore) -> Int {
+  let mut total = 0
+  let ks = self.chat_open_sync.slots.keys()
+  for i in 0..<ks.length() {
+    match self.chat_open_sync.slots.get(ks[i]) {
+      Some(slot) => total += slot.live_seqs.length()
+      None => ()
+    }
+  }
+  total
+}
+
+/// Combined `live_seqs + said_seqs` sequence numbers currently retained across all open chat slots (`P2-2`).
+pub fn ClientCore::attend_tracked_entry_count(self : ClientCore) -> Int {
+  let mut total = 0
+  let ks = self.chat_open_sync.slots.keys()
+  for i in 0..<ks.length() {
+    match self.chat_open_sync.slots.get(ks[i]) {
+      Some(slot) => total += slot.live_seqs.length() + slot.said_seqs.length()
+      None => ()
+    }
+  }
+  total
+}
+
+fn prune_slot_said_seqs(slot : ChatOpenSlot, msgs : Array[base_codec::Json]) -> Unit {
+  if slot.said_seqs.length() == 0 {
+    return
+  }
+  if msgs.length() > 0 {
+    let shown : Map[Int, Bool] = Map::new()
+    for i in 0..<msgs.length() {
+      match base_codec::json_get(msgs[i], "seq") {
+        Some(base_codec::Json::Num(n, _)) => shown.set(n.to_int(), true)
+        _ => ()
+      }
+    }
+    let sks = slot.said_seqs.keys()
+    for i in 0..<sks.length() {
+      if shown.get(sks[i]) != Some(true) {
+        slot.said_seqs.remove(sks[i])
+      }
+    }
+  }
+  if slot.said_seqs.length() > MAX_SLOT_LIVE_SEQS {
+    let ks = slot.said_seqs.keys()
+    ks.sort()
+    let drop_n = ks.length() - MAX_SLOT_LIVE_SEQS
+    for i in 0..<drop_n {
+      slot.said_seqs.remove(ks[i])
+    }
+  }
+}
+
+fn chat_msg_end_seq(msg : base_codec::Json) -> Int {
+  match base_codec::json_get(msg, "notice") {
+    Some(nj) => match base_codec::json_get(nj, "lastSeq") {
+      Some(base_codec::Json::Num(n, _)) => return n.to_int()
+      _ => ()
+    }
+    None => ()
+  }
+  match base_codec::json_get(msg, "seq") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+}
+
+fn chat_view_shown_newest_and_short(view : base_codec::Json) -> (Int, Bool) {
+  let msgs = present::cj_arr(view, "messages")
+  let mut newest = 0
+  for i in 0..<msgs.length() {
+    let es = chat_msg_end_seq(msgs[i])
+    if es > newest {
+      newest = es
+    }
+  }
+  let short = present::cj_bool(view, "newer").unwrap_or(false)
+  (newest, short)
+}
+
+fn ClientCore::focus_window_matches_chat(
+  self : ClientCore,
+  f : FocusWindow,
+  station : String,
+  canon : String,
+  thread : Int,
+  session : Option[String],
+) -> Bool {
+  match f.chat {
+    Some(c) => {
+      let c_canon = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
+      if c.station == station || c_canon == canon {
+        present::attend_is(c, c.station, Some(thread.to_int64()), session)
+      } else {
+        false
+      }
+    }
+    None => false
+  }
+}
+
+/// Whether any window in `notices.windows` currently points at `(station, thread, session)` (`attend.ts` `#showing`),
+/// returning `(any_showing, any_visible)`.
+pub fn ClientCore::focus_showing_chat(
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  session : Option[String],
+) -> (Bool, Bool) {
+  let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
+  let mut any_showing = false
+  let mut any_visible = false
+  for f in self.focus_windows_all() {
+    if self.focus_window_matches_chat(f, station, canon, thread, session) {
+      any_showing = true
+      if f.visible {
+        any_visible = true
+      }
+    }
+  }
+  (any_showing, any_visible)
+}
+
+/// Compute `upTo` across visible & focused windows showing `(station, thread, session)`, 1:1 with `attend.ts:448-457`:
+/// - `!short && f.chat_end` -> `min(f.chat_end_seq ?? shown_newest, shown_newest)`
+/// - `f.chat_seen == Some(s)` -> `min(s, shown_newest)`
+pub fn ClientCore::focus_due_read_up_to(
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  session : Option[String],
+  shown_newest : Int,
+  short : Bool,
+) -> Int {
+  if shown_newest <= 0 {
+    return 0
+  }
+  let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
+  let mut up_to = 0
+  for f in self.focus_windows_all() {
+    if !f.visible || !f.focused {
+      continue
+    }
+    if !self.focus_window_matches_chat(f, station, canon, thread, session) {
+      continue
+    }
+    if !short && f.chat_end {
+      let end_at = match f.chat_end_seq {
+        Some(es) => if es < shown_newest { es } else { shown_newest }
+        None => shown_newest
+      }
+      if end_at > up_to {
+        up_to = end_at
+      }
+    }
+    match f.chat_seen {
+      Some(s) => {
+        let seen_at = if s < shown_newest { s } else { shown_newest }
+        if seen_at > up_to {
+          up_to = seen_at
+        }
+      }
+      None => ()
+    }
+  }
+  up_to
+}
+
+/// Whether any visible & focused window currently shows `(station, thread)` with `end == true`.
+pub fn ClientCore::focus_chat_at_end(self : ClientCore, station : String, thread : Int) -> Bool {
+  let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
+  for f in self.focus_windows_all() {
+    if f.visible && f.focused && f.chat_end && self.focus_window_matches_chat(f, station, canon, thread, None) {
+      return true
+    }
+  }
+  false
+}
+
+/// Update per-slot visit visibility and re-evaluate due auto-reads when `client.focus` arrives (`attend.ts:292-325, 448-464`).
+pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::Json, prev_shown : Bool) -> Unit {
+  if !prev_shown && self.attend_shown() {
+    self.read_recovery.attend_failed.clear()
+  }
+  let explicit_focused_true = match base_codec::json_get(params, "focused") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  match base_codec::json_get(params, "chat") {
+    Some(base_codec::Json::Null) | None => ()
+    Some(c) => match nc_chat_of(c) {
+      Some(ac) => match ac.thread {
+        Some(th_i64) => {
+          let th = th_i64.to_int()
+          let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
+          self.clear_attend_failed_thread(st_c, th)
+          let has_sub = self.has_open_chat_sub_for_thread(st_c, th) || self.chat_pages.get(chat_page_key(st_c, th)).is_some()
+          if has_sub {
+            let _ = self.chat_open_slot_for(st_c, th)
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  let mut cleared_any_said = false
+  let ks = self.chat_open_sync.slots.keys()
+  for i in 0..<ks.length() {
+    match self.chat_open_sync.slots.get(ks[i]) {
+      Some(slot) => {
+        let (showing, visible) = self.focus_showing_chat(slot.station, slot.thread, None)
+        if !showing {
+          if slot.visit_started {
+            if slot.said_seqs.length() > 0 {
+              cleared_any_said = true
+              slot.said_seqs.clear()
+            }
+            slot.visit_started = false
+            slot.visit_again = false
+            slot.initial_unread_line = None
+          }
+        } else if !slot.visit_started && slot.view_rendered {
+          slot.visit_started = true
+          slot.visit_visible = visible
+          slot.visit_again = false
+          slot.visit_top = slot.view_shown_newest
+          slot.initial_unread_line = slot.view_initial_unread_candidate
+          if visible {
+            self.clear_attend_failed_thread(slot.station, slot.thread)
+          }
+        } else if slot.visit_started && visible != slot.visit_visible {
+          if slot.said_seqs.length() > 0 {
+            cleared_any_said = true
+            slot.said_seqs.clear()
+          }
+          if visible {
+            self.clear_attend_failed_thread(slot.station, slot.thread)
+            let cur_latest = self.chat_latest(slot.station, slot.thread)
+            if cur_latest > slot.visit_top {
+              slot.visit_top = cur_latest
+            }
+            slot.visit_again = true
+          } else {
+            slot.visit_again = false
+          }
+          slot.visit_visible = visible
+        }
+      }
+      None => ()
+    }
+  }
+  if cleared_any_said {
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  }
+  // Re-check due auto-read strictly against the rendered `ChatView` (`slot.view_shown_newest` & `slot.view_short`),
+  // NEVER against unrendered DB `chat_latest` (`P1-3`).
+  let front_chats = self.focus_front_chats()
+  for i in 0..<front_chats.length() {
+    let ac = front_chats[i]
+    match ac.thread {
+      Some(th_i64) => {
+        let th = th_i64.to_int()
+        let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
+        if explicit_focused_true {
+          self.clear_attend_failed_thread(st_c, th)
+        }
+        match self.chat_open_sync.slots.get(cos_slot_key(st_c, th)) {
+          Some(slot) if slot.view_rendered => {
+            self.attend_check_due_read(st_c, th, ac.session, slot.view_shown_newest, slot.view_short)
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+/// Apply `Attend` live-message motion (`said: true`), stable `unreadLine` preservation across open-visit updates,
+/// and view-bounded auto-read check (`attend.ts:338-466`).
+pub fn ClientCore::attend_chat_view(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  sess : Option[String],
+  view : base_codec::Json,
+) -> base_codec::Json {
+  let (shown_newest, short) = chat_view_shown_newest_and_short(view)
+  let slot = self.chat_open_slot_for(st, th)
+  slot.view_rendered = true
+  slot.view_shown_newest = shown_newest
+  slot.view_short = short
+  slot.view_initial_unread_candidate = match base_codec::json_get(view, "unreadLine") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+  let (showing, visible) = self.focus_showing_chat(st, th, sess)
+  if !showing {
+    if slot.visit_started {
+      slot.visit_started = false
+      slot.visit_again = false
+      slot.said_seqs.clear()
+      slot.initial_unread_line = None
+    }
+    return view
+  }
+  let msgs = present::cj_arr(view, "messages")
+  if !slot.visit_started {
+    slot.visit_started = true
+    slot.visit_visible = visible
+    slot.visit_again = false
+    slot.visit_top = shown_newest
+    slot.initial_unread_line = slot.view_initial_unread_candidate
+    self.attend_check_due_read(st, th, sess, shown_newest, short)
+    return view
+  }
+  if slot.visit_again {
+    if shown_newest > slot.visit_top {
+      slot.visit_top = shown_newest
+    }
+    slot.visit_again = false
+  }
+  if slot.visit_visible {
+    for i in 0..<msgs.length() {
+      match base_codec::json_get(msgs[i], "seq") {
+        Some(base_codec::Json::Num(n, _)) => {
+          let seq = n.to_int()
+          if seq > slot.visit_top && slot.live_seqs.get(seq) == Some(true) {
+            slot.said_seqs.set(seq, true)
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  if shown_newest > slot.visit_top {
+    slot.visit_top = shown_newest
+  }
+  prune_slot_said_seqs(slot, msgs)
+  let mut out = view
+  if slot.said_seqs.length() > 0 && msgs.length() > 0 {
+    let mut changed = false
+    let next_msgs : Array[base_codec::Json] = []
+    for i in 0..<msgs.length() {
+      let m = msgs[i]
+      let mark_said = match base_codec::json_get(m, "seq") {
+        Some(base_codec::Json::Num(n, _)) => slot.said_seqs.get(n.to_int()) == Some(true)
+        _ => false
+      }
+      if mark_said {
+        changed = true
+        next_msgs.push(present::cj_with(m, "said", base_codec::json_bool(true)))
+      } else {
+        next_msgs.push(m)
+      }
+    }
+    if changed {
+      out = present::cj_with(out, "messages", base_codec::json_arr(next_msgs))
+    }
+  }
+  match slot.initial_unread_line {
+    Some(ul) if ul > 0 && ul <= shown_newest => {
+      let mut has_ul_msg = false
+      for i in 0..<msgs.length() {
+        match base_codec::json_get(msgs[i], "seq") {
+          Some(base_codec::Json::Num(n, _)) if n.to_int() == ul => {
+            has_ul_msg = true
+            break
+          }
+          _ => ()
+        }
+      }
+      if has_ul_msg {
+        let cur_ul = match base_codec::json_get(out, "unreadLine") {
+          Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+          _ => None
+        }
+        if cur_ul.is_none() {
+          out = present::cj_with(out, "unreadLine", base_codec::json_int(ul))
+        }
+      }
+    }
+    _ => ()
+  }
+  self.attend_check_due_read(st, th, sess, shown_newest, short)
+  out
+}

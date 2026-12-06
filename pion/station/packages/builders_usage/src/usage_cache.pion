@@ -108,74 +108,136 @@ pub fn usage_cache_of_session(db : sql_db::Db, session : String, from_ms : Int64
     Some(r) => uc_i64_opt(r, "prev_at")
     None => None
   }
-  let mut p : Option[Map[String, base_codec::Json]] = match prev_at {
-    Some(a) => db.first(USAGE_CACHE_PREV_READ, [s, base_codec::json_int64(a)])?
-    None => None
-  }
-  let calls = db.all(USAGE_CACHE_CALLS_READ, [s, base_codec::json_int64(from_ms)])?
-  let keys : Array[String] = []
-  let rows : Map[String, UsageCacheRow] = Map::new()
-  for c in calls {
-    let profile = uc_str(c, "profile")
-    let runtime = uc_str(c, "runtime")
-    let model = uc_str(c, "model")
-    let fast = if uc_i64(c, "fast") != 0L { 1L } else { 0L }
-    let at = uc_i64(c, "at")
-    let quarter = uc_quarter_of(at)
-    let k = quarter.to_string() + "\u{0}" + profile + "\u{0}" + runtime + "\u{0}" + model + "\u{0}" + fast.to_string()
-    if !rows.contains(k) {
-      keys.push(k)
-      rows.set(k, UsageCacheRow::{ ws: scope_ws, quarter, session, profile, runtime, model, fast, m: [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L] })
+  let model_keys : Map[String, String] = Map::new()
+  let cached_model_key = fn(m : String) -> String {
+    if m == "" {
+      return ""
     }
-    let m = rows[k].m
-    let input = uc_i64(c, "input")
-    let cache_read = uc_i64(c, "cache_read")
-    let cache_write = uc_i64(c, "cache_write")
-    let cache_write_long = uc_i64(c, "cache_write_long")
-    m[0] = m[0] + 1L
-    m[1] = m[1] + uc_i64(c, "calls")
-    m[2] = m[2] + input + cache_read + cache_write + cache_write_long
-    m[3] = m[3] + cache_read
-    let ctx = uc_i64(c, "context")
-    let key = model_key(model)
-    match p {
+    match model_keys.get(m) {
+      Some(k) => k
+      None => {
+        let k = model_key(m)
+        model_keys.set(m, k)
+        k
+      }
+    }
+  }
+  let mut p_has = false
+  let mut p_at = 0L
+  let mut p_profile = ""
+  let mut p_runtime = ""
+  let mut p_model_key = ""
+  let mut p_cache_write_long = 0L
+  let mut p_context = 0L
+  match prev_at {
+    Some(a) => match db.first(USAGE_CACHE_PREV_READ, [s, base_codec::json_int64(a)])? {
       Some(pr) => {
-        let pctx = uc_i64(pr, "context")
-        if uc_str(pr, "runtime") == runtime && key != "" && model_key(uc_str(pr, "model")) == key &&
-        pctx >= USAGE_CACHE_FROM && ctx >= USAGE_CACHE_FROM && ctx * 100L >= pctx * USAGE_CACHE_KEPT_PCT {
-          let exp = uc_min(pctx, ctx)
-          let re = uc_max(0L, input + cache_write + cache_write_long - uc_max(0L, ctx - pctx) - USAGE_CACHE_TURN_SLACK)
-          let turn = USAGE_CACHE_TURN_RUNTIMES.contains(runtime)
-          let lost = if turn { uc_min(re, exp) } else { uc_max(0L, exp - cache_read) }
-          let drop = if turn { re * 2L >= exp } else { cache_read * 2L < exp }
-          let sw = profile != uc_str(pr, "profile")
-          let ttl = if uc_i64(pr, "cache_write_long") > 0L { USAGE_CACHE_TTL_LONG_MS } else { USAGE_CACHE_TTL_SHORT_MS }
-          let tl = at - uc_i64(pr, "at") > ttl
-          // (what was sent again is paid as what the later call wrote: an hour's write first, five minutes' next, input last)
-          let l1 = uc_min(lost, cache_write_long)
-          let l5 = uc_min(uc_max(0L, lost - l1), cache_write)
-          m[4] = m[4] + 1L
-          if drop {
-            m[5] = m[5] + 1L
-            if sw {
-              m[8] = m[8] + 1L
-            } else if tl {
-              m[7] = m[7] + 1L
-            } else {
-              m[6] = m[6] + 1L
-            }
-          }
-          m[9] = m[9] + exp
-          m[10] = m[10] + lost
-          m[11] = m[11] + l1
-          m[12] = m[12] + l5
-          m[13] = m[13] + uc_max(0L, lost - l1 - l5)
-        }
+        p_has = true
+        p_at = uc_i64(pr, "at")
+        p_profile = uc_str(pr, "profile")
+        p_runtime = uc_str(pr, "runtime")
+        p_model_key = cached_model_key(uc_str(pr, "model"))
+        p_cache_write_long = uc_i64(pr, "cache_write_long")
+        p_context = uc_i64(pr, "context")
       }
       None => ()
     }
-    p = Some(c)
+    None => ()
   }
+  let keys : Array[String] = []
+  let rows : Map[String, UsageCacheRow] = Map::new()
+  let mut has_last = false
+  let mut last_quarter = 0L
+  let mut last_profile = ""
+  let mut last_runtime = ""
+  let mut last_model = ""
+  let mut last_fast = 0L
+  let mut last_model_key = ""
+  let mut last_is_turn = false
+  let mut last_m : Array[Int64] = []
+  // (`USAGE_CACHE_CALLS_READ`: 0=id, 1=at, 2=profile, 3=runtime, 4=model, 5=fast,
+  // 6=calls, 7=input, 8=cache_read, 9=cache_write, 10=cache_write_long, 11=context)
+  db.each_row(USAGE_CACHE_CALLS_READ, [s, base_codec::json_int64(from_ms)], fn(c : sql_db::RowCursor) -> Unit {
+    let at = c.raw_i64(1)
+    let profile = c.str(2)
+    let runtime = c.str(3)
+    let model = c.str(4)
+    let fast = if c.raw_i64(5) != 0L { 1L } else { 0L }
+    let quarter = uc_quarter_of(at)
+    let same_model = has_last && model == last_model
+    let same_runtime = has_last && runtime == last_runtime
+    let key = if same_model { last_model_key } else { cached_model_key(model) }
+    let turn = if same_runtime { last_is_turn } else { USAGE_CACHE_TURN_RUNTIMES.contains(runtime) }
+    let m = if has_last && quarter == last_quarter && fast == last_fast && same_runtime && same_model && profile == last_profile {
+      last_m
+    } else {
+      let k = quarter.to_string() + "\u{0}" + profile + "\u{0}" + runtime + "\u{0}" + model + "\u{0}" + fast.to_string()
+      let arr = match rows.get(k) {
+        Some(existing) => existing.m
+        None => {
+          let fresh = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]
+          keys.push(k)
+          rows.set(k, UsageCacheRow::{ ws: scope_ws, quarter, session, profile, runtime, model, fast, m: fresh })
+          fresh
+        }
+      }
+      has_last = true
+      last_quarter = quarter
+      last_profile = profile
+      last_runtime = runtime
+      last_model = model
+      last_fast = fast
+      last_model_key = key
+      last_is_turn = turn
+      last_m = arr
+      arr
+    }
+    let input = c.raw_i64(7)
+    let cache_read = c.raw_i64(8)
+    let cache_write = c.raw_i64(9)
+    let cache_write_long = c.raw_i64(10)
+    m[0] = m[0] + 1L
+    m[1] = m[1] + c.raw_i64(6)
+    m[2] = m[2] + input + cache_read + cache_write + cache_write_long
+    m[3] = m[3] + cache_read
+    let ctx = c.raw_i64(11)
+    if p_has && p_runtime == runtime && key != "" && p_model_key == key &&
+    p_context >= USAGE_CACHE_FROM && ctx >= USAGE_CACHE_FROM && ctx * 100L >= p_context * USAGE_CACHE_KEPT_PCT {
+      let exp = uc_min(p_context, ctx)
+      let re = uc_max(0L, input + cache_write + cache_write_long - uc_max(0L, ctx - p_context) - USAGE_CACHE_TURN_SLACK)
+      let lost = if turn { uc_min(re, exp) } else { uc_max(0L, exp - cache_read) }
+      let drop = if turn { re * 2L >= exp } else { cache_read * 2L < exp }
+      let sw = profile != p_profile
+      let ttl = if p_cache_write_long > 0L { USAGE_CACHE_TTL_LONG_MS } else { USAGE_CACHE_TTL_SHORT_MS }
+      let tl = at - p_at > ttl
+      // (what was sent again is paid as what the later call wrote: an hour's write first, five minutes' next, input last)
+      let l1 = uc_min(lost, cache_write_long)
+      let l5 = uc_min(uc_max(0L, lost - l1), cache_write)
+      m[4] = m[4] + 1L
+      if drop {
+        m[5] = m[5] + 1L
+        if sw {
+          m[8] = m[8] + 1L
+        } else if tl {
+          m[7] = m[7] + 1L
+        } else {
+          m[6] = m[6] + 1L
+        }
+      }
+      m[9] = m[9] + exp
+      m[10] = m[10] + lost
+      m[11] = m[11] + l1
+      m[12] = m[12] + l5
+      m[13] = m[13] + uc_max(0L, lost - l1 - l5)
+    }
+    p_has = true
+    p_at = at
+    p_profile = profile
+    p_runtime = runtime
+    p_model_key = key
+    p_cache_write_long = cache_write_long
+    p_context = ctx
+  })?
   let out : Array[UsageCacheRow] = []
   for k in keys {
     out.push(rows[k])
@@ -188,10 +250,21 @@ pub fn usage_cache_kept_from(now_ms : Int64) -> Int64 {
   uc_quarter_of(now_ms - USAGE_CACHE_KEEP_MS) + 1L
 }
 
-/// `usage-cache.ts` `writeSession`, in the caller's write: a session's quarters let go of and made again from the first
-/// quarter kept on, its note let go of.
-pub fn usage_cache_write_session(t : sql_db::Db, session : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
-  let rows = usage_cache_of_session(t, session, usage_cache_kept_from(now_ms) * USAGE_CACHE_QUARTER_MS)?
+fn uc_data_version(db : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+  match db.first("PRAGMA main.data_version", [])? {
+    Some(r) => Ok(uc_i64(r, "data_version"))
+    None => Ok(0L)
+  }
+}
+
+fn uc_is_dirty(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
+  match db.first("SELECT 1 AS one FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(session)])? {
+    Some(_) => Ok(true)
+    None => Ok(false)
+  }
+}
+
+fn uc_write_precomputed_in(t : sql_db::Db, session : String, rows : Array[UsageCacheRow]) -> Result[Unit, sql_db::SqlError] {
   let s = base_codec::json_str(session)
   let _ = t.run(USAGE_CACHE_SESSION_DROP, [s])?
   for r in rows {
@@ -205,6 +278,13 @@ pub fn usage_cache_write_session(t : sql_db::Db, session : String, now_ms : Int6
   Ok(())
 }
 
+/// `usage-cache.ts` `writeSession`, in the caller's write: a session's quarters let go of and made again from the first
+/// quarter kept on, its note let go of.
+pub fn usage_cache_write_session(t : sql_db::Db, session : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  let rows = usage_cache_of_session(t, session, usage_cache_kept_from(now_ms) * USAGE_CACHE_QUARTER_MS)?
+  uc_write_precomputed_in(t, session, rows)
+}
+
 fn uc_sessions(db : sql_db::Db, most : Int) -> Result[Array[String], sql_db::SqlError] {
   let out : Array[String] = []
   for r in db.all(USAGE_CACHE_DIRTY_READ, [base_codec::json_int64(most.to_int64())])? {
@@ -213,12 +293,7 @@ fn uc_sessions(db : sql_db::Db, most : Int) -> Result[Array[String], sql_db::Sql
   Ok(out)
 }
 
-/// `usage-cache.ts` `usageCacheStep`'s body, in the caller's write: while the fill is under way, up to `limit` usage
-/// rows from before looked at and their main calls' sessions noted; up to min(`limit`, USAGE_CACHE_STEP_SESSIONS) noted
-/// sessions made again; the quarters past USAGE_CACHE_KEEP_MS let go of. `true` once all is looked at and none is left
-/// noted.
-pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Result[Bool, sql_db::SqlError] {
-  let mut filled = true
+fn uc_fill_step_in(t : sql_db::Db, limit : Int) -> Result[Bool, sql_db::SqlError] {
   match t.first("SELECT after_at, after_rowid, until, done FROM usage_cache_fill WHERE id = 1", [])? {
     Some(fill) => if uc_i64(fill, "done") != 1L {
       let (at, after_rowid) = match uc_i64_opt(fill, "after_at") {
@@ -236,13 +311,21 @@ pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Resul
           rows.push(r)
         }
       }
+      let seen : Map[String, Bool] = Map::new()
       for r in rows {
         // (a session made since the fill began was made of all its calls: a long one is made once, not a page at a time)
-        if uc_i64(r, "subagent") == 0L && t.first(USAGE_CACHE_SESSION_MADE, [uc_field(r, "session")])?.is_none() {
-          let _ = t.run("INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (?1)", [uc_field(r, "session")])?
+        if uc_i64(r, "subagent") == 0L {
+          let sess = uc_str(r, "session")
+          if !seen.contains(sess) {
+            seen.set(sess, true)
+            let sf = uc_field(r, "session")
+            if t.first(USAGE_CACHE_SESSION_MADE, [sf])?.is_none() {
+              let _ = t.run("INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (?1)", [sf])?
+            }
+          }
         }
       }
-      filled = rows.length() < limit
+      let filled = rows.length() < limit
       if rows.length() > 0 {
         let last = rows[rows.length() - 1]
         let _ = t.run(
@@ -252,9 +335,20 @@ pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Resul
       } else {
         let _ = t.run("UPDATE usage_cache_fill SET done = 1 WHERE id = 1", [])?
       }
+      Ok(filled)
+    } else {
+      Ok(true)
     }
-    None => ()
+    None => Ok(true)
   }
+}
+
+/// `usage-cache.ts` `usageCacheStep`'s body, in the caller's write: while the fill is under way, up to `limit` usage
+/// rows from before looked at and their main calls' sessions noted; up to min(`limit`, USAGE_CACHE_STEP_SESSIONS) noted
+/// sessions made again; the quarters past USAGE_CACHE_KEEP_MS let go of. `true` once all is looked at and none is left
+/// noted.
+pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Result[Bool, sql_db::SqlError] {
+  let filled = uc_fill_step_in(t, limit)?
   let most = if limit < USAGE_CACHE_STEP_SESSIONS { limit } else { USAGE_CACHE_STEP_SESSIONS }
   let sessions = uc_sessions(t, most)?
   for s in sessions {
@@ -262,6 +356,43 @@ pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Resul
   }
   let _ = t.run(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(usage_cache_kept_from(now_ms) - 1L)])?
   Ok(filled && sessions.length() < most)
+}
+
+/// Recompute and commit one dirty session without holding `BEGIN IMMEDIATE` across its call scan:
+/// 1. Compute `rows` inside a deferred read snapshot (`read_snapshot_err`) and record `PRAGMA main.data_version`.
+/// 2. Acquire `BEGIN IMMEDIATE` and re-check `PRAGMA main.data_version`. When unchanged, commit `rows` directly.
+/// 3. If another connection committed during the read, check whether the session is still dirty and recompute this
+///    single session inside `BEGIN IMMEDIATE` so at most one session ever runs under the write lock without livelock.
+fn uc_step_session(db : sql_db::Db, session : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  let from_ms = usage_cache_kept_from(now_ms) * USAGE_CACHE_QUARTER_MS
+  let snap = db.read_snapshot_err(
+    fn(e : sql_db::SqlError) { e },
+    fn() -> Result[Option[(Int64, Array[UsageCacheRow])], sql_db::SqlError] {
+      if !uc_is_dirty(db, session)? {
+        return Ok(None)
+      }
+      let rows = usage_cache_of_session(db, session, from_ms)?
+      let ver = uc_data_version(db)?
+      Ok(Some((ver, rows)))
+    },
+  )?
+  let (read_ver, rows) = match snap {
+    Some(pair) => pair
+    None => return Ok(())
+  }
+  db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let cur_ver = uc_data_version(t)?
+      if cur_ver == read_ver {
+        return uc_write_precomputed_in(t, session, rows)
+      }
+      if !uc_is_dirty(t, session)? {
+        return Ok(())
+      }
+      usage_cache_write_session(t, session, now_ms)
+    },
+    fn(e : sql_db::SqlError) { e },
+  )
 }
 
 /// `usage-cache.ts` `STEP_OWED`: whether a step has anything to do. None: no step takes the writer's lock for nothing
@@ -273,12 +404,52 @@ pub fn usage_cache_step_owed(db : sql_db::Db, now_ms : Int64) -> Result[Bool, sq
   }
 }
 
-/// One step in a write of its own (none where the statistic is not here or there is nothing to do: done).
+/// One step (none where the statistic is not here or there is nothing to do: done).
+/// Outside an active transaction, each dirty session is computed in a deferred read snapshot and committed in its own
+/// short `BEGIN IMMEDIATE` write so foreground main-thread writes never wait on multi-session scans.
 pub fn usage_cache_step(db : sql_db::Db, now_ms : Int64, limit~ : Int = 256) -> Result[Bool, sql_db::SqlError] {
   if !has_usage_cache(db)? || !usage_cache_step_owed(db, now_ms)? {
     return Ok(true)
   }
-  db.tx_err(fn(t : sql_db::Db) { usage_cache_step_in(t, now_ms, limit) }, fn(e : sql_db::SqlError) { e })
+  if !db.autocommit() {
+    return db.savepoint_err(
+      "usage_cache_step",
+      fn(t : sql_db::Db) { usage_cache_step_in(t, now_ms, limit) },
+      fn(e : sql_db::SqlError) { e },
+    )
+  }
+  let fill_pending = match db.first("SELECT done FROM usage_cache_fill WHERE id = 1", [])? {
+    Some(r) => uc_i64(r, "done") != 1L
+    None => false
+  }
+  let filled = if fill_pending {
+    db.tx_err(fn(t : sql_db::Db) { uc_fill_step_in(t, limit) }, fn(e : sql_db::SqlError) { e })?
+  } else {
+    true
+  }
+  let most = if limit < USAGE_CACHE_STEP_SESSIONS { limit } else { USAGE_CACHE_STEP_SESSIONS }
+  let sessions = uc_sessions(db, most)?
+  for s in sessions {
+    uc_step_session(db, s, now_ms)?
+  }
+  let old_cutoff = usage_cache_kept_from(now_ms) - 1L
+  let has_old = match db.first(
+    "SELECT EXISTS (SELECT 1 FROM usage_cache_15m INDEXED BY usage_cache_15m_quarter WHERE quarter <= ?1) AS any_old",
+    [base_codec::json_int64(old_cutoff)],
+  )? {
+    Some(r) => uc_i64(r, "any_old") != 0L
+    None => false
+  }
+  if has_old {
+    let _ = db.tx_err(
+      fn(t : sql_db::Db) {
+        let _ = t.run(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(old_cutoff)])?
+        Ok(())
+      },
+      fn(e : sql_db::SqlError) { e },
+    )?
+  }
+  Ok(filled && sessions.length() < most)
 }
 
 /// `usage-cache.ts` `dirtyCache`: every noted session made in memory from the quarter `from_quarter` on, and which they

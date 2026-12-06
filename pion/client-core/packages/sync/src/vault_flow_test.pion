@@ -31,8 +31,10 @@ struct VtStation {
   bodies : Array[String]
   mut down : Bool
   mut no_vaults : Bool
+  mut unknown_member : String
   held : Array[() -> Unit]
   mut hold : Bool
+  mut hold_request : Option[String]
   // (a plain item's read answered 2xx with no item; an item's write or copy answered 2xx with no item, or with one
   // missing its ciphertext and signature)
   mut plain_no_item : Bool
@@ -69,8 +71,10 @@ fn VtStation::new() -> VtStation {
     bodies: [],
     down: false,
     no_vaults: false,
+    unknown_member: "",
     held: [],
     hold: false,
+    hold_request: None,
     plain_no_item: false,
     items_no_receipt: false,
     broken_receipt: false,
@@ -123,7 +127,11 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
     i if i >= 0 => p.slice(0, i)
     _ => p
   }
-  match self.routes.get(m + " " + path) {
+  let route = match self.routes.get(m + " " + p) {
+    Some(reply) => Some(reply)
+    None => self.routes.get(m + " " + path)
+  }
+  match route {
     Some((status, text)) => return effect::Exit::Succeeded(HttpReply::{ status: status, headers: [], body: text.to_bytes() })
     None => ()
   }
@@ -232,6 +240,12 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
     ("GET", "/vault/cross-uses") => vt_reply(200, base_codec::json_obj([("uses", base_codec::json_arr([]))]))
     ("POST", "/vault/vaults/latest") => vt_reply(200, base_codec::json_obj([("vaults", base_codec::json_arr([]))]))
     ("PUT", "/vault/vaults") => {
+      if self.unknown_member.length() > 0 && vault_members(body).contains(self.unknown_member) {
+        return vt_reply(400, base_codec::json_obj([
+          ("code", base_codec::json_str("vault_invalid")),
+          ("error", base_codec::json_str("member " + self.unknown_member + " is not in the lock")),
+        ]))
+      }
       let id = vj_text(body, "id")
       let next_ok = match self.vaults.get(id) {
         None => copy || vj_num(body, "seq") == 0L
@@ -297,7 +311,7 @@ fn VtStation::transport(self : VtStation) -> StationTransport {
         }
       }
       let ans = self.answer(m, p, body)
-      if self.hold {
+      if self.hold || self.hold_request == Some(m + " " + p) {
         self.held.push(fn() -> Unit { k(ans) })
       } else {
         k(ans)
@@ -347,16 +361,22 @@ struct VtHost {
   mut hold_delete : Bool
   // (while set, `hold_get` holds the reads of this key alone)
   mut hold_only : Option[String]
+  // (when > 0, reject storage_get / storage_set whose key length exceeds this limit with ENAMETOOLONG)
+  mut max_key_len : Int
 }
 
 fn VtHost::new() -> VtHost {
-  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false, gets: [], fail_get: None, hold_delete: false, hold_only: None }
+  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false, gets: [], fail_get: None, hold_delete: false, hold_only: None, max_key_len: 0 }
 }
 
 fn VtHost::host(self : VtHost) -> VaultHost {
   VaultHost::{
     storage_get: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
       self.gets.push(key)
+      if self.max_key_len > 0 && key.length() > self.max_key_len {
+        k(Err("File name too long (os error 36)"))
+        return
+      }
       match self.fail_get {
         Some(w) => {
           k(Err(w))
@@ -373,6 +393,10 @@ fn VtHost::host(self : VtHost) -> VaultHost {
       }
     },
     storage_set: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+      if self.max_key_len > 0 && key.length() > self.max_key_len {
+        k(Err("File name too long (os error 36)"))
+        return
+      }
       match self.fail_set {
         Some(w) => {
           k(Err(w))

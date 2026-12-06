@@ -3,12 +3,16 @@ import "host_devices"
 import "host_passwords"
 import "sql_db"
 
-fn tell_password_changes(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, events : MemberEvents, passwords : Option[host_passwords::PasswordsService], now : Int64) -> Unit {
+fn tell_password_changes(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, events : MemberEvents, passwords : Option[host_passwords::PasswordsService], card_worker : CardOutcomeWorker, now : Int64) -> Unit {
   match passwords {
     Some(pw) => {
       pw.sweep_expired(now / 1000L)
       let mut pw_woke = false
-      for ev in pw.events.drain() {
+      let queued = pw.events.drain()
+      if queued.length() > 0 {
+        card_worker.wake(now)
+      }
+      for ev in queued {
         let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
         let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
         events.tell(ev.name, data_j, to_j, Some(ev.key))

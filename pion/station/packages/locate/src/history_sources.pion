@@ -62,7 +62,14 @@ pub fn HistoryRuntimeSources::open(
       },
     )
   }
-  let srow = found[0]
+  HistoryRuntimeSources::open_for_row(db, key, found[0])
+}
+
+fn HistoryRuntimeSources::open_for_row(
+  db : sql_db::Db,
+  key : base_codec::Json,
+  srow : Map[String, base_codec::Json],
+) -> Result[HistoryRuntimeSources, sql_db::SqlError] {
   let current_id = text_opt(srow.get("runtime_session_id"))
   let fallback_runtime = match text_opt(srow.get("runtime")) {
     Some(v) => v

@@ -19,7 +19,7 @@ import "view"
 
 ///|
 struct PageWait {
-  shown : signals::Signal[(Int, Int)]
+  mut shown : signals::Signal[(Int, Int)]
   mut due : () -> Unit
 }
 

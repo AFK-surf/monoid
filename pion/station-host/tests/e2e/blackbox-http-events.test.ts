@@ -142,7 +142,8 @@ test("blackbox HTTP: GET /events SSE streams live deltas, isolates viewers & wor
       return { status: r.status, text, json };
     };
 
-    // 1. Open SSE streams for Alice (w1), Bob (w1), Carol (w2) and confirm initial `made` + `id` + `overview` baseline.
+    // 1. Open SSE streams for Alice (w1), Bob (w1), Carol (w2) and confirm initial `made` + cursor `id` baseline.
+    // (Fresh streams without `?since=` intentionally omit `event: overview`; resuming streams emit it.)
     const sseAlice = await openSse(alice.conn, "/events");
     const sseBob = await openSse(bob.conn, "/events");
     const sseCarol = await openSse(carol.conn, "/events");
@@ -151,7 +152,8 @@ test("blackbox HTTP: GET /events SSE streams live deltas, isolates viewers & wor
     for (const [label, s] of [["alice", sseAlice], ["bob", sseBob], ["carol", sseCarol]] as const) {
       const made = await s.waitFor((e) => e.event === "made", `${label} made`);
       assert.deepEqual(JSON.parse(made.data!), { rows: true, marks: true, shared: true });
-      await s.waitFor((e) => e.event === "overview", `${label} initial overview`);
+      const cursor = await s.waitFor((e) => Boolean(e.id) && !e.event, `${label} initial cursor id`);
+      assert.match(cursor.id!, /^[^.]+\.\d+$/, `unexpected initial cursor id for ${label}: ${cursor.id}`);
     }
 
     // 2. Create a session in w1 and classify it -> Alice and Bob both receive workspace-scoped `event: thread`; Carol (w2) does not.
@@ -200,6 +202,7 @@ test("blackbox HTTP: GET /events SSE streams live deltas, isolates viewers & wor
     const sseReplay = await openSse(alice.conn, `/events?since=${encodeURIComponent(aliceEv1.id!)}`);
     streams.push(sseReplay);
     await sseReplay.waitFor((e) => e.event === "thread" && !!e.data && e.data.includes(`"id":${thread3}`), "replay thread3");
+    await sseReplay.waitFor((e) => e.event === "overview", "replay overview on ?since= reconnect");
     assert.ok(sseReplay.events.some((e) => e.event === "thread" && !!e.data && e.data.includes(`"id":${thread2}`)), "replay must include intermediate thread2");
     assert.ok(!sseReplay.events.some((e) => e.event === "missed"), "valid ?since= must not emit missed");
 

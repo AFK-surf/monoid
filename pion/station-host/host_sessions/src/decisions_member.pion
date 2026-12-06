@@ -513,13 +513,22 @@ fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : 
 
 // ---- Undecided chats collection & background review ----
 
-fn dec_policy_ws(w : World, data : String, ws_raw : String) -> Option[String] {
+fn dec_policy_ws_with_home(home : Option[String], ws_raw : String) -> Option[String] {
   if ws_raw == "" { return None }
-  match home_workspace(w, data) { Some(h) if h == ws_raw => None; _ => Some(ws_raw) }
+  match home { Some(h) if h == ws_raw => None; _ => Some(ws_raw) }
+}
+
+fn dec_policy_ws(w : World, data : String, ws_raw : String) -> Option[String] {
+  dec_policy_ws_with_home(home_workspace(w, data), ws_raw)
 }
 
 fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : String, candidates : ImmArray[(String, DecisionConfig)]) -> Result[Array[ReviewTask], String] {
+  dec_gather_undecided_with_home(db, home_workspace(w, data), rule_model, candidates)
+}
+
+fn dec_gather_undecided_with_home(db : sql_db::Db, home_ws : Option[String], rule_model : String, candidates : ImmArray[(String, DecisionConfig)]) -> Result[Array[ReviewTask], String] {
   let tasks : Array[ReviewTask] = []
+  let policy_cache : Map[String, (Int64, DecisionPolicy, Option[(Int64, String, base_codec::Json)])] = Map::new()
   let mut has_cursor = false
   let mut cur_at = 0L
   let mut cur_key = ""
@@ -532,21 +541,33 @@ fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : 
       has_cursor = true
       cur_at = last_at
       cur_key = key
-      let ws = dec_policy_ws(w, data, text_column(r, "ws"))
-      // Last turn must have ended all_done with no undelivered messages.
+      // Last turn must have ended all_done with no undelivered messages or letters.
       let turn = match db.first("SELECT ended_at, declared FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
         Ok(Some(t)) => t
         Ok(None) => continue
         Err(e) => return Err("failed to read turns: " + e.message)
       }
       if text_column(turn, "declared") != "all_done" || sql_db::row_val(turn, "ended_at") is Null { continue }
-      let undel = match db.first("SELECT 1 AS x FROM deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
+      let undel = match db.first("SELECT 1 AS x FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
         Ok(Some(_)) => true
-        Ok(None) => false
+        Ok(None) => match db.first("SELECT 1 AS x FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
+          Ok(Some(_)) => true
+          Ok(None) => false
+          Err(e) => return Err("failed to read letter_deliveries: " + e.message)
+        }
         Err(e) => return Err("failed to read deliveries: " + e.message)
       }
       if undel { continue }
-      let (policy_at, pol, _) = dec_read_policy_row(w, db, data, ws)
+      let ws = dec_policy_ws_with_home(home_ws, text_column(r, "ws"))
+      let ws_key = match ws { Some(s) => s; None => "" }
+      let (policy_at, pol, _) = match policy_cache.get(ws_key) {
+        Some(cached) => cached
+        None => {
+          let row = dec_read_policy_for_key(db, ws)
+          policy_cache.set(ws_key, row)
+          row
+        }
+      }
       let threads = match db.all("SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY thread DESC LIMIT 16", [base_codec::json_str(key)]) {
         Ok(ts) => ts
         Err(e) => return Err("failed to read thread_sessions: " + e.message)

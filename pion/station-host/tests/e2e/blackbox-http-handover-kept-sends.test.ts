@@ -15,7 +15,7 @@ import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHa
 setupRetireHarness();
 
 function messageRows(dataDir: string, threadId: number): number {
-  const db = new DatabaseSync(join(dataDir, "stillfail.db"));
+  const db = new DatabaseSync(join(dataDir, "stillfail.db"), { timeout: 5000 });
   try {
     return (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person'").get(threadId) as { n: number }).n;
   } finally {

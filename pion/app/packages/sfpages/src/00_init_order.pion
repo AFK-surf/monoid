@@ -6239,6 +6239,10 @@ let screen_fix_by_screen : signals::Ref[Bool] = mbt_compat::ref_new(false)
 // origin: screen_fixture.mbt:71:1:57:96
 let screen_fix_heard : signals::Ref[Option[(mbt_compat::MbtJson, Option[Bytes]) -> Unit]] = mbt_compat::ref_new(Option::None)
 
+///|
+/// A frame of its own for the fixture's screen (screen_fix_frame_given): its JPEG and size, None the bundled one's.
+let screen_fix_given : signals::Ref[Option[(Bytes, Int, Int)]] = mbt_compat::ref_new(Option::None)
+
 // origin: screen_fixture.mbt:87:1:32:40
 let screen_fix_at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }
 
@@ -6337,6 +6341,13 @@ let screen_again_near : Double = screen_slop * 5.5
 
 // origin: screen_stage.mbt:22:1:31:31
 let screen_hold_ms : Double = 400.0
+
+///|
+/// How long an arrow of the keys row is held before it goes on by itself (a keyboard's delay), then how often.
+let screen_arrow_repeat_after : Double = 380.0
+
+///|
+let screen_arrow_repeat_every : Double = 55.0
 
 // origin: screen_stage.mbt:25:1:37:37
 let screen_double_tap_ms : Double = 340.0
@@ -6466,6 +6477,67 @@ let keys_row_box : ui::Style = ui::css("row gap=S1 align=ACenter")
 
 // origin: screen_styles.mbt:218:1:36:36
 let keys_capsule_box : ui::Style = ui::css("p=S1 radius=Full")
+
+///|
+/// How far up from the stage's foot the keys row floating over it reaches: its place's S2 under it, its own S1 round
+/// its keys (S9 high).
+let keys_over_clear : Double = 52.0
+
+///|
+/// The screen's map (screen_minimap.pion): shown while less than this much of the picture is in sight either way; its
+/// picture the frame's shape within minimap_most_w × minimap_most_h, minimap_pad in from its glass (S2), whose corners
+/// are minimap_radius round, the picture's concentric in them (minimap_radius - minimap_pad); the part in sight lit
+/// with an edge minimap_lit_edge wide; the pointer a dot.
+let minimap_whole : Double = 0.98
+
+///|
+let minimap_most_w : Double = 96.0
+
+///|
+let minimap_most_h : Double = 72.0
+
+///|
+let minimap_pad : Double = 8.0
+
+///|
+let minimap_radius : Double = 14.0
+
+///|
+let minimap_pic_radius : Double = 6.0
+
+///|
+/// A moment past any glide's or fling's end: where the zoom comes to rest (Zoom::rect_at at it), what the map shows.
+let minimap_at_rest : Double = 1.0e15
+
+///|
+/// How far in from the map's picture's edges the part in sight is drawn (its corners concentric within the picture's).
+let minimap_inset : Double = 2.0
+
+///|
+/// The map's own, made as it shows (minimap_reaches: which of them told the stage last).
+let minimap_made : signals::Ref[Int] = mbt_compat::ref_new(0)
+
+///|
+/// The map in the stage's foot corner (sideways): S2 in from it, at the end of its foot.
+let minimap_corner : ui::Style = ui::css("w=Full h=Full p=S2 align=AEnd justify=JEnd")
+
+///|
+let minimap_lit_edge : Double = 1.5
+
+///|
+let minimap_dot_size : Double = 6.0
+
+///|
+let minimap_box : ui::Style = ui::css("p=S2")
+
+///|
+let minimap_pic : ui::Style = ui::css("clip=true")
+
+///|
+let minimap_end : ui::Style = ui::css("row w=Full justify=JEnd")
+
+///|
+let minimap_end_lifted : ui::Style = ui::css("row w=Full justify=JEnd pb=S2")
 
 // origin: screen_styles.mbt:239:1:33:33
 let take_over_dot : ui::Style = ui::css("w=S2 h=S2 radius=Full bg=Warn")

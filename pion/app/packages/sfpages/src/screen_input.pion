@@ -493,9 +493,20 @@ fn ScreenUi::shown_at(self : ScreenUi, at : Double) -> SRect {
 /// The part of the frame in sight at `at` while it is zoomed in (0..1 of it each way); None while it is not (all of it
 /// is).
 fn ScreenUi::in_sight_at(self : ScreenUi, at : Double) -> Option[Part] {
+  if !self.zoom.zoomed_at(at) {
+    return Option::None
+  }
+  self.part_in_sight_at(at, 0.0)
+}
+
+///|
+/// The part of the frame in sight on the stage at `at` (0..1 of it each way), zoomed in or not, clear of what floats
+/// over the stage's foot `foot` high (the keys row: the screen's map's); None before its size is known or while none of
+/// it is in sight. Read of nothing followed.
+fn ScreenUi::part_in_sight_at(self : ScreenUi, at : Double, foot : Double) -> Option[Part] {
   let s = self.shown_at(at)
-  let (bw, bh) = (self.box_w.untracked(), self.box_h.untracked())
-  if !self.zoom.zoomed_at(at) || s.w <= 0.0 || s.h <= 0.0 || bw <= 0.0 || bh <= 0.0 {
+  let (bw, bh) = (self.box_w.untracked(), self.box_h.untracked() - foot)
+  if s.w <= 0.0 || s.h <= 0.0 || bw <= 0.0 || bh <= 0.0 {
     return Option::None
   }
   let x0 = sf::dmax(0.0, -s.x / s.w)

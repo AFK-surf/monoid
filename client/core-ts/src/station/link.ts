@@ -276,6 +276,12 @@ export class Link {
   archiveReading = false;
   /// Why its read stopped short, until it is read again.
   archiveFailed: string | null = null;
+  /// Monotonic generation of the active archive pagination sweep; bumped on hide/cancel/restart.
+  archiveSweep = 0;
+  /// Currently queued or running scheduler key for archive pagination (`<addr> archived…`), to cancel when hidden.
+  archiveTask: string | null = null;
+  /// Oldest `archived.at` timestamp (ms) already covered by a bounded archive sweep (e.g. `fleet`'s 8-day window).
+  archivedFloor: number | null = null;
   /// When the station said it has no POST /changed/<list> (one from before): its lists are read whole a while.
   changesRefused: number | null = null;
   /// Independent no-route flag for POST /changed/shared (only set on 404 "no route ").

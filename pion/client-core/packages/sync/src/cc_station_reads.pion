@@ -388,6 +388,7 @@ fn ClientCore::station_stream_opened(
   self.job_logs_opened(st)
   // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
   self.transcript_stream_opened(st)
+  self.retry_open_chats_on_stream_open(st)
   // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`;
   // skipped when resumed with `stillfail-resumed: 1`)
   if resumed {

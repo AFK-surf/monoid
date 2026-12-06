@@ -1,0 +1,173 @@
+/// A helper's curtain as Curtain.swift keeps it: up or not, its owner; a set to take away another owner's left as it
+/// is. `lost`: an answer to a set never comes; `between`: run as a set is asked, before the helper does it.
+struct TestHelperCurtain {
+  mut on : Bool
+  mut owner : Int
+  asked : Array[String]
+  mut lost : Bool
+  mut between : Option[() -> Unit]
+  /// A set refused (another's taking away under way: `.locking`), its answer an error.
+  mut refusing : Bool
+}
+
+fn test_curtain(helper : TestHelperCurtain, holder : AtomicInt, serial : AtomicInt) -> ScreenCurtain {
+  ScreenCurtain::{holder,serial,mine:0,ask:fn(want : Option[Bool], lock : Bool, owner : Int) -> Option[(Bool,String)] {
+    let said = fn() -> Option[(Bool,String)] { Some((helper.on,if helper.owner == 0 { "" } else { screen_curtain_owner(helper.owner) })) }
+    match want {
+      Some(v) => {
+        if let Some(f) = helper.between {
+          helper.between = None
+          f()
+        }
+        if helper.refusing { return None }
+        helper.asked.push(v.to_string()+(if lock { " locked" } else { "" }))
+        if v {
+          helper.on = true
+          helper.owner = owner
+        } else if owner == 0 || owner == helper.owner {
+          helper.on = false
+          helper.owner = 0
+        }
+        if helper.lost { None } else { said() }
+      }
+      None => said()
+    }
+  }}
+}
+
+fn test_helper() -> TestHelperCurtain { TestHelperCurtain::{on:false,owner:0,asked:[],lost:false,between:None,refusing:false} }
+
+test "parity(screen-curtain): {t: curtain, on} is read as Node's parseCurtain reads it" {
+  debug_assert(screen_curtain_request("{\"t\":\"curtain\",\"on\":true}") == Some(true), "on")
+  debug_assert(screen_curtain_request("{\"t\":\"curtain\",\"on\":false}") == Some(false), "off")
+  debug_assert(screen_curtain_request("{\"t\":\"curtain\",\"on\":1}") is None, "not a bool")
+  debug_assert(screen_curtain_request("{\"t\":\"curtain\"}") is None, "none")
+  debug_assert(screen_curtain_request("{\"t\":\"volume\",\"on\":true}") is None, "another")
+  debug_assert(screen_curtain_request("not json") is None, "not json")
+  debug_assert(screen_curtain_state(Some(false),reason="escape").contains("\"reason\":\"escape\""), "reason said")
+  debug_assert(screen_curtain_state(None).contains("\"curtain\":null"), "null")
+}
+
+test "parity(screen-curtain): the driver's own off is not locked; a view's end or watching locks, once" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let h = test_helper()
+  let c = test_curtain(h,holder,serial)
+  debug_assert(c.set(true) == screen_curtain_state(Some(true)), "up and told")
+  debug_assert(holder.load() == c.mine && c.mine != 0 && h.owner == c.mine, "held, the helper's owner")
+  debug_assert(c.set(false) == screen_curtain_state(Some(false)), "down and told")
+  debug_assert(holder.load() == 0, "let go")
+  let _ = c.set(true)
+  c.down()
+  c.down()
+  debug_assert(h.asked == ["true", "false", "true", "false locked"], "the end's locked, once")
+}
+
+test "parity(screen-curtain): A up, B takes over and puts it up, A's end takes nothing of B's" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let h = test_helper()
+  let a = test_curtain(h,holder,serial)
+  let b = test_curtain(h,holder,serial)
+  let _ = a.set(true)
+  let _ = b.set(true)
+  a.down()
+  debug_assert(h.asked == ["true", "true"], "nothing asked for A")
+  debug_assert(holder.load() == b.mine && h.on, "still B's")
+  b.down()
+  debug_assert(h.asked == ["true", "true", "false locked"] && !h.on, "B's end takes it away")
+}
+
+test "parity(screen-curtain): B puts it up while A's taking away is on its way: the helper leaves B's" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let h = test_helper()
+  let a = test_curtain(h,holder,serial)
+  let b = test_curtain(h,holder,serial)
+  let _ = a.set(true)
+  // A has checked it holds it and asks; B's set reaches the helper first.
+  h.between = Some(fn() { let _ = b.set(true) })
+  a.down()
+  debug_assert(h.on && h.owner == b.mine, "B's left up by the helper")
+  debug_assert(holder.load() == b.mine && a.mine == 0, "B holds it, A not")
+  debug_assert(h.asked == ["true", "true", "false locked"], "A asked, by its own name")
+}
+
+test "parity(screen-curtain): an answer lost: read back on a set, held on to on a taking away" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let h = test_helper()
+  h.lost = true
+  let c = test_curtain(h,holder,serial)
+  debug_assert(c.set(true) == screen_curtain_state(Some(true)), "read back up")
+  debug_assert(c.mine != 0 && holder.load() == c.mine, "held though its answer was lost")
+  // The helper did it, its answer lost: held on to (asked again at the end).
+  h.on = true
+  c.down()
+  debug_assert(c.mine != 0 && holder.load() == c.mine, "kept where it did not answer")
+  h.lost = false
+  h.on = true
+  h.owner = c.mine
+  c.down()
+  debug_assert(c.mine == 0 && holder.load() == 0 && !h.on, "let go once it says")
+  // Gone by itself: nothing asked after.
+  let d = test_curtain(h,holder,serial)
+  let _ = d.set(true)
+  holder.store(0)
+  d.gone()
+  d.down()
+  debug_assert(h.asked.length() == 4, "nothing asked after it went by itself")
+}
+
+test "parity(screen-curtain): a curtain held here the helper no longer has is gone, its driver only watching" {
+  let views = ScreenViews::new()
+  let member = ScreenReader::{name:"member",device:"phone",client:"",app:"",self_id:""}
+  let v = views.join("desktop",member,true,false,0L)
+  debug_assert(!views.curtain_reconciled(Some(false)), "none held: nothing")
+  views.curtain_holder.store(3)
+  debug_assert(!views.curtain_reconciled(Some(true)), "still up: nothing")
+  debug_assert(!views.curtain_reconciled(None), "not said: nothing")
+  debug_assert(views.curtain_reconciled(Some(false)), "gone")
+  debug_assert(views.curtain_holder.load() == 0 && v.control.load() == 0, "let go, only watching")
+  debug_assert(views.curtain_told().0 == 1, "told")
+}
+
+test "parity(screen-curtain): A up; B, which never put it up, asks it gone: A's stays up, nothing asked" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let h = test_helper()
+  let a = test_curtain(h,holder,serial)
+  let b = test_curtain(h,holder,serial)
+  let _ = a.set(true)
+  debug_assert(b.set(false) == screen_curtain_state(Some(true)), "told it is up")
+  debug_assert(h.on && h.owner == a.mine && h.asked == ["true"], "A's up, nothing asked")
+}
+
+test "parity(screen-curtain): kept up where the screen did not lock: still held" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let h = test_helper()
+  let c = test_curtain(h,holder,serial)
+  let _ = c.set(true)
+  // (the helper keeps it: it answers up, still this view's)
+  h.between = Some(fn() { h.owner = -1 })
+  c.down()
+  debug_assert(c.mine != 0 && holder.load() == c.mine, "held on to")
+}
+
+test "parity(screen-curtain): B asks it up while A's is going once the screen locks: refused, B holds nothing, is told nothing up" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let h = test_helper()
+  let a = test_curtain(h,holder,serial)
+  let b = test_curtain(h,holder,serial)
+  let _ = a.set(true)
+  // (A's going: still on the displays, still A's, every set refused meanwhile)
+  h.refusing = true
+  debug_assert(b.set(true) == "", "nothing told")
+  debug_assert(b.mine == 0 && holder.load() == a.mine, "B holds nothing")
+  // An answer lost of B's own ask, read back as B's: B's.
+  h.refusing = false
+  h.lost = true
+  debug_assert(b.set(true) == screen_curtain_state(Some(true)) && b.mine != 0 && holder.load() == b.mine, "B's own, read back")
+}

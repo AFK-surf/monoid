@@ -592,13 +592,17 @@
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
           "test": "a page's head as station/test/link-preview.test.ts reads it"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-link-preview.test.ts",
+          "test": "blackbox HTTP: GET /link-preview validates URLs and blocks loopback, private, and IPv4-mapped IPv6 SSRF before dialing"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
         "192 KiB JPEG thumbnail recompression and video-site oEmbed preview extraction"
       ],
-      "notes": "SSRF public-IP checks, HTML/OG head parsing, encoding refusal, redirect checking, and link classification covered; 192 KiB JPEG compression and video oEmbed remain partial."
+      "notes": "SSRF public-IP checks (both unit and live GET /link-preview zero-dial sentinel in blackbox-http-link-preview.test.ts), HTML/OG head parsing, encoding refusal, redirect checking, and link classification covered; 192 KiB JPEG compression and video oEmbed remain partial."
     },
     {
       "ts_file": "station/test/links.test.ts",

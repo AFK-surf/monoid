@@ -120,16 +120,24 @@ class Sum {
   /// Calls of a model with no price: not in `cost`.
   unpriced = 0;
 
-  add(row: J): void {
-    const n = (k: string) => (typeof get(row, k) === "number" ? row[k] : 0);
-    const calls = n("calls");
-    if (typeof get(row, "cost") === "number") this.cost += row.cost;
+  addValues(cost: number | null, calls: number, input: number, cacheRead: number, cacheWrite: number, output: number): void {
+    if (cost !== null) this.cost += cost;
     else this.unpriced += calls;
     this.calls += calls;
-    this.input += n("input");
-    this.cacheRead += n("cacheRead");
-    this.cacheWrite += n("cacheWrite");
-    this.output += n("output");
+    this.input += input;
+    this.cacheRead += cacheRead;
+    this.cacheWrite += cacheWrite;
+    this.output += output;
+  }
+
+  add(row: J): void {
+    const cost = typeof get(row, "cost") === "number" ? (row.cost as number) : null;
+    const calls = typeof get(row, "calls") === "number" ? (row.calls as number) : 0;
+    const input = typeof get(row, "input") === "number" ? (row.input as number) : 0;
+    const cacheRead = typeof get(row, "cacheRead") === "number" ? (row.cacheRead as number) : 0;
+    const cacheWrite = typeof get(row, "cacheWrite") === "number" ? (row.cacheWrite as number) : 0;
+    const output = typeof get(row, "output") === "number" ? (row.output as number) : 0;
+    this.addValues(cost, calls, input, cacheRead, cacheWrite, output);
   }
 
   costText(): string {
@@ -333,8 +341,11 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     return best === null ? null : best[0];
   };
   const bump = (m: Map<string, Map<string, number>>, key: string, name: string, by: number) => {
-    const at = m.get(key) ?? new Map<string, number>();
-    m.set(key, at);
+    let at = m.get(key);
+    if (at === undefined) {
+      at = new Map<string, number>();
+      m.set(key, at);
+    }
     at.set(name, (at.get(name) ?? 0) + by);
   };
   // each day's sum and its cost by each list's keys
@@ -345,14 +356,6 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   // Each account's tokens by model (its key: its name, its tokens), for the one it used most.
   const profileModels = new Map<string, Map<string, [string, number]>>();
   const models = new Map<string, Item>();
-  const entry = (map: Map<string, Item>, key: string, make: () => Item) => {
-    let item = map.get(key);
-    if (!item) {
-      item = make();
-      map.set(key, item);
-    }
-    return item;
-  };
   // Who each person is, of all the stations' word together (personRef): a station that has not heard a Slack person's
   // email yet takes it of one that has, so their calls are one person's on every station.
   const heard = new Map<string, J>();
@@ -383,6 +386,19 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   // stations, or signed in on several, one item with a member a station): what it spent counted as one account.
   const accountOf = new Map<string, J>();
   for (const a of accounts) for (const m of arr(get(a, "members"))) accountOf.set(`${get(m, "station")}/${get(m, "profileId")}`, a);
+  // Memoize per-model key/name and hoisted i18n labels across all rows (tens of thousands of rows share ~20 models and ~10 people).
+  const modelCache = new Map<string, { key: string; name: string }>();
+  const modelInfo = (m: string): { key: string; name: string } => {
+    let hit = modelCache.get(m);
+    if (hit === undefined) {
+      hit = { key: model.key(m), name: m === "" ? "" : model.name(m) };
+      modelCache.set(m, hit);
+    }
+    return hit;
+  };
+  const cmftManagedOwn: [string, string, string] = [CMFT_MANAGED, t("core-views.usage.cmft_managed"), t("core-views.usage.cmft_managed_sub")];
+  const automatedOwn: [string, string, string] = [AUTOMATED, t("core-views.usage.automated"), t("core-views.usage.automated_sub")];
+  const unknownPersonName = t("core-views.usage.unknown_person");
   // the stations each account spent on, by their names, in the order met
   const accountPlaces = new Map<string, string[]>();
   // the chats no station names any more, counted in DELETED_CHATS
@@ -420,102 +436,166 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     const threads = get(value, "threads") ?? null;
     const stationPeople = get(value, "people") ?? null;
     const stationProfiles = get(value, "profiles") ?? null;
+    // Per-station memo for `personOf` + `present.person` so repeated rows for the same person do O(1) lookup instead of scanning `members`.
+    const resolvedPeople = new Map<string | null, { knownPerson: J; person: J; personKey: string; name: string }>();
+    const resolvePerson = (reference: string | null) => {
+      let hit = resolvedPeople.get(reference);
+      if (hit !== undefined) return hit;
+      const knownPerson = personOf(stationPeople, reference);
+      const person = present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: unknownPersonName, email: null }, me, members);
+      const personKey = (typeof person.email === "string" && person.email !== "" ? person.email : reference !== null ? personRef(reference) : typeof person.id === "string" ? person.id : "").toLowerCase();
+      const name = typeof person.shown?.display === "string" ? person.shown.display : "";
+      hit = { knownPerson, person, personKey, name };
+      resolvedPeople.set(reference, hit);
+      return hit;
+    };
     const detailSince = get(value, "detailSince");
     const firstDetailDay = typeof detailSince === "number" && Number.isFinite(detailSince) ? localDay(detailSince, offset) : null;
     if (firstDetailDay !== null && firstDetailDay > first) {
       const [month, day] = dayLabel(firstDetailDay).split("/");
       notes.push(t("core-views.usage.note.partial", { name: s.name, month, day }));
     }
+    const text = (r: J, k: string): string | null => (typeof get(r, k) === "string" ? r[k] : null);
+    const stationProfilePlacesSeen = new Set<string>();
     for (const row of arr(get(value, "rows"))) {
       const day = typeof get(row, "day") === "string" ? row.day : "";
       if (firstDetailDay !== null && day < firstDetailDay) continue;
       const at = byDay.get(day);
       if (!at && !before.has(day)) continue;
-      const text = (k: string): string | null => (typeof get(row, k) === "string" ? row[k] : null);
-      const reference = text("person");
-      const session = text("session") ?? "";
+      const reference = text(row, "person");
+      const session = text(row, "session") ?? "";
       // (Comma for Teams' managed chats: of no person here, and their chats none the station names)
       const managed = session.startsWith(CMFT_SESSION);
       const automated = reference === AUTOMATED;
-      const knownPerson = automated ? undefined : personOf(stationPeople, reference);
-      // (its own row: the managed chats' where a person of theirs is not known, else the turns no person started)
-      const own: [string, string, string] | null =
-        managed && (automated || knownPerson === undefined) ? [CMFT_MANAGED, t("core-views.usage.cmft_managed"), t("core-views.usage.cmft_managed_sub")]
-        : automated ? [AUTOMATED, t("core-views.usage.automated"), t("core-views.usage.automated_sub")]
-        : null;
-      const person = own !== null ? null : present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: t("core-views.usage.unknown_person"), email: null }, me, members);
-      // (by their email, else as every station says them: personRef)
-      const personKey = own !== null ? own[0] : (typeof person.email === "string" && person.email !== "" ? person.email : reference !== null ? personRef(reference) : typeof person.id === "string" ? person.id : "").toLowerCase();
-      const name = own !== null ? own[1] : typeof person.shown?.display === "string" ? person.shown.display : "";
+      let own: [string, string, string] | null = null;
+      let knownPerson: J = undefined;
+      let person: J = null;
+      let personKey: string;
+      let name: string;
+      if (automated) {
+        own = managed ? cmftManagedOwn : automatedOwn;
+        personKey = own[0];
+        name = own[1];
+      } else {
+        const resolved = resolvePerson(reference);
+        knownPerson = resolved.knownPerson;
+        if (managed && knownPerson === undefined) {
+          own = cmftManagedOwn;
+          personKey = own[0];
+          name = own[1];
+        } else {
+          person = resolved.person;
+          personKey = resolved.personKey;
+          name = resolved.name;
+        }
+      }
       const thread = typeof get(row, "thread") === "number" && Number.isInteger(row.thread) && row.thread >= 0 ? (row.thread as number) : null;
       const known = thread !== null ? get(threads, String(thread)) : undefined;
       const ownChatKey = `${s.address}/${thread !== null ? thread : session}`;
       // (a chat its station names no more: counted with every other such, DELETED_CHATS; a managed one with the
       // managed chats, CMFT_MANAGED)
       const chatKey = typeof get(known, "title") === "string" ? ownChatKey : managed ? CMFT_MANAGED : DELETED_CHATS;
-      const profile = text("profile") ?? "";
+      const profile = text(row, "profile") ?? "";
       const account = accountOf.get(`${s.address}/${profile}`);
       // (an account of several stations' one: its key on the accounts' page)
       const profileKey = account !== undefined && typeof get(account, "key") === "string" && account.key !== "" ? (account.key as string) : `${s.address}/${profile}`;
-      const m = text("model") ?? "";
-      const keys: Record<string, string> = { people: personKey, chats: chatKey, profiles: profileKey, models: model.key(m) };
-      if (only !== null && keys[only.list] !== only.key) continue;
+      const m = text(row, "model") ?? "";
+      const mi = modelInfo(m);
+      if (only !== null) {
+        const matched = only.list === "people" ? personKey : only.list === "profiles" ? profileKey : mi.key;
+        if (matched !== only.key) continue;
+      }
+      const rowCost: number | null = typeof get(row, "cost") === "number" ? (row.cost as number) : null;
+      const rowCalls = typeof get(row, "calls") === "number" ? (row.calls as number) : 0;
+      const rowInput = typeof get(row, "input") === "number" ? (row.input as number) : 0;
+      const rowCacheRead = typeof get(row, "cacheRead") === "number" ? (row.cacheRead as number) : 0;
+      const rowCacheWrite = typeof get(row, "cacheWrite") === "number" ? (row.cacheWrite as number) : 0;
+      const rowOutput = typeof get(row, "output") === "number" ? (row.output as number) : 0;
       if (!at) {
-        earlier.add(row);
+        earlier.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
         continue;
       }
       const [daySum, dayParts] = at;
-      daySum.add(row);
-      const cost = typeof get(row, "cost") === "number" ? row.cost : 0;
-      for (const list of SPLITS) dayParts[list].set(keys[list], (dayParts[list].get(keys[list]) ?? 0) + cost);
+      daySum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
+      const cost = rowCost ?? 0;
+      dayParts.people.set(personKey, (dayParts.people.get(personKey) ?? 0) + cost);
+      dayParts.chats.set(chatKey, (dayParts.chats.get(chatKey) ?? 0) + cost);
+      dayParts.profiles.set(profileKey, (dayParts.profiles.get(profileKey) ?? 0) + cost);
+      dayParts.models.set(mi.key, (dayParts.models.get(mi.key) ?? 0) + cost);
       // (a day picked: the days' bars all of them, the rest of it alone)
       if (dayOnly !== null && day !== dayOnly) continue;
-      total.add(row);
+      total.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
       // (by cost, else by calls where none was priced)
-      const weight = cost > 0 ? cost : (typeof get(row, "calls") === "number" ? row.calls : 0) * 1e-9;
+      const weight = cost > 0 ? cost : rowCalls * 1e-9;
       bump(chatWho, chatKey, name, weight);
       if (own === null) bump(chatPeople, chatKey, personKey, weight);
-      if (m !== "") bump(chatModel, chatKey, model.name(m), weight);
-      entry(people, personKey, () => ({ key: personKey, title: name, sub: own !== null ? own[2] : null, extra: { person: knownPerson !== undefined ? person : null }, sum: new Sum() })).sum.add(row);
+      if (m !== "") bump(chatModel, chatKey, mi.name, weight);
+      let personItem = people.get(personKey);
+      if (personItem === undefined) {
+        personItem = { key: personKey, title: name, sub: own !== null ? own[2] : null, extra: { person: knownPerson !== undefined ? person : null }, sum: new Sum() };
+        people.set(personKey, personItem);
+      }
+      personItem.sum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
 
       if (chatKey === DELETED_CHATS) deletedChats.add(ownChatKey);
-      entry(chats, chatKey, () => {
-        if (chatKey === DELETED_CHATS) return { key: chatKey, title: t("core-views.usage.deleted_chat"), sub: null, extra: { chat: null, deleted: true }, sum: new Sum() };
-        if (chatKey === CMFT_MANAGED) return { key: chatKey, title: t("core-views.usage.cmft_managed"), sub: null, extra: { chat: null }, sum: new Sum() };
-        // ("" where its station leaves its name to the client: a chat with no name)
-        const title = known.title || t("core-views.new_chat");
-        const archived = get(known, "archived") === true;
-        const sub = [place, managed ? "Comma for Teams" : surfaceName(get(known, "surface")), archived ? t("core-views.usage.archived") : null].filter((x) => x !== null);
-        // (opened by its agent's session, as the app's chats are: its home, else the one that spent)
-        const home = typeof get(known, "home") === "string" && known.home !== "" ? (known.home as string) : session;
-        const page: J = known !== undefined && home !== "" ? { station: s.address, session: home } : null;
-        return { key: chatKey, title, sub: sub.length > 0 ? sub.join(" · ") : null, extra: { chat: page }, sum: new Sum() };
-      }).sum.add(row);
+      let chatItem = chats.get(chatKey);
+      if (chatItem === undefined) {
+        if (chatKey === DELETED_CHATS) chatItem = { key: chatKey, title: t("core-views.usage.deleted_chat"), sub: null, extra: { chat: null, deleted: true }, sum: new Sum() };
+        else if (chatKey === CMFT_MANAGED) chatItem = { key: chatKey, title: t("core-views.usage.cmft_managed"), sub: null, extra: { chat: null }, sum: new Sum() };
+        else {
+          // ("" where its station leaves its name to the client: a chat with no name)
+          const title = known.title || t("core-views.new_chat");
+          const archived = get(known, "archived") === true;
+          const sub = [place, managed ? "Comma for Teams" : surfaceName(get(known, "surface")), archived ? t("core-views.usage.archived") : null].filter((x) => x !== null);
+          // (opened by its agent's session, as the app's chats are: its home, else the one that spent)
+          const home = typeof get(known, "home") === "string" && known.home !== "" ? (known.home as string) : session;
+          const page: J = known !== undefined && home !== "" ? { station: s.address, session: home } : null;
+          chatItem = { key: chatKey, title, sub: sub.length > 0 ? sub.join(" · ") : null, extra: { chat: page }, sum: new Sum() };
+        }
+        chats.set(chatKey, chatItem);
+      }
+      chatItem.sum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
 
-      entry(profiles, profileKey, () => {
+      let profileItem = profiles.get(profileKey);
+      if (profileItem === undefined) {
         const pname = get(get(stationProfiles, profile), "name");
         const atitle = get(account, "title");
         const title = typeof atitle === "string" && atitle !== "" ? atitle
           : typeof pname === "string" && pname !== "" ? pname
           : profile === "" ? t("core-views.usage.unknown_account") : t("core-views.usage.deleted_account", { profile });
         const plan = get(get(account, "profile"), "planText");
-        return { key: profileKey, title, sub: place, plan: typeof plan === "string" ? plan : undefined, extra: {}, sum: new Sum() };
-      }).sum.add(row);
-      const placesOf = accountPlaces.get(profileKey) ?? [];
-      if (!placesOf.includes(s.name)) placesOf.push(s.name);
-      accountPlaces.set(profileKey, placesOf);
-      if (m !== "") {
-        const used = profileModels.get(profileKey) ?? new Map<string, [string, number]>();
-        profileModels.set(profileKey, used);
-        const one = new Sum();
-        one.add(row);
-        const was = used.get(model.key(m));
-        used.set(model.key(m), [model.name(m), (was?.[1] ?? 0) + one.tokens()]);
+        profileItem = { key: profileKey, title, sub: place, plan: typeof plan === "string" ? plan : undefined, extra: {}, sum: new Sum() };
+        profiles.set(profileKey, profileItem);
       }
-      entry(models, model.key(m), () => {
-        const priced = get(row, "cost") !== undefined && row.cost !== null;
-        return { key: model.key(m), title: m === "" ? t("core-views.usage.unknown_which_model") : model.name(m), sub: priced ? null : t("core-views.usage.no_price"), extra: {}, sum: new Sum() };
-      }).sum.add(row);
+      profileItem.sum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
+      if (!stationProfilePlacesSeen.has(profileKey)) {
+        stationProfilePlacesSeen.add(profileKey);
+        let placesOf = accountPlaces.get(profileKey);
+        if (placesOf === undefined) {
+          placesOf = [s.name];
+          accountPlaces.set(profileKey, placesOf);
+        } else if (!placesOf.includes(s.name)) {
+          placesOf.push(s.name);
+        }
+      }
+      if (m !== "") {
+        let used = profileModels.get(profileKey);
+        if (used === undefined) {
+          used = new Map<string, [string, number]>();
+          profileModels.set(profileKey, used);
+        }
+        const rowTokens = rowInput + rowCacheRead + rowCacheWrite + rowOutput;
+        const was = used.get(mi.key);
+        if (was === undefined) used.set(mi.key, [mi.name, rowTokens]);
+        else was[1] += rowTokens;
+      }
+      let modelItem = models.get(mi.key);
+      if (modelItem === undefined) {
+        const priced = rowCost !== null;
+        modelItem = { key: mi.key, title: m === "" ? t("core-views.usage.unknown_which_model") : mi.name, sub: priced ? null : t("core-views.usage.no_price"), extra: {}, sum: new Sum() };
+        models.set(mi.key, modelItem);
+      }
+      modelItem.sum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
     }
   }
 

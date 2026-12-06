@@ -1,0 +1,226 @@
+///| Parity tests for station/test/rules-fork.test.ts and station/test/rules-lock.test.ts.
+/// Uses `lock_must` (never `debug_assert`) so `--release` test builds enforce every assertion.
+
+test "rules-fork parity: person_fold keeps sign_key/sign_keys, invalid sign_key is none, state4 names app by sign_key, signer resolves current only" {
+  let c = mock_crypto()
+  let log1 = "ed25519:" + hex_of("1", 64)
+  let log2 = "ed25519:" + hex_of("2", 64)
+  let log3 = "ed25519:" + hex_of("3", 64)
+  let s1 = "ed25519:" + hex_of("a", 64)
+  let s2a = "ed25519:" + hex_of("b", 64)
+  let s2b = "ed25519:" + hex_of("c", 64)
+  let id1 = hex_of("4", 64)
+  let id2 = hex_of("5", 64)
+  let id3 = hex_of("6", 64)
+
+  let e0 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":0,\"prev\":null,\"at\":1790000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"alice\",\"device\":{\"key\":\"" + log1 + "\",\"id\":\"" + id1 + "\",\"label\":\"app\",\"sign_key\":\"" + s1 + "\"}},\"sig\":{\"key\":\"" + log1 + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let h0 = match entry_hash(e0, c) { Ok(h) => h; Err(_) => "" }
+  let e1 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":1,\"prev\":\"" + h0 + "\",\"at\":1790000000,\"kind\":\"device\",\"body\":{\"key\":\"" + log2 + "\",\"id\":\"" + id2 + "\",\"label\":\"phone\",\"sign_key\":\"" + s2a + "\"},\"sig\":{\"key\":\"" + log1 + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let h1 = match entry_hash(e1, c) { Ok(h) => h; Err(_) => "" }
+  let e2 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":2,\"prev\":\"" + h1 + "\",\"at\":1790000000,\"kind\":\"device\",\"body\":{\"key\":\"" + log2 + "\",\"id\":\"" + id2 + "\",\"label\":\"phone\",\"sign_key\":\"" + s2b + "\"},\"sig\":{\"key\":\"" + log1 + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let h2 = match entry_hash(e2, c) { Ok(h) => h; Err(_) => "" }
+  let e3 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":3,\"prev\":\"" + h2 + "\",\"at\":1790000000,\"kind\":\"device\",\"body\":{\"key\":\"" + log3 + "\",\"id\":\"" + id3 + "\",\"label\":\"old app\"},\"sig\":{\"key\":\"" + log1 + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let h3 = match entry_hash(e3, c) { Ok(h) => h; Err(_) => "" }
+
+  let chain : Array[form::Json] = [e0, e1, e2, e3]
+  let p = match fold_person(chain, "alice", c) {
+    Ok(ps) => ps
+    Err(err) => {
+      lock_must(false, "fold_person failed: " + error_msg(err))
+      return
+    }
+  }
+  match p.devices.get(log1) {
+    Some(d) => lock_must(d.id == id1 && opt_str_eq(d.sign_key, s1) && d.sign_keys.length() == 1 && d.sign_keys[0] == s1, "id1 sign_key == s1")
+    None => lock_must(false, "log1 missing")
+  }
+  match p.devices.get(log2) {
+    Some(d) => lock_must(d.id == id2 && opt_str_eq(d.sign_key, s2b) && d.sign_keys.length() == 2 && d.sign_keys[0] == s2a && d.sign_keys[1] == s2b, "id2 sign_keys == [s2a, s2b]")
+    None => lock_must(false, "log2 missing")
+  }
+  match p.devices.get(log3) {
+    Some(d) => lock_must(d.id == id3 && d.sign_key is None && d.sign_keys.length() == 0, "id3 has no sign_key")
+    None => lock_must(false, "log3 missing")
+  }
+
+  // Invalid sign_key ("p256:x") is treated as None, never a refusal
+  let e_bad_sk = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":4,\"prev\":\"" + h3 + "\",\"at\":1790000000,\"kind\":\"device\",\"body\":{\"key\":\"" + log3 + "\",\"id\":\"" + id3 + "\",\"label\":\"old app\",\"sign_key\":\"p256:x\"},\"sig\":{\"key\":\"" + log1 + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let q = match fold_person([e0, e1, e2, e3, e_bad_sk], "alice", c) {
+    Ok(ps) => ps
+    Err(err) => {
+      lock_must(false, "non-ed25519 sign_key must not refuse: " + error_msg(err))
+      return
+    }
+  }
+  match q.devices.get(log3) {
+    Some(d) => lock_must(d.sign_key is None, "invalid sign_key becomes None")
+    None => lock_must(false, "log3 missing in q")
+  }
+
+  // Open workspace in alice's log -> state4 names each app by its sign_key, never log key
+  let open_body = parse_j("{\"ws\":\"ws\",\"kind\":\"open\",\"origins\":[\"https://stillfail.test\"],\"rp_id\":\"stillfail.test\",\"cloud_keys\":{},\"email\":\"a@x.com\",\"prev\":null,\"salt\":\"" + hex_of("7", 32) + "\"}")
+  let open_h = match body_hash(open_body, c) { Ok(h) => h; Err(_) => "" }
+  let tag = ws_tag("ws", h0, c)
+  let e4 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":4,\"prev\":\"" + h3 + "\",\"at\":1790000000,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag + "\",\"h\":\"" + open_h + "\"},\"sig\":{\"key\":\"" + log1 + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let out = state4("ws", h0, [[e0, e1, e2, e3, e4]], [open_body], 1790000100.0, c)
+  lock_must(out.on == "on", "state4 is on")
+  match out.lock.devices.get(id1) {
+    Some(d) => lock_must(d.kind == "app" && d.sign_key == Some(s1), "state4 id1 named by s1")
+    None => lock_must(false, "state4 missing id1")
+  }
+  match out.lock.devices.get(id2) {
+    Some(d) => lock_must(d.kind == "app" && d.sign_key == Some(s2b), "state4 id2 named by s2b")
+    None => lock_must(false, "state4 missing id2")
+  }
+  match out.lock.devices.get(id3) {
+    Some(d) => lock_must(d.kind == "app" && d.sign_key is None, "state4 id3 has no sign_key")
+    None => lock_must(false, "state4 missing id3")
+  }
+  let dkeys = out.lock.devices.keys()
+  for i in 0..<dkeys.length() {
+    match out.lock.devices.get(dkeys[i]) {
+      Some(d) => lock_must(d.sign_key != Some(log1) && d.sign_key != Some(log2) && d.sign_key != Some(log3), "device never named by log key")
+      None => ()
+    }
+  }
+  // signer finds app by current sign_key alone; log key and old sign_key return None
+  match signer(out.lock, s1, None) {
+    Some(s) => lock_must(s.sub == "alice", "signer finds s1 -> alice")
+    None => lock_must(false, "signer must find s1")
+  }
+  lock_must(signer(out.lock, log1, None) is None, "signer must reject log1")
+  lock_must(signer(out.lock, s2a, None) is None, "signer must reject superseded s2a")
+  match signer(out.lock, s2b, None) {
+    Some(s) => lock_must(s.sub == "alice", "signer finds current s2b -> alice")
+    None => lock_must(false, "signer must find s2b")
+  }
+}
+
+test "rules-fork parity: multi-seed lock_chain fork choice is order-independent and refuses forgeries" {
+  let c = mock_crypto()
+  let ws = "01HFORKPARITY0000000000000"
+  let owner_id = hex_of("1", 64)
+  let owner_sk = "ed25519:" + hex_of("a", 64)
+  let bob_id = hex_of("2", 64)
+  let bob_sk = "ed25519:" + hex_of("b", 64)
+  let fake_sk = "ed25519:" + hex_of("f", 64)
+  let g = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"owner\":\"alice\",\"origins\":[\"https://app.still.fail\"],\"rp_id\":\"app.still.fail\",\"cloud_keys\":{\"keys\":[]},\"members\":[{\"sub\":\"alice\",\"email\":\"a@x\",\"role\":\"owner\"},{\"sub\":\"bob\",\"email\":\"b@x\",\"role\":\"admin\"}],\"devices\":[{\"id\":\"" + owner_id + "\",\"sub\":\"alice\",\"kind\":\"app\",\"label\":\"a\",\"sign_key\":\"" + owner_sk + "\"},{\"id\":\"" + bob_id + "\",\"sub\":\"bob\",\"kind\":\"app\",\"label\":\"b\",\"sign_key\":\"" + bob_sk + "\"}],\"passkeys\":[],\"stations\":[],\"gateways\":[]},\"sig\":{\"key\":\"" + owner_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let root = match entry_hash(g, c) { Ok(h) => h; Err(_) => "" }
+
+  // Build two competing branches from root plus a forged entry
+  let b1_a = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":1,\"prev\":\"" + root + "\",\"at\":1001,\"kind\":\"member\",\"body\":{\"sub\":\"m1\",\"email\":\"m1@x\",\"role\":\"member\"},\"sig\":{\"key\":\"" + owner_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let h1_a = match entry_hash(b1_a, c) { Ok(h) => h; Err(_) => "" }
+  let b1_b = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":2,\"prev\":\"" + h1_a + "\",\"at\":1002,\"kind\":\"member\",\"body\":{\"sub\":\"m2\",\"email\":\"m2@x\",\"role\":\"member\"},\"sig\":{\"key\":\"" + bob_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let b2_a = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":1,\"prev\":\"" + root + "\",\"at\":1001,\"kind\":\"member\",\"body\":{\"sub\":\"m3\",\"email\":\"m3@x\",\"role\":\"member\"},\"sig\":{\"key\":\"" + bob_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let forged = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":1,\"prev\":\"" + root + "\",\"at\":1001,\"kind\":\"member\",\"body\":{\"sub\":\"eve\",\"email\":\"e@x\",\"role\":\"owner\"},\"sig\":{\"key\":\"" + fake_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+
+  let votes_modes : Array[Votes] = [Votes::Flat, Votes::Roles]
+  for vm in 0..<votes_modes.length() {
+    let mode = votes_modes[vm]
+    let order1 = [g, b1_a, b1_b, b2_a, forged]
+    let order2 = [forged, b2_a, b1_b, g, b1_a]
+    let c1 = match lock_chain(order1, root, mode, None, c) {
+      Ok(ch) => ch
+      Err(err) => {
+        lock_must(false, "lock_chain order1 failed: " + error_msg(err))
+        return
+      }
+    }
+    let c2 = match lock_chain(order2, root, mode, None, c) {
+      Ok(ch) => ch
+      Err(err) => {
+        lock_must(false, "lock_chain order2 failed: " + error_msg(err))
+        return
+      }
+    }
+    lock_must(c1.hashes.length() == 3 && c2.hashes.length() == 3, "winning branch has 3 entries (g, b1_a, b1_b)")
+    for i in 0..<3 {
+      lock_must(c1.hashes[i] == c2.hashes[i], "order-independent winner at " + i.to_string())
+    }
+    let st = match fold(c1.entries, None, c) {
+      Ok(s) => s
+      Err(err) => {
+        lock_must(false, "fold winning chain: " + error_msg(err))
+        return
+      }
+    }
+    lock_must(!st.members.contains("eve"), "forged entry never admitted")
+    lock_must(st.members.contains("m1") && st.members.contains("m2"), "winning branch members present")
+    lock_must(!st.members.contains("m3"), "losing branch member excluded")
+  }
+}
+
+test "rules-lock parity: 50-seed randomized fold and admit invariants match incremental apply" {
+  let c = mock_crypto()
+  let ws = "01HLOCKFUZZ000000000000000"
+  let owner_id = hex_of("1", 64)
+  let owner_sk = "ed25519:" + hex_of("a", 64)
+  let spare_sk = "ed25519:" + hex_of("f", 64)
+  let spare_ep = hex_of("e", 64)
+  let g = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"owner\":\"alice\",\"origins\":[\"https://app.still.fail\"],\"rp_id\":\"app.still.fail\",\"cloud_keys\":{\"keys\":[]},\"members\":[{\"sub\":\"alice\",\"email\":\"a@x\",\"role\":\"owner\"}],\"devices\":[{\"id\":\"" + owner_id + "\",\"sub\":\"alice\",\"kind\":\"app\",\"label\":\"app\",\"sign_key\":\"" + owner_sk + "\"}],\"passkeys\":[],\"stations\":[],\"gateways\":[]},\"sig\":{\"key\":\"" + owner_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+
+  let mut folded_ok = 0
+  let mut refused_ok = 0
+  for seed in 1..<51 {
+    let rng = [seed.to_int64() * 2654435761L]
+    let next_int = fn(n : Int) -> Int {
+      rng[0] = ((rng[0] * 1664525L) + 1013904223L) & 0xFFFFFFFFL
+      (((rng[0] >> 16) & 0xFFFFL) % n.to_int64()).to_int()
+    }
+    let kept : Array[form::Json] = [g]
+    let mut cur_state = match fold(kept, None, c) {
+      Ok(st) => st
+      Err(err) => {
+        lock_must(false, "genesis fold: " + error_msg(err))
+        return
+      }
+    }
+    let mut last_h = match entry_hash(g, c) { Ok(h) => h; Err(_) => "" }
+    for step in 1..<26 {
+      let bad_prev = next_int(5) == 0
+      let bad_sig = next_int(5) == 0
+      let prev = if bad_prev { hex_of("0", 64) } else { last_h }
+      let sk = if bad_sig { spare_sk } else { owner_sk }
+      let seq = kept.length()
+      let kind_roll = next_int(4)
+      let sub = "u" + next_int(4).to_string()
+      let dev_hex = hex_of(((step % 9) + 1).to_string(), 64)
+      let entry = if kind_roll == 0 {
+        parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + prev + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"member\",\"body\":{\"sub\":\"" + sub + "\",\"email\":\"" + sub + "@x\",\"role\":\"member\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+      } else if kind_roll == 1 {
+        parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + prev + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"device\",\"body\":{\"id\":\"" + dev_hex + "\",\"sub\":\"alice\",\"kind\":\"web\",\"label\":\"w\",\"exp\":2593000},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+      } else if kind_roll == 2 {
+        parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + prev + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"station\",\"body\":{\"key\":\"" + dev_hex + "\",\"name\":\"st\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+      } else {
+        parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + prev + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"member.remove\",\"body\":{\"sub\":\"" + sub + "\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+      }
+      let tried : Array[form::Json] = []
+      for k in 0..<kept.length() {
+        tried.push(kept[k])
+      }
+      tried.push(entry)
+      let r_fold = fold(tried, None, c)
+      let r_apply = apply(cur_state, entry, None, c)
+      match (r_fold, r_apply) {
+        (Ok(sf), Ok(sa)) => {
+          lock_must(sf.seq == sa.seq && sf.members.length() == sa.members.length() && sf.devices.length() == sa.devices.length(), "fold == apply state")
+          kept.push(entry)
+          cur_state = sa
+          last_h = match entry_hash(entry, c) { Ok(h) => h; Err(_) => "" }
+          folded_ok = folded_ok + 1
+        }
+        (Err(ef), Err(ea)) => {
+          lock_must(error_msg(ef) == error_msg(ea), "fold == apply error msg")
+          refused_ok = refused_ok + 1
+        }
+        _ => lock_must(false, "fold vs apply disagreed at seed=" + seed.to_string() + " step=" + step.to_string())
+      }
+    }
+    // Check admit invariants on final state: owner admitted directly and via proof, wrong proof & wrong sub refused
+    lock_must(admit(cur_state, "alice", owner_id, None, None, 2000.0, c) is Ok(_), "owner direct admit")
+    lock_must(admit(cur_state, "alice", spare_ep, Some(owner_id), Some("ok"), 2000.0, c) is Ok(_), "owner proof admit")
+    lock_must(admit(cur_state, "alice", spare_ep, Some(owner_id), Some("bad"), 2000.0, c) is Err(_), "bad proof refused")
+    lock_must(admit(cur_state, "nobody", owner_id, None, None, 2000.0, c) is Err(_), "unknown sub refused")
+  }
+  lock_must(folded_ok > 250 && refused_ok > 250, "both accepted and refused heavily exercised: ok=" + folded_ok.to_string() + " refused=" + refused_ok.to_string())
+}

@@ -245,7 +245,7 @@
   },
   {
     "ts_file": "station/test/drive-trash.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_connects/src/drive_trash_parity_test.pion",
@@ -253,20 +253,23 @@
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "explicit readlink() target string equality assertion on trashed symlink (initial content read through symlink before trash and ENOENT after trash are verified)"
-    ],
-    "notes": "Finder trash dangling-symlink preservation, file/directory collision renaming, initial/second/original file content verification, unique temp dir, and Windows guard ported in drive_trash_parity_test.pion; explicit readlink target string check remains partial."
+    "missing_assertions": [],
+    "notes": "Finder trash dangling-symlink preservation, explicit readlink() target string equality before and after collision, file/directory collision renaming, initial/second/original file content verification, unique temp dir, and Windows guard ported in drive_trash_parity_test.pion."
   },
   {
     "ts_file": "station/test/drive-watch.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-drive-watch.test.ts",
+        "test": "blackbox HTTP: GET /drive/watch refuses unpinned roots, streams live SSE bursts, and answers legacy ?id= polls"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "DriveWatches 250ms burst coalescing, kept change between polls, and gone/error notification on real OS watcher"
+      "Deterministic TestClock 250ms burst coalescing count/timing check and folder-deleted/error gone notification on DriveWatches"
     ],
-    "notes": "host_connects/src/drive_watches.pion implements DriveWatches reactor; deterministic burst/coalescing unit tests remain partial."
+    "notes": "Live GET /drive/watch unpinned-root 404 refusal, SSE event: changed delivery, and legacy ?id= poll kept-change delivery verified in blackbox-http-drive-watch.test.ts; deterministic TestClock burst coalescing count/timing and gone/error notification remain partial."
   },
   {
     "ts_file": "station/test/handover-bounded.test.ts",
@@ -286,7 +289,7 @@
   },
   {
     "ts_file": "station/test/handover-claim.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
@@ -299,14 +302,17 @@
       {
         "file": "pion/station-main/packages/station_sessions_host/src/handover_size_test.pion",
         "test": "validate_handover_file_size accepts valid handover JSON under HANDOVER_MAX_BYTES"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
+        "test": "handover-claim parity: preserves claimed file before settle and on read error, reconciles canonical vs older dead claim by mtime"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "preserving claimed handover file when adopt() throws an error",
-      "reconciling canonical handover.json against older dead-PID claim by mtime and cleaning both after adopt"
+    "bugs_fixed": [
+      "station_sessions_host/src/handover_discovery.pion:195: fixed discover_handover_os mtime parsing from parts[2] (exec bit) to parts[3] (mtime_ms in kind|size|exec|mtime_ms|...)"
     ],
-    "notes": "Dead-PID claim adoption, live-PID preservation, unreadable/symlink set-aside, and size validation are covered; adopt-throw preservation and mtime reconciliation remain partial."
+    "missing_assertions": [],
+    "notes": "Dead-PID claim adoption, live-PID preservation, unreadable/symlink set-aside, size validation, pre-settle preservation, non-ENOENT chmod-000 read-error preservation, and bidirectional canonical vs dead-PID claim mtime reconciliation with dual cleanup on settle() are verified in handover_file_test.pion and handover_size_test.pion (tests cover the claim_handover_file/settle() contract directly, not actor.pion:114-115 call-site ordering)."
   },
   {
     "ts_file": "station/test/handover-kept-sends.test.ts",
@@ -400,7 +406,7 @@
   },
   {
     "ts_file": "station/test/runner-lines.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
@@ -409,13 +415,15 @@
       {
         "file": "pion/station/packages/pieces/src/pieces_test.pion",
         "test": "pieces: multi-chunk line assembly, boundaries, and partial rest"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
+        "test": "runner-lines parity: exact boundaries, drop reset via rest(), and 8 MiB single line without intermediate copy"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "8 MiB single-line copy-volume <= 2x bound and drop() reset before subsequent line assembly"
-    ],
-    "notes": "Chunked line splitting across sizes 1/3/7/64KiB/whole, empty lines, UTF-8, 50k line, and partial rest are tested; 8 MiB copy-volume <= 2x bound and drop() reset remain partial."
+    "missing_assertions": [],
+    "notes": "Chunked line splitting across sizes 1/3/7/64KiB/whole, empty lines, UTF-8, exact chunk boundaries, drop/reset via Pieces::rest() (Pion's equivalent of TS Lines::drop()), and 8 MiB single-line zero-intermediate-copy queuing (128 x 64 KiB parts held by reference, 1x copy volume <= 2x) are verified in runner_runtime_station_parity_test.pion and pieces_test.pion."
   },
   {
     "ts_file": "station/test/runner-sweep.test.ts",
@@ -428,13 +436,17 @@
       {
         "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
         "test": "runners of the runtimes this host keeps no process of are ended as it starts; those it keeps warm and terminals' are not"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/connects_releases_test.pion",
+        "test": "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "sweepRunners dead-PID vs live-PID vs PID-reuse cleanup and adversarial /tmp/sf-r-<euid> S_IFSOCK-only deletion guard"
+      "periodic sweepRunners directory scan for dead-PID/PID-reuse/stale .out/.json.tmp files (Pion currently has per-runner end_left_runner_hard in host_sessions/src/rig_downgrade.pion:119, not periodic directory sweep)"
     ],
-    "notes": "PID-reuse skew check and startup runner pruning are tested; full sweepRunners filesystem & short-socket adversarial cleanup remains partial."
+    "notes": "PID-reuse skew check, startup runner pruning, and adversarial /tmp/sf-r-<euid> S_IFSOCK-only deletion guard (preserving outside regular files and foreign data-dir sockets) are verified; periodic sweepRunners directory scan remains a production gap."
   },
   {
     "ts_file": "station/test/runner-takeup-responsive.test.ts",
@@ -493,14 +505,17 @@
       {
         "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
         "test": "migrations: watermark and projects gate bitmask"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
+        "test": "runtime-migration-bounded parity: non-rewriting column add, original_runtime trigger, runtime_session_sources, session_of_runtime, and ORIGINAL_RUNTIME_ORDERED index plan"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "SQLite setAuthorizer guard ensuring runtime_sessions.runtime column addition never rewrites existing rows",
-      "ORIGINAL_RUNTIME_ORDERED EXPLAIN QUERY PLAN using runtime_sessions_ordered index and legacy original_runtime fallback"
+      "pre-upgrade readops_core::runtime_session_sources (readops_core/src/sessions.pion:259) and readops_local::session_of_runtime (readops_local/src/machine.pion:1071) fail with 'no such column: s.original_runtime' before init_schema adds sessions.original_runtime"
     ],
-    "notes": "Migration watermarks are unit-tested; SQLite authorizer non-rewrite and original_runtime fallback across handover remain partial."
+    "notes": "Migration watermarks, non-rewriting runtime_sessions.runtime/sessions.original_runtime column addition (BEFORE UPDATE abort trigger), unindexed zero-runtime_sessions-read guard via set_query_observer, production configure_here/clear_context_in_tx runtime switching & reopen, sessions_original_runtime trigger, and production ORIGINAL_RUNTIME_ORDERED EXPLAIN QUERY PLAN (captured via set_query_observer) are verified; pre-upgrade reader fallback without s.original_runtime remains a production gap."
   },
   {
     "ts_file": "station/test/runtime-sessions-page-bounded.test.ts",
@@ -576,13 +591,18 @@
       {
         "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
         "test": "station-i18n-cards parity: English archive policy, approval cards, list separator, and monoid branding contain no Han or unresolved placeholders"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
+        "test": "station-i18n-cards parity: render_proposal_body preserves [#p1] marker and renders English without Han"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "quotesOf fallback author localization, modelName fusion sidekick English wording, and renderProposalText [#p1] marker check"
+      "quotesOf fallback author localization (reader_serve/src/proto.pion:810 hardcodes \"消息\" instead of localized \"Message\")",
+      "modelName fusion sidekick English wording (station_ops lacks model_name parity with station/src/ops/model-name.ts)"
     ],
-    "notes": "English archive policy defaults/errors, all 6 approval card families, list separator, zero-Han, zero-placeholder, and monoid branding ported and passing; quote/modelName/proposal helpers remain partial."
+    "notes": "English archive policy defaults/errors, render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, and monoid branding are verified; quotes_of_with fallback author localization and station_ops model_name remain production gaps."
   },
   {
     "ts_file": "station/test/station-marks.test.ts",

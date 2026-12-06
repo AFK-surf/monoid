@@ -125,7 +125,10 @@ describe("topic-policy SSOT", () => {
     assert.equal(LASTING_KEPT, 64);
 
     assert.deepEqual([...ASKED_BY_WORDS].sort(), ["chatSearch", "chatSubchats", "search", "stationSearch"]);
-    assert.deepEqual([...topicsWhere((p) => p.lazyWhenIdle === true)].sort(), ["modelCache", "profilesOverview"]);
+    assert.deepEqual(
+      [...topicsWhere((p) => p.lazyWhenIdle === true)].sort(),
+      ["agentRates", "archive", "fleet", "modelCache", "newChat", "pick", "profilesOverview", "usage", "usageWorkload"],
+    );
     assert.deepEqual(
       [...topicsWhere((p) => p.unseen === true)].sort(),
       ["chatWatch", "downloads", "driveTransfers", "notify", "workspaceMarks"],

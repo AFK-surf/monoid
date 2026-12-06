@@ -139,6 +139,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_cards.clear()
   self.transcripts.clear()
   self.history.clear()
+  self.read_recovery.clear()
+  self.chat_open_sync.clear()
   self.jobs_kept.clear()
   self.agy_texts.clear()
   self.memory_docs.clear()

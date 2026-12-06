@@ -58,14 +58,18 @@ pub fn KeyLook::__mbt_debug_repr(self : KeyLook) -> mbt_compat::MbtDebugRepr {
 /// share of the row) and `height` high, solid where `primary` (the key that sends). `held`: a modifier's, solid while
 /// it is held, read out pressed (a toggle button). `steals_focus` false: pressed, the keyboard's focus stays where it
 /// is (a terminal's keys over its soft keyboard). `repeat`: held, pressed again from 400 ms every 45 ms till let go (no
-/// press as it is let go then). `felt`: the feel of a press as it goes down, and of each press repeated. The node.
+/// press as it is let go then). `felt`: the feel of a press as it goes down, and of each press repeated. `hold`: a key
+/// that acts while it is held (its caller's own repeat): told true as a finger's or the pointer's press goes down on it
+/// and false as that press ends however it ends (let go, called off, the key gone), such a press never `press` as it is
+/// let go (the keyboard's and a screen reader's presses still are). The node.
 
-pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, press : () -> Unit, look? : KeyLook, icon? : String, width? : Double, height? : Double, primary? : Bool, held? : () -> Bool, steals_focus? : Bool, repeat? : Bool, felt? : ui::Haptic, loc~ : String = "") -> view::View {
+pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, press : () -> Unit, look? : KeyLook, icon? : String, width? : Double, height? : Double, primary? : Bool, held? : () -> Bool, steals_focus? : Bool, repeat? : Bool, felt? : ui::Haptic, hold? : (Bool) -> Unit, loc~ : String = "") -> view::View {
   let look = match look { Some(__mbt_v) => __mbt_v, None => KeyLook::Pill }
   let icon = match icon { Some(__mbt_v) => __mbt_v, None => "" }
   let primary = match primary { Some(__mbt_v) => __mbt_v, None => false }
   let steals_focus = match steals_focus { Some(__mbt_v) => __mbt_v, None => true }
   let repeat = match repeat { Some(__mbt_v) => __mbt_v, None => false }
+  let hold_said = hold
 
   let is_held = held.unwrap_or(fn() { false })
   let me : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
@@ -99,9 +103,34 @@ pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, pre
   } else {
     None
   }
+  // (whether `hold` was last told the key held: told false once as it ends, or as the key goes while held)
+  let hold_down = mbt_compat::ref_new(false)
+  let hold_told = fn(down : Bool) {
+    if down != hold_down.v {
+      match hold_said {
+        Some(told) => {
+          hold_down.v = down
+          told(down)
+        }
+        Option::None => ()
+      }
+    }
+  }
   let drawn = fn(v : view::View, pressed : () -> Bool) {
     me.v = Some(v)
     v.owns(stop) |> ignore
+    if hold_said is Some(_) {
+      // (held from the moment it goes down; ended as it is let go, called off or slid off it: its press the gesture's,
+      // no press of the key as it is let go)
+      v.gesture(ui::touch_slop(), press=fn(_) { hold_told(true) }, tap=fn(_) { hold_told(false) }, drag=fn(d) {
+        match d.kind {
+          view::DragIs::Up | view::DragIs::Off => hold_told(false)
+          _ => if !v.finger_target(d.wx, d.wy) { hold_told(false) }
+        }
+      })
+      |> ignore
+      v.owns(fn() { hold_told(false) }) |> ignore
+    }
     if steals_focus {
       focus_ring_node(v)
     }

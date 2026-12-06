@@ -54,45 +54,45 @@ import "view"
 /// What the frame keeps of its own (the rest is the stack's and the core's): the sidebar's width and how it was left,
 /// how the block is moving, what is open from the rail and the lists.
 pub struct WideFrame {
-  pub side_w : signals::Signal[Double]
-  pub folded : signals::Signal[Bool]
-  pub edge_held : signals::Signal[Bool]
-  pub peeking : signals::Signal[Bool]
+  pub mut side_w : signals::Signal[Double]
+  pub mut folded : signals::Signal[Bool]
+  pub mut edge_held : signals::Signal[Bool]
+  pub mut peeking : signals::Signal[Bool]
   pub mut crowded : Bool
-  pub peek_next : signals::Signal[Bool]
-  pub peek_top : signals::Signal[Option[sfbase::Page]]
+  pub mut peek_next : signals::Signal[Bool]
+  pub mut peek_top : signals::Signal[Option[sfbase::Page]]
   pub mut side_place : String
   pub mut side_key : String
-  pub kept_w : signals::Signal[Double]
-  pub kept_folded : signals::Signal[Bool]
+  pub mut kept_w : signals::Signal[Double]
+  pub mut kept_folded : signals::Signal[Bool]
   pub mut in_bar : Bool
-  pub closed : signals::Signal[Bool]
+  pub mut closed : signals::Signal[Bool]
   pub mut brand_h : Double
   pub mut band : Double
   pub mut mark : Double
   pub mut bar_pl : Double
   pub mut bar_ml : Double
   pub mut bar_mr : Double
-  pub landed : signals::Signal[String]
-  pub rail_menu : signals::Signal[Option[(String, Option[(Double, Double, Double, Double)])]]
-  pub rail_drag : signals::Signal[Option[(String, Double, Double)]]
-  pub editing : signals::Signal[Bool]
-  pub attention_open : signals::Signal[Bool]
-  pub jobs_open : signals::Signal[Bool]
-  pub keys_open : signals::Signal[Bool]
-  pub tape : signals::Signal[Bool]
-  pub tape_at : signals::Signal[TapePane]
-  pub tape_ask : signals::Signal[Option[TapePane]]
-  pub tape_chat : signals::Signal[String]
-  pub tape_panel : signals::Signal[String]
+  pub mut landed : signals::Signal[String]
+  pub mut rail_menu : signals::Signal[Option[(String, Option[(Double, Double, Double, Double)])]]
+  pub mut rail_drag : signals::Signal[Option[(String, Double, Double)]]
+  pub mut editing : signals::Signal[Bool]
+  pub mut attention_open : signals::Signal[Bool]
+  pub mut jobs_open : signals::Signal[Bool]
+  pub mut keys_open : signals::Signal[Bool]
+  pub mut tape : signals::Signal[Bool]
+  pub mut tape_at : signals::Signal[TapePane]
+  pub mut tape_ask : signals::Signal[Option[TapePane]]
+  pub mut tape_chat : signals::Signal[String]
+  pub mut tape_panel : signals::Signal[String]
   pub mut tape_last_side : Option[SideOf]
-  pub tape_pull : signals::Signal[Option[TapePane]]
-  pub tape_drag : signals::Signal[Double]
+  pub mut tape_pull : signals::Signal[Option[TapePane]]
+  pub mut tape_drag : signals::Signal[Double]
   pub mut tape_backing : Bool
   pub mut tape_back_x0 : Double
   pub mut tape_back_last : (Double, Double)
   pub mut tape_back_v : Double
-  pub tape_pick : signals::Signal[String]
+  pub mut tape_pick : signals::Signal[String]
 }
 
 ///|
@@ -123,11 +123,11 @@ pub fn TapePane::__mbt_debug_repr(self : TapePane) -> mbt_compat::MbtDebugRepr {
 /// are asked (its field's, its foot's), what the core last answered (read by ⌥↑ ⌥↓ as they are pressed: keys.mbt
 /// neighbour) and its note (archive_main_node's), whether its newest was opened beside it since it was last opened.
 pub struct ArchiveSide {
-  pub q : signals::Signal[String]
-  pub limit : signals::Signal[Int]
+  pub mut q : signals::Signal[String]
+  pub mut limit : signals::Signal[Int]
   pub mut last : Option[mbt_compat::MbtJson]
   pub mut last_ws : String
-  pub note : signals::Signal[String]
+  pub mut note : signals::Signal[String]
   pub mut landed : Bool
 }
 
