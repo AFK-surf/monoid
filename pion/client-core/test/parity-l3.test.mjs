@@ -1819,6 +1819,11 @@ function hMessage(rng) {
 function hPrompt(rng) {
   const parts = [];
   if (rng.next() < 0.3) parts.push("[Delivered at 2026-12-03T00:22:23.951Z (UTC)]");
+  if (rng.next() < 0.25) parts.push(rng.pick([
+    '<workspace-projects>\nTags: "ops", "backend"\n</workspace-projects>',
+    '<workspace-projects>\nProjects: "alpha", "x</workspace-projects>y"\nTags: "ops"\n</workspace-projects>',
+    '<workspace-projects>Projects: "alpha"</workspace-projects>',
+  ]));
   if (rng.next() < 0.2) parts.push("<stillfail-instructions>\n<message from=\"x\" ts=\"1\">not a message</message>\n</stillfail-instructions>");
   const n = rng.int(0, 3);
   for (let i = 0; i < n; i++) parts.push(hMessage(rng));

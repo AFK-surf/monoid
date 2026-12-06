@@ -1045,6 +1045,53 @@ test("codex_exec_wrappers_and_multi_runtime_tools_are_unwrapped_and_labeled", ()
     "> 根因找到了。不是 Remotion 渲染慢，是 **Claude Code 的 Bash 工具把后台进程 stdout 管道握住了 12 分钟**。 …\n\n那现在怎么修？\n[附件: shot.png]",
   );
 
+  // 6b. <workspace-projects> header (including adversarial names containing closing tag, clipped blocks, and single-line form) is stripped from note
+  const withWorkspaceProjects = presentHistory(
+    {
+      timeline: [
+        {
+          kind: "user",
+          text:
+            "[Delivered at 2026-12-06T10:00:00.000Z (UTC)]\n" +
+            "<workspace-projects>\n" +
+            'Tags: "ops", "backend"\n' +
+            "</workspace-projects>\n\n" +
+            '<message via="web" connect="chat" thread="CHAT/1.0" from="Ada (ada@x)" ts="1.0">check status</message>',
+        },
+        {
+          kind: "user",
+          text:
+            "[Delivered at 2026-12-06T10:01:00.000Z (UTC)]\n" +
+            "<workspace-projects>\n" +
+            'Projects: "alpha", "x</workspace-projects>y"\n' +
+            'Tags: "ops"\n' +
+            "</workspace-projects>\n\n" +
+            "Keep going.\n" +
+            '<message via="web" connect="chat" thread="CHAT/1.0" from="Ada (ada@x)" ts="2.0">next</message>',
+        },
+        {
+          kind: "user",
+          text:
+            '<workspace-projects>Projects: "alpha"</workspace-projects>\n' +
+            '<message via="web" connect="chat" thread="CHAT/1.0" from="Ada (ada@x)" ts="3.0">single</message>',
+        },
+        {
+          kind: "user",
+          text:
+            '<message via="web" connect="chat" thread="CHAT/1.0" from="Ada (ada@x)" ts="4.0">clipped</message>\n' +
+            "<workspace-projects>\n" +
+            'Projects: "alpha", "long-name\n' +
+            "… (40 more characters)",
+        },
+      ],
+    },
+    cx([], [], []),
+  );
+  assert.equal(withWorkspaceProjects.items[0].body.content.note, null, "<workspace-projects> must not leak as a still.fail reminder note");
+  assert.equal(withWorkspaceProjects.items[1].body.content.note, "Keep going.", "real reminder survives while adversarial <workspace-projects> is stripped whole");
+  assert.equal(withWorkspaceProjects.items[2].body.content.note, null, "single-line <workspace-projects> is stripped");
+  assert.equal(withWorkspaceProjects.items[3].body.content.note, null, "clipped <workspace-projects> is stripped");
+
   // 7. Turn-state marks preserve full multi-line / >200-char reasons uncut so the UI can fold to one line and expand the whole text
   const longDoneReason =
     "已完成全部执行历史条目的展开收起统一与对齐修复：\n" +
