@@ -361,3 +361,34 @@ test "personal elsewhere: a chain naming this device cannot undo a pin without a
   pr_must(world.core.personal_root() == pin && world.core.personal_standing() == "member", "the original membership still stands")
   pr_must(world.h.kv.get(personal_left_key("u-alice")).is_none() && world.kept.length() == 0, "neither unverified path writes to disk")
 }
+
+test "personal elsewhere: two dismissal presses survive restart and the earlier undo cannot change either" {
+  let first = pe_world("elsewhere-presses-before-restart")
+  let a = lw_person_genesis(lw_seed(217), "u-alice")
+  let b = lw_person_genesis(lw_seed(218), "u-alice")
+  let both = [[a], [b]]
+  let root_a = lw_hash(a)
+  let root_b = lw_hash(b)
+  let key = personal_not_mine_key("u-alice")
+  pe_read(first, both)
+  pe_dismiss(first, 784, [root_a])
+  let older = pe_current_batch(first)
+  pe_dismiss(first, 785, [root_b])
+  let newer = pe_current_batch(first)
+  let saved = match first.h.kv.get(key) {
+    Some(record) => record
+    None => panic("both dismissals must be kept")
+  }
+  let object = ad_json(saved)
+  pr_must(base_codec::json_stringify(ad_j(base_codec::json_get(object, "roots"))) == base_codec::json_stringify(pe_roots_json([root_a, root_b])), "the one kept record has both dismissed roots")
+  pr_must(newer > older, "each press receives its own undo batch")
+  pr_must(lw_err(pe_undo(first, 786, older)) == "personal_elsewhere_changed" && first.h.kv.get(key) == Some(saved), "the stale button changes neither root on disk")
+  let restarted = pe_world("elsewhere-presses-after-restart")
+  restarted.h.kv.set(key, saved)
+  pe_read(restarted, both)
+  pr_must(restarted.core.personal_elsewhere_roots().length() == 0 && pe_current_batch(restarted) == newer, "both dismissals and the later undo survive startup")
+  pr_must(lw_err(pe_undo(restarted, 787, older)) == "personal_elsewhere_changed" && restarted.h.kv.get(key) == Some(saved), "the old card still changes nothing")
+  pr_must(lw_ok(pe_undo(restarted, 788, newer)), "the newest button still answers")
+  pe_read(restarted, both)
+  pr_must(restarted.core.personal_elsewhere_roots() == [root_b], "only the latest press has been undone")
+}

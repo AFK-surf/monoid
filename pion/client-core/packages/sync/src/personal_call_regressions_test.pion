@@ -776,3 +776,31 @@ test "personal begin: a timed out vault setup blocks a begin based on the previo
   pr_must(result.length() == 1 && (match result[0] { Err(e) => e.code == "personal_unknown"; Ok(_) => false }), "the stale read cannot start a second lock")
   pr_must(tf_posted(w).length() == 1 && station.count("POST /lock/person") == 0, "only the original batch was sent")
 }
+
+test "personal call: a rig signs at its read deadline and pins a later station reply" {
+  let rt = effect::Runtime::new()
+  let station = LwStation::new(rt)
+  let seed = lw_seed(214)
+  let host = PlHost::new(seed)
+  host.id = Some(ed25519_key_id(seed))
+  let core = pl_core(rt, "personal-rig-late-read", host, station, [])
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])
+  let genesis = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+  pl_pin(core, [genesis])
+  let other = pr_device(seed, "u-alice", 1, lw_hash(genesis), lw_seed(215), 216)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let lane = "POST /rigs/requests/rig-1/decide"
+  let _ = lw_call(core, 783, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"rig-1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  pr_must(rg_held(station, "GET /lock/person") == 1 && rg_held(station, lane) == 0, "the rig waits for a personal-lock read before signing")
+  rt.advance(LOCK_ASKED_MS)
+  pr_must(rg_held(station, lane) == 1, "the rig sends the decision by the foreground read deadline")
+  let request = rg_answer(station, lane, 200, "{}")
+  let signed = rg_at(rg_body(request, "/rigs/requests/rig-1/decide"), "signed")
+  pr_must(base_codec::json_get(signed, "sig").is_some() && lw_ok(lw_frame(lw_frames(core), 783)), "the station receives a signed decision and the call succeeds")
+  pr_must(core.personal_pinned().length() == 1 && host.asked.length() == 1, "the call used the current pin with one prompt")
+  rt.advance(5000 - LOCK_ASKED_MS)
+  let _ = rg_answer(station, "GET /lock/person", 200, pr_chains([[genesis, other]]))
+  pr_must(lock_same_hash_seq(core.personal_pinned(), [genesis, other], native_lock_crypto()), "the verified station reply still advances the pin")
+}

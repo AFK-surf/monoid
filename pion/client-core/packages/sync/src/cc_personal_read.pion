@@ -580,6 +580,59 @@ fn ClientCore::personal_refresh_k(
   })
 }
 
+/// A signing call with an existing pin waits one foreground budget. The read keeps running under its account.
+fn ClientCore::personal_refresh_for_signing_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  at : Option[String],
+  k : (Result[Option[LockRead], protocol::CoreError]) -> Unit,
+) -> Unit {
+  let answered = [false]
+  let once = fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+    if !answered[0] {
+      answered[0] = true
+      k(r)
+    }
+  }
+  if self.person_lock_entries.length() > 0 {
+    self.pair_after(LOCK_ASKED_MS, "personal signing read deadline", fn() -> Unit { once(Ok(None)) })
+  }
+  self.personal_refresh_k(fence, at, once)
+}
+
+/// A reply after its request's wait can still extend the verified pin. It cannot decide absence or a different root.
+fn ClientCore::personal_late_read(
+  self : ClientCore,
+  fence : PersonalFence,
+  address : String,
+  reply : base_codec::Json,
+  number : Int,
+) -> Unit {
+  let root = self.personal_root()
+  if root.is_none() {
+    return
+  }
+  let chains = person_chains_of(reply)
+  self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+    let rd = self.lock_writes.personal.read
+    if self.personal_fence_broken(fence).is_some() ||
+    self.personal_root() != root ||
+    rd.word_nos.get(address).unwrap_or(0) > number ||
+    self.lock_writes.personal.beginning.is_some() {
+      done()
+      return
+    }
+    let pinned = self.personal_pinned()
+    let (chain, _) = self.personal_best(chains)
+    if chain.length() <= pinned.length() || !personal_same_prefix(chain, pinned, pinned.length()) {
+      done()
+      return
+    }
+    self.personal_kept_word(address, reply, number)
+    self.personal_pin_k(fence, chain, None, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { done() })
+  })
+}
+
 /// None of their stations answered (or there are none): the cloud's word as before (`refresh`'s second step).
 fn ClientCore::personal_read_cloud_k(
   self : ClientCore,

@@ -274,3 +274,64 @@ test "personal fork replay: signing for a rig restores a displaced entry with th
   pr_must(base_codec::json_get(signed, "sig").is_some(), "the rig receives a signed decision")
   pr_must(lw_ok(lw_frame(lw_frames(core), 687)) && host.asked.length() == 1, "signing and replay succeed with one prompt")
 }
+
+test "personal lock: removed or out-of-chain signers cannot extend a verified chain or sign an ADB grant" {
+  let seed = lw_seed(206)
+  let peer = lw_seed(207)
+  let w = pr_world("personal-verified-signers", seed, true)
+  let g = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+  let add = pr_device(seed, "u-alice", 1, lw_hash(g), peer, 208)
+  let c = native_person_crypto()
+  match lock::fold_person([g, add], "u-alice", c) {
+    Ok(state) => pr_must(state.devices.keys().length() == 2, "a member can sign a new member onto the chain")
+    Err(e) => panic(lock::error_msg(e))
+  }
+  let tampered = codec_to_form(j_set_field(form_to_codec(add), "body", base_codec::json_obj([])))
+  pr_must(lock::fold_person([g, add], "another@example.com", c).is_err(), "entries are bound to their account")
+  pr_must(lock::fold_person([g, tampered], "u-alice", c).is_err() && lock::fold_person([add], "u-alice", c).is_err(), "a changed entry and a sequence without its genesis are invalid")
+  let removal = pr_device_entry(peer, 2, lw_hash(add), "device.remove", seed)
+  let invalid = pr_device(seed, "u-alice", 3, lw_hash(removal), lw_seed(209), 210)
+  let approved = [g, add, removal]
+  pr_must(lock::fold_person([g, add, removal, invalid], "u-alice", c).is_err(), "the removed signer cannot extend the chain")
+  pl_pin(w.core, [g, add])
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([approved])))
+  }
+  w.core.personal_read_soon(None, join=false)
+  let _ = w.rt.run_ready()
+  pr_must(w.core.personal_standing() == "outside" && lock_same_hash_seq(w.core.personal_pinned(), approved, native_lock_crypto()), "a signed removal immediately takes the device outside")
+  let addr = ad_station()
+  w.core.station_memory_told(addr, "adb-grant", ad_grant("removed", addr + "/chat", "pending", 1, []))
+  let _ = lw_call(w.core, 763, "adb.decide", "{\"station\":\"" + addr + "\",\"request\":\"removed\",\"scope\":\"hour\"}")
+  let _ = w.rt.run_ready()
+  pr_must(lw_err(lw_frame(lw_frames(w.core), 763)) == "personal_outside", "the removed device cannot authorize a new grant")
+  pr_must(w.h.asked.length() == 0 && w.s1.count("POST /adb") == 0, "no prompt or grant leaves this device")
+}
+
+test "personal lock: adding and removing a web device and adding a commitment preserve app signers" {
+  let seed = lw_seed(211)
+  let g = pl_genesis(seed, None)
+  let id = lw_pub_hex(lw_seed(212))
+  let web = lw_entry(seed, "person:u-alice", 1, Some(lw_hash(g)), 1000.0, "web", form::Json::Obj([
+    ("id", lw_s(id)), ("label", lw_s("Browser")), ("exp", form::Json::Num(2679400.0)),
+  ]))
+  let committed = lw_entry(seed, "person:u-alice", 2, Some(lw_hash(web)), 1000.0, "ws", form::Json::Obj([
+    ("t", lw_s(lw_hash(g))), ("h", lw_s(lw_hash(web))),
+  ]))
+  let remove_web = lw_entry(seed, "person:u-alice", 3, Some(lw_hash(committed)), 1000.0, "web.remove", form::Json::Obj([("id", lw_s(id))]))
+  let c = native_person_crypto()
+  let chains = [[g], [g, web, committed], [g, web, committed, remove_web]]
+  for chain in chains {
+    match lock::fold_person(chain, "u-alice", c) {
+      Ok(state) => {
+        pr_must(state.devices.keys() == [ed25519_key_id(seed)] && state.head == lw_hash(chain[chain.length() - 1]), "each accepted entry advances the head and preserves the app signer")
+        pr_must(state.webs.contains(id) == (chain.length() == 3), "the browser is present only between its addition and removal")
+      }
+      Err(e) => panic(lock::error_msg(e))
+    }
+  }
+  let clear = lw_entry(seed, "person:u-alice", 4, Some(lw_hash(remove_web)), 1000.0, "ws.member", form::Json::Obj([
+    ("ws", lw_s("workshop")), ("sub", lw_s("viewer@example.com")), ("lock", lw_s(lw_hash(g))), ("role", lw_s("member")),
+  ]))
+  pr_must(lock::fold_person([g, web, committed, remove_web, clear], "u-alice", c).is_err(), "a plaintext workspace statement is refused")
+}

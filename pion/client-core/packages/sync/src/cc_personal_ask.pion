@@ -112,6 +112,7 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
   turn.next = None
   turn.out = Some(d)
   let epoch = self.account_epoch
+  let fence = self.personal_begin_fence(self.personal_fence())
   let after = fn() -> Unit {
     let mine = match turn.out {
       Some(o) => o.serial == d.serial
@@ -167,6 +168,12 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
     }
     if n >= was_n {
       rd.landed.set(key, (stream, r))
+      if d.done.is_some() {
+        match r {
+          PersonAsked::Answer(answer, _) => self.personal_late_read(fence, key, answer, n)
+          _ => ()
+        }
+      }
     }
     finish(r)
   }
