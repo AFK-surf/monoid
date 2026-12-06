@@ -814,8 +814,7 @@ fn StationEvents::write_overview(self : StationEvents, b : sql::Burst, value : b
         row_changed,
         connects_changed,
       }
-      self.last_overview_delta = Some(delta)
-      self.pending_overview_delta = match self.pending_overview_delta {
+      self.burst_overview_delta = match self.burst_overview_delta {
         Some(prev_d) => Some(prev_d.merge(delta))
         None => Some(delta)
       }
@@ -993,12 +992,27 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
 fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)]) -> Unit {
   let burst = sql::Burst::new(self.db)
   let events : Array[CoreEvent] = []
+  self.burst_overview_delta = None
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     self.write_overview(b, base_codec::Json::Obj(fs), events)
   }) {
     sql::SqlResult::Ok(n) => {
       let was_refused = self.overview_refused.is_some()
       self.overview_refused = None
+      if was_refused {
+        self.burst_overview_delta = None
+        self.pending_overview_delta = None
+      } else {
+        match self.burst_overview_delta {
+          Some(bd) => {
+            self.pending_overview_delta = match self.pending_overview_delta {
+              Some(prev_d) => Some(prev_d.merge(bd))
+              None => Some(bd)
+            }
+          }
+          None => ()
+        }
+      }
       let changed : Array[String] = []
       for ev in events {
         match ev { CoreEvent::OverviewChanged(_, cols) => { for col in cols { if !changed.contains(col) { changed.push(col) } } }; _ => () }
@@ -1017,7 +1031,8 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
         let cb = self.on_overview_written
         cb(self.station, changed, batch_updates)
       }
+      self.burst_overview_delta = None
     }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Err(_) => self.clear_overview_baselines()
   }
 }

@@ -15,7 +15,10 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
     let transport = sync::StationTransport::{
       request_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-        let body = if method == "GET" { replies.get(path) } else { None }
+        let body = match replies.get(method + " " + path) {
+          Some(b) => Some(b)
+          None => if method == "GET" { replies.get(path) } else { None }
+        }
         k(effect::Exit::Succeeded(match body {
           Some(bytes) => sync::HttpReply::{ status: 200, headers: [], body: bytes }
           None => sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }
@@ -58,8 +61,16 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     } else {
       sess.core.events
     }
-    let event = wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(get_json(args, "body")) }
-    return match evs.apply_sse_batch([event]) {
+    let batch : Array[wire::Event] = []
+    let items = get_arr(args, "events")
+    if items.length() > 0 {
+      for item in items {
+        batch.push(wire::Event::{ id: None, name: j_s(item, "event"), data: base_codec::json_stringify(get_json(item, "body")) })
+      }
+    } else {
+      batch.push(wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(get_json(args, "body")) })
+    }
+    return match evs.apply_sse_batch(batch) {
       sql::SqlResult::Ok(_) => budget_pending_wire(sess)
       sql::SqlResult::Err(e) => err_resp(e.to_string())
     }

@@ -3862,14 +3862,15 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
       { id: "codex", name: "Codex", version: "1.9.0", latest: "1.9.0", installed: true, newer: false, updatable: false, state: "idle" },
       { id: "agy", name: "Antigravity CLI", version: "1.4.0", latest: "1.4.0", installed: true, newer: false, updatable: false, state: "idle" },
     ];
-    const profiles = Array.from({ length: 4 }, (_, p) => ({
+    const profileCount = opts.profileCount ?? 4;
+    const profiles = Array.from({ length: profileCount }, (_, p) => ({
       id: `p-${index}-${p}`, name: `Lin ${index}-${p}`, runtime: rt, runtimes: [rt], enabled: true,
       access: { kind: "subscription", key: "" }, home: `/home/lin/${p}`, homeExists: true, env: [], usedBy: [],
       loginCommand: `${rt} /login`, models: [model],
       check: { state: "ok", plan: "max_20x", detail: "", checkedAt: Math.floor(now / 1000) },
-      quota: { state: "ok", checkedAt: Math.floor(now / 1000), windows: [{ label: "5 小时", usedPercent: 15 + p * 5 }] },
+      quota: { state: "ok", checkedAt: Math.floor(now / 1000), windows: [{ label: "5 小时", usedPercent: 15 + (p % 10) * 5 }] },
     }));
-    const machineLogins = [
+    const machineLogins = opts.machineLogins ?? [
       { runtime: rt, email: `lin+${index}@example.com`, loggedIn: true, plan: "max_20x" },
     ];
     const slackUsers = opts.slackUsers ?? Array.from({ length: 120 }, (_, u) => `U${String(index * 1000 + u).padStart(9, "0")}`);
@@ -3897,7 +3898,7 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     };
   }
 
-  async function seedColdWorkspace(name, stationCount) {
+  async function seedColdWorkspace(name, stationCount, profileCount = 4) {
     const file = path.join(dir, `${name}.sqlite`);
     const sql = nodeSql(file);
     const ids = Array.from({ length: stationCount }, (_, i) => `st-${i}`);
@@ -3917,7 +3918,7 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
       if (i > 0) {
         await pion.call(sql, "budget.stationReplies", { workspace, station: addr, replies: [] }, false);
       }
-      await pion.call(sql, "budget.stationEvent", { station: addr, event: "overview", body: realisticOverview(i) }, false);
+      await pion.call(sql, "budget.stationEvent", { station: addr, event: "overview", body: realisticOverview(i, { profileCount }) }, false);
     }
     return { sql, ids, primary };
   }
@@ -4002,8 +4003,52 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
       console.log(JSON.stringify({ label: "cold.stationPart.machineLogins", bytes: loginsRes.count.bytes, limit: 24 * 1024 }));
       console.log(JSON.stringify({ label: "cold.pick.1x", bytes: pick1x.count.bytes, limit: 96 * 1024 }));
     }
+
+    // Burst with [overview (machineLogins cleared), overview-patch (volatile interrupted)] must preserve Write 1's delta in the write hook.
+    const burstRes = await pion.call(one.sql, "budget.stationEvent", {
+      station: one.primary,
+      events: [
+        { event: "overview", body: realisticOverview(0, { running: 30, interrupted: 0, machineLogins: [] }) },
+        { event: "overview-patch", body: { set: { interrupted: 9 } } },
+      ],
+    }, false);
+    assert.equal(burstRes.ok.filter(f => f.id === 612).length, 1, `burst [overview, volatile patch] must update stationPart(machineLogins) from write hook: ${JSON.stringify(burstRes.ok)}`);
   } finally {
     one.sql.close();
+  }
+
+  // 3x profiles workspace (4 stations x 12 profiles): cold stationPart machineLogins <= 48 KB, cold pick <= 216 KB (topic-work.test.ts parity).
+  const prof3x = await seedColdWorkspace("cold-3x-profiles", 4, 12);
+  try {
+    await openCold(prof3x.sql, prof3x.ids, prof3x.primary);
+    const logins3x = await pion.call(prof3x.sql, "core.wire", {
+      msg: { id: 625, subscribe: { topic: "stationPart", scope: workspace, station: prof3x.primary, part: "machineLogins" } },
+    });
+    assert.ok(Array.isArray(logins3x.ok.value) && logins3x.ok.value.length === 1, JSON.stringify(logins3x.ok));
+    assert.ok(logins3x.count.bytes <= 48 * 1024, `cold 3x-profiles stationPart machineLogins read ${logins3x.count.bytes} > 49152 bytes`);
+    const profiles3x = await pion.call(prof3x.sql, "core.wire", {
+      msg: { id: 626, subscribe: { topic: "stationPart", scope: workspace, station: prof3x.primary, part: "profiles" } },
+    });
+    assert.ok(Array.isArray(profiles3x.ok.value) && profiles3x.ok.value.length === 12, JSON.stringify(profiles3x.ok));
+    const part3xWork = (await pion.call(prof3x.sql, "budget.overviewWork", {}, false)).ok;
+    assert.equal(part3xWork.overviewsRead, 0, `cold 3x-profiles stationPart must read 0 full overviews: ${JSON.stringify(part3xWork)}`);
+    assert.equal(part3xWork.overviewsDecorated, 0, `cold 3x-profiles stationPart must decorate 0 full overviews: ${JSON.stringify(part3xWork)}`);
+    assert.equal(part3xWork.profiledPartsDecorated, 1, `cold 3x-profiles stationPart shares 1 profiled decoration: ${JSON.stringify(part3xWork)}`);
+
+    await openCold(prof3x.sql, prof3x.ids, prof3x.primary);
+    const pickProf3x = await pion.call(prof3x.sql, "core.wire", {
+      msg: { id: 627, subscribe: { topic: "pick", station: prof3x.primary, of: "new" } },
+    });
+    assert.ok((pickProf3x.ok.value?.options?.length ?? 0) >= 1 && pickProf3x.ok.value?.otherStations === false, JSON.stringify(pickProf3x.ok).slice(0, 300));
+    assert.ok(pickProf3x.count.bytes <= 216 * 1024, `cold 3x-profiles pick read ${pickProf3x.count.bytes} > 221184 bytes`);
+    const pickProf3xWork = (await pion.call(prof3x.sql, "budget.overviewWork", {}, false)).ok;
+    assert.equal(pickProf3xWork.overviewsRead, 1, `cold 3x-profiles pick must read only target full overview: ${JSON.stringify(pickProf3xWork)}`);
+    if (process.env.CORE_PERF_PRINT) {
+      console.log(JSON.stringify({ label: "cold.stationPart.machineLogins.profiles3x", bytes: logins3x.count.bytes, limit: 48 * 1024 }));
+      console.log(JSON.stringify({ label: "cold.pick.profiles3x", bytes: pickProf3x.count.bytes, limit: 216 * 1024 }));
+    }
+  } finally {
+    prof3x.sql.close();
   }
 
   // 3x stations workspace (12 stations): cold pick <= 240 KB, only 1 full overview read.

@@ -395,6 +395,9 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       None => ()
     }
   } else if stmt == "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)" {
+    if param_text(p, 1) == "overview" {
+      self.overviews.set(param_text(p, 0), param_text(p, 2))
+    }
     self.station_docs.set(param_text(p, 0) + "\u{1}" + param_text(p, 1), param_text(p, 2))
   } else if stmt == "DELETE FROM station WHERE address = ? AND kind = ?" {
     self.station_docs.remove(param_text(p, 0) + "\u{1}" + param_text(p, 1))

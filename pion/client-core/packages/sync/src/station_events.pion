@@ -768,7 +768,7 @@ pub struct StationEvents {
   mut last_row_overview : Option[base_codec::Json]
   mut last_connects_overview : Option[base_codec::Json]
   mut last_fit_readable : Option[Bool]
-  mut last_overview_delta : Option[OverviewDelta]
+  mut burst_overview_delta : Option[OverviewDelta]
   mut pending_overview_delta : Option[OverviewDelta]
 }
 
@@ -876,9 +876,23 @@ pub fn StationEvents::new(
     last_row_overview: None,
     last_connects_overview: None,
     last_fit_readable: None,
-    last_overview_delta: None,
+    burst_overview_delta: None,
     pending_overview_delta: None,
   }
+}
+
+/// Clear all in-memory overview comparison baselines so the next write fails open
+/// (called on `reset_state()`, SQL rollback, or any out-of-band overview write bypassing `write_overview`).
+pub fn StationEvents::clear_overview_baselines(self : StationEvents) -> Unit {
+  self.last_model_overview = None
+  self.last_agent_overview = None
+  self.last_profiled_overview = None
+  self.last_settings_overview = None
+  self.last_row_overview = None
+  self.last_connects_overview = None
+  self.last_fit_readable = None
+  self.burst_overview_delta = None
+  self.pending_overview_delta = None
 }
 
 pub fn StationEvents::set_on_admission_needed(self : StationEvents, cb : (String) -> Unit) -> Unit {

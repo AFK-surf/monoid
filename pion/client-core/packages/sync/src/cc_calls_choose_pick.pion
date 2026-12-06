@@ -762,37 +762,32 @@ pub fn ClientCore::choose_overview_came(self : ClientCore, station : String, cha
     self.arm_station_updates_stale_wake()
   }
   self.choose_lent_now_run(station)
-  let scan_profiles = changed.is_none() || overview_changes_profiled(cols, delta=delta)
-  if scan_profiles {
-    let overview = match self.overview_profiled(station) {
-      Some(o) => o
-      None => {
-        if changed.is_none() { self.choose_changed() }
-        return
+  match self.overview_profiled(station) {
+    Some(o) => {
+      let profiles = present::cj_arr(o, "profiles")
+      for i in 0..<profiles.length() {
+        let p = profiles[i]
+        let id = match cj_string(p, "id") {
+          Some(x) => x
+          None => ""
+        }
+        let checked_said = match present::cj_get(p, "check") {
+          None | Some(base_codec::Json::Null) => false
+          _ => true
+        }
+        if id.length() == 0 || present::cj_false(p, "enabled") || checked_said {
+          continue
+        }
+        let key = station + "\u{1}" + id
+        if self.choose.checked.get(key).is_some() {
+          continue
+        }
+        self.choose.checked.set(key, true)
+        // (nobody pressed it: sent without `byPerson`, so it starts no model server)
+        self.choose_perform_k("profile.check", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(id))]), fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () }, bare=true)
       }
     }
-    let profiles = present::cj_arr(overview, "profiles")
-    for i in 0..<profiles.length() {
-      let p = profiles[i]
-      let id = match cj_string(p, "id") {
-        Some(x) => x
-        None => ""
-      }
-      let checked_said = match present::cj_get(p, "check") {
-        None | Some(base_codec::Json::Null) => false
-        _ => true
-      }
-      if id.length() == 0 || present::cj_false(p, "enabled") || checked_said {
-        continue
-      }
-      let key = station + "\u{1}" + id
-      if self.choose.checked.get(key).is_some() {
-        continue
-      }
-      self.choose.checked.set(key, true)
-      // (nobody pressed it: sent without `byPerson`, so it starts no model server)
-      self.choose_perform_k("profile.check", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(id))]), fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () }, bare=true)
-    }
+    None => ()
   }
   if changed.is_none() {
     self.choose_changed()

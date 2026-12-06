@@ -142,7 +142,10 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
   }
   let next = j_set_field(base_codec::json_obj(held), "updates", updates)
   match self.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(next))]) {
-    sql::SqlResult::Ok(_) => self.outbox.tell(overview_changed(st))
+    sql::SqlResult::Ok(_) => {
+      self.clear_station_overview_baselines(st)
+      self.outbox.tell(overview_changed(st))
+    }
     sql::SqlResult::Err(_) => ()
   }
 }

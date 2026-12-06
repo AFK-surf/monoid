@@ -417,11 +417,24 @@ pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> Over
   }
 }
 
-/// Read the delta of the most recent overview write for `station` (synchronous `on_overview_written` path).
+/// Read the burst-merged delta of the most recent overview write for `station` (synchronous `on_overview_written` path).
 pub fn ClientCore::station_overview_delta(self : ClientCore, station : String) -> Option[OverviewDelta] {
   match self.station_events(station) {
-    Some(ev) => ev.last_overview_delta
-    None => if station == self.station { self.events.last_overview_delta } else { None }
+    Some(ev) => ev.burst_overview_delta
+    None => if station == self.station { self.events.burst_overview_delta } else { None }
+  }
+}
+
+/// Clear overview comparison baselines and cached entries for `station` after any out-of-band write
+/// that bypasses `StationEvents::write_overview` (so subsequent SSE writes fail open).
+pub fn ClientCore::clear_station_overview_baselines(self : ClientCore, station : String) -> Unit {
+  self.invalidate_overview_cache(station)
+  match self.station_events(station) {
+    Some(ev) => ev.clear_overview_baselines()
+    None => ()
+  }
+  if station.length() == 0 || station == self.station {
+    self.events.clear_overview_baselines()
   }
 }
 
@@ -490,7 +503,7 @@ pub fn overview_changes_station_part(cols : Array[String], part : String, delta 
 /// Whether an overview change on `changed_station` affects a `pick` topic for `(topic_station, of_name)`.
 pub fn overview_changes_pick(cols : Array[String], changed_station : String, topic_station : String, of_name : String, delta : Option[OverviewDelta] = None) -> Bool {
   if changed_station == topic_station {
-    if overview_changes_model(cols, delta=delta) { return true }
+    if overview_changes_model(cols, delta=delta) || overview_changes_fit(cols, delta=delta) { return true }
     if of_name.starts_with("connect:") && !of_name.starts_with("connect-new:") {
       return match delta {
         Some(d) => d.connects_changed

@@ -346,3 +346,169 @@ test "runtime: session, connect, and connectNew picks isolate volatile overviews
   send(h, fresh3, "{\"id\":43,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st1 + "\",\"part\":\"profiles\"}}")
   rpi_must(present::cj_none(emitted_view(42L)) && present::cj_none(emitted_view(43L)), "unreadable station_fit returns null for profiled parts")
 }
+
+fn rpi_reply_transport(replies : Map[String, String], seen : Array[String]) -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      seen.push(m + " " + p)
+      match replies.get(m + " " + p) {
+        Some(body) => k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+        None => ()
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+}
+
+fn rpi_option_models(view : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for o in present::cj_arr(view, "options") {
+    match present::cj_string(o, "model") {
+      Some(m) => out.push(m)
+      None => ()
+    }
+  }
+  out.join(",")
+}
+
+test "runtime: inline overview write, multi-write SSE burst, reset_state, and same-station fit flip never drop pick/stationPart/profile.check" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.live_sync_enabled = true
+  sess.db.verified_tables.set("station_fit", true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, ["st-1", "st-2"])
+  sess.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let st1 = IT_WS1 + "/st-1"
+  let st2 = IT_WS1 + "/st-2"
+  let replies : Map[String, String] = Map::new()
+  let seen : Array[String] = []
+  sess.core.attach_station_transport(st1, rpi_reply_transport(replies, seen), workspace=IT_WS1)
+  sess.core.attach_station_transport(st2, rpi_reply_transport(replies, seen), workspace=IT_WS1)
+  for st in [st1, st2] {
+    sess.core.note_station_link(st, sync::ConnectionState::Connected)
+    sess.station_online.set(st, true)
+  }
+  rpi_push_overview(sess, st1, rpi_overview("st-1", "claude-opus-5-5", "claude", true, 0, 0, "", true, false, false, true))
+  rpi_push_overview(sess, st2, rpi_overview("st-2", "gpt-6.2-astra", "codex", true, 0, 0, "", true, false, false, true))
+  let chat_row = base_codec::json_obj([
+    ("id", base_codec::json_str("c-1")),
+    ("session", base_codec::json_str("k1")),
+    ("thread", base_codec::json_int(1)),
+    ("title", base_codec::json_str("R2 regression")),
+    ("connect", base_codec::json_str("c-st-1")),
+    ("agents", base_codec::json_arr([
+      base_codec::json_obj([
+        ("key", base_codec::json_str("k1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("model", base_codec::json_str("claude-opus-5-5")),
+        ("profile", base_codec::json_str("p-st-1")),
+        ("process", base_codec::json_str("idle")),
+      ]),
+    ])),
+  ])
+  let row_arr = base_codec::json_arr([
+    base_codec::json_str(st1), base_codec::json_int(0), base_codec::json_str("c-1"),
+    base_codec::json_str(base_codec::json_stringify(chat_row)),
+  ])
+  h.canned.set(store::sql_chat_by_session(), [row_arr])
+  h.canned.set(store::sql_chat_by_key(), [row_arr])
+  rpi_flush(h, sess)
+
+  // Subscribe to pick(st1), agentCard(st1), and stationPart(st2, machineLogins).
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":101,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  send(h, sess, "{\"id\":102,\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"" + st1 + "\",\"key\":\"k1\"}}")
+  send(h, sess, "{\"id\":103,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st2 + "\",\"part\":\"machineLogins\"}}")
+  rpi_flush(h, sess)
+  let v0 = emitted_view(101L)
+  rpi_must(rpi_option_models(v0) == "claude-opus-5-5", "initial pick shows opus")
+  rpi_must(emitted("\"id\":102,\"value\"") == 1, "initial agentCard emitted")
+
+  // (a) Inline overview write B via profile.put -> SSE revert back to A must wake pick & agentCard.
+  let b_str = base_codec::json_stringify(rpi_overview("st-1", "claude-sonnet-5-5", "claude", true, 0, 0, "", true, false, false, true))
+  replies.set("PUT /profiles/p-st-1", "{\"overview\":" + b_str + "}")
+  replies.set("GET /overview", b_str)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":150,\"call\":\"profile.put\",\"params\":{\"station\":\"" + st1 + "\",\"id\":\"p-st-1\",\"input\":{\"name\":\"Lin st-1\"}}}")
+  rpi_flush(h, sess)
+  rpi_flush(h, sess)
+  let v1 = emitted_view(101L, previous=v0)
+  rpi_must(rpi_option_models(v1) == "claude-sonnet-5-5", "inline overview B updates pick to sonnet: " + rpi_option_models(v1))
+
+  sess.core.overview_cache.reset_counters()
+  pion_rt_test_emitted_clear()
+  rpi_push_overview(sess, st1, rpi_overview("st-1", "claude-opus-5-5", "claude", true, 3, 0, "", true, false, false, true))
+  rpi_flush(h, sess)
+  let v2 = emitted_view(101L, previous=v1)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1 && rpi_option_models(v2) == "claude-opus-5-5", "SSE revert to A after inline overview B wakes pick")
+  rpi_must(sess.core.overview_cache.agent_card_runs >= 1, "SSE revert to A after inline overview B wakes agentCard (card_runs=" + sess.core.overview_cache.agent_card_runs.to_string() + ", emitted=" + emitted_text() + ")")
+
+  // (b) Multi-write SSE burst [overview (sharing=false, machineLogins=[], unchecked profile), overview-patch (interrupted=9)]
+  // must preserve Write 1's delta in both the write hook and drain, AND trigger profile.check.
+  let unchecked_p = base_codec::json_obj([
+    ("id", base_codec::json_str("p-unchecked")),
+    ("name", base_codec::json_str("New Unchecked")),
+    ("runtime", base_codec::json_str("codex")),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("codex")])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+    ("home", base_codec::json_str("/h2")),
+    ("homeExists", base_codec::json_bool(true)),
+    ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])),
+    ("loginCommand", base_codec::json_str("codex /login")),
+    ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra")])),
+  ])
+  let st2_whole = present::cj_with(
+    present::cj_with(
+      rpi_overview("st-2", "gpt-6.2-astra", "codex", false, 0, 0, "", true, false, false, false),
+      "machineLogins",
+      base_codec::json_arr([]),
+    ),
+    "profiles",
+    base_codec::json_arr([unchecked_p]),
+  )
+  let evs2 = match sess.core.station_events(st2) { Some(e) => e; None => panic("no st2 events") }
+  seen.clear()
+  sess.core.overview_cache.reset_counters()
+  pion_rt_test_emitted_clear()
+  match evs2.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(st2_whole) },
+    wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":{\"interrupted\":9}}" },
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("burst failed: " + e.message)
+  }
+  let part_frames_hook = emitted("\"id\":103,")
+  rpi_flush(h, sess)
+  let part_frames_total = emitted("\"id\":103,")
+  rpi_must(part_frames_hook >= 1 && part_frames_total >= 1, "burst [overview, volatile patch] updates stationPart(machineLogins) in write hook")
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "burst [overview(sharing=false), volatile patch] wakes other-station pick")
+  rpi_must(seen.contains("POST /profiles/p-unchecked/check"), "burst triggers profile.check for unchecked profile: " + seen.join(","))
+
+  // (c) StationEvents::reset_state() clears overview baselines so the next write fails open.
+  let evs1 = match sess.core.station_events(st1) { Some(e) => e; None => panic("no st1 events") }
+  evs1.reset_state()
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, st1, rpi_overview("st-1", "claude-opus-5-5", "claude", true, 4, 0, "", true, false, false, true))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "reset_state() clears overview baselines so next SSE write fails open")
+
+  // (d) Same-station station_fit readability flip via non-model field wakes same-station pick.
+  sess.core.overview_cache.reset_counters()
+  let unreadable_st1 = present::cj_with(
+    rpi_overview("st-1", "claude-opus-5-5", "claude", true, 5, 0, "", true, false, false, true),
+    "processes",
+    base_codec::json_str("invalid"),
+  )
+  rpi_push_overview(sess, st1, unreadable_st1)
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "same-station fit flip (1 -> 0) wakes pick")
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, st1, rpi_overview("st-1", "claude-opus-5-5", "claude", true, 6, 0, "", true, false, false, true))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "same-station fit flip (0 -> 1) wakes pick")
+}
