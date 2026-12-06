@@ -1035,6 +1035,16 @@ test "2B-2.6: Independent chatJobs confirmation, post-admission on-demand refres
 
   // Downgrade admin -> member and admit link at epoch 2 BEFORE subscribing to `chatJobs`!
   let _ = core.commit_cloud_me(mt_make_me("sub-bob", "bob@still.fail", [(DA_WS1, "Core", "member")]), req_seq=3L)
+  let emitted : Array[String] = []
+  core.set_wire_sink(fn(j : String, _ : Option[Bytes]) -> Unit { emitted.push(j) })
+  let topic = "{\"topic\":\"chatJobs\",\"station\":\"" + DA_ST1 + "\",\"session\":\"sess-admin-1\"}"
+  let gated = core.handle_wire("{\"id\":28,\"subscribe\":" + topic + "}")
+  downgrade_admission_must(match gated { Some((wire, _)) => wire.contains("\"waiting\":true"); None => false },
+    "a protected wire subscription waits while authorization is unconfirmed")
+  mt_expect_err_code(mt_call(core, 29L, "chat.open", base_codec::json_obj([
+    ("station", base_codec::json_str(DA_ST1)), ("thread", base_codec::json_int(7)),
+  ])), "auth_confirm_pending", "the corresponding read RPC refuses while the station awaits admission")
+  let _ = core.handle_wire("{\"id\":28,\"unsubscribe\":true}")
   core.on_station_admitted_cred_epoch(DA_ST1, 2L)
   let _ = rt.run_ready()
 
@@ -1050,10 +1060,14 @@ test "2B-2.6: Independent chatJobs confirmation, post-admission on-demand refres
 
   // [Opus P0 + Codex P1-4] Subscribing to `chatJobs` AFTER post-downgrade admission (by `session`!)
   // returns Waiting initially AND immediately triggers event-driven deduped on-demand `GET /jobs?chats=0`!
-  let ev1 = mt_sub(core, 30L, "chatJobs", [("station", base_codec::json_str(DA_ST1)), ("session", base_codec::json_str("sess-admin-1"))])
-  downgrade_admission_must(mt_is_waiting(ev1), "chatJobs starts Waiting before jobs response")
+  let ev1 = core.handle_wire("{\"id\":30,\"subscribe\":" + topic + "}")
+  downgrade_admission_must(match ev1 { Some((wire, _)) => wire.contains("\"waiting\":true"); None => false },
+    "chatJobs starts Waiting before jobs response")
   let _ = rt.run_ready()
   downgrade_admission_must(jobs_reqs == 1, "on-demand GET /jobs?chats=0 fired automatically (no permanent Waiting!)")
+  let pushed = emitted.join("\n")
+  downgrade_admission_must(pushed.contains("\"id\":30") && pushed.contains("job-real-sess") && !pushed.contains("job-stale-cached"),
+    "the protected subscription receives fresh jobs as confirmation lands")
   downgrade_admission_must(core.can_read_station_key(DA_ST1, "chatJobs:" + DA_ST1 + "/7"), "chatJobs confirmed after independent jobs fetch")
 
   // [Codex P1-5] Hard-assert projected job contents: matches real `/jobs?chats=0` by `session` AND excludes stale cached `agents[].jobs`!

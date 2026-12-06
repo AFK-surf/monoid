@@ -46,8 +46,8 @@ let LR_VIEW : String = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"o
 
 /// `lw_core` (alice's first app device, owner, the lock at its genesis) with alice's account held and the workspace's
 /// whole view kept.
-fn lr_core(rt : effect::Runtime, name : String, k : LwKeys, st : LwStation) -> ClientCore {
-  let core = lw_core(rt, name, k, Some(k.a1_sign), st)
+fn lr_core(rt : effect::Runtime, name : String, k : LwKeys, st : LwStation, named_station : Bool = true) -> ClientCore {
+  let core = lw_core(rt, name, k, Some(k.a1_sign), st, named_station=named_station)
   core.auth_store.register_account(views::StoredAccount::{
     sub: "u-alice",
     email: "alice@example.com",

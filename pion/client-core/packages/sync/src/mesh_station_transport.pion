@@ -452,6 +452,14 @@ pub fn MeshStationTransport::lock_gen(self : MeshStationTransport) -> Int64 {
   self.lock_gen
 }
 
+/// The deadline for a pending bounded admission retry, on the runtime clock.
+pub fn MeshStationTransport::ordinary_lock_retry_at(self : MeshStationTransport) -> Option[Int64] {
+  match self.ordinary_lock_refusal {
+    Some(refusal) => refusal.retry_at
+    None => None
+  }
+}
+
 /// Whether the admission reconnect driver stopped because the station refused with a lock error
 /// after exhausting bounded catchup retries under the same `lock_gen`.
 pub fn MeshStationTransport::is_admission_blocked_by_lock(self : MeshStationTransport) -> Bool {

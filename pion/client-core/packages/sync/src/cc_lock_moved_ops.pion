@@ -160,6 +160,10 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
     match r {
       Ok(v) => {
         // (brought the chain as it moved, as a station keeping no lock is; refused or not reached, as it is next read)
+        match self.station_events(ws + "/" + station) {
+          Some(ev) => ev.note_cloud_reconnected()
+          None => ()
+        }
         let rf = self.lock_read_fence(ws)
         let ends = self.lock_read_part(ws).ends
         let held_g = self.held_genesis_of(ws)
@@ -239,7 +243,7 @@ fn ClientCore::protect_again_k(self : ClientCore, ws : String, station : String,
           return
         }
         self.keep_pinned(ws, held.genesis, [station])
-        self.refresh_moved_effective(ws)
+        self.refresh_moved_effective(ws, view_changed=true)
         k(Ok(base_codec::json_null()))
       }
       None => {
@@ -281,7 +285,7 @@ fn ClientCore::protect_again_k(self : ClientCore, ws : String, station : String,
               }
               p.heads.set(station, now)
               self.keep_pinned(ws, held.genesis, [station])
-              self.refresh_moved_effective(ws)
+              self.refresh_moved_effective(ws, view_changed=true)
               k(Ok(base_codec::json_null()))
             }
             None => {
