@@ -85,7 +85,6 @@ pub struct NoticeState {
   pub mut from_switch : Bool
   pub mut synced : Bool
   pub mut token : String
-  pub mut cancelled : String
   pub mut src : Option[Source]
 }
 
@@ -102,7 +101,7 @@ fn notices_reset() -> Unit {
   notice_state.from_switch = false
   notice_state.synced = false
   notice_state.token = ""
-  notice_state.cancelled = ""
+  notice_cancelled_by.clear()
   notice_state.src = Option::None
   notice_host.v = host_notices()
 }
@@ -286,16 +285,23 @@ pub fn notices_frame(src : Source, w : Workspace) -> Unit {
     "" => ()
     opens => open_notice(src, opens)
   }
-  // a chat on top: its notification goes (App.kt LaunchedEffect(top))
+}
+
+///|
+/// Each frame of window `wid` that is the app whole (the first, a workspace's own), signed in: the chat on top of its
+/// stack has its notification taken off (App.kt LaunchedEffect(top)), each window its own (what notices_frame does
+/// besides is the process's, its host shell's alone).
+pub fn notices_window_frame(wid : Int) -> Unit {
+  let was = mbt_compat::ordered_map_get_mapkey(notice_cancelled_by, wid).unwrap_or("")
   match app.nav.top() {
     .Chat(r) => {
       let tag = r.station + "/" + r.session
-      if notice_state.cancelled != tag {
-        notice_state.cancelled = tag
-        (h.cancel)(tag)
+      if was != tag {
+        notice_cancelled_by.set(wid, tag)
+        (notice_host.v.cancel)(tag)
       }
     }
-    _ => notice_state.cancelled = ""
+    _ => if was != "" { notice_cancelled_by.remove(wid) }
   }
 }
 
@@ -311,7 +317,7 @@ fn notices_app_change(shown : Bool, awake : Bool) -> Unit {
   notice_state.told = false
   notice_state.last_told_perm = ""
   // what came for the chat on top while hidden is taken off as the app is shown on it again
-  notice_state.cancelled = ""
+  notice_cancelled_by.clear()
   match notice_state.src {
     Some(src) if !awake => leave_notices(src)
     _ => ()

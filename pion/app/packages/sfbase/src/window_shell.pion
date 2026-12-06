@@ -210,6 +210,14 @@ fn window_shell_gone(wid : Int) -> Unit {
       if process_host.untracked() == sid {
         process_host_hand_on(sid)
       }
+      // (the workspace it showed the first window's to show again: window_workspace.pion)
+      workspace_window_gone(wid)
+      // (the first hidden as it closed, none other the app whole left: shown again where no app runs on with no window
+      // of it (Windows, Linux: a run there ends with its last window, never one left with none to come back by); a
+      // Mac's keeps it in the Dock, brought back from there)
+      if first_shell_gone.v && shells_open.is_empty() && !first_window_kept_hidden() {
+        first_window_back()
+      }
     }
     _ => ()
   }
@@ -239,6 +247,44 @@ pub fn window_shell_first_closed() -> Unit {
 }
 
 ///|
+/// The first window back (shown again from the Dock, the taskbar or a window's 移回主窗口): the process's host its
+/// shell again, its loops going on there from what they read now.
+pub fn window_shell_first_back() -> Unit {
+  guard first_shell_gone.v else { return }
+  first_shell_gone.v = false
+  process_host.set(0)
+}
+
+///|
+/// Whether a first window hidden as it closed stays so with no window of the app shown: a Mac's, in its Dock (a run on
+/// Windows or Linux ends with its last window, never one left with none to come back by).
+fn first_window_kept_hidden() -> Bool {
+  match ui::keys_system() {
+    0 | 1 => true
+    _ => false
+  }
+}
+
+///|
+/// Whether the first window was closed (hidden) while another window is the app whole (window_shell_first_closed), not
+/// back since.
+pub fn window_shell_first_gone() -> Bool {
+  first_shell_gone.v
+}
+
+///|
+/// The first window closing (its close button, ⌘W, the system's: @hostapi.set_window_close, sf's window_keys_node
+/// `close`) while a window of the run beside it is the app whole (a workspace's own window): the first is to be hidden,
+/// not closed (a Mac's host hides it; else its caller), the process's loops handed to that window's shell
+/// (window_shell_first_closed) till it comes back (window_shell_first_back). Whether it is to be hidden so; false: it
+/// closes as it would, the run ending with it.
+pub fn first_window_closing() -> Bool {
+  guard !shells_open.is_empty() else { return false }
+  window_shell_first_closed()
+  true
+}
+
+///|
 /// `f` done in shell `sid` (one open; else in the shell in place): what a window's own act left to be done later (an
 /// answer of the core's) done in the window that asked it, whichever window is in place as it comes.
 pub fn in_shell(sid : Int, f : () -> Unit) -> Unit {
@@ -253,15 +299,18 @@ pub fn in_shell(sid : Int, f : () -> Unit) -> Unit {
 
 ///|
 /// `f` to be called later (an answer of the core's, a stream's value) done in the shell in place now, the one that asks.
-/// An answer nobody reads stays as it is (unread_answer).
+/// An answer nobody reads stays as it is (unread_answer); one that comes after the shell that asked it closed is let be
+/// (its window gone: what it would open or move is that window's, never the one in place's).
 pub fn shell_answer[T](f : (T) -> Unit) -> (T) -> Unit {
   let sid = shell_in.v
   fn(x) {
     if shell_in.v == sid {
       f(x)
-    } else {
+    } else if shell_live(sid) {
       in_shell(sid, fn() { f(x) })
     }
+    // (asked by a shell closed since: its window gone, nobody reads it; never done in the shell in place, which did not
+    // ask it: a page it opens, a stack it moves, the first window's)
   }
 }
 
@@ -298,6 +347,7 @@ pub fn window_shells_reset() -> Unit {
   window_ws_pin.v = ""
   first_shell_gone.v = false
   process_host.set(0)
+  workspace_windows_reset()
 }
 
 ///|
@@ -341,6 +391,8 @@ pub fn window_workspace_to(ws : String, write : (String) -> Unit) -> Unit {
     write(ws)
   } else if ws != "" {
     window_ws_pin.v = ws
+    // (a workspace's own window shows that one from now on: window_workspace.pion)
+    workspace_window_moved(shell_in.v, ws)
   }
 }
 

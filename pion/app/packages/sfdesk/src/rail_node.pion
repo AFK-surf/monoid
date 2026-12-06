@@ -460,6 +460,13 @@ fn rail_hung_node(sq : view::View, at : () -> RailAt, shown : () -> Double, mark
 }
 
 ///|
+/// A workspace in a window of its own, hung on its square's corner: the external mark a chat's row has for one.
+fn rail_apart_node(ring : view::View) -> Unit {
+  ring.says(.By(fn() { Some(view::said(.Image, label=sf::t("web-pages.chatWindow.inWindow"))) })) |> ignore
+  sf::icon_node(ring, "external", rail_hung_side - 4.0, .By(fn() { sf::theme().p.muted })) |> ignore
+}
+
+///|
 /// What waits on a place: the library's count mark with no count, a red dot 8 across.
 fn rail_dot_node(ring : view::View) -> Unit {
   sf::count_badge_node(ring, loc="src/sfdesk/rail_node.mbt:468:3-468:29@stillfail") |> ignore
@@ -778,10 +785,18 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
           let it = fn() { by_id.get(id) }
           let here = fn() { here_is(id) }
           let marked = fn() { mbt_compat::opt_map(it(), sfpages::workspace_marked).unwrap_or(false) }
-          let tone = fn() { if here() { "" } else { settings::text(settings::field(marks(), id), "tone") } }
+          // (in a window of its own another than this: marked so, what waits there that window's to show; pressed, that
+          // window to the front (sfbase's switch_workspace_to): sfbase's window_workspace.pion)
+          let apart = fn() {
+            match sfbase::workspace_window_of(id) {
+              Some(w) => w != sfbase::current_shell()
+              None => false
+            }
+          }
+          let tone = fn() { if here() || apart() { "" } else { settings::text(settings::field(marks(), id), "tone") } }
           let label = fn() {
             let name = mbt_compat::opt_map(it(), fn(x) { x.name }).unwrap_or("")
-            let said = settings::text(settings::field(marks(), id), "label")
+            let said = if apart() { sf::t("web-pages.chatWindow.inWindow") } else { settings::text(settings::field(marks(), id), "label") }
             if here() || said == "" {
               name
             } else {
@@ -825,10 +840,16 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
               m.over(.Is(true), loc="src/sfdesk/rail_node.mbt:928:19-928:35@stillfail") |> ignore
               rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { sfpages::chat_mark_node(ring, tone) }, under?=under, glass?=glass)
             }, loc="src/sfdesk/rail_node.mbt:927:17-930:19@stillfail")
+            // in a window of its own: the mark a chat's row has for one (sfpages' chat_row_node)
+            k.sq.show(apart, fn(m) {
+              m.over(.Is(true)) |> ignore
+              rail_hung_node(m, at, fn() { 1.0 }, rail_apart_node, under?=under, glass?=glass)
+            })
           })
           moved.row(id, row, key, key, fn() { true })
-          // A workspace has no place to remove, but the rail's menu still opens beside the workspace asked on.
-          key.on_menu(fn(_) { wide.rail_menu.set(Some(("", Some(key.placed_window_now())))) }) |> ignore
+          // A workspace has no place to remove, but the rail's menu still opens beside the workspace asked on, its own ways
+          // first (rail_workspace_items: 在新窗口打开, 跳转到窗口, 移回主窗口)
+          key.on_menu(fn(_) { wide.rail_menu.set(Some((rail_workspace_place(id), Some(key.placed_window_now())))) }) |> ignore
         }, loc="src/sfdesk/rail_node.mbt:857:9-937:10@stillfail")
         moved.follow_order()
       }, loc="src/sfdesk/rail_node.mbt:811:7-939:9@stillfail")

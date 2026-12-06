@@ -190,6 +190,12 @@ pub fn switch_workspace_to(src : Source, ws : String, closes? : () -> Unit) -> U
     closes()
     return
   }
+  // (one live view of each workspace: one another window shows, that window to the front, nothing switched here:
+  // window_workspace.pion)
+  if workspace_window_front(ws) {
+    closes()
+    return
+  }
   let here = signals::untracked(fn() { mbt_compat::opt_map(workspace_in_view(src).0, fn(w) { w.id }) })
   if here == Some(ws) {
     switch_called_off()

@@ -741,7 +741,41 @@ pub fn shell_window_tree(src : sfbase::Source, wid : Int, ws : String) -> (view:
     sfbase::window_shell_begin(wid)
     sfbase::pin_window_workspace(ws)
     window_shell_tree(root, src, wid)
+    workspace_window_said(root, src, wid)
   }
+}
+
+///|
+/// What a workspace's own window `wid` (shell_window_tree's, in `root`) says of itself: its title, the workspace's name
+/// (`<the chat on top> — <the workspace>` while a chat is on top of its stack), told as either changes; and, its
+/// workspace no membership of the person's now (left, deleted, another account's in place), the window closed, as
+/// any window of a page is whose page is gone.
+fn workspace_window_said(root : view::View, src : sfbase::Source, wid : Int) -> Unit {
+  root.reacts(fn() {
+    let ws = sfbase::workspace_in_view(src).0
+    let name = match ws {
+      Some(w) => w.name
+      None => ""
+    }
+    let chat = match sfbase::app.nav.top() {
+      .Chat(r) => r.title
+      _ => ""
+    }
+    (name, chat)
+  }, fn(said) {
+    let (name, chat) = said
+    guard name != "" else { return }
+    ui::set_window_title_of(wid, if chat == "" { name } else { chat + " — " + name })
+  })
+  root.reacts(fn() {
+    let pin = sfbase::window_workspace_pin()
+    let (all, answered, _) = sfbase::workspaces_of(src.topic("workspaces", mbt_compat::ordered_map_new()).get().value)
+    pin != "" && answered && !mbt_compat::arr_iter(all).any(fn(w) { w.id == pin })
+  }, fn(gone) {
+    if gone {
+      ui::after_frame(fn() { ui::window_close_here(wid) })
+    }
+  })
 }
 
 ///|
@@ -872,6 +906,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // (what the splash waits by, kept by what lives through the app's states: splash_begin)
     splash_owner.v = Some(root)
   }
+  // (the workspaces in windows of their own, once the windows of this run have their trees: window_workspace.pion)
+  workspace_windows_said(root, src, wid)
   // (its nodes drawn in still.fail's theme, the one its old views are built in, as light or dark is set: view's
   // with_theme)
   ui::set_tree_theme(sf::ui_theme_now)
@@ -1038,6 +1074,11 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       }
     }
   }, dock=fn() {
+    // (a workspace's own window: its workspace back in the first, sfbase's workspace_window_dock)
+    match sfbase::workspace_window_dock(src, wid) {
+      Some(f) => return Some(f)
+      None => ()
+    }
     // (a chat alone in the run's first window: as its bar says it, its way back among the window's buttons; a
     // workspace's own window shows no page alone)
     guard first else { return Option::None }
@@ -1045,7 +1086,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       Some(.Chat(r)) => Some(fn() { sfbase::chat_window_take_back(src, r) |> ignore })
       _ => Option::None
     }
-  }, loc="src/sfapp/app.mbt:932:5-963:6@stillfail")
+  }, close?=if first { Some(first_window_close) } else { Option::None }, loc="src/sfapp/app.mbt:932:5-963:6@stillfail")
 }
 
 ///|
@@ -1150,49 +1191,65 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
           }
         })
         let shell_was : signals::Ref[ShellIs] = mbt_compat::ref_new(.Unsized)
-        v.pick(fn() { shell_is(src, v.window_w()) }, fn(s, shell) {
-          // Resizing into the tape keeps the page being read in front, not the sidebar's old selection.
-          if shell is Taped && (match shell_was.v { .Stacked | .Paned => true, _ => false }) && !sf::native_able() &&
-          sfbase::app.nav.top() != .Home && pane_ready(src, sfbase::app.nav.top()) {
-            sfdesk::wide.tape_at.set(.Page)
-            sfdesk::wide.tape_ask.set(Option::None)
+        // (every workspace in a window of its own: the first window's card saying so, its shells let go of meanwhile:
+        // window_workspace.pion)
+        v.pick(fn() { workspace_held_now(src, wid) }, fn(h, held) {
+          h.grow(.Is(1.0)) |> ignore
+          match held {
+            Some(w) => workspace_held_tree(h, src, w)
+            None => desk_shells_tree(h, src, shell_was)
           }
-          shell_was.v = shell
-          s.grow(.Is(1.0), loc="src/sfapp/app.mbt:1078:11-1078:26@stillfail") |> ignore
-          // the app's keys, in every tier with a workspace in view (sfdesk's keys.mbt): what is the wide frame's alone
-          // passes the key on laid out Small
-          if (match shell { Stacked | Taped | Paned => true, _ => false }) {
-            sfdesk::frame_actions(s, src)
-          }
-          match shell {
-            .Stacked => narrow_shell(s, src)
-            .Taped => {
-              taped_shell(s, src)
-              first_splash_node(s)
-            }
-            .Paned => {
-              paned_shell(s, src)
-              first_splash_node(s)
-            }
-            ShellIs::Landing => {
-              launch_intro_active.set(false)
-              landing_tree(s, src)
-            }
-            .Reading => reading_tree(s, src)
-            .Lone => {
-              launch_intro_active.set(false)
-              lone_tree(s, src)
-            }
-            // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
-            // the room set before what follows it is worked out), the shell picked again by it)
-            // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
-            // the room set before what follows it is worked out), the shell picked again by it)
-            .Unsized => ()
-          }
-        }, loc="src/sfapp/app.mbt:1070:9-1107:11@stillfail")
+        })
       }
     }
   }, loc="src/sfapp/app.mbt:981:3-1111:4@stillfail")
+}
+
+///|
+/// The shell the signed-in app is laid out in, in `v` (app_state_tree's), a node picked by the window's width and what
+/// is in view (narrow_shell.mbt): laid out Small with a workspace, the narrow shell's nodes; on the tape, its panels'
+/// nodes (tape_shell.mbt); the ways in, the splash, a window of its own; nothing before the window has a width.
+fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::Ref[ShellIs]) -> Unit {
+  v.pick(fn() { shell_is(src, v.window_w()) }, fn(s, shell) {
+    // Resizing into the tape keeps the page being read in front, not the sidebar's old selection.
+    if shell is Taped && (match shell_was.v { .Stacked | .Paned => true, _ => false }) && !sf::native_able() &&
+    sfbase::app.nav.top() != .Home && pane_ready(src, sfbase::app.nav.top()) {
+      sfdesk::wide.tape_at.set(.Page)
+      sfdesk::wide.tape_ask.set(Option::None)
+    }
+    shell_was.v = shell
+    s.grow(.Is(1.0), loc="src/sfapp/app.mbt:1078:11-1078:26@stillfail") |> ignore
+    // the app's keys, in every tier with a workspace in view (sfdesk's keys.mbt): what is the wide frame's alone
+    // passes the key on laid out Small
+    if (match shell { Stacked | Taped | Paned => true, _ => false }) {
+      sfdesk::frame_actions(s, src)
+    }
+    match shell {
+      .Stacked => narrow_shell(s, src)
+      .Taped => {
+        taped_shell(s, src)
+        first_splash_node(s)
+      }
+      .Paned => {
+        paned_shell(s, src)
+        first_splash_node(s)
+      }
+      ShellIs::Landing => {
+        launch_intro_active.set(false)
+        landing_tree(s, src)
+      }
+      .Reading => reading_tree(s, src)
+      .Lone => {
+        launch_intro_active.set(false)
+        lone_tree(s, src)
+      }
+      // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
+      // the room set before what follows it is worked out), the shell picked again by it)
+      // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
+      // the room set before what follows it is worked out), the shell picked again by it)
+      .Unsized => ()
+    }
+  }, loc="src/sfapp/app.mbt:1070:9-1107:11@stillfail")
 }
 
 ///|

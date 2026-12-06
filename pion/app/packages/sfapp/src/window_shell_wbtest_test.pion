@@ -90,7 +90,8 @@ test "大屏, at 60 and 120 frames a second: two windows each the app whole, one
     let other = if first.0 == "ws1" { "ws2" } else { "ws1" }
     let cached = sfbase::cached_workspace.v
     // a workspace's own window, the app whole for the other workspace
-    let wid = sfbase::open_workspace_window(other)
+    sfbase::workspace_window_open(other) |> ignore
+    let wid = sfbase::workspace_window_of(other).unwrap_or(0)
     if wid <= 0 { panic("\{at}: no window opened") }
     t.run_for(ui::move_most_ms)
     { let n = t.windows_beside().length(); if n != 1 { panic("\{at}: \{n} windows") } }
@@ -157,28 +158,25 @@ test "大屏, at 60 and 120 frames a second: two windows each the app whole, one
       Some(c) => if !c.1.contains("\"workspace\":\"" + first.0 + "\"") { panic("\{at}: the first's attention told another workspace: \{c.1}") }
       None => panic("\{at}: the first told no attention")
     }
-    // the second switches its workspace: the first's untouched through its wait and after, the prefs and the host's
-    // cold start told nothing
+    // the second asks the workspace the first shows: one live view of each workspace (sfbase's window_workspace.pion),
+    // the first window brought to the front, nothing switched in either, through the wait and after; the prefs and the
+    // host's cold start told nothing
     t.in_window(wid, fn() { sfbase::switch_workspace_to(src, first.0) })
     t.run_for(100.0)
-    if ws_seen(t, src, 0) != first { panic("\{at}: the second's switch waiting moved the first") }
+    if ws_seen(t, src, 0) != first { panic("\{at}: the second's ask moved the first") }
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
-    let switched = ws_seen(t, src, wid)
-    if switched.0 != first.0 || switched.1 == second.1 { panic("\{at}: the second did not switch (\{switched.0})") }
-    if ws_seen(t, src, 0) != first { panic("\{at}: the second's switch moved the first") }
+    if ws_seen(t, src, wid).0 != other { panic("\{at}: the second switched to the first's workspace") }
+    if ws_seen(t, src, 0) != first { panic("\{at}: the second's ask moved the first") }
     if ws_pref_writes(calls) != writes { panic("\{at}: the second wrote the prefs' workspace") }
     if sfbase::cached_workspace.v != cached { panic("\{at}: the second wrote the host's cold start") }
-    // the first switches: it writes the prefs; the second, pinned, follows none of them
-    t.in_window(wid, fn() { sfbase::switch_workspace_to(src, other) })
-    t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+    // the first asks the second's: that window to the front, the first's prefs not written, the second pinned as it was
+    let fronted = t.window_ids_fronted().length()
     sfbase::switch_workspace_to(src, other)
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
-    if ws_seen(t, src, 0).0 != other { panic("\{at}: the first did not switch") }
-    if ws_pref_writes(calls) != writes + 1 { panic("\{at}: the first's switch not written to the prefs") }
-    sfbase::switch_workspace_to(src, first.0)
-    t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
-    if ws_seen(t, src, wid).0 != other { panic("\{at}: the first's prefs moved the pinned second") }
-    if ws_seen(t, src, 0).0 != first.0 { panic("\{at}: the first did not switch back") }
+    if t.window_ids_fronted().length() == fronted { panic("\{at}: the second not brought to the front") }
+    if ws_seen(t, src, 0).0 != first.0 { panic("\{at}: the first switched to the second's workspace") }
+    if ws_pref_writes(calls) != writes { panic("\{at}: the first's ask written to the prefs") }
+    if ws_seen(t, src, wid).0 != other { panic("\{at}: the second moved") }
     // closed, the first goes on as it was
     t.close_window_beside(wid)
     t.run_for(ui::move_most_ms)
