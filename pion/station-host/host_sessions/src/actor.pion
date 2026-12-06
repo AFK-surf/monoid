@@ -13,6 +13,32 @@ import "sql_db"
 import "station_store"
 import "station_drivers"
 
+fn actor_member_stream_note(
+  note : host_mesh::MemberNote,
+  batches : Map[Int64, MemberBatch],
+  db : sql_db::Db,
+  data : String,
+  names : Map[String, String],
+  now_ms : Int64,
+  moved_text : () -> String,
+  on_gone : (Int64) -> Unit,
+  on_ready : (Int64) -> Unit,
+) -> Bool {
+  match note {
+    Gone(token) => {
+      on_gone(token)
+      batch_gone(batches, token)
+      true
+    }
+    Ready(token) => {
+      on_ready(token)
+      batch_next_at(batches, db, data, names, token, now_ms, moved_text)
+      true
+    }
+    _ => false
+  }
+}
+
 fn run_member_fg_guarded[T](db_path : String, method : String, run : () -> T) -> T {
   let is_fg_write = method != "GET" && method != "HEAD"
   let fg_guard = if is_fg_write { begin_active_fg_write(db_path) } else { None }
@@ -475,19 +501,40 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let ask = match remoting.members_in.try_take() {
                 Some(Asked(a)) => a
                 Some(Gone(token)) => {
-                  remoting.events.gone(token)
-                  profiles.gone(token)
-                  let _ = remoting.batches.remove(token)
-                  match ops.resources { Some(r) => r.unfollow(token); None => () }
-                  ops.sse_gone(token)
-                  previews.gone(token)
-                  // (a folder a device followed, let go with its stream: drive_watches.pion)
-                  match connects { Some(c) => match c.watches { Some(x) => x.gone(token); None => () }; None => () }
+                  let _ = actor_member_stream_note(
+                    host_mesh::MemberNote::Gone(token),
+                    remoting.batches,
+                    db,
+                    owner.data,
+                    owner.names,
+                    clock_now_ms(w),
+                    fn() -> String { host_upkeep::config_lang(w, owner.data).tr("station.move.movedThere", []) },
+                    fn(tok : Int64) -> Unit {
+                      remoting.events.gone(tok)
+                      profiles.gone(tok)
+                      match ops.resources { Some(r) => r.unfollow(tok); None => () }
+                      ops.sse_gone(tok)
+                      previews.gone(tok)
+                      // (a folder a device followed, let go with its stream: drive_watches.pion)
+                      match connects { Some(c) => match c.watches { Some(x) => x.gone(tok); None => () }; None => () }
+                    },
+                    fn(_ : Int64) -> Unit { () },
+                  )
                   continue
                 }
                 Some(Ready(token)) => {
-                  previews.ready(token)
-                  remoting.batch_next(w, owner.names, token)
+                  if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
+                  let _ = actor_member_stream_note(
+                    host_mesh::MemberNote::Ready(token),
+                    remoting.batches,
+                    db,
+                    owner.data,
+                    owner.names,
+                    clock_now_ms(w),
+                    fn() -> String { host_upkeep::config_lang(w, owner.data).tr("station.move.movedThere", []) },
+                    fn(_ : Int64) -> Unit { () },
+                    fn(tok : Int64) -> Unit { previews.ready(tok) },
+                  )
                   continue
                 }
                 // (what the plane keeps changed for a workspace's devices: its ways, mesh/ways.ts `tellWays`)
