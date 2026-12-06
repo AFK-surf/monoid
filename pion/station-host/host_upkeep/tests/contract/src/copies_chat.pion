@@ -18,7 +18,7 @@ fn cc_want(ok : Bool, what : String) -> Result[Unit, String] { if ok { Ok(()) } 
 
 // The reader: each run's arguments in `log`, held while `gate` is there, then the chat it was asked as its line.
 fn cc_reader(w : World, path : String, log : String, gate : String) -> Result[Unit, String] {
-  let script = "#!/bin/sh\n" + "echo \"$*\" >> '" + log + "'\n" + "while [ -e '" + gate + "' ]; do sleep 0.02; done\n" + "dir=''; thread=''; builder=''\n" + "while [ $# -gt 0 ]; do case \"$1\" in --dir) dir=\"$2\"; shift 2;; --thread) thread=\"$2\"; shift 2;; --builder) builder=\"$2\"; shift 2;; *) shift;; esac; done\n" + "[ \"$builder\" = replica-chat ] || { echo '{\"error\":\"not a chat reading\"}'; exit 0; }\n" + "gen=$(basename \"$dir\"); origin=$(basename \"$(dirname \"$dir\")\")\n" + "printf '{\"chat\":{\"origin\":\"%s\",\"gen\":\"%s\",\"thread\":%s,\"entries\":[]}}\\n' \"$origin\" \"$gen\" \"$thread\"\n"
+  let script = "#!/bin/sh\n" + "echo \"$*\" >> '" + log + "'\n" + "while [ -e '" + gate + "' ]; do sleep 0.02; done\n" + "dir=''; thread=''; builder=''\n" + "while [ $# -gt 0 ]; do case \"$1\" in --dir) dir=\"$2\"; shift 2;; --thread) thread=\"$2\"; shift 2;; --builder) builder=\"$2\"; shift 2;; *) shift;; esac; done\n" + "[ \"$builder\" = replica-chat ] || { echo '{\"error\":\"not a chat reading\"}'; exit 0; }\n" + "gen=\"${dir##*/}\"; p=\"${dir%/*}\"; origin=\"${p##*/}\"\n" + "printf '{\"chat\":{\"origin\":\"%s\",\"gen\":\"%s\",\"thread\":%s,\"entries\":[]}}\\n' \"$origin\" \"$gen\" \"$thread\"\n"
   fs_write(w, path, script)?
   cc_want(station_sys::chmod(path, 493), "the reader made runnable")
 }
@@ -135,13 +135,14 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
     if n.starts_with("chat-") { return Err("replica chat cancel: scratch left: " + n) }
   }
 
-  // 2. Timeout (200ms deadline, NOT cancelled): hanging child is killed as "the chat's reading took too long" and slot is released.
+  // 2. Timeout (1000ms deadline, NOT cancelled): hanging child is killed as "the chat's reading took too long" and slot is released.
+  //    1000ms gives the subsequent zero-fork shell read ample headroom on loaded macOS CI runners while keeping the test fast.
   let started_to = root + "/timeout.started"
   let _ = station_sys::unlink(started_to)
   fs_write(w, reader, "#!/bin/sh\ntouch '" + started_to + "'\nexec sleep 600\n")?
   cc_want(station_sys::chmod(reader, 493), "make timeout script executable")?
   let plane_t = host_mesh::PlaneInbox::new()
-  let reads_t = host_upkeep::ChatReads::new(timeout_ms=200L)
+  let reads_t = host_upkeep::ChatReads::new(timeout_ms=1000L)
   let to_err : Channel[String] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { reads_t.serve(w, data) })
@@ -154,7 +155,7 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
       let _ = to_err.send("replica chat timeout: expected timeout message, got " + msg)
       return
     }
-    if elapsed < 150L || elapsed >= 3000L {
+    if elapsed < 800L || elapsed >= 10000L {
       reads_t.close()
       let _ = to_err.send("replica chat timeout: unexpected elapsed " + elapsed.to_string() + "ms")
       return
