@@ -4,6 +4,8 @@ import "host_mesh"
 import "host_runtime"
 import "station_common"
 
+extern "C" fn hn_http_bytes(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, received : Ptr) -> Ptr
+
 // Borrowed GitHub Copilot subscription leases (station/src/share/copilot.ts, share/index.ts):
 // A subscription's GitHub credential stays at its host. Only the expiring Copilot API credential
 // crosses the mesh (`share.copilotLease`), cached in memory on host and borrower, invalidated on
