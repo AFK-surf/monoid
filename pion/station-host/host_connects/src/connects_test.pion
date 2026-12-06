@@ -751,3 +751,15 @@ test "P2-2: TerminalEventsQueue clears notified in drain() so slow consumers avo
   debug_assert(d4.length() == 1 && d4[0].1 == "{\"seq\":14}", "final snapshot delivered")
   q.close()
 }
+
+test "term_pace_wait_ms rounds remaining delay up to avoid double wakeups" {
+  debug_assert(term_pace_wait_ms(-500L) == 0, "overdue pacing polls immediately")
+  debug_assert(term_pace_wait_ms(0L) == 0, "zero remaining polls immediately")
+  debug_assert(term_pace_wait_ms(1L) == 1, "sub-ms remaining waits 1ms")
+  debug_assert(term_pace_wait_ms(1000L) == 1, "exact 1ms waits 1ms")
+  debug_assert(term_pace_wait_ms(1001L) == 2, "1001us rounds up to 2ms")
+  debug_assert(term_pace_wait_ms(2000L) == 2, "exact 2ms waits 2ms")
+  debug_assert(term_pace_wait_ms(2950L) == 3, "2950us rounds up to 3ms instead of floor 2ms")
+  debug_assert(term_pace_wait_ms(3000L) == 3, "exact 3ms waits 3ms")
+  debug_assert(term_pace_wait_ms(9999L) == 3, "capped at 3ms")
+}
