@@ -406,46 +406,13 @@ pub fn install_said_state_index(db : sql_db::Db) -> Result[Unit, String] {
   }
 }
 
-/// Small-table native `decision_checks` indexes (matching station/src/store/legacy-decision-{time,session}.ts):
-/// creates `decision_checks_lately` and `decision_checks_session` synchronously only when `decision_checks` has
-/// fewer than 64 rows and no `legacy_decision_*_meta` backfill table exists. Safe on existing v13 reopen.
+/// Install missing `decision_checks` time and session indexes (matching
+/// `station/src/store/legacy-decision-{time,session}.ts`): creates native indexes
+/// synchronously on small tables (<64 rows), or installs bounded `legacy_decision_*`
+/// staging tables/triggers on large tables (>=64 rows) without scanning history.
 pub fn install_decision_check_indexes(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  if !(db.has_schema("table", "decision_checks")?) {
-    return Ok(())
-  }
-  let need_lately = !(db.has_schema("index", "decision_checks_lately")?) && !(db.has_schema("table", "legacy_decision_time_meta")?)
-  let need_session = !(db.has_schema("index", "decision_checks_session")?) && !(db.has_schema("table", "legacy_decision_session_meta")?)
-  if !need_lately && !need_session {
-    return Ok(())
-  }
-  let has_64 = match db.first("SELECT 1 AS x FROM decision_checks LIMIT 1 OFFSET 63", [])? {
-    Some(_) => true
-    None => false
-  }
-  if has_64 {
-    return Ok(())
-  }
-  let apply = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let still_64 = match t.first("SELECT 1 AS x FROM decision_checks LIMIT 1 OFFSET 63", [])? {
-      Some(_) => true
-      None => false
-    }
-    if still_64 {
-      return Ok(())
-    }
-    if !(t.has_schema("index", "decision_checks_lately")?) && !(t.has_schema("table", "legacy_decision_time_meta")?) {
-      t.exec("CREATE INDEX IF NOT EXISTS decision_checks_lately ON decision_checks (created_at, session);")?
-    }
-    if !(t.has_schema("index", "decision_checks_session")?) && !(t.has_schema("table", "legacy_decision_session_meta")?) {
-      t.exec("CREATE INDEX IF NOT EXISTS decision_checks_session ON decision_checks (session, id);")?
-    }
-    Ok(())
-  }
-  if db.autocommit() {
-    db.tx_err(apply, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
-  } else {
-    apply(db)
-  }
+  install_decision_time_index(db, share_session=true)?
+  install_decision_session_index(db)
 }
 
 /// Latest `decision_checks` row per session since `?1`, matching `LATEST_DECISIONS` in `station/src/store/store.ts`.
@@ -457,5 +424,8 @@ pub fn latest_decisions_since(
   db : sql_db::Db,
   since : Int64,
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
-  db.all(LATEST_DECISIONS_SQL, [sql_db::int64_to_json(since)])
+  match latest_decisions_since_scoped(db, since, None, false) {
+    Ok(rs) => Ok(rs)
+    Err(msg) => Err(sql_db::sql_error(1, msg))
+  }
 }

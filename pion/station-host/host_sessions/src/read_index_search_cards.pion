@@ -3,14 +3,18 @@ import "builders_core"
 import "builders_index"
 import "host_runtime"
 import "host_upkeep"
+import "readops_chats"
 import "readops_core"
 import "sql_db"
 
-// Card-posts (`builders_core::card_posts_step`), search-scope (`builders_index::search_scope_step`),
+// Card-posts (`builders_core::card_posts_step`), closed-cards (`builders_core::closed_cards_step`),
+// people-since (`builders_core::people_since_step`), search-scope (`builders_index::search_scope_step`),
 // and search session-list audit (`builders_index::session_list_step` + `session_list_audit`)
 // background scheduling & coalesced waiter preparation on `ReadIndexBuilder`.
 
 let KEY_CARD_POSTS_PREFIX : String = "cp:"
+let KEY_CLOSED_CARDS_PREFIX : String = "cc:"
+let KEY_PEOPLE_SINCE_PREFIX : String = "ps:"
 let KEY_SEARCH_SCOPE : String = "\u{0}search_scope"
 let KEY_SESSION_LIST_AUDIT : String = "\u{0}session_list_audit"
 
@@ -18,9 +22,17 @@ fn card_posts_key(thread : Int64) -> String {
   KEY_CARD_POSTS_PREFIX + thread.to_string()
 }
 
-fn parse_card_posts_pending_threads(refused : String) -> Option[Array[Int64]] {
-  if !refused.starts_with(readops_core::CARD_POSTS_PENDING) { return None }
-  let tail = refused.slice(readops_core::CARD_POSTS_PENDING.length(), refused.length())
+fn closed_cards_key(thread : Int64) -> String {
+  KEY_CLOSED_CARDS_PREFIX + thread.to_string()
+}
+
+fn people_since_key(thread : Int64) -> String {
+  KEY_PEOPLE_SINCE_PREFIX + thread.to_string()
+}
+
+fn parse_pending_threads(refused : String, prefix : String) -> Option[Array[Int64]] {
+  if !refused.starts_with(prefix) { return None }
+  let tail = refused.slice(prefix.length(), refused.length())
   match base_codec::json_parse(tail) {
     Ok(base_codec::Json::Arr(xs)) if xs.length() > 0 => {
       let out : Array[Int64] = []
@@ -46,6 +58,18 @@ fn parse_card_posts_pending_threads(refused : String) -> Option[Array[Int64]] {
     }
     _ => None
   }
+}
+
+fn parse_card_posts_pending_threads(refused : String) -> Option[Array[Int64]] {
+  parse_pending_threads(refused, readops_core::CARD_POSTS_PENDING)
+}
+
+fn parse_closed_cards_pending_threads(refused : String) -> Option[Array[Int64]] {
+  parse_pending_threads(refused, readops_chats::CLOSED_CARDS_PENDING)
+}
+
+fn parse_people_since_pending_threads(refused : String) -> Option[Array[Int64]] {
+  parse_pending_threads(refused, readops_chats::PEOPLE_TIME_PENDING)
 }
 
 fn ReadIndexBuilder::enqueue_search_indexes(self : ReadIndexBuilder, scope_pending : Bool, list_pending : Bool) -> Unit {
@@ -107,8 +131,9 @@ fn ReadIndexBuilder::is_bg_busy(self : ReadIndexBuilder) -> Bool {
   self.bg_busy.load() != 0
 }
 
-fn ReadIndexBuilder::prepare_card_posts(
+fn ReadIndexBuilder::prepare_thread_keys(
   self : ReadIndexBuilder,
+  prefix : String,
   threads : Array[Int64],
   cancel : host_runtime::CancelToken,
 ) -> Result[Unit, String] {
@@ -124,7 +149,7 @@ fn ReadIndexBuilder::prepare_card_posts(
   for tid in threads {
     if seen.contains(tid) { continue }
     seen.set(tid, true)
-    let k = card_posts_key(tid)
+    let k = prefix + tid.to_string()
     match self.try_register_waiter(k, cancel) {
       Some(ch) => {
         keys.push(k)
@@ -146,7 +171,7 @@ fn ReadIndexBuilder::prepare_card_posts(
         for k in keys { self.prune_cancelled_key(k) }
         return Err("read cancelled")
       }
-      // timer: short poll slice to observe caller cancellation while awaiting card_posts builder channel
+      // timer: short poll slice to observe caller cancellation while awaiting thread-scoped builder channel
       match ch.recv_timeout(10L) {
         Ok(Some(Ok(_))) => done = true
         Ok(Some(Err(e))) => {
@@ -165,4 +190,28 @@ fn ReadIndexBuilder::prepare_card_posts(
     }
   }
   Ok(())
+}
+
+fn ReadIndexBuilder::prepare_card_posts(
+  self : ReadIndexBuilder,
+  threads : Array[Int64],
+  cancel : host_runtime::CancelToken,
+) -> Result[Unit, String] {
+  self.prepare_thread_keys(KEY_CARD_POSTS_PREFIX, threads, cancel)
+}
+
+fn ReadIndexBuilder::prepare_closed_cards(
+  self : ReadIndexBuilder,
+  threads : Array[Int64],
+  cancel : host_runtime::CancelToken,
+) -> Result[Unit, String] {
+  self.prepare_thread_keys(KEY_CLOSED_CARDS_PREFIX, threads, cancel)
+}
+
+fn ReadIndexBuilder::prepare_people_since(
+  self : ReadIndexBuilder,
+  threads : Array[Int64],
+  cancel : host_runtime::CancelToken,
+) -> Result[Unit, String] {
+  self.prepare_thread_keys(KEY_PEOPLE_SINCE_PREFIX, threads, cancel)
 }

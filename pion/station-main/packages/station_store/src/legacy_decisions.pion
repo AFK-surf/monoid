@@ -1,0 +1,581 @@
+// Legacy `decision_checks` time and session lookup installers and bounded query routers
+// matching `station/src/store/legacy-decision-time.ts`, `legacy-decision-session.ts`,
+// and `Store.{decisionSessionsReady,lastDecision,latestDecisionsSince}` in `store.ts`.
+
+import "base_codec"
+import "sql_db"
+
+pub let DECISION_SESSIONS_UNAVAILABLE : String = "decision session lookup is not ready"
+
+let DECISION_SCOPE_BATCH : Int = 64
+
+let DECISION_TIME_RECONCILE_UPDATE : String =
+"DELETE FROM legacy_decision_time WHERE id IN (OLD.id,NEW.id);" +
+"INSERT INTO legacy_decision_time(id,created_at,session) SELECT id,created_at,session FROM decision_checks WHERE id IN (OLD.id,NEW.id);"
+
+let DECISION_TIME_RECONCILE_DELETE : String =
+"DELETE FROM legacy_decision_time WHERE id IN (OLD.id);" +
+"INSERT INTO legacy_decision_time(id,created_at,session) SELECT id,created_at,session FROM decision_checks WHERE id IN (OLD.id);"
+
+let LEGACY_DECISION_TIME_SCHEMA : String =
+"CREATE TABLE legacy_decision_time_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,complete INTEGER NOT NULL,cursor INTEGER,end_id INTEGER) WITHOUT ROWID;" +
+"INSERT INTO legacy_decision_time_meta VALUES(1,1,0,NULL,(SELECT MAX(id) FROM decision_checks));" +
+"CREATE TABLE legacy_decision_time(id INTEGER PRIMARY KEY,created_at INTEGER NOT NULL,session TEXT NOT NULL);" +
+"CREATE INDEX legacy_decision_time_at ON legacy_decision_time(created_at,session);" +
+"CREATE TRIGGER legacy_decision_time_insert AFTER INSERT ON decision_checks BEGIN " +
+"INSERT INTO legacy_decision_time(id,created_at,session) SELECT id,created_at,session FROM decision_checks WHERE id=NEW.id " +
+"ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at,session=excluded.session; END;" +
+"CREATE TRIGGER legacy_decision_time_update AFTER UPDATE OF id,created_at,session ON decision_checks " +
+"WHEN OLD.id IS NOT NEW.id OR OLD.created_at IS NOT NEW.created_at OR OLD.session IS NOT NEW.session " +
+"BEGIN " + DECISION_TIME_RECONCILE_UPDATE + " END;" +
+"CREATE TRIGGER legacy_decision_time_delete AFTER DELETE ON decision_checks BEGIN " + DECISION_TIME_RECONCILE_DELETE + " END;"
+
+fn legacy_decision_session_schema(table : String) -> String {
+  let rec_upd =
+  "DELETE FROM " + table + " WHERE id IN (OLD.id,NEW.id);" +
+  "INSERT INTO " + table + "(id,session) SELECT id,session FROM decision_checks WHERE id IN (OLD.id,NEW.id);"
+  let rec_del =
+  "DELETE FROM " + table + " WHERE id IN (OLD.id);" +
+  "INSERT INTO " + table + "(id,session) SELECT id,session FROM decision_checks WHERE id IN (OLD.id);"
+  "CREATE TABLE " + table + "_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,complete INTEGER NOT NULL,cursor INTEGER,end_id INTEGER) WITHOUT ROWID;" +
+  "INSERT INTO " + table + "_meta VALUES(1,1,0,NULL,(SELECT MAX(id) FROM decision_checks));" +
+  "CREATE TABLE " + table + "(id INTEGER PRIMARY KEY,session TEXT NOT NULL);" +
+  "CREATE INDEX " + table + "_by_session ON " + table + "(session);" +
+  "CREATE TRIGGER " + table + "_insert AFTER INSERT ON decision_checks BEGIN " +
+  "INSERT INTO " + table + "(id,session) SELECT id,session FROM decision_checks WHERE id=NEW.id " +
+  "ON CONFLICT(id) DO UPDATE SET session=excluded.session; END;" +
+  "CREATE TRIGGER " + table + "_update AFTER UPDATE OF id,session ON decision_checks " +
+  "WHEN OLD.id IS NOT NEW.id OR OLD.session IS NOT NEW.session BEGIN " + rec_upd + " END;" +
+  "CREATE TRIGGER " + table + "_delete AFTER DELETE ON decision_checks BEGIN " + rec_del + " END;"
+}
+
+pub fn has_legacy_decision_time(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !(db.has_schema("table", "legacy_decision_time_meta")?) {
+    return Ok(false)
+  }
+  if !(db.has_schema("table", "legacy_decision_time")?) {
+    return Err(sql_db::sql_error(1, "legacy decision-time metadata has no lookup"))
+  }
+  match db.first("SELECT version,complete FROM legacy_decision_time_meta WHERE id=1", [])? {
+    Some(r) => {
+      let ver = row_i64(r, "version", 0L).to_int()
+      let comp = row_i64(r, "complete", -1L).to_int()
+      if ver != 1 || (comp != 0 && comp != 1) {
+        return Err(sql_db::sql_error(1, "legacy decision-time lookup has an unsupported version"))
+      }
+      Ok(true)
+    }
+    None => Err(sql_db::sql_error(1, "legacy decision-time lookup has an unsupported version"))
+  }
+}
+
+fn decision_session_state(db : sql_db::Db, table : String) -> Result[Option[Int], sql_db::SqlError] {
+  if !(db.has_schema("table", table + "_meta")?) {
+    return Ok(None)
+  }
+  if !(db.has_schema("table", table)?) {
+    return Err(sql_db::sql_error(1, "legacy decision-session metadata has no lookup"))
+  }
+  match db.first("SELECT version,complete FROM " + table + "_meta WHERE id=1", [])? {
+    Some(r) => {
+      let ver = row_i64(r, "version", 0L).to_int()
+      let comp = row_i64(r, "complete", -1L).to_int()
+      let allow_two = table == "legacy_decision_session_repair"
+      if ver != 1 || (comp != 0 && comp != 1 && !(allow_two && comp == 2)) {
+        return Err(sql_db::sql_error(1, "legacy decision-session lookup has an unsupported version"))
+      }
+      Ok(Some(comp))
+    }
+    None => Err(sql_db::sql_error(1, "legacy decision-session lookup has an unsupported version"))
+  }
+}
+
+fn has_decision_session_lookup(db : sql_db::Db, table : String) -> Result[Bool, sql_db::SqlError] {
+  match decision_session_state(db, table)? {
+    Some(c) if c != 2 => db.has_schema("index", table + "_by_session")
+    _ => Ok(false)
+  }
+}
+
+fn has_shared_decision_session(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !(db.has_schema("index", "legacy_decision_time_by_session")?) {
+    return Ok(false)
+  }
+  if !(has_legacy_decision_time(db)?) {
+    return Err(sql_db::sql_error(1, "shared decision-session index has no time lookup"))
+  }
+  Ok(true)
+}
+
+pub fn decision_time_needs_work(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !(has_legacy_decision_time(db)?) {
+    return Ok(false)
+  }
+  match db.first("SELECT complete FROM legacy_decision_time_meta WHERE id=1", [])? {
+    Some(r) => Ok(row_i64(r, "complete", 1L).to_int() == 0)
+    None => Ok(false)
+  }
+}
+
+pub fn decision_session_needs_work(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !(has_decision_session_lookup(db, "legacy_decision_session")?) {
+    return Ok(false)
+  }
+  match decision_session_state(db, "legacy_decision_session")? {
+    Some(0) => Ok(true)
+    _ => Ok(false)
+  }
+}
+
+pub fn decision_session_repair_needs_work(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  match decision_session_state(db, "legacy_decision_session_repair")? {
+    Some(2) => Ok(true)
+    Some(0) => db.has_schema("index", "legacy_decision_session_repair_by_session")
+    _ => Ok(false)
+  }
+}
+
+/// Install missing `decision_checks_lately` natively (<64 rows) or as `legacy_decision_time`
+/// (>=64 rows, optionally sharing `legacy_decision_time_by_session`).
+pub fn install_decision_time_index(db : sql_db::Db, share_session : Bool = true) -> Result[Unit, sql_db::SqlError] {
+  if !(db.has_schema("table", "decision_checks")?) {
+    return Ok(())
+  }
+  if (db.has_schema("index", "decision_checks_lately")?) || (has_legacy_decision_time(db)?) {
+    return Ok(())
+  }
+  let apply = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if (t.has_schema("index", "decision_checks_lately")?) || (has_legacy_decision_time(t)?) {
+      return Ok(())
+    }
+    let has_64 = match t.first("SELECT 1 FROM decision_checks LIMIT 1 OFFSET 63", [])? {
+      Some(_) => true
+      None => false
+    }
+    if !has_64 {
+      t.exec("CREATE INDEX IF NOT EXISTS decision_checks_lately ON decision_checks (created_at, session);")?
+    } else {
+      t.exec(LEGACY_DECISION_TIME_SCHEMA)?
+      if share_session && !(t.has_schema("index", "decision_checks_session")?) && !(t.has_schema("table", "legacy_decision_session_meta")?) {
+        t.exec("CREATE INDEX legacy_decision_time_by_session ON legacy_decision_time(session);")?
+      }
+    }
+    Ok(())
+  }
+  if db.autocommit() {
+    db.tx_err(apply, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  } else {
+    apply(db)
+  }
+}
+
+fn decision_session_available(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if db.has_schema("index", "decision_checks_session")? {
+    return Ok(true)
+  }
+  if has_decision_session_lookup(db, "legacy_decision_session")? {
+    return Ok(true)
+  }
+  if has_shared_decision_session(db)? {
+    return Ok(true)
+  }
+  has_decision_session_lookup(db, "legacy_decision_session_repair")
+}
+
+/// Install missing `decision_checks_session` natively (<64 rows), as `legacy_decision_session`
+/// (>=64 rows), or as `legacy_decision_session_repair` (when an auxiliary session index was dropped).
+pub fn install_decision_session_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !(db.has_schema("table", "decision_checks")?) {
+    return Ok(())
+  }
+  if (db.has_schema("table", "legacy_decision_session_meta")?) && !(db.has_schema("table", "legacy_decision_session")?) {
+    return Ok(())
+  }
+  if (decision_session_available(db)?) || (match decision_session_state(db, "legacy_decision_session_repair")? { Some(2) => true; _ => false }) {
+    return Ok(())
+  }
+  let apply = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if (decision_session_available(t)?) || (match decision_session_state(t, "legacy_decision_session_repair")? { Some(2) => true; _ => false }) {
+      return Ok(())
+    }
+    let has_64 = match t.first("SELECT 1 FROM decision_checks LIMIT 1 OFFSET 63", [])? {
+      Some(_) => true
+      None => false
+    }
+    if !has_64 {
+      t.exec("CREATE INDEX IF NOT EXISTS decision_checks_session ON decision_checks (session, id);")?
+    } else if (decision_session_state(t, "legacy_decision_session_repair")?).is_some() {
+      t.exec(
+        "DROP TRIGGER IF EXISTS legacy_decision_session_repair_insert;" +
+        "DROP TRIGGER IF EXISTS legacy_decision_session_repair_update;" +
+        "DROP TRIGGER IF EXISTS legacy_decision_session_repair_delete;" +
+        "UPDATE legacy_decision_session_repair_meta SET complete=2 WHERE id=1;",
+      )?
+    } else if t.has_schema("table", "legacy_decision_session_meta")? {
+      t.exec(legacy_decision_session_schema("legacy_decision_session_repair"))?
+    } else {
+      t.exec(legacy_decision_session_schema("legacy_decision_session"))?
+    }
+    Ok(())
+  }
+  if db.autocommit() {
+    db.tx_err(apply, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  } else {
+    apply(db)
+  }
+}
+
+enum DecisionSessionMode {
+  Native
+  Shared
+  Separate
+  Repair
+  Pending
+}
+
+fn current_decision_session_mode(db : sql_db::Db) -> Result[DecisionSessionMode, sql_db::SqlError] {
+  if db.has_schema("index", "decision_checks_session")? {
+    return Ok(DecisionSessionMode::Native)
+  }
+  if has_shared_decision_session(db)? {
+    match db.first("SELECT complete FROM legacy_decision_time_meta WHERE id=1", [])? {
+      Some(r) if row_i64(r, "complete", 0L).to_int() == 1 => return Ok(DecisionSessionMode::Shared)
+      _ => ()
+    }
+  }
+  if has_decision_session_lookup(db, "legacy_decision_session")? {
+    match decision_session_state(db, "legacy_decision_session")? {
+      Some(1) => return Ok(DecisionSessionMode::Separate)
+      _ => ()
+    }
+  }
+  if has_decision_session_lookup(db, "legacy_decision_session_repair")? {
+    match decision_session_state(db, "legacy_decision_session_repair")? {
+      Some(1) => return Ok(DecisionSessionMode::Repair)
+      _ => ()
+    }
+  }
+  Ok(DecisionSessionMode::Pending)
+}
+
+/// Whether a session lookup can answer without scanning the source table.
+pub fn decision_sessions_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  match current_decision_session_mode(db)? {
+    DecisionSessionMode::Pending => Ok(false)
+    _ => Ok(true)
+  }
+}
+
+pub let RECENT_LAST_DECISION_SQL : String =
+"WITH recent AS MATERIALIZED (SELECT id,session FROM decision_checks NOT INDEXED ORDER BY id DESC LIMIT 64)," +
+"chosen AS MATERIALIZED (SELECT id FROM recent WHERE session=?1 ORDER BY id DESC LIMIT 1) " +
+"SELECT (SELECT COUNT(*) FROM recent) AS n, EXISTS(SELECT 1 FROM chosen) AS found," +
+"(SELECT d.result FROM chosen c CROSS JOIN decision_checks d ON d.id=c.id) AS result"
+
+fn recent_last_decision(db : sql_db::Db, session : String) -> Result[Option[String], String] {
+  match db.first(RECENT_LAST_DECISION_SQL, [base_codec::json_str(session)]) {
+    Ok(Some(r)) => {
+      let found = row_i64(r, "found", 0L).to_int()
+      if found == 1 {
+        return Ok(row_str_opt(r, "result"))
+      }
+      let n = row_i64(r, "n", 0L).to_int()
+      if n < DECISION_SCOPE_BATCH {
+        return Ok(None)
+      }
+      Err(DECISION_SESSIONS_UNAVAILABLE)
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
+fn is_missing_decision_session_err(msg : String) -> Bool {
+  (msg.contains("no such index:") || msg.contains("no such table:")) && (
+    msg.contains("decision_checks_session") ||
+    msg.contains("legacy_decision_time_by_session") ||
+    msg.contains("legacy_decision_session")
+  )
+}
+
+fn is_missing_decision_time_err(msg : String) -> Bool {
+  (msg.contains("no such index:") || msg.contains("no such table:")) && (
+    msg.contains("decision_checks_lately") ||
+    msg.contains("decision_checks_at") ||
+    msg.contains("legacy_decision_time")
+  )
+}
+
+/// Latest `decision_checks.result` JSON string for `session`, matching `Store.lastDecision`.
+/// Never falls back to an unbounded full-table scan: returns `Err(DECISION_SESSIONS_UNAVAILABLE)`
+/// when no session lookup is ready and the bounded 64-row tail cannot prove the answer.
+pub fn last_decision(db : sql_db::Db, session : String) -> Result[Option[String], String] {
+  let mode = match current_decision_session_mode(db) {
+    Ok(m) => m
+    Err(e) => return Err(e.message)
+  }
+  let sql = match mode {
+    DecisionSessionMode::Pending => return recent_last_decision(db, session)
+    DecisionSessionMode::Native =>
+    "SELECT result FROM decision_checks INDEXED BY decision_checks_session WHERE session = ?1 ORDER BY id DESC LIMIT 1"
+    DecisionSessionMode::Shared =>
+    "SELECT d.result FROM legacy_decision_time p INDEXED BY legacy_decision_time_by_session CROSS JOIN decision_checks d ON d.id=p.id WHERE p.session=?1 ORDER BY p.id DESC LIMIT 1"
+    DecisionSessionMode::Separate =>
+    "SELECT d.result FROM legacy_decision_session p INDEXED BY legacy_decision_session_by_session CROSS JOIN decision_checks d ON d.id=p.id WHERE p.session=?1 ORDER BY p.id DESC LIMIT 1"
+    DecisionSessionMode::Repair =>
+    "SELECT d.result FROM legacy_decision_session_repair p INDEXED BY legacy_decision_session_repair_by_session CROSS JOIN decision_checks d ON d.id=p.id WHERE p.session=?1 ORDER BY p.id DESC LIMIT 1"
+  }
+  match db.first(sql, [base_codec::json_str(session)]) {
+    Ok(Some(r)) => Ok(row_str_opt(r, "result"))
+    Ok(None) => Ok(None)
+    Err(e) if is_missing_decision_session_err(e.message) => recent_last_decision(db, session)
+    Err(e) => Err(e.message)
+  }
+}
+
+let LEGACY_DECISION_LATEST_CTE : String =
+"index_state AS MATERIALIZED (SELECT complete FROM legacy_decision_time_meta WHERE id=1)," +
+"latest AS MATERIALIZED (" +
+"SELECT MAX(d.id) AS id, d.session FROM index_state i CROSS JOIN decision_checks d WHERE i.complete=0 AND d.created_at>=?1 GROUP BY +d.session " +
+"UNION ALL " +
+"SELECT MAX(d.id) AS id, d.session FROM index_state i CROSS JOIN legacy_decision_time d INDEXED BY legacy_decision_time_at WHERE i.complete=1 AND d.created_at>=?1 GROUP BY +d.session)"
+
+let LEGACY_LATEST_DECISIONS_SQL : String =
+"WITH " + LEGACY_DECISION_LATEST_CTE +
+" SELECT d.id,d.session,d.created_at,d.result FROM latest l CROSS JOIN decision_checks d ON d.id=l.id ORDER BY d.created_at,d.id"
+
+let LATEST_DECISIONS_SCOPED_FALLBACK_SQL : String =
+"WITH latest AS MATERIALIZED (SELECT MAX(id) AS id, session FROM decision_checks WHERE created_at >= ?1 GROUP BY +session) " +
+"SELECT d.id, d.session, d.created_at, d.result FROM latest l LEFT JOIN sessions s ON s.key = l.session CROSS JOIN decision_checks d ON d.id = l.id " +
+"WHERE s.ws = ?2 OR (?3 AND (s.ws IS NULL OR s.ws = '')) ORDER BY d.created_at, d.id"
+
+let LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK_SQL : String =
+"WITH " + LEGACY_DECISION_LATEST_CTE +
+" SELECT d.id,d.session,d.created_at,d.result FROM latest l LEFT JOIN sessions s ON s.key=l.session CROSS JOIN decision_checks d ON d.id=l.id " +
+"WHERE s.ws=?2 OR (?3 AND (s.ws IS NULL OR s.ws='')) ORDER BY d.created_at,d.id"
+
+fn small_decision_scope_sql(table : String, index : String) -> String {
+  "WITH recent AS MATERIALIZED (SELECT id,session FROM " + table + " INDEXED BY " + index + " WHERE created_at>=?1 LIMIT 65)," +
+  "size AS MATERIALIZED (SELECT COUNT(*) AS n FROM recent)," +
+  "latest AS MATERIALIZED (SELECT MAX(id) AS id,session FROM recent WHERE (SELECT n FROM size)<=64 GROUP BY +session)," +
+  "selected AS MATERIALIZED (SELECT d.id,d.session,d.created_at,d.result FROM latest l CROSS JOIN sessions s ON s.key=l.session AND s.ws=?2 CROSS JOIN decision_checks d ON d.id=l.id) " +
+  "SELECT size.n,selected.id,selected.session,selected.created_at,selected.result FROM size LEFT JOIN selected ON 1 ORDER BY selected.created_at,selected.id"
+}
+
+fn try_small_recent_decision_scope(
+  db : sql_db::Db,
+  since : Int64,
+  workspace : String,
+  has_legacy_time : Bool,
+) -> Result[Option[Array[Map[String, base_codec::Json]]], String] {
+  let sql_opt : Option[String] = match db.first(
+    "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('decision_checks_lately','decision_checks_at') ORDER BY name='decision_checks_lately' DESC LIMIT 1",
+    [],
+  ) {
+    Ok(Some(r)) => {
+      let nm = row_str(r, "name", "")
+      if nm == "decision_checks_lately" {
+        Some(small_decision_scope_sql("decision_checks", "decision_checks_lately"))
+      } else if nm == "decision_checks_at" {
+        Some(small_decision_scope_sql("decision_checks", "decision_checks_at"))
+      } else {
+        None
+      }
+    }
+    Ok(None) => {
+      if has_legacy_time {
+        match db.first("SELECT complete FROM legacy_decision_time_meta WHERE id=1", []) {
+          Ok(Some(r)) if row_i64(r, "complete", 0L).to_int() == 1 =>
+          Some(small_decision_scope_sql("legacy_decision_time", "legacy_decision_time_at"))
+          _ => None
+        }
+      } else {
+        None
+      }
+    }
+    Err(e) => return Err(e.message)
+  }
+  let sql = match sql_opt {
+    Some(s) => s
+    None => return Ok(None)
+  }
+  let rows = match db.all(sql, [sql_db::int64_to_json(since), base_codec::json_str(workspace)]) {
+    Ok(rs) => rs
+    Err(e) if is_missing_decision_time_err(e.message) => return Ok(None)
+    Err(e) => return Err(e.message)
+  }
+  if rows.length() == 0 {
+    return Ok(Some([]))
+  }
+  if row_i64(rows[0], "n", 0L).to_int() > DECISION_SCOPE_BATCH {
+    return Ok(None)
+  }
+  let out : Array[Map[String, base_codec::Json]] = []
+  for r in rows {
+    match r.get("id") {
+      Some(base_codec::Json::Null) | None => ()
+      _ => out.push(r)
+    }
+  }
+  Ok(Some(out))
+}
+
+fn decision_scoped_sql(legacy : Bool, without_time : Bool, mode : DecisionSessionMode) -> String {
+  let (has_sess_table, sess_table) = match mode {
+    DecisionSessionMode::Shared => (true, "legacy_decision_time")
+    DecisionSessionMode::Separate => (true, "legacy_decision_session")
+    DecisionSessionMode::Repair => (true, "legacy_decision_session_repair")
+    _ => (false, "")
+  }
+  let sess_meta = sess_table + "_meta"
+  let sess_key = sess_table + "_by_session"
+  let source = if has_sess_table {
+    "SELECT d.id,d.created_at FROM session_state i CROSS JOIN " + sess_table + " p INDEXED BY " + sess_key +
+    " CROSS JOIN decision_checks d ON d.id=p.id WHERE i.complete=1 AND p.session=c.key ORDER BY p.id DESC"
+  } else {
+    "SELECT id, created_at FROM decision_checks INDEXED BY decision_checks_session WHERE session = c.key ORDER BY id DESC"
+  }
+  let remaining = if has_sess_table {
+    "SELECT 1 FROM session_state i CROSS JOIN " + sess_table + " p INDEXED BY " + sess_key +
+    " WHERE i.complete=1 AND p.session=l.key ORDER BY p.id DESC LIMIT 1 OFFSET 64"
+  } else {
+    "SELECT 1 FROM decision_checks INDEXED BY decision_checks_session WHERE session = l.key ORDER BY id DESC LIMIT 1 OFFSET 64"
+  }
+  let sess_cte = if has_sess_table { "session_state AS MATERIALIZED (SELECT complete FROM " + sess_meta + " WHERE id=1)," } else { "" }
+  let idx_cte = if legacy {
+    "index_state AS MATERIALIZED (SELECT complete, EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='decision_checks_at') AS has_old FROM legacy_decision_time_meta WHERE id=1),"
+  } else { "" }
+  let recent_body = if without_time {
+    "SELECT NULL AS id WHERE 0"
+  } else if legacy {
+    "SELECT id FROM (SELECT d.id FROM index_state i CROSS JOIN decision_checks d WHERE i.complete=0 AND i.has_old AND ?3=0 AND d.created_at>=?1 LIMIT 65) " +
+    "UNION ALL SELECT id FROM (SELECT d.id FROM index_state i CROSS JOIN legacy_decision_time d INDEXED BY legacy_decision_time_at WHERE i.complete=1 AND ?3=0 AND d.created_at>=?1 LIMIT 65)"
+  } else {
+    "SELECT id FROM decision_checks INDEXED BY decision_checks_lately WHERE ?3 = 0 AND created_at >= ?1 LIMIT 65"
+  }
+  let recent_count_cte = if legacy {
+    "recent_count AS MATERIALIZED (SELECT CASE WHEN i.complete=0 AND NOT i.has_old AND ?3=0 THEN 65 ELSE (SELECT COUNT(*) FROM recent) END AS n FROM index_state i),"
+  } else { "" }
+  let count_expr = if without_time { "65" } else if legacy { "(SELECT n FROM recent_count)" } else { "(SELECT COUNT(*) FROM recent)" }
+  let sess_incomplete = if has_sess_table { "(SELECT complete FROM session_state)=0 OR " } else { "" }
+  let global_branch = if legacy {
+    "SELECT MAX(d.id) AS id,d.session FROM mode CROSS JOIN index_state i CROSS JOIN decision_checks d WHERE use_global AND i.complete=0 AND d.created_at>=?1 GROUP BY +d.session " +
+    "UNION ALL SELECT MAX(d.id) AS id,d.session FROM mode CROSS JOIN index_state i CROSS JOIN legacy_decision_time d INDEXED BY legacy_decision_time_at WHERE use_global AND i.complete=1 AND d.created_at>=?1 GROUP BY +d.session"
+  } else {
+    "SELECT MAX(id) AS id, session FROM mode CROSS JOIN decision_checks WHERE use_global AND created_at >= ?1 GROUP BY +session"
+  }
+  "WITH RECURSIVE " + sess_cte + idx_cte +
+  "recent AS MATERIALIZED (" + recent_body + ")," + recent_count_cte +
+  "connects(connect, n) AS (" +
+  "SELECT (SELECT connect FROM sessions INDEXED BY sessions_by_connect ORDER BY connect LIMIT 1), 1 WHERE " + count_expr + " = 65 " +
+  "UNION ALL SELECT (SELECT connect FROM sessions INDEXED BY sessions_by_connect WHERE connect > c.connect ORDER BY connect LIMIT 1), n + 1 " +
+  "FROM connects c WHERE c.connect IS NOT NULL AND n < 65)," +
+  "chosen AS MATERIALIZED (SELECT s.key FROM connects c CROSS JOIN sessions s INDEXED BY sessions_by_connect WHERE c.connect IS NOT NULL AND s.connect = c.connect AND s.ws = ?2 LIMIT 65)," +
+  "lookups AS MATERIALIZED (SELECT c.key, (SELECT id FROM (" + source + " LIMIT 65) WHERE created_at >= ?1 ORDER BY id DESC LIMIT 1) AS id " +
+  "FROM chosen c WHERE (SELECT COUNT(connect) FROM connects) <= 64 AND (SELECT COUNT(*) FROM chosen) <= 64)," +
+  "mode AS MATERIALIZED (SELECT " + sess_incomplete + count_expr + " < 65 OR (SELECT COUNT(connect) FROM connects) > 64 OR (SELECT COUNT(*) FROM chosen) > 64 " +
+  "OR EXISTS (SELECT 1 FROM lookups l WHERE l.id IS NULL AND EXISTS (" + remaining + ")) AS use_global)," +
+  "latest AS MATERIALIZED (" + global_branch + " UNION ALL SELECT id, key AS session FROM lookups WHERE id IS NOT NULL AND NOT (SELECT use_global FROM mode)) " +
+  "SELECT d.id, d.session, d.created_at, d.result FROM latest l LEFT JOIN sessions s ON s.key = l.session CROSS JOIN decision_checks d ON d.id = l.id " +
+  "WHERE s.ws = ?2 OR (?3 AND (s.ws IS NULL OR s.ws = '')) ORDER BY d.created_at, d.id"
+}
+
+/// Latest `decision_checks` row per session since `since`, matching `Store.latestDecisionsSince(since, viewer)`.
+pub fn latest_decisions_since_scoped(
+  db : sql_db::Db,
+  since : Int64,
+  workspace : Option[String],
+  home : Bool,
+) -> Result[Array[Map[String, base_codec::Json]], String] {
+  let has_legacy_time = match has_legacy_decision_time(db) {
+    Ok(v) => v
+    Err(e) => return Err(e.message)
+  }
+  let since_j = sql_db::int64_to_json(since)
+  let ws = match workspace {
+    None => {
+      let sql = if has_legacy_time { LEGACY_LATEST_DECISIONS_SQL } else { LATEST_DECISIONS_SQL }
+      return match db.all(sql, [since_j]) {
+        Ok(rs) => Ok(rs)
+        Err(e) if is_missing_decision_time_err(e.message) => match db.all(LATEST_DECISIONS_SQL, [since_j]) {
+          Ok(rs) => Ok(rs)
+          Err(e2) => Err(e2.message)
+        }
+        Err(e) => Err(e.message)
+      }
+    }
+    Some(w) => w
+  }
+  if home {
+    let sql = if has_legacy_time { LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK_SQL } else { LATEST_DECISIONS_SCOPED_FALLBACK_SQL }
+    let args = [since_j, base_codec::json_str(ws), base_codec::json_int(1)]
+    return match db.all(sql, args) {
+      Ok(rs) => Ok(rs)
+      Err(e) if is_missing_decision_time_err(e.message) => match db.all(LATEST_DECISIONS_SCOPED_FALLBACK_SQL, args) {
+        Ok(rs) => Ok(rs)
+        Err(e2) => Err(e2.message)
+      }
+      Err(e) => Err(e.message)
+    }
+  }
+  let mode = match current_decision_session_mode(db) {
+    Ok(m) => m
+    Err(e) => return Err(e.message)
+  }
+  match mode {
+    DecisionSessionMode::Pending => {
+      match try_small_recent_decision_scope(db, since, ws, has_legacy_time)? {
+        Some(rs) => return Ok(rs)
+        None => return Err(DECISION_SESSIONS_UNAVAILABLE)
+      }
+    }
+    _ => ()
+  }
+  let args = [since_j, base_codec::json_str(ws), base_codec::json_int(0)]
+  let primary = decision_scoped_sql(has_legacy_time, false, mode)
+  match db.all(primary, args) {
+    Ok(rs) => Ok(rs)
+    Err(e) => {
+      let msg = e.message
+      if is_missing_decision_session_err(msg) {
+        match try_small_recent_decision_scope(db, since, ws, has_legacy_time)? {
+          Some(rs) => return Ok(rs)
+          None => return Err(DECISION_SESSIONS_UNAVAILABLE)
+        }
+      }
+      if is_missing_decision_time_err(msg) {
+        let no_time = decision_scoped_sql(false, true, mode)
+        match db.all(no_time, args) {
+          Ok(rs) => return Ok(rs)
+          Err(e2) => {
+            if is_missing_decision_session_err(e2.message) {
+              match try_small_recent_decision_scope(db, since, ws, false)? {
+                Some(rs) => return Ok(rs)
+                None => return Err(DECISION_SESSIONS_UNAVAILABLE)
+              }
+            }
+            if e2.message.contains("no such index:") && e2.message.contains("sessions_by_connect") {
+              return match db.all(LATEST_DECISIONS_SCOPED_FALLBACK_SQL, args) {
+                Ok(rs) => Ok(rs)
+                Err(e3) => Err(e3.message)
+              }
+            }
+            return Err(e2.message)
+          }
+        }
+      }
+      if msg.contains("no such index:") && msg.contains("sessions_by_connect") {
+        let fb = if has_legacy_time { LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK_SQL } else { LATEST_DECISIONS_SCOPED_FALLBACK_SQL }
+        return match db.all(fb, args) {
+          Ok(rs) => Ok(rs)
+          Err(e2) if is_missing_decision_time_err(e2.message) => match db.all(LATEST_DECISIONS_SCOPED_FALLBACK_SQL, args) {
+            Ok(rs) => Ok(rs)
+            Err(e3) => Err(e3.message)
+          }
+          Err(e2) => Err(e2.message)
+        }
+      }
+      Err(msg)
+    }
+  }
+}

@@ -780,8 +780,8 @@ fn dec_task_still_active(data : String, rule_model : String) -> Bool {
 /// Returns `Ok(true)` only when the latest `decision_checks` row for `key` cleanly covers `(policy_at, expected_model, versions)`
 /// without error and was not discarded as stale. Propagates SQL errors.
 fn dec_check_skips_session(db : sql_db::Db, key : String, policy_at : Int64, expected_model : String, versions : Array[(Int64, Int64)]) -> Result[Bool, String] {
-  match db.first("SELECT result FROM decision_checks WHERE session = ?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(dr)) => match base_codec::json_parse(text_column(dr, "result")) {
+  match station_store::last_decision(db, key) {
+    Ok(Some(raw)) => match base_codec::json_parse(raw) {
       Ok(dec) => {
         let p_at = match base_codec::json_get(dec, "policyAt") { Some(Num(v, _)) => v.to_int64(); _ => 0L }
         let saved_model = field(dec, "model")
@@ -793,7 +793,7 @@ fn dec_check_skips_session(db : sql_db::Db, key : String, policy_at : Int64, exp
       Err(_) => Ok(false)
     }
     Ok(None) => Ok(false)
-    Err(e) => Err("failed to read decision_checks: " + e.message)
+    Err(e) => Err("failed to read decision_checks: " + e)
   }
 }
 

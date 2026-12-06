@@ -399,22 +399,26 @@ fn dec_query_recent_and_summary(db : sql_db::Db, sight : Option[OverviewScope], 
   ) { Ok(rs) => rs; Err(_) => [] }
   let latest_sess : Map[String, (Int64, base_codec::Json)] = Map::new()
   let latest_order : Array[String] = []
-  let sum_rows = match sight {
-    None => station_store::latest_decisions_since(db, since)
-    Some(_) => {
-      let (sum_where, sum_ws_params) = dec_scope_sql(sight, 2)
-      let sum_params : Array[base_codec::Json] = [sql_db::int64_to_json(since)]
-      for p in sum_ws_params { sum_params.push(p) }
-      db.all(
-        "SELECT d.session, d.created_at, d.result FROM decision_checks d LEFT JOIN sessions s ON s.key = d.session WHERE d.created_at >= ?1 AND " +
-        sum_where + " ORDER BY d.id DESC",
-        sum_params,
-      )
+  let (sum_ws, sum_home) = match sight {
+    None => (None, false)
+    Some(sc) => (Some(sc.ws), sc.home)
+  }
+  let sum_rows = match station_store::latest_decisions_since_scoped(db, since, sum_ws, sum_home) {
+    Ok(rows) => Ok(rows)
+    Err(msg) if msg == station_store::DECISION_SESSIONS_UNAVAILABLE => {
+      match prepare_decision_sessions_for_db(db) {
+        Ok(_) => station_store::latest_decisions_since_scoped(db, since, sum_ws, sum_home)
+        Err(e) => Err(e)
+      }
     }
+    Err(e) => Err(e)
   }
   match sum_rows {
     Ok(rows) => {
-      for row in rows {
+      let mut ri = rows.length() - 1
+      while ri >= 0 {
+        let row = rows[ri]
+        ri -= 1
         let sess = text_column(row, "session")
         if sess == "" || latest_sess.contains(sess) { continue }
         let at = match sql_db::row_val(row, "created_at") { Num(v, _) => v.to_int64(); _ => 0L }

@@ -285,6 +285,28 @@ pub fn enqueue_read_signals(signals : readops_core::ReadSignals) -> Unit {
   }
 }
 
+fn ReadIndexBuilder::pick_legacy_rr(self : ReadIndexBuilder, p : Map[String, Bool]) -> Option[ReadIndexWork] {
+  let slots : Array[(String, ReadIndexWork)] = [
+    (KEY_LEGACY_SAID, ReadIndexWork::LegacySaid),
+    (KEY_LEGACY_AGENT, ReadIndexWork::LegacyAgent),
+    (KEY_LEGACY_LOGIN, ReadIndexWork::LegacyLogin),
+    (KEY_LEGACY_EDITS, ReadIndexWork::LegacyEdits),
+    (KEY_LEGACY_DECISION_TIME, ReadIndexWork::LegacyDecisionTime),
+    (KEY_LEGACY_DECISION_SESSION, ReadIndexWork::LegacyDecisionSession),
+  ]
+  let n = slots.length()
+  let start = self.legacy_rr_idx.load() % n
+  for off in 0..<n {
+    let idx = (start + off) % n
+    let (k, w) = slots[idx]
+    if p.contains(k) {
+      self.legacy_rr_idx.store((idx + 1) % n)
+      return Some(w)
+    }
+  }
+  None
+}
+
 fn step_legacy_said(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
   match db.has_schema("view", "legacy_said") {
     Ok(false) => return Ok(true)
@@ -317,4 +339,145 @@ fn step_legacy_login(db : sql_db::Db) -> Result[Bool, builders_core::StepError] 
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
   builders_legacy::login_cards_maintenance(db)
+}
+
+fn step_legacy_agent(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  match builders_legacy::has_legacy_agent(db)? {
+    false => Ok(true)
+    true => builders_legacy::agent_maintenance(db)
+  }
+}
+
+fn step_legacy_edits(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  match db.has_schema("table", "legacy_edit_meta") {
+    Ok(false) => return Ok(true)
+    Ok(true) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  builders_legacy::edits_maintenance(db)
+}
+
+fn step_legacy_decision_time(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  match station_store::decision_time_needs_work(db) {
+    Ok(false) => Ok(true)
+    Ok(true) => builders_legacy::decision_time_step(db)
+    Err(e) => Err(builders_core::StepError::Sql(e))
+  }
+}
+
+fn step_legacy_decision_session(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  match station_store::decision_sessions_ready(db) {
+    Ok(true) => return Ok(true)
+    Ok(false) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  match station_store::decision_session_repair_needs_work(db) {
+    Ok(true) => return builders_legacy::decision_session_repair_step(db)
+    Ok(false) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  match station_store::decision_session_needs_work(db) {
+    Ok(true) => return builders_legacy::decision_session_step(db)
+    Ok(false) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  match station_store::decision_time_needs_work(db) {
+    Ok(true) => {
+      if (match db.has_schema("index", "legacy_decision_time_by_session") { Ok(v) => v; Err(e) => return Err(builders_core::StepError::Sql(e)) }) {
+        return builders_legacy::decision_time_step(db)
+      }
+    }
+    Ok(false) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  match station_store::install_decision_session_index(db) {
+    Ok(_) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  match station_store::decision_sessions_ready(db) {
+    Ok(true) => Ok(true)
+    Ok(false) => Ok(false)
+    Err(e) => Err(builders_core::StepError::Sql(e))
+  }
+}
+
+fn ReadIndexBuilder::prepare_decision_sessions(
+  self : ReadIndexBuilder,
+  db : sql_db::Db,
+  cancel : host_runtime::CancelToken,
+) -> Result[Unit, String] {
+  match station_store::decision_sessions_ready(db) {
+    Ok(true) => return Ok(())
+    Ok(false) => ()
+    Err(e) => return Err(e.message)
+  }
+  if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
+    return Err(station_store::DECISION_SESSIONS_UNAVAILABLE)
+  }
+  if host_runtime::cancelled(cancel) {
+    return Err("read cancelled")
+  }
+  let ch = self.register_waiter(KEY_LEGACY_DECISION_SESSION, cancel)
+  while true {
+    if host_runtime::cancelled(cancel) {
+      self.prune_cancelled_key(KEY_LEGACY_DECISION_SESSION)
+      return Err("read cancelled")
+    }
+    match station_store::decision_sessions_ready(db) {
+      Ok(true) => {
+        self.prune_cancelled_key(KEY_LEGACY_DECISION_SESSION)
+        return Ok(())
+      }
+      _ => ()
+    }
+    // timer: short poll slice to observe external opener completion or caller cancellation while awaiting decision sessions
+    match ch.recv_timeout(10L) {
+      Ok(Some(Ok(_))) => {
+        return match station_store::decision_sessions_ready(db) {
+          Ok(true) => Ok(())
+          Ok(false) => Err(station_store::DECISION_SESSIONS_UNAVAILABLE)
+          Err(e) => Err(e.message)
+        }
+      }
+      Ok(Some(Err(_))) | Ok(None) => return Err(station_store::DECISION_SESSIONS_UNAVAILABLE)
+      Err(_) => ()
+    }
+  }
+  Err(station_store::DECISION_SESSIONS_UNAVAILABLE)
+}
+
+fn prepare_decision_sessions_for_db(
+  db : sql_db::Db,
+  cancel : Option[host_runtime::CancelToken] = None,
+) -> Result[Unit, String] {
+  match station_store::decision_sessions_ready(db) {
+    Ok(true) => return Ok(())
+    Ok(false) => ()
+    Err(e) => return Err(e.message)
+  }
+  let path = db_main_file_path(db)
+  if path != "" {
+    match active_read_index_builder_for(path) {
+      Some(b) => {
+        let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+        return b.prepare_decision_sessions(db, tok)
+      }
+      None => ()
+    }
+  }
+  if !legacy_edits_handover_ready() {
+    return Err(station_store::DECISION_SESSIONS_UNAVAILABLE)
+  }
+  for _ in 0..<4096 {
+    match cancel {
+      Some(tok) if host_runtime::cancelled(tok) => return Err("read cancelled")
+      _ => ()
+    }
+    match step_legacy_decision_session(db) {
+      Ok(true) => return Ok(())
+      Ok(false) => ()
+      Err(e) => return Err(step_error_text(e))
+    }
+  }
+  Err(station_store::DECISION_SESSIONS_UNAVAILABLE)
 }

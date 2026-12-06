@@ -507,8 +507,62 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
     }
     None => ()
   }
-  match listed(readops_chats::CLOSED_CARDS_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::closed_cards_step(db, thread(t), limit=64) }); None => () }
-  match listed(readops_chats::PEOPLE_TIME_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::people_since_step(db, thread(t), limit=64) }); None => () }
+  match parse_closed_cards_pending_threads(refused) {
+    Some(threads) => {
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => {
+          let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+          b.prepare_closed_cards(threads, tok)?
+          return Ok(true)
+        }
+        None => ()
+      }
+      if !legacy_edits_handover_ready() {
+        return Err(refused)
+      }
+      for tid in threads {
+        for _ in 0..<4096 {
+          match cancel { Some(tok) if host_runtime::cancelled(tok) => return Err("read cancelled"); _ => () }
+          match builders_core::closed_cards_step(db, tid, limit=64) {
+            Ok(true) => break
+            Ok(false) => ()
+            Err(e) => return Err(step_err(e))
+          }
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
+  match parse_people_since_pending_threads(refused) {
+    Some(threads) => {
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => {
+          let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+          b.prepare_people_since(threads, tok)?
+          return Ok(true)
+        }
+        None => ()
+      }
+      if !legacy_edits_handover_ready() {
+        return Err(refused)
+      }
+      for tid in threads {
+        for _ in 0..<4096 {
+          match cancel { Some(tok) if host_runtime::cancelled(tok) => return Err("read cancelled"); _ => () }
+          match builders_core::people_since_step(db, tid, limit=64) {
+            Ok(true) => break
+            Ok(false) => ()
+            Err(e) => return Err(step_err(e))
+          }
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
   match listed(readops_views::CC_SESSIONS_PENDING) {
     Some(ks) => {
       let cc = builders_requested::Cc::new()

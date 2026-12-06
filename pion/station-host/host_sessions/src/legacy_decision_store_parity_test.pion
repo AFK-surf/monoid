@@ -1,0 +1,441 @@
+// Parity tests for legacy decision_checks time & session lookup stores and top-level overview/engine entrypoints:
+// - station/test/legacy-decision-time-store.test.ts
+// - station/test/legacy-decision-session-store.test.ts
+// - station/test/legacy-decision-session-dropped.test.ts
+
+import "base_codec"
+import "builders_legacy"
+import "builders_requested"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn lds_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("legacy-decision-store parity failed: " + msg)
+  }
+}
+
+fn lds_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) {
+    Ok(_) => ()
+    Err(e) => panic("exec failed: " + e.message + " sql=" + sql)
+  }
+}
+
+fn lds_count(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int {
+  match db.first(sql, args) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+}
+
+fn lds_tmp(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-lds-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  lds_must(station_sys::mkdir_p(dir), "mkdir_p " + dir)
+  dir
+}
+
+fn lds_rm(dir : String, path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+  let _ = station_sys::rmdir(dir)
+}
+
+fn lds_rows_sig(rows : Array[Map[String, base_codec::Json]]) -> String {
+  let parts : Array[String] = []
+  for r in rows {
+    let id_s = sql_db::stringify_json(sql_db::row_val(r, "id"))
+    let s = text_column(r, "session")
+    let at_s = sql_db::stringify_json(sql_db::row_val(r, "created_at"))
+    let res = text_column(r, "result")
+    parts.push(id_s + ":" + s + ":" + at_s + ":" + res)
+  }
+  parts.join("|")
+}
+
+fn lds_ref_scoped(db : sql_db::Db, since : Int64, ws : Option[String], home : Bool) -> String {
+  let rows = match ws {
+    None => match db.all("SELECT id,session,created_at,result FROM decision_checks WHERE id IN (SELECT MAX(id) FROM decision_checks WHERE created_at>=?1 GROUP BY +session) ORDER BY created_at,id", [sql_db::int64_to_json(since)]) {
+      Ok(rs) => rs
+      Err(e) => panic("ref unscoped: " + e.message)
+    }
+    Some(w) => match db.all("WITH latest AS MATERIALIZED (SELECT MAX(id) AS id,session FROM decision_checks WHERE created_at>=?1 GROUP BY +session) SELECT d.id,d.session,d.created_at,d.result FROM latest l LEFT JOIN sessions s ON s.key=l.session CROSS JOIN decision_checks d ON d.id=l.id WHERE s.ws=?2 OR (?3 AND s.ws IS NULL) ORDER BY d.created_at,d.id", [sql_db::int64_to_json(since), base_codec::json_str(w), base_codec::json_int(if home { 1 } else { 0 })]) {
+      Ok(rs) => rs
+      Err(e) => panic("ref scoped: " + e.message)
+    }
+  }
+  lds_rows_sig(rows)
+}
+
+fn lds_check_all_scopes(db : sql_db::Db) -> Unit {
+  for since in [0L, 50L, 99L, 101L] {
+    let got0 = match station_store::latest_decisions_since_scoped(db, since, None, false) { Ok(rs) => lds_rows_sig(rs); Err(e) => panic("unscoped: " + e) }
+    lds_must(got0 == lds_ref_scoped(db, since, None, false), "unscoped mismatch since=" + since.to_string())
+    for pair in [("mine", false), ("missing", false), ("mine", true)] {
+      let got = match station_store::latest_decisions_since_scoped(db, since, Some(pair.0), pair.1) { Ok(rs) => lds_rows_sig(rs); Err(e) => panic("scoped: " + e) }
+      lds_must(got == lds_ref_scoped(db, since, Some(pair.0), pair.1), "scoped mismatch ws=" + pair.0 + " home=" + pair.1.to_string() + " since=" + since.to_string())
+    }
+  }
+}
+
+fn lds_seed_time_old(path : String, old_index : Bool) -> Unit {
+  let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  lds_exec(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('mine','ember','thread','claude','cc','/work','token-mine',1,1,'mine'),('other','ember','thread','claude','cc','/work','token-other',1,1,'other'),('home','ember','thread','claude','cc','/work','token-home',1,1,NULL);")
+  let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<130 {
+      let s = if i % 2 == 1 { "other" } else { "missing" }
+      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,?3)", [base_codec::json_str(s), base_codec::json_int(i % 100), base_codec::json_str("{\"i\":" + i.to_string() + "}")])?
+    }
+    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('mine',75,'{\"mine\":true}')", [])?
+    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('home',80,'{\"home\":true}')", [])?
+    Ok(())
+  })
+  lds_must(ok.is_ok(), "seed time_old")
+  if old_index { lds_exec(db, "CREATE INDEX decision_checks_at ON decision_checks(created_at);") }
+  lds_exec(db, "DROP INDEX IF EXISTS decision_checks_lately;")
+  db.close()
+}
+
+test "parity(legacy-decision-time-store): Store::open install, external writer snapshots, ReadIndexBuilder handover/retry, 64-bit id, and dropped auxiliary index fallback" {
+  // 1. Old connections & snapshots remain correct while lookup is prepared (oldIndex false/true, TS:51-71).
+  for old_idx in [false, true] {
+    let d = lds_tmp("dt-store")
+    let p = d + "/station.db"
+    lds_seed_time_old(p, old_idx)
+    let old = match sql_db::Db::attach(p) { Ok(db) => db; Err(e) => panic(e.message) }
+    let st = match station_store::Store::open(p) { Ok(s) => s; Err(e) => panic(e.message) }
+    lds_must(lds_count(st.db, "SELECT complete AS n FROM legacy_decision_time_meta WHERE id=1", []) == 0, "complete=0 on reopen")
+    lds_check_all_scopes(st.db)
+    lds_exec(old, "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',102,'{\"new\":1}');")
+    lds_must(builders_legacy::decision_time_step(st.db) is Ok(false), "partial decision_time_step")
+    lds_exec(old, "UPDATE decision_checks SET created_at=103,session='mine' WHERE id=5; DELETE FROM decision_checks WHERE id=6;")
+    lds_check_all_scopes(st.db)
+    while !(match builders_legacy::decision_time_step(st.db) { Ok(done) => done; Err(e) => panic(step_error_text(e)) }) {}
+    lds_check_all_scopes(st.db)
+    lds_exec(old, "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',104,'{\"new\":2}');")
+    lds_check_all_scopes(st.db)
+    st.db.close()
+    old.close()
+    lds_rm(d, p)
+  }
+
+  // 2. ReadIndexBuilder handover wait, stop settlement, busy retry, WAL snapshot, and 64-bit id (TS:73-156).
+  let d2 = lds_tmp("dt-worker")
+  let p2 = d2 + "/station.db"
+  lds_seed_time_old(p2, true)
+  let old2 = match sql_db::Db::attach(p2) { Ok(db) => db; Err(e) => panic(e.message) }
+  lds_exec(old2, "INSERT INTO decision_checks(id,session,created_at,result) VALUES(9007199254740993,'other',200,'{}');")
+  let st2 = match station_store::Store::open(p2) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db2 = st2.db
+  lds_must(builders_legacy::decision_time_step(db2) is Ok(false), "partial step saves cursor")
+  let b1 = ReadIndexBuilder::new(p2, host_runtime::CancelToken::new(), handover_open=false)
+  let ch1 = b1.register_waiter(KEY_LEGACY_DECISION_TIME, host_runtime::CancelToken::new())
+  lds_must(b1.next_work() is NoneWork, "handover blocks decision_time")
+  b1.stop()
+  lds_must(match ch1.recv_timeout(100L) { Ok(Some(Err(m))) => m == "station stopping"; _ => false }, "stop settles decision_time waiter")
+  lds_must(lds_count(db2, "SELECT complete AS n FROM legacy_decision_time_meta WHERE id=1", []) == 0, "still incomplete after stop")
+  // WAL snapshot keeps its results as preparation finishes and external writer adds a check.
+  let snap2 = match sql_db::Db::attach(p2) { Ok(db) => db; Err(e) => panic(e.message) }
+  let mut before_sig = ""
+  let _ = snap2.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, fn() -> Result[Unit, String] {
+    before_sig = lds_rows_sig(station_store::latest_decisions_since_scoped(snap2, 50L, Some("mine"), false)?)
+    lds_exec(old2, "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',105,'{\"later\":true}');")
+    let b2 = ReadIndexBuilder::new(p2, host_runtime::CancelToken::new(), handover_open=true)
+    let ch2 = b2.register_waiter(KEY_LEGACY_DECISION_TIME, host_runtime::CancelToken::new())
+    let cc = builders_requested::Cc::new()
+    let mut done = false
+    for _ in 0..<20 {
+      match b2.step_one_with(db2, cc) { Ok(d) => if !d { break }; Err(e) => panic(step_error_text(e)) }
+      match ch2.try_recv() { Ok(Some(Ok(_))) => { done = true; break }; Ok(Some(Err(e))) => panic(e); _ => () }
+    }
+    lds_must(done, "decision_time completed via ReadIndexBuilder")
+    let during_sig = lds_rows_sig(station_store::latest_decisions_since_scoped(snap2, 50L, Some("mine"), false)?)
+    lds_must(during_sig == before_sig, "WAL snapshot isolated during completion")
+    b2.stop()
+    Ok(())
+  })
+  let after_sig = match station_store::latest_decisions_since_scoped(snap2, 50L, Some("mine"), false) { Ok(rs) => lds_rows_sig(rs); Err(e) => panic(e) }
+  lds_must(after_sig != before_sig && after_sig.contains("later"), "post-snapshot sees new check")
+  lds_check_all_scopes(db2)
+  snap2.close()
+  old2.close()
+  db2.close()
+  lds_rm(d2, p2)
+
+  // 3. Dropped legacy_decision_time_at fallback + bounded vm_steps across 100 vs 1000 other checks + missing second index (TS:158-226).
+  for prepared in [false, true] {
+    let vm_counts : Array[Int] = []
+    for other_n in [100, 1000] {
+      let d3 = lds_tmp("dt-drop")
+      let p3 = d3 + "/station.db"
+      lds_seed_time_old(p3, false)
+      let old3 = match sql_db::Db::attach(p3) { Ok(db) => db; Err(e) => panic(e.message) }
+      let ok3 = old3.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for _ in 0..<other_n {
+          let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',100,'{}')", [])?
+        }
+        Ok(())
+      })
+      lds_must(ok3.is_ok(), "seed other_n")
+      let st3 = match station_store::Store::open(p3) { Ok(s) => s; Err(e) => panic(e.message) }
+      if prepared {
+        while !(match builders_legacy::decision_time_step(st3.db) { Ok(done) => done; Err(e) => panic(step_error_text(e)) }) {}
+      }
+      lds_exec(st3.db, "DROP INDEX legacy_decision_time_at;")
+      let exp = lds_ref_scoped(st3.db, 50L, Some("mine"), false)
+      let mut total_vm = 0
+      st3.db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { total_vm += vm }))
+      let got = match station_store::latest_decisions_since_scoped(st3.db, 50L, Some("mine"), false) { Ok(rs) => lds_rows_sig(rs); Err(e) => panic(e) }
+      st3.db.set_query_observer(None)
+      lds_must(got == exp, "dropped legacy_decision_time_at returned exact rows")
+      vm_counts.push(total_vm)
+      lds_check_all_scopes(st3.db)
+      st3.db.close()
+      old3.close()
+      lds_rm(d3, p3)
+    }
+    lds_must(vm_counts[0] > 0 && vm_counts[1] <= vm_counts[0] * 2 + 200, "small workspace avoids scanning 1000 unrelated checks: " + vm_counts[0].to_string() + " vs " + vm_counts[1].to_string())
+  }
+  for missing in ["sessions_by_connect", "decision_checks_session"] {
+    let d4 = lds_tmp("dt-two")
+    let p4 = d4 + "/station.db"
+    lds_seed_time_old(p4, false)
+    let st4 = match station_store::Store::open(p4) { Ok(s) => s; Err(e) => panic(e.message) }
+    lds_exec(st4.db, "DROP INDEX legacy_decision_time_at; DROP INDEX " + missing + ";")
+    if missing == "decision_checks_session" {
+      lds_must(match station_store::latest_decisions_since_scoped(st4.db, 0L, Some("mine"), false) { Err(m) => m == station_store::DECISION_SESSIONS_UNAVAILABLE; Ok(_) => false }, "missing both time and session returns unavailable")
+      lds_must(prepare_decision_sessions_for_db(st4.db).is_ok(), "prepare_decision_sessions repairs dropped session index")
+    }
+    lds_check_all_scopes(st4.db)
+    st4.db.close()
+    lds_rm(d4, p4)
+  }
+}
+
+test "parity(legacy-decision-session-store): bounded open probe, shared/separate/existing-time modes, recent-64 short-circuit, boundary matrix, overview wait, and late native adoption" {
+  // 1. Store::open bounds size probe across 80 vs 800 rows without creating native index (TS:15-57).
+  let open_vms : Array[Int] = []
+  for sz in [80, 800] {
+    let d = lds_tmp("ds-open")
+    let p = d + "/station.db"
+    let s1 = match station_store::Store::open(p) { Ok(s) => s; Err(e) => panic(e.message) }
+    let ok = s1.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for n in 0..<sz { let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',?1,'{}')", [base_codec::json_int(n)])? }
+      Ok(())
+    })
+    lds_must(ok.is_ok(), "seed sz")
+    lds_exec(s1.db, "DROP INDEX decision_checks_session;")
+    s1.db.close()
+    let db_r = match sql_db::Db::attach(p) { Ok(db) => db; Err(e) => panic(e.message) }
+    let mut probe_vm = 0
+    let mut native_builds = 0
+    db_r.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+      if sql.contains("LIMIT 1 OFFSET 63") { probe_vm += vm }
+      if sql.contains("CREATE INDEX") && sql.contains("decision_checks_session") { native_builds += 1 }
+    }))
+    lds_must(station_store::install_decision_check_indexes(db_r).is_ok(), "install_decision_check_indexes")
+    db_r.set_query_observer(None)
+    lds_must(native_builds == 0, "no native index built on sz=" + sz.to_string())
+    lds_must(station_store::decision_sessions_ready(db_r) is Ok(false), "not ready before backfill")
+    open_vms.push(probe_vm)
+    db_r.close()
+    lds_rm(d, p)
+  }
+  lds_must(open_vms[0] > 0 && open_vms[1] <= open_vms[0] + 50, "open probe bounded across 80 vs 800: " + open_vms[0].to_string() + " vs " + open_vms[1].to_string())
+
+  // 2. Shared / separate / existing-time modes + recent-64 tail & small recent time window (TS:59-150, 237-299).
+  for mode in ["shared", "separate", "existing"] {
+    let d = lds_tmp("ds-mode")
+    let p = d + "/station.db"
+    let s1 = match station_store::Store::open(p) { Ok(s) => s; Err(e) => panic(e.message) }
+    lds_exec(s1.db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('mine','ember','thread','claude','cc','/work','tm',1,1,'mine'),('other','ember','thread','claude','cc','/work','to',1,1,'other');")
+    let ok = s1.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for n in 0..<150 {
+        let s = if n % 2 == 1 { "other" } else { "missing" }
+        let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,?3)", [base_codec::json_str(s), base_codec::json_int(n % 100), base_codec::json_str("{\"n\":" + n.to_string() + "}")])?
+      }
+      for _ in 0..<20 { let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',100,'{}')", [])? }
+      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('mine',80,'{\"mine\":1}')", [])?
+      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('mine',5,'{\"outOfOrder\":true}')", [])?
+      Ok(())
+    })
+    lds_must(ok.is_ok(), "seed mode")
+    lds_exec(s1.db, "DROP INDEX decision_checks_session;")
+    if mode != "separate" { lds_exec(s1.db, "DROP INDEX decision_checks_lately;") }
+    if mode == "existing" { lds_must(station_store::install_decision_time_index(s1.db, share_session=false).is_ok(), "existing time") }
+    s1.db.close()
+
+    let st = match station_store::Store::open(p) { Ok(s) => s; Err(e) => panic(e.message) }
+    lds_must(lds_count(st.db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name='legacy_decision_time_by_session'", []) == (if mode == "shared" { 1 } else { 0 }), "shared index presence")
+    lds_must(lds_count(st.db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name='legacy_decision_session_meta'", []) == (if mode != "shared" { 1 } else { 0 }), "separate meta presence")
+    // Pending: mine is in last 64 rows so last_decision succeeds, absent throws unavailable, scoped non-home throws unavailable.
+    lds_must(station_store::last_decision(st.db, "mine") is Ok(Some("{\"outOfOrder\":true}")), "recent-64 tail answers mine")
+    lds_must(match station_store::last_decision(st.db, "absent") { Err(m) => m == station_store::DECISION_SESSIONS_UNAVAILABLE; _ => false }, "absent throws unavailable")
+    lds_must(match station_store::latest_decisions_since_scoped(st.db, 50L, Some("mine"), false) { Err(m) => m == station_store::DECISION_SESSIONS_UNAVAILABLE; _ => false }, "large window throws unavailable")
+    // Complete via ReadIndexBuilder
+    let b = ReadIndexBuilder::new(p, host_runtime::CancelToken::new(), handover_open=true)
+    b.enqueue_keys([KEY_LEGACY_DECISION_TIME, KEY_LEGACY_DECISION_SESSION])
+    let cc = builders_requested::Cc::new()
+    for _ in 0..<40 { match b.step_one_with(st.db, cc) { Ok(true) => (); Ok(false) => break; Err(e) => panic(step_error_text(e)) } }
+    lds_must(station_store::decision_sessions_ready(st.db) is Ok(true), "ready after backfill mode=" + mode)
+    lds_must(station_store::last_decision(st.db, "absent") is Ok(None), "absent returns None once ready")
+    lds_check_all_scopes(st.db)
+    b.stop()
+    st.db.close()
+    lds_rm(d, p)
+  }
+
+  // 3. Recent-64 short-circuit (native/old/missing x 0/64/65) + late native adoption + overview dec_query_recent_and_summary (TS:124-149, 464-643).
+  for time_kind in ["native", "old", "missing"] {
+    for recent_n in [0, 64, 65] {
+      let d = lds_tmp("ds-small")
+      let p = d + "/station.db"
+      let s1 = match station_store::Store::open(p) { Ok(s) => s; Err(e) => panic(e.message) }
+      lds_exec(s1.db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('mine','ember','thread','claude','cc','/work','m',1,1,'mine');")
+      let ok = s1.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for _ in 0..<80 { let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',1,'{}')", [])? }
+        for n in 0..<recent_n {
+          let s = if n == 0 { "mine" } else { "other" }
+          let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,100,?2)", [base_codec::json_str(s), base_codec::json_str("{\"n\":" + n.to_string() + "}")])?
+        }
+        Ok(())
+      })
+      lds_must(ok.is_ok(), "seed small")
+      lds_exec(s1.db, "DROP INDEX decision_checks_session;")
+      if time_kind != "native" { lds_exec(s1.db, "DROP INDEX decision_checks_lately;") }
+      if time_kind == "old" { lds_exec(s1.db, "CREATE INDEX decision_checks_at ON decision_checks(created_at);") }
+      s1.db.close()
+      let st = match station_store::Store::open(p) { Ok(s) => s; Err(e) => panic(e.message) }
+      lds_must(station_store::decision_sessions_ready(st.db) is Ok(false), "not ready")
+      let res = station_store::latest_decisions_since_scoped(st.db, 50L, Some("mine"), false)
+      if time_kind == "missing" || recent_n > 64 {
+        lds_must(match res { Err(m) => m == station_store::DECISION_SESSIONS_UNAVAILABLE; _ => false }, "expected unavailable for " + time_kind + "/" + recent_n.to_string())
+      } else {
+        lds_must(match res { Ok(rs) => lds_rows_sig(rs) == lds_ref_scoped(st.db, 50L, Some("mine"), false); Err(e) => panic(e) }, "exact small recent window")
+      }
+      st.db.close()
+      lds_rm(d, p)
+    }
+  }
+
+  // 4. Late native index adoption: another opener installs native index -> builder does not finish unused legacy table + dec_check_skips_session works!
+  let d4 = lds_tmp("ds-late-native")
+  let p4 = d4 + "/station.db"
+  let s4 = match station_store::Store::open(p4) { Ok(s) => s; Err(e) => panic(e.message) }
+  lds_exec(s4.db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('mine','ember','thread','claude','cc','/work','m',1,1,'mine');")
+  let ok4 = s4.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('mine',100,'{\"result\":{\"selected\":\"landed\"}}')", [])?
+    for _ in 0..<129 { let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',100,'{}')", [])? }
+    Ok(())
+  })
+  lds_must(ok4.is_ok(), "seed late native")
+  lds_exec(s4.db, "DROP INDEX decision_checks_session;")
+  s4.db.close()
+  let st4 = match station_store::Store::open(p4) { Ok(s) => s; Err(e) => panic(e.message) }
+  let old4 = match sql_db::Db::attach(p4) { Ok(db) => db; Err(e) => panic(e.message) }
+  lds_must(builders_legacy::decision_session_step(st4.db) is Ok(false), "partial session step")
+  let cur_before = lds_count(st4.db, "SELECT complete AS n FROM legacy_decision_session_meta WHERE id=1", [])
+  lds_must(cur_before == 0, "legacy meta complete=0")
+  // Other opener installs native index -> immediately ready, builder finishes without touching legacy meta!
+  lds_exec(old4, "CREATE INDEX decision_checks_session ON decision_checks(session,id);")
+  lds_must(station_store::decision_sessions_ready(st4.db) is Ok(true), "late native index adopted immediately")
+  let b4 = ReadIndexBuilder::new(p4, host_runtime::CancelToken::new(), handover_open=true)
+  b4.enqueue_keys([KEY_LEGACY_DECISION_SESSION])
+  let _ = b4.step_one_with(st4.db, builders_requested::Cc::new())
+  lds_must(lds_count(st4.db, "SELECT complete AS n FROM legacy_decision_session_meta WHERE id=1", []) == 0, "unused legacy table left incomplete")
+  // Top-level overview summary path works on adopted native index!
+  let (_, by_opt, checked, _) = dec_query_recent_and_summary(st4.db, Some(OverviewScope::{ ws: "mine", home: false }), 50L)
+  lds_must(checked == 1 && by_opt.get("landed").unwrap_or([]).length() == 1, "dec_query_recent_and_summary saw landed")
+  b4.stop()
+  old4.close()
+  st4.db.close()
+  lds_rm(d4, p4)
+}
+
+test "parity(legacy-decision-session-dropped): bounded unindexed rejection, native/shared/separate rebuild after handover, overview resume, double-drop repair, and WAL snapshots" {
+  // 1. Missing native/shared/separate session lookup stays bounded across 80 vs 800 unrelated rows (TS:16-57).
+  for mode in ["native", "shared", "separate"] {
+    let vms : Array[Int] = []
+    for unrelated in [80, 800] {
+      let d = lds_tmp("dsd-bound")
+      let p = d + "/station.db"
+      let s1 = match station_store::Store::open(p) { Ok(s) => s; Err(e) => panic(e.message) }
+      let ok = s1.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('mine',1,'{\"mine\":true}')", [])?
+        for _ in 0..<unrelated { let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',2,'{}')", [])? }
+        Ok(())
+      })
+      lds_must(ok.is_ok(), "seed dsd")
+      if mode != "native" { lds_exec(s1.db, "DROP INDEX decision_checks_session;") }
+      if mode == "shared" { lds_exec(s1.db, "DROP INDEX decision_checks_lately;") }
+      s1.db.close()
+      let st = match station_store::Store::open(p) { Ok(s) => s; Err(e) => panic(e.message) }
+      if mode == "shared" { while !(match builders_legacy::decision_time_step(st.db) { Ok(done) => done; Err(e) => panic(step_error_text(e)) }) {} }
+      if mode == "separate" { while !(match builders_legacy::decision_session_step(st.db) { Ok(done) => done; Err(e) => panic(step_error_text(e)) }) {} }
+      let drop_idx = if mode == "native" { "decision_checks_session" } else if mode == "shared" { "legacy_decision_time_by_session" } else { "legacy_decision_session_by_session" }
+      lds_exec(st.db, "DROP INDEX " + drop_idx + ";")
+      let mut vm_sum = 0
+      st.db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { vm_sum += vm }))
+      // Drive through top-level decisions_engine::dec_check_skips_session!
+      let skip_r = dec_check_skips_session(st.db, "mine", 1L, "m", [])
+      st.db.set_query_observer(None)
+      lds_must(match skip_r { Err(m) => m.contains(station_store::DECISION_SESSIONS_UNAVAILABLE); Ok(_) => false }, "dropped " + mode + " rejects via dec_check_skips_session")
+      vms.push(vm_sum)
+      st.db.close()
+      lds_rm(d, p)
+    }
+    lds_must(vms[0] > 0 && vms[1] <= vms[0] + 200, "dropped " + mode + " stays bounded 80 vs 800: " + vms[0].to_string() + " vs " + vms[1].to_string())
+  }
+
+  // 2. Dropped native/shared/separate rebuild after handover + double-drop repair + overview dec_query_recent_and_summary resume (TS:59-217).
+  let d2 = lds_tmp("dsd-repair")
+  let p2 = d2 + "/station.db"
+  let s2 = match station_store::Store::open(p2) { Ok(s) => s; Err(e) => panic(e.message) }
+  lds_exec(s2.db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('mine','ember','thread','claude','cc','/work','m',1,1,'mine');")
+  let ok2 = s2.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('mine',100,'{\"result\":{\"selected\":\"before\"}}')", [])?
+    for _ in 0..<130 { let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',100,'{}')", [])? }
+    Ok(())
+  })
+  lds_must(ok2.is_ok(), "seed d2")
+  lds_exec(s2.db, "DROP INDEX decision_checks_session;")
+  s2.db.close()
+  let st2 = match station_store::Store::open(p2) { Ok(s) => s; Err(e) => panic(e.message) }
+  while !(match builders_legacy::decision_session_step(st2.db) { Ok(done) => done; Err(e) => panic(step_error_text(e)) }) {}
+  // First drop: legacy_decision_session_by_session -> top-level dec_query_recent_and_summary repairs it!
+  lds_exec(st2.db, "DROP INDEX legacy_decision_session_by_session;")
+  lds_must(station_store::decision_sessions_ready(st2.db) is Ok(false), "not ready after drop")
+  set_legacy_edits_handover_ready(true)
+  let (_, by1, chk1, _) = dec_query_recent_and_summary(st2.db, Some(OverviewScope::{ ws: "mine", home: false }), 50L)
+  lds_must(chk1 == 1 && by1.get("before").unwrap_or([]).length() == 1, "overview repaired dropped separate index")
+  lds_must(station_store::decision_sessions_ready(st2.db) is Ok(true), "ready after first repair")
+  // Second drop: legacy_decision_session_repair_by_session -> double-drop repair cleans and rebuilds!
+  lds_exec(st2.db, "DROP INDEX legacy_decision_session_repair_by_session;")
+  lds_must(station_store::decision_sessions_ready(st2.db) is Ok(false), "not ready after repair drop")
+  let old2 = match sql_db::Db::attach(p2) { Ok(db) => db; Err(e) => panic(e.message) }
+  lds_exec(old2, "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',101,'{\"result\":{\"selected\":\"landed\"}}');")
+  let (_, by2, chk2, _) = dec_query_recent_and_summary(st2.db, Some(OverviewScope::{ ws: "mine", home: false }), 50L)
+  lds_must(chk2 == 1 && by2.get("landed").unwrap_or([]).length() == 1, "overview repaired double-dropped repair index and saw landed")
+  old2.close()
+  st2.db.close()
+  lds_rm(d2, p2)
+
+  // 3. Missing time + session both reject with DECISION_SESSIONS_UNAVAILABLE (TS:123-135).
+  let mem = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic(e.message) }
+  lds_exec(mem.db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('mine','ember','thread','claude','cc','/work','m',1,1,'mine');")
+  let okm = mem.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('mine',100,'{\"mine\":true}')", [])?
+    for _ in 0..<130 { let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',100,'{}')", [])? }
+    Ok(())
+  })
+  lds_must(okm.is_ok(), "seed mem")
+  lds_exec(mem.db, "DROP INDEX decision_checks_lately; DROP INDEX decision_checks_session;")
+  lds_must(match station_store::latest_decisions_since_scoped(mem.db, 50L, Some("mine"), false) { Err(m) => m == station_store::DECISION_SESSIONS_UNAVAILABLE; _ => false }, "missing time+session must throw unavailable")
+  mem.db.close()
+}
