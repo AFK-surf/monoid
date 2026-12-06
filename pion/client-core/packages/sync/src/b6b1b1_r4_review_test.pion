@@ -334,6 +334,8 @@ test "b6b1b1 r4 P1-3: cancelling lock.pair while personal_begin_quietly_k make_q
 }
 
 test "b6b1b1 r4 P1-4: pair_admit_k re-reads waiting invite inside body_of on queued turn (aborting on withdrawn/replaced invite) and across 409 ReSign" {
+  // Earlier fixtures share the immediate reply buffer and can reuse this call id.
+  LW_NOW.clear()
   let k = pt_keys()
   let g = pt_genesis(k, PT_WS, [])
 
