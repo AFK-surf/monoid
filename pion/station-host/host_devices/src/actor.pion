@@ -68,6 +68,7 @@ enum DeviceCommand {
   SetStationId(String)
   TouchPhoneGrant(String)
   ThreadChanged(Int64)
+  SessionArchived(String)
   ReleaseDoorTunnel(String, host_runtime::CancelToken)
   ClearGrantAdbServer(String, Int)
   FinishDisplayOpen(String, String, Int, Int, Result[OpenedDisplayPayload, String], String, String, Channel[Result[String, String]])
@@ -123,6 +124,7 @@ enum DeviceCommand {
   SetRigHostBridge(Channel[RigHostOp])
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
+  RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
 }
 
@@ -233,6 +235,10 @@ pub fn DevicesService::revoke_phone_grant(self : DevicesService, id : String, em
 
 pub fn DevicesService::notify_thread_changed(self : DevicesService, thread_id : Int64) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::ThreadChanged(thread_id))
+}
+
+pub fn DevicesService::notify_session_archived(self : DevicesService, session : String) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::SessionArchived(session))
 }
 
 pub fn DevicesService::register_grant_server_pid(self : DevicesService, grant_id : String, pid : Int) -> Result[Unit, String] {
@@ -598,6 +604,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::SetStationId(_) => ()
     DeviceCommand::TouchPhoneGrant(_) => ()
     DeviceCommand::ThreadChanged(_) => ()
+    DeviceCommand::SessionArchived(_) => ()
     DeviceCommand::ReleaseDoorTunnel(_, _) => ()
     DeviceCommand::ClearGrantAdbServer(_, _) => ()
     DeviceCommand::FinishDisplayOpen(_, _, _, _, res, _, _, reply) => {
@@ -656,6 +663,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::SetRigHostBridge(_) => ()
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _) => ()
     DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
   }
 }
@@ -749,11 +757,7 @@ fn run_devices_actor(
       if rig_tunnels.length() > 0 {
         let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L)
       }
-      if rig_reqs.outbox.carry.length() > 0 {
-        for pair in rig_carry_due_pairs(rig_reqs.outbox, t_ms) {
-          let _ = rig_outbox_flush_one(store, rig_reqs, rig_reqs.outbox, pair.0, pair.1, t_ms)
-        }
-      }
+      handle_rig_carry_tick_with(store, rig_reqs, t_ms, spawn_rig_outbox_dispatch(s, mailbox))
       if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)

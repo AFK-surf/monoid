@@ -11,6 +11,7 @@ import "json"
 import "proc"
 import "sql_db"
 import "station_common"
+import "station_drivers"
 import "station_store"
 import "station_sys"
 
@@ -257,65 +258,8 @@ fn compute_profile_fp(w : World, data : String, profile : base_codec::Json) -> S
   crypto::sha256_hex((toml + "\n" + env_s).to_bytes())
 }
 
-// Mirrors `station/src/accounts/check.ts` `idOk` (`^[a-z0-9][a-z0-9-]*$`).
-fn service_id_ok(id : String) -> Bool {
-  if id.length() == 0 { return false }
-  for i in 0..<id.length() {
-    let c = id.code_unit_at(i)
-    let is_lower = c >= 97 && c <= 122
-    let is_digit = c >= 48 && c <= 57
-    let is_dash = c == 45
-    if i == 0 {
-      if !is_lower && !is_digit { return false }
-    } else if !is_lower && !is_digit && !is_dash {
-      return false
-    }
-  }
-  true
-}
-
-// Mirrors `station/src/accounts/check.ts` `checkConfig` service-profile and tools validation.
 fn validate_config_put_with_services(cfg : base_codec::Json, services : Array[String]) -> Result[Unit, String] {
-  match cfg { Obj(_) => (); _ => return Err("config must be an object") }
-  match base_codec::json_get(cfg, "tools") {
-    Some(tools) => match base_codec::json_get(tools, "access") {
-      Some(Str(v)) if v == "all" || v == "none" || v == "read" || v == "write" => ()
-      Some(Null) | None => ()
-      _ => return Err("invalid tools.access value")
-    }
-    None => ()
-  }
-  match base_codec::json_get(cfg, "profiles") {
-    Some(Arr(ps)) => {
-      for p in ps {
-        let pid = station_common::json_str_field(p, "id").unwrap_or("")
-        let access = base_codec::json_get(p, "access")
-        let kind = match access {
-          Some(a) => station_common::json_str_field(a, "kind").unwrap_or("env")
-          None => "env"
-        }
-        if kind == "service" {
-          match base_codec::json_get(p, "runtime") {
-            Some(Null) | None => ()
-            Some(_) => return Err("profile " + pid + ": service profile cannot specify a runtime")
-          }
-          let svc = match access {
-            Some(a) => station_common::json_str_field(a, "service").unwrap_or("")
-            None => ""
-          }
-          if svc == "" || !service_id_ok(svc) {
-            return Err("profile " + pid + ": service needs a valid service id")
-          }
-          if !services.contains(svc) {
-            return Err("profile " + pid + ": unknown service " + svc)
-          }
-        }
-      }
-    }
-    Some(Null) | None => ()
-    _ => return Err("profiles must be an array")
-  }
-  Ok(())
+  station_drivers::check_config(cfg, services=services)
 }
 
 fn handle_config_put_request(
