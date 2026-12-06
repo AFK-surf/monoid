@@ -103,7 +103,7 @@ test "MoveHandle peer_tool holds UpdateHold while executing both told and direct
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/move-test"),
     sizes_wake: host_mesh::RosterLatch::new(),
-    held_plan: Mutex::new(Map::new()),
+    held_plan: host_upkeep::HeldMovePlans::new(),
   }
   let plane = host_mesh::PlaneInbox::new()
   let base = host_runtime::update_holds_count()
@@ -213,11 +213,9 @@ test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC c
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(data),
     sizes_wake: host_mesh::RosterLatch::new(),
-    held_plan: Mutex::new(Map::new()),
+    held_plan: host_upkeep::HeldMovePlans::new(),
   }
-  let hm = h.held_plan.lock()
-  hm.set("w1\nst-peer", snap.to_json_str())
-  h.held_plan.unlock()
+  h.held_plan.set("w1\nst-peer", snap)
   let moving = base_codec::json_obj([
     ("module", base_codec::json_str("chats")),
     ("id", base_codec::json_str("c-1")),

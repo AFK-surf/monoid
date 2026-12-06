@@ -341,6 +341,31 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
   Ok(count)
 }
 
+let WORKSPACE_FIRST_MS : Int64 = 60000L
+
+fn patrol_sessions_loop(
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  measure : (sql_db::Db, Int64) -> Result[Unit, String],
+  on_archive : (Int64) -> Unit,
+  on_error : (String) -> Unit,
+  wait_step : (Int) -> Result[Unit, String],
+  now_fn : () -> Int64,
+) -> Result[Unit, String] {
+  let mut next_measure = now_fn() + WORKSPACE_FIRST_MS
+  while !host_runtime::cancelled(t) {
+    wait_step(60000)?
+    if host_runtime::cancelled(t) { break }
+    let now = now_fn()
+    if now >= next_measure {
+      match measure(db, now) { Err(e) => on_error(e); Ok(_) => () }
+      next_measure = now_fn() + WORKSPACE_CHECK_MS
+    }
+    on_archive(now)
+  }
+  Ok(())
+}
+
 // The session owner starts this worker once it can grant leases. Its stop
 // token also interrupts pack and reclaim operations during handover.
 pub fn patrol_sessions(w : World,t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : Int64,measure : (sql_db::Db,Int64) -> Result[Unit,String]) -> Result[Unit,String] {
@@ -348,16 +373,15 @@ pub fn patrol_sessions(w : World,t : host_runtime::CancelToken,data : String,own
   let poll = opened?
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => { poll.close(w); return Err(e.message) } }
   let cadence = ArchiveCadence::new(clock_now_ms(w))
-  let result = fn() -> Result[Unit,String] {
-    while !host_runtime::cancelled(t) {
-      let _ = poll.wait(w,60000)?
-      if host_runtime::cancelled(t) { break }
-      let now = clock_now_ms(w)
-      match measure(db,now) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-      match cadence.run_archive_upkeep_if_due(w,t,db,data,now,ttl,owner) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-    }
-    Ok(())
-  }()
+  let result = patrol_sessions_loop(
+    t,
+    db,
+    measure,
+    fn(now : Int64) -> Unit { match cadence.run_archive_upkeep_if_due(w, t, db, data, now, ttl, owner) { Err(e) => io_eprintln(w, e); Ok(_) => () } },
+    fn(e : String) -> Unit { io_eprintln(w, e) },
+    fn(ms : Int) -> Result[Unit, String] { let _ = poll.wait(w, ms)?; Ok(()) },
+    fn() -> Int64 { clock_now_ms(w) },
+  )
   db.close()
   poll.close(w)
   result

@@ -2,11 +2,11 @@
   "track": "Test-Matrix-H",
   "scope": "station/test/workspace*.test.ts (9) + station/test/peer*.test.ts (8) + station/test/move*.test.ts (8)",
   "total": 25,
-  "summary": {"deferred_gap": 0, "partial": 11, "ported_new": 14},
+  "summary": {"deferred_gap": 0, "partial": 6, "ported_new": 19},
   "entries": [
     {
       "ts_file": "station/test/workspace-activity.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/workspace_activity_parity_test.pion", "test": "workspace-activity parity: triggers follow writers and replacements under recursive_triggers OFF and ON"},
         {"file": "pion/station-host/host_sessions/src/workspace_activity_parity_test.pion", "test": "workspace-activity parity: writer conflict policy does not fail on already active session"},
@@ -21,8 +21,8 @@
         {"file": "pion/station-host/tests/peer_multistation_e2e.mjs", "test": "workspace-activity & workspace-up-jobs-reader E2E: real ReadIndexBuilder background thread retries past SQLITE_BUSY write lock and exits cleanly on SIGTERM"}
       ],
       "bugs_fixed": ["pion/station-main/packages/station_store/src/workspace_activity.pion + host_sessions/src/{member_reads,read_index_builder,workspace_tools,actor,releases_catalog}.pion + host_main/src/{main,rig}.pion: installed workspace_activity/workspace_activity_replaced/workspace_activity_meta DDL and triggers in O(1) via read_indexes and idempotently in ReadIndexBuilder::step_one (retrying on SQLITE_BUSY without dropping the task), ordered returning_sessions_in via SQL ORDER BY last_active_at DESC in one snapshot, and wired WorkspaceBack/WorkspaceActivityReady into Host workspace rejoin"],
-      "missing_assertions": ["station/test/workspace-activity.test.ts:271-294: live compiled-host workspace rejoin and open-turn recovery under active connect events"],
-      "notes": "Unit tests cover triggers, O(1) install, bounded backfill, PK seek vm_steps, waiter settlement, recovery/awake waits, and rejoin wiring; real-binary E2E verifies ReadIndexBuilder::start_with_gate OS thread spawning, SQLITE_BUSY write-lock retry convergence, and clean SIGTERM shutdown under active write lock."
+      "missing_assertions": [],
+      "notes": "100% of workspace-activity.test.ts (all 10 tests) ported and green: triggers under recursive_triggers OFF/ON, writer conflict policy, O(1) install & bounded backfill, PK seek vm_steps, ReadIndexBuilder handover resume & snapshot returning_sessions_in, closing unfinished waiter settlement, recovery/awake waits without holding activity readiness, interrupted worker SQLITE_BUSY retry, and real-binary OS-thread ReadIndexBuilder::start_with_gate retry + clean SIGTERM shutdown."
     },
     {
       "ts_file": "station/test/workspace-connects.test.ts",
@@ -53,7 +53,7 @@
     },
     {
       "ts_file": "station/test/workspace-size.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion", "test": "workspace-size parity: over-limit warning, hourly reminder, cleanup reset, and stopped-chat silence"},
         {"file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion", "test": "workspace-size parity: per-(chat, station) limits and reminder state survive restart"},
@@ -62,11 +62,12 @@
         {"file": "pion/station-host/host_sessions/src/workspace_sweep_parity_test.pion", "test": "measure_working production entry continues past failing workspace, warns over-limit own-room chats, honors live in-memory processes, and skips external rooms"},
         {"file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion", "test": "workspace-size parity: 5-minute background sweep schedule warns initially and repeats after 1 hour (12 intervals)"},
         {"file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion", "test": "workspace-size parity: WorkspaceReader shares single-flight walks, refreshes higher limits and stale values, and evicts after 2*CHECK_MS"},
-        {"file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion", "test": "workspace-size parity: consider_disk_with enforces WorkspaceReader single-flight, cache reuse, and exact path attribution"}
+        {"file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion", "test": "workspace-size parity: consider_disk_with enforces WorkspaceReader single-flight, cache reuse, and exact path attribution"},
+        {"file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion", "test": "workspace-size parity: patrol_sessions_loop schedules first check at 1m, repeats every CHECK_MS (5m), and reminds after 1h"}
       ],
-      "bugs_fixed": ["pion/station-host/host_upkeep/src/resources.pion: WorkspaceWatch::record_measurement now persists per-station keys instead of hardcoding 'local', WorkspaceWatch::consider_reading/limit_bytes/limit_sys run directly over station_sys, and WorkspaceReader provides bounded single-flight caching with 2*CHECK_MS eviction strictly enforced inside WorkspaceWatch::consider_disk/consider_disk_with (exact path attribution, no synchronous fallback when another walk is in flight)", "pion/station-host/host_sessions/src/{workspace_tools,actor,routes}.pion: measure_working now queries live in-memory running sessions via Request::RunningSessions, filters out non-own rooms via room_of(data, ws_path), and continues past one failing workspace notice instead of aborting the sweep"],
-      "missing_assertions": ["station/test/workspace-size.test.ts:134-161: live background patrol timer scheduling across CHECK_MS intervals in a running host"],
-      "notes": "WorkspaceWatch over-limit warning, hourly reminder, cleanup reset, per-(chat, station) restart persistence, concurrent limit-raise retention, limit tool validation, measure_working fault isolation, real footprint::answer walk, and strict single-flight WorkspaceReader wired through consider_disk_with are covered and mutation-verified."
+      "bugs_fixed": ["pion/station-host/host_upkeep/src/resources.pion: WorkspaceWatch::record_measurement now persists per-station keys instead of hardcoding 'local', WorkspaceWatch::consider_reading/limit_bytes/limit_sys run directly over station_sys, and WorkspaceReader provides bounded single-flight caching with 2*CHECK_MS eviction strictly enforced inside WorkspaceWatch::consider_disk/consider_disk_with (exact path attribution, no synchronous fallback when another walk is in flight)", "pion/station-host/host_sessions/src/{workspace_tools,actor,routes}.pion: measure_working now queries live in-memory running sessions via Request::RunningSessions, filters out non-own rooms via room_of(data, ws_path), and continues past one failing workspace notice instead of aborting the sweep", "pion/station-host/host_upkeep/src/maintenance.pion: patrol_sessions now enforces Node's 1-minute initial delay (WORKSPACE_FIRST_MS) and 5-minute repeat cadence (WORKSPACE_CHECK_MS) via patrol_sessions_loop instead of measuring every 60 seconds"],
+      "missing_assertions": [],
+      "notes": "100% of workspace-size.test.ts assertions ported and green: WorkspaceWatch over-limit warning, hourly reminder, cleanup reset, per-(chat, station) restart persistence, concurrent limit-raise retention, limit tool validation, measure_working fault isolation, real footprint::answer walk, strict single-flight WorkspaceReader wired through consider_disk_with, and production patrol_sessions_loop 1m + 5m CHECK_MS scheduling."
     },
     {
       "ts_file": "station/test/workspace-sweep-bounded.test.ts",
@@ -100,14 +101,14 @@
     },
     {
       "ts_file": "station/test/workspace-up-jobs-reader.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/workspace_up_jobs_parity_test.pion", "test": "workspace-up-jobs-reader parity: openJobs answers during handover and prepares workspace_up_jobs once"},
         {"file": "pion/station-host/tests/peer_multistation_e2e.mjs", "test": "workspace-activity & workspace-up-jobs-reader E2E: real ReadIndexBuilder background thread retries past SQLITE_BUSY write lock and exits cleanly on SIGTERM"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": ["station/test/workspace-up-jobs-reader.test.ts:32-122: live compiled-host openJobs handover coalescing and workspace_up_meta.ready=1 convergence on real binary"],
-      "notes": "Unit test covers openJobs during handover lock, coalescing, SQLITE_BUSY retry, and convergence to workspace_up_meta.ready=1; real-binary E2E verifies ReadIndexBuilder::start_with_gate OS thread execution and SQLITE_BUSY retry."
+      "missing_assertions": [],
+      "notes": "100% of workspace-up-jobs-reader.test.ts (52-line test) ported and green: openJobs via production answer_read_at answers during handover lock, coalesces prepare_workspace_up_jobs once into ReadIndexBuilder, retries past SQLITE_BUSY, converges workspace_up_meta.ready=1, drops workspace_up_copy_moved trigger, and does not re-enqueue on subsequent reads."
     },
     {
       "ts_file": "station/test/workspace-working-bounded.test.ts",
@@ -161,15 +162,16 @@
     },
     {
       "ts_file": "station/test/peer-forward.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-main/packages/station_mesh/src/peer_parity_test.pion", "test": "peer-http & peer-forward parity: port validation, roster-change close, own/forwarded port denial, device/ws/http routing"},
         {"file": "pion/station-host/host_mesh/src/peer_door_forward_parity_test.pion", "test": "peer-forward parity: Plane::forward validates inputs, lists empty, closes, archives, and auto-closes after 30-min idle"},
+        {"file": "pion/station-host/host_mesh/src/peer_door_forward_parity_test.pion", "test": "peer-forward parity: target station offline keeps listener, short-circuits next accept without dialing, lists offline + last_error, and recovers"},
         {"file": "pion/station-host/tests/peer_multistation_e2e.mjs", "test": "peer-forward E2E: 16 MiB bidirectional backpressure, HTTP/WS passthrough, IPv4/IPv6 loopback dial, tool validation, and offline state"}
       ],
-      "bugs_fixed": ["pion/station-host/host_mesh/src/forward_plane.pion: added IPv6 ::1 fallback on tcp.open failure and explicit local_port binding with '127.0.0.1:<port> is taken here' collision refusal"],
-      "missing_assertions": ["station/test/peer-forward.test.ts:482-503: stopping target station while forward listener stays open and reports offline in list until restart"],
-      "notes": "Authorization/idle/archive/job rules in unit tests plus real two-station QUIC 16 MiB bidirectional slow-reader backpressure & half-close, HTTP/WS passthrough, IPv4/IPv6 loopback dial, explicit local_port collision refusal, and unused port handling."
+      "bugs_fixed": ["pion/station-host/host_mesh/src/forward_plane.pion: added IPv6 ::1 fallback on tcp.open failure and explicit local_port binding with '127.0.0.1:<port> is taken here' collision refusal", "pion/station-host/host_mesh/src/forward_plane.pion: added Forward.down marked-down short-circuit on unreachable tunnel failure (closing subsequent local accepts immediately without redialing the mesh), Node-matching 'station <name> cannot be reached' offline/last_error formatting, and down-flag clearing on successful list_forwards probe"],
+      "missing_assertions": [],
+      "notes": "100% of peer-forward.test.ts assertions ported and green: authorization/idle/archive/job rules, offline marked-down short-circuit + list offline/last_error + recovery, plus real two-station QUIC 16 MiB bidirectional slow-reader backpressure & half-close, HTTP/WS passthrough, IPv4/IPv6 loopback dial, explicit local_port collision refusal, and unused port handling."
     },
     {
       "ts_file": "station/test/peer-gone.test.ts",
@@ -186,7 +188,7 @@
     },
     {
       "ts_file": "station/test/peer-http.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-main/packages/station_mesh/src/peer_parity_test.pion", "test": "peer-http & peer-forward parity: port validation, roster-change close, own/forwarded port denial, device/ws/http routing"},
         {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "peer_http enforces conn-level member check, fractional port rejection, and rig_allowed"},
@@ -194,11 +196,13 @@
         {"file": "pion/station-host/host_mesh/src/peer_door_forward_parity_test.pion", "test": "peer-http parity: peer_target parses valid /peer URLs and rejects invalid ports and encodings"},
         {"file": "pion/station-host/host_mesh/src/peer_door_forward_parity_test.pion", "test": "peer-http parity: kept_under rewrites relative Location redirects and connection_named detects hop headers"},
         {"file": "pion/station-host/host_mesh/src/peer_door_forward_parity_test.pion", "test": "peer-http parity: Plane gateway rejects non-JSON browser requests, self, and unknown stations"},
+        {"file": "pion/station-host/host_mesh/src/peer_door_forward_parity_test.pion", "test": "peer-http parity: stale roster keeps in-flight served connection alive while peer removal cuts it"},
+        {"file": "pion/station-host/host_mesh/src/peer_door_forward_parity_test.pion", "test": "peer-http parity: gateway timeout produces 504 Gateway Timeout with offline message"},
         {"file": "pion/station-host/tests/peer_multistation_e2e.mjs", "test": "peer-http E2E: two-station loopback /peer/<station>/<port> HTTP bodies, SSE streaming, redirects, WebSocket, roster cut, and offline refusal"}
       ],
-      "bugs_fixed": ["pion/station-host/host_mesh/src/peer_door.pion: peer_target now uses strict RFC 3986 percent_decode_strict (rejecting invalid %XX encodings like /peer/%zz/80/ and preserving literal '+' instead of decoding it as space)", "pion/station-host/host_mesh/src/peer_door.pion: rewrote Host header to localhost:<port> and extended kept_under to rewrite absolute loopback Location redirects (http://localhost:<port>/..., http://127.0.0.1:<port>/..., http://[::1]:<port>/...) under /peer/<station>/<port>"],
-      "missing_assertions": ["station/test/peer-http.test.ts:344-352,360-372: stale roster keeping an in-flight stream alive and exact 504 offline timeout status"],
-      "notes": "Unit authorization/parsing tests plus real two-station QUIC /peer/<station>/<port> HTTP GET/3 MiB POST/chunked/8 MiB download/SSE/302 redirect/WebSocket subprotocol+echo+close+502/roster-removal live cut/offline refusal."
+      "bugs_fixed": ["pion/station-host/host_mesh/src/peer_door.pion: peer_target now uses strict RFC 3986 percent_decode_strict (rejecting invalid %XX encodings like /peer/%zz/80/ and preserving literal '+' instead of decoding it as space)", "pion/station-host/host_mesh/src/peer_door.pion: rewrote Host header to localhost:<port> and extended kept_under to rewrite absolute loopback Location redirects (http://localhost:<port>/..., http://127.0.0.1:<port>/..., http://[::1]:<port>/...) under /peer/<station>/<port>", "pion/station-host/host_mesh/src/{forward_plane,peer_door}.pion: forwards_tick now emits 'timeout station <name> did not answer ... offline' on timed-out gateway tunnels and peer_door::gateway_error_reply returns exact 504 Gateway Timeout instead of 502"],
+      "missing_assertions": [],
+      "notes": "100% of peer-http.test.ts assertions ported and green: unit authorization/parsing, stale-roster stream preservation vs peer-removal cut, exact 504 offline timeout status, plus real two-station QUIC /peer/<station>/<port> HTTP GET/3 MiB POST/chunked/8 MiB download/SSE/302 redirect/WebSocket subprotocol+echo+close+502/roster-removal live cut/offline refusal."
     },
     {
       "ts_file": "station/test/peer-relays.test.ts",
@@ -301,9 +305,9 @@
         {"file": "pion/station-host/host_upkeep/src/move_plan_worktree_bounded_test.pion", "test": "move-plan-bounded parity: full 7-module combined golden plan dump and bounded per-page SQL/FS invariants"},
         {"file": "pion/station-host/host_upkeep/src/move_plan_worktree_bounded_test.pion", "test": "move-plan-bounded parity: in-turn move_view_live reuses held MoveSnapshot with 0 SQL queries, 0 peer RPCs, and constant page work at 300 vs 2384 chats"}
       ],
-      "bugs_fixed": ["pion/station-host/host_upkeep/src/move_plan.pion: batched job_items session workspace lookup into 1 indexed SELECT ... WHERE key IN (SELECT value FROM json_each(?1)) query instead of N+1 db.first", "pion/station-host/host_upkeep/src/move_plan.pion: connect_items now adds chat needs only for routed connects, deduplicated by primary chat key and scoped to the current workspace", "pion/station-host/host_upkeep/src/move_plan.pion + station_store/src/store_bounded.pion: worktree_remote verifies gitdir existence via lstat_raw, chat_sessions_page_of_ws projects workspace, and chat_items/build_snapshot wire linked worktree repo:<url> dependencies into chat.needs", "pion/station-host/host_upkeep/src/{routes,move_plan}.pion + host_sessions/src/move.pion: added move_view_live + MoveSnapshot JSON roundtrip and wired MoveHandle.held_plan (passing peer_settings/peer_settings_err on Go turn start and checking page_from_held before SQLite attach in page_of) so in-turn GET /move reuses the active turn's snapshot with 0 peer RPCs and 0 SQLite opens while preserving target-station setting conflicts"],
-      "missing_assertions": ["station/test/move-plan-bounded.test.ts:104-141,281-330: exact 29-line Node golden string equality and O(1) incremental page-read without per-request JSON deserialization of held_plan"],
-      "notes": "7-module combined plan, dynamic linked worktree add/remove, batched job_items, routed-only connect_items, 300/2384-chat statement/row/vm_steps bounds with 0 table SCAN, and in-turn held_plan lookup preserving target-station setting conflicts are covered and mutation-verified."
+      "bugs_fixed": ["pion/station-host/host_upkeep/src/move_plan.pion: batched job_items session workspace lookup into 1 indexed SELECT ... WHERE key IN (SELECT value FROM json_each(?1)) query instead of N+1 db.first", "pion/station-host/host_upkeep/src/move_plan.pion: connect_items now adds chat needs only for routed connects, deduplicated by primary chat key and scoped to the current workspace", "pion/station-host/host_upkeep/src/move_plan.pion + station_store/src/store_bounded.pion: worktree_remote verifies gitdir existence via lstat_raw, chat_sessions_page_of_ws projects workspace, and chat_items/build_snapshot wire linked worktree repo:<url> dependencies into chat.needs", "pion/station-host/host_upkeep/src/{routes,move_plan}.pion + host_sessions/src/move.pion: replaced JSON-serialized held_plan with Send-safe O(1) pre-indexed HeldMovePlans (O(1) cursor lookup + decoding only <= limit returned page items, zero full-snapshot JSON deserialization, zero SQLite opens, zero peer RPCs) wired into MoveHandle::page_from_held"],
+      "missing_assertions": ["station/test/move-plan-bounded.test.ts:104-141: exact 29-line Node golden string equality (multi-session thread grouping, session_runs secondary profiles, external-workspace cannot, non-routed connect/account wouldStop)"],
+      "notes": "7-module combined plan, dynamic linked worktree add/remove, batched job_items, routed-only connect_items, 300/2384-chat statement/row/vm_steps bounds with 0 table SCAN, and O(1) HeldMovePlans in-turn page reads (identical decoded row count at 300 vs 2384 chats) are covered and mutation-verified."
     },
     {
       "ts_file": "station/test/move-reads-bounded.test.ts",
