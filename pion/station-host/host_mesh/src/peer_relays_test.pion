@@ -276,3 +276,22 @@ test "peer-relays parity: meshScope candidates preserve shared disabled-relay en
     debug_assert(w[i].contains("\"op\":\"connect\"") && w[i].contains("\"meshScope\":\"" + mscope + "\"") && w[i].contains(WR_OWN) && !w[i].contains("disabledRelays"), "connect #" + i.to_string() + " carries meshScope + own relay and omits disabledRelays")
   }
 }
+
+test "peer-relays parity: front reconnect resets state and re-applies disabledRelays before next dial" {
+  let (p, front) = pr_make_plane()
+  let rq = ReplyQueue::new(16)
+  match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s1 = pr_find_serial(p, "st-b")
+  debug_assert(s1 != 0L && p.peer_relays_completed(host_shim::ShellDone::{ id: s1, error: "", json: "{}", bytes: None }, WR_SECS), "initial policy applied")
+  debug_assert(p.ways_sync.peer_relays.held.contains("st-b"), "st-b held before reconnect")
+
+  // Simulate front reconnect/rebind via production Plane::bind_anew (ways_relays.pion:142).
+  p.bind_anew(WR_SECS)
+  debug_assert(!p.ways_sync.peer_relays.held.contains("st-b"), "held cleared on bind_anew reconnect")
+  let before = front.held.length()
+  match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: 2L, wake: 0L }, 2000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  debug_assert(front.held.length() == before + 1 && front.held[before].contains("\"op\":\"disabledRelays\"") && front.held[before].contains("\"peer\":\"st-b\""), "disabledRelays re-applied before redial")
+  let s2 = pr_find_serial(p, "st-b")
+  debug_assert(s2 != 0L && p.peer_relays_completed(host_shim::ShellDone::{ id: s2, error: "", json: "{}", bytes: None }, WR_SECS), "restored policy completed")
+  debug_assert(front.held.length() == before + 2 && front.held[before + 1].contains("\"op\":\"connect\"") && !front.held[before + 1].contains("disabledRelays"), "redial issued only after restored policy")
+}
