@@ -4,7 +4,7 @@ import { ulid } from "ulid";
 import { nowSeconds, randomSecret } from "../auth";
 import { generateHubSigningSeed, hubPublicKeyFromSeed, normalizeHubUrl } from "../grants";
 import { hubReportTokenHash, hubReportUrl } from "../hub-load";
-import type { AdminHubConfig, AdminHubMode, AdminHubReportToken, HubPublicKeyEntry } from "../types";
+import type { AdminHubConfig, AdminHubMode, AdminHubReportToken, AdminHubWakeToken, HubPublicKeyEntry } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LIST, fail } from "./types";
 
@@ -25,6 +25,8 @@ type HubRow = {
   updated_by: string;
   report_token_prefix: string | null;
   report_token_at: number | null;
+  wake_token_prefix: string | null;
+  wake_token_at: number | null;
 };
 
 export interface HubTokenMaterial {
@@ -56,7 +58,7 @@ export class DirectoryHub {
   /** Reads the singleton `hub_config` row, lazily generating a fresh 32-byte ML-DSA-87 seed on first access. */
   #row(): HubRow {
     const existing = this.#db.one(
-      "SELECT url, mode, signing_seed, key_id, prev_public_key, prev_key_id, prev_expires_at, updated_at, updated_by, report_token_prefix, report_token_at FROM hub_config WHERE id = 1",
+      "SELECT url, mode, signing_seed, key_id, prev_public_key, prev_key_id, prev_expires_at, updated_at, updated_by, report_token_prefix, report_token_at, wake_token_prefix, wake_token_at FROM hub_config WHERE id = 1",
     );
     if (existing) {
       return {
@@ -71,6 +73,8 @@ export class DirectoryHub {
         updated_by: existing.updated_by as string,
         report_token_prefix: existing.report_token_prefix as string | null,
         report_token_at: existing.report_token_at as number | null,
+        wake_token_prefix: existing.wake_token_prefix as string | null,
+        wake_token_at: existing.wake_token_at as number | null,
       };
     }
     const seed = generateHubSigningSeed();
@@ -153,6 +157,9 @@ export class DirectoryHub {
       report_token_configured: row.report_token_prefix !== null,
       report_token_prefix: row.report_token_prefix,
       report_token_at: row.report_token_at,
+      wake_url: new URL("/v1/hub/wake", publicOrigin).href,
+      wake_token_prefix: row.wake_token_prefix,
+      wake_token_at: row.wake_token_at,
     };
   }
 
@@ -233,8 +240,33 @@ export class DirectoryHub {
     return { report_token, report_token_prefix, report_token_at, report_url: hubReportUrl(publicOrigin) };
   }
 
+  async rotateWakeToken(publicOrigin: string): Promise<AdminHubWakeToken> {
+    const wake_token = `mhwake_${randomSecret()}`;
+    const hash = await hubReportTokenHash(wake_token);
+    const wake_token_prefix = wake_token.slice(0, 15);
+    const wake_token_at = nowSeconds();
+    this.#row();
+    this.#db.run("UPDATE hub_config SET wake_token_hash = ?, wake_token_prefix = ?, wake_token_at = ? WHERE id = 1", hash, wake_token_prefix, wake_token_at);
+    this.#host.adminChanged("hub");
+    return { wake_token, wake_token_prefix, wake_token_at, wake_url: new URL("/v1/hub/wake", publicOrigin).href };
+  }
+
+  wakeTarget(hashHex: string, workspace: string, station: string) {
+    const stored = this.#db.one("SELECT wake_token_hash FROM hub_config WHERE id = 1")?.wake_token_hash;
+    if (!this.#matchesToken(stored, hashHex)) return { error: "unauthorized" } as const;
+    const member = this.#db.one(`SELECT w.hub_enabled FROM station_members m JOIN workspaces w ON w.id = m.workspace
+      WHERE m.workspace = ? AND m.station = ? AND m.rig IS NULL`, workspace, station);
+    if (!member || !this.urlForWorkspace(member.hub_enabled)) return { error: "station_not_member" } as const;
+    const binding = this.#db.one("SELECT l4es_url, l4es_org_id, wake_token FROM workspace_l4es WHERE workspace = ?", workspace);
+    if (!binding) return { error: "l4es_not_bound" } as const;
+    return { url: binding.l4es_url as string, org_id: binding.l4es_org_id as number, wake_token: binding.wake_token as string };
+  }
+
   verifyHubReportToken(hashHex: string): boolean {
-    const stored = this.#db.one("SELECT report_token_hash FROM hub_config WHERE id = 1")?.report_token_hash;
+    return this.#matchesToken(this.#db.one("SELECT report_token_hash FROM hub_config WHERE id = 1")?.report_token_hash, hashHex);
+  }
+
+  #matchesToken(stored: unknown, hashHex: string): boolean {
     if (typeof stored !== "string" || !/^[0-9a-f]{64}$/.test(hashHex) || stored.length !== 64) return false;
     const encoder = new TextEncoder();
     return crypto.subtle.timingSafeEqual(encoder.encode(stored), encoder.encode(hashHex));

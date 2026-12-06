@@ -132,7 +132,8 @@ export function HubPage({ account }: { account: Account }) {
               </Button>
             </div>
           </section>
-          {cfg.report_url && <HubReportCredentials key={account.sub} account={account} config={cfg} />}
+          {cfg.wake_url && <HubCredentials key={account.sub + ":wake"} account={account} config={cfg} kind="wake" />}
+          {cfg.report_url && <HubCredentials key={account.sub + ":report"} account={account} config={cfg} kind="report" />}
         </>
       )}
       <Confirm
@@ -208,37 +209,41 @@ function HubStats({ account }: { account: Account }) {
   );
 }
 
-function HubReportCredentials({ account, config }: { account: Account; config: AdminHubConfig }) {
+function HubCredentials({ account, config, kind }: { account: Account; config: AdminHubConfig; kind: "report" | "wake" }) {
   const [open, setOpen] = useState(false);
-  const configured = config.report_token_configured;
-  const label = t(configured ? "web-pages.admin.hub.reportRotate" : "web-pages.admin.hub.reportGenerate");
+  const prefix = kind === "report" ? config.report_token_prefix : config.wake_token_prefix;
+  const url = kind === "report" ? config.report_url : config.wake_url;
+  const configured = Boolean(prefix);
+  const label = t(`web-pages.admin.hub.${kind}${configured ? "Rotate" : "Generate"}`);
   return (
-    <section className={pagesCss.card} aria-label={t("web-pages.admin.hub.reportCredentials")}>
-      <div className={css.group}>{t("web-pages.admin.hub.reportCredentials")}</div>
-      <Field label={t("web-pages.admin.hub.reportUrl")} hint={t("web-pages.admin.hub.reportUrlHint")}>
-        <div className={css.command}><CopyCommand text={config.report_url} /></div>
+    <section className={pagesCss.card} aria-label={t(`web-pages.admin.hub.${kind}Credentials`)}>
+      <div className={css.group}>{t(`web-pages.admin.hub.${kind}Credentials`)}</div>
+      <Field label={t(`web-pages.admin.hub.${kind}Url`)} hint={t(`web-pages.admin.hub.${kind}UrlHint`)}>
+        <div className={css.command}><CopyCommand text={url} /></div>
       </Field>
-      {config.report_token_prefix && (
+      {prefix && (
         <dl className={css.kv}>
-          <dt>{t("web-pages.admin.hub.reportToken")}</dt>
-          <dd className={shellCss.mono}>{config.report_token_prefix}…</dd>
+          <dt>{t(`web-pages.admin.hub.${kind}Token`)}</dt>
+          <dd className={shellCss.mono}>{prefix}…</dd>
         </dl>
       )}
       <div className={css.actions}>
         <Button variant={configured ? "danger" : "primary"} onClick={() => setOpen(true)}>{label}</Button>
       </div>
-      {open && <HubReportTokenDialog account={account} configured={configured} label={label} onClose={() => setOpen(false)} />}
+      {open && <HubTokenDialog kind={kind} account={account} configured={configured} label={label} onClose={() => setOpen(false)} />}
     </section>
   );
 }
 
-function HubReportTokenDialog({ account, configured, label, onClose }: { account: Account; configured: boolean; label: string; onClose(): void }) {
-  const rotate = useAction(() => admin.hubRotateReportToken(account.sub));
-  const token = rotate.result?.report_token;
+function HubTokenDialog({ kind, account, configured, label, onClose }: { kind: "report" | "wake"; account: Account; configured: boolean; label: string; onClose(): void }) {
+  const rotate = useAction(async () => kind === "report"
+    ? (await admin.hubRotateReportToken(account.sub)).report_token
+    : (await admin.hubRotateWakeToken(account.sub)).wake_token);
+  const token = rotate.result;
   return (
     <Dialog open wide onClose={() => { if (!rotate.busy) onClose(); }}
-      title={token ? t("web-pages.admin.hub.reportToken") : label}
-      description={t(token ? "web-pages.admin.hub.reportCopyHint" : configured ? "web-pages.admin.hub.reportRotateHint" : "web-pages.admin.hub.reportGenerateHint")}
+      title={token ? t(`web-pages.admin.hub.${kind}Token`) : label}
+      description={t(`web-pages.admin.hub.${kind}${token ? "CopyHint" : configured ? "RotateHint" : "GenerateHint"}`)}
       footer={token ? <Button variant="primary" onClick={onClose}>{t("common.done")}</Button> : (
         <Fragment>
           <Button variant="ghost" disabled={rotate.busy} onClick={onClose}>{t("common.cancel")}</Button>

@@ -62,6 +62,11 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         {w.stationCount !== undefined && <><dt>Station</dt><dd>{w.stationCount}</dd></>}
         {w.rigCount !== undefined && <><dt>Rig</dt><dd>{w.rigCount}</dd></>}
       </dl>
+      {w.l4es && <dl className={css.kv}>
+        <dt>{t("web-pages.settings.l4es.title")}</dt><dd>{w.l4es.org_name}</dd>
+        <dt>{t("web-pages.settings.l4es.url")}</dt><dd className={shellCss.mono}>{w.l4es.url}</dd>
+        <dt>{t("web-pages.settings.l4es.prefix")}</dt><dd className={shellCss.mono}>{w.l4es.token_prefix}…</dd>
+      </dl>}
       {w.hubEnabled !== undefined && (
         <SwitchRow compact title={t("web-pages.admin.ws.hub")} description={t("web-pages.admin.ws.hubHint")} label={t("web-pages.admin.ws.hub")}
           checked={setHub.busy ? Boolean(setHub.arg) : w.hubEnabled} disabled={setHub.busy} onChange={(on) => setHub.run(on)} />

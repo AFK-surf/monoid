@@ -274,7 +274,7 @@ export class ViewCalls {
       let restoring = false;
       const result = yield* Effect.result(Effect.gen({ self: this }, function* () {
         // Its station down: not tried (each try waits for a station that is not there), sent once it is reached.
-        if (!this.#inner.stations.reachable(station) || this.#inner.stations.down(station)) return yield* Effect.fail(new CoreError("mesh", t("core-misc.call.waitingStation")));
+        if ((!this.#inner.stations.reachable(station) || this.#inner.stations.down(station)) && !this.#inner.stations.sleeping(station)) return yield* Effect.fail(new CoreError("mesh", t("core-misc.call.waitingStation")));
         if (entry.uploads?.length) {
           const files = yield* this.#inner.composers.uploaded(station, entry.uploads, retry);
           // The user may discard the queued message while its uploads are running.
@@ -361,7 +361,7 @@ export class ViewCalls {
     if (tried === null) return;
     const [station, ask] = tried;
     // Its station down as it was asked for: asked once it is reached again (`stationBack`).
-    if (!this.#inner.stations.reachable(station) || this.#inner.stations.down(station)) {
+    if ((!this.#inner.stations.reachable(station) || this.#inner.stations.down(station)) && !this.#inner.stations.sleeping(station)) {
       this.#local.pendingFailed(key, t("core-misc.call.waitingStation"), true);
       this.#failPendingTraces(`p:${key}`);
       return;

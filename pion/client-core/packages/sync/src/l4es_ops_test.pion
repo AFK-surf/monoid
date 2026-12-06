@@ -1,0 +1,26 @@
+import "base_codec"
+
+test "L4ES workspace operations use the binding route and hide credentials from doing" {
+  let token = "sbx_wake_example"
+  let params = base_codec::json_obj([
+    ("account", base_codec::json_str("owner")), ("workspace", base_codec::json_str("workspace")),
+    ("wakeToken", base_codec::json_str(token)),
+  ])
+  match ops_request("workspace.setL4es", params) {
+    OpResult::Ok(req) => {
+      if req.method != "PUT" || req.path != "/v1/workspaces/workspace/l4es" { panic("binding route") }
+      match req.body {
+        Some(body) => if proto_str(body, "wake_token") != Some(token) { panic("binding credential") }
+        None => panic("missing binding body")
+      }
+    }
+    _ => panic("missing binding operation")
+  }
+  match ops_request("workspace.deleteL4es", params) {
+    OpResult::Ok(req) => if req.method != "DELETE" || req.path != "/v1/workspaces/workspace/l4es" || req.body.is_some() {
+      panic("unbind route")
+    }
+    _ => panic("missing unbind operation")
+  }
+  if !doing_private("wakeToken") { panic("the doing topic must hide the credential") }
+}
