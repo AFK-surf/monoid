@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
@@ -4123,6 +4123,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     const s1 = await proxyDriver.open(sub.options, () => {});
     const start1 = JSON.parse(readFileSync(sub.dump, "utf8").trim().split("\n")[0]!);
     assert.ok(!start1.args.includes("--cloud_code_endpoint"), "proxy URL must not be in argv");
+    assert.ok(start1.args.includes("--log-file") && start1.args[start1.args.indexOf("--log-file") + 1] === agyLogFile(start1.stateDir), "proxied subscription launch preserves --log-file");
     assert.equal(start1.nodeDebug, null, "NODE_DEBUG must be scrubbed from wrapper launch env");
     assert.equal(start1.nodeOptions, null, "NODE_OPTIONS must be scrubbed from wrapper launch env");
     assert.equal(start1.nodeExtraCaCerts, "/tmp/custom-ca.pem", "NODE_EXTRA_CA_CERTS must be preserved");
@@ -4751,4 +4752,133 @@ test("probeAgyProxyVersion validates version output and enforces soft SIGTERM an
     assert.equal(probeThrow, false);
     assert.equal(clock.pending(), 0);
   }
+});
+
+test("agyExperimentsFailed distinguishes unrecovered post-auth ListExperiments failures from pre-auth noise and recovered Mendel flags", () => {
+  assert.equal(agyExperimentsFailed(""), false);
+  assert.equal(
+    agyExperimentsFailed(
+      [
+        "E1206 14:10:52.355311 86 errorreport.go:282] Failed to poll ListExperiments: error getting token source: You are not logged into Antigravity.",
+        "I1206 14:10:52.397504 39 server_oauth.go:226] OAuth: authenticated successfully as a@example.com",
+      ].join("\n"),
+    ),
+    false,
+  );
+  assert.equal(
+    agyExperimentsFailed(
+      [
+        "E1206 14:10:52.355311 86 errorreport.go:282] Failed to poll ListExperiments: error getting token source: You are not logged into Antigravity.",
+        'E1206 14:10:52.849818 39 errorreport.go:282] Failed to poll ListExperiments: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:listExperiments": EOF',
+      ].join("\n"),
+    ),
+    true,
+  );
+  assert.equal(
+    agyExperimentsFailed(
+      [
+        'E1206 14:10:52.849818 39 errorreport.go:282] Failed to poll ListExperiments: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:listExperiments": EOF',
+        "I1206 14:11:53.858826 86 http_helpers.go:109] UseAICodeMendel routing switch changed: false -> true",
+      ].join("\n"),
+    ),
+    false,
+  );
+  assert.equal(
+    agyExperimentsFailed(
+      [
+        'E1206 14:10:52.849818 39 errorreport.go:282] Failed to poll ListExperiments: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:listExperiments": EOF',
+        "I1204 16:50:20.634000 873 code_assist_client.go:822] CCPA routed this account to AICode; serving AICode FetchConfig flags after 967ms",
+      ].join("\n"),
+    ),
+    false,
+  );
+});
+
+test("Antigravity open() retries consumer subscriptions on AGY_CATALOG_RETRY_MS when startup ListExperiments fails, opens anyway after retries exhaust, and skips non-consumer profiles", async () => {
+  const consumerSetup = (env: Record<string, string>, token: Record<string, unknown> = { token: { access_token: "ya29.consumer" }, auth_method: "consumer" }) => {
+    const s = setup(env);
+    const profile = { ...s.options.profile, access: { kind: "subscription" as const } };
+    mkdirSync(dirname(agyToken(profile.home)), { recursive: true });
+    writeFileSync(agyToken(profile.home), JSON.stringify(token));
+    return { ...s, options: { ...s.options, profile } };
+  };
+
+  // 1. Consumer subscription: first two opens fail ListExperiments -> retried on AGY_CATALOG_RETRY_MS, succeeds on 3rd.
+  const { options, events, dump } = consumerSetup({ FAKE_AGY_NO_EXPERIMENTS: "2" });
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  let opened: Awaited<ReturnType<AgyDriver["open"]>> | undefined;
+  let failed: unknown = null;
+  const opening = driver.open({ ...options, model: "gemini-3.1-pro" }, (e) => events.push(e)).then(
+    (s) => {
+      opened = s;
+      return s;
+    },
+    (e) => {
+      failed = e;
+      return undefined;
+    },
+  );
+  await Promise.race([time.begun(1), opening]);
+  assert.equal(failed, null, String(failed));
+  await time.adjust(AGY_CATALOG_RETRY_MS[0]!);
+  await Promise.race([time.begun(2), opening]);
+  assert.equal(failed, null, String(failed));
+  await time.adjust(AGY_CATALOG_RETRY_MS[1]!);
+  const session = await opening;
+  assert.equal(failed, null, String(failed));
+  assert.ok(session !== undefined && session === opened);
+  assert.equal(readFileSync(dump + ".noexp", "utf8"), "3");
+  const starts = readFileSync(dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(starts.length, 3);
+  assert.deepEqual(starts[2].args, ["acp", "--gemini-dir", geminiDir(options.profile.home), "--dangerously-skip-permissions", "--disable-telemetry", "--log-file", agyLogFile(starts[2].stateDir)]);
+  assert.equal(existsSync(starts[0].stateDir), false, "failed attempt 1 stateDir and acp.log cleaned up");
+  assert.equal(existsSync(starts[1].stateDir), false, "failed attempt 2 stateDir and acp.log cleaned up");
+  assert.equal(existsSync(starts[2].stateDir), true, "live attempt 3 stateDir remains");
+  assert.deepEqual(events.filter((e) => e.type === "closed"), []);
+  await session.dispose();
+  assert.equal(existsSync(starts[2].stateDir), false);
+
+  // 2. Consumer subscription with retries exhausted and non-empty model catalog: opens anyway (relies on toolsLost).
+  const stuck = consumerSetup({ FAKE_AGY_NO_EXPERIMENTS: "100" });
+  const time2 = testClock();
+  const driver2 = new AgyDriver({ data, clock: time2.clock });
+  drivers.push(driver2);
+  let err: unknown = null;
+  const opening2 = driver2.open({ ...stuck.options, model: "gemini-3.1-pro" }, (e) => stuck.events.push(e)).then(
+    (s) => s,
+    (e) => {
+      err = e;
+      return undefined;
+    },
+  );
+  for (const [i, wait] of AGY_CATALOG_RETRY_MS.entries()) {
+    await Promise.race([time2.begun(i + 1), opening2]);
+    await time2.adjust(wait);
+  }
+  const degraded = await opening2;
+  assert.equal(err, null, String(err));
+  assert.ok(degraded !== undefined);
+  assert.equal(readFileSync(stuck.dump + ".noexp", "utf8"), String(AGY_CATALOG_RETRY_MS.length + 1));
+  assert.deepEqual(stuck.events.filter((e) => e.type === "closed"), []);
+  await degraded.dispose();
+
+  // 3. Non-consumer profiles (API key and GCP company subscription) open on attempt 1 without retrying ListExperiments.
+  const api = setup({ FAKE_AGY_NO_EXPERIMENTS: "100" });
+  const apiSession = await api.driver.open({ ...api.options, model: "gemini-3.1-pro" }, (e) => api.events.push(e));
+  assert.equal(readFileSync(api.dump, "utf8").trim().split("\n").length, 1);
+  assert.equal(existsSync(api.dump + ".noexp"), false, "API-key launch omits --log-file");
+  await apiSession.dispose();
+
+  const company = consumerSetup(
+    { FAKE_AGY_NO_EXPERIMENTS: "100" },
+    { token: { access_token: "ya29.company" }, auth_method: "gcp", project_id: "acme-proj" },
+  );
+  const companySession = await company.driver.open({ ...company.options, model: "gemini-3.1-pro" }, (e) => company.events.push(e));
+  assert.equal(readFileSync(company.dump, "utf8").trim().split("\n").length, 1);
+  await companySession.dispose();
+
+  // Sanity: AgyNoExperiments classifies as network when thrown directly.
+  assert.equal(failureOf(new AgyNoExperiments().message), "network");
 });
