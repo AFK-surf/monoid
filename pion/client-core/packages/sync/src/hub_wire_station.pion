@@ -426,11 +426,7 @@ fn HubWrappedStation::route_k(
               effect::Exit::Succeeded(_) => self.routed_k(link, req, on_head, on_piece, fallback, k, None, may_fallback=false)
               effect::Exit::Failed(effect::EffectError::Custom("station_wake_forbidden")) => {
                 let why = i18n::tr(self.lang(), "station.core.wakeForbidden")
-                let body = base_codec::json_stringify(base_codec::json_obj([
-                  ("code", base_codec::json_str("forbidden")), ("error", base_codec::json_str(why)),
-                ])).to_bytes()
-                if on_head(403, [("content-type", "application/json")]) { let _ = on_piece(body) }
-                k(effect::Exit::Succeeded(()))
+                k(effect::Exit::Failed(mesh::MeshError::new("forbidden", why, cause=HUB_WAKE_FORBIDDEN).to_effect_error()))
               }
               other => k(other)
             }

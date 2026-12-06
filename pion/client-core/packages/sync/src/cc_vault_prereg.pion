@@ -31,6 +31,11 @@ struct PreRegKept {
 /// What the vault holds of pre-registration in memory (`preRegSent`, `preRegOld`, `preRegging`, `preRegBlocked`,
 /// `preRegGen`, `preRegLastAt` and the lock's `deviceKeys`): the stations', the publishing's and the mounted account's
 /// let go of with it; a signing out's barrier and each person's latest `at` kept by person, whoever is mounted.
+struct PreRegPending {
+  mut count : Int
+  drained : effect::Deferred[Unit]
+}
+
 struct PreRegMem {
   serves : Map[String, Bool]
   old : Map[String, Bool]
@@ -39,6 +44,7 @@ struct PreRegMem {
   again : Map[String, Bool]
   /// Signings out under way, by person: no publishing of theirs begins meanwhile.
   blocked : Map[String, Int]
+  pending : Map[String, PreRegPending]
   mut gen : Int
   last_at : Map[String, Int64]
   /// How many times each person's record was written here: a read of it taken only where none was written since.
@@ -46,7 +52,7 @@ struct PreRegMem {
 }
 
 fn PreRegMem::new() -> PreRegMem {
-  PreRegMem::{ serves: Map::new(), old: Map::new(), running: Map::new(), again: Map::new(), blocked: Map::new(), gen: 0, last_at: Map::new(), ver: Map::new() }
+  PreRegMem::{ serves: Map::new(), old: Map::new(), running: Map::new(), again: Map::new(), blocked: Map::new(), pending: Map::new(), gen: 0, last_at: Map::new(), ver: Map::new() }
 }
 
 fn PreRegMem::clear(self : PreRegMem) -> Unit {
@@ -54,6 +60,7 @@ fn PreRegMem::clear(self : PreRegMem) -> Unit {
   self.old.clear()
   self.running.clear()
   self.again.clear()
+  // Pending station writes belong to their original person until their transport completes.
   self.gen += 1
 }
 
@@ -649,7 +656,7 @@ fn ClientCore::prereg_put_each(self : ClientCore, put : PreRegPut, i : Int, stan
       done()
       return
     }
-    self.vault_ask_one(put.ws, s, "PUT", "/lock/device-keys", body, stands, fn(r : VaultSaid) -> Unit {
+    self.prereg_send_k(put, s, body, stands, fn(r : VaultSaid) -> Unit {
       match r {
         VaultSaid::Took(_, _) => {
           self.prereg_sent_remember(put.sub, addr, put.fp, stands)
@@ -732,7 +739,7 @@ fn ClientCore::prereg_put_once(self : ClientCore, put : PreRegPut, s : String, s
     match rec {
       None => k(false)
       Some(body) =>
-      self.vault_ask_one(put.ws, s, "PUT", "/lock/device-keys", body, stands, fn(r : VaultSaid) -> Unit {
+      self.prereg_send_k(put, s, body, stands, fn(r : VaultSaid) -> Unit {
         match r {
           VaultSaid::Took(_, _) => {
             self.prereg_sent_remember(put.sub, put.ws + "/" + s, put.fp, stands)
@@ -751,12 +758,33 @@ fn ClientCore::prereg_put_once(self : ClientCore, put : PreRegPut, s : String, s
   })
 }
 
-/// Account `sub` signing out (`clearAccountPreReg`), mounted or not: no publishing of theirs begins meanwhile, what
-/// this run sent of theirs forgotten, their pre-registration not claimed let go of here at once (its record and seed
-/// in the record's one turn, read there of the disk), and, where that account is the one mounted, the stations it
-/// may have gone to told it is taken back (`DELETE /lock/device-keys` `{at}`, `at` past every one it went out with;
-/// sent only while that account stays mounted, never one whose `at` could not be kept), `k` once they answered or
-/// `LOCK_TAKEN_MS` passed. A claimed one is this device's key on the person's lock: never let go of nor taken back.
+/// Keep the transport's actual PUT completion visible to a concurrent withdrawal of this person's registration.
+fn ClientCore::prereg_send_k(
+  self : ClientCore, put : PreRegPut, station : String, body : base_codec::Json, stands : () -> Bool,
+  k : (VaultSaid) -> Unit,
+) -> Unit {
+  let pending = self.vault.prereg.pending
+  let flight = match pending.get(put.sub) {
+    Some(flight) => flight
+    None => {
+      let flight = PreRegPending::{ count: 0, drained: effect::Deferred::new() }
+      pending.set(put.sub, flight)
+      flight
+    }
+  }
+  flight.count += 1
+  self.vault_ask_one(put.ws, station, "PUT", "/lock/device-keys", body, stands, fn(said : VaultSaid) -> Unit {
+    flight.count -= 1
+    if flight.count == 0 {
+      pending.remove(put.sub)
+      let _ = flight.drained.succeed(())
+    }
+    k(said)
+  })
+}
+
+/// Clear the departing person's unclaimed registration locally and withdraw it from the stations they could reach.
+/// Keep the departing transports before the account can change. Each network wait is bounded by LOCK_OTHERS_MS.
 pub fn ClientCore::prereg_withdraw_k(self : ClientCore, sub : String, k : () -> Unit) -> Unit {
   let m = self.vault.prereg
   if sub.length() == 0 || self.lock_writes.personal_host.is_none() {
@@ -764,15 +792,14 @@ pub fn ClientCore::prereg_withdraw_k(self : ClientCore, sub : String, k : () -> 
     return
   }
   self.prereg_block(sub)
+  let pending = m.pending.get(sub)
   let finish = fn() -> Unit {
     self.prereg_unblock(sub)
     k()
   }
-  let epoch = self.account_epoch
-  let mounted = fn() -> Bool { self.account_epoch == epoch && self.membership.effective_sub() == sub }
-  let targets : Array[String] = []
-  let owned : Map[String, Bool] = Map::new()
-  if mounted() {
+  let targets : Map[String, StationTransport] = Map::new()
+  let owned : Map[String, StationTransport] = Map::new()
+  if self.membership.effective_sub() == sub {
     m.running.clear()
     m.gen += 1
     for ws in self.membership.known_workspaces() {
@@ -780,52 +807,69 @@ pub fn ClientCore::prereg_withdraw_k(self : ClientCore, sub : String, k : () -> 
         continue
       }
       for s in self.vault_station_ids(ws) {
-        owned.set(ws + "/" + s, true)
+        let addr = ws + "/" + s
+        if m.old.contains(addr) || !self.station_read_open(addr) || self.write_refused(addr).is_some() {
+          continue
+        }
+        if let Some(transport) = self.station_transport_of(addr) {
+          owned.set(addr, transport)
+        }
       }
       for s in self.prereg_stations(ws) {
         let addr = ws + "/" + s
-        if !targets.contains(addr) {
-          targets.push(addr)
+        if let Some(transport) = owned.get(addr) {
+          targets.set(addr, transport)
         }
       }
     }
   }
-  // (read and clear persisted sent records first so stations pre-registered before a restart are still withdrawn)
+  let headers = self.trace_call_headers([("accept", "application/json"), ("content-type", "application/json")])
+  // Receipts persisted before a restart can name additional stations on the departing account.
   self.prereg_sent_clear_k(sub, fn(persisted : Array[String]) -> Unit {
-    if mounted() {
-      for addr in persisted {
-        if owned.contains(addr) && !m.old.contains(addr) && !targets.contains(addr) {
-          targets.push(addr)
-        }
+    for addr in persisted {
+      if let Some(transport) = owned.get(addr) {
+        targets.set(addr, transport)
       }
     }
     self.prereg_forget_k(sub, None, None, fn(may : Bool) -> Unit {
-      if !may || targets.length() == 0 || !mounted() {
+      if !may || targets.length() == 0 {
         finish()
         return
       }
+      // The block prevents newer PUTs. The watermark covers any admitted PUT still in flight.
       self.prereg_at_k(sub, self.vault_now_s(), false, fn(at : Option[Int64]) -> Unit {
-        let a = match at {
-          Some(x) => x
-          None => {
-            finish()
-            return
-          }
+        guard at is Some(a) else { finish(); return }
+        let body = base_codec::json_stringify(base_codec::json_obj([("at", base_codec::json_int64(a))])).to_bytes()
+        let sends : Array[((effect::Exit[Unit]) -> Unit) -> Unit] = []
+        for addr in targets.keys() {
+          let transport = targets[addr]
+          sends.push(fn(sent : (effect::Exit[Unit]) -> Unit) -> Unit {
+            (transport.request_k)("DELETE", "/lock/device-keys", headers, body, fn(_ : effect::Exit[HttpReply]) -> Unit {
+              sent(effect::Exit::Succeeded(()))
+            })
+          })
         }
-        if !mounted() {
-          finish()
-          return
-        }
-        let body = base_codec::json_obj([("at", base_codec::json_int64(a))])
-        self.vault_fan_k(targets, fn(addr : String, got : (VaultSaid) -> Unit) -> Unit {
-          let sent = self.vault_send(addr, "DELETE", "/lock/device-keys", body, fn(st : Int, _said : base_codec::Json) -> Unit {
-            // (each answer waited for: one taking it never cuts the others short)
-            got(VaultSaid::Refused(addr, st, vault_err("prereg_withdrawn", "")))
-          }, on_drop=fn() -> Unit { got(VaultSaid::Refused(addr, 0, vault_err("prereg_withdrawn", ""))) }, may=mounted)
-          if !sent {
-            got(VaultSaid::Refused(addr, 0, vault_err("offline", "")))
+        let _ = self.rt.fork_quiet_named("vault:prereg-withdraw", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          let withdraw = fn() -> Unit {
+            effect::timeout_k(LOCK_OTHERS_MS, fn(sent) { effect::all_k(sends, sent) }, fn(_) {
+              finish()
+              done(effect::Exit::Succeeded(()))
+            })
           }
-        }, fn(_all : Array[VaultSaid]) -> Unit { finish() })
+          match pending {
+            Some(flight) if flight.count > 0 =>
+            effect::timeout_k(LOCK_OTHERS_MS, fn(waited) { flight.drained.wait_k(waited) }, fn(waited : effect::Exit[Option[Unit]]) -> Unit {
+              match waited {
+                effect::Exit::Interrupted => {
+                  finish()
+                  done(effect::Exit::Interrupted)
+                }
+                _ => withdraw()
+              }
+            })
+            _ => withdraw()
+          }
+        })
       })
     })
   })
