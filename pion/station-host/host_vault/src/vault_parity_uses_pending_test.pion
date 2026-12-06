@@ -21,7 +21,7 @@ fn up_db() -> sql_db::Db {
     Err(e) => panic(e.message)
   }
   let _ = db.exec(
-    "CREATE TABLE IF NOT EXISTS vault_pending_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, by_owner INTEGER NOT NULL, target TEXT, at INTEGER, PRIMARY KEY (ws, id)) WITHOUT ROWID;" +
+    "CREATE TABLE IF NOT EXISTS vault_pending_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, owner_decides INTEGER NOT NULL, decider TEXT, at, PRIMARY KEY (ws, id)) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS vault_pending_backfill (ws TEXT PRIMARY KEY, after_id TEXT, done INTEGER NOT NULL) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS vault_pending_duplicates_v2 (ws TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (ws, id)) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS vault_pending_audit_v2 (ws TEXT PRIMARY KEY, after_id TEXT, done INTEGER NOT NULL) WITHOUT ROWID;" +
@@ -169,10 +169,10 @@ test "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bo
   debug_assert(match builders_vault::pending_preparation_complete(db, text("w"), false, true) { Ok(false) => true; _ => false }, "not complete before backfill")
   while match builders_vault::backfill_pending_preparation(db, text("w"), false, true) { Ok(done) => !done; Err(_) => panic("pending backfill") } {}
   debug_assert(match builders_vault::pending_preparation_complete(db, text("w"), false, true) { Ok(true) => true; _ => false }, "complete after bounded batches")
-  // Plain and save are by_owner=1, normal encrypted use is by_owner=0, granted excluded
-  let p1_by = match db.first("SELECT by_owner FROM vault_pending_lookup WHERE ws='w' AND id='p1'", []) { Ok(Some(r)) => match r.get("by_owner") { Some(Num(n, _)) => n.to_int(); _ => -1 }; _ => -1 }
-  let p2_by = match db.first("SELECT by_owner FROM vault_pending_lookup WHERE ws='w' AND id='p2'", []) { Ok(Some(r)) => match r.get("by_owner") { Some(Num(n, _)) => n.to_int(); _ => -1 }; _ => -1 }
-  let p3_by = match db.first("SELECT by_owner FROM vault_pending_lookup WHERE ws='w' AND id='p3'", []) { Ok(Some(r)) => match r.get("by_owner") { Some(Num(n, _)) => n.to_int(); _ => -1 }; _ => -1 }
+  // Plain and save are owner_decides=1, normal encrypted use is owner_decides=0, granted excluded
+  let p1_by = match db.first("SELECT owner_decides FROM vault_pending_lookup WHERE ws='w' AND id='p1'", []) { Ok(Some(r)) => match r.get("owner_decides") { Some(Num(n, _)) => n.to_int(); _ => -1 }; _ => -1 }
+  let p2_by = match db.first("SELECT owner_decides FROM vault_pending_lookup WHERE ws='w' AND id='p2'", []) { Ok(Some(r)) => match r.get("owner_decides") { Some(Num(n, _)) => n.to_int(); _ => -1 }; _ => -1 }
+  let p3_by = match db.first("SELECT owner_decides FROM vault_pending_lookup WHERE ws='w' AND id='p3'", []) { Ok(Some(r)) => match r.get("owner_decides") { Some(Num(n, _)) => n.to_int(); _ => -1 }; _ => -1 }
   debug_assert(p1_by == 1 && p2_by == 1 && p3_by == 0, "owner vs member pending classification")
   debug_assert(db.first("SELECT 1 FROM vault_pending_lookup WHERE ws='w' AND id='p4'", []).unwrap_or(None).is_none(), "decided request excluded from pending lookup")
   debug_assert(db.first("SELECT 1 FROM vault_pending_duplicates_v2 WHERE ws='w' AND id='p_dup'", []).unwrap_or(None).is_some(), "duplicate pending flagged")

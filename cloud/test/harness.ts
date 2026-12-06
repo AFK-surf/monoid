@@ -394,6 +394,11 @@ export async function harness(
    * deliveries go out as the change answers): the barrier a test waits at instead of waiting a while.
    */
   const settled = async () => (await object("DIRECTORY", "primary")).settled();
+  const waited = async () => {
+    const response = await fetch("/__test/waited");
+    if (!response.ok) throw new Error(`waitUntil barrier: ${response.status}`);
+    await response.body?.cancel();
+  };
   /**
    * Once everything still.fail cloud sends on a socket for what was done or said before now has arrived: where a test
    * reads a socket. The runtime answers "ping" itself, in the socket's order. By the first pong, what the socket said
@@ -527,6 +532,7 @@ export async function harness(
     fetchWorker,
     object,
     settled,
+    waited,
     heard,
     begin,
     complete,

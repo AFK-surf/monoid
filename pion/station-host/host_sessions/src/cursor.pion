@@ -5,6 +5,7 @@ import "parse_cursor"
 import "pieces"
 import "proc"
 import "station_drivers"
+import "station_ops"
 import "station_sys"
 
 // Cursor (`cursor`) host driver and shared Cursor-wire loop reused by GitHub Copilot
@@ -44,7 +45,7 @@ fn materialize_rules_folder(plan : station_drivers::RulesFolderPlan) -> Result[U
   match (plan.skills_source, plan.skills_link_path) {
     (Some(src), Some(dst)) if src != "" && dst != "" => {
       if station_sys::lstat_raw(dst).is_none() {
-        let _ = station_sys::symlink(src, dst, is_dir=true)
+        let _ = station_ops::link_os(src, dst, station_ops::StandIns::both())
       }
     }
     _ => ()

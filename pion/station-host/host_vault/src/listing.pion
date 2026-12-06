@@ -66,7 +66,7 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
   // (then the personal secrets of other workspaces granted this chat: secrets.ts `listings`)
   for c in cross_listed(db,caller.workspace,session) { items.push(c) }
   let held : Array[base_codec::Json] = []
-  let grants = match db.all("SELECT g.id,g.body,strftime('%Y-%m-%dT%H:%M:%fZ',COALESCE(json_extract(g.body,'$.until'),json_extract(g.body,'$.grant.exp')),'unixepoch') AS deadline FROM vault_grants g LEFT JOIN vault_requests r ON r.ws=g.ws AND r.id=g.id WHERE g.ws=? AND g.session=? AND (r.id IS NULL OR (r.status='granted' AND r.session=g.session)) ORDER BY g.id",[text(caller.workspace),text(session)]) {
+  let grants = match db.all("SELECT g.id,g.body,strftime('%Y-%m-%dT%H:%M:%fZ',COALESCE(json_extract(g.body,'$.until'),json_extract(g.body,'$.grant.exp')),'unixepoch') AS deadline FROM vault_grants g INDEXED BY vault_grants_session LEFT JOIN vault_requests r ON r.ws=g.ws AND r.id=g.id WHERE g.ws=? AND g.session=? AND (r.id IS NULL OR (r.status='granted' AND r.session=g.session)) ORDER BY g.id",[text(caller.workspace),text(session)]) {
     Ok(rs) => rs; Err(_) => return Err(Storage)
   }
   for row in grants {

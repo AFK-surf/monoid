@@ -161,7 +161,7 @@ fn ClientCore::call_cloud_op_signed(
     Ok(x) => x
     Err(e) => { answer(Err(e)); return }
   }
-  let fence = self.lock_fence(ws, sub)
+  let fence = self.lock_fence(ws, sub, by_hand=true)
   // A successful value is visible only under the workspace authorization the write was asked under.
   let reply = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match r {
