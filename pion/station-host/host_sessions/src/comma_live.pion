@@ -280,10 +280,7 @@ fn handle_comma_put(
     )? {
       Some(r) => {
         let id_val = row_id(r, "id")?
-        let _ = t.run(
-          "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,session) DO UPDATE SET left_at=NULL",
-          [sql_db::int64_to_json(id_val), base_codec::json_str(key), base_codec::json_str(connect_id), at],
-        )?
+        let _ = station_store::join_thread(t, id_val, key, connect_id, now)?
         id_val
       }
       None => {
@@ -302,10 +299,7 @@ fn handle_comma_put(
           None => return Err(reject("could not open comma thread"))
         }
         let id_val = row_id(ins, "id")?
-        let _ = t.run(
-          "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
-          [sql_db::int64_to_json(id_val), base_codec::json_str(key), base_codec::json_str(connect_id), at],
-        )?
+        let _ = station_store::join_thread(t, id_val, key, connect_id, now)?
         id_val
       }
     }
