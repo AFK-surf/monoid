@@ -81,6 +81,59 @@ test "R2 parity: cancelling personalJoin before the base key arrives never dials
   pp_must(!pt_ok(pt_answer(w.fresh, 1)), "the cancelled call must not report a live try")
 }
 
+fn pp_cold_workspace_try(supersede : Bool) -> Unit {
+  let keys = pt_keys()
+  let trusted_seed = lw_seed(301)
+  let genesis = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
+  let (w, _, _) = pp_world("pp-cold-workspace-try", [genesis], trusted_seed, lw_seed(302))
+  let host = match w.fresh.pair.host {
+    Some(h) => h
+    None => panic("no pairing host")
+  }
+  let base = w.fresh.device_id
+  w.fresh.device_id = ""
+  let key_reply : Array[(Result[String, String]) -> Unit] = []
+  w.fresh.set_pair_host(PairHost::new(host.credential_k, host.dial_k, key=Some(fn(k : (Result[String, String]) -> Unit) -> Unit {
+    key_reply.push(k)
+  })))
+  let params = pt_ws_param(PT_WS)
+  if supersede {
+    pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+    pp_cloud_says(w, [genesis])
+  } else {
+    pt_call(w.fresh, 1, "lock.pair", params)
+    pt_settle(w.rt)
+  }
+  pp_must(key_reply.length() == 1 && w.dials.length() == 0, "the first call is waiting for its base key")
+  if supersede {
+    w.fresh.device_id = base
+    pt_call(w.fresh, 2, "lock.pair", params)
+    pt_settle(w.rt)
+    pp_must(pt_ok(pt_answer(w.fresh, 2)) && w.dials.length() > 0, "workspace pairing has started")
+  } else {
+    pt_call(w.fresh, 2, "lock.pairCancel", params)
+  }
+  let dials = w.dials.length()
+  let run = fn() -> Int { match w.fresh.pair.trying { Some(y) => y.run; None => -1 } }
+  let current = run()
+  w.fresh.device_id = base
+  key_reply[0](Ok(base))
+  pt_settle(w.rt)
+  pp_must(w.dials.length() == dials, "the old key reply must never dial")
+  pp_must(run() == current, "the old key reply must leave the current attempt alone")
+  pp_must(lw_err(pt_answer(w.fresh, 1)) == "pair_ended", "the old attempt answers as ended")
+  w.fresh.stop()
+  w.trusted.stop()
+}
+
+test "R3 parity: cancelling lock.pair before its base key arrives never dials" {
+  pp_cold_workspace_try(false)
+}
+
+test "R3 parity: lock.pair supersedes a personal join waiting for its base key" {
+  pp_cold_workspace_try(true)
+}
+
 test "personal pair: adb.personalJoin → the trusted device's code → adb.personalCode → put on its person's lock, pinned" {
   let k = pt_keys()
   let tp = lw_seed(301)

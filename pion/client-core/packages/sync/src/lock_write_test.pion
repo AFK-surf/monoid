@@ -495,6 +495,57 @@ test "lock write: an observed web removal can win Cloud CAS without losing a con
   }
 }
 
+fn lw_observed_web_conflict(renew : Bool, push_first : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "lw-observed-web-conflict", k, Some(k.a1_sign), LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let genesis = core.lock_kept_entries()[0]
+  let root = lw_hash(genesis)
+  let other_web = lw_pub_hex(lw_seed(72))
+  let add = lw_entry(k.a2_sign, LW_WS, 1, Some(root), 0.0, "device", form::Json::Obj([
+    ("id", lw_s(other_web)), ("sub", lw_s("u-alice")), ("kind", lw_s("web")), ("label", lw_s("Second web page")),
+    ("exp", form::Json::Num(100.0)), ("own", form::Json::Bool(true)),
+  ]))
+  lw_must(core.apply_lock_chain([genesis, add], root) is Ok(_), "both web pages are on the chain")
+  let call = if renew { "lock.renew" } else { "lock.removeDevice" }
+  let _ = lw_call(core, 1, call, "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
+  lw_must(cloud.asked.length() == 1, "the first write has been sent")
+  let removed = if renew { other_web } else { k.web_id }
+  let won = lw_entry(k.a2_sign, LW_WS, 2, Some(lw_hash(add)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(removed))]))
+  let sent = lw_posted_entries(cloud.asked[0].3)
+  lw_must(sent.length() == 1 && lw_hash(sent[0]) != lw_hash(won), "the peer committed a distinct entry")
+  let kept = [genesis, add, won]
+  if push_first {
+    lw_must(core.apply_lock_chain(kept, root) is Ok(_), "the push installs the winner before the Cloud reply")
+  }
+  cloud.reply(409, lw_conflict("lock_does_not_follow", kept))
+  if renew {
+    lw_must(cloud.asked.length() == 2, "the losing renewal is signed again")
+    let retried = lw_posted_entries(cloud.asked[1].3)
+    lw_must(retried.length() == 1 && lock_entry_prev(retried[0]) == Some(lw_hash(won)), "the renewal follows the verified winner")
+    cloud.reply(200, base_codec::json_obj([]))
+    rt.advance(LOCK_ASKED_MS)
+    lw_must(lw_seq(core) == 3, "the chain keeps the removal and renewal")
+  } else {
+    lw_must(cloud.asked.length() == 1 && lw_seq(core) == 2, "the same removal needs no new write")
+  }
+  let answer = lw_frame(lw_frames(core), 1)
+  lw_must(lw_ok(answer), "the call succeeded in this reply order")
+  core.stop()
+}
+
+test "R3 parity: a web renewal is re-signed after a concurrent removal in either reply order" {
+  lw_observed_web_conflict(true, false)
+  lw_observed_web_conflict(true, true)
+}
+
+test "R3 parity: the same web removal succeeds once in either reply order" {
+  lw_observed_web_conflict(false, false)
+  lw_observed_web_conflict(false, true)
+}
+
 test "lock write: a forged, foreign or rolled-back chain in a conflict is never held, and the write fails closed" {
   let rt = effect::Runtime::new()
   let k = lw_keys()

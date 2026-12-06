@@ -158,7 +158,7 @@ struct PairState {
   mut touched_prompts : Bool
   mut touched_lock : Bool
   mut serial : Int
-  mut personal_join_serial : Int
+  mut attempt_serial : Int
   mut runs : Int
 }
 
@@ -173,7 +173,7 @@ fn PairState::new() -> PairState {
     touched_prompts: false,
     touched_lock: false,
     serial: 0,
-    personal_join_serial: 0,
+    attempt_serial: 0,
     runs: 0,
   }
 }
@@ -269,6 +269,13 @@ fn ClientCore::pair_random(self : ClientCore) -> Option[(Int) -> Bytes] {
 fn ClientCore::pair_next_serial(self : ClientCore) -> Int {
   self.pair.serial += 1
   self.pair.serial
+}
+
+/// Both pairing entry points reserve their attempt before doing any asynchronous preparation.
+fn PairState::new_attempt(self : PairState) -> () -> Bool {
+  self.attempt_serial += 1
+  let serial = self.attempt_serial
+  fn() -> Bool { self.attempt_serial == serial }
 }
 
 /// A timer of the pairing's (`timer: a deadline`, or a heartbeat): `f` `ms` from now on the core's clock, which does
@@ -872,9 +879,10 @@ fn ClientCore::pair_look_again(
 /// `lock.pair`: the trusted devices dialled, each that answers asked to show a code (`begin`). Answered once the try
 /// is under way (its key made where none is kept); what comes of it is `me.pair`.
 fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let still = self.pair.new_attempt()
   let base = self.device_id
   if base.length() > 0 {
-    self.pair_begin_as_k(requested, base, k)
+    self.pair_begin_as_k(requested, base, k, still)
     return
   }
   // (a cold start: no key of its own known yet, made first where the host can, `pair.ts`'s `mesh`, then the try
@@ -901,8 +909,12 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
       k(Err(signed_out_error(self.lang)))
       return
     }
+    if !still() {
+      k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+      return
+    }
     match r {
-      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(requested, id, k) } else { k(Err(no_key)) }
+      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(requested, id, k, still) } else { k(Err(no_key)) }
       Err(_) => k(Err(no_key))
     }
   })

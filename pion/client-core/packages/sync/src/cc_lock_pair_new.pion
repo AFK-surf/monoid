@@ -1469,7 +1469,7 @@ fn ClientCore::pair_personal_moved(self : ClientCore) -> Unit {
 
 /// `lock.pairCancel`, or an account let go of: the try given up, its connections closed (`cancel`).
 fn ClientCore::pair_cancel(self : ClientCore) -> Unit {
-  self.pair.personal_join_serial += 1
+  self.pair.attempt_serial += 1
   match self.pair.trying {
     Some(y) => {
       pair_drop(y)

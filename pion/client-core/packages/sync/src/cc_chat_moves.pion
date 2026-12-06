@@ -325,11 +325,18 @@ fn ClientCore::incoming_chat_move(self : ClientCore, dest : String, session : St
   if origin == dest || !self.station_read_open(origin) {
     return sql::SqlResult::Ok(None)
   }
-  let thread = match store::get_moved(self.db, origin, session) {
+  let known_thread = match store::get_moved(self.db, origin, session) {
     sql::SqlResult::Ok(Some(known)) if known.came && known.station == dest && known.there.is_none() && there.is_some() => known.thread
     sql::SqlResult::Ok(Some(_)) => return sql::SqlResult::Ok(None)
-    sql::SqlResult::Ok(None) => self.lookup_thread_for_session(origin, session)
+    sql::SqlResult::Ok(None) => None
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let thread = match known_thread {
+    Some(_) => known_thread
+    None => match store::chat_thread_for_move(self.db, origin, session) {
+      sql::SqlResult::Ok(value) => value
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
   }
   sql::SqlResult::Ok(Some((origin, store::MovedTo::{ station: dest, thread, there, at: None, came: true })))
 }

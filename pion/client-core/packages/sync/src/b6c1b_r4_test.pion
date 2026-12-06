@@ -39,6 +39,57 @@ test "a destination session list removes the cached row of an offline origin" {
   core.stop()
 }
 
+fn r3_incoming_archived_chat(fail_read : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let core = ch_core(rt, ChStation::new(), sim_db=sim)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let dest = ChStation::new()
+  core.attach_station_transport(b, dest.transport())
+  let nil = base_codec::json_null()
+  let zero = base_codec::json_int(0)
+  let archived = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(a), base_codec::json_str("chat"), base_codec::json_int(1), zero,
+    base_codec::json_int(7), base_codec::json_str("chat"), nil, zero, nil, zero, zero, zero, nil, zero, nil,
+    base_codec::json_str("{\"id\":\"chat\",\"session\":\"chat\",\"thread\":7}"), nil, zero,
+  ])
+  ch_must(archived is sql::SqlResult::Ok(_), "the source has an archived row")
+  let events = b6b_required(core.station_events(b))
+  ch_must(events.apply_sse_batch([
+    wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"chat\",\"session\":\"chat\",\"thread\":42,\"title\":\"Destination\"}" },
+  ]) is sql::SqlResult::Ok(_), "the destination has an active row")
+  if fail_read {
+    sim.fail_sql_contains = "SELECT thread FROM chat WHERE station = ? AND session = ?"
+  }
+  let saved : Array[Bool] = []
+  core.sessions_read(b, done=Some(fn(ok : Bool) -> Unit { saved.push(ok) }))
+  let _ = rt.run_ready()
+  dest.answer("GET", "/sessions", 200, "[{\"key\":\"chat\",\"from\":\"st1\"}]")
+  let _ = rt.run_ready()
+  ch_must(saved == [!fail_read], "the list read reports its transaction outcome")
+  if fail_read {
+    ch_must(b6b_moved_to(core, a, "chat").is_none(), "a failed source read must leave routing unchanged")
+    ch_must(store::get_chat_by_session_any(core.db, a, "chat") is sql::SqlResult::Ok(Some(_)), "the archived source row survives the failed read")
+  } else {
+    ch_must(store::get_chat_by_session_any(core.db, a, "chat") is sql::SqlResult::Ok(None), "the archived source row is removed")
+    match core.resolve_consistent_chat_target(a, Some(7), None) {
+      Ok((station, thread, session)) =>
+      ch_must(station == b && thread == Some(42) && session == Some("chat"), "opening the old thread resolves to the destination")
+      Err(e) => panic(e)
+    }
+  }
+  core.stop()
+}
+
+test "R3 parity: opening an archived source thread follows its incoming chat move" {
+  r3_incoming_archived_chat(false)
+}
+
+test "R3 parity: a failure to read the source thread aborts the incoming chat move" {
+  r3_incoming_archived_chat(true)
+}
+
 fn r2_destination_batch(fail_write : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sim = SimAccountDb::new(rt)

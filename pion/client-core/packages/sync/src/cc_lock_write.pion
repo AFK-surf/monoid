@@ -517,7 +517,18 @@ fn ClientCore::check_signed(self : ClientCore, entries : Array[form::Json], chai
     Ok(st) => st
     Err(_) => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
   }
-  match lock::signer(kept, key, Some(now)) {
+  match self.check_lock_signer(kept, key, sub, now) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  match lock::fold(chain, Some(now), c) {
+    Ok(_) => Ok(())
+    Err(_) => Err(lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed")))
+  }
+}
+
+fn ClientCore::check_lock_signer(self : ClientCore, state : lock::LockState, key : String, sub : String, now : Double) -> Result[Unit, protocol::CoreError] {
+  match lock::signer(state, key, Some(now)) {
     None => return Err(lock_err("lock_no_signer", i18n::tr(self.lang, "core-misc.lock.notSigner")))
     Some(by) => {
       // (another person's key on this device, another account signed in here: never theirs to sign with)
@@ -530,10 +541,7 @@ fn ClientCore::check_signed(self : ClientCore, entries : Array[form::Json], chai
       }
     }
   }
-  match lock::fold(chain, Some(now), c) {
-    Ok(_) => Ok(())
-    Err(_) => Err(lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed")))
-  }
+  Ok(())
 }
 
 /// `unsigned` signed with this device's lock key through the host: its `sig` (`Signer.sign`). The signature the host
@@ -674,6 +682,7 @@ fn ClientCore::lock_signed_k(
   }
   let now_ms = self.rt.now().to_double()
   let now = now_ms / 1000.0
+  let key = self.device_sign_key.unwrap_or("")
   let at = (now_ms / 1000.0).floor()
   let unsigned = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
@@ -684,6 +693,10 @@ fn ClientCore::lock_signed_k(
     ("kind", form::Json::Str(kind)),
     ("body", body),
   ])
+  if tries > 0 && self.check_lock_signer(state, key, sub, now) is Err(_) {
+    k(Err(self.lock_changed_err(ws, unsigned)))
+    return
+  }
   let entry = match self.sign_lock_entry_here(unsigned) {
     Ok(e) => e
     Err(e) => {
@@ -696,10 +709,6 @@ fn ClientCore::lock_signed_k(
     chain.push(entries[i])
   }
   chain.push(entry)
-  let key = match self.device_sign_key {
-    Some(x) => x
-    None => ""
-  }
   match self.check_signed(entries, chain, key, sub, now) {
     Ok(_) => ()
     Err(e) => {

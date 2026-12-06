@@ -17,7 +17,7 @@ struct PairHelloParts {
 }
 
 /// `lock.pair` as this device's key `base`.
-fn ClientCore::pair_begin_as_k(self : ClientCore, requested : String, base : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::pair_begin_as_k(self : ClientCore, requested : String, base : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, still : () -> Bool) -> Unit {
   if self.lock_rebound(requested, self.held_effective_lock(requested)) {
     let word = if self.membership.role_of(requested) == Some("owner") {
       i18n::tr_branded(self.lang, "core-misc.lock.reboundOwner", self.cloud_origin)
@@ -39,10 +39,12 @@ fn ClientCore::pair_begin_as_k(self : ClientCore, requested : String, base : Str
     self.personal_refresh_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => k(Err(e))
-        None => if self.personal_standing() == "member" {
+        None => if !still() {
+          k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+        } else if self.personal_standing() == "member" {
           k(Ok(base_codec::json_null()))
         } else {
-          self.personal_begin_k(None, k)
+          self.personal_begin_k(None, k, still=still)
         }
       }
     })
@@ -107,7 +109,7 @@ fn ClientCore::pair_begin_as_k(self : ClientCore, requested : String, base : Str
   // What it says of itself: an app's signing key (made where none is kept), and each workspace's credential.
   let go = fn(sign_key : Option[String]) -> Unit {
     // (given up, or another begun, or another account mounted, while its key was made: said so)
-    if !self.pair_current(y) {
+    if !still() || !self.pair_current(y) {
       k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, []) }))
       return
     }
