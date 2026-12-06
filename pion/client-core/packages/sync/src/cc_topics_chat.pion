@@ -461,7 +461,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
         Some(id) if present::cj_is_obj(part) => present::cj_with(part, "profiles", base_codec::json_arr([profile(id)]))
         _ => part
       }
-      present::chat_agent_overview_parts(overview, raw, connect, c)
+      present::chat_agent_overview_parts(overview, raw, connect, c, profile_by_id=Some(profile))
     },
     agy_text: fn(path : String) -> Option[String] { self.agy_text_of(station, path) },
     agy_wanted: fn(path : String, key : Option[String]) -> Unit { self.agy_text_wanted(station, path, key) },

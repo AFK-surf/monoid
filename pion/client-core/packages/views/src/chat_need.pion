@@ -1,0 +1,89 @@
+// The agent's request for help at the end of its chat (views.ts's state line and asks).
+import "base_codec"
+import "i18n"
+
+fn push_chat_need(
+  fields : Array[(String, base_codec::Json)],
+  asks : Array[base_codec::Json],
+  row : base_codec::Json,
+  agents : Array[base_codec::Json],
+  shown_agents : Array[base_codec::Json],
+  messages : Array[base_codec::Json],
+  outbox : Array[base_codec::Json],
+  dismissed : Array[Int],
+  viewer_email : String,
+  lang : String,
+  archived : Bool,
+) -> Unit {
+  if archived || card_of_row(row).is_some() {
+    return
+  }
+  let need = match asked_of_row(row) {
+    Some(value) => value
+    None => return
+  }
+  let seq = match j_opt_int(need, "seq") {
+    Some(n) => n
+    None => return
+  }
+  let let_go = dismissed.contains(seq) || is_dismissed_card(need)
+  let mut waiting_words = ""
+  let mut busy = false
+  let mut latest_turn = 0L
+  for agent in agents {
+    let turn = base_codec::json_get(agent, "lastTurn").unwrap_or(base_codec::Json::Null)
+    let start = j_opt_int64(turn, "startedAt").unwrap_or(0L)
+    let end = j_opt_int64(turn, "endedAt").unwrap_or(0L)
+    if start > latest_turn { latest_turn = start }
+    if end > latest_turn { latest_turn = end }
+    if shown_status(agent) == "block" && waiting_words.length() == 0 {
+      waiting_words = j_str(turn, "need").trim()
+    }
+  }
+  for agent in shown_agents {
+    let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::Json::Null)
+    let status = j_str(agent, "status")
+    if status == "queued" || (status == "running" && !session_waiting(session)) {
+      busy = true
+    }
+  }
+  for message in outbox {
+    if j_str(message, "state") != "failed" { busy = true }
+  }
+  for message in messages {
+    if j_opt_str(message, "outgoing").is_some() && j_opt_int64(message, "createdAt").unwrap_or(0L) > latest_turn {
+      busy = true
+    }
+  }
+  if !let_go {
+    let card = base_codec::json_get(need, "card").unwrap_or(base_codec::Json::Null)
+    let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::Json::Null)
+    let viewer = base_codec::json_obj([("email", base_codec::json_str(viewer_email))])
+    let mine = match decider_of(card, creator) {
+      Some(who) => !is_led_subchat(row) && is_viewer_match(viewer, who)
+      None => false
+    }
+    let words = if waiting_words.length() > 0 { waiting_words } else {
+      let message = base_codec::json_get(need, "message").unwrap_or(base_codec::Json::Null)
+      plain_text_preview(j_str(message, "text"), lang=lang)
+    }
+    asks.push(base_codec::json_obj([
+      ("seq", base_codec::json_int(seq)),
+      ("card", base_codec::json_bool(false)),
+      ("mine", base_codec::json_bool(mine)),
+      ("text", base_codec::json_str(words)),
+    ]))
+  }
+  if busy || waiting_words.length() == 0 { return }
+  let text = if let_go {
+    i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", waiting_words)])
+  } else {
+    i18n::tr(lang, "core-views.present.need_help", [("need", waiting_words)])
+  }
+  fields.push(("stateLead", base_codec::json_str(if let_go { "dismissed" } else { "need" })))
+  fields.push(("stateText", base_codec::json_str(text)))
+  fields.push(("stateRest", base_codec::json_str(waiting_words)))
+  if !let_go {
+    fields.push(("stateAsk", base_codec::json_int(seq)))
+  }
+}

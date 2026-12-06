@@ -1159,7 +1159,6 @@ pub fn project_chat(
     ("elsewhere", base_codec::json_arr(elsewhere)),
     ("outbox", base_codec::json_arr(outbox_out)),
     ("screens", base_codec::json_arr([])),
-    ("asks", base_codec::json_arr(asks)),
     ("openers", base_codec::json_arr([])),
     ("opened", base_codec::json_arr([])),
     ("more", base_codec::json_bool(has_more)),
@@ -1181,6 +1180,8 @@ pub fn project_chat(
       _ => ()
     }
   }
+  push_chat_need(out, asks, chat_doc, chat_agents_raw, chat_agents_out, shown_messages, outbox_out, chat_row_ov.dismissed, viewer_email, lang, eff_archived_bool)
+  out.push(("asks", base_codec::json_arr(asks)))
   // Its classification as its row has it (the row follows the station; the thread is as the page last read it), what
   // was asked from here over it (`views.ts` `ChatView`'s `project` / `projectLocked` / `tags`).
   let classified = match chat_meta {

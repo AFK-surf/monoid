@@ -95,3 +95,26 @@ test "core-flows: native device approval labels honor the app, model and machine
   )
   runtime_integration_must(emitted("name=still.fail%20%E6%A1%8C%E9%9D%A2%E7%89%88%20%C2%B7%20Studio%20Mac") == 1, "the named Mac is marked as a desktop: " + emitted_text())
 }
+
+test "core-flows: iPhone and desktop browser produce the matching approval URL" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, #|{"id":620,"call":"client.device","params":{"app":"ios","build":"0.1.3700","model":"iPhone17,1","client":"still.fail mbui","locale":"zh-CN"}}
+  )
+  pion_rt_test_emitted_clear()
+  send(h, sess, #|{"id":621,"call":"auth.begin","params":{"redirect_uri":"r","return_to":"/"}}
+  )
+  runtime_integration_must(emitted("name=still.fail%20iOS%20%C2%B7%20iPhone17%2C1") == 1, "the approval URL names the iPhone model")
+  send(h, sess, #|{"id":622,"call":"client.device","params":{"app":"web","userAgent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36","locale":"zh-CN"}}
+  )
+  pion_rt_test_emitted_clear()
+  send(h, sess, #|{"id":623,"call":"auth.begin","params":{"redirect_uri":"r","return_to":"/"}}
+  )
+  send(h, sess, #|{"id":624,"call":"client.device","params":{"app":"phone"}}
+  )
+  send(h, sess, #|{"id":625,"subscribe":{"topic":"prefs"}}
+  )
+  runtime_integration_must(emitted("%E7%BD%91%E9%A1%B5%E7%89%88%20%C2%B7%20Chrome%20%C2%B7%20macOS") == 1 &&
+    emitted("\"id\":624,\"error\":") == 1 && emitted("\"device\":{\"app\":\"web\",\"phone\":false,\"handoff\":true") == 1,
+    "desktop Chrome gets browser handoff and an invalid device report leaves its facts unchanged: " + emitted_text())
+}

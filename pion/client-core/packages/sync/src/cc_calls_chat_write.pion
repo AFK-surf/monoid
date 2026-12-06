@@ -157,6 +157,18 @@ fn ClientCore::call_chat_create(self : ClientCore, id : Int64, params : base_cod
   }
 }
 
+/// `views/calls.ts` `outgoing`: an explicit UI marker wins, even when empty.
+fn ClientCore::message_client(self : ClientCore, given : Option[String]) -> Option[base_codec::Json] {
+  let from = match given {
+    Some(word) => Some(word)
+    None => self.prefs_device_word("sentFrom")
+  }
+  match from {
+    Some(word) if word.length() > 0 => Some(base_codec::json_str(word))
+    _ => None
+  }
+}
+
 /// `chat.send` by session (`core/calls.ts` `chatSendTo`: `station`, `session`, `text`, `attachments`, `quotes`,
 /// `client`), as `views/calls.ts` `chatSendTo`: to a chat asked for here and made, its thread's outbox; one not made
 /// yet, kept with it (`pendingQueue`) and sent, in order, once its station makes it, the chat asked for again where its
@@ -202,7 +214,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Some(v) => v
     None => base_codec::json_arr([])
   }
-  let client = base_codec::json_get(params, "client")
+  let client = self.message_client(proto_str(params, "client"))
   let uploads = match views::uploads_param(params) {
     Ok(u) => self.uploads_now(u)
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
@@ -477,6 +489,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     station=Some(station),
     attachments=Some(base_codec::json_arr(attachments)),
     quotes=Some(base_codec::json_arr(all_quotes)),
+    client=self.message_client(None),
     cc=cc,
     extra=as_file,
     restore=self.local_outbox.restore_target(station, Some(th), None),

@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3276
+pub let CATALOG_COUNT : Int = 3277
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -250,6 +250,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.decisions.assignee.none" => Some(LangEntries::{ zh: CatalogEntry::Plain("尚未指定决策人"), zh_tw: CatalogEntry::Plain("尚未指定決策人"), en: CatalogEntry::Plain("No decider yet"), ja: CatalogEntry::Plain("判断者が未指定"), ko: CatalogEntry::Plain("결정자 미지정") })
     "core-logic.decisions.assignee.you" => Some(LangEntries::{ zh: CatalogEntry::Plain("待你决策"), zh_tw: CatalogEntry::Plain("待你決策"), en: CatalogEntry::Plain("Your call"), ja: CatalogEntry::Plain("あなたの判断待ち"), ko: CatalogEntry::Plain("내 결정 대기") })
     "core-logic.decisions.chose" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 选择了「{label}」"), zh_tw: CatalogEntry::Plain("{name} 選擇了「{label}」"), en: CatalogEntry::Plain("{name} chose “{label}”"), ja: CatalogEntry::Plain("{name} が「{label}」を選択しました"), ko: CatalogEntry::Plain("{name} 선택: ‘{label}’") })
+    "core-logic.decisions.dismissedNeed" => Some(LangEntries::{ zh: CatalogEntry::Plain("已忽略：{text}"), zh_tw: CatalogEntry::Plain("已忽略：{text}"), en: CatalogEntry::Plain("Dismissed: {text}"), ja: CatalogEntry::Plain("スキップ済み：{text}"), ko: CatalogEntry::Plain("무시됨: {text}") })
     "core-logic.decisions.line" => Some(LangEntries::{ zh: CatalogEntry::Plain("待处理 · {text}"), zh_tw: CatalogEntry::Plain("待處理 · {text}"), en: CatalogEntry::Plain("Needs attention · {text}"), ja: CatalogEntry::Plain("要対応 · {text}"), ko: CatalogEntry::Plain("처리 필요 · {text}") })
     "core-logic.decisions.line.empty" => Some(LangEntries::{ zh: CatalogEntry::Plain("待处理"), zh_tw: CatalogEntry::Plain("待處理"), en: CatalogEntry::Plain("Needs attention"), ja: CatalogEntry::Plain("要対応"), ko: CatalogEntry::Plain("처리 필요") })
     "core-logic.download.failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("下载失败：{error}"), zh_tw: CatalogEntry::Plain("下載失敗：{error}"), en: CatalogEntry::Plain("Download failed: {error}"), ja: CatalogEntry::Plain("ダウンロード失敗: {error}"), ko: CatalogEntry::Plain("다운로드 실패: {error}") })
@@ -1429,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.policy.checked" => Some(LangEntries::{ zh: CatalogEntry::Plain("最近 {days} 天检查了 {n} 个 chat"), zh_tw: CatalogEntry::Plain("最近 {days} 天檢查了 {n} 個 chat"), en: CatalogEntry::Plain("{n} chats checked in the last {days} days"), ja: CatalogEntry::Plain("過去 {days} 日間で {n} 件のチャットを確認"), ko: CatalogEntry::Plain("최근 {days}일간 대화 {n}개 확인함") })
     "core-views.policy.failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个检查失败"), zh_tw: CatalogEntry::Plain("{n} 個檢查失敗"), en: CatalogEntry::Plain("{n} failed"), ja: CatalogEntry::Plain("{n} 件の確認に失敗"), ko: CatalogEntry::Plain("{n}개 확인 실패") })
     "core-views.policy.someone" => Some(LangEntries::{ zh: CatalogEntry::Plain("有人"), zh_tw: CatalogEntry::Plain("有人"), en: CatalogEntry::Plain("someone"), ja: CatalogEntry::Plain("誰か"), ko: CatalogEntry::Plain("누군가") })
-    "core-views.present.access.env" => Some(LangEntries::{ zh: CatalogEntry::Plain("自定义环境变量"), zh_tw: CatalogEntry::Plain("自訂環境變數"), en: CatalogEntry::Plain("Custom environment variables"), ja: CatalogEntry::Plain("カスタム環境変数"), ko: CatalogEntry::Plain("사용자 지정 환경 변수") })
     _ => catalog_entries_2(key)
   }
 }
