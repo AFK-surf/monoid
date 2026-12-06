@@ -141,7 +141,7 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
             0.35 + 0.65 * dmin(1.0, dmax(0.0, picked_w.shown(k)))
           }), loc="src/controls/choice_row_node.mbt:143:13-143:55@ui")
           |> ignore
-          // Dialog/sheet cards (`group_node`) + Hover drop `p.accent` (#cc5a34 on #dadadb) to 2.95:1 (< 3:1);
+          // Dialog/sheet cards (`group_node`) + Hover drop `p.accent` (e.g. default terracotta on Hover) below 3:1;
           // use `p.accent_text` on cards inside panels/dialogs (matches `dialog_lead_contrast_wbtest.mbt`).
           icon_node(k, "check", chevron, .By(fn() { if in_panel_card { t().p.accent_text } else { t().p.accent } }), loc="src/controls/choice_row_node.mbt:146:13-146:118@ui") |> ignore
         }, loc="src/controls/choice_row_node.mbt:142:11-147:13@ui")
