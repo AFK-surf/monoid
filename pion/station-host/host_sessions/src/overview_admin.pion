@@ -305,10 +305,10 @@ fn build_overview_fields(
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ]
-  // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its managers
-  // change it: PUT /scheduling/station)
+  // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
+  // workspace's managers change it: PUT /scheduling/station)
   match station_scheduling_of(cfg) {
-    Obj(sched) => overview.push(("scheduling", base_codec::json_obj([("station", base_codec::json_obj(sched)), ("canEdit", base_codec::json_bool(manages))])))
+    Obj(sched) => overview.push(("scheduling", base_codec::json_obj([("station", base_codec::json_obj(sched)), ("canEdit", base_codec::json_bool(match viewer { Some(v) => sched_station_editor(v); None => true }))])))
     _ => ()
   }
   let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }

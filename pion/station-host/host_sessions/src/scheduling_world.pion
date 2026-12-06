@@ -6,23 +6,17 @@ import "base_codec"
 
 let GIB : Double = 1073741824.0
 
-// A station's or an account's taints as pion/sched takes them: `expiresAtMs` 0 (in force for good) said as none.
-fn sched_taints(j : base_codec::Json) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for t in values(j) {
-    match t {
-      Obj(fs) => {
-        let kept : Array[(String,base_codec::Json)] = []
-        for kv in fs { if !(kv.0 == "expiresAtMs" && num_or_none(kv.1) == Some(0.0)) { kept.push(kv) } }
-        out.push(base_codec::json_obj(kept))
-      }
-      _ => ()
-    }
-  }
-  base_codec::json_arr(out)
-}
-
 fn num_or_none(j : base_codec::Json) -> Option[Double] { match j { Num(n,_) => Some(n); _ => None } }
+
+// How short of memory a station says it is (host_upkeep `memory_pressure`'s tiers by what is available): "ok", "warn"
+// or "critical", none where it did not say.
+fn sched_mem_pressure(load : base_codec::Json) -> Option[String] {
+  let memory = prop(load,"memory")
+  match (num_or_none(prop(memory,"availableBytes")),num_or_none(prop(memory,"totalBytes"))) {
+    (Some(free),Some(total)) if total > 0.0 => Some(if free / total < 0.05 { "critical" } else if free / total < 0.15 { "warn" } else { "ok" })
+    _ => None
+  }
+}
 
 // One row of the station directory as a pion/sched target.
 fn sched_target(row : base_codec::Json) -> base_codec::Json {
@@ -30,10 +24,13 @@ fn sched_target(row : base_codec::Json) -> base_codec::Json {
   let sched = prop(row,"scheduling")
   let here = prop(row,"here") is Bool(true)
   let gone = !(prop(row,"offline") is Null) || !(prop(row,"unanswered") is Null) || (!here && !(load is Obj(_)))
+  // (a task-only station or a rig takes tasks alone, never a chat: pion/sched's "rig")
+  let rig = field(row,"mode") == "tasks" || !(prop(row,"rig") is Null)
   let fields : Array[(String,base_codec::Json)] = [
-    ("id",base_codec::json_str(field(row,"id"))),("kind",base_codec::json_str("station")),
+    ("id",base_codec::json_str(field(row,"id"))),("kind",base_codec::json_str(if rig { "rig" } else { "station" })),
     ("wakeState",base_codec::json_str(if gone { "offline" } else { "hot" })),
   ]
+  match prop(row,"acceptAutoChats") { Bool(b) => fields.push(("acceptAutoChats",base_codec::json_bool(b))); _ => () }
   for key in ["os","arch"] { match prop(row,key) { Str(s) => fields.push((key,base_codec::json_str(s))); _ => () } }
   let usage : Array[(String,base_codec::Json)] = []
   match num_or_none(prop(load,"cpus")) {
@@ -45,12 +42,28 @@ fn sched_target(row : base_codec::Json) -> base_codec::Json {
   match prop(load,"gpus") { Arr(gs) if gs.length() > 0 => fields.push(("gpu",base_codec::json_bool(true))); _ => () }
   match prop(load,"loadAvg") { Arr(xs) if xs.length() > 1 => match xs[1] { Num(n,_) => usage.push(("load5m",base_codec::json_num(n))); _ => () }; _ => () }
   match num_or_none(prop(prop(load,"running"),"turns")) { Some(n) => usage.push(("turns",base_codec::json_num(n))); None => () }
+  match sched_mem_pressure(load) { Some(p) => usage.push(("memPressure",base_codec::json_str(p))); None => () }
   match prop(sched,"labels") { Obj(_) => fields.push(("labels",prop(sched,"labels"))); _ => () }
-  match prop(sched,"taints") { Arr(_) => fields.push(("taints",sched_taints(prop(sched,"taints")))); _ => () }
+  match prop(sched,"taints") { Arr(_) => fields.push(("taints",prop(sched,"taints"))); _ => () }
   match prop(sched,"egressGroup") { Str(g) => fields.push(("egressGroup",base_codec::json_str(g))); _ => () }
   match prop(sched,"taskCpuSlots") { Num(_,_) => fields.push(("capacity",base_codec::json_obj([("cpuSlots",prop(sched,"taskCpuSlots"))]))); _ => () }
   if usage.length() > 0 { fields.push(("usage",base_codec::json_obj(usage))) }
   base_codec::json_obj(fields)
+}
+
+// Which stations may run on a profile, as pion/sched says it (`shareScope`): its `share.selector` where set; a copy lent
+// here, this station; one this station shares (host_upkeep share.pion `allow_for`), with `allowAuto` the workspace's
+// whitelist and those `allow` names, else those `allow` names, else (`allow` null) every one; else its host alone.
+fn sched_share_scope(p : base_codec::Json, here : String) -> base_codec::Json {
+  let share = prop(p,"share")
+  match prop(share,"selector") { Null => (); s => return s }
+  if prop(share,"borrowed") is Bool(true) { return base_codec::json_obj([("stations",base_codec::json_arr([base_codec::json_str(here)]))]) }
+  if field(share,"id") == "" { return base_codec::json_str("host") }
+  let allow = prop(share,"allow")
+  if prop(share,"allowAuto") is Bool(true) {
+    return base_codec::json_obj([("auto",base_codec::json_bool(true)),("stations",match allow { Arr(_) => allow; _ => base_codec::json_arr([]) })])
+  }
+  match allow { Arr(_) => base_codec::json_obj([("stations",allow)]); _ => base_codec::json_str("all") }
 }
 
 // One of config.json's profiles as a pion/sched account (`here`: this station, the host of its own ones).
@@ -66,8 +79,9 @@ fn sched_account(p : base_codec::Json, here : String) -> base_codec::Json {
   match prop(p,"models") { Arr(_) => fields.push(("models",prop(p,"models"))); _ => () }
   match prop(p,"priority") { Num(_,_) => fields.push(("priority",prop(p,"priority"))); _ => () }
   match prop(p,"egressGroup") { Str(g) => fields.push(("egressGroup",base_codec::json_str(g))); _ => () }
-  match prop(p,"taints") { Arr(_) => fields.push(("taints",sched_taints(prop(p,"taints")))); _ => () }
-  match prop(share,"selector") { Null => (); s => fields.push(("shareScope",s)) }
+  match prop(p,"taints") { Arr(_) => fields.push(("taints",prop(p,"taints"))); _ => () }
+  match prop(p,"labels") { Obj(_) => fields.push(("labels",prop(p,"labels"))); _ => () }
+  fields.push(("shareScope",sched_share_scope(p,here)))
   base_codec::json_obj(fields)
 }
 

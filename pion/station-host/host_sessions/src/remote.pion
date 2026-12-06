@@ -233,7 +233,8 @@ fn Remoting::resume_jobs_queue(self : Remoting) -> Unit {
 fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
   let mut best = self.logins.delay(now)
   let actor_due = match self.hosts { Some(h) => h.actors.next_timer_delay(now); None => -1L }
-  for wait in [self.events.delay(now), self.events.samples_delay(now), left_behind_delay(self.left_behind, now), actor_due] {
+  // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion).
+  for wait in [self.events.delay(now), self.events.samples_delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now)] {
     if wait >= 0L && (best < 0L || wait < best) { best = wait }
   }
   best
@@ -245,6 +246,7 @@ fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
   self.events.tick(now)
   self.event_samples_tick(now)
   tick_left_behind_jobs(self.db, self.left_behind, now, fn(g : Int) -> Bool { alive(g, true) }, fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) })
+  for ws in self.sched.due(now) { self.sched_sync(Some(ws)) }
   let hosts = match self.hosts { Some(h) => h; None => return }
   let _ = hosts.actors.fire_due_timers(now)
 }

@@ -30,7 +30,8 @@ fn unknown_keys(fields : Array[(String, base_codec::Json)], known : Array[String
 }
 
 // config.json's `scheduling` as given: `Ok` with it in a fixed order (only what was given), or every way it is wrong.
-// `expiresAtMs` 0 (or none) is a taint in force for good; `taskCpuSlots` 0 gives no task slot, null or none says nothing.
+// A taint with no `expiresAtMs` (or null) is in force for good; `taskCpuSlots` 0 gives no task slot, null or none says
+// nothing.
 fn validate_station_scheduling(j : base_codec::Json) -> Result[base_codec::Json, Array[base_codec::Json]] {
   let errors : Array[base_codec::Json] = []
   let fields = match j {
@@ -104,11 +105,12 @@ fn station_taint(t : base_codec::Json, at : String, errors : Array[base_codec::J
     Some(Str(e)) if e == "NoSchedule" || e == "PreferNoSchedule" => out.push(("effect", base_codec::json_str(e)))
     _ => errors.push(sched_error(at + ".effect", "NoSchedule or PreferNoSchedule"))
   }
+  // (as pion/sched reads a taint: none is for good, one at or before the decision's time is over, so 0 is never one)
   match base_codec::json_obj_get(fields, "expiresAtMs") {
-    None => ()
+    None | Some(Null) => ()
     Some(v) => match whole_at_most(v, 9007199254740991L) {
-      Some(n) => out.push(("expiresAtMs", base_codec::json_int64(n)))
-      None => errors.push(sched_error(at + ".expiresAtMs", "a whole number of milliseconds, 0 or more"))
+      Some(n) if n >= 1L => out.push(("expiresAtMs", base_codec::json_int64(n)))
+      _ => errors.push(sched_error(at + ".expiresAtMs", "when the taint ends, in milliseconds since 1970 (1 or more); none for good"))
     }
   }
   if errors.length() > before { None } else { Some(base_codec::json_obj(out)) }
