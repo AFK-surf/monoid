@@ -1189,3 +1189,29 @@ test("MemoryWatch holds the task queue at high while paused commands remain and 
     await watch.close();
   }
 });
+
+test("MemoryWatch still reports effective pressure via onPressure when a non-pressed look throws mid-scan", async () => {
+  const seen: (Pressure | null)[] = [];
+  const watch = new MemoryWatch({
+    pressure: async () => "normal",
+    onPressure: (p) => seen.push(p),
+    table: async () => [p(1, 0, 1, 0, "init"), p(10, 1, 10, 0.2, "node")],
+    totalBytes: () => 21 * GiB,
+    cwds: async () => new Map(),
+    jobs: () => [],
+    agents: async () => {
+      throw new Error("agents scan failed");
+    },
+    sessionAt: () => null,
+    tell: () => {},
+    stopJob: async () => {},
+    signal: () => {},
+    self: 10,
+  });
+  try {
+    await assert.rejects(() => watch.look(), /agents scan failed/);
+    assert.deepEqual(seen, ["normal"]);
+  } finally {
+    await watch.close();
+  }
+});

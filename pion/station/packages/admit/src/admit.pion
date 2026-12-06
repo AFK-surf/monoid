@@ -19,36 +19,41 @@ pub let MEMORY_EASED_LOOKS : Int = 2
 /// eased, so rapid back-to-back readings cannot clear hysteresis prematurely.
 pub let MEMORY_EASED_MS : Double = 10000.0
 
+/// Maximum time (ms) a latched gate holds `"high"` while pressure stays continuously unreadable (`None`) before
+/// failing open so ordinary tasks are never starved permanently by a broken pressure sensor.
+pub let MEMORY_UNREAD_FAILOPEN_MS : Double = 60000.0
+
 let MEMORY_NORMAL_STEP_MS : Double = 1000.0
 
 /// Hysteresis gate for memory pressure feeding the task admission queue: once `"high"` or `"critical"` is seen, a
-/// single `"normal"` (or unreadable `None`) reading does not reopen ordinary task admission until `MEMORY_EASED_LOOKS`
-/// spaced `"normal"` readings have passed over at least `MEMORY_EASED_MS`. While waiting to ease, `"critical"` relaxes
-/// to `"high"` so `small` tasks can still run while heavy tasks wait.
+/// single `"normal"` (or brief unreadable `None`) reading does not reopen ordinary task admission until
+/// `MEMORY_EASED_LOOKS` spaced `"normal"` readings have passed over at least `MEMORY_EASED_MS`. While waiting to ease,
+/// `"critical"` relaxes to `"high"` so `small` tasks can still run while heavy tasks wait. If pressure stays
+/// continuously unreadable for `MEMORY_UNREAD_FAILOPEN_MS`, the gate fails open to avoid permanent starvation.
 pub struct MemoryGate {
-  pub mut effective : Option[String]
   pub mut pressed : Bool
-  pub mut last_pressed_at : Double
+  mut last_pressed_at : Double
   pub mut eased_looks : Int
-  pub mut last_normal_at : Double
+  mut last_normal_at : Double
+  mut unread_since : Option[Double]
 }
 
 pub fn MemoryGate::new() -> MemoryGate {
   MemoryGate::{
-    effective: None,
     pressed: false,
     last_pressed_at: 0.0,
     eased_looks: 0,
     last_normal_at: -1.0,
+    unread_since: None,
   }
 }
 
 pub fn MemoryGate::reset(self : MemoryGate) -> Unit {
-  self.effective = None
   self.pressed = false
   self.last_pressed_at = 0.0
   self.eased_looks = 0
   self.last_normal_at = -1.0
+  self.unread_since = None
 }
 
 pub fn MemoryGate::observe(self : MemoryGate, raw : Option[String], now : Double) -> Option[String] {
@@ -61,16 +66,15 @@ pub fn MemoryGate::observe(self : MemoryGate, raw : Option[String], now : Double
       }
       self.eased_looks = 0
       self.last_normal_at = -1.0
-      self.effective = raw
+      self.unread_since = None
       raw
     }
     Some("normal") => {
+      self.unread_since = None
       if !self.pressed {
-        self.effective = Some("normal")
         return Some("normal")
       }
       if !valid_now {
-        self.effective = Some("high")
         return Some("high")
       }
       if now < self.last_pressed_at {
@@ -84,23 +88,40 @@ pub fn MemoryGate::observe(self : MemoryGate, raw : Option[String], now : Double
         self.pressed = false
         self.eased_looks = 0
         self.last_normal_at = -1.0
-        self.effective = Some("normal")
         Some("normal")
       } else {
-        self.effective = Some("high")
         Some("high")
       }
     }
     _ => {
-      if self.pressed {
-        self.eased_looks = 0
-        self.last_normal_at = -1.0
-        self.effective = Some("high")
-        Some("high")
-      } else {
-        self.effective = raw
-        raw
+      if !self.pressed {
+        self.unread_since = None
+        return raw
       }
+      self.eased_looks = 0
+      self.last_normal_at = -1.0
+      if valid_now {
+        let since = match self.unread_since {
+          Some(t) => {
+            if now < t {
+              self.unread_since = Some(now)
+              now
+            } else {
+              t
+            }
+          }
+          None => {
+            self.unread_since = Some(now)
+            now
+          }
+        }
+        if now - since >= MEMORY_UNREAD_FAILOPEN_MS {
+          self.pressed = false
+          self.unread_since = None
+          return raw
+        }
+      }
+      Some("high")
     }
   }
 }

@@ -69,6 +69,7 @@ pub fn JobsState::reset(self : JobsState) -> Unit {
   self.claims = []
   self.last_of.clear()
   self.pressure = None
+  // Generation/DB retirement starts the gate fresh (rare; next pressure reading re-latches if still pressed).
   self.memory_gate.reset()
   self.person = false
   self.reading_person = false

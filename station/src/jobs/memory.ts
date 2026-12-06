@@ -468,6 +468,7 @@ export class MemoryWatch {
   }
 
   /// Whether the watch still holds paused commands under memory pressure: new heavy station tasks wait behind them.
+  /// Cleared once paused commands resume/exit or on `close()`.
   holdingQueue(): boolean {
     return this.#paused.size > 0;
   }
@@ -497,144 +498,144 @@ export class MemoryWatch {
     const pressure = await this.#o.pressure().catch(() => null);
     const pressed = pressure === "high" || pressure === "critical";
     if (pressed) this.#o.onPressure?.(pressure);
-    const escalated = pressed && (this.#pressedLevel === null || (pressure === "critical" && this.#pressedLevel !== "critical"));
-    const table = await this.#o.table(pressed).catch(() => null);
-    if (table === null) {
-      if (!pressed) this.#o.onPressure?.(this.#effectivePressure(pressure));
-      return pressure;
-    }
-    const byPid = new Map(table.map((p) => [p.pid, p]));
-    if (escalated) this.#nonOrphan.clear();
-    else for (const pid of this.#nonOrphan.keys()) if (!byPid.has(pid)) this.#nonOrphan.delete(pid);
-    const jobs = this.#o.jobs();
-    const agents = await this.#o.agents();
-    const units = unitsOf(table, jobs, agents, this.#o.self, this.#remembered);
-    const roots = await this.#orphanRoots();
-    if (roots.length > 0) {
-      const claimed = new Set(units.flatMap((u) => u.pids));
-      const { candidates, protectedPids } = detachedOrphanCandidates(table, agents, this.#o.self, claimed, this.#nonOrphan);
-      if (candidates.length > 0) {
-        const cwds = await this.#o.cwds(candidates).catch(() => null);
-        if (cwds !== null) {
-          const detached = detachedOrphanUnits(table, protectedPids, cwds, roots, this.#o.sessionAt);
-          const detachedPids = new Set(detached.flatMap((u) => u.pids));
-          for (const pid of candidates) {
-            // Also cache candidates whose cwd could not be read (e.g. root-owned macOS WindowServer), so idle looks
-            // do not respawn `lsof` every WATCH_MS; pressure escalation clears #nonOrphan to re-check them.
-            if (!detachedPids.has(pid)) {
-              const proc = byPid.get(pid);
-              if (proc !== undefined) this.#nonOrphan.set(pid, proc.command);
+    try {
+      const escalated = pressed && (this.#pressedLevel === null || (pressure === "critical" && this.#pressedLevel !== "critical"));
+      const table = await this.#o.table(pressed).catch(() => null);
+      if (table === null) return pressure;
+      const byPid = new Map(table.map((p) => [p.pid, p]));
+      if (escalated) this.#nonOrphan.clear();
+      else for (const pid of this.#nonOrphan.keys()) if (!byPid.has(pid)) this.#nonOrphan.delete(pid);
+      const jobs = this.#o.jobs();
+      const agents = await this.#o.agents();
+      const units = unitsOf(table, jobs, agents, this.#o.self, this.#remembered);
+      const roots = await this.#orphanRoots();
+      if (roots.length > 0) {
+        const claimed = new Set(units.flatMap((u) => u.pids));
+        const { candidates, protectedPids } = detachedOrphanCandidates(table, agents, this.#o.self, claimed, this.#nonOrphan);
+        if (candidates.length > 0) {
+          const cwds = await this.#o.cwds(candidates).catch(() => null);
+          if (cwds !== null) {
+            const detached = detachedOrphanUnits(table, protectedPids, cwds, roots, this.#o.sessionAt);
+            const detachedPids = new Set(detached.flatMap((u) => u.pids));
+            for (const pid of candidates) {
+              // Also cache candidates whose cwd could not be read (e.g. root-owned macOS WindowServer), so idle looks
+              // do not respawn `lsof` every WATCH_MS; pressure escalation clears #nonOrphan to re-check them.
+              if (!detachedPids.has(pid)) {
+                const proc = byPid.get(pid);
+                if (proc !== undefined) this.#nonOrphan.set(pid, proc.command);
+              }
             }
+            units.push(...detached);
           }
-          units.push(...detached);
         }
       }
-    }
-    units.sort((a, b) => b.bytes - a.bytes);
-    const present = new Set(units.map((u) => u.key));
-    this.#o.killFirst?.(units.flatMap((u) => u.pids));
-    this.#seenBefore = this.#seen;
-    this.#seen = new Map(units.flatMap((u) => u.pids.map((pid) => [pid, u] as const)));
-    for (const key of this.#told.keys()) if (!present.has(key)) this.#told.delete(key);
-    this.#looks++;
-    for (const key of this.#since.keys()) if (!present.has(key)) this.#since.delete(key);
-    for (const u of units) if (!this.#since.has(u.key)) this.#since.set(u.key, this.#looks);
-    let pausedGone = false;
-    for (const key of this.#paused.keys()) if (!present.has(key)) { this.#paused.delete(key); pausedGone = true; }
-    if (pausedGone) await this.#save();
+      units.sort((a, b) => b.bytes - a.bytes);
+      const present = new Set(units.map((u) => u.key));
+      this.#o.killFirst?.(units.flatMap((u) => u.pids));
+      this.#seenBefore = this.#seen;
+      this.#seen = new Map(units.flatMap((u) => u.pids.map((pid) => [pid, u] as const)));
+      for (const key of this.#told.keys()) if (!present.has(key)) this.#told.delete(key);
+      this.#looks++;
+      for (const key of this.#since.keys()) if (!present.has(key)) this.#since.delete(key);
+      for (const u of units) if (!this.#since.has(u.key)) this.#since.set(u.key, this.#looks);
+      let pausedGone = false;
+      for (const key of this.#paused.keys()) if (!present.has(key)) { this.#paused.delete(key); pausedGone = true; }
+      if (pausedGone) await this.#save();
 
-    const limit = limitOf(this.#o.totalBytes());
-    // A shared runtime's commands need their directories only when their agents are about to be told.
-    const toTell = new Set<Unit>();
-    for (const u of units) {
-      const last = this.#told.get(u.key);
-      if (u.bytes > limit && (last === undefined || u.bytes >= last * 2)) toTell.add(u);
-    }
-    if (pressed) for (const u of units.slice(0, TOLD_PRESSED)) {
-      if (u.bytes >= TOLD_MIN && !this.#toldPressed.has(u.key) && !this.#stopping.has(u.key)) toTell.add(u);
-    }
-    await this.#whose([...toTell]);
-    for (const u of units) {
-      const last = this.#told.get(u.key);
-      if (u.bytes <= limit || (last !== undefined && u.bytes < last * 2)) continue;
-      this.#told.set(u.key, u.bytes);
-      this.#tell(u, `Your ${u.label} on this station uses ${gib(u.bytes)} of memory, more than an eighth of the machine's ${gib(this.#o.totalBytes())}. The station does not stop it for that: only when the machine is about to run out of memory is the largest of what the agents run here stopped.`);
-    }
-
-    this.#remember(table, units);
-    if (!pressed) {
-      this.#pressedLevel = null;
-      this.#toldPressed.clear();
-      // (an unread pressure is no ease; and one look's ease keeps how long all has been paused: a pressure that comes
-      // and goes still ends in a stop)
-      if (pressure === "normal") this.#eased++;
-      if (this.#eased >= EASED_LOOKS) {
-        this.#allPausedSince = null;
-        await this.#resumeEarliest(units);
+      const limit = limitOf(this.#o.totalBytes());
+      // A shared runtime's commands need their directories only when their agents are about to be told.
+      const toTell = new Set<Unit>();
+      for (const u of units) {
+        const last = this.#told.get(u.key);
+        if (u.bytes > limit && (last === undefined || u.bytes >= last * 2)) toTell.add(u);
       }
-      this.#o.onPressure?.(this.#effectivePressure(pressure));
+      if (pressed) for (const u of units.slice(0, TOLD_PRESSED)) {
+        if (u.bytes >= TOLD_MIN && !this.#toldPressed.has(u.key) && !this.#stopping.has(u.key)) toTell.add(u);
+      }
+      await this.#whose([...toTell]);
+      for (const u of units) {
+        const last = this.#told.get(u.key);
+        if (u.bytes <= limit || (last !== undefined && u.bytes < last * 2)) continue;
+        this.#told.set(u.key, u.bytes);
+        this.#tell(u, `Your ${u.label} on this station uses ${gib(u.bytes)} of memory, more than an eighth of the machine's ${gib(this.#o.totalBytes())}. The station does not stop it for that: only when the machine is about to run out of memory is the largest of what the agents run here stopped.`);
+      }
+
+      this.#remember(table, units);
+      if (!pressed) {
+        this.#pressedLevel = null;
+        this.#toldPressed.clear();
+        // (an unread pressure is no ease; and one look's ease keeps how long all has been paused: a pressure that comes
+        // and goes still ends in a stop)
+        if (pressure === "normal") this.#eased++;
+        if (this.#eased >= EASED_LOOKS) {
+          this.#allPausedSince = null;
+          await this.#resumeEarliest(units);
+        }
+        return pressure;
+      }
+      this.#eased = 0;
+      if (escalated) {
+        const fields: Record<string, unknown> = {
+          pressure,
+          largest: units.slice(0, TOLD_PRESSED).map((u) => [u.label, u.bytes]),
+        };
+        const cg = this.#o.cgroup ? await this.#o.cgroup().catch(() => null) : null;
+        if (cg !== null) {
+          const unitsBytes = units.reduce((sum, u) => sum + u.bytes, 0);
+          const unitPids = new Set(units.flatMap((u) => u.pids));
+          const unattributedProcs = table
+            .filter((p) => cg.pids.has(p.pid) && !unitPids.has(p.pid) && p.bytes > 0)
+            .sort((a, b) => b.bytes - a.bytes || a.pid - b.pid);
+          // Sum RSS of non-unit processes in the station cgroup so `unattributedBytes` uses the same RSS basis as
+          // `unitsBytes` and `largestUnattributed` (falling back to `cgroupAnonBytes - unitsBytes` if `cgroup.procs`
+          // was unavailable). `cgroupAnonBytes` is logged beside them for kernel-level anonymous accounting.
+          const unattributedBytes =
+            cg.pids.size > 0
+              ? unattributedProcs.reduce((sum, p) => sum + p.bytes, 0)
+              : Math.max(0, cg.anonBytes - unitsBytes);
+          fields.cgroupAnonBytes = cg.anonBytes;
+          fields.unitsBytes = unitsBytes;
+          fields.unattributedBytes = unattributedBytes;
+          if (unattributedBytes >= TOLD_MIN && unattributedProcs.length > 0) {
+            fields.largestUnattributed = unattributedProcs
+              .slice(0, TOLD_PRESSED)
+              .map((p) => [`${(p.command || "a process").split("/").at(-1)} (pid ${p.pid})`, p.bytes]);
+          }
+        }
+        log.warn("memory", "the memory is under pressure", fields);
+      }
+      this.#pressedLevel = pressure;
+      for (const u of units.slice(0, TOLD_PRESSED)) {
+        if (u.bytes < TOLD_MIN || this.#toldPressed.has(u.key) || this.#stopping.has(u.key)) continue;
+        this.#toldPressed.add(u.key);
+        this.#tell(u, `This station's memory is under pressure, and your ${u.label} uses ${gib(u.bytes)}, among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.`);
+      }
+      await this.#queue(units, pressure);
+      const now = this.#fibers.now();
+      // Nothing waits on what a command left behind: the largest goes, one a look.
+      const orphan = units.find((u) => u.orphan === true && u.bytes >= TOLD_MIN && !this.#stopping.has(u.key));
+      if (orphan !== undefined && pressure !== "critical") {
+        await this.#whose([orphan]);
+        await this.#stop(orphan, `This station's memory is under pressure, so it stopped your ${orphan.label} (${gib(orphan.bytes)}): it was left running after the shell that started it ended, and nothing waits on it. End what a command starts with it (its whole process group) when its shell ends.`);
+      }
+      if (pressure === "critical" && (this.#lastStop === null || now - this.#lastStop >= SETTLE_MS)) {
+        // What nothing waits on first, then the largest.
+        const rank = (u: Unit) => (u.orphan === true ? 0 : 1);
+        const largest = units
+          .filter((u) => u.bytes >= TOLD_MIN && !this.#stopping.has(u.key))
+          .sort((a, b) => rank(a) - rank(b) || b.bytes - a.bytes)[0];
+        if (largest) {
+          // A unit already told under pressure may still be the next one stopped.
+          if (!toTell.has(largest)) await this.#whose([largest]);
+          this.#lastStop = this.#fibers.now();
+          this.#allPausedSince = null;
+          await this.#stop(largest);
+        }
+      }
       return pressure;
+    } finally {
+      if (!pressed) this.#o.onPressure?.(this.#effectivePressure(pressure));
     }
-    this.#eased = 0;
-    if (escalated) {
-      const fields: Record<string, unknown> = {
-        pressure,
-        largest: units.slice(0, TOLD_PRESSED).map((u) => [u.label, u.bytes]),
-      };
-      const cg = this.#o.cgroup ? await this.#o.cgroup().catch(() => null) : null;
-      if (cg !== null) {
-        const unitsBytes = units.reduce((sum, u) => sum + u.bytes, 0);
-        const unitPids = new Set(units.flatMap((u) => u.pids));
-        const unattributedProcs = table
-          .filter((p) => cg.pids.has(p.pid) && !unitPids.has(p.pid) && p.bytes > 0)
-          .sort((a, b) => b.bytes - a.bytes || a.pid - b.pid);
-        // Sum RSS of non-unit processes in the station cgroup so `unattributedBytes` uses the same RSS basis as
-        // `unitsBytes` and `largestUnattributed` (falling back to `cgroupAnonBytes - unitsBytes` if `cgroup.procs`
-        // was unavailable). `cgroupAnonBytes` is logged beside them for kernel-level anonymous accounting.
-        const unattributedBytes =
-          cg.pids.size > 0
-            ? unattributedProcs.reduce((sum, p) => sum + p.bytes, 0)
-            : Math.max(0, cg.anonBytes - unitsBytes);
-        fields.cgroupAnonBytes = cg.anonBytes;
-        fields.unitsBytes = unitsBytes;
-        fields.unattributedBytes = unattributedBytes;
-        if (unattributedBytes >= TOLD_MIN && unattributedProcs.length > 0) {
-          fields.largestUnattributed = unattributedProcs
-            .slice(0, TOLD_PRESSED)
-            .map((p) => [`${(p.command || "a process").split("/").at(-1)} (pid ${p.pid})`, p.bytes]);
-        }
-      }
-      log.warn("memory", "the memory is under pressure", fields);
-    }
-    this.#pressedLevel = pressure;
-    for (const u of units.slice(0, TOLD_PRESSED)) {
-      if (u.bytes < TOLD_MIN || this.#toldPressed.has(u.key) || this.#stopping.has(u.key)) continue;
-      this.#toldPressed.add(u.key);
-      this.#tell(u, `This station's memory is under pressure, and your ${u.label} uses ${gib(u.bytes)}, among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.`);
-    }
-    await this.#queue(units, pressure);
-    const now = this.#fibers.now();
-    // Nothing waits on what a command left behind: the largest goes, one a look.
-    const orphan = units.find((u) => u.orphan === true && u.bytes >= TOLD_MIN && !this.#stopping.has(u.key));
-    if (orphan !== undefined && pressure !== "critical") {
-      await this.#whose([orphan]);
-      await this.#stop(orphan, `This station's memory is under pressure, so it stopped your ${orphan.label} (${gib(orphan.bytes)}): it was left running after the shell that started it ended, and nothing waits on it. End what a command starts with it (its whole process group) when its shell ends.`);
-    }
-    if (pressure === "critical" && (this.#lastStop === null || now - this.#lastStop >= SETTLE_MS)) {
-      // What nothing waits on first, then the largest.
-      const rank = (u: Unit) => (u.orphan === true ? 0 : 1);
-      const largest = units
-        .filter((u) => u.bytes >= TOLD_MIN && !this.#stopping.has(u.key))
-        .sort((a, b) => rank(a) - rank(b) || b.bytes - a.bytes)[0];
-      if (largest) {
-        // A unit already told under pressure may still be the next one stopped.
-        if (!toTell.has(largest)) await this.#whose([largest]);
-        this.#lastStop = this.#fibers.now();
-        this.#allPausedSince = null;
-        await this.#stop(largest);
-      }
-    }
-    return pressure;
   }
 
   /// The kernel killed `kill` for memory: its unit's agent told (the unit as the last look saw it), else only logged.
