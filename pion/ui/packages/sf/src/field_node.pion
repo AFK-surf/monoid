@@ -202,7 +202,18 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, ro
         .Finger => v.press_shown() || f.press_shown()
       })
     }
-    f.edge(.By(fn() { field_edge(hot=hot(), solid=solid) }), loc="src/controls/field_node.mbt:274:5-274:55@ui")
+    let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
+    f.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(f, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/field_node.mbt:274:5-274:55@ui") })
+    f.edge(.By(fn() {
+      let p = hot_w.shown(f)
+      if p <= 0.0 {
+        field_edge(hot=false, solid=solid)
+      } else if p >= 1.0 {
+        field_edge(hot=true, solid=solid)
+      } else {
+        (control_edge_w, mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
+      }
+    }), loc="src/controls/field_node.mbt:274:5-274:55@ui")
     |> ignore
     // (disabled: no press nor the focus its field's, said over what the field says of itself)
     v.presses(.By(live)).focusable(.By(live), keys=0) |> ignore

@@ -9,6 +9,8 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "headless"
+import "motion"
+import "signals"
 import "view"
 
 // A small chevron that opens or closes what is under it (a folder's rows in a tree), as a node: mbui's headless
@@ -23,6 +25,8 @@ pub fn disclosure_key_node(parent : view::View, label : () -> String, open : () 
   let icon_size = match icon_size { Some(__mbt_v) => __mbt_v, None => 12.0 }
 
   headless::disclosure(made_for=loc, parent, label, open, fn(_) { view::transition(toggle) }, fn(k, _) {
+    let turned = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
+    k.reacts(at_start=false, open, fn(o) { turned.go_ms(k, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/disclosure_key_node.mbt:27:5-33:7@ui") })
     k
     .focus_ring_theme(loc="src/controls/disclosure_key_node.mbt:18:5-19:24@ui")
     .width(.Is(Some(side)), loc="src/controls/disclosure_key_node.mbt:18:5-20:27@ui")
@@ -32,13 +36,9 @@ pub fn disclosure_key_node(parent : view::View, label : () -> String, open : () 
     .lines_up(.Is(Some(.Middle)), loc="src/controls/disclosure_key_node.mbt:18:5-24:32@ui")
     .lies_along(.Is(.Middle), loc="src/controls/disclosure_key_node.mbt:18:5-25:28@ui")
     |> ignore
-    icon_node(k, "", icon_size, .By(fn() { theme().p.muted }), name_now=fn() {
-      if open() {
-        "chevron-down"
-      } else {
-        "chevron-right"
-      }
-    }, loc="src/controls/disclosure_key_node.mbt:27:5-33:7@ui")
+    motion::press_feel(k, hovers=false, size=(side, side), loc="src/controls/disclosure_key_node.mbt:18:5-25:28@ui") |> ignore
+    icon_node(k, "chevron-right", icon_size, .By(fn() { theme().p.muted }), loc="src/controls/disclosure_key_node.mbt:27:5-33:7@ui")
+    .turn(.By(fn() { turned.shown(k) * (accordion_pi / 2.0) }), loc="src/controls/disclosure_key_node.mbt:27:5-33:7@ui")
     |> ignore
   }, loc="src/controls/disclosure_key_node.mbt:17:3-35:5@ui")
   |> ignore
