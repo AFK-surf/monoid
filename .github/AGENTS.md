@@ -110,7 +110,7 @@
   red main check). The release's upload jobs (`deltas-*`, `desktop`,
   `monoid-desktop`, `monoid-desktop-put`, `monoid-android`, `monoid-desktop-win*`, `put`, `changelog`) take Node
   alone (`.github/actions/node`), no pnpm: `release-put.sh` and `changelog-put.sh` go through Cloudflare's API with the
-  token (wrangler only without it). `release-prune` deletes old files after `put` in a job of its own, which neither
+  token (wrangler only without it). `release-prune` deletes old files after `put` and `tui-put` in a job of its own, which neither
   `done` nor `station-update` waits for.
 - The Mac's beta never holds back the others' (`put` runs whatever `desktop` and its build, `desktop-build`, came to): its signing waits on Apple's
   notary service, which can take a job's five minutes (2026-11-12, four runs in a row). Nor does Windows' (`desktop-win`, `desktop-win-arm64`): a new MoonBit's cold
@@ -118,6 +118,9 @@
   station's and Android's (`station`, `android`): each hands `put` only what it finished, and one cut at its upload held
   the signed Mac and Windows betas back (main 44147606865, 2026-11-17). A failed or cancelled part leaves its feed as
   it was; it is main's red, and `done` waits for it, so the next run plans it again.
+- The Monoid TUI publishes three content-addressed archives to the shared releases bucket before `tui-put` publishes
+  either signed feed. Its beta jobs wait only for their native inputs, and the stable jobs build the revision selected
+  in `plan`. The deploy marker waits for a requested TUI feed. Keep each of these jobs within five minutes.
 - The Android delta's deflater is part of the format: JZlib's version (`pion/app/android/jzlib`) and the level and settings
   `Delta.java` deflates with must be what every installed app carries, or what it makes no longer is the release's APK
   (each delta is checked by the Java applier before it is published, so such a change only stops Android's deltas).

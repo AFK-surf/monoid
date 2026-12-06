@@ -106,7 +106,9 @@ export async function harness(
     /** CHANGELOG_CACHE_SECONDS: in-memory cache TTL on ServiceStatus for changelog and release feeds (0 by default in tests). */
     changelogCacheSeconds?: number;
     /** Another cloud's releases its own bucket lacks some of (RELEASES_UPSTREAM, https://upstream.test/releases): its answer to each file asked there. */
-    upstream?: (file: string, request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> };
+    upstream?: (file: string, request: OutboundRequest) => { status: number; body?: string | Uint8Array<ArrayBuffer>; headers?: Record<string, string> };
+    /** Additional comma-separated base64 Ed25519 release public keys (STILLFAIL_RELEASE_KEYS). */
+    releaseKeys?: string;
     /** The other product's origins answered as that product (GUESTS, guests.ts), and the secret forwarded requests carry. */
     guests?: unknown[];
     forwardSecret?: string;
@@ -194,7 +196,7 @@ export async function harness(
         ...common,
         name: "api",
         script: scripts.api,
-        routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...adminHosts.map((host) => `${host}/v1/*`)],
+        routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...adminHosts.map((host) => `${host}/v1/*`)],
         bindings: {
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
@@ -211,6 +213,7 @@ export async function harness(
         ADMIN_EMAIL: options.adminEmail ?? "alice@example.test",
         ...(options.access ? { ACCESS_TEAM_DOMAIN: ACCESS_TEAM, ACCESS_AUD: "test-access-aud" } : {}),
         ...(options.upstream ? { RELEASES_UPSTREAM: "https://upstream.test/releases" } : {}),
+        ...(options.releaseKeys ? { STILLFAIL_RELEASE_KEYS: options.releaseKeys } : {}),
         CHANGELOG_CACHE_SECONDS: String(options.changelogCacheSeconds ?? 0),
         GRANT_SIGNING_JWK: JSON.stringify(grantJwk),
         ...(options.relayUrl ? { RELAY_URL: options.relayUrl } : {}),

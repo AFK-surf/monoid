@@ -14,11 +14,12 @@ pub struct Options {
   pub beta : Bool
 }
 
-pub enum Invocation { Run(Options); Help(String); Invalid(String) }
+pub enum Invocation { Run(Options); Help(String); Version; Invalid(String) }
 
 pub fn parse_args(argv : Array[String]) -> Invocation {
   let command = cli::Command::new("monoid-tui")
   .about("Open the Monoid terminal workbench.")
+  .arg(cli::Arg::new("version").long("version").short('V').action(cli::ArgAction::SetTrue).help("Print the version."))
   .arg(cli::Arg::new("demo").long("demo").action(cli::ArgAction::SetTrue).help("Explore offline with sample data."))
   .arg(cli::Arg::new("inline").long("inline").action(cli::ArgAction::SetTrue).help("Keep the terminal scrollback."))
   .arg(cli::Arg::new("chat").long("chat").help("Open a chat link."))
@@ -34,6 +35,7 @@ pub fn parse_args(argv : Array[String]) -> Invocation {
     Err(cli::CliError::DisplayHelp(help)) => return Invocation::Help(help)
     Err(error) => return Invocation::Invalid(cli::cli_error_to_string(error))
   }
+  if args.get_flag("version") { return Invocation::Version }
   let station = args.get_string("station").unwrap_or("")
   let chat = args.get_string("chat").unwrap_or("")
   let terminal = args.get_flag("terminal")

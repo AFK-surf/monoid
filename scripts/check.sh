@@ -381,7 +381,7 @@ if part ts; then
   step "features: one registry, no dead switch or branch left" node scripts/features-check.ts
 
   # Every file cloud's api, the station and the beta apps' core are built from deploys them (scripts/plan.sh).
-  if touches '^(cloud/src/|station/src/|shared/|client/|rules/|scripts/plan)'; then
+  if touches '^(cloud/src/|station/src/|shared/|client/|rules/|pion/tui/|scripts/plan)'; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
   fi
@@ -438,8 +438,8 @@ if part ts; then
     step "undone guard self-test" sh scripts/undone_test.sh
   fi
   # Release included-changes manifests, signing verification, and pruning rules.
-  if touches '^scripts/release-(included(\.test)?|prune|sign)\.ts$|^shared/release-signed\.ts$'; then
-    step "release included manifests and pruning" node --test scripts/release-included.test.ts
+  if touches '^scripts/(release-(included(\.test)?|prune|sign)|tui-release)\.ts$|^shared/release-signed\.ts$|^test/(release-prune|tui-release)\.test\.ts$'; then
+    step "release signing and pruning" node --test scripts/release-included.test.ts test/release-prune.test.ts test/tui-release.test.ts
   fi
   # The app's variants and carried files read with no MoonBit (win.sh variant(), mac-app.sh load_variant, scripts/assets).
   if touches '^pion/app/(mbui\.json|scripts/(win\.sh|mac-app\.sh|assets))$|^test/app-nomoon-fallbacks\.test\.ts$'; then
