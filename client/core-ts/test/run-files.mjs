@@ -22,7 +22,7 @@ const recordFile = (event) => {
   const ms = event.details?.duration_ms;
   if (typeof ms !== "number" || !Number.isFinite(ms)) return;
   const rel = relative(process.cwd(), event.file).replaceAll("\\", "/");
-  fileDurations.set(rel, ms);
+  fileDurations.set(rel, (fileDurations.get(rel) ?? 0) + ms);
 };
 const stream = run({
   files: process.argv.slice(2),
