@@ -478,7 +478,7 @@ fn apply_rig_downgrade_in_actor(
     for ws in due_ws {
       let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
         if ws == home_ws {
-          let _ = t.run("UPDATE sessions SET ws=?1 WHERE ws IS NULL", [base_codec::json_str(ws)])?
+          let _ = station_store::set_sessions_ws(t, None, Some(ws))?
         }
         let rows = t.all(
           "SELECT key FROM sessions WHERE COALESCE(ws, ?2)=?1",
