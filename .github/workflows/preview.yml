@@ -126,6 +126,7 @@ jobs:
           path: out/preview-updater
           key: ${{ steps.updater-key.outputs.key }}
           lookup-only: true
+          enableCrossOsArchive: true
 
   # Cross-build `stillfail-updater` for Linux x64, Linux arm64, Windows x64, and Windows arm64 when the binary-only
   # cache (`mbui-preview-updater-bin-v1-<hash>`) misses. On cache hit (~99% of pushes), `what` skips this job so
@@ -201,6 +202,7 @@ jobs:
         with:
           path: out/preview-updater
           key: ${{ needs.what.outputs.updater_key }}
+          enableCrossOsArchive: true
       - uses: actions/upload-artifact@v4
         with:
           name: preview-updater-${{ github.sha }}
@@ -213,7 +215,7 @@ jobs:
   # it; on main tarred with its installer and put, each on its machine's feed (beta.sh linux: the part linux, linux-arm64).
   linux:
     needs: [what, updater-cross]
-    if: github.repository_owner == 'AFK-surf' && needs.what.outputs.linux == 'yes' && contains(fromJSON('["success","skipped"]'), needs.updater-cross.result)
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.linux == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_cached == 'true')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -371,6 +373,7 @@ jobs:
           path: out/preview-updater
           key: ${{ needs.what.outputs.updater_key }}
           fail-on-cache-miss: true
+          enableCrossOsArchive: true
       - name: Stage cached preview updater binary
         if: needs.updater-cross.result == 'skipped'
         run: |
@@ -665,7 +668,7 @@ jobs:
 
   windows:
     needs: [what, updater-cross]
-    if: github.repository_owner == 'AFK-surf' && needs.what.outputs.win == 'yes' && contains(fromJSON('["success","skipped"]'), needs.updater-cross.result)
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.win == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_cached == 'true')) }}
     runs-on: windows-2025
     environment: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'production' || '' }}
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
@@ -743,6 +746,7 @@ jobs:
           path: out/preview-updater
           key: ${{ needs.what.outputs.updater_key }}
           fail-on-cache-miss: true
+          enableCrossOsArchive: true
       - name: Stage cached preview updater binary
         if: needs.updater-cross.result == 'skipped'
         run: |
@@ -995,7 +999,7 @@ jobs:
   # /releases/latest/win-arm64-mbui).
   windows-arm64:
     needs: [what, updater-cross]
-    if: github.repository_owner == 'AFK-surf' && needs.what.outputs.win_arm64 == 'yes' && contains(fromJSON('["success","skipped"]'), needs.updater-cross.result)
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.win_arm64 == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_cached == 'true')) }}
     runs-on: windows-2025
     environment: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'production' || '' }}
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
@@ -1090,6 +1094,7 @@ jobs:
           path: out/preview-updater
           key: ${{ needs.what.outputs.updater_key }}
           fail-on-cache-miss: true
+          enableCrossOsArchive: true
       - name: Stage cached preview updater binary
         if: needs.updater-cross.result == 'skipped'
         run: |
