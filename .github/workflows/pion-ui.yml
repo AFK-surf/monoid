@@ -3173,7 +3173,7 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-app-ui-windows-arm64 took ${ELAPSED}s (> 60s budget)"
           fi
 
-  # `pion/client-core`'s and `pion/rules`' own checks: format, the workspace's tests and `core_runtime`'s as
+  # `pion/client-core`'s and `pion/rules`' own checks: format, the workspace's tests, including `core_runtime`, as
   # `--release` builds (what ships; no package of `pion/client-core` calls `debug_assert`, which `check-structure.mjs`
   # refuses, so a debug build would test nothing more there, and a test build type-checks every package of the
   # workspace, `parity_cli` and the `#verify` kernels among them, so no `pionc check` runs beside it), the rules'
@@ -3188,6 +3188,7 @@ jobs:
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
+      PION_CAS_TRACE: "1"
     steps:
       - name: Record job start time
         run: |
@@ -3264,7 +3265,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
           restore-keys: |
             pion-client-core-git-v1-
 
@@ -3273,14 +3274,29 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**') }}
           restore-keys: |
+            pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Check and test pion/client-core and pion/rules
         run: |
           set -euo pipefail
           T0="$(date +%s)"
+          echo "Available CPUs: $(nproc)"
+          # Give the unit suites one dependency graph. The checkout keeps core_runtime
+          # standalone for its C bridge, which calls the standalone initializer symbol.
+          # Keep native test sources at the same paths across hosted runners for the CAS.
+          test_root="$RUNNER_TEMP/client-core-tests"
+          mkdir -p "$test_root/pion"
+          trap 'rm -rf "$test_root"' EXIT
+          cp -a pion/{base,client-core,rules} "$test_root/pion/"
+          awk '
+            { print }
+            /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
+            END { if (members != 1) exit 1 }
+          ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
           (
             set -euo pipefail
             node pion/client-core/scripts/check-structure.mjs --self-test
@@ -3295,9 +3311,31 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"
             "$RUNNER_TEMP/core_secure_android_test"
-            node --test pion/client-core/test/schema-chat-tag.test.mjs
+            # Native parity and the unit suites share the same release dependency objects.
+            export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
+            (
+              cd "$test_root"
+              TIMEFORMAT="parity_cli release build: %3R s"
+              time "$PIONC" build --release -o "$PION_PARITY_BIN" pion/client-core/packages/parity_cli
+            )
+            # Older suite helpers ask pionc to build parity_cli into their own temp directories.
+            # Give each helper a copy of the release binary. Forward the runtime fixture build as usual.
+            export PION_CI_COMPILER="$PIONC"
+            export PION_RT_LIB="${PION_RT_LIB:-$(dirname "$PIONC")/../lib/libpionrt.a}"
+            cat > "$RUNNER_TEMP/pionc-parity" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "$#" == 4 && "$1" == build && "$2" == -o && "$4" == pion/client-core/packages/parity_cli ]]; then
+            cp "$PION_PARITY_BIN" "$3"
+          else
+            exec "$PION_CI_COMPILER" "$@"
+          fi
+          SH
+            chmod +x "$RUNNER_TEMP/pionc-parity"
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall)
-            node --test pion/client-core/test/core-perf-gate.test.mjs pion/client-core/test/parity-b6d2-budgets.test.mjs pion/client-core/test/parity-b6e3-views.test.mjs
+            PIONC="$RUNNER_TEMP/pionc-parity" node --test --test-concurrency=3 pion/client-core/test/schema-chat-tag.test.mjs \
+              pion/client-core/test/core-perf-gate.test.mjs pion/client-core/test/parity-b6d2-budgets.test.mjs \
+              pion/client-core/test/parity-b6e3-views.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,
@@ -3312,10 +3350,11 @@ jobs:
           PID_RULES=$!
           (
             set -euo pipefail
-            "$PIONC" fmt --check pion/client-core
-            # (core_runtime after the workspace: it takes the workspace's release objects from the CAS)
-            "$PIONC" test --release pion/client-core
-            "$PIONC" test --release pion/client-core/packages/core_runtime
+            TIMEFORMAT="client-core format: %3R s"
+            time "$PIONC" fmt --check pion/client-core
+            cd "$test_root"
+            TIMEFORMAT="client-core release tests: %3R s"
+            time "$PIONC" test --release pion/client-core
           ) &
           PID_CORE=$!
           RC=0
@@ -3341,7 +3380,8 @@ jobs:
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
-            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+            # Keep test binaries and their metadata so the next job can run the suites from the CAS.
+            rm -rf ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
@@ -3355,7 +3395,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**') }}
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -3364,7 +3404,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -3462,7 +3502,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
           restore-keys: |
             pion-client-core-git-v1-
 
@@ -3470,8 +3510,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**') }}
           restore-keys: |
+            pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Live contract against the cloud's and the station's sources
