@@ -223,3 +223,64 @@ test "device-builds retries DB sync when stillfail.db is initially unavailable a
   )
   let _ = station_sys::unlink(db_path)
 }
+
+test "device-builds stays non-blocking under SQLite write lock contention and flushes via tick once unlocked" {
+  let dir = mb_tmp_dir("busy-tick")
+  let db_path = dir + "/stillfail.db"
+  mb_init_db(dir)
+  // Pre-create an unrelated table so a second connection can hold a real SQLite write lock via Db::tx.
+  let holder = match sql_db::Db::create(db_path, wait_ms=100) {
+    Ok(d) => d
+    Err(e) => panic("open holder db: " + e.message)
+  }
+  match holder.exec("CREATE TABLE IF NOT EXISTS lock_probe (id INTEGER PRIMARY KEY);") {
+    Ok(_) => ()
+    Err(e) => { holder.close(); panic("init lock_probe: " + e.message) }
+  }
+  let store = station_cloud::CloudStore::open(dir, disk_fs())
+  let b = DeviceBuilds::new()
+  let t0 = 1800002000L
+  let mut elapsed_ms = 0L
+
+  // Hold an active write transaction on stillfail.db while calling saw() on the Plane path.
+  let held = holder.tx(fn(tx) {
+    match tx.run("INSERT INTO lock_probe (id) VALUES (1)", []) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    let start = clock_monotonic_us() / 1000L
+    b.saw(store, "dev-contended", Some(9280L), t0, now_ms=1000L)
+    elapsed_ms = (clock_monotonic_us() / 1000L) - start
+    Ok(())
+  })
+  holder.close()
+  debug_assert(held.is_ok(), "holder write transaction committed cleanly")
+  // Must fail fast (short wait_ms + no double-wait into save_row) rather than blocking Plane for seconds.
+  debug_assert(elapsed_ms < 500L, "saw under SQLite write lock must stay brief, took " + elapsed_ms.to_string() + "ms")
+  debug_assert(!b.loaded && b.dirty, "busy saw stays buffered as dirty")
+  debug_assert(b.retry_at_ms == 1200L, "retry backoff armed at +200ms")
+  debug_assert(b.since == t0, "in-memory since preserved while buffered")
+
+  // Before retry_at_ms, tick does not touch SQLite.
+  b.tick(store, 1199L, t0 + 1L)
+  debug_assert(!b.loaded && b.dirty, "tick before retry_at_ms defers retry")
+
+  // At retry_at_ms (lock now released), tick flushes both since=t0 and dev-contended cleanly.
+  b.tick(store, 1200L, t0 + 2L)
+  debug_assert(b.loaded && !b.dirty, "tick flushes buffered state once lock clears")
+  debug_assert(b.since == t0, "original since preserved after tick flush")
+
+  let b2 = DeviceBuilds::new()
+  let allowed : Map[String, Bool] = Map::new()
+  allowed.set("dev-contended", true)
+  let view = b2.of_ids(store, allowed, t0 + 60L)
+  debug_assert(b2.since == t0, "persisted since survives restart after contention")
+  debug_assert(
+    match form::json_field(form::json_field(form::json_field(Some(view), "devices"), "dev-contended"), "build") {
+      Some(form::Json::Num(v)) => v.to_int() == 9280
+      _ => false
+    },
+    "dev-contended build survives restart after tick flush",
+  )
+  let _ = station_sys::unlink(db_path)
+}

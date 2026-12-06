@@ -4,7 +4,7 @@ import "mesh_door"
 import "mesh_wire"
 import "station_common"
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); DuplexMedia(Int64,Channel[Bool]); DuplexPathsReply(Channel[String]); ReverseOpen(Int64); Closing }
+enum MemberStep { Credentials; CredentialRead; CredentialWrite; CredentialStopped; NextAsk; AskRead(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); DuplexMedia(Int64,Channel[Bool]); DuplexPathsReply(Channel[String]); ReverseOpen(Int64); Closing }
 
 struct MemberCall {
   conn : Int64
@@ -76,10 +76,11 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     let actions = door.state.poll_deadlines(
       clock_now_ms_host(),
       fn() -> mesh_door::StreamGuardVerdict { self.member_gone(door, secs) },
-      control_flushing=door.writing || door.queue.length() > 0,
+      close_now_ms=Some(now),
     )
     if actions.length() > 0 { self.member_actions(door, actions) }
   }
+  self.members.builds.tick(self.client.store, now, secs)
   for token in self.members.asked.keys() {
     let a = self.members.asked[token]
     if a.deadline <= now { self.member_told(token, 504, "application/json", "{\"error\":\"the station did not answer in time; try again\"}") }

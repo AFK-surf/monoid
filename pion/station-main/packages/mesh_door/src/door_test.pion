@@ -193,7 +193,7 @@ test "door phase predicates track AwaitingHello, Open, RefusedPendingClose, and 
   assert(!d2.is_closed())
 }
 
-test "refused door holds close while control flushes, grants post-flush grace, and enforces fail-open cap" {
+test "refused door closes on transport completion and enforces monotonic fail-open cap independent of wall clock" {
   let allow = fn() -> StreamGuardVerdict { StreamGuardVerdict::Allow }
   let refuse = fn(_h : base_codec::Json) -> AdmitResult {
     AdmitResult::Refused(
@@ -207,34 +207,42 @@ test "refused door holds close while control flushes, grants post-flush grace, a
   }
   let renew = fn(_l : base_codec::Json) -> RenewOutcome { RenewOutcome::SoftError("n/a") }
 
-  // 1) Slow admit (350ms) + in-flight control flush: rearm after admit and after flush grants full grace.
+  let stop_env = direct_istream_stopped(77.to_int64())
+  assert(stop_env.op == "istream.stopped")
+  assert(base_codec::json_stringify(stop_env.args) == "{\"id\":77}")
+
+  // 1) Refused door rearmed on monotonic clock stays open past 500ms and across wall-clock jump,
+  //    then closes immediately on transport completion (`complete_pending_close`).
   let d = DoorConn::new(11.to_int64())
-  let _ = d.feed_control("{}\n".to_bytes(), 1000.to_int64(), refuse, renew)
-  d.rearm_pending_close(1350.to_int64(), 500.to_int64(), 2000.to_int64())
-  // Still flushing past 1850ms -> held open while below cap (3350ms).
-  assert(d.poll_deadlines(1900.to_int64(), allow, control_flushing=true).length() == 0)
+  let _ = d.feed_control("{}\n".to_bytes(), 1700000000000.to_int64(), refuse, renew)
+  d.rearm_pending_close(1350.to_int64(), 2000.to_int64())
+  // Wall clock jumps +60s forward while monotonic clock is at 2200ms (850ms after rearm, < 2000ms cap).
+  assert(
+    d.poll_deadlines(1700000060000.to_int64(), allow, close_now_ms=Some(2200.to_int64())).length() == 0,
+  )
   assert(d.is_pending_close())
-  // Control write + finish completed at t=2000ms -> post-flush grace until 2500ms.
-  d.rearm_pending_close(2000.to_int64(), 500.to_int64(), 2000.to_int64())
-  assert(d.poll_deadlines(2499.to_int64(), allow, control_flushing=false).length() == 0)
-  let closed = d.poll_deadlines(2500.to_int64(), allow, control_flushing=false)
+  let closed = d.complete_pending_close()
   assert(closed.length() == 1)
   match closed[0] {
     DoorAction::CloseConn(1, "lock_unconfirmed") => ()
     _ => panic("expected CloseConn(1, lock_unconfirmed)")
   }
   assert(d.is_closed())
+  assert(d.complete_pending_close().length() == 0)
 
-  // 2) Stalled control flush (peer never reads): fail-open cap closes at cap_ms.
+  // 2) Stalled transport (peer never ACKs FIN): fail-open monotonic cap closes at mono == 3000ms
+  //    even when wall clock jumps backward.
   let d2 = DoorConn::new(12.to_int64())
-  let _ = d2.feed_control("{}\n".to_bytes(), 1000.to_int64(), refuse, renew)
-  d2.rearm_pending_close(1000.to_int64(), 500.to_int64(), 2000.to_int64())
-  assert(d2.poll_deadlines(2999.to_int64(), allow, control_flushing=true).length() == 0)
-  let capped = d2.poll_deadlines(3000.to_int64(), allow, control_flushing=true)
+  let _ = d2.feed_control("{}\n".to_bytes(), 1700000000000.to_int64(), refuse, renew)
+  d2.rearm_pending_close(1000.to_int64(), 2000.to_int64())
+  assert(
+    d2.poll_deadlines(1699999000000.to_int64(), allow, close_now_ms=Some(2999.to_int64())).length() == 0,
+  )
+  let capped = d2.poll_deadlines(1699999000000.to_int64(), allow, close_now_ms=Some(3000.to_int64()))
   assert(capped.length() == 1)
   match capped[0] {
     DoorAction::CloseConn(1, "lock_unconfirmed") => ()
-    _ => panic("expected fail-open CloseConn at cap")
+    _ => panic("expected fail-open CloseConn at monotonic cap")
   }
   assert(d2.is_closed())
 }
