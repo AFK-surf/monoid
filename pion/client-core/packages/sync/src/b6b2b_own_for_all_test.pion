@@ -514,3 +514,156 @@ test "b6b2b own for all: a member brings the devices vouched for by its first ap
     lw_must(peer.h.asked.length() == 0 && pair_jtrue(b6b1_me(peer.core), "confirmed"), "both devices are trusted without approval")
   }
 }
+
+fn b6b2b_own_present(devices : Array[(String, Bytes, Option[String])]) -> String {
+  let rows : Array[base_codec::Json] = []
+  for d in devices {
+    rows.push(base_codec::json_obj([("sub", base_codec::json_str("u-carol")), ("device", base_codec::json_str(d.0)), ("last_seen", base_codec::json_int(1))]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([("devices", base_codec::json_arr(rows))]))
+}
+
+fn b6b2b_own_two_workspaces(
+  name : String, me : String, signer : Bytes,
+  first : Array[(String, Bytes, Option[String])], second : Array[(String, Bytes, Option[String])],
+) -> (PrWorld, PrStation) {
+  let sub = "u-carol"
+  let email = "carol@example.com"
+  let w = pr_world(name, lw_seed(853), true, sub=sub, email=email, role="member")
+  w.h.id = None
+  let _ = w.core.set_device_identity(me, Some(ed25519_key_id(signer)))
+  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(mesh::ed25519_sign(signer, words).1) }))
+  let _ = w.core.commit_cloud_me(mt_make_me(sub, email, [(LW_WS, "Team", "member"), (PT_WS2, "Other", "member")]), req_seq=3L)
+  let other = PrStation::new(w.rt)
+  let station_row = "{\"id\":\"" + LW_ST + "\",\"last_seen\":1}"
+  for ws in [LW_WS, PT_WS2] {
+    let workspace = "{\"id\":\"" + ws + "\",\"name\":\"Team\",\"stations\":[" + station_row + "]}"
+    let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(workspace), base_codec::json_int64(1000L)])
+  }
+  w.core.detach_station_transport(LW_WS + "/" + LW_ST2)
+  w.core.attach_station_transport(PT_WS2 + "/" + LW_ST, other.transport())
+  let keys = pt_keys()
+  for fixture in [(LW_WS, w.s1, first), (PT_WS2, other, second)] {
+    let (ws, station, devices) = fixture
+    let genesis = pt_genesis(keys, ws, [(sub, email, "member")])
+    let chain = [genesis]
+    for i in 0..<devices.length() {
+      let (id, key, said) = devices[i]
+      let voucher = if i == 0 { keys.a1_sign } else { devices[0].1 }
+      let body = b6b2b_ws_device(id, sub, key, "App", None)
+      chain.push(lw_entry(voucher, ws, chain.length(), Some(lw_hash(chain[chain.length() - 1])), (i + 1).to_double(), "device", body))
+      match said {
+        Some(_) => chain.push(lw_entry(key, ws, chain.length(), Some(lw_hash(chain[chain.length() - 1])), (i + 1).to_double(),
+          "device", b6b2b_ws_device(id, sub, key, "App", said)))
+        None => ()
+      }
+    }
+    station.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+    station.routes.set("GET /lock?after=" + (chain.length() - 1).to_string(), (200, rd_chain_answer(chain)))
+    station.routes.set("GET /lock/devices", (200, b6b2b_own_present(devices)))
+    station.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+    station.routes.set("POST /lock/person", (200, "{}"))
+    station.routes.set("POST /lock", (200, "{}"))
+    match w.core.apply_lock_chain_for_workspace(ws, chain, lw_hash(genesis)) {
+      Ok(_) => ()
+      Err(e) => panic("the workspace chain verifies: " + e)
+    }
+  }
+  let _ = w.read()
+  pt_settle(w.rt)
+  lw_must(w.core.personal_owned_workspaces().length() == 2 && w.s1.count("GET /lock/devices") > 0 &&
+    other.count("GET /lock/devices") > 0, "the account reads device presence from both workspaces")
+  (w, other)
+}
+
+// lock-own-for-all.test.ts:362. Each workspace has an earlier device that comes only there.
+test "b6b2b own for all: the common device begins after the two first devices stop visiting" {
+  let signer = lw_seed(852)
+  let common : (String, Bytes, Option[String]) = (lw_pub_hex(lw_seed(851)), signer, None)
+  let a : (String, Bytes, Option[String]) = (lw_pub_hex(lw_seed(854)), lw_seed(855), None)
+  let b : (String, Bytes, Option[String]) = (lw_pub_hex(lw_seed(856)), lw_seed(857), None)
+  let (w, other) = b6b2b_own_two_workspaces("b6b2b-own-two-firsts", common.0, signer, [a, common], [b, common])
+  lw_must(w.h.id.is_none() && w.cloud.waiting() == 0, "neither older device can begin across both workspaces")
+  for station in [w.s1, other] {
+    station.routes.set("GET /lock/devices", (200, b6b2b_own_present([common])))
+  }
+  w.core.own_lock_for(LW_WS)
+  pt_settle(w.rt)
+  lw_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "POST" &&
+    w.cloud.asked[w.cloud.next].2 == PERSONAL_LOCK_PATH, "a fresh read of both presence lists lets the common device start")
+  let _ = ol_cloud_takes(w, 12)
+  pt_settle(w.rt)
+  let chain = w.core.person_lock_kept_entries()
+  lw_must(chain.length() == 1 && w.core.personal_standing() == "member" && w.h.asked.length() == 0,
+    "the one device in both locks creates the genesis quietly")
+}
+
+// lock-own-for-all.test.ts:607. Both workspaces have a different earliest signer.
+test "b6b2b own for all: the smaller first device begins only if trusted in both workspaces" {
+  let a = lw_pub_hex(lw_seed(854))
+  let b = lw_pub_hex(lw_seed(856))
+  let (lower, higher) = if a < b { (a, b) } else { (b, a) }
+  for variant in ["lower", "higher", "disjoint"] {
+    let starts = variant == "lower"
+    let disjoint = variant == "disjoint"
+    let id = if starts { lower } else { higher }
+    let peer = if starts { higher } else { lower }
+    let signer = lw_seed(859)
+    let current : (String, Bytes, Option[String]) = (id, signer, None)
+    let other = (peer, lw_seed(860), Some(ed25519_key_id(lw_seed(861))))
+    let first = if disjoint { [current] } else { [current, other] }
+    let second = if disjoint { [other] } else { [other, current] }
+    let (w, secondary) = b6b2b_own_two_workspaces("b6b2b-own-election-" + variant, id, signer, first, second)
+    for _ in 0..<12 {
+      if w.cloud.waiting() == 0 {
+        break
+      }
+      let (_, method, path, words) = w.cloud.asked[w.cloud.next]
+      lw_must(method == "POST", "the quiet announcement and genesis requests are writes")
+      for fixture in [(LW_WS, w.s1), (PT_WS2, secondary)] {
+        let (ws, station) = fixture
+        if path == workspace_lock_path(ws) {
+          let entries = lw_posted_entries(words)
+          let chain = w.core.lock_kept_entries_for(ws).copy()
+          for entry in entries {
+            chain.push(entry)
+          }
+          let tail = chain[chain.length() - 1]
+          let seq = lock_entry_seq(tail)
+          station.routes.set("GET /lock?after=" + seq.to_string(), (200, rd_chain_answer(chain)))
+          let ack = base_codec::json_obj([("head", lock_head_json(seq, lw_hash(tail), lw_hash(chain[0])))])
+          station.routes.set("POST /lock", (200, base_codec::json_stringify(ack)))
+        }
+      }
+      w.cloud.reply(200, base_codec::json_obj([]))
+      pt_settle(w.rt)
+    }
+    let wrote : Array[String] = []
+    for request in w.cloud.asked {
+      if request.1 == "POST" {
+        for entry in lw_posted_entries(request.3) {
+          if form_str(entry, "kind") == Some("device") && base_codec::json_get(form_to_codec(entry), "body") is Some(body) &&
+          pair_jstr(body, "id") == Some(id) && pair_jstr(body, "person_key").is_some() {
+            wrote.push(request.2)
+          }
+        }
+      }
+    }
+    lw_must(w.h.asked.length() == 0, variant + ": nobody is prompted")
+    if disjoint {
+      lw_must(w.h.id.is_none() && w.cloud.asked.length() == 0 && w.core.personal_standing() == "none",
+        "a device trusted in only one workspace creates no key, signed entry or genesis")
+    } else {
+      lw_must(wrote.contains(workspace_lock_path(LW_WS)) && wrote.contains(workspace_lock_path(PT_WS2)),
+        variant + ": this device publishes its own key to both workspaces: " + wrote.join(" | "))
+      let log = w.core.person_lock_kept_entries()
+      if starts {
+        let encoded = base_codec::json_stringify(base_codec::json_arr(log))
+        lw_must(w.core.personal_standing() == "member" && log.length() == 2 && encoded.contains(peer),
+          "the smaller first device creates the lock with the other trusted app on it")
+      } else {
+        lw_must(log.length() == 0 && w.core.personal_standing() == "none", "the greater first device leaves genesis to its peer")
+      }
+    }
+  }
+}
