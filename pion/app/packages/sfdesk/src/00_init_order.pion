@@ -325,22 +325,7 @@ let side_words_bad : ui::TextStyle = ui::text_style(size=.Ui, color=.Danger, lea
 let filter_box : ui::Style = ui::css("w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
 
 // origin: context_menu.mbt:33:5:33:33
-pub let context : ContextMenu = ContextMenu::{
-  open: false,
-  window: 0,
-  x: 0.0,
-  y: 0.0,
-  link: "",
-  image: "",
-  field: 0,
-  field_can: 0,
-  words: "",
-  share: Option::None,
-  share_link: "",
-  share_words: "",
-  share_key: "",
-  share_excerpt: Option::None,
-}
+pub let context : ContextMenu = context_new()
 
 // origin: context_menu.mbt:63:1:51:51
 let context_menus : signals::Signal[Array[Int]] = signals::signal([])
@@ -456,14 +441,7 @@ let files_side_top : Double = 4.0
 pub let archive_side_page : Int = 60
 
 // origin: frame.mbt:176:5:38:38
-pub let archive_side : ArchiveSide = ArchiveSide::{
-  q: signals::signal(""),
-  limit: signals::signal(archive_side_page),
-  last: Option::None,
-  last_ws: "",
-  note: signals::signal(""),
-  landed: false,
-}
+pub let archive_side : ArchiveSide = archive_side_new()
 
 // origin: frame.mbt:323:5:27:27
 pub let rail_w : Double = 56.0
@@ -475,47 +453,7 @@ pub let page_beside_least : Double = 360.0
 let side_own : Double = 240.0
 
 // origin: frame.mbt:117:5:28:28
-pub let wide : WideFrame = WideFrame::{
-  side_w: signals::signal(side_own, same=fn(a, b) { a == b }),
-  folded: signals::signal(false, same=fn(a, b) { a == b }),
-  edge_held: signals::signal(false, same=fn(a, b) { a == b }),
-  peeking: signals::signal(false, same=fn(a, b) { a == b }),
-  crowded: false,
-  peek_next: signals::signal(false, same=fn(a, b) { a == b }),
-  peek_top: signals::signal(Option::None, same=fn(a, b) { a == b }),
-  side_place: "chats",
-  side_key: "",
-  kept_w: signals::signal(0.0, same=fn(a, b) { a == b }),
-  kept_folded: signals::signal(false, same=fn(a, b) { a == b }),
-  in_bar: false,
-  closed: signals::signal(false, same=fn(a, b) { a == b }),
-  brand_h: 0.0,
-  band: 0.0,
-  mark: 0.0,
-  bar_pl: 0.0,
-  bar_ml: 0.0,
-  bar_mr: 0.0,
-  landed: signals::signal("", same=fn(a, b) { a == b }),
-  rail_menu: signals::signal(Option::None, same=fn(a, b) { a == b }),
-  rail_drag: signals::signal(Option::None, same=fn(a, b) { a == b }),
-  editing: signals::signal(false, same=fn(a, b) { a == b }),
-  attention_open: signals::signal(false, same=fn(a, b) { a == b }),
-  jobs_open: signals::signal(false, same=fn(a, b) { a == b }),
-  keys_open: signals::signal(false, same=fn(a, b) { a == b }),
-  tape: signals::signal(false, same=fn(a, b) { a == b }),
-  tape_at: signals::signal(TapePane::Side, same=fn(a, b) { a == b }),
-  tape_ask: signals::signal(Option::None, same=fn(a, b) { a == b }),
-  tape_chat: signals::signal("", same=fn(a, b) { a == b }),
-  tape_panel: signals::signal("", same=fn(a, b) { a == b }),
-  tape_last_side: Option::None,
-  tape_pull: signals::signal(Option::None, same=fn(a, b) { a == b }),
-  tape_drag: signals::signal(0.0, same=fn(a, b) { a == b }),
-  tape_backing: false,
-  tape_back_x0: 0.0,
-  tape_back_last: (0.0, 0.0),
-  tape_back_v: 0.0,
-  tape_pick: signals::signal("", same=fn(a, b) { a == b }),
-}
+pub let wide : WideFrame = wide_new()
 
 // origin: frame.mbt:346:1:30:30
 let side_stations : Double = 280.0
@@ -1107,25 +1045,7 @@ let __mbt_init_pane_view_mbt_1 : Unit = {
 }
 
 // origin: pane_view.mbt:378:1:28:28
-let fold_goes : FoldGoes = FoldGoes::{
-  way: motion::Way::new(1.0),
-  glass: motion::Way::new(0.0),
-  from: Option::None,
-  to: Option::None,
-  was: Option::None,
-  shift: 0.0,
-  said: signals::signal(0),
-  left_tape: Option::None,
-  node: Option::None,
-  parts: [],
-  page_id: 0,
-  made: mbt_compat::ordered_map_new(),
-  shown: [],
-  ready: fn(_) { true },
-  most: 0.0,
-  press_laid_w: Option::None,
-  shown_look: Option::None,
-}
+let fold_goes : FoldGoes = fold_goes_new()
 
 // origin: panel.mbt:104:1:49:68
 let side_front_wait : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
@@ -1690,25 +1610,7 @@ let tape_made_frame : sf::PageFrame = sf::PageFrame::{ back: Option::None, top: 
 let tape_remote_foot_in : Double = 4.0
 
 // origin: tape_view.mbt:66:1:28:28
-let tape_goes : TapeGoes = TapeGoes::{
-  way: motion::Way::new(1.0),
-  x: FixedArray::make(2, 0.0),
-  page: FixedArray::make(2, 0.0),
-  col: FixedArray::make(2, 0.0),
-  behind: FixedArray::make(6, 0.0),
-  rest: signals::signal(true, same=fn(a, b) { a == b }),
-  end_due: fn() { },
-  last_side: signals::signal(Option::None, same=fn(a, b) { a == b }),
-  said: signals::signal(0),
-  pull_x0: 0.0,
-  node: Option::None,
-  parts: [],
-  panel_of: fn() { Option::None },
-  shown_side_of: Option::None,
-  room_of: Option::None,
-  ready: fn(_) { true },
-  most: 0.0,
-}
+let tape_goes : TapeGoes = tape_goes_new()
 
 // origin: tape_view.mbt:90:1:55:90
 let tape_chat_entries : collections::OrderedMap[Int, (sfbase::ChatRef, sfbase::Source)] = mbt_compat::ordered_map_new()
@@ -1765,4 +1667,9 @@ let __mbt_init_windows_chat_own_closed : Unit = {
     windows_chat_own.remove(wid)
     windows_chat_pops.remove(wid)
   })
+}
+
+// desk_shell.pion: the wide frame's, the archive's and the menu's state each shell's own
+let __mbt_init_desk_shell : Unit = {
+  desk_shell_kept()
 }

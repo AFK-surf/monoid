@@ -133,7 +133,8 @@ pub fn appearance(c : ui::Ctx, src : Source, page_dark : Option[Bool]) -> Unit {
 ///|
 /// Records the active workspace ID `ws` (or "" on sign-out) and forwards changes to `on_workspace_pref` once.
 pub fn note_workspace_pref(ws : String) -> Unit {
-  if told_workspace_pref.v == Some(ws) {
+  // (only a shell that writes the workspace says where the app opens next: a pinned window's never, window_shell.pion)
+  if !window_writes_workspace() || told_workspace_pref.v == Some(ws) {
     return
   }
   let same_cached = cached_workspace.v == ws
@@ -166,7 +167,7 @@ pub fn note_list_query_pref(ws : String, filter : String, group_by : String) -> 
   } else {
     ws + "|" + filter + "|" + group_by
   }
-  if told_list_query_pref.v == Some(encoded) {
+  if !window_writes_workspace() || told_list_query_pref.v == Some(encoded) {
     return
   }
   let same_cached = cached_list_query.v == encoded

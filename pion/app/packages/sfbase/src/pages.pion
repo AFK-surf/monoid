@@ -1293,8 +1293,8 @@ pub fn shown_kind(s : Shown) -> String {
 ///|
 pub struct App {
   pub mut nav : ui::Nav[Page]
-  pub picked : signals::Signal[String]
-  pub filters : sf::LiveMap[String, String]
+  pub mut picked : signals::Signal[String]
+  pub mut filters : sf::LiveMap[String, String]
   pub mut menu : Bool
   pub mut switch_way : Int
   pub mut held : Int
@@ -1680,6 +1680,9 @@ pub struct DriveAt {
 /// As at the start: Home alone on the stack, nothing chosen here yet, nothing said, no page left (the app's reset; a
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
+  // (the first window's shell in place, no other's: window_shell.pion)
+  window_shells_reset()
+  window_ws_pin.v = ""
   back_hold_reset()
   restart_interrupted_gone.clear(loc="src/sfbase/pages.mbt:1668:3-1668:35@stillfail")
   workspace_stations_known.clear()

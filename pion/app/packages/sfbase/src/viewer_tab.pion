@@ -1424,7 +1424,7 @@ fn tab_step(src : Source, vw : Viewer, chat : String, tab : String, dir : Int) -
     Some(i) => (mbt_compat::str_exact_view(chat, end=i), mbt_compat::str_exact_view(chat, start=i + 1))
     None => ("", chat)
   }
-  if signals::untracked(fn() { window_tab_viewing(TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab }) }) {
+  if signals::untracked(fn() { window_here_tab_viewing(ui::current_window_id(), TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab }) }) {
     return
   }
   let kept = match mbt_compat::ordered_map_get_mapkey(tab_viewers, tab_viewer_id(chat, tab)) {
@@ -1665,8 +1665,10 @@ fn viewer_from_tab(f : TabFull) -> Bool {
 /// Chat tab `f` in the window of its own this is, from the whole window's viewer, back there (移回主窗口): the window gives
 /// it back first (nothing let go of as it closes), the caller closing it after; the first window to the front.
 pub fn viewer_window_back(f : TabFull) -> Unit {
-  tab_windows_viewing.remove(window_key(.SideTab(f)).unwrap_or(""))
-  window_gives_back(ui::current_window_id())
+  let wid = ui::current_window_id()
+  // (by the account the window was opened under, whichever is current now)
+  tab_windows_viewing.remove(window_here_tab_key(wid, f))
+  window_gives_back(wid)
   viewer_from_tab(f) |> ignore
   hostapi::window_front_id(0) |> ignore
 }
