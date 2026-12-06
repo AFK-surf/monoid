@@ -1,0 +1,296 @@
+// End-to-end top-level sessions actor parity tests for `station/test/cold-shutdown.test.ts`:
+// Exercises real `host_sessions::run` + `Command::Open` + `Command::DeleteSession` + `Request::Hold`/`Request::Release`:
+// 1. Disposing a session waits until its active archive stops writing and skips queued archives.
+// 2. Shutdown/disposal finishes archive file work before removing its directory so nothing recreates it.
+// 3. A failing archive that releases its lease still lets pending disposal succeed cleanly.
+// 4. In-flight background restore blocks disposal until released, and station stop drains pending deletes with 503.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_sessions"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn cs_e2e_mailbox_pub(cap : Int) -> Result[host_runtime::Mailbox[host_http::Publication], String] {
+  host_runtime::Mailbox::new(cap)
+}
+
+fn cs_e2e_mailbox_req(cap : Int) -> Result[host_runtime::Mailbox[host_sessions::Request], String] {
+  host_runtime::Mailbox::new(cap)
+}
+
+fn cs_e2e_send_cmd(box : host_runtime::Mailbox[host_sessions::Request], cmd : host_sessions::Command) -> Result[Channel[host_http::Reply], String] {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  if !box.send(host_sessions::Request::Http(cmd, host_http::Pending::waiting(ch))) {
+    return Err("failed to enqueue Command to sessions actor")
+  }
+  host_sessions::wake()
+  Ok(ch)
+}
+
+fn cs_e2e_send_req(box : host_runtime::Mailbox[host_sessions::Request], req : host_sessions::Request) -> Bool {
+  let ok = box.send(req)
+  if ok { host_sessions::wake() }
+  ok
+}
+
+fn cs_e2e_open_session(dir : String, box : host_runtime::Mailbox[host_sessions::Request]) -> Result[(String, String), String] {
+  let ch = cs_e2e_send_cmd(box, host_sessions::Command::Open("{\"runtime\":\"claude\",\"profile\":\"cc\"}"))?
+  let rep = match ch.recv_timeout(5000L) {
+    Ok(Some(r)) => r
+    _ => return Err("Command::Open timed out")
+  }
+  if rep.status != 200 {
+    return Err("Command::Open status " + rep.status.to_string() + ": " + rep.body)
+  }
+  let parsed = match base_codec::json_parse(rep.body) { Ok(v) => v; Err(e) => return Err("parse Open reply: " + e) }
+  let key = match base_codec::json_get(parsed, "key") { Some(Str(s)) => s; _ => return Err("missing key: " + rep.body) }
+  let db = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => return Err("attach db: " + e.message) }
+  let ws = match db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(row)) => match sql_db::row_val(row, "workspace") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+  db.close()
+  if ws == "" { return Err("missing workspace in sessions row for " + key) }
+  Ok((key, ws))
+}
+
+fn test_cold_shutdown_actor_e2e(w : World, base : String) -> Result[Unit, String] {
+  let dir = base + "/cold-shutdown-actor"
+  if !fs_mkdir_p(w, dir) { return Err("mkdir " + dir) }
+  match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(st) => st.close()
+    Err(e) => return Err("open store: " + e.message)
+  }
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"" + dir + "/home-cc\"}]}\n"
+  if !station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 384, false) {
+    return Err("write config.json")
+  }
+  let admin = cs_e2e_mailbox_pub(32)?
+  let events = cs_e2e_mailbox_pub(32)?
+  let box = cs_e2e_mailbox_req(64)?
+  let ready : Channel[Bool] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let mut err : Option[String] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = host_sessions::run(w, dir, "", 0, admin, events, box, ready, stop)
+    })
+    let ok = match ready.recv_timeout(8000L) { Ok(Some(true)) => true; _ => false }
+    if !ok {
+      err = Some("sessions actor did not become ready")
+      host_runtime::cancel(stop)
+      return
+    }
+
+    // 1 & 2: Disposing a session waits until active archive finishes writing, skips queued archive,
+    // then removes directory cleanly with no subsequent recreation.
+    let (key1, ws1) = match cs_e2e_open_session(dir, box) {
+      Ok(v) => v
+      Err(e) => { err = Some(e); host_runtime::cancel(stop); return }
+    }
+    if station_sys::lstat_raw(ws1).is_none() {
+      err = Some("workspace missing after production Command::Open")
+      host_runtime::cancel(stop)
+      return
+    }
+    let hold1 : Channel[Bool] = Channel::new(1)
+    if !cs_e2e_send_req(box, host_sessions::Request::Hold(key1, hold1)) {
+      err = Some("send active archive Hold failed")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    if hold1.recv_timeout(5000L) != Ok(Some(true)) {
+      err = Some("active archive Hold did not acquire lease")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    let del1 = match cs_e2e_send_cmd(box, host_sessions::Command::DeleteSession(key1)) {
+      Ok(c) => c
+      Err(e) => { err = Some(e); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    // Queued archive AND orthogonal stopped-hold behind active archive must be rejected immediately once DeleteSession marks closing.
+    let queued : Channel[Bool] = Channel::new(1)
+    if !cs_e2e_send_req(box, host_sessions::Request::Hold(key1, queued)) {
+      err = Some("send queued Hold failed")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    if queued.recv_timeout(5000L) != Ok(Some(false)) {
+      err = Some("queued archive was NOT skipped while DeleteSession was closing")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    let stopped_q : Channel[Bool] = Channel::new(1)
+    if !cs_e2e_send_req(box, host_sessions::Request::HoldStopped(key1, stopped_q)) {
+      err = Some("send queued HoldStopped failed")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    if stopped_q.recv_timeout(5000L) != Ok(Some(false)) {
+      err = Some("orthogonal HoldStopped was NOT rejected by closing gate while DeleteSession was pending")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    // DeleteSession must stay pending while active archive is still writing.
+    if !(del1.recv_timeout(80L) is Err(_)) {
+      err = Some("DeleteSession resolved prematurely while active archive still held lease")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    if !station_sys::write_file_mode(ws1 + "/archive-writing", "archive".to_bytes(), 384, false) {
+      err = Some("active archive failed to write file")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    // Release active archive -> deferred DeleteSession runs and removes ws1 completely.
+    if !cs_e2e_send_req(box, host_sessions::Request::Release(key1)) {
+      err = Some("send Release failed")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    match del1.recv_timeout(5000L) {
+      Ok(Some(rep)) if rep.status == 200 => ()
+      Ok(Some(rep)) => { err = Some("deferred DeleteSession status " + rep.status.to_string() + ": " + rep.body); host_runtime::cancel(stop); host_sessions::wake(); return }
+      _ => { err = Some("deferred DeleteSession did not complete after Release"); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    if station_sys::lstat_raw(ws1).is_some() {
+      err = Some("workspace directory still exists after deferred DeleteSession")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+
+    // 3: An archive that fails while closing still releases its lease and lets disposal succeed.
+    let (key2, ws2) = match cs_e2e_open_session(dir, box) {
+      Ok(v) => v
+      Err(e) => { err = Some(e); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    let hold2 : Channel[Bool] = Channel::new(1)
+    if !cs_e2e_send_req(box, host_sessions::Request::Hold(key2, hold2)) || hold2.recv_timeout(5000L) != Ok(Some(true)) {
+      err = Some("hold key2 failed")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    let del2 = match cs_e2e_send_cmd(box, host_sessions::Command::DeleteSession(key2)) {
+      Ok(c) => c
+      Err(e) => { err = Some(e); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    if !(del2.recv_timeout(50L) is Err(_)) {
+      err = Some("del2 resolved prematurely while failing archive held lease")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    if !cs_e2e_send_req(box, host_sessions::Request::Release(key2)) {
+      err = Some("release key2 failed")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    match del2.recv_timeout(5000L) {
+      Ok(Some(rep)) if rep.status == 200 => ()
+      Ok(Some(rep)) => { err = Some("del2 after failing archive got " + rep.status.to_string() + ": " + rep.body); host_runtime::cancel(stop); host_sessions::wake(); return }
+      _ => { err = Some("del2 timed out after failing archive Release"); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    if station_sys::lstat_raw(ws2).is_some() {
+      err = Some("ws2 still exists after failing archive Release")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+
+    // 3b. P1 #1 regression: delete + immediate same-clientKey reopen must never lose the new owner's files.
+    let reopen_body = "{\"runtime\":\"claude\",\"profile\":\"cc\",\"clientKey\":\"same-client-key-r3\"}"
+    let open_a_ch = match cs_e2e_send_cmd(box, host_sessions::Command::Open(reopen_body)) {
+      Ok(c) => c
+      Err(e) => { err = Some(e); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    let open_a_rep = match open_a_ch.recv_timeout(5000L) {
+      Ok(Some(r)) if r.status == 200 => r
+      _ => { err = Some("same-clientKey first Open failed"); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    let key_a = match base_codec::json_parse(open_a_rep.body) {
+      Ok(v) => match base_codec::json_get(v, "key") { Some(Str(s)) => s; _ => "" }
+      Err(_) => ""
+    }
+    if key_a == "" {
+      err = Some("same-clientKey missing key")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    let del_a = match cs_e2e_send_cmd(box, host_sessions::Command::DeleteSession(key_a)) {
+      Ok(c) => c
+      Err(e) => { err = Some(e); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    // Reopen with the SAME clientKey immediately while DeleteSessionFilesJob may still be removing the tombstone.
+    let open_b_ch = match cs_e2e_send_cmd(box, host_sessions::Command::Open(reopen_body)) {
+      Ok(c) => c
+      Err(e) => { err = Some(e); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    let open_b_rep = match open_b_ch.recv_timeout(5000L) {
+      Ok(Some(r)) if r.status == 200 => r
+      _ => { err = Some("same-clientKey reopen Open failed"); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    let db_b = match sql_db::Db::attach(dir + "/stillfail.db") {
+      Ok(d) => d
+      Err(e) => { err = Some("attach db_b: " + e.message); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    let ws_b = match db_b.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(key_a)]) {
+      Ok(Some(row)) => match sql_db::row_val(row, "workspace") { Str(s) => s; _ => "" }
+      _ => ""
+    }
+    db_b.close()
+    if ws_b == "" {
+      err = Some("reopened same-clientKey session missing workspace row")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    if !station_sys::write_file_mode(ws_b + "/new-owner.txt", "fresh".to_bytes(), 384, false) {
+      err = Some("failed to write new-owner.txt in reopened workspace")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    match del_a.recv_timeout(5000L) {
+      Ok(Some(rep)) if rep.status == 200 => ()
+      _ => { err = Some("same-clientKey old DeleteSession did not finish 200"); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    if fs_read(w, ws_b + "/new-owner.txt").unwrap_or("") != "fresh" {
+      err = Some("old async DeleteSessionFilesJob deleted reopened same-clientKey new-owner.txt")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+
+    // 4: In-flight background restore blocks DeleteSession until Release, and station stop drains any still-pending delete with 503.
+    let (key3, ws3) = match cs_e2e_open_session(dir, box) {
+      Ok(v) => v
+      Err(e) => { err = Some(e); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    let hold3 : Channel[Bool] = Channel::new(1)
+    if !cs_e2e_send_req(box, host_sessions::Request::Hold(key3, hold3)) || hold3.recv_timeout(5000L) != Ok(Some(true)) {
+      err = Some("hold key3 failed")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    let del3 = match cs_e2e_send_cmd(box, host_sessions::Command::DeleteSession(key3)) {
+      Ok(c) => c
+      Err(e) => { err = Some(e); host_runtime::cancel(stop); host_sessions::wake(); return }
+    }
+    if !(del3.recv_timeout(50L) is Err(_)) {
+      err = Some("del3 resolved prematurely while background restore held lease")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    if !station_sys::write_file_mode(ws3 + "/restore-writing", "restore".to_bytes(), 384, false) {
+      err = Some("failed to write restore-writing")
+      host_runtime::cancel(stop); host_sessions::wake()
+      return
+    }
+    host_runtime::cancel(stop); host_sessions::wake()
+    match del3.recv_timeout(5000L) {
+      Ok(Some(rep)) if rep.status == 503 => ()
+      Ok(Some(rep)) => { err = Some("pending delete on stop expected 503, got " + rep.status.to_string()) }
+      _ => { err = Some("pending delete did not drain with 503 on station stop") }
+    }
+  })
+  match err { Some(e) => Err(e); None => Ok(()) }
+}

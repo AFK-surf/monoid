@@ -95,18 +95,18 @@ fn archive_path(given_data : String,given : String) -> String {
   path
 }
 
-fn measure_archive_workspace(t : host_runtime::CancelToken, ws : String, ready : () -> Bool) -> Result[Unit,String] {
+fn measure_archive_workspace(t : host_runtime::CancelToken, ws : String, ready : () -> Bool, max_bytes : Int64 = 2147483648L) -> Result[Unit,String] {
   if !ready() || host_runtime::cancelled(t) { return Err("archive cancelled") }
-  let ask = FootprintAsk::{path:ws,stop_after:2147483648L,max_entries:1000000,max_duration_ms:60000}
+  let ask = FootprintAsk::{path:ws,stop_after:max_bytes,max_entries:1000000,max_duration_ms:60000}
   let measure = footprint::answer_cancel(ask.to_json(),"/",fn() -> Bool { !ready() || host_runtime::cancelled(t) })
   match base_codec::json_get(measure,"code") { Some(Str("ABORT_ERR")) => return Err("archive cancelled"); _ => () }
-  if !station_common::json_bool_field(measure,"complete").unwrap_or(false) || station_common::json_int64_field(measure,"size").unwrap_or(2147483649L) > 2147483648L { return Err("workspace exceeds the archive budget") }
+  if !station_common::json_bool_field(measure,"complete").unwrap_or(false) || station_common::json_int64_field(measure,"size").unwrap_or(max_bytes + 1L) > max_bytes { return Err("workspace exceeds the archive budget") }
   Ok(())
 }
 
 // The session owner holds its archive lease for the entire call. Recheck the
 // lease after slow disk operations. Only canonical station rooms qualify.
-pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,workspace : String,ready : () -> Bool) -> Result[Unit,String] {
+pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,workspace : String,ready : () -> Bool,max_bytes : Int64 = 2147483648L) -> Result[Unit,String] {
   // (its tar, find and zstd are POSIX programs Windows lacks: the workspace stays as it is there, its transcripts packed)
   if station_sys::os_name() == "win32" { return Err("workspace archives are not made on Windows yet") }
   let ws = archive_path(data,workspace)
@@ -116,15 +116,46 @@ pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,work
   let archive = room + "/workspace.tar.zst"
   let retiring = room + "/workspace.retiring"
   if stat(archive).kind != 0 || stat(retiring).kind != 0 { return Err("inspect the existing workspace archive before packing") }
-  measure_archive_workspace(t,ws,ready)?
+  measure_archive_workspace(t,ws,ready,max_bytes=max_bytes)?
   let locks : Array[String] = []
+  let created_locks : Array[String] = []
+  let wrote_locks : Array[Bool] = []
+  let manifest_path = room + "/workspace-locks.json"
+  let prev_manifest : Option[Bytes] = if stat(manifest_path).kind == 2 {
+    match fs_read(w, manifest_path) {
+      Ok(raw) => Some(raw.to_bytes())
+      Err(_) => None
+    }
+  } else {
+    None
+  }
   let temp = room + "/workspace.tar.zst.writing"
   if stat(temp).kind != 0 { return Err("unfinished archive staging file exists") }
-  let result = write_archive(w,t,data,ws,room,temp,archive,retiring,ready,locks)
+  let result = write_archive(w,t,data,ws,room,temp,archive,retiring,ready,locks,created_locks,wrote_locks,prev_manifest)
   let _ = fs_remove(w,temp)
   if result.is_err() && stat(archive).kind == 0 {
-    for path in locks {
+    for path in created_locks {
       if fs_read(w,path).unwrap_or("") == "still.fail archived workspace: " + room + "\n" { let _ = fs_remove(w,path) }
+    }
+    if wrote_locks.length() > 0 {
+      match prev_manifest {
+        Some(old_bytes) => {
+          // Restore the prior workspace-locks.json verbatim so pre-existing lock registrations are never lost.
+          let _ = fs_write_atomic_bytes(manifest_path, old_bytes)
+        }
+        None => {
+          let mut all_unlocked = true
+          for path in locks {
+            if stat(path).kind != 0 {
+              all_unlocked = false
+              break
+            }
+          }
+          if all_unlocked {
+            let _ = fs_remove(w, manifest_path)
+          }
+        }
+      }
     }
   }
   result
@@ -145,7 +176,7 @@ fn verify_archive_tree(w : World,t : host_runtime::CancelToken,trusted_root : St
   res
 }
 
-fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : String,room : String,temp : String,archive : String,retiring : String,ready : () -> Bool,locks : Array[String]) -> Result[Unit,String] {
+fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : String,room : String,temp : String,archive : String,retiring : String,ready : () -> Bool,locks : Array[String],created_locks : Array[String],wrote_locks : Array[Bool],prev_manifest : Option[Bytes]) -> Result[Unit,String] {
   // Walk links as links, refusing special files and mount crossings. The
   // NUL-delimited manifest also catches entries added while tar was reading.
   check_mounts(w,t,ws)?
@@ -171,11 +202,31 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
     let locked = admin + "/locked"
     let code = upkeep_lock_marker(locked.as_cstr(),marker.as_cstr())
     if code < 0 { return Err("cannot protect archived worktree") }
+    if code == 1 { created_locks.push(locked) }
     if code == 1 || fs_read(w,locked).unwrap_or("") == marker { locks.push(locked) }
   }
   let encoded : Array[base_codec::Json] = []
-  for path in locks { encoded.push(base_codec::json_str(path)) }
+  let seen_locks : Map[String, Bool] = Map::new()
+  if let Some(old_bytes) = prev_manifest {
+    if let Ok(Arr(xs)) = base_codec::json_parse(old_bytes.to_string()) {
+      for item in xs {
+        if let Str(p) = item {
+          if p != "" && !seen_locks.contains(p) {
+            seen_locks.set(p, true)
+            encoded.push(base_codec::json_str(p))
+          }
+        }
+      }
+    }
+  }
+  for path in locks {
+    if !seen_locks.contains(path) {
+      seen_locks.set(path, true)
+      encoded.push(base_codec::json_str(path))
+    }
+  }
   fs_write_atomic_bytes(room + "/workspace-locks.json",base_codec::json_stringify(base_codec::json_arr(encoded)).to_bytes())?
+  wrote_locks.push(true)
   if stat(temp).kind != 0 { return Err("workspace archive staging file already exists") }
   let trusted_root = real(data).unwrap_or(data)
   if upkeep_is_macos() == 1 {

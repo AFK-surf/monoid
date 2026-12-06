@@ -1,0 +1,282 @@
+// End-to-end top-level parity tests for `station/test/cold-archive.test.ts` (:606-684) and
+// `station/test/cold-hub.test.ts` (:360-420, :788-900):
+// 1. Pre-aborted and mid-flight CancelToken cancellation of production `host_upkeep::pack_workspace`:
+//    removes `.writing`, unlocks worktrees, deletes `workspace-locks.json`, and keeps original files intact.
+// 2. Concurrent `pack_workspace` on roomA does not block `restore_workspace` on roomB.
+// 3. Production `ArchiveCadence::pack_unfinished_archived_limit`:
+//    - oversize workspace skips tar compression, keeps original files, packs history, marks cold, and does not loop;
+//    - workspace with rebuildable `app/node_modules` reclaims it, retries `pack_workspace`, and compresses cleanly;
+//    - `drop_left_packed_tmp` removes orphaned `.zst.tmp` for non-current segments of unarchived sessions only.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn cah_write_bytes(path : String, data : Bytes) -> Result[Unit, String] {
+  if !station_sys::write_file_mode(path, data, 384, false) {
+    return Err("write_file_mode failed: " + path)
+  }
+  Ok(())
+}
+
+fn cah_incompressible_bytes(len : Int) -> Bytes {
+  let out = Bytes::new(len)
+  let mut seed : Int64 = 0x12345678L
+  for i in 0..<len {
+    seed = (seed * 1664525L + 1013904223L) & 0xFFFFFFFFL
+    out[i] = ((seed >> 24) & 0xFFL).to_int().to_byte()
+  }
+  out
+}
+
+fn test_cold_archive_and_hub_e2e(w : World, base : String) -> Result[Unit, String] {
+  // === Part 1: cold-archive.test.ts:606-662 (pre-aborted + mid-flight CancelToken cancel) ===
+  let root1 = base + "/cold-archive-cancel"
+  let room1 = root1 + "/sessions/chat/c1"
+  let ws1 = room1 + "/workspace"
+  let wt_proj = ws1 + "/project"
+  let wt_admin = root1 + "/repos/r/.git/worktrees/p"
+  if !fs_mkdir_p(w, wt_proj) || !fs_mkdir_p(w, wt_admin) {
+    return Err("mkdir root1 worktree layout")
+  }
+  let real_root1 = station_sys::realpath(root1).unwrap_or(root1)
+  let real_room1 = real_root1 + "/sessions/chat/c1"
+  let real_ws1 = real_room1 + "/workspace"
+  let real_wt_dotgit = real_ws1 + "/project/.git"
+  let real_wt_admin = real_root1 + "/repos/r/.git/worktrees/p"
+  cah_write_bytes(real_wt_dotgit, ("gitdir: " + real_wt_admin + "\n").to_bytes())?
+  cah_write_bytes(real_wt_admin + "/gitdir", (real_wt_dotgit + "\n").to_bytes())?
+  cah_write_bytes(real_ws1 + "/data.bin", cah_incompressible_bytes(32 * 1024 * 1024))?
+
+  // 1a. Pre-aborted CancelToken returns immediately with no side effects.
+  let pre_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(pre_stop)
+  match host_upkeep::pack_workspace(w, pre_stop, real_root1, real_ws1, fn() -> Bool { true }) {
+    Err(_) => ()
+    Ok(_) => return Err("pre-aborted pack_workspace must fail")
+  }
+  if station_sys::lstat_raw(real_room1 + "/workspace.tar.zst").is_some() { return Err("pre-aborted created archive") }
+  if station_sys::lstat_raw(real_room1 + "/workspace.tar.zst.writing").is_some() { return Err("pre-aborted left .writing") }
+  if station_sys::lstat_raw(real_wt_admin + "/locked").is_some() { return Err("pre-aborted locked worktree") }
+  if station_sys::lstat_raw(real_room1 + "/workspace-locks.json").is_some() { return Err("pre-aborted left workspace-locks.json") }
+  if station_sys::lstat_raw(real_ws1 + "/data.bin").is_none() { return Err("pre-aborted lost data.bin") }
+
+  // 1b. Mid-flight cancel: wait until workspace.tar.zst.writing appears, then cancel.
+  let mid_stop = host_runtime::CancelToken::new()
+  let done_ch : Channel[Result[Unit, String]] = Channel::new(1)
+  let saw_ch : Channel[Bool] = Channel::new(1)
+  let writing_path = real_room1 + "/workspace.tar.zst.writing"
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let res = host_upkeep::pack_workspace(w, mid_stop, real_root1, real_ws1, fn() -> Bool { true })
+      let _ = done_ch.send(res)
+    })
+    let mut saw_writing = false
+    for _ in 0..<2000 {
+      if station_sys::lstat_raw(writing_path).is_some() {
+        saw_writing = true
+        break
+      }
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, mid_stop)
+      match opened { Ok(r) => { let _ = r.wait(w, 1); r.close(w) }; Err(_) => break }
+    }
+    let _ = saw_ch.send(saw_writing)
+    if saw_writing {
+      host_runtime::cancel(mid_stop)
+    }
+  })
+  let observed_writing = match saw_ch.recv_timeout(1000L) {
+    Ok(Some(v)) => v
+    _ => false
+  }
+  if !observed_writing {
+    return Err("never observed workspace.tar.zst.writing before pack exited")
+  }
+  let mid_res = match done_ch.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    _ => return Err("mid-flight pack_workspace did not finish")
+  }
+  if mid_res.is_ok() {
+    return Err("mid-flight cancel expected pack_workspace to abort with Err, got Ok")
+  }
+  if station_sys::lstat_raw(real_room1 + "/workspace.tar.zst").is_some() { return Err("aborted pack produced workspace.tar.zst") }
+  if station_sys::lstat_raw(writing_path).is_some() { return Err("aborted pack left .writing temp") }
+  if station_sys::lstat_raw(real_wt_admin + "/locked").is_some() { return Err("aborted pack left worktree locked") }
+  if station_sys::lstat_raw(real_room1 + "/workspace-locks.json").is_some() { return Err("aborted pack left workspace-locks.json") }
+  if station_sys::lstat_raw(real_ws1 + "/data.bin").is_none() { return Err("aborted pack lost original data.bin") }
+
+  // 1c. P1 #2 & P1 #4 regression:
+  // (a) pre-existing workspace-locks.json and prior lock preserved when pack_workspace fails before writing manifest;
+  // (b) pre-existing workspace-locks.json restored verbatim when pack_workspace writes a new manifest and then rolls back (ready() flips false).
+  let root1c = base + "/cold-archive-preserve-locks"
+  let room1c = root1c + "/sessions/chat/c1c"
+  let ws1c = room1c + "/workspace"
+  let wt_bad = ws1c + "/bad-wt"
+  let wt_bad_admin = root1c + "/repos/r/.git/worktrees/bad"
+  let wt_prev_admin = root1c + "/repos/r/.git/worktrees/prev"
+  if !fs_mkdir_p(w, wt_bad) || !fs_mkdir_p(w, wt_bad_admin) || !fs_mkdir_p(w, wt_prev_admin) {
+    return Err("mkdir root1c")
+  }
+  let real_root1c = station_sys::realpath(root1c).unwrap_or(root1c)
+  let real_room1c = real_root1c + "/sessions/chat/c1c"
+  let real_ws1c = real_room1c + "/workspace"
+  let real_prev_locked = real_root1c + "/repos/r/.git/worktrees/prev/locked"
+  let prev_marker = "still.fail archived workspace: " + real_room1c + "\n"
+  cah_write_bytes(real_prev_locked, prev_marker.to_bytes())?
+  let prev_manifest = "[\"" + real_prev_locked + "\"]"
+  cah_write_bytes(real_room1c + "/workspace-locks.json", prev_manifest.to_bytes())?
+  // (a) Mismatched worktree backlink -> fails before writing new manifest.
+  cah_write_bytes(real_ws1c + "/bad-wt/.git", ("gitdir: " + real_root1c + "/repos/r/.git/worktrees/bad\n").to_bytes())?
+  cah_write_bytes(real_root1c + "/repos/r/.git/worktrees/bad/gitdir", (real_root1c + "/elsewhere/.git\n").to_bytes())?
+  let p1c_stop = host_runtime::CancelToken::new()
+  match host_upkeep::pack_workspace(w, p1c_stop, real_root1c, real_ws1c, fn() -> Bool { true }) {
+    Err(_) => ()
+    Ok(_) => return Err("mismatched worktree backlink must fail pack_workspace")
+  }
+  if fs_read(w, real_room1c + "/workspace-locks.json").unwrap_or("") != prev_manifest {
+    return Err("pre-existing workspace-locks.json was deleted or corrupted on pre-manifest failure")
+  }
+  if fs_read(w, real_prev_locked).unwrap_or("") != prev_marker {
+    return Err("pre-existing worktree lock was deleted on pre-manifest failure")
+  }
+  // (b) Fix backlink so pack_workspace writes a merged workspace-locks.json, then fail post-tar via ready() returning false once .writing exists.
+  cah_write_bytes(real_root1c + "/repos/r/.git/worktrees/bad/gitdir", (real_ws1c + "/bad-wt/.git\n").to_bytes())?
+  let writing1c = real_room1c + "/workspace.tar.zst.writing"
+  match host_upkeep::pack_workspace(w, p1c_stop, real_root1c, real_ws1c, fn() -> Bool { station_sys::lstat_raw(writing1c).is_none() }) {
+    Err(_) => ()
+    Ok(_) => return Err("post-manifest ready=false must fail pack_workspace")
+  }
+  if fs_read(w, real_room1c + "/workspace-locks.json").unwrap_or("") != prev_manifest {
+    return Err("pre-existing workspace-locks.json was not restored verbatim on post-manifest rollback")
+  }
+  if fs_read(w, real_prev_locked).unwrap_or("") != prev_marker {
+    return Err("pre-existing worktree lock was lost on post-manifest rollback")
+  }
+  if station_sys::lstat_raw(real_root1c + "/repos/r/.git/worktrees/bad/locked").is_some() {
+    return Err("newly created worktree lock was not rolled back on post-manifest failure")
+  }
+
+  // === Part 2: cold-archive.test.ts:664-684 (concurrent pack on roomA vs restore on roomB) ===
+  let root2 = base + "/cold-archive-concurrent"
+  let room_a = root2 + "/sessions/chat/ra"
+  let room_b = root2 + "/sessions/chat/rb"
+  let ws_a = room_a + "/workspace"
+  let ws_b = room_b + "/workspace"
+  if !fs_mkdir_p(w, ws_a) || !fs_mkdir_p(w, ws_b + "/uploads") { return Err("mkdir root2") }
+  let real_root2 = station_sys::realpath(root2).unwrap_or(root2)
+  let real_room_a = real_root2 + "/sessions/chat/ra"
+  let real_room_b = real_root2 + "/sessions/chat/rb"
+  let real_ws_a = real_room_a + "/workspace"
+  let real_ws_b = real_room_b + "/workspace"
+  cah_write_bytes(real_ws_b + "/uploads/note.txt", "from-b".to_bytes())?
+  let ok_stop = host_runtime::CancelToken::new()
+  host_upkeep::pack_workspace(w, ok_stop, real_root2, real_ws_b, fn() -> Bool { true })?
+  if station_sys::lstat_raw(real_room_b + "/workspace.tar.zst").is_none() { return Err("roomB archive missing") }
+  cah_write_bytes(real_ws_a + "/blob.bin", cah_incompressible_bytes(4 * 1024 * 1024))?
+  let pack_a_ch : Channel[Result[Unit, String]] = Channel::new(1)
+  let restore_b_ch : Channel[Result[Unit, String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = pack_a_ch.send(host_upkeep::pack_workspace(w, ok_stop, real_root2, real_ws_a, fn() -> Bool { true }))
+    })
+    spawn(s, fn() -> Unit {
+      let _ = restore_b_ch.send(host_upkeep::restore_workspace(w, ok_stop, real_root2, real_room_b, [real_room_b]))
+    })
+  })
+  match restore_b_ch.recv_timeout(5000L) {
+    Ok(Some(Ok(_))) => ()
+    Ok(Some(Err(e))) => return Err("concurrent restore roomB failed: " + e)
+    _ => return Err("concurrent restore roomB timed out")
+  }
+  match pack_a_ch.recv_timeout(10000L) {
+    Ok(Some(Ok(_))) => ()
+    Ok(Some(Err(e))) => return Err("concurrent pack roomA failed: " + e)
+    _ => return Err("concurrent pack roomA timed out")
+  }
+  if fs_read(w, real_ws_b + "/uploads/note.txt").unwrap_or("") != "from-b" {
+    return Err("concurrent roomB restored file mismatch")
+  }
+  if station_sys::lstat_raw(real_room_a + "/workspace.tar.zst").is_none() {
+    return Err("concurrent roomA archive missing")
+  }
+
+  // === Part 3: cold-hub.test.ts:360-411 (oversize skip + rebuildable reclaim + drop_left_packed_tmp) ===
+  let root3 = base + "/cold-hub-budget"
+  let room_over = root3 + "/sessions/chat/over"
+  let ws_over = room_over + "/workspace"
+  let room_reb = root3 + "/sessions/chat/reb"
+  let ws_reb = room_reb + "/workspace"
+  if !fs_mkdir_p(w, ws_over + "/uploads") || !fs_mkdir_p(w, ws_reb + "/app/node_modules/pkg") {
+    return Err("mkdir root3")
+  }
+  let real_root3 = station_sys::realpath(root3).unwrap_or(root3)
+  let real_room_over = real_root3 + "/sessions/chat/over"
+  let real_ws_over = real_room_over + "/workspace"
+  let real_room_reb = real_root3 + "/sessions/chat/reb"
+  let real_ws_reb = real_room_reb + "/workspace"
+  cah_write_bytes(real_ws_over + "/uploads/shot.png", "pic".to_bytes())?
+  cah_write_bytes(real_ws_over + "/huge.bin", Bytes::new(64 * 1024))?
+  cah_write_bytes(real_ws_reb + "/app/node_modules/pkg/big.js", Bytes::new(128 * 1024))?
+  cah_write_bytes(real_ws_reb + "/small.txt", "tiny".to_bytes())?
+
+  let st = match station_store::Store::open(real_root3 + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => return Err("open store root3: " + e.message)
+  }
+  let db = st.db
+  let ins = "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,archived_at,archived_by) VALUES(?1,'ember',?1,'claude','cc','m',?2,?1,0,100,100,?3,'manual')"
+  match db.run(ins, [base_codec::json_str("chat:over"), base_codec::json_str(real_ws_over), base_codec::json_int64(200L)]) {
+    Ok(_) => ()
+    Err(e) => { st.close(); return Err("insert over: " + e.message) }
+  }
+  match db.run(ins, [base_codec::json_str("chat:reb"), base_codec::json_str(real_ws_reb), base_codec::json_int64(201L)]) {
+    Ok(_) => ()
+    Err(e) => { st.close(); return Err("insert reb: " + e.message) }
+  }
+  let packed_history : Array[String] = []
+  let maint = host_upkeep::SessionMaintenance::{
+    with_idle: fn(_k : String, _at : Int64, action : () -> Result[Unit, String]) -> Result[Bool, String] { action()?; Ok(true) },
+    with_archived: fn(_k : String, _at : Int64, action : () -> Result[Unit, String]) -> Result[Bool, String] { action()?; Ok(true) },
+    pack_history: fn(k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { packed_history.push(k); Ok(()) },
+  }
+  let cad = host_upkeep::ArchiveCadence::new(0L)
+  let n1 = cad.pack_unfinished_archived_limit(w, ok_stop, db, real_root3, 0L, 16, maint, max_bytes=32768L)?
+  if n1 != 2 { st.close(); return Err("expected 2 packed archived sessions, got " + n1.to_string()) }
+  // Oversize workspace skipped tar compression, kept huge.bin, packed history, and wrote cold marker.
+  if station_sys::lstat_raw(real_room_over + "/workspace.tar.zst").is_some() { st.close(); return Err("oversize workspace must not be tarred") }
+  if station_sys::lstat_raw(real_ws_over + "/huge.bin").is_none() { st.close(); return Err("oversize workspace lost huge.bin") }
+  if station_sys::lstat_raw(real_room_over + "/cold").is_none() { st.close(); return Err("oversize workspace missing cold marker") }
+  if !packed_history.contains("chat:over") { st.close(); return Err("oversize workspace did not pack history") }
+  // Rebuildable workspace reclaimed app/node_modules, retried, and produced workspace.tar.zst + cold marker.
+  if station_sys::lstat_raw(real_ws_reb + "/app/node_modules").is_some() { st.close(); return Err("rebuildable app/node_modules was not reclaimed") }
+  if station_sys::lstat_raw(real_room_reb + "/workspace.tar.zst").is_none() { st.close(); return Err("reclaimed workspace was not tarred") }
+  if station_sys::lstat_raw(real_room_reb + "/cold").is_none() { st.close(); return Err("reclaimed workspace missing cold marker") }
+  if !packed_history.contains("chat:reb") { st.close(); return Err("reclaimed workspace did not pack history") }
+  // Second pass finds 0 unfinished archived sessions (does not loop on oversize).
+  let n2 = cad.pack_unfinished_archived_limit(w, ok_stop, db, real_root3, 0L, 16, maint, max_bytes=32768L)?
+  if n2 != 0 { st.close(); return Err("second pass should pack 0, got " + n2.to_string()) }
+
+  // Part 3b: drop_left_packed_tmp cleans superseded non-current segment tmp files on unarchived sessions only.
+  let ins_live = "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,runtime_session_id) VALUES('chat:live','ember','chat:live','claude','cc','m',?1,'chat:live',0,100,100,'cur-seg')"
+  match db.run(ins_live, [base_codec::json_str(real_root3 + "/sessions/chat/live/workspace")]) {
+    Ok(_) => ()
+    Err(e) => { st.close(); return Err("insert live: " + e.message) }
+  }
+  match db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:live','old-seg','cc',10,'claude'),('chat:live','cur-seg','cc',20,'claude')", []) {
+    Ok(_) => ()
+    Err(e) => { st.close(); return Err("insert runtime_sessions: " + e.message) }
+  }
+  let hist_dir = real_root3 + "/sessions/chat:live/history"
+  if !fs_mkdir_p(w, hist_dir) { st.close(); return Err("mkdir hist_dir") }
+  cah_write_bytes(hist_dir + "/old-seg.zst.tmp", "tmp".to_bytes())?
+  cah_write_bytes(hist_dir + "/cur-seg.zst.tmp", "keep".to_bytes())?
+  let dropped = cad.drop_left_packed_tmp(ok_stop, db, real_root3)?
+  if dropped != 1 { st.close(); return Err("expected 1 dropped tmp, got " + dropped.to_string()) }
+  if station_sys::lstat_raw(hist_dir + "/old-seg.zst.tmp").is_some() { st.close(); return Err("old-seg.zst.tmp was not removed") }
+  if station_sys::lstat_raw(hist_dir + "/cur-seg.zst.tmp").is_none() { st.close(); return Err("cur-seg.zst.tmp must be preserved") }
+  st.close()
+  Ok(())
+}

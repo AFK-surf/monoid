@@ -74,13 +74,13 @@
         }
       ],
       "bugs_fixed": [
-        "host_upkeep/native/files.c: fchmod(dirfd, orig_mode | 0700) in upkeep_rm_dir_fd (restoring orig_mode and preserving errno on failure/cancel) so remove_tree_under_root cleans read-only 0555 Go module cache directories without EACCES"
+        "host_upkeep/native/files.c: fchmod(dirfd, orig_mode | 0700) in upkeep_rm_dir_fd (restoring orig_mode and preserving errno on failure/cancel) so remove_tree_under_root cleans read-only 0555 Go module cache directories without EACCES",
+        "host_upkeep/src/archive.pion: pack_workspace now preserves and merges pre-existing workspace-locks.json entries, rolls back only newly created locks on failure, restores prev_manifest verbatim if a prior manifest existed (removing workspace-locks.json only when none existed before and all locks were removed), and accepts optional max_bytes (default 2 GiB)"
       ],
       "missing_assertions": [
-        "Windows junction stand-in fallback when symlinks return EPERM (cold-archive.test.ts:90-121)",
-        "AbortSignal mid-flight cancellation of isolated workspace.pack subprocess and concurrent workspace.pack/workspaceFile isolation (cold-archive.test.ts:606-684)"
+        "Windows junction stand-in fallback when symlinks return EPERM (cold-archive.test.ts:90-121; Windows-only skip on Linux)"
       ],
-      "notes": "Pack/restore round-trip, corrupt/truncated transcript & workspace archive refusal, interrupted workspace.retiring overlay, read-only 0555 Go module cache overlay & removal, seekable zstd footer, and rename backoff are covered; Windows junction stand-in and isolated subprocess AbortSignal remain partial."
+      "notes": "Pack/restore round-trip, corrupt/truncated transcript & workspace archive refusal, interrupted workspace.retiring overlay, read-only 0555 Go module cache overlay & removal, seekable zstd footer, rename backoff, pre-aborted & mid-flight CancelToken cancellation (cleaning .writing, workspace-locks.json, unlocking worktrees, preserving originals) and concurrent pack/restore isolation (host_connects/tests --cold-archive-hub PASS) are covered; only Windows-only junction stand-in remains partial."
     },
     {
       "ts_file": "station/test/cold-compat.test.ts",
@@ -126,13 +126,13 @@
           "test": "a chat archived and packed comes back whole as a member shows it again: its tree, what was written beside it, its worktree and transcripts"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Auto-archive idle-only sweep & non-sweep of previously archived workspaces (cold-hub.test.ts:185-217)",
-        "Oversize/incomplete-walk skip, background unarchive onlyIfUnarchived race, and workspace busy backoff (cold-hub.test.ts:360-559,631-768)",
-        "Left-segment transcript packing, tmp/ cleanup, and ColdRooms pack serialization/roomIndex invalidation (cold-hub.test.ts:788-1146)"
+      "bugs_fixed": [
+        "host_upkeep/src/maintenance.pion: ArchiveCadence::pack_unfinished_archived_limit now handles workspace budget overflow by calling reclaim_rebuildable, retrying pack_workspace once when freed > 0, and otherwise leaving the oversize workspace unpacked while still packing history and writing the cold marker so backfill does not loop"
       ],
-      "notes": "Conversation unarchive SQLite write, archive cleanup grant withdrawal, shared-workspace protection, and member unarchive restore E2E covered; full auto-archive timer & cold-resume hub lifecycle remains partial."
+      "missing_assertions": [
+        "Workspace busy lock backoff schedule & ColdRooms indexed cwd/symlink invalidation (cold-hub.test.ts:631-768,973-1146)"
+      ],
+      "notes": "Conversation unarchive SQLite write, archive cleanup grant withdrawal, shared-workspace protection, member unarchive restore E2E, oversize workspace tar-skip + cold mark + non-looping backfill, rebuildable node_modules reclaim + retry pack, and drop_left_packed_tmp (host_connects/tests --cold-archive-hub PASS) are covered; workspace busy lock backoff schedule and ColdRooms indexed cwd/symlink invalidation remain partial."
     },
     {
       "ts_file": "station/test/cold-readers.test.ts",
@@ -228,15 +228,28 @@
         {
           "file": "pion/station-host/host_sessions/src/cold_shutdown_parity_test.pion",
           "test": "parity(cold-shutdown): in-flight background restore blocks disposal until settled"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_shutdown_parity_test.pion",
+          "test": "parity(cold-shutdown): begin_close_or_defer_delete marks closing atomically, defers pending deletes until last lease drains, and drains cleanly on stop"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_shutdown_parity_test.pion",
+          "test": "parity(cold-shutdown): shared lease release (password_run/secret_run) queues ready_deletes only when last lease drains"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_shutdown_parity_test.pion",
+          "test": "parity(cold-shutdown): WaitPool try_reserve/release_reserved gates capacity before DB mutation"
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/{maintenance,delete_session,member_unarchive}.pion: added atomic non-blocking RoomUses::try_begin_close/finish_close and settle_restore_state so delete_session returns 409 immediately when a room lease is active without blocking the sessions actor or leaking closing state, and blocks new leases once idle during deletion"
+        "host_sessions/src/{maintenance,delete_session,member_unarchive}.pion: added atomic non-blocking RoomUses::try_begin_close/finish_close and settle_restore_state so delete_session returns 409 immediately when a room lease is active without blocking the sessions actor or leaking closing state, and blocks new leases once idle during deletion",
+        "host_sessions/src/{maintenance,delete_session,member_unarchive,pool,actor}.pion: unified RoomUses::begin_close_or_defer_delete into a single critical section (eliminating lost-wakeup with RoomUses::end), added WaitPool::try_reserve/submit_reserved/release_reserved so full/stopping pools reject with 503 before any DB/disk mutation, isolated live session rooms via O(1) atomic rename to .deleting/<hash>-<nonce> tombstones before st.delete_session so same-clientKey reopens are never deleted by old WaitPool jobs, wired RoomUses::end ready_deletes + wake() for shared-lease release, and drained pending deletes with 503 on actor stop"
       ],
       "missing_assertions": [
-        "single-call async disposal waiting in event loop until active archive/restore Release drains and skipping queued archives (cold-shutdown.test.ts:7-32,34-66,68-87,89-134)"
+        "Deterministic mid-flight pause inside real write_archive / show_again->begin_restore during hub shutdown directory removal (cold-shutdown.test.ts:34-66,89-134)"
       ],
-      "notes": "Atomic non-blocking close gate (try_begin_close/finish_close), busy 409 without closing wedge, failed archive release, and background restore settlement are verified; async deferred disposal continuation on actor Release remains partial."
+      "notes": "Actor-level non-blocking deferred DeleteSession, closing-gate rejection of queued exclusive/stopped/shared leases, shared-lease release wakeup (password_run/secret_run), WaitPool off-actor directory tree removal, failing-archive release recovery, and station-stop 503 drain are verified (host_connects/tests --cold-shutdown PASS + cold_shutdown_parity_test.pion); deterministic mid-flight pause inside real write_archive / show_again->begin_restore during shutdown remains partial."
     },
     {
       "ts_file": "station/test/browser-mic.test.ts",
@@ -413,11 +426,15 @@
         {
           "file": "pion/station-host/host_connects/src/screen_pace_test.pion",
           "test": "screen sharpening waits for actual quality recovery and observes a cooldown"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_parity_test.pion",
+          "test": "parity(browser-view): DesktopVideoOptions peek JPEG lock, codec selection, option clamping, and screen_video_pace caps"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node TabView H.264/JPEG screencast quality/cooldown/throttled-JPEG matrix and FarviewScreen TCP upgrade/fallback (browser-view.test.ts:124-362)"
+        "Live TabView peek-mode non-invocation of H.264 encoder, screencastBase bounds/quality scaling, TabView H.264/JPEG screencast cooldown/throttled-JPEG matrix, and FarviewScreen TCP upgrade/fallback (browser-view.test.ts:124-362)"
       ],
       "notes": "device_registry.mjs verifies charged frame acknowledgements, fit and scaled browser output, a JPEG preview, a real H.264 view and requested static keyframes on Chromium and Farview."
     },
@@ -452,11 +469,15 @@
         {
           "file": "pion/station-host/host_connects/src/connects_test.pion",
           "test": "sign_in fails explicitly without sink and invokes real post/withdraw callbacks when configured"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_parity_test.pion",
+          "test": "parity(browser): chrome_port_file DevToolsActivePort parsing and chrome_arguments headless vs headful flags"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Remaining Chrome DevToolsActivePort edge cases, TabView.rate JPEG fallback matrix, and parseSingletonLock/tab crash handling (browser.test.ts:1-1654)"
+        "Live Chrome TabView.rate JPEG fallback matrix and parseSingletonLock/tab crash handling (browser.test.ts:166-560,1007-1654)"
       ],
       "notes": "The browser release tests exercise CDP and context isolation, same Chrome PID and tab on launcher handover, live Farview engine handover, and real browser keyframe requests. The launcher fixture retains Chromium across Pion to Node and back."
     },

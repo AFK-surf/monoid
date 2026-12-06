@@ -179,6 +179,7 @@ enum Job {
   TellFixed(host_runtime::CancelToken,String,Option[host_runtime::Mailbox[Request]])
   Tier(TierJob)
   JobUpkeepAsked(JobUpkeepJob)
+  DeleteSessionFiles(DeleteSessionFilesJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -442,6 +443,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           }
           Some(Tier(job)) => job.run(w)
           Some(JobUpkeepAsked(job)) => job.run()
+          Some(DeleteSessionFiles(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -449,13 +451,35 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
   }
 }
 
-// Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping.
-fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
+// Atomically reserves one WaitPool slot before performing irreversible state mutations.
+fn WaitPool::try_reserve(self : WaitPool) -> Bool {
   if self.stopped.load() != 0 { return false }
-  if self.held.fetch_add(1) >= self.most { let _ = self.held.fetch_add(-1); return false }
+  if self.held.fetch_add(1) >= self.most {
+    let _ = self.held.fetch_add(-1)
+    return false
+  }
+  true
+}
+
+fn WaitPool::release_reserved(self : WaitPool) -> Unit {
+  let _ = self.held.fetch_add(-1)
+}
+
+// Submits a job using a slot already reserved by `try_reserve`.
+fn WaitPool::submit_reserved(self : WaitPool, job : Job) -> Bool {
+  if self.stopped.load() != 0 {
+    let _ = self.held.fetch_add(-1)
+    return false
+  }
   if self.queue.send(move job) { return true }
   let _ = self.held.fetch_add(-1)
   false
+}
+
+// Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping.
+fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
+  if !self.try_reserve() { return false }
+  self.submit_reserved(move job)
 }
 
 fn WaitPool::stop(self : WaitPool) -> Unit {
@@ -543,6 +567,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     // (refused: its session goes on `medium`, let go as the station stops)
     Tier(j) => { let _ = j.box.send(Request::TierDecided(TierDecided::{ key: j.key, kind: j.kind, tier: "medium", decided: false, why: "station stopping", targets: j.targets, hidden: false, held: j.held, thread: j.thread, due_mono_ms: j.due_mono_ms })) }
     JobUpkeepAsked(j) => j.refuse()
+    DeleteSessionFiles(j) => j.refuse()
   }
 }
 

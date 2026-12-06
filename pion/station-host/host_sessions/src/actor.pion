@@ -547,6 +547,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
           }
           Some(Sys(_, _)) => {
+            drain_ready_pending_deletes(w, db, jobs, owner, waits, connects, passwords, copies)
             match take_actor_request(owner, box, data, fn() -> Unit { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }) {
               Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
               Some(Hold(key,ch)) => {
@@ -600,8 +601,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = done.send(r)
               }
               Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
-              Some(Release(key)) => handle_release(w,s,engine,db,owner,key,serving)
-              Some(ReleaseStopped(key)) => handle_release_stopped(w,s,engine,db,owner,key,serving)
+              Some(Release(key)) => handle_release(w,s,engine,db,jobs,owner,waits,key,serving,connects,passwords,copies)
+              Some(ReleaseStopped(key)) => handle_release_stopped(w,s,engine,db,jobs,owner,waits,key,serving,connects,passwords,copies)
               Some(Serving) => {
                 serving = true
                 set_legacy_edits_handover_ready(true)
@@ -826,7 +827,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   DeletePreset(pid) => admin_presets(w,data,remoting.events,"DELETE","/presets/" + pid,"")
                   GetUsage => admin_get_usage(w,db,data)
                   GetSessionDetail(skey) => admin_get_session_detail(w,db,data,skey)
-                  DeleteSession(key) => delete_local_session(w,db,jobs,owner,key,connects,passwords,copies)
+                  DeleteSession(key) => match delete_local_session_or_defer(w,db,jobs,owner,waits,key,connects,passwords,copies,done) { Some(r) => r; None => continue }
                   JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
                   SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
@@ -1069,6 +1070,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
       box.stop()
       while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
+      drain_pending_deletes_stopping(owner)
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
       for key in owner.active.keys() { match owner.active.get(key) { Some(run) if left_turns.get(key) != Some(run.turn) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }; _ => () } }
     })

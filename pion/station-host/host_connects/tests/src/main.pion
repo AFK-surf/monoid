@@ -731,6 +731,18 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--cold-shutdown" {
+    match test_cold_shutdown_actor_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: cold_shutdown_actor_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--cold-archive-hub" {
+    match test_cold_archive_and_hub_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: cold_archive_and_hub_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 && args[1] == "--win-cancel" {
     match test_win_frames_cancel_blocked_write(w) {
       Ok(_) => { io_println(w, "PASS: win_frames_cancel_blocked_write"); return 0 }
@@ -834,6 +846,14 @@ pub fn main(w : World) -> Int {
   }
   match test_jobs_actor_e2e(w, base) {
     Ok(_) => io_println(w, "PASS: jobs_actor_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_cold_shutdown_actor_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: cold_shutdown_actor_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_cold_archive_and_hub_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: cold_archive_and_hub_e2e")
     Err(e) => return fail(w, e)
   }
   0

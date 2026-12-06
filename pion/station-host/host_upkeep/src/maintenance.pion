@@ -72,7 +72,7 @@ pub fn ArchiveCadence::pack_unfinished_archived(self : ArchiveCadence,w : World,
   self.pack_unfinished_archived_limit(w,t,db,data,low,16,owner)
 }
 
-pub fn ArchiveCadence::pack_unfinished_archived_limit(self : ArchiveCadence,w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : String,low : Int64,limit : Int,owner : SessionMaintenance) -> Result[Int,String] {
+pub fn ArchiveCadence::pack_unfinished_archived_limit(self : ArchiveCadence,w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : String,low : Int64,limit : Int,owner : SessionMaintenance,max_bytes : Int64 = 2147483648L) -> Result[Int,String] {
   let max_attempts = if limit <= 0 { 16 } else { limit }
   let floor = if self.after_at >= low { self.after_at } else { low }
   let rows = match db.all("SELECT key, workspace, archived_at FROM sessions WHERE archived_at IS NOT NULL AND archived_at>? AND (archived_at,key)>(?,?) ORDER BY archived_at,key LIMIT 256",[base_codec::json_int64(low),base_codec::json_int64(floor),base_codec::json_str(if floor == self.after_at { self.after_key } else { "" })]) {
@@ -96,7 +96,22 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(self : ArchiveCadence,w : 
       // (Windows: the workspace left unpacked and the chat still made cold, as Node marks one it cannot pack, so its
       // transcripts are packed and it is not tried again each round: pack_workspace)
       if stat(room + "/workspace.tar.zst").kind == 0 {
-        if station_sys::os_name() != "win32" { pack_workspace(w,t,data,ws,fn() -> Bool { !host_runtime::cancelled(t) })? }
+        if station_sys::os_name() != "win32" {
+          match pack_workspace(w,t,data,ws,fn() -> Bool { !host_runtime::cancelled(t) },max_bytes=max_bytes) {
+            Ok(_) => ()
+            Err(e) if e == "workspace exceeds the archive budget" => {
+              let freed = reclaim_rebuildable(w, t, data, ws).unwrap_or(0)
+              if freed > 0 {
+                match pack_workspace(w,t,data,ws,fn() -> Bool { !host_runtime::cancelled(t) },max_bytes=max_bytes) {
+                  Ok(_) => ()
+                  Err(e2) if e2 == "workspace exceeds the archive budget" => ()
+                  Err(e2) => return Err(e2)
+                }
+              }
+            }
+            Err(e) => return Err(e)
+          }
+        }
       } else if stat(room + "/workspace.tar.zst").kind != 2 || stat(room + "/workspace.retiring").kind != 0 || fs_list_dir(w,ws).length() > 0 {
         return Err("workspace has an unfinished retirement")
       }

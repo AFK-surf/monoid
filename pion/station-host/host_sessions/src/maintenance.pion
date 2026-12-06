@@ -1,4 +1,7 @@
 import "host_runtime"
+import "host_http"
+import "host_connects"
+import "host_passwords"
 import "host_upkeep"
 import "sql_db"
 import "base_codec"
@@ -10,16 +13,19 @@ import "station_sys"
 // - `restoring`: subset of `-1` holds owned by background unarchive restore (still blocks turns/pack/delete via `held`,
 //   but allows manual archive `archive_chat_at` to write `archived_at` immediately as Node `lifecycle.ts` `archiveBy` does).
 // - `stopped`: true = chat arrived stopped waiting for its account (cleared ONLY by ReleaseStopped).
+// - `closing`: true = session disposal/delete requested; refuses new leases and defers completion until active leases release.
 // A chat is held (never scheduled by deliver_pending / waiting timers) while EITHER lock is active.
 struct RoomUses {
   counts : Mutex[Map[String,Int]]
   stopped : Mutex[Map[String,Bool]]
   restoring : Mutex[Map[String,Bool]]
   closing : Mutex[Map[String,Bool]]
+  pending_deletes : Mutex[Map[String,Array[host_http::Pending]]]
+  ready_deletes : Mutex[Array[String]]
 }
 
 fn RoomUses::new() -> RoomUses {
-  RoomUses::{counts:Mutex::new(Map::new()),stopped:Mutex::new(Map::new()),restoring:Mutex::new(Map::new()),closing:Mutex::new(Map::new())}
+  RoomUses::{counts:Mutex::new(Map::new()),stopped:Mutex::new(Map::new()),restoring:Mutex::new(Map::new()),closing:Mutex::new(Map::new()),pending_deletes:Mutex::new(Map::new()),ready_deletes:Mutex::new([])}
 }
 
 fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
@@ -81,6 +87,86 @@ fn RoomUses::finish_close(self : RoomUses,key : String) -> Unit {
   self.closing.unlock()
 }
 
+/// Atomically marks `key` closing (rejecting all subsequent leases) and EITHER returns `true`
+/// if no lease (`counts` or `stopped`) is currently active, OR enqueues `done` into
+/// `pending_deletes` inside the SAME critical section before returning `false`.
+/// Holding `counts` across both the busy check and waiter registration eliminates the lost-wakeup
+/// race with concurrent `RoomUses::end` on worker threads.
+fn RoomUses::begin_close_or_defer_delete(self : RoomUses, key : String, done : host_http::Pending) -> Bool {
+  let counts = self.counts.lock()
+  let idle = counts.get(key).unwrap_or(0) == 0
+  let closing = self.closing.lock()
+  let stopped = self.stopped.lock()
+  closing.set(key, true)
+  let ok = idle && !stopped.contains(key)
+  if !ok {
+    let pending = self.pending_deletes.lock()
+    match pending.get(key) {
+      Some(xs) => xs.push(done)
+      None => pending.set(key, [done])
+    }
+    self.pending_deletes.unlock()
+  }
+  self.stopped.unlock()
+  self.closing.unlock()
+  self.counts.unlock()
+  ok
+}
+
+fn RoomUses::is_closing(self : RoomUses, key : String) -> Bool {
+  let closing = self.closing.lock()
+  let yes = closing.contains(key)
+  self.closing.unlock()
+  yes
+}
+
+fn RoomUses::has_pending_delete(self : RoomUses, key : String) -> Bool {
+  let pending = self.pending_deletes.lock()
+  let yes = pending.contains(key)
+  self.pending_deletes.unlock()
+  yes
+}
+
+/// Atomically pops deferred delete waiters for `key` once every lease (`counts` and `stopped`) has drained.
+fn RoomUses::take_ready_deletes(self : RoomUses, key : String) -> Array[host_http::Pending] {
+  let counts = self.counts.lock()
+  let idle = counts.get(key).unwrap_or(0) == 0
+  let stopped = self.stopped.lock()
+  let can_run = idle && !stopped.contains(key)
+  let out : Array[host_http::Pending] = if can_run {
+    let pending = self.pending_deletes.lock()
+    let taken = match pending.get(key) { Some(xs) => xs; None => [] }
+    let _ = pending.remove(key)
+    self.pending_deletes.unlock()
+    taken
+  } else {
+    []
+  }
+  self.stopped.unlock()
+  self.counts.unlock()
+  out
+}
+
+fn RoomUses::drain_all_pending_deletes(self : RoomUses) -> Array[host_http::Pending] {
+  let out : Array[host_http::Pending] = []
+  let closing = self.closing.lock()
+  let pending = self.pending_deletes.lock()
+  let keys = pending.keys()
+  for k in keys {
+    let _ = closing.remove(k)
+    match pending.get(k) {
+      Some(xs) => {
+        for d in xs { out.push(d) }
+      }
+      None => ()
+    }
+    let _ = pending.remove(k)
+  }
+  self.pending_deletes.unlock()
+  self.closing.unlock()
+  out
+}
+
 fn RoomUses::start_stopped(self : RoomUses,key : String) -> Bool {
   let closing = self.closing.lock()
   let is_closing = closing.contains(key)
@@ -95,9 +181,19 @@ fn RoomUses::start_stopped(self : RoomUses,key : String) -> Bool {
   true
 }
 
+fn RoomUses::take_ready_delete_keys(self : RoomUses) -> Array[String] {
+  let ready = self.ready_deletes.lock()
+  let out : Array[String] = []
+  for k in ready { out.push(k) }
+  ready.clear()
+  self.ready_deletes.unlock()
+  out
+}
+
 fn RoomUses::end(self : RoomUses,key : String) -> Unit {
   let counts = self.counts.lock()
   let n = counts.get(key).unwrap_or(0)
+  let mut should_wake = false
   if n > 1 {
     counts.set(key,n-1)
   } else {
@@ -105,8 +201,23 @@ fn RoomUses::end(self : RoomUses,key : String) -> Unit {
     let restoring = self.restoring.lock()
     let _ = restoring.remove(key)
     self.restoring.unlock()
+    let stopped = self.stopped.lock()
+    let is_stopped = stopped.contains(key)
+    self.stopped.unlock()
+    if !is_stopped {
+      let pending = self.pending_deletes.lock()
+      let has_pending = pending.contains(key)
+      self.pending_deletes.unlock()
+      if has_pending {
+        let ready = self.ready_deletes.lock()
+        ready.push(key)
+        self.ready_deletes.unlock()
+        should_wake = true
+      }
+    }
   }
   self.counts.unlock()
+  if should_wake { wake() }
 }
 
 fn RoomUses::end_stopped(self : RoomUses,key : String) -> Unit {
@@ -238,16 +349,48 @@ fn handle_hold_stopped(db : sql_db::Db,jobs : station_jobs::JobManager,owner : T
   let _ = ch.send(held)
 }
 
-fn handle_release(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,owner : TurnOwner,key : String,serving : Bool) -> Unit {
+fn handle_release(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  waits : WaitPool,
+  key : String,
+  serving : Bool,
+  connects : Option[host_connects::ConnectsHandle],
+  passwords : Option[host_passwords::PasswordsService],
+  copies : Option[host_upkeep::CopiesHandle],
+) -> Unit {
   owner.rooms.end(key)
+  if resume_pending_deletes(w, db, jobs, owner, waits, key, connects, passwords, copies) {
+    return
+  }
   if !owner.rooms.held(key) {
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
     if serving { fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L) }
   }
 }
 
-fn handle_release_stopped(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,owner : TurnOwner,key : String,serving : Bool) -> Unit {
+fn handle_release_stopped(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  waits : WaitPool,
+  key : String,
+  serving : Bool,
+  connects : Option[host_connects::ConnectsHandle],
+  passwords : Option[host_passwords::PasswordsService],
+  copies : Option[host_upkeep::CopiesHandle],
+) -> Unit {
   owner.rooms.end_stopped(key)
+  if resume_pending_deletes(w, db, jobs, owner, waits, key, connects, passwords, copies) {
+    return
+  }
   if !owner.rooms.held(key) {
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
     if serving { fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L) }
@@ -302,8 +445,7 @@ fn with_room(data : String,box : host_runtime::Mailbox[Request],rooms : RoomUses
     }
     Err(e) => Err(e.message)
   }
-  rooms.end(key)
-  if box.send(Request::Serving) { wake() }
+  if box.send(Request::Release(key)) { wake() } else { rooms.end(key) }
   result
 }
 

@@ -377,7 +377,48 @@ pub fn pack_session_history(_w : World, data : String, key : String) -> Result[U
   res
 }
 
-fn delete_local_session(
+struct DeleteSessionFilesJob {
+  key : String
+  data : String
+  real_data : String
+  rooms : RoomUses
+  exclusive_files : Array[String]
+  exclusive_dirs : Array[String]
+  room_to_remove : Option[(String, String, Array[String])]
+  workspace_outcome : String
+  waiters : Array[host_http::Pending]
+}
+
+fn DeleteSessionFilesJob::run(self : DeleteSessionFilesJob, w : World) -> Unit {
+  let limit_file = self.data + "/workspace-limits/" + crypto::sha256_hex(self.key.to_bytes()) + ".json"
+  let _ = fs_remove(w, limit_file)
+  for f in self.exclusive_files { remove_if_inside_data(w, f, self.real_data, false) }
+  for d in self.exclusive_dirs { remove_if_inside_data(w, d, self.real_data, true) }
+  let rep = match self.room_to_remove {
+    Some((rm_root, room, room_paths)) => {
+      remove_room_worktrees(w, self.data, room_paths)
+      if host_upkeep::remove_tree_under_root(rm_root, room).is_err() {
+        reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("failed to remove session room " + room))])))
+      } else {
+        reply(200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("workspace", base_codec::json_str("deleted"))])))
+      }
+    }
+    None => reply(200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("workspace", base_codec::json_str(self.workspace_outcome))])))
+  }
+  self.rooms.finish_close(self.key)
+  for waiter in self.waiters {
+    let _ = waiter.send(rep)
+  }
+}
+
+fn DeleteSessionFilesJob::refuse(self : DeleteSessionFilesJob) -> Unit {
+  self.rooms.finish_close(self.key)
+  for waiter in self.waiters {
+    let _ = waiter.send(reply(503, "station stopping"))
+  }
+}
+
+fn delete_local_session_prepare_locked(
   w : World,
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -386,18 +427,224 @@ fn delete_local_session(
   connects : Option[host_connects::ConnectsHandle],
   passwords : Option[host_passwords::PasswordsService],
   copies : Option[host_upkeep::CopiesHandle],
-) -> host_http::Reply {
-  cancel_waiting(owner,key)
-  match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
-    (gone,Ok(outcome)) => {
-      owner.notices.clear(key)
-      end_archived_site_signins(w,db,owner,key)
-      if let Some(browser) = connects { browser.archive_browser(key) }
-      release_archived_passwords(passwords,key,clock_now_ms(w))
-      tell_removed(copies,db,key,gone)
-      reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
+  waiters : Array[host_http::Pending],
+) -> Result[DeleteSessionFilesJob, host_http::Reply] {
+  let row = match db.first("SELECT runtime, profile, workspace, cwd FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => {
+      owner.rooms.finish_close(key)
+      return Err(reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown session " + key))]))))
     }
-    (_,Err(e)) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
+    Err(e) => {
+      owner.rooms.finish_close(key)
+      return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))))
+    }
+  }
+  let gone = removed_of(db, key)
+  match owner.warm.get(key) { Some(run) => host_runtime::cancel(run.stop); None => () }
+  match owner.active.get(key) { Some(run) => host_runtime::cancel(run.stop); None => () }
+  for j in jobs.list(Some(key)) {
+    if station_jobs::job_state_is_up(j.state) {
+      let _ = jobs.stop(j.id, clock_now_ms(w), true)
+    }
+  }
+  let rt = text_column(row, "runtime")
+  let prof = text_column(row, "profile")
+  let ws = text_column(row, "workspace")
+  let cwd = text_column(row, "cwd")
+  let places : Array[String] = []
+  if ws != "" { places.push(ws) }
+  if cwd != "" && cwd != ws { places.push(cwd) }
+
+  let mut room_exclusive = exclusive_paths(db, key)
+  if room_exclusive && ws != "" {
+    let real_ws = station_sys::realpath(ws).unwrap_or(ws)
+    for j in jobs.list() {
+      if j.session == key { continue }
+      if same_room(j.cwd, real_ws) && (station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() || j.stop_deadline_at.is_some()) {
+        room_exclusive = false
+        break
+      }
+    }
+  }
+
+  let real_data = station_sys::realpath(owner.data).unwrap_or(owner.data)
+  let sources = collect_session_sources(db, key, rt, prof)
+  let exclusive_files : Array[String] = []
+  let exclusive_dirs : Array[String] = []
+  let proj_dirs = claude_project_dirs(real_data, places)
+  for src in sources {
+    let (srt, sid, _) = src
+    if transcript_used_elsewhere(db, srt, sid, key) { continue }
+    if srt == "claude" {
+      for pdir in proj_dirs {
+        let base = pdir + "/" + sid
+        exclusive_files.push(base + ".jsonl")
+        exclusive_files.push(base + ".jsonl.zst")
+        exclusive_dirs.push(base)
+      }
+    }
+  }
+
+  let (room_to_remove, workspace_outcome, renamed_pair) : (Option[(String, String, Array[String])], String, Option[(String, String)]) = if !room_exclusive {
+    (None, "shared_kept", None)
+  } else {
+    match session_room_under_data(owner.data, ws) {
+      Some(room) => {
+        let ws_dir = room + "/workspace"
+        let canonical_ok = match station_sys::realpath(ws) {
+          Some(real_ws) => real_ws == ws_dir
+          None => !fs_exists(w, ws_dir)
+        }
+        if !canonical_ok {
+          (None, "shared_kept", None)
+        } else {
+          let room_paths = [room]
+          let raw_room = del_dirname(ws)
+          if raw_room != room { room_paths.push(raw_room) }
+          let rm_root = if room.starts_with(real_data + "/") { real_data } else { owner.data }
+          if station_sys::lstat_raw(room).is_some() {
+            // O(1) atomic isolation: move the live room to a unique tombstone path BEFORE deleting
+            // the DB row so a same-clientKey reopen gets a fresh directory never touched by this job.
+            let tomb_dir = rm_root + "/sessions/.deleting"
+            if !station_sys::mkdir_p(tomb_dir) {
+              return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("cannot prepare session tombstone directory"))]))))
+            }
+            let nonce = station_sys::random_hex(6).unwrap_or("000000")
+            let tombstone = tomb_dir + "/" + crypto::sha256_hex(key.to_bytes()).slice(0, 16) + "-" + nonce
+            if !station_sys::rename(room, tombstone) {
+              return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("failed to isolate session room " + room))]))))
+            }
+            (Some((rm_root, tombstone, room_paths)), "deleted", Some((tombstone, room)))
+          } else {
+            (None, "deleted", None)
+          }
+        }
+      }
+      None => (None, "deleted", None)
+    }
+  }
+
+  let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
+  match st.delete_session(key) {
+    Ok(_) => ()
+    Err(e) => {
+      if let Some((tombstone, orig_room)) = renamed_pair {
+        let _ = station_sys::rename(tombstone, orig_room)
+      }
+      return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))))
+    }
+  }
+
+  owner.notices.clear(key)
+  end_archived_site_signins(w, db, owner, key)
+  if let Some(browser) = connects { browser.archive_browser(key) }
+  release_archived_passwords(passwords, key, clock_now_ms(w))
+  tell_removed(copies, db, key, gone)
+
+  Ok(DeleteSessionFilesJob::{
+    key: key,
+    data: owner.data,
+    real_data: real_data,
+    rooms: owner.rooms,
+    exclusive_files: exclusive_files,
+    exclusive_dirs: exclusive_dirs,
+    room_to_remove: room_to_remove,
+    workspace_outcome: workspace_outcome,
+    waiters: waiters,
+  })
+}
+
+fn dispatch_delete_local_session(
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  waits : WaitPool,
+  key : String,
+  connects : Option[host_connects::ConnectsHandle],
+  passwords : Option[host_passwords::PasswordsService],
+  copies : Option[host_upkeep::CopiesHandle],
+  waiters : Array[host_http::Pending],
+) -> Unit {
+  // Reserve a WaitPool slot BEFORE any directory rename or DB deletion so a full/stopping pool
+  // returns 503 with zero DB or filesystem side effects and retries succeed cleanly.
+  if !waits.try_reserve() {
+    owner.rooms.finish_close(key)
+    let rep = reply(503, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("the station is busy; try again shortly"))])))
+    for waiter in waiters { let _ = waiter.send(rep) }
+    return
+  }
+  match delete_local_session_prepare_locked(w, db, jobs, owner, key, connects, passwords, copies, waiters) {
+    Err(rep) => {
+      waits.release_reserved()
+      owner.rooms.finish_close(key)
+      for waiter in waiters { let _ = waiter.send(rep) }
+    }
+    Ok(job) => {
+      if !waits.submit_reserved(Job::DeleteSessionFiles(job)) {
+        job.refuse()
+      }
+    }
+  }
+}
+
+fn delete_local_session_or_defer(
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  waits : WaitPool,
+  key : String,
+  connects : Option[host_connects::ConnectsHandle],
+  passwords : Option[host_passwords::PasswordsService],
+  copies : Option[host_upkeep::CopiesHandle],
+  done : host_http::Pending,
+) -> Option[host_http::Reply] {
+  cancel_waiting(owner,key)
+  if owner.rooms.begin_close_or_defer_delete(key, done) {
+    dispatch_delete_local_session(w,db,jobs,owner,waits,key,connects,passwords,copies,[done])
+  }
+  None
+}
+
+fn resume_pending_deletes(
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  waits : WaitPool,
+  key : String,
+  connects : Option[host_connects::ConnectsHandle],
+  passwords : Option[host_passwords::PasswordsService],
+  copies : Option[host_upkeep::CopiesHandle],
+) -> Bool {
+  let waiters = owner.rooms.take_ready_deletes(key)
+  if waiters.length() > 0 {
+    dispatch_delete_local_session(w,db,jobs,owner,waits,key,connects,passwords,copies,waiters)
+    return true
+  }
+  owner.rooms.has_pending_delete(key)
+}
+
+fn drain_ready_pending_deletes(
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  waits : WaitPool,
+  connects : Option[host_connects::ConnectsHandle],
+  passwords : Option[host_passwords::PasswordsService],
+  copies : Option[host_upkeep::CopiesHandle],
+) -> Unit {
+  for key in owner.rooms.take_ready_delete_keys() {
+    let _ = resume_pending_deletes(w, db, jobs, owner, waits, key, connects, passwords, copies)
+  }
+}
+
+fn drain_pending_deletes_stopping(owner : TurnOwner) -> Unit {
+  for waiter in owner.rooms.drain_all_pending_deletes() {
+    let _ = waiter.send(reply(503, "station stopping"))
   }
 }
 

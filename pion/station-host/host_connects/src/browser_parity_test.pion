@@ -148,3 +148,69 @@ test "browser.test.ts: ScreenInput coordinate clamping and wheel bounds" {
   debug_assert(port_input_flags(4) == 1048576, "meta flag")
   debug_assert(port_input_flags(8) == 131072, "shift flag")
 }
+
+test "parity(browser): chrome_port_file DevToolsActivePort parsing and chrome_arguments headless vs headful flags" {
+  // Valid DevToolsActivePort with LF and CRLF
+  debug_assert(chrome_port_file("9222\n/devtools/browser/0123abcd-ef45-6789\n") == Some((9222, "/devtools/browser/0123abcd-ef45-6789")), "valid LF port file")
+  debug_assert(chrome_port_file("65535\r\n/devtools/browser/abcdef01\r\n") == Some((65535, "/devtools/browser/abcdef01")), "valid CRLF max port")
+  // Invalid ports and paths rejected
+  debug_assert(chrome_port_file("0\n/devtools/browser/abcdef01\n").is_none(), "port 0 rejected")
+  debug_assert(chrome_port_file("65536\n/devtools/browser/abcdef01\n").is_none(), "port > 65535 rejected")
+  debug_assert(chrome_port_file("abc\n/devtools/browser/abcdef01\n").is_none(), "non-numeric port rejected")
+  debug_assert(chrome_port_file("9222\n").is_none(), "missing path line rejected")
+  debug_assert(chrome_port_file("9222\n/devtools/page/abcdef01\n").is_none(), "non-browser path prefix rejected")
+  debug_assert(chrome_port_file("9222\n/devtools/browser/\n").is_none(), "empty browser id rejected")
+  debug_assert(chrome_port_file("9222\n/devtools/browser/ABCDEF01\n").is_none(), "uppercase non-hex id rejected")
+  debug_assert(chrome_port_file("9222\n/devtools/browser/abc/../../etc\n").is_none(), "path traversal rejected")
+
+  // chrome_arguments: no automation switches, loopback-only debugging, headless only when asked
+  let headful = chrome_arguments("/tmp/prof", false)
+  debug_assert(headful.contains("--user-data-dir=/tmp/prof"), "headful carries profile")
+  debug_assert(headful.contains("--remote-debugging-address=127.0.0.1"), "headful binds loopback only")
+  debug_assert(headful.contains("--no-startup-window"), "headful uses --no-startup-window")
+  debug_assert(!headful.contains("--headless=new"), "headful omits --headless=new")
+  debug_assert(!headful.contains("--enable-automation"), "headful omits --enable-automation")
+
+  let headless = chrome_arguments("/tmp/prof", true)
+  debug_assert(headless.contains("--headless=new"), "headless sets --headless=new")
+  debug_assert(!headless.contains("--no-startup-window"), "headless omits --no-startup-window")
+  debug_assert(!headless.contains("--enable-automation"), "headless omits --enable-automation")
+}
+
+test "parity(browser-view): DesktopVideoOptions peek JPEG lock, codec selection, option clamping, and screen_video_pace caps" {
+  // Peek mode locks to JPEG and suppresses audio / chroma444 / privateClip / gamepadMouse
+  let peek_doc = match base_codec::json_parse("{\"codecs\":[\"h264\",\"jpeg\"],\"peek\":true,\"fps\":60,\"bitrate\":8000000,\"audio\":true,\"chroma444\":true,\"privateClip\":true,\"gamepadMouse\":true,\"maxWidth\":4,\"maxHeight\":99999}") {
+    Ok(v) => v
+    Err(e) => panic("parse peek_doc: " + e)
+  }
+  let peek_opts = desktop_video_options(peek_doc)
+  debug_assert(peek_opts.peek, "peek flag")
+  debug_assert(peek_opts.choose(["h264", "jpeg"]) == Ok("jpeg"), "peek mode forces JPEG over H.264")
+  debug_assert(peek_opts.width == 16 && peek_opts.height == 8192, "dimensions clamped to [16, 8192]")
+  debug_assert(peek_opts.fps == 0 && peek_opts.bitrate == 0, "peek suppresses fps/bitrate overrides")
+  debug_assert(!peek_opts.audio && !peek_opts.chroma && !peek_opts.private_clip && !peek_opts.gamepad_mouse, "peek suppresses interactive features")
+
+  // Non-peek prefers H.264 when offered, falls back to JPEG when encoder unavailable, and errors on no overlap
+  let live_doc = match base_codec::json_parse("{\"codecs\":[\"h264\",\"jpeg\"],\"fps\":60,\"bitrate\":12000000,\"audio\":\"pcm_s16le\",\"opus\":true,\"quality\":\"qhd\"}") {
+    Ok(v) => v
+    Err(e) => panic("parse live_doc: " + e)
+  }
+  let live_opts = desktop_video_options(live_doc)
+  debug_assert(live_opts.choose(["h264", "jpeg"]) == Ok("h264"), "non-peek upgrades to H.264")
+  debug_assert(live_opts.choose(["jpeg"]) == Ok("jpeg"), "falls back to JPEG when no H.264 encoder offered")
+  debug_assert(live_opts.choose(["h265"]) == Err(NO_DESKTOP_CODEC), "rejects viewer with no common codec")
+  debug_assert(live_opts.fps == 60 && live_opts.bitrate == 12000000 && live_opts.audio && live_opts.opus, "non-peek preserves valid options")
+
+  // screen_video_config omits description for JPEG and base64-encodes it for H.264
+  let jpeg_cfg = screen_video_config("jpeg", 1280, 720, Bytes::new(0))
+  debug_assert(!jpeg_cfg.contains("description"), "jpeg config omits description")
+  let avc_cfg = screen_video_config("h264", 1280, 720, "avcc".to_bytes())
+  debug_assert(avc_cfg.contains("\"codec\":\"h264\"") && avc_cfg.contains("\"description\":"), "h264 config includes base64 description")
+
+  // screen_video_pace configures JPEG 4 Mbps cap and explicit bitrate ceiling
+  let pacer = ScreenPacer::new(PACE_START_RATE, 60)
+  screen_video_pace(pacer, jpeg_cfg, live_opts)
+  debug_assert(pacer.ceiling == 4000000.0, "JPEG capped at 4 Mbps")
+  screen_video_pace(pacer, avc_cfg, live_opts)
+  debug_assert(pacer.ceiling == 12000000.0, "H.264 honors explicit bitrate ceiling")
+}

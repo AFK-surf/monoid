@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "host_upkeep"
 import "station_sys"
 
@@ -159,4 +160,65 @@ test "warm unarchive skips background restore lease while cold, transcript, copy
   debug_assert(cold_plan == [key], "cold unarchive schedules restore for key")
   db.close()
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "parity(cold-shutdown): begin_close_or_defer_delete marks closing atomically, defers pending deletes until last lease drains, and drains cleanly on stop" {
+  let rooms = RoomUses::new()
+  // Active archive holds exclusive lease; begin_close_or_defer_delete marks closing and enqueues waiter atomically.
+  debug_assert(rooms.start("s", true), "active archive acquires lease")
+  let ch1 : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(!rooms.begin_close_or_defer_delete("s", host_http::Pending::waiting(ch1)), "begin_close_or_defer_delete defers while archive active")
+  debug_assert(rooms.is_closing("s"), "closing flag set immediately")
+  debug_assert(rooms.has_pending_delete("s"), "pending delete tracked atomically")
+  // Queued archive / restore / stopped leases are rejected immediately once closing.
+  debug_assert(!rooms.start("s", true), "queued archive skipped while closing")
+  debug_assert(!rooms.start_restore("s"), "queued restore skipped while closing")
+  debug_assert(!rooms.start_stopped("s"), "stopped hold skipped while closing")
+
+  // While active archive still holds lease, take_ready_deletes returns empty.
+  debug_assert(rooms.take_ready_deletes("s").length() == 0, "cannot run delete before active archive releases")
+  // Once active archive releases lease, take_ready_deletes pops waiter.
+  rooms.end("s")
+  let ready = rooms.take_ready_deletes("s")
+  debug_assert(ready.length() == 1, "deferred delete becomes ready after Release")
+  debug_assert(!rooms.has_pending_delete("s"), "pending delete map cleared")
+  rooms.finish_close("s")
+  debug_assert(!rooms.is_closing("s"), "closing flag cleared after finish_close")
+
+  // Stop drain: pending deletes still waiting at shutdown are drained and closing is cleared.
+  debug_assert(rooms.start_restore("s2"), "active restore holds lease")
+  let ch2 : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(!rooms.begin_close_or_defer_delete("s2", host_http::Pending::waiting(ch2)), "begin_close_or_defer_delete defers while restore active")
+  let drained = rooms.drain_all_pending_deletes()
+  debug_assert(drained.length() == 1, "drain_all_pending_deletes returns pending waiter")
+  debug_assert(!rooms.is_closing("s2"), "drain_all_pending_deletes clears closing flag")
+  rooms.end("s2")
+}
+
+test "parity(cold-shutdown): shared lease release (password_run/secret_run) queues ready_deletes only when last lease drains" {
+  let rooms = RoomUses::new()
+  debug_assert(rooms.start("s-shared", false), "first shared lease")
+  debug_assert(rooms.start("s-shared", false), "second shared lease")
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(!rooms.begin_close_or_defer_delete("s-shared", host_http::Pending::waiting(ch)), "begin_close_or_defer_delete defers atomically while shared leases active")
+  debug_assert(!rooms.start("s-shared", false), "new shared lease rejected while closing")
+  rooms.end("s-shared")
+  debug_assert(rooms.take_ready_delete_keys().length() == 0, "still 1 shared lease active")
+  debug_assert(rooms.take_ready_deletes("s-shared").length() == 0, "cannot delete until last shared lease ends")
+  rooms.end("s-shared")
+  let ready_keys = rooms.take_ready_delete_keys()
+  debug_assert(ready_keys == ["s-shared"], "last shared lease release queues s-shared in ready_deletes")
+  debug_assert(rooms.take_ready_deletes("s-shared").length() == 1, "pending delete waiter popped once count hits 0")
+  rooms.finish_close("s-shared")
+}
+
+test "parity(cold-shutdown): WaitPool try_reserve/release_reserved gates capacity before DB mutation" {
+  let pool = WaitPool::new(1, 0)
+  debug_assert(!pool.try_reserve(), "capacity-0 pool refuses reserve before any DB/disk mutation")
+  let pool1 = WaitPool::new(1, 1)
+  debug_assert(pool1.try_reserve(), "capacity-1 pool reserves first slot")
+  debug_assert(!pool1.try_reserve(), "capacity-1 pool rejects second slot while full")
+  pool1.release_reserved()
+  debug_assert(pool1.try_reserve(), "released slot can be reserved again")
+  pool1.release_reserved()
 }
