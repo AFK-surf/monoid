@@ -70,9 +70,9 @@ function background(): Background {
   return backgroundFound;
 }
 
-/// Whether /usr/bin/nice is here (Platform.lowered), looked for once.
-let niceFound: boolean | null = null;
-const niceThere = (): boolean => (niceFound ??= existsSync("/usr/bin/nice")); // sync: a stat, once for the process
+/// Path to `nice` (Platform.lowered), looked for once.
+let niceFound: string | null | undefined;
+const nicePath = (): string | null => (niceFound !== undefined ? niceFound : (niceFound = ["/usr/bin/nice", "/bin/nice"].find((p) => existsSync(p)) ?? null)); // sync: a stat or two, once for the process
 
 /// `program` with `args` under the wrapper `how`.
 export function backgroundedOn(how: Background, program: string, args: string[]): [string, string[]] {
@@ -593,7 +593,10 @@ export const unix: Platform = {
   posixShell: () => "/bin/sh",
   posixShellSoon: async () => "/bin/sh",
   grouped: (program, args) => [program, args],
-  lowered: (program, args, by) => (by === 0 || !niceThere() ? [program, args] : ["/usr/bin/nice", ["-n", String(by), program, ...args]]),
+  lowered: (program, args, by) => {
+    const nice = by === 0 ? null : nicePath();
+    return nice === null ? [program, args] : [nice, ["-n", String(by), program, ...args]];
+  },
   backgrounded: (program, args) => backgroundedOn(background(), program, args),
   flushing: (dir) => (MACOS ? ["sync", []] : ["sync", ["-f", dir]]),
   makeCommand(path, script) {
