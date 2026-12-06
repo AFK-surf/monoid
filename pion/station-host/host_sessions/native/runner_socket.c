@@ -619,10 +619,48 @@ int host_unix_socket_listening(const char *path) {
     return 0;
 }
 
+int host_tcp_dial_ip_nb(const char *ip, int port) {
+    (void)ip;
+    (void)port;
+    return -1;
+}
+
+int host_tcp_so_error(int fd) {
+    (void)fd;
+    return -1;
+}
+
+int host_tcp_peer_ip(int fd, char *out, int cap) {
+    (void)fd;
+    (void)out;
+    (void)cap;
+    return -1;
+}
+
+int host_tcp_listen_v6_loopback(int *out_port) {
+    if (out_port) *out_port = 0;
+    return -1;
+}
+
+int host_self_exe_path(char *out, int cap) {
+    if (!out || cap <= 1) return -1;
+    wchar_t wbuf[4096];
+    DWORD n = GetModuleFileNameW(NULL, wbuf, (DWORD)(sizeof(wbuf) / sizeof(wbuf[0])));
+    if (n == 0 || n >= (DWORD)(sizeof(wbuf) / sizeof(wbuf[0]))) return -1;
+    int ulen = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)n, out, cap - 1, NULL, NULL);
+    if (ulen <= 0 || ulen >= cap) return -1;
+    out[ulen] = '\0';
+    return ulen;
+}
+
 #else
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -634,6 +672,7 @@ int host_unix_socket_listening(const char *path) {
 #include <sys/un.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <sys/event.h>
 #else
@@ -1039,6 +1078,127 @@ int host_unix_socket_listening(const char *path) {
     }
     close(fd);
     return ok;
+}
+
+/* Non-blocking dual-stack TCP connect to a resolved numeric IPv4 or IPv6 literal.
+ * Returns >= 0 connected or EINPROGRESS socket fd (FD_CLOEXEC, O_NONBLOCK, TCP_NODELAY), or -1 on error. */
+int host_tcp_dial_ip_nb(const char *ip, int port) {
+    if (!ip || !ip[0] || port < 1 || port > 65535) return -1;
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    socklen_t slen = 0;
+    int family = -1;
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (inet_pton(AF_INET, ip, &v4) == 1) {
+        struct sockaddr_in *in = (struct sockaddr_in *)&ss;
+        in->sin_family = AF_INET;
+        in->sin_port = htons((uint16_t)port);
+        in->sin_addr = v4;
+        slen = (socklen_t)sizeof(*in);
+        family = AF_INET;
+    } else if (inet_pton(AF_INET6, ip, &v6) == 1) {
+        struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&ss;
+        in6->sin6_family = AF_INET6;
+        in6->sin6_port = htons((uint16_t)port);
+        in6->sin6_addr = v6;
+        slen = (socklen_t)sizeof(*in6);
+        family = AF_INET6;
+    } else {
+        return -1;
+    }
+#ifdef __APPLE__
+    int fd = socket(family, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); return -1; }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) { close(fd); return -1; }
+    int yes = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#else
+    int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+    int yes = 1;
+#endif
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+    int rc = connect(fd, (struct sockaddr *)&ss, slen);
+    if (rc == 0 || errno == EINPROGRESS) return fd;
+    close(fd);
+    return -1;
+}
+
+int host_tcp_so_error(int fd) {
+    if (fd < 0) return -1;
+    int err = 0;
+    socklen_t len = (socklen_t)sizeof(err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) return -1;
+    return err;
+}
+
+int host_tcp_peer_ip(int fd, char *out, int cap) {
+    if (fd < 0 || !out || cap < 2) return -1;
+    struct sockaddr_storage ss;
+    socklen_t slen = (socklen_t)sizeof(ss);
+    if (getpeername(fd, (struct sockaddr *)&ss, &slen) != 0) return -1;
+    const void *addr = NULL;
+    if (ss.ss_family == AF_INET) addr = &((struct sockaddr_in *)&ss)->sin_addr;
+    else if (ss.ss_family == AF_INET6) addr = &((struct sockaddr_in6 *)&ss)->sin6_addr;
+    else return -1;
+    if (!inet_ntop(ss.ss_family, addr, out, (socklen_t)cap)) return -1;
+    return (int)strlen(out);
+}
+
+int host_tcp_listen_v6_loopback(int *out_port) {
+    if (out_port) *out_port = 0;
+#ifdef __APPLE__
+    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); return -1; }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) { close(fd); return -1; }
+#else
+    int fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+#endif
+    int yes = 1;
+    (void)setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof(yes));
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in6 addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr = in6addr_loopback;
+    addr.sin6_port = 0;
+    if (bind(fd, (struct sockaddr *)&addr, (socklen_t)sizeof(addr)) != 0 || listen(fd, 16) != 0) {
+        close(fd);
+        return -1;
+    }
+    socklen_t alen = (socklen_t)sizeof(addr);
+    if (getsockname(fd, (struct sockaddr *)&addr, &alen) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (out_port) *out_port = (int)ntohs(addr.sin6_port);
+    return fd;
+}
+
+int host_self_exe_path(char *out, int cap) {
+    if (!out || cap <= 1) return -1;
+#ifdef __APPLE__
+    char raw[PATH_MAX];
+    uint32_t sz = (uint32_t)sizeof(raw);
+    if (_NSGetExecutablePath(raw, &sz) != 0) return -1;
+    char resolved[PATH_MAX];
+    const char *src = realpath(raw, resolved) ? resolved : raw;
+    size_t len = strlen(src);
+    if (len == 0 || (int)len >= cap) return -1;
+    memcpy(out, src, len + 1);
+    return (int)len;
+#else
+    ssize_t n = readlink("/proc/self/exe", out, (size_t)(cap - 1));
+    if (n <= 0 || n >= cap) return -1;
+    out[n] = '\0';
+    return (int)n;
+#endif
 }
 
 #endif

@@ -316,6 +316,32 @@ pub fn probe_agy_proxy_version(
   }
 }
 
+fn agy_proxy_binary(w : World, assets : String) -> Option[String] {
+  for key in ["STILLFAIL_STATION_PION", "STILLFAIL_MB_STATION_BIN"] {
+    match env_get(w, key) {
+      Some(p) if p.trim() != "" => {
+        let clean = p.trim()
+        return if station_sys::is_executable(clean) { Some(clean) } else { None }
+      }
+      _ => ()
+    }
+  }
+  match host_self_executable() {
+    Some(exe) if exe != "" && station_sys::is_executable(exe) => {
+      let norm = exe.replace("\\", "/")
+      let parts = norm.split("/")
+      let base = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
+      if base.starts_with("stillfail-station-pion") {
+        return Some(exe)
+      }
+    }
+    _ => ()
+  }
+  let bundled = assets + "/stillfail-station-pion"
+  if assets != "" && station_sys::is_executable(bundled) { return Some(bundled) }
+  None
+}
+
 fn agy_proxy_eligible(
   w : World,
   data : String,
@@ -323,36 +349,40 @@ fn agy_proxy_eligible(
   sep : String,
   profile : station_drivers::Profile,
   agent_env : Array[(String, String)],
-  eff_node_exec : String,
   text_only : Bool,
   probe : Bool,
-) -> Bool {
+) -> Option[String] {
   if !(profile.runtime is Some(station_drivers::RuntimeKind::Agy)) ||
   !profile.agy_fast_reset ||
   station_sys::os_name() == "win32" ||
   !(profile.access_kind is station_drivers::AccessKind::Subscription) ||
   text_only || probe {
-    return false
+    return None
   }
-  let agy_proxy_script = station_drivers::agy_upstream_proxy_path(assets, sep)
+  let proxy_bin = match agy_proxy_binary(w, assets) {
+    Some(b) => b
+    None => return None
+  }
   let agy_mcp_sock = station_drivers::agy_mcp_socket_path(data, sep)
-  if !fs_exists(w, agy_proxy_script) ||
-  !program_on_path(w, eff_node_exec) ||
-  host_unix_socket_listening(agy_mcp_sock.as_cstr()) <= 0 {
-    return false
+  if host_unix_socket_listening(agy_mcp_sock.as_cstr()) <= 0 {
+    return None
   }
   let tok_path = station_drivers::agy_token_path(profile.home, sep)
   let is_consumer = match station_sys::read_file_strict(tok_path) {
     Ok(raw) => station_drivers::agy_is_consumer_token(raw.to_string())
     Err(_) => false
   }
-  is_consumer && probe_agy_proxy_version(w, agent_env, station_drivers::profile_env(profile, station_drivers::RuntimeKind::Agy, sep))
+  if is_consumer && probe_agy_proxy_version(w, agent_env, station_drivers::profile_env(profile, station_drivers::RuntimeKind::Agy, sep)) {
+    Some(proxy_bin)
+  } else {
+    None
+  }
 }
 
-pub fn agy_proxy_for_profile(w : World, data : String, assets : String, profile_id : String, eff_node_exec : String) -> Result[Bool, String] {
+pub fn agy_proxy_for_profile(w : World, data : String, assets : String, profile_id : String) -> Result[Bool, String] {
   let profile = profile_config(w, data, profile_id, "agy")?
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, eff_node_exec, false, false))
+  Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, false, false).is_some())
 }
 
 fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
@@ -382,14 +412,9 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     }
   }
   let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
-  let agy_proxy_script = station_drivers::agy_upstream_proxy_path(assets, opts.sep)
-  let eff_node_exec = if runtime == "agy" {
-    station_drivers::hook_node(agy_proxy_script, fn(path : String) -> Bool { fs_exists(w, path) }, node_exec, opts.sep)
-  } else {
-    node_exec
-  }
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  let agy_proxy = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, eff_node_exec, opts.text_only, opts.probe)
+  let agy_proxy_bin = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only, opts.probe)
+  let agy_proxy = agy_proxy_bin.is_some()
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
     "copilot" => find_copilot_sdk(w, data)
@@ -409,7 +434,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   let spec = build_planned_launch_spec(
     kind,
-    station_drivers::OpenOptions::{ ..opts, agy_upstream_proxy: agy_proxy },
+    station_drivers::OpenOptions::{ ..opts, agy_upstream_proxy: agy_proxy, agy_upstream_proxy_bin: agy_proxy_bin },
     data,
     profile,
     row,
@@ -417,7 +442,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     skills,
     assets,
     agent_env,
-    eff_node_exec,
+    node_exec,
     sdk_dir,
     ckey,
     ctok,

@@ -618,11 +618,6 @@ pub fn agy_token_path(home : String, sep : String) -> String {
   nodepath::join(sep, [agy_gemini_dir(home, sep), "antigravity-cli", "antigravity-oauth-token"])
 }
 
-/// Path to the per-process Antigravity CLI upstream proxy wrapper (`<assets_dir>/agy-upstream-proxy.mjs`).
-pub fn agy_upstream_proxy_path(assets_dir : String, sep : String) -> String {
-  nodepath::join(sep, [assets_dir, "agy-upstream-proxy.mjs"])
-}
-
 /// Path to the station-owned `0600` Unix domain socket serving `/mcp` (`<data_dir>/run/mcp.sock`).
 pub fn agy_mcp_socket_path(data_dir : String, sep : String) -> String {
   nodepath::join(sep, [data_dir, "run", "mcp.sock"])
@@ -786,7 +781,10 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       ]),
     )
   }
-  let node = station_common::trim_ascii(opts.node_exec)
+  let proxy_bin = match opts.agy_upstream_proxy_bin {
+    Some(p) => station_common::trim_ascii(p)
+    None => ""
+  }
   let use_proxy = opts.agy_upstream_proxy &&
   opts.profile.agy_fast_reset &&
   opts.os_name != "windows" &&
@@ -797,7 +795,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
   opts.data_dir != "" &&
   env_get(env, "STILLFAIL_AGY_STATE_DIR").is_some() &&
   (opts.profile.access_kind is AccessKind::Subscription) &&
-  node != "" &&
+  proxy_bin != "" &&
   !agy_has_custom_upstream_env(env)
   let (program, launch_args, bridge_script) = if use_proxy {
     let scrubbed : Array[(String, String)] = []
@@ -809,12 +807,11 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       scrubbed.push(pair)
     }
     env = scrubbed
-    let proxy = agy_upstream_proxy_path(opts.assets_dir, opts.sep)
-    let wrapped : Array[String] = [proxy, "--verified", "--", "agy"]
+    let wrapped : Array[String] = ["agy-upstream-proxy", "--verified", "--", "agy"]
     for a in args {
       wrapped.push(a)
     }
-    (node, wrapped, Some(proxy))
+    (proxy_bin, wrapped, Some(proxy_bin))
   } else {
     ("agy", args, None)
   }

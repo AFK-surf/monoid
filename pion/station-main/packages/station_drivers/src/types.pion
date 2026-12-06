@@ -301,8 +301,11 @@ pub struct OpenOptions {
   pub model_output : Option[Int]
   pub model_sees_images : Option[Bool]
   pub git_identity : Option[SessionGitIdentity]
-  /// Wrap consumer `agy` subscriptions with the per-process loopback upstream proxy (`agy-upstream-proxy.mjs`).
+  /// Wrap consumer `agy` subscriptions with the per-process pure-Pion loopback upstream proxy
+  /// (`stillfail-station-pion agy-upstream-proxy`).
   pub agy_upstream_proxy : Bool
+  /// Executable path to `stillfail-station-pion` used as the pure-Pion `agy-upstream-proxy` wrapper.
+  pub agy_upstream_proxy_bin : Option[String]
 }
 
 /// Format 16 bytes as an RFC 4122 UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).
@@ -411,6 +414,7 @@ pub fn OpenOptions::new(
     model_sees_images: None,
     git_identity: None,
     agy_upstream_proxy: false,
+    agy_upstream_proxy_bin: None,
   }
 }
 

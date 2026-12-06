@@ -250,7 +250,7 @@ test "AgyState proxy reset signals advance monotonically, ignore malformed paylo
   let unix_mcp = station_drivers::acp_mcp_servers_json(station_drivers::agy_mcp_unix_url(data, "/"), "tok-unix")
   let proxied_spec = station_drivers::DriverLaunchSpec::{
     ..launch_of(station_drivers::RuntimeKind::Agy, []),
-    bridge_script: Some("/assets/agy-upstream-proxy.mjs"),
+    bridge_script: Some("/opt/stillfail/station/stillfail-station-pion"),
     mcp_config_json: Some(unix_mcp),
   }
   let direct_spec = launch_of(station_drivers::RuntimeKind::Agy, [])

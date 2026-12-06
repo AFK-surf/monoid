@@ -21,12 +21,13 @@ import { writePrivateSoon } from "../ops/files.ts";
 import { link as linkPath } from "../ops/links.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
+import { stationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
 import { AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
 import type { Events, Replayed } from "./own-process.ts";
 import { runnerId } from "./process.ts";
 import { accessKind, expandRoute, profileEnv, profileModel, profileVia, vertexKeyFile } from "./profiles.ts";
-import { AGY_REPO_RULES_COMMAND, agyHookCommand, hookNode } from "./repo-rules.ts";
+import { AGY_REPO_RULES_COMMAND, agyHookCommand } from "./repo-rules.ts";
 import type { RunnerInfo } from "./runner.ts";
 import {
   cleanEnv,
@@ -719,9 +720,8 @@ export const agyHooksFile = (home: string) => join(geminiDir(home), "config", "h
 /// process while its subagents, background commands or schedules are still active.
 export const AGY_STOP_HOOK = fileURLToPath(import.meta.url.endsWith(".ts") ? new URL("../../assets/agents/agy-stop-hook.mjs", import.meta.url) : new URL("./agy-stop-hook.mjs", import.meta.url));
 export const AGY_STOP_COMMAND = agyHookCommand(AGY_STOP_HOOK);
-/// Per-process loopback upstream proxy wrapper for consumer `agy` subscriptions (`assets/agents/agy-upstream-proxy.mjs`).
-export const AGY_UPSTREAM_PROXY = fileURLToPath(import.meta.url.endsWith(".ts") ? new URL("../../assets/agents/agy-upstream-proxy.mjs", import.meta.url) : new URL("./agy-upstream-proxy.mjs", import.meta.url));
-/// State file written by `agy-upstream-proxy.mjs` inside `STILLFAIL_AGY_STATE_DIR` for bounded ACP stall watchdog re-arming.
+/// State file written by `stillfail-station-pion agy-upstream-proxy` inside `STILLFAIL_AGY_STATE_DIR` for bounded ACP
+/// stall watchdog re-arming.
 const AGY_PROXY_RESET_FILE = "_proxy_reset.json";
 const AGY_PROXY_STATE_MAX_BYTES = 4096;
 /// Node diagnostic env vars scrubbed from the wrapper's launch environment so HTTP/child-process diagnostics never
@@ -1087,10 +1087,10 @@ export type AgyDriverOptions = {
   /// Another station's subscription, borrowed (share/index.ts): its sign-in file written with the access token the
   /// station signed in on it lent (`write`, when it runs out).
   lent?: { borrowed(profile: Profile): boolean; write(profile: Profile): Promise<number> };
-  /// Wrap consumer subscriptions with the per-process loopback upstream proxy (`assets/agents/agy-upstream-proxy.mjs`).
+  /// Wrap consumer subscriptions with the per-process pure-Pion loopback upstream proxy (`stillfail-station-pion agy-upstream-proxy`).
   upstreamProxy?: boolean;
-  /// Node binary used to run `agy-upstream-proxy.mjs` (defaults to `hookNode(AGY_UPSTREAM_PROXY)`).
-  node?: string;
+  /// Path to `stillfail-station-pion` used to run `agy-upstream-proxy` (defaults to `stationPionBinary()`, failing open when absent).
+  proxyBinary?: string | null;
   /// What it waits on between openings of a process that could not load its models (`AGY_CATALOG_RETRY_MS`), and its
   /// sessions' deadlines (`STOP_GRACE_MS`, `ACP_STALL_MS`).
   clock?: Clock.Clock;
@@ -1138,7 +1138,7 @@ export const AGY_STALL_MS = 4 * 60_000;
 export class AgyDriver extends AcpDriver<AgySession> {
   protected readonly keepsTranscript = true;
   private readonly command: string;
-  private readonly node: string;
+  private readonly proxyBinary: string | null | undefined;
   private readonly lent: AgyDriverOptions["lent"];
   private readonly upstreamProxy: boolean;
   private readonly lost = new Set<string>();
@@ -1147,7 +1147,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
   constructor(options: AgyDriverOptions) {
     super(options.data, undefined, options.clock);
     this.command = options.command ?? "agy";
-    this.node = options.node ?? hookNode(AGY_UPSTREAM_PROXY);
+    this.proxyBinary = options.proxyBinary;
     this.lent = options.lent;
     this.upstreamProxy = options.upstreamProxy === true;
     this.#clock = options.clock ?? liveClock;
@@ -1331,6 +1331,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
     const env = agyEnv(options, stateDir);
     const args = agyArgs(options.profile.home, options.textOnly === true);
     let useProxy = false;
+    const proxyBin = this.proxyBinary !== undefined ? this.proxyBinary : stationPionBinary();
     if (
       this.upstreamProxy &&
       options.profile.agyFastReset === true &&
@@ -1341,7 +1342,9 @@ export class AgyDriver extends AcpDriver<AgySession> {
       stateDir !== undefined &&
       accessKind(options.profile) === "subscription" &&
       !agyHasCustomUpstreamEnv(env) &&
-      (await there(AGY_UPSTREAM_PROXY)) &&
+      proxyBin !== null &&
+      proxyBin !== "" &&
+      (await there(proxyBin)) &&
       (await isUnixSocketListening(mcpSocket(this.data)))
     ) {
       const tokenText = await readFile(agyToken(options.profile.home), "utf8").catch(() => null);
@@ -1349,13 +1352,13 @@ export class AgyDriver extends AcpDriver<AgySession> {
         useProxy = true;
       }
     }
-    if (useProxy) {
+    if (useProxy && proxyBin !== null) {
       for (const k of Object.keys(env)) {
         if (AGY_PROXY_SCRUBBED_ENV.has(k.toLowerCase())) delete env[k];
       }
       return {
-        command: this.node,
-        args: [AGY_UPSTREAM_PROXY, "--verified", "--", this.command, ...args],
+        command: proxyBin,
+        args: ["agy-upstream-proxy", "--verified", "--", this.command, ...args],
         env,
         opening: agyOpening(options.instructions),
         mcpUrl: mcpUnixUrl(this.data),
@@ -1438,13 +1441,13 @@ export class AgySession extends AcpSession {
   #proxyRearmPending = false;
   /// Highest monotonic `seq` already observed in `#stateDir/_proxy_reset.json`.
   #lastProxySeq = 0;
-  /// Whether this process was started under `agy-upstream-proxy.mjs` (persisted in snapshot across handover).
+  /// Whether this process was started under `stillfail-station-pion agy-upstream-proxy` (persisted in snapshot across handover).
   #proxied = false;
   /// In-flight removal of `#stateDir`, shared across `exited()`, `settled()`, and `dispose()` so callers never observe
   /// a half-removed directory after `dispose()` or `closed`.
   #stateDirRemoval: Promise<void> | null = null;
   /// Non-recursive directory watcher on `#stateDir`, open during active turns (to observe `_proxy_reset.json` from
-  /// `agy-upstream-proxy.mjs`) and while `#holding` is true (so idle background work finishing clears `#holding`
+  /// `stillfail-station-pion agy-upstream-proxy`) and while `#holding` is true (so idle background work finishing clears `#holding`
   /// immediately without polling).
   #watcher: FSWatcher | null = null;
   /// True once disposed, exited, detached, or frozen for handover so late async callbacks never open a watcher or emit.

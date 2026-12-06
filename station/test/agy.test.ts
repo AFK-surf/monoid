@@ -7,7 +7,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_UPSTREAM_PROXY, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile } from "../src/agents/agy.ts";
+import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
 import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS } from "../src/agents/acp.ts";
@@ -3560,9 +3561,30 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     return { options, dump };
   };
 
+  // Use the real compiled `stillfail-station-pion` binary when present (release/STILLFAIL_STATION_PION), or a minimal
+  // executable wrapper stub on test shards that do not build `station-pion` (the real binary's proxy protocol, drain,
+  // and SIGKILL semantics are tested directly in `pion/station-host/host_connects/tests` and `tests/lifecycle.mjs`).
+  let testProxyBin = stationPionBinary();
+  if (!testProxyBin && process.platform !== "win32") {
+    const stub = join(data, "fake-stillfail-station-pion");
+    writeFileSync(
+      stub,
+      [
+        "#!/bin/sh",
+        'if [ "$1" != "agy-upstream-proxy" ] || [ "$2" != "--verified" ] || [ "$3" != "--" ]; then exit 99; fi',
+        "shift 3",
+        "export AGY_LLM_GATEWAY_PROXY_URL=http://p:0123456789abcdef0123456789abcdef0123456789abcdef@127.0.0.1:1",
+        'exec "$@"',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    testProxyBin = stub;
+  }
+
   // 0. Without a live, owner-only 0o600 `<data>/run/mcp.sock`, AgyDriver MUST NOT enable the proxy (never hand
   //    the station MCP bearer to an HTTP URL on a proxied launch).
-  const noSockDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
+  const noSockDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
   drivers.push(noSockDriver);
   assert.equal(await isUnixSocketListening(mcpSocket(data)), false);
   const noSockSub = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { NODE_DEBUG: "http" }, true);
@@ -3605,7 +3627,24 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     mcpSocket(data),
   );
   try {
-    const proxyDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
+    // 0a. Missing `stillfail-station-pion` binary (`proxyBinary: null`) fails open cleanly even when `agyFastReset: true`.
+    const noBinDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: null });
+    drivers.push(noBinDriver);
+    const noBinSub = makeSub(
+      { auth_method: "consumer", token: { access_token: "ya29.consumer" } },
+      { NODE_DEBUG: "http" },
+      true,
+    );
+    const sNoBin = await noBinDriver.open(noBinSub.options, () => {});
+    const startNoBin = JSON.parse(readFileSync(noBinSub.dump, "utf8").trim().split("\n")[0]!);
+    assert.equal(startNoBin.agyProxyUrl, null, "missing stillfail-station-pion binary must fail open to direct agy");
+    assert.equal(startNoBin.nodeDebug, "http", "diagnostic env preserved when binary is absent");
+    assert.equal(existsSync(`${noBinSub.dump}.version`), false, "agy --version must NOT be probed when binary is absent");
+    const openNoBin = readFileSync(`${noBinSub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+    assert.equal(openNoBin?.params?.mcpServers?.[0]?.url, noBinSub.options.mcpUrl, "fail-open keeps HTTP MCP URL");
+    await sNoBin.dispose();
+
+    const proxyDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
     drivers.push(proxyDriver);
 
     // 0b. Off by default (`agyFastReset` absent): even with live 0o600 mcp.sock, valid consumer token, and verified
@@ -3623,9 +3662,9 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     assert.equal(openDefaultOff?.params?.mcpServers?.[0]?.url, defaultOff.options.mcpUrl, "default off keeps HTTP MCP URL");
     await sDefaultOff.dispose();
 
-    // 1. Turned on (`agyFastReset: true`): consumer subscription wraps with agy-upstream-proxy.mjs, probes --version
-    //    ONCE per launch (--verified), passes per-process authenticated AGY_LLM_GATEWAY_PROXY_URL only in child env
-    //    (never HTTPS_PROXY, CLOUD_CODE_URL, AGY_CA_CERT, or argv), routes stillfail MCP over the station's
+    // 1. Turned on (`agyFastReset: true`): consumer subscription wraps with `stillfail-station-pion agy-upstream-proxy`,
+    //    probes --version ONCE per launch (--verified), passes per-process authenticated AGY_LLM_GATEWAY_PROXY_URL only
+    //    in child env (never HTTPS_PROXY, CLOUD_CODE_URL, AGY_CA_CERT, or argv), routes stillfail MCP over the station's
     //    `unix://<data>/run/mcp.sock` for both `session/new` and `session/load`, and scrubs Node diagnostic env vars
     //    while keeping NODE_EXTRA_CA_CERTS.
     const sub = makeSub(
@@ -3642,8 +3681,8 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     assert.equal(start1.cloudCodeUrl, null, "CLOUD_CODE_URL must never be overridden");
     assert.equal(start1.agyCaCert, null, "AGY_CA_CERT must never be set");
     assert.equal(start1.httpsProxy, null, "HTTPS_PROXY must stay unset so child tools are unaffected");
-    assert.ok(existsSync(AGY_UPSTREAM_PROXY));
     if (process.platform !== "win32") {
+      assert.ok(testProxyBin && existsSync(testProxyBin));
       const expectedUnixUrl = mcpUnixUrl(data);
       assert.match(start1.agyProxyUrl ?? "", /^http:\/\/p:[0-9a-f]{48}@127\.0\.0\.1:\d+$/);
       assert.equal(readFileSync(`${sub.dump}.version`, "utf8").trim().split("\n").length, 1, "agy --version must be probed once per launch");
@@ -3657,7 +3696,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
 
       // 1b. Handover (`freeze` + `detach` + `adopt`) preserves proxied flag in snapshot and keeps station mcp.sock alive.
       const subHand = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, {}, true);
-      const handDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
+      const handDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
       drivers.push(handDriver);
       const sHand = await handDriver.open(subHand.options, () => {});
       await handDriver.freeze();
@@ -3666,7 +3705,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       handDriver.detach();
       await allLeft();
       assert.equal(existsSync(mcpSocket(data)), true, "station mcp.sock stays alive across handover");
-      const adoptDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
+      const adoptDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
       drivers.push(adoptDriver);
       const sAdopted = await adoptDriver.adopt(subHand.options, snap, () => {});
       await sAdopted.dispose();

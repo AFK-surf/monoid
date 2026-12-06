@@ -140,6 +140,7 @@ fn make_opts(
     model_sees_images: None,
     git_identity: None,
     agy_upstream_proxy: false,
+    agy_upstream_proxy_bin: None,
   }
 }
 
@@ -3899,7 +3900,6 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   expect(!agy_is_consumer_token("{\"auth_method\":\"consumer\",\"token\":{}}"), "missing access_token")
 
   expect(agy_token_path("C:\\home", "\\") == "C:\\home\\agy\\.gemini\\antigravity-cli\\antigravity-oauth-token", "windows sep token path")
-  expect(agy_upstream_proxy_path("C:\\assets", "\\") == "C:\\assets\\agy-upstream-proxy.mjs", "windows sep proxy path")
   expect(agy_mcp_socket_path("/var/stillfail", "/") == "/var/stillfail/run/mcp.sock", "posix mcp.sock path")
   expect(agy_mcp_unix_url("/var/stillfail", "/") == "unix:///var/stillfail/run/mcp.sock", "pure unix:// MCP URL")
   expect(parse_agy_version("1.5.20") == Some("1.5.20"), "exact version")
@@ -3928,9 +3928,10 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   let base = OpenOptions::{
     ..test_opts("chat:agy-p1", p_sub, "/ws/agy", "http://127.0.0.1:9000/mcp", "tok-1"),
     data_dir: "/var/stillfail",
-    node_exec: "/opt/node/bin/node",
-    assets_dir: "/opt/stillfail/assets/agents",
+    node_exec: "",
+    assets_dir: "/opt/stillfail/station",
     agy_upstream_proxy: true,
+    agy_upstream_proxy_bin: Some("/opt/stillfail/station/stillfail-station-pion"),
   }
   // Off by default: even if agy_upstream_proxy is passed true, agy_fast_reset=false stays byte-identical direct launch.
   let default_off = match build_agy_launch(OpenOptions::{ ..base, profile: p_sub_default }) { Ok(s) => s; Err(e) => panic(e) }
@@ -3938,16 +3939,20 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   expect(default_off.program == "agy" && default_off.bridge_script.is_none(), "default off uses direct agy")
   expect(default_off.args == baseline_direct.args && default_off.mcp_config_json == baseline_direct.mcp_config_json, "default off launch matches direct launch")
 
-  // Opted in (agy_fast_reset=true): wraps via proxy and uses unix://<data>/run/mcp.sock.
+  // Opted in (agy_fast_reset=true): wraps via stillfail-station-pion (zero Node dependency) and uses unix://<data>/run/mcp.sock.
   let wrapped = match build_agy_launch(base) { Ok(s) => s; Err(e) => panic(e) }
-  expect(wrapped.program == "/opt/node/bin/node", "wraps via node")
-  expect(wrapped.args[0] == "/opt/stillfail/assets/agents/agy-upstream-proxy.mjs", "wrapper script first")
+  expect(wrapped.program == "/opt/stillfail/station/stillfail-station-pion", "wraps via stillfail-station-pion without Node")
+  expect(wrapped.args[0] == "agy-upstream-proxy", "subcommand first")
   expect(wrapped.args[1] == "--verified" && wrapped.args[2] == "--" && wrapped.args[3] == "agy" && wrapped.args[4] == "acp", "passes --verified and forwards agy acp")
   expect(!station_common::str_array_contains(wrapped.args, "--cloud_code_endpoint"), "no endpoint in argv")
-  expect(wrapped.bridge_script == Some("/opt/stillfail/assets/agents/agy-upstream-proxy.mjs"), "bridge_script recorded")
+  expect(wrapped.bridge_script == Some("/opt/stillfail/station/stillfail-station-pion"), "bridge_script recorded")
   let wrapped_mcp = wrapped.mcp_config_json.unwrap_or("")
   expect(wrapped_mcp.contains("unix:///var/stillfail/run/mcp.sock"), "proxied launch routes station MCP over unix://<data>/run/mcp.sock")
   expect(!wrapped_mcp.contains("http://127.0.0.1"), "proxied launch must never pass HTTP MCP URL")
+
+  // Missing proxy binary fails open cleanly to direct agy even when agy_fast_reset=true.
+  let missing_bin = match build_agy_launch(OpenOptions::{ ..base, agy_upstream_proxy_bin: None }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(missing_bin.program == "agy" && missing_bin.bridge_script.is_none(), "missing proxy binary fails open to direct agy")
 
   // Toggled back off (agy_fast_reset=false): returns cleanly to direct launch.
   let toggled_off = match build_agy_launch(OpenOptions::{ ..base, profile: Profile::{ ..p_sub, agy_fast_reset: false } }) { Ok(s) => s; Err(e) => panic(e) }
@@ -3989,7 +3994,7 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   }
   expect(with_agent_http.program == "agy", "agent_env http_proxy skips wrapper")
 
-  // Non-subscription / probe / text_only / empty node_exec / empty mcp_url / empty data_dir / Windows fall back to direct agy.
+  // Non-subscription / probe / text_only / empty agy_upstream_proxy_bin / empty mcp_url / empty data_dir / Windows fall back to direct agy.
   let p_api = Profile::{ ..p_sub, access_kind: AccessKind::ApiProvider }
   let api_spec = match build_agy_launch(OpenOptions::{ ..base, profile: p_api }) { Ok(s) => s; Err(e) => panic(e) }
   expect(api_spec.program == "agy", "api-provider skips wrapper")
@@ -3997,8 +4002,10 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   expect(probe_spec.program == "agy", "probe skips wrapper")
   let text_spec = match build_agy_launch(OpenOptions::{ ..base, text_only: true }) { Ok(s) => s; Err(e) => panic(e) }
   expect(text_spec.program == "agy", "text_only skips wrapper")
-  let no_node = match build_agy_launch(OpenOptions::{ ..base, node_exec: "" }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(no_node.program == "agy", "empty node_exec skips wrapper")
+  let no_bin = match build_agy_launch(OpenOptions::{ ..base, agy_upstream_proxy_bin: None }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(no_bin.program == "agy", "missing agy_upstream_proxy_bin skips wrapper")
+  let empty_bin = match build_agy_launch(OpenOptions::{ ..base, agy_upstream_proxy_bin: Some("") }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(empty_bin.program == "agy", "empty agy_upstream_proxy_bin skips wrapper")
   let no_mcp = match build_agy_launch(OpenOptions::{ ..base, mcp_url: "" }) { Ok(s) => s; Err(e) => panic(e) }
   expect(no_mcp.program == "agy", "empty mcp_url skips wrapper")
   let no_data = match build_agy_launch(OpenOptions::{ ..base, data_dir: "" }) { Ok(s) => s; Err(e) => panic(e) }
@@ -4017,7 +4024,7 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
       ("NODE_EXTRA_CA_CERTS", "/etc/ssl/corp-ca.pem"),
     ],
   }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(diag_spec.program == "/opt/node/bin/node", "diag env still wraps")
+  expect(diag_spec.program == "/opt/stillfail/station/stillfail-station-pion", "diag env still wraps")
   expect(env_get(diag_spec.env, "NODE_DEBUG") is None, "NODE_DEBUG scrubbed")
   expect(env_get(diag_spec.env, "NODE_OPTIONS") is None, "NODE_OPTIONS scrubbed")
   expect(env_get(diag_spec.env, "NODE_EXTRA_CA_CERTS") == Some("/etc/ssl/corp-ca.pem"), "NODE_EXTRA_CA_CERTS preserved")

@@ -97,9 +97,10 @@ pub fn test_agy_version_probe_deadline(w : World, base : String) -> Result[Unit,
     return Err("non-zero exit shim must return false")
   }
 
-  // 6. Per-profile agyFastReset launch gate (off by default -> on -> toggled off again) + profile_view exposure:
-  //    with a live 0600 <data>/run/mcp.sock, consumer token, proxy script, and fake agy recording `--version` calls,
-  //    absent/false agyFastReset must return false WITHOUT invoking `agy --version`, while true enables the proxy.
+  // 6. Per-profile agyFastReset launch gate (off by default -> on -> toggled off again) + zero Node dependency:
+  //    with a live 0600 <data>/run/mcp.sock, consumer token, bundled stillfail-station-pion binary, and fake agy
+  //    recording `--version` calls (with NO node binary on PATH), absent/false agyFastReset must return false WITHOUT
+  //    invoking `agy --version`, while true enables the proxy and missing stillfail-station-pion fails open.
   let gate_data = root + "/gate-data"
   let gate_assets = root + "/gate-assets"
   let gate_bin = root + "/gate-bin"
@@ -107,7 +108,9 @@ pub fn test_agy_version_probe_deadline(w : World, base : String) -> Result[Unit,
   if !fs_mkdir_p(w, gate_data + "/run") || !fs_mkdir_p(w, gate_assets) || !fs_mkdir_p(w, gate_tok_dir) {
     return Err("mkdir gate dirs")
   }
-  fs_write(w, gate_assets + "/agy-upstream-proxy.mjs", "// stub\n")?
+  let proxy_stub = gate_assets + "/stillfail-station-pion"
+  fs_write(w, proxy_stub, "#!/bin/sh\nexit 0\n")?
+  if chmod(proxy_stub.as_cstr(), 493) != 0 { return Err("chmod stillfail-station-pion stub") }
   fs_write(w, gate_tok_dir + "/antigravity-oauth-token", "{\"auth_method\":\"consumer\",\"token\":{\"access_token\":\"ya29.consumer\"}}")?
   let marker = root + "/version-probed.marker"
   let _ = write_fake_agy(
@@ -144,7 +147,7 @@ pub fn test_agy_version_probe_deadline(w : World, base : String) -> Result[Unit,
 
   // (6a) Off by default (agyFastReset absent): must NOT enable proxy and must NOT invoke agy --version.
   write_cfg("")?
-  let off_default = match host_sessions::agy_proxy_for_profile(w, gate_data, gate_assets, "ag", "/bin/sh") {
+  let off_default = match host_sessions::agy_proxy_for_profile(w, gate_data, gate_assets, "ag") {
     Ok(v) => v
     Err(e) => { let _ = kill(sock_pid, 9); return Err("off_default failed: " + e) }
   }
@@ -153,9 +156,9 @@ pub fn test_agy_version_probe_deadline(w : World, base : String) -> Result[Unit,
     return Err("off_default must not enable proxy or probe agy --version")
   }
 
-  // (6b) Turned on (agyFastReset: true): must probe agy --version and enable proxy.
+  // (6b) Turned on (agyFastReset: true): must probe agy --version and enable proxy with ZERO Node dependency.
   write_cfg(",\"agyFastReset\":true")?
-  let turned_on = match host_sessions::agy_proxy_for_profile(w, gate_data, gate_assets, "ag", "/bin/sh") {
+  let turned_on = match host_sessions::agy_proxy_for_profile(w, gate_data, gate_assets, "ag") {
     Ok(v) => v
     Err(e) => { let _ = kill(sock_pid, 9); return Err("turned_on failed: " + e) }
   }
@@ -164,10 +167,25 @@ pub fn test_agy_version_probe_deadline(w : World, base : String) -> Result[Unit,
     return Err("turned_on must probe agy --version and enable proxy")
   }
 
+  // (6b2) Missing stillfail-station-pion binary (when STILLFAIL_STATION_PION is unset) fails open cleanly.
+  if env_get(w, "STILLFAIL_STATION_PION").unwrap_or("") == "" {
+    let _ = fs_remove(w, marker)
+    let empty_assets = root + "/gate-empty-assets"
+    let _ = fs_mkdir_p(w, empty_assets)
+    let missing_bin = match host_sessions::agy_proxy_for_profile(w, gate_data, empty_assets, "ag") {
+      Ok(v) => v
+      Err(e) => { let _ = kill(sock_pid, 9); return Err("missing_bin failed: " + e) }
+    }
+    if missing_bin || fs_exists(w, marker) {
+      let _ = kill(sock_pid, 9)
+      return Err("missing stillfail-station-pion must fail open before probing agy --version")
+    }
+  }
+
   // (6c) Toggled off again (agyFastReset: false): remove marker and confirm no proxy and no --version probe.
   let _ = fs_remove(w, marker)
   write_cfg(",\"agyFastReset\":false")?
-  let toggled_off = match host_sessions::agy_proxy_for_profile(w, gate_data, gate_assets, "ag", "/bin/sh") {
+  let toggled_off = match host_sessions::agy_proxy_for_profile(w, gate_data, gate_assets, "ag") {
     Ok(v) => v
     Err(e) => { let _ = kill(sock_pid, 9); return Err("toggled_off failed: " + e) }
   }

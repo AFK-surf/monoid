@@ -50,6 +50,9 @@ pub fn main(w : World) -> Int {
       return host_sessions::run_sandbox_bridge(w, args[1], args[3])
     }
   }
+  if args.length() >= 2 && args[1] == "agy-upstream-proxy" {
+    return host_sessions::run_agy_upstream_proxy(w, args)
+  }
   if args.length() >= 2 {
     match classify_hooks_tui_command(args[1]) {
       Some(cmd) => return run_hooks_tui_command(cmd, args)

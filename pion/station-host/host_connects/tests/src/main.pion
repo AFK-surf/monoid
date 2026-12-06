@@ -707,6 +707,12 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--agy-proxy" {
+    match test_agy_proxy_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: agy_proxy_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -776,6 +782,10 @@ pub fn main(w : World) -> Int {
   }
   match test_agy_version_probe_deadline(w, base) {
     Ok(_) => io_println(w, "PASS: agy_version_probe_deadline")
+    Err(e) => return fail(w, e)
+  }
+  match test_agy_proxy_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: agy_proxy_e2e")
     Err(e) => return fail(w, e)
   }
   match test_screen_stream_release_parity(w) {

@@ -26,7 +26,7 @@ struct AcpProcess {
   mut owner : String
   // Whether a turn is opening its session or setting it up, its prompt not written yet: no next process could follow it.
   mut opening : Bool
-  // Whether this process was launched under `agy-upstream-proxy.mjs` (never allowed to fall back to HTTP MCP).
+  // Whether this process was launched under `stillfail-station-pion agy-upstream-proxy` (never allowed to fall back to HTTP MCP).
   mut proxied : Bool
 }
 
