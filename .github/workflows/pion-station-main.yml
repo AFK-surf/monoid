@@ -364,13 +364,13 @@ jobs:
           - shard: blackbox-0
             mode: blackbox
             blackbox_shard: "0/2"
-            suites: 21
-            pass: 34
+            suites: 25
+            pass: 41
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/2"
-            suites: 20
-            pass: 43
+            suites: 25
+            pass: 45
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
