@@ -746,7 +746,6 @@ export async function isUnixSocketListening(socketPath: string): Promise<boolean
       resolveProbe(ok);
     };
     const sock = createConnection({ path: socketPath });
-    sock.setTimeout(500, () => finish(false));
     sock.once("connect", () => finish(true));
     sock.once("error", () => finish(false));
   });
