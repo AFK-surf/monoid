@@ -493,11 +493,12 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
             {"ts_file": "station/test/no.test.ts", "suite_file": suite_rel, "test_names": ["bb: extra evidence"], "status": "partial", "missing_assertions": ["x"]},
         ]}), encoding="utf-8")
         v_down = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_down)
-        _check(len(v_down["errors"]) == 3 and all("cannot downgrade" in e for e in v_down["errors"])
+        _check(len(v_down["errors"]) == 2 and all("cannot downgrade" in e for e in v_down["errors"])
                and v_down["entries_by_test"]["station/test/pn.test.ts"]["status"] == "ported_new"
+               and suite_rel in v_down["entries_by_test"]["station/test/pn.test.ts"].get("blackbox_suites", [])
                and v_down["entries_by_test"]["station/test/ce.test.ts"]["status"] == "covered_existing"
                and v_down["entries_by_test"]["station/test/no.test.ts"]["status"] == "node_only",
-               f"manifest rejects downgrade of preserved statuses: {v_down}", failures)
+               f"manifest keeps ported_new additive and rejects downgrade of ce/no: {v_down}", failures)
 
         # 4. Negative cases: duplicate ts_file, missing ts_file, missing suite_file, non-runner suite_file, traversal,
         #    ghost/commented/string/skipped test_name, partial missing missing_assertions.

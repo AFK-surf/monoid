@@ -482,7 +482,7 @@ def _apply_blackbox_manifest(
         if existing is not None:
             orig_status = existing["status"]
             if orig_status in BLACKBOX_PRESERVED_STATUSES:
-                if status == "partial":
+                if status == "partial" and orig_status != "ported_new":
                     errors.append(f"{mf_name}: {ts_path} cannot downgrade existing status {orig_status!r} to 'partial'")
                     continue
                 suites_list = existing.setdefault("blackbox_suites", [])
