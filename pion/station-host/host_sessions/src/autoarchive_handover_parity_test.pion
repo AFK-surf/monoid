@@ -1,0 +1,163 @@
+import "base_codec"
+import "builders_stateful"
+import "host_runtime"
+import "readops_chats"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+test "parity(autoarchive-jobs-bounded): startup manual archive with closed handover gate never deadlocks Serving and stops DB jobs" {
+  let d = scratch("abp-startup-nodeadlock")
+  let db = wt_setup_db(d)
+  let db_path = d + "/stillfail.db"
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  abp_seed_session(db, "mine-startup")
+  abp_seed_job(db, "mine-startup-job", "mine-startup", "exited", Some(9100))
+  debug_assert(station_store::install_session_up_jobs(db).is_ok(), "install session_up_jobs")
+  debug_assert(
+    db.exec("DELETE FROM session_up_job_rows; DELETE FROM session_up_job_scopes; UPDATE session_up_job_meta SET fresh=0").is_ok(),
+    "reset session_up_job_meta unready",
+  )
+
+  // Register an active ReadIndexBuilder with handover_open=false (pre-Serving startup state).
+  // Manual archive_chat_at MUST NOT block waiting on the builder (which waits on the same
+  // sessions actor to handle Serving), and MUST still stop the DB exited service via fallback.
+  let stop = host_runtime::CancelToken::new()
+  let builder = ReadIndexBuilder::new(db_path, stop, handover_open=false)
+  set_active_read_index_builder(Some(builder))
+  let res = archive_chat_at(db, jobs, owner, None, "mine-startup", 4000L)
+  clear_active_read_index_builder(db_path)
+  builder.stop()
+
+  debug_assert(res.is_ok(), "archive_chat_at returns immediately while handover gate is closed")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='mine-startup' AND archived_by='manual'") == 1L, "session archived")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='mine-startup-job' AND state='stopped'") == 1L, "DB exited service stopped via fallback")
+  db.close()
+}
+
+test "parity(autoarchive-last-bounded): timer-enqueued ReadIndexBuilder completes thread and >2^53 i64 keys resume across reopen" {
+  let d = scratch("abp-last-e2e-i64")
+  let db = wt_setup_db(d)
+  let db_path = d + "/stillfail.db"
+  debug_assert(station_store::install_archive_mark_index(db).is_ok(), "marks")
+  debug_assert(station_store::install_session_binding_index(db).is_ok(), "bindings")
+
+  // 1) Timer fires -> production autoarchive_pass_core enqueues `al:11` on the active ReadIndexBuilder ->
+  //    the same ReadIndexBuilder completes it -> AUTOARCHIVE_BINDINGS_GEN bumps -> timer 0ms retry hides thread 11.
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(11,'chat','CHAT','last-timer-real',0)").is_ok(), "thread 11")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(11,1,'message','person','me','message',1)", [])?
+      for n in 2..<150 {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(11,?1,'edit','person','me','edit',?1)", [base_codec::json_int(n)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed thread 11",
+  )
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let stop = host_runtime::CancelToken::new()
+  let builder = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  set_active_read_index_builder(Some(builder))
+  let gen0 = bindings_ready_gen()
+  let timer = AutoArchiveTimer::new()
+  let now = 10L * 86400000L
+  let mut prep_started = 0
+  timer.fire(db, jobs, owner, 1.0, now, fn(_c : host_runtime::CancelToken) -> Bool {
+    prep_started += 1
+    true
+  })
+  debug_assert(prep_started == 1, "AutoArchiveTimer triggered prep via production enqueue_autoarchive_key")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=11 AND hidden_at IS NULL") == 1L, "thread 11 not hidden yet")
+  // Drive the exact same active ReadIndexBuilder (no manual Archive::step bypass).
+  for _ in 0..<40 {
+    match builder.step_one(db) {
+      Ok(true) => ()
+      Ok(false) => break
+      Err(e) => panic("builder.step_one failed: " + step_error_text(e))
+    }
+  }
+  clear_active_read_index_builder(db_path)
+  builder.stop()
+  debug_assert(bindings_ready_gen() > gen0, "active ReadIndexBuilder completion bumped AUTOARCHIVE_BINDINGS_GEN")
+  timer.on_bindings_ready()
+  debug_assert(timer.next_delay_ms == Some(0L), "AutoArchiveTimer schedules immediate 0ms retry")
+  timer.fire(db, jobs, owner, 1.0, now, fn(_c : host_runtime::CancelToken) -> Bool {
+    prep_started += 1
+    true
+  })
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=11 AND hidden_by='auto'") == 1L, "thread 11 hidden on retry")
+  timer.stop()
+
+  // 2) Exact >2^53 Int64 entry numbers starting at 9007199254741000 across multiple 64-row pages
+  //    with a second DB connection snapshot and reopen resume (autoarchive-last-bounded.test.ts:292-300).
+  let base_n = 9007199254741000L
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(12,'chat','CHAT','last-i64',0)").is_ok(), "thread 12")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(12,?1,'message','person','me','message',1)",
+        [sql_db::int64_to_json(base_n)],
+      )?
+      for offset in 1..=130 {
+        let _ = t.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(12,?1,'edit','person','me','edit',?2)",
+          [sql_db::int64_to_json(base_n + offset.to_int64()), base_codec::json_int(offset + 1)],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 131 entries starting at 9007199254741000",
+  )
+  // Step 1 on connection 1 (64 rows) leaves thread 12 partially scanned; second connection sees unknown.
+  debug_assert(db.exec("PRAGMA journal_mode=WAL").is_ok(), "enable WAL for concurrent connection snapshot")
+  let arch1 = builders_stateful::Archive::new(db)
+  debug_assert(arch1.step(12L, limit=64) is Ok(false), "first 64-row slice of >2^53 keys is not yet complete")
+  let db2 = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d2) => d2; Err(e) => panic(e.message) }
+  let (known_mid, _) = archive_last_at_for_autoarchive(db2, 12L)
+  debug_assert(!known_mid, "second connection sees unknown mid-scan")
+  // Resume from persisted cursor on fresh Archive instance over reopened connection db2.
+  let arch2 = builders_stateful::Archive::new(db2)
+  let mut done = false
+  for _ in 0..<10 {
+    match arch2.step(12L, limit=64) {
+      Ok(true) => { done = true; break }
+      Ok(false) => ()
+      Err(e) => panic("arch2.step failed: " + step_error_text(e))
+    }
+  }
+  debug_assert(done, "resumed >2^53 scan completes across reopen")
+  let (known_done, at_done) = archive_last_at_for_autoarchive(db2, 12L)
+  debug_assert(known_done && at_done == Some(1L), "exact >2^53 message time 1L resolved after reopen resume")
+
+  // 3) True two-connection read-transaction snapshot isolation (autoarchive-last-bounded.test.ts:304-323):
+  //    inside connection A's BEGIN read transaction, connection B updates message `at` 1 -> 99;
+  //    connection A still reads 1 until COMMIT, then observes 99 after rescan.
+  debug_assert(db.exec("BEGIN").is_ok(), "begin read transaction on connection A")
+  let (snap_before_k, snap_before_at) = archive_last_at_for_autoarchive(db, 12L)
+  debug_assert(snap_before_k && snap_before_at == Some(1L), "connection A sees 1L at start of read tx")
+  debug_assert(
+    db2.run("UPDATE entries SET at=99 WHERE thread=12 AND n=?1", [sql_db::int64_to_json(base_n)]).is_ok(),
+    "connection B updates last message at 1 -> 99",
+  )
+  let (snap_mid_k, snap_mid_at) = archive_last_at_for_autoarchive(db, 12L)
+  debug_assert(snap_mid_k && snap_mid_at == Some(1L), "connection A keeps snapshot 1L while read tx is open")
+  debug_assert(db.exec("COMMIT").is_ok(), "commit read transaction on connection A")
+  let (after_k, _) = archive_last_at_for_autoarchive(db, 12L)
+  if !after_k {
+    let arch_after = builders_stateful::Archive::new(db)
+    for _ in 0..<10 {
+      match arch_after.step(12L, limit=64) {
+        Ok(true) => break
+        Ok(false) => ()
+        Err(e) => panic("arch_after.step failed: " + step_error_text(e))
+      }
+    }
+  }
+  let (final_k, final_at) = archive_last_at_for_autoarchive(db, 12L)
+  debug_assert(final_k && final_at == Some(99L), "connection A sees updated 99L after read tx ends")
+  db2.close()
+  db.close()
+}
