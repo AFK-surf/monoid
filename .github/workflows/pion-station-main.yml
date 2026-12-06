@@ -136,7 +136,8 @@ jobs:
           wait "$p_fmt" || rc=1
           wait "$p_test" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # Phase 2: runtime/streams/connects contract tests + host_main ELF build in parallel (reusing warmed CAS).
+          # Phase 2: runtime/streams/slab contract tests + host_main ELF build in parallel (reusing warmed CAS).
+          # (the heavier host_connects/host_devices/host_mesh/host_vault integration contract suites run in parallel in station-host-e2e's contracts shard)
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
           (
@@ -147,24 +148,11 @@ jobs:
             "$RUNNER_TEMP/station-slab-rss"
           ) & p_rss=$!
           pionc run pion/station-host/tests/streams & p_st=$!
-          pionc run pion/station-host/host_connects/tests & p_hc=$!
-          pionc run pion/station-host/host_devices/tests/integration & p_hd=$!
-          pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
-          (
-            rebox_db="$RUNNER_TEMP/vault-rebox-contract.db"
-            rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
-            pionc run pion/station-host/host_vault/tests -- "$rebox_db" rebox
-            rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
-          ) & p_vr=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           wait "$p_rt" || rc=1
           wait "$p_rss" || rc=1
           wait "$p_st" || rc=1
-          wait "$p_hc" || rc=1
-          wait "$p_hd" || rc=1
-          wait "$p_pt" || rc=1
-          wait "$p_vr" || rc=1
           wait "$p_bin" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # Phase 3: host_main ELF smoke tests and CLI/lifecycle tests in parallel.
@@ -326,11 +314,13 @@ jobs:
           fi
 
   # Two stations moving chats between them, live/peer host E2E suites (pion/station-host/tests/e2e, peers.mjs,
-  # rig_tunnel.mjs), and black-box HTTP/member-door suites (run-node-http-blackbox.mjs), apart from station-host's build,
-  # unit tests and CLI cases, which with them ran up to its 3 minutes (a slow runner's setting up alone took 111 s). Split
-  # in six shards (replica faults, moves, copy handoffs, live handover/regressions + peers/rig_tunnel, and blackbox-0/1),
-  # each building the host on its own CAS slot (seeded from station-host-engines', which builds the same host, until main
-  # has saved it). What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
+  # rig_tunnel.mjs), host integration contract suites (host_connects/tests, host_devices/tests/integration,
+  # host_mesh/integration, host_vault/tests rebox), and black-box HTTP/member-door suites (run-node-http-blackbox.mjs),
+  # apart from station-host's build, unit tests and CLI cases, which with them ran up to its 3 minutes (a slow runner's
+  # setting up alone took 111 s). Split in seven shards (replica faults, moves, copy handoffs, live handover/regressions +
+  # peers/rig_tunnel, integration contracts, and blackbox-0/1), each building the host on its own CAS slot (seeded from
+  # station-host-engines', which builds the same host, until main has saved it). What the host does not do yet is named
+  # and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_e2e == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
@@ -367,6 +357,8 @@ jobs:
             files: >-
               pion/station-host/tests/e2e/live-accounts-handover.test.ts pion/station-host/tests/e2e/live-p5-3.test.ts
               pion/station-host/tests/r2-regressions.test.ts
+          - shard: contracts
+            mode: contracts
           # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
           # Recompute suites/pass by counting top-level test() per file or running both shards locally.
           - shard: blackbox-0
@@ -413,9 +405,16 @@ jobs:
           BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
         run: |
           set -euo pipefail
-          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          p_pnpm=""
+          if [ "${MODE:-}" != "contracts" ]; then
+            pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          fi
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          if [ "${MODE:-}" = "contracts" ]; then
+            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          else
+            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          fi
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -433,10 +432,37 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 rescue:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          if [ "${MODE:-}" = "contracts" ]; then
+            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          else
+            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 rescue:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          fi
           at "natives ready"
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           export LIBRARY_PATH="$SHELL_DIR"
+          if [ "${MODE:-}" = "contracts" ]; then
+            export STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
+            deadline="@$((JOB_END - 15))"
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_connects/tests 2>&1 | sed -u 's/^/[connects] /' ) & p_hc=$!
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' ) & p_hd=$!
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' ) & p_pt=$!
+            (
+              set -o pipefail
+              rebox_db="$RUNNER_TEMP/vault-rebox-contract.db"
+              rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
+              bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_vault/tests -- "$rebox_db" rebox 2>&1 | sed -u 's/^/[vault] /'
+              rc_vr=$?
+              rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
+              exit "$rc_vr"
+            ) & p_vr=$!
+            rc=0
+            wait "$p_hc" || rc=1
+            wait "$p_hd" || rc=1
+            wait "$p_pt" || rc=1
+            wait "$p_vr" || rc=1
+            at "contracts ended"
+            exit "$rc"
+          fi
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc build pion/station-host/host_main -o "$host_bin"
           at "host built"
