@@ -1,13 +1,12 @@
-// Monoid Hub operator settings: Hub URL, rollout mode (off / allowlist / all), and dynamically generated
-// post-quantum ML-DSA-87 signing key (with 24 h grace rotation and /.well-known/monoid-hub-keys URL).
+// Monoid Hub operator settings: Hub URL, rollout mode (off / allowlist / all), and zero-secret
+// mutual ML-DSA-87 (FIPS 204) authentication configured solely via HUB_CLOUD_URL.
 import { useEffect, useState } from "preact/hooks";
-import { Fragment } from "preact/compat";
 import { Link } from "wouter-preact";
 import { ChevronRight } from "@stillfail/ui/icons.tsx";
 import { useToast } from "@stillfail/ui/toast.tsx";
 import type { Account } from "../cloud/accounts.ts";
 import { admin, useAction, type AdminHubConfig, type AdminHubMode } from "../cloud/api.ts";
-import { Button, Confirm, CopyCommand, Dialog, ErrorLine, Field, ICON, MobileBack, Segmented, StatusDot, TextInput, Waiting } from "../ui.tsx";
+import { Button, Confirm, CopyCommand, ErrorLine, Field, ICON, MobileBack, Segmented, StatusDot, TextInput, Waiting } from "../ui.tsx";
 import * as pagesCss from "../styles/pages.css.ts";
 import * as shellCss from "../styles/shell.css.ts";
 import { t } from "../i18n.ts";
@@ -119,8 +118,8 @@ export function HubPage({ account }: { account: Account }) {
                 </>
               )}
             </dl>
-            <Field label={t("web-pages.admin.hub.keysUrl")} hint={t("web-pages.admin.hub.keysUrlHint")}>
-              <div className={css.command}><CopyCommand text={cfg.keys_url} /></div>
+            <Field label={t("web-pages.admin.hub.cloudUrl")} hint={t("web-pages.admin.hub.cloudUrlHint")}>
+              <div className={css.command}><CopyCommand text={cfg.cloud_url} /></div>
             </Field>
             <Field label={t("web-pages.admin.hub.publicKey")} hint={t("web-pages.admin.hub.publicKeyHint")}>
               <div className={css.command}><CopyCommand text={cfg.public_key} /></div>
@@ -132,8 +131,6 @@ export function HubPage({ account }: { account: Account }) {
               </Button>
             </div>
           </section>
-          {cfg.wake_url && <HubCredentials key={account.sub + ":wake"} account={account} config={cfg} kind="wake" />}
-          {cfg.report_url && <HubCredentials key={account.sub + ":report"} account={account} config={cfg} kind="report" />}
         </>
       )}
       <Confirm
@@ -206,52 +203,5 @@ function HubStats({ account }: { account: Account }) {
         </>
       )}
     </section>
-  );
-}
-
-function HubCredentials({ account, config, kind }: { account: Account; config: AdminHubConfig; kind: "report" | "wake" }) {
-  const [open, setOpen] = useState(false);
-  const prefix = kind === "report" ? config.report_token_prefix : config.wake_token_prefix;
-  const url = kind === "report" ? config.report_url : config.wake_url;
-  const configured = Boolean(prefix);
-  const label = t(`web-pages.admin.hub.${kind}${configured ? "Rotate" : "Generate"}`);
-  return (
-    <section className={pagesCss.card} aria-label={t(`web-pages.admin.hub.${kind}Credentials`)}>
-      <div className={css.group}>{t(`web-pages.admin.hub.${kind}Credentials`)}</div>
-      <Field label={t(`web-pages.admin.hub.${kind}Url`)} hint={t(`web-pages.admin.hub.${kind}UrlHint`)}>
-        <div className={css.command}><CopyCommand text={url} /></div>
-      </Field>
-      {prefix && (
-        <dl className={css.kv}>
-          <dt>{t(`web-pages.admin.hub.${kind}Token`)}</dt>
-          <dd className={shellCss.mono}>{prefix}…</dd>
-        </dl>
-      )}
-      <div className={css.actions}>
-        <Button variant={configured ? "danger" : "primary"} onClick={() => setOpen(true)}>{label}</Button>
-      </div>
-      {open && <HubTokenDialog kind={kind} account={account} configured={configured} label={label} onClose={() => setOpen(false)} />}
-    </section>
-  );
-}
-
-function HubTokenDialog({ kind, account, configured, label, onClose }: { kind: "report" | "wake"; account: Account; configured: boolean; label: string; onClose(): void }) {
-  const rotate = useAction(async () => kind === "report"
-    ? (await admin.hubRotateReportToken(account.sub)).report_token
-    : (await admin.hubRotateWakeToken(account.sub)).wake_token);
-  const token = rotate.result;
-  return (
-    <Dialog open wide onClose={() => { if (!rotate.busy) onClose(); }}
-      title={token ? t(`web-pages.admin.hub.${kind}Token`) : label}
-      description={t(`web-pages.admin.hub.${kind}${token ? "CopyHint" : configured ? "RotateHint" : "GenerateHint"}`)}
-      footer={token ? <Button variant="primary" onClick={onClose}>{t("common.done")}</Button> : (
-        <Fragment>
-          <Button variant="ghost" disabled={rotate.busy} onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant={configured ? "danger" : "primary"} busy={rotate.busy} onClick={() => void rotate.run()}>{label}</Button>
-        </Fragment>
-      )}>
-      {token && <CopyCommand text={token} />}
-      {rotate.error && <ErrorLine>{rotate.error.message}</ErrorLine>}
-    </Dialog>
   );
 }

@@ -113,6 +113,7 @@ export async function harness(
     guests?: unknown[];
     forwardSecret?: string;
     l4es?: { origins?: string; respond: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } };
+    hubIdentity?: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> };
     /** Moved into another cloud (FORWARD_TO): where its requests go, answered by `push` as every other outbound one. */
     forwardTo?: string;
     /** MOVING: accounts moving between clouds (move.ts). */
@@ -248,6 +249,10 @@ export async function harness(
         const url = new URL(request.url);
         if (options.access && url.href === `${ACCESS_TEAM}/cdn-cgi/access/certs`) {
           return MFResponse.json({ keys: [{ ...publicJwk, kid: "test-access" }] });
+        }
+        if (options.hubIdentity && url.pathname === "/.well-known/monoid-hub-identity") {
+          const answer = options.hubIdentity({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
+          return new MFResponse(answer.body ?? null, { status: answer.status, headers: { "content-type": "application/json", ...answer.headers } });
         }
         if (options.l4es && (options.l4es.origins ?? "https://sandbox.l4es.dev").split(",").includes(url.origin)) {
           const answer = options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });

@@ -5,6 +5,7 @@ import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { MOVE_SKIPPED } from "../src/directory/types";
 import { HUB_JWT_TYPE, generateHubSigningSeed, hubPublicKeyFromSeed, normalizeHubUrl, signHubJwtWithSeed } from "../src/grants.ts";
 import { harness } from "./harness.ts";
+import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -156,12 +157,13 @@ test("admin-managed Hub config, workspace allowlist, dynamic ML-DSA-87 key rotat
     assert.equal(keysRes1.keys[0]!.alg, "ML-DSA-87");
     assert.equal(b64urlDecode(keysRes1.keys[0]!.public_key).length, 2592);
 
-    // Admin GET /v1/admin/hub exposes public metadata & keys_url, never signing_seed.
+    // Admin GET /v1/admin/hub exposes public metadata & cloud_url, never signing_seed or static tokens.
     const initialCfg = (await (await admin("GET", "/v1/admin/hub")).json()) as any;
     assert.equal(initialCfg.url, "");
     assert.equal(initialCfg.mode, "allowlist");
     assert.equal(initialCfg.key_id, keysRes1.keys[0]!.kid);
-    assert.equal(initialCfg.keys_url, `${h.origin}/.well-known/monoid-hub-keys`);
+    assert.equal(initialCfg.cloud_url, h.origin);
+    assert.equal("keys_url" in initialCfg, false);
     assert.equal("signing_seed" in initialCfg, false);
 
     // Before URL is configured, token endpoints return 404 hub_not_configured.
@@ -338,23 +340,34 @@ test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, 
   const custom = "https://l4es.example.test";
   const token = "sbx_wake_first_example";
   const replacement = "sbx_wake_second_example";
+  const hubKey1 = makeHubIdentityKey();
+  const hubKey2 = makeHubIdentityKey();
+  let publishedHubKeys = [hubKey1];
   const calls: { url: string; method: string; token: string | undefined; body: string }[] = [];
   let wakeAnswer = { status: 202, body: '{"status":"retry","code":"starting","retry_after_ms":1000}' };
-  const h = await harness({ l4es: {
-    origins: first + "," + custom,
-    respond: (request) => {
-      const sent = request.headers.authorization;
-      calls.push({ url: request.url, method: request.method, token: sent, body: new TextDecoder().decode(request.body) });
-      const result = request.url.endsWith("/whoami")
-        ? request.url.startsWith(custom) && sent === `Bearer ${token}`
-          ? { status: 302, headers: { location: first + "/v1/wake/whoami" } }
-          : sent === `Bearer ${request.url.startsWith(custom) ? replacement : token}`
-            ? { status: 200, body: JSON.stringify({ workspace_id: request.url.startsWith(custom) ? 22 : 21, workspace_name: "Example Compute" }) }
-            : { status: 401 }
-        : wakeAnswer;
-      return { ...result, headers: { "content-type": "application/json", ...("headers" in result ? result.headers : {}) } };
+  const h = await harness({
+    hubIdentity: (request) => {
+      if (request.url === "https://hub.example.test/.well-known/monoid-hub-identity") {
+        return { status: 200, body: hubIdentityPayload(publishedHubKeys) };
+      }
+      return { status: 404, body: '{"error":"not_found"}' };
     },
-  } });
+    l4es: {
+      origins: first + "," + custom,
+      respond: (request) => {
+        const sent = request.headers.authorization;
+        calls.push({ url: request.url, method: request.method, token: sent, body: new TextDecoder().decode(request.body) });
+        const result = request.url.endsWith("/whoami")
+          ? request.url.startsWith(custom) && sent === `Bearer ${token}`
+            ? { status: 302, headers: { location: first + "/v1/wake/whoami" } }
+            : sent === `Bearer ${request.url.startsWith(custom) ? replacement : token}`
+              ? { status: 200, body: JSON.stringify({ workspace_id: request.url.startsWith(custom) ? 22 : 21, workspace_name: "Example Compute" }) }
+              : { status: 401 }
+          : wakeAnswer;
+        return { ...result, headers: { "content-type": "application/json", ...("headers" in result ? result.headers : {}) } };
+      },
+    },
+  });
   t.after(() => h.close());
   const aliceTokens = await h.login("alice");
   const owner = h.as(aliceTokens);
@@ -367,27 +380,57 @@ test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, 
   const enrollment = await (await owner("POST", root + "/enrollments", { name: "Station" })).json() as { token: string };
   const station = await enrollStation(h, enrollment.token);
   assert.equal((await owner("POST", root + "/members", { emails: ["bob@example.test"], role: "member" })).status, 200);
-  const rot = await (await admin("POST", "/v1/admin/hub/rotate-wake-token")).json() as import("../src/types.ts").AdminHubWakeToken;
-  const report = await (await admin("POST", "/v1/admin/hub/rotate-report-token")).json() as import("../src/types.ts").AdminHubReportToken;
-  assert.equal((await h.as(bobTokens, "admin")("POST", "/v1/admin/hub/rotate-wake-token")).status, 404);
+  assert.equal((await admin("POST", "/v1/admin/hub/rotate-wake-token")).status, 404);
+  assert.equal((await admin("POST", "/v1/admin/hub/rotate-report-token")).status, 404);
   const config = await (await admin("GET", "/v1/admin/hub")).json() as import("../src/types.ts").AdminHubConfig;
-  assert.equal(config.wake_token_prefix, rot.wake_token_prefix);
-  assert.equal(config.wake_token_at, rot.wake_token_at);
-  assert.equal(config.wake_url, h.origin + "/v1/hub/wake");
+  assert.equal(config.cloud_url, h.origin);
   assert.ok(!("wake_token" in config));
+  assert.ok(!("wake_url" in config));
   assert.equal((await admin("POST", "/v1/admin/hub", { mode: "all", url: "wss://hub.example.test/" })).status, 200);
 
-  const wake = (target?: string, credential = rot.wake_token, stationId = station.id) => h.fetch("/v1/hub/wake", {
-    method: "POST",
-    headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
-    body: JSON.stringify({ workspace: ws, station: stationId, target }),
-  });
+  const wake = (
+    target?: string,
+    options: { key?: ReturnType<typeof makeHubIdentityKey>; credential?: string; stationId?: string; overrides?: Partial<Parameters<typeof signHubServiceJwt>[1]> } = {},
+  ) => {
+    const body = JSON.stringify({ workspace: ws, station: options.stationId ?? station.id, target });
+    const credential = options.credential ?? signHubServiceJwt(options.key ?? hubKey1, {
+      aud: h.origin,
+      htm: "POST",
+      htu: "/v1/hub/wake",
+      body,
+      now: h.now(),
+      ...options.overrides,
+    });
+    return h.fetch("/v1/hub/wake", {
+      method: "POST",
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+      body,
+    });
+  };
   const failure = async (r: Awaited<ReturnType<typeof wake>>, status: number, code: string) => {
     assert.equal(r.status, status);
     assert.equal((await r.json() as { code: string }).code, code);
   };
-  await failure(await wake("21:34", report.report_token), 401, "unauthorized");
-  await failure(await wake("21:34", undefined, "a".repeat(64)), 403, "station_not_member");
+  // Token scoped for /v1/hub/load, wrong aud, unknown key, or oversized body are rejected.
+  await failure(await wake("21:34", { overrides: { htu: "/v1/hub/load" } }), 401, "unauthorized");
+  await failure(await wake("21:34", { overrides: { aud: "https://wrong.example.test" } }), 401, "unauthorized");
+  await failure(await wake("21:34", { key: hubKey2 }), 401, "unauthorized");
+  const oversized = "x".repeat(5000);
+  await failure(
+    await h.fetch("/v1/hub/wake", {
+      method: "POST",
+      headers: { authorization: `Bearer ${signHubServiceJwt(hubKey1, { aud: h.origin, htm: "POST", htu: "/v1/hub/wake", body: oversized, now: h.now() })}`, "content-type": "application/json" },
+      body: oversized,
+    }),
+    413,
+    "body_too_large",
+  );
+  // Atomic jti replay protection: identical jti is rejected on second wake attempt.
+  const replayJti = "wake-replay-jti-1";
+  await failure(await wake("21:34", { overrides: { jti: replayJti } }), 404, "l4es_not_bound");
+  await failure(await wake("21:34", { overrides: { jti: replayJti } }), 401, "unauthorized");
+
+  await failure(await wake("21:34", { stationId: "a".repeat(64) }), 403, "station_not_member");
   await failure(await wake("21:34"), 404, "l4es_not_bound");
   assert.deepEqual(await (await owner("GET", path)).json(), { l4es: null });
   assert.equal((await member("GET", path)).status, 403);
@@ -438,10 +481,24 @@ test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, 
   await failure(await wake("22:34"), 502, "upstream_error");
   wakeAnswer = { status: 302, body: "{}" };
   await failure(await wake("22:34"), 502, "upstream_error");
-  const rotated = await (await admin("POST", "/v1/admin/hub/rotate-wake-token")).json() as import("../src/types.ts").AdminHubWakeToken;
-  await failure(await wake("22:34"), 401, "unauthorized");
+
+  // Hub key rotation: replace published key on Hub identity endpoint and advance clock past 10s cooldown.
+  publishedHubKeys = [hubKey2];
+  assert.equal((await h.fetch("/__test/later", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ seconds: 11 }),
+  })).status, 200);
+  wakeAnswer = { status: 202, body: JSON.stringify({ status: "retry", code: "starting", retry_after_ms: 1000 }) };
+  assert.equal((await wake("22:34", { key: hubKey2 })).status, 202);
+  await failure(await wake("22:34", { key: hubKey1 }), 401, "unauthorized");
+
+  // Mode "off" disables station wakes while keeping Hub identity verification intact.
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "off" })).status, 200);
+  await failure(await wake("22:34", { key: hubKey2 }), 403, "station_not_member");
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "all" })).status, 200);
 
   assert.deepEqual(await (await owner("DELETE", path)).json(), { l4es: null });
-  await failure(await wake("22:34", rotated.wake_token), 404, "l4es_not_bound");
+  await failure(await wake("22:34", { key: hubKey2 }), 404, "l4es_not_bound");
   assert.ok(!("l4es" in (await (await owner("GET", root)).json() as object)));
 });
