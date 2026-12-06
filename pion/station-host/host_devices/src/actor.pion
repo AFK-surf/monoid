@@ -97,7 +97,7 @@ enum DeviceCommand {
   // Rig management, personal lock chain, GET /rigs, station_use, POST /mode, tunnels
   RegisterRig(String, String, String, String, rig_proto::StationMode, Bool, Channel[Result[Unit, String]])
   SetRigPersonChain(Option[String], String, String, Channel[Result[Unit, String]])
-  AttachRigDevice(Option[String], String, rig_proto::RigDeviceSpec, Channel[Result[Unit, String]])
+  AttachRigDevice(Option[String], String, String, Channel[Result[Unit, String]])
   DetachRigDevice(Option[String], String, String, Channel[Result[Int, String]])
   SetRigHeld(Option[String], String, Bool, Channel[Result[Unit, String]])
   ReloadRigGrants(Option[String], String, Channel[Result[Unit, String]])
@@ -112,6 +112,7 @@ enum DeviceCommand {
   RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
   ResolveDeviceTunnel(String, String, String, Channel[Result[Option[DeviceEndpoint], RigTunnelError]])
   ProbeRigTunnel(String, String, String, String, String, Channel[Result[Unit, RigTunnelError]])
+  OpenRigDeviceTunnel(String, String, String, String, String, host_runtime::CancelToken, Channel[Result[PreparedRigDevice, RigTunnelError]])
   PrepareRigTunnel(String, String, String, String, String, Channel[Result[(String, Int, Int64), RigTunnelError]])
   AttachRigTunnel(String, String, String, String, String, String, Int, Int64, Int, Int, Int, Option[host_runtime::CancelToken], Channel[Result[Int64, RigTunnelError]])
   ReleaseRigTunnel(Int64)
@@ -381,6 +382,9 @@ pub fn DevicesService::attach_rig_device_fields(
     open: open,
     settings: settings,
     baud: None,
+    model: None,
+    protocols: None,
+    paired: None,
   })
 }
 
@@ -392,7 +396,7 @@ pub fn DevicesService::set_rig_person_chain(self : DevicesService, rig_id : Stri
 
 pub fn DevicesService::attach_rig_device(self : DevicesService, rig_id : String, spec : rig_proto::RigDeviceSpec) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::AttachRigDevice(None, rig_id, spec, reply)) { return Err("devices actor stopped") }
+  if !self.mailbox.send(DeviceCommand::AttachRigDevice(None, rig_id, spec.to_json(), reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
@@ -641,6 +645,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ResolveDeviceTunnel(_, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::ProbeRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
+    DeviceCommand::OpenRigDeviceTunnel(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, _, reply) => { tcp_close(w, client_fd); let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::ReleaseRigTunnel(_) => ()

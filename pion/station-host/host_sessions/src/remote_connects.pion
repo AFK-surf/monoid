@@ -414,6 +414,15 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Ok(v) => v
         Err(e) => { req.answer(Err(e)); return }
       }
+      if surface.starts_with("slack:") {
+        match handle_remote_slack_stop_reply(self.db, owner, local, surface, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), req.workspace, home_ws, fn(sk : String) -> Bool {
+          stop_session(w, self.db, owner, sk, self.jobs).is_ok()
+        }) {
+          Ok(ans) => req.answer(Ok(host_mesh::PeerAnswer::of(ans, None)))
+          Err(e) => req.answer(Err(e))
+        }
+        return
+      }
       let scoped_surf = surface + "@" + (if req.workspace != "" { req.workspace } else { local })
       apply_connect_stop_in_db(w, self.db, owner, self.jobs, local, surface, scoped_surf, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), req.workspace, home_ws)
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))

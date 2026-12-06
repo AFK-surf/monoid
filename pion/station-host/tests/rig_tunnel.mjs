@@ -709,6 +709,8 @@ while True:
   const adbNetDevId = "5555555555555555";
   const serialDevId = "6666666666666666";
   const airplayDevId = "7777777777777777";
+  const androidTvDevId = "8888888888888888";
+  const androidTvAdbDevId = "9999999999999999";
   const dSigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
     device: { id: devId, name: "Pure Rig Box", kind: "tcp", target: `127.0.0.1:${echoPort}` },
@@ -727,7 +729,15 @@ while True:
   });
   const dAirplaySigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
-    device: { id: airplayDevId, name: "Lab Apple TV", kind: "airplay", target: "127.0.0.1:7000" },
+    device: { id: airplayDevId, name: "Lab Apple TV", kind: "airplay", target: "127.0.0.1:7000", protocols: ["airplay", "companion"], paired: true },
+  });
+  const dAndroidTvSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: androidTvDevId, name: "Lab Shield TV", kind: "android_tv", target: "192.0.2.21:5555", model: "SHIELD TV", protocols: ["atv_remote"], paired: true },
+  });
+  const dAndroidTvAdbSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: androidTvAdbDevId, name: "Lab Shield TV ADB", kind: "android_tv", target: "192.0.2.21:5555", model: "SHIELD TV ADB", protocols: ["atv_remote", "adb"], paired: true },
   });
   const gSigned = owner.signRig("grant", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-only", chat: "CHAT/s-only",
@@ -759,6 +769,8 @@ while True:
         [adbNetDevId]: dAdbNetSigned,
         [serialDevId]: dSerialSigned,
         [airplayDevId]: dAirplaySigned,
+        [androidTvDevId]: dAndroidTvSigned,
+        [androidTvAdbDevId]: dAndroidTvAdbSigned,
       },
     },
     scopedGrants: {
@@ -818,11 +830,13 @@ while True:
       assert.equal(r.status, 200);
       const doc = await r.json();
       assert.equal(doc.rigs.length, 1);
-      assert.equal(doc.rigs[0].devices.length, 5);
+      assert.equal(doc.rigs[0].devices.length, 7);
       const serialDev = doc.rigs[0].devices.find((d) => d.id === serialDevId);
       const tcpDev = doc.rigs[0].devices.find((d) => d.id === devId);
+      const tvAdbDev = doc.rigs[0].devices.find((d) => d.id === androidTvAdbDevId);
       assert.equal(serialDev?.baud, 9600, "R5 P2-2: GET /rigs must expose signed serial baud");
       assert.equal(tcpDev?.baud, undefined, "non-serial device omits baud");
+      assert.deepEqual(tvAdbDev?.protocols, ["atv_remote", "adb"], "GET /rigs must expose signed android_tv protocols");
     });
 
     // 1. `stillfail/http/1` device tunnel MUST succeed on a pure rig-only station.
@@ -876,14 +890,6 @@ while True:
     const sttyOut = execFileSync("stty", [sttyFlag, ptyPath, "-a"], { encoding: "utf8" });
     assert.match(sttyOut, /\b9600\b/, `R3 P1-2: stty must apply signed baud 9600, got: ${sttyOut}`);
     await serialStream.finish();
-
-    // R5 P2-2: `airplay` without control server returns 502 (matching Node `peer-http.ts:523`).
-    const apStream = await httpConn.openBi();
-    await apStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: airplayDevId, session: "s-adb", tcp: true }) + "\n"));
-    await apStream.finish();
-    const apHead = await readHead(apStream);
-    await readAll(apStream, apHead.carry);
-    assert.equal(apHead.head.status, 502, "R5 P2-2: airplay unavailable must return 502");
 
     // 1c. P1-4: Short-TTL fixed grant opens cleanly, then is AUTOMATICALLY cut on expiry while `devStream` (long grant) stays alive!
     const shortStream = await httpConn.openBi();
@@ -1040,6 +1046,72 @@ while True:
       assert.equal(keptFile.body.toString("utf8"), "KEPT-OUTPUT");
     } finally {
       try { rpcConn.close(0, "done"); } catch {}
+    }
+
+    // 4. Task-only rig AirPlay & Android TV streams over `stillfail/http/1` (runs AFTER short-TTL grant checks so no timing race):
+    const apTvConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/http/1"), []);
+    try {
+      const rigDeviceHttp = async (deviceId, method, path, body, session = "s-adb") => {
+        const stream = await apTvConn.openBi();
+        await stream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: deviceId, session, tcp: true }) + "\n"));
+        const opened = await readHead(stream);
+        assert.equal(opened.head.status, 200, `rig device ${deviceId} stream must open with 200, got ${JSON.stringify(opened.head)}`);
+        const lines = [`${method} ${path} HTTP/1.1`, "Host: 127.0.0.1:7340", "Connection: close"];
+        const payload = body !== undefined ? Buffer.from(body) : null;
+        if (payload !== null) lines.push(`Content-Length: ${payload.length}`);
+        await stream.write(Buffer.from(lines.join("\r\n") + "\r\n\r\n"));
+        if (payload !== null) await stream.write(payload);
+        await stream.finish();
+        const raw = await readAll(stream, opened.carry);
+        const split = raw.indexOf("\r\n\r\n");
+        assert.ok(split > 0, `expected HTTP/1.1 response from rig device ${deviceId}, got: ${raw}`);
+        const statusLine = raw.slice(0, raw.indexOf("\r\n"));
+        const httpStatus = Number(statusLine.slice(9, 12));
+        return { status: httpStatus, body: JSON.parse(raw.slice(split + 4)) };
+      };
+
+      // Task-only rig AirPlay: opens 200 and serves real HTTP control routes over `handle_peer_rig_duplex_open`.
+      const apNotFound = await rigDeviceHttp(airplayDevId, "GET", "/action");
+      assert.equal(apNotFound.status, 404, `rig airplay GET /action must return 404: ${JSON.stringify(apNotFound)}`);
+      assert.equal(apNotFound.body.error?.code, "not_found");
+      const apStreamAudio = await rigDeviceHttp(airplayDevId, "POST", "/action", JSON.stringify({ action: "stream_audio" }));
+      assert.equal(apStreamAudio.status, 400, `rig airplay POST /action stream_audio must return 400: ${JSON.stringify(apStreamAudio)}`);
+      assert.equal(apStreamAudio.body.error?.code, "invalid_params");
+      const apBogus = await rigDeviceHttp(airplayDevId, "POST", "/action", JSON.stringify({ action: "bogus_action" }));
+      assert.equal(apBogus.status, 400, `rig airplay unknown action must return 400: ${JSON.stringify(apBogus)}`);
+      assert.equal(apBogus.body.error?.code, "unknown_action");
+
+      // Task-only rig Android TV (`atv_remote`-only): opens 200, serves HTTP control, and rejects ADB-only `apps`.
+      const tvNotFound = await rigDeviceHttp(androidTvDevId, "GET", "/action");
+      assert.equal(tvNotFound.status, 404, `rig android_tv GET /action must return 404: ${JSON.stringify(tvNotFound)}`);
+      assert.equal(tvNotFound.body.error?.code, "not_found");
+      const tvApps = await rigDeviceHttp(androidTvDevId, "POST", "/action", JSON.stringify({ action: "apps" }));
+      assert.equal(tvApps.status, 422, `rig atv_remote-only android_tv apps must return 422 not_supported: ${JSON.stringify(tvApps)}`);
+      assert.equal(tvApps.body.error?.code, "not_supported");
+      const tvShot = await rigDeviceHttp(androidTvDevId, "POST", "/action", JSON.stringify({ action: "screenshot" }));
+      assert.equal(tvShot.status, 400, `rig android_tv POST /action screenshot must return 400: ${JSON.stringify(tvShot)}`);
+      assert.equal(tvShot.body.error?.code, "invalid_params");
+
+      // Task-only rig Android TV (`atv_remote` + `adb`): 4-byte demux routes HTTP control AND raw ADB frames separately.
+      const tvAdbHttp = await rigDeviceHttp(androidTvAdbDevId, "GET", "/action");
+      assert.equal(tvAdbHttp.status, 404, `rig android_tv+adb HTTP demux must return 404: ${JSON.stringify(tvAdbHttp)}`);
+      assert.equal(tvAdbHttp.body.error?.code, "not_found");
+      const tvAdbRaw = await apTvConn.openBi();
+      await tvAdbRaw.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: androidTvAdbDevId, session: "s-adb", tcp: true }) + "\n00"));
+      const tvAdbRawHead = await readHead(tvAdbRaw);
+      assert.equal(tvAdbRawHead.head.status, 200, "rig android_tv+adb raw ADB stream must open with 200");
+      await tvAdbRaw.write(Buffer.from("0chost:version"));
+      await tvAdbRaw.finish();
+      let tvAdbRawOut = "";
+      let tvAdbAborted = false;
+      try {
+        tvAdbRawOut = await readAll(tvAdbRaw, tvAdbRawHead.carry);
+      } catch {
+        tvAdbAborted = true;
+      }
+      assert.ok(tvAdbAborted || !tvAdbRawOut.startsWith("HTTP/1.1"), `4-byte ADB frame must demux away from HTTP control, got: ${tvAdbRawOut}`);
+    } finally {
+      try { apTvConn.close(0, "done"); } catch {}
     }
 
     // P1-2: Restart pure rig cleanly on same data dir -> `task.get` recovers exited `k-ok-1`.

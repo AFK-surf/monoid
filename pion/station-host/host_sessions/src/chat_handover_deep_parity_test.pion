@@ -26,6 +26,7 @@ fn ch_test_move_handle() -> MoveHandle {
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/ch-deep-move"),
     sizes_wake: host_mesh::RosterLatch::new(),
+    held_plan: Mutex::new(Map::new()),
   }
 }
 

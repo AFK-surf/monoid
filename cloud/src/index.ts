@@ -115,14 +115,15 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext): Promis
   const traced = path.startsWith("/v1/") && (SOCKETS.has(path) || request.headers.get("upgrade") === null);
   const parent = traced ? parseTraceparent(request.headers.get("traceparent")) : null;
   const started = clock.now();
+  const loggedPath = SOCKETS.has(path) ? path : route(path);
   let handled: Response;
   try {
     handled = await handle(request, env, ctx);
   } catch (error) {
     // (thrown on as before: the runtime answers it as it did; the line is what is left of it)
-    console.error(`${request.method} ${route(path)}:`, error);
+    console.error(`${request.method} ${loggedPath}:`, error);
     // (nor is telemetry's own failing here logged through it, as below)
-    if (!path.startsWith("/v1/telemetry/")) ctx.waitUntil(cloudLogToTelemetry(env, "ERROR", "http", "unhandled worker error", { method: request.method, path: route(path), error: errorMessage(error) }));
+    if (!path.startsWith("/v1/telemetry/")) ctx.waitUntil(cloudLogToTelemetry(env, "ERROR", "http", "unhandled worker error", { method: request.method, path: loggedPath, error: errorMessage(error) }));
     throw error;
   }
   const ended = clock.now();
@@ -131,7 +132,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext): Promis
   if (traced) observe(env, ctx, request, path, response, parent, started, ended, notes);
   // (telemetry's own failures are not logged through it: a Google Cloud refusing would loop)
   if (response.status >= 500 && !path.startsWith("/v1/telemetry/")) {
-    ctx.waitUntil(cloudLogToTelemetry(env, "ERROR", "http", "worker returned 5xx", { method: request.method, path: route(path), status: response.status }));
+    ctx.waitUntil(cloudLogToTelemetry(env, "ERROR", "http", "worker returned 5xx", { method: request.method, path: loggedPath, status: response.status }));
   }
   return response;
 }

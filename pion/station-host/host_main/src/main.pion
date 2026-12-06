@@ -286,7 +286,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
         let served = if status < 0 {
           Err("cannot open status socket")
         } else if should_run_rig(w, args, data) {
-          serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch)
+          serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station")
         } else {
           if station_sys::os_name() != "win32" {
             let mcp_path = dir + "/mcp.sock"
