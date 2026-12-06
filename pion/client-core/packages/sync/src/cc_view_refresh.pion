@@ -25,6 +25,7 @@ struct ViewFlushSample {
   shape : Int64
   send : Int64
   chats_rows : Int64
+  pick_make : Int64
 }
 
 struct ViewFlushReports {
@@ -49,7 +50,7 @@ fn ClientCore::report_view_flush(self : ClientCore, report : ViewFlushSample) ->
     Some(at) if now - at < 60000L => return
     _ => ()
   }
-  self.client_span("core.flush", [
+  let attrs : Array[(String, base_codec::Json)] = [
     ("stillfail.rounds", base_codec::json_int(summary.rounds)),
     ("stillfail.rounds_ms", base_codec::json_int64(summary.elapsed)),
     ("stillfail.held_ms", base_codec::json_int64(worst.elapsed)),
@@ -61,7 +62,11 @@ fn ClientCore::report_view_flush(self : ClientCore, report : ViewFlushSample) ->
     ("stillfail.ms.shape", base_codec::json_int64(worst.shape)),
     ("stillfail.ms.emit", base_codec::json_int64(worst.send)),
     ("stillfail.ms.chats.rows", base_codec::json_int64(worst.chats_rows)),
-  ])
+  ]
+  if worst.pick_make > 0L {
+    attrs.push(("stillfail.ms.pick.make", base_codec::json_int64(worst.pick_make)))
+  }
+  self.client_span("core.flush", attrs)
   summary.sent_at = Some(now)
   summary.rounds = 0
   summary.elapsed = 0L
@@ -90,7 +95,7 @@ pub fn ClientCore::finish_chat_list_work(self : ClientCore, work : Option[ChatLi
   match work {
     Some(w) if w.topics > 0 => self.report_view_flush(ViewFlushSample::{
       elapsed: (w.now)() - w.started, compute: w.compute - w.rows, diff: 0L, topics: w.topics,
-      slowest: "chats", slowest_ms: w.compute, shape: 0L, send: 0L, chats_rows: w.rows,
+      slowest: "chats", slowest_ms: w.compute, shape: 0L, send: 0L, chats_rows: w.rows, pick_make: 0L,
     })
     _ => ()
   }
@@ -169,6 +174,7 @@ pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::To
           queue.pending = Map::new()
           queue.order = []
           let start = self.rt.now()
+          let before_pick_make = self.spent_part_ms("pick.make")
           let timing = protocol::RefreshTiming::{ now: fn() -> Int64 { self.rt.now() }, compute: 0L, diff: 0L, topics: 0, slowest: "", slowest_ms: 0L }
           let mut shape = 0L
           let mut send = 0L
@@ -207,6 +213,7 @@ pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::To
           self.report_view_flush(ViewFlushSample::{
             elapsed: self.rt.now() - start, compute: timing.compute, diff: timing.diff, topics: timing.topics,
             slowest: timing.slowest, slowest_ms: timing.slowest_ms, shape, send, chats_rows: 0L,
+            pick_make: self.spent_part_ms("pick.make") - before_pick_make,
           })
         }
         _ => ()

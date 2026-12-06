@@ -156,6 +156,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
             match inline_ov {
               Some(ov) => {
                 let _ = store::upsert_station_doc(self.db, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now()))
+                self.clear_station_overview_baselines(canon)
                 self.choose_overview_came(canon)
                 self.read_profile_pace_if_shown(canon)
                 self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
@@ -914,8 +915,8 @@ fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_
     Some(h) => present::cj_arr_of(h)
     None => []
   }
-  let opts = match self.choose_overview(station) {
-    Some(o) => present::station_models(o, self.choose_now(), lang)
+  let opts = match self.choose_model_overview(station) {
+    Some(o) => self.choose_models_of(station, o, choose_scope_of(station), None)
     None => []
   }
   let norm_entry = fn(v : base_codec::Json) -> base_codec::Json {

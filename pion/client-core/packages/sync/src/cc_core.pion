@@ -384,6 +384,12 @@ pub struct ClientCore {
   mut vaults_set_up : Bool
   /// A chat's sharing asked here and not answered yet (`cc_xshare.pion`).
   xshare : XshareAsking
+  /// In-memory overview & projection cache + work counters (`overview_fit.pion`).
+  pub overview_cache : OverviewCache
+  /// Cumulative per-part durations in ms (`spent.ts` `timed`, e.g. `"pick.make"`).
+  spent_ms : Map[String, Int64]
+  /// Optional monotonic clock override for `timed_part` (defaults to `self.rt.now()`).
+  mut spent_clock : Option[() -> Int64]
 }
 
 fn default_notify_kinds() -> views::NotifyKindsInput {
@@ -668,6 +674,9 @@ pub fn ClientCore::new(
     lock_available: true,
     vaults_set_up: false,
     xshare: XshareAsking::new(),
+    overview_cache: OverviewCache::new(),
+    spent_ms: Map::new(),
+    spent_clock: None,
   }
   // The language its person's prefs say (`prefs.ts` `withLang`), any of the five, from the first view on.
   match store::get_device_prefs(db) {
@@ -868,6 +877,37 @@ fn ClientCore::resolve_composer_alias(self : ClientCore, st : String, sess : Str
 
 fn ClientCore::composer_pending_made(self : ClientCore, st : String, want_sess : String, _made_sess : String) -> Unit {
   self.composers.made(st, want_sess)
+}
+
+/// Override the clock used by `timed_part` (used by deterministic tests; `None` restores `self.rt.now()`).
+pub fn ClientCore::set_spent_clock(self : ClientCore, clock : Option[() -> Int64]) -> Unit {
+  self.spent_clock = clock
+}
+
+/// Cumulative duration recorded for `part` in milliseconds (`spent.ts` `spent[part]`).
+pub fn ClientCore::spent_part_ms(self : ClientCore, part : String) -> Int64 {
+  match self.spent_ms.get(part) {
+    Some(ms) => ms
+    None => 0L
+  }
+}
+
+fn ClientCore::spent_now_ms(self : ClientCore) -> Int64 {
+  match self.spent_clock {
+    Some(f) => f()
+    None => self.rt.now()
+  }
+}
+
+/// Measure `f()` under `part` (`spent.ts` `timed`).
+fn ClientCore::timed_part[T](self : ClientCore, part : String, f : () -> T) -> T {
+  let start = self.spent_now_ms()
+  let out = f()
+  let dt = self.spent_now_ms() - start
+  if dt > 0L {
+    self.spent_ms.set(part, self.spent_part_ms(part) + dt)
+  }
+  out
 }
 
 fn core_offline_transport() -> StationTransport {

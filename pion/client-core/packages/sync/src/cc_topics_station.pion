@@ -234,7 +234,10 @@ fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   match self.station_overview_read(st) {
-    Some(ov) => Some(protocol::CoreEvent::Value(id, present::overview_shown(ov, self.station_clock(), st), None))
+    Some(ov) => {
+      self.overview_cache.overviews_decorated += 1
+      Some(protocol::CoreEvent::Value(id, present::overview_shown(ov, self.station_clock(), st), None))
+    }
     None => Some(protocol::CoreEvent::Waiting(id))
   }
 }
@@ -244,14 +247,36 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
   match self.station_gate(id, topic) {
     StationGate::Said(ev) => Some(ev)
     StationGate::Listed(_, s) => {
-      let part = topic_text(topic, "part")
-      let fit = if part == "archiving" || part == "automaticDecisions" { self.overview_readable(s.address) } else { None }
-      let overview = match fit {
-        Some(true) => self.overview_part(s.address, "settings")
-        Some(false) => None
-        None => self.station_overview_read(s.address)
-      }
-      Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, self.station_clock(), settings_only=fit == Some(true)), None))
+      self.overview_cache.station_part_runs += 1
+      self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
+        let part = topic_text(topic, "part")
+        let c = self.station_clock()
+        let is_settings = part == "archiving" || part == "automaticDecisions"
+        let is_profiled = part == "profiles" || part == "machineLogins"
+        if is_profiled {
+          match self.overview_readable(s.address) {
+            Some(true) => {
+              let shown = match self.overview_profiled(s.address) {
+                Some(p) => self.profiled_overview_shown(s.address, p, c)
+                None => base_codec::Json::Null
+              }
+              return Some(protocol::CoreEvent::Value(id, present::station_part_from_shown(shown, part, c), None))
+            }
+            Some(false) => return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
+            None => ()
+          }
+        }
+        let fit = if is_settings { self.overview_readable(s.address) } else { None }
+        let overview = match fit {
+          Some(true) => self.overview_part(s.address, "settings")
+          Some(false) => None
+          None => self.station_overview_read(s.address)
+        }
+        if fit.is_none() && overview.is_some() {
+          self.overview_cache.overviews_decorated += 1
+        }
+        Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, c, settings_only=fit == Some(true)), None))
+      })
     }
   }
 }

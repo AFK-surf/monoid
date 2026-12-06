@@ -51,7 +51,7 @@ fn ClientCore::choose_agent(self : ClientCore, station : String, key : String) -
     None => ()
   }
   let now = self.choose_now()
-  let overview = self.choose_overview_or_null(station)
+  let overview = self.choose_model_overview_or_null(station)
   let runnable = present::runnable_on(overview, session, now, self.lang)
   let mut account = base_codec::Json::Null
   for i in 0..<runnable.length() {
@@ -89,7 +89,7 @@ fn ClientCore::choose_agent(self : ClientCore, station : String, key : String) -
   Some(base_codec::json_obj([
     ("session", session),
     ("account", account),
-    ("profiles", base_codec::json_arr(present::runnable_on(overview, session, now, self.lang))),
+    ("profiles", base_codec::json_arr(runnable)),
     ("choices", base_codec::json_arr(present::session_choices(overview, session, now, self.lang))),
   ]))
 }
@@ -101,7 +101,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
   match o {
     present::ChooseOf::New => {
       let (options, r) = self.choose_on_station(station)
-      if self.choose_overview(station).is_none() {
+      if self.choose_model_overview(station).is_none() {
         return Ok(None)
       }
       Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
@@ -111,13 +111,13 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
         Ok(x) => x
         Err(e) => return Err(choose_invalid(e))
       }
-      if self.choose_overview(station).is_none() {
+      if self.choose_model_overview(station).is_none() {
         return Ok(None)
       }
       Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
     }
     present::ChooseOf::ConnectNew(form) => {
-      let ov = match self.choose_overview(station) {
+      let ov = match self.choose_model_overview(station) {
         Some(x) => x
         None => return Ok(None)
       }
@@ -149,11 +149,11 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
         present::ChooseOf::ConnectTier(a, b, c) => (a, b, c)
         _ => ("", false, "")
       }
-      let ov = match self.choose_overview(station) {
+      let ov = match self.choose_model_overview(station) {
         Some(x) => x
         None => return Ok(None)
       }
-      let connects = present::cj_arr(ov, "connects")
+      let connects = self.overview_connects_of(station)
       let mut connect = base_codec::Json::Null
       for i in 0..<connects.length() {
         if cj_string(connects[i], "id") == Some(id) {
@@ -216,19 +216,9 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       value.push(("context", present::cj_opt_num(present::context_of(present::cj_get(s, "context")))))
       present::session_pick_accounts(value, s)
       let current = if present::cj_is_obj(present::cj_at(agent, "account")) { present::cj_at(agent, "account") } else { base_codec::Json::Null }
-      let ov = self.choose_overview_or_null(station)
+      let ov = self.choose_model_overview_or_null(station)
       let switchable = present::cj_true(ov, "sessionRuntimeChange")
-      let scope_ws = choose_scope_of(station)
-      let sid = present::choose_station_id(station)
-      let views_of = self.choose_stations_for_models(scope_ws)
-      let mut joined = false
-      for i in 0..<views_of.length() {
-        if views_of[i].id == sid {
-          joined = views_of[i].joined
-          break
-        }
-      }
-      let list = if switchable { self.choose_models_of(station, ov, scope_ws, Some(joined)) } else { present::cj_arr(agent, "choices") }
+      let list = if switchable { self.choose_station_options(station, ov) } else { present::cj_arr(agent, "choices") }
       let v = present::normalize_tiered_value(list, base_codec::json_obj(value), lang)
       Ok(Some(ChooseNow::{ options: list, value: v, current, fixed: !switchable, quiet: false, runnable: present::cj_arr(agent, "profiles").length() }))
     }
@@ -244,7 +234,7 @@ fn choose_invalid(message : String) -> protocol::CoreError {
 /// stations could lend it (of `runtime` alone where it cannot change).
 fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : Array[base_codec::Json], runtime : Option[String]) -> Array[base_codec::Json] {
   let stations = self.choose_stations_for_models(choose_scope_of(station))
-  let overview = self.choose_overview_or_null(station)
+  let overview = self.choose_model_overview_or_null(station)
   let out = present::sourced_options(own, overview, stations, self.lang)
   let more = present::borrowable_options(stations, station, own, runtime, self.choose_now(), self.lang)
   for i in 0..<more.length() {
@@ -429,7 +419,7 @@ fn ClientCore::choose_liked_first(self : ClientCore, scope_ws : String, station 
   let out : Array[String] = []
   let overviews : Array[base_codec::Json] = []
   match station {
-    Some(st) => overviews.push(self.choose_overview_or_null(st))
+    Some(st) => overviews.push(self.overview_profiled_or_null(st))
     None => overviews.push(base_codec::Json::Null)
   }
   let others = self.choose_stations_for_models(scope_ws)
@@ -595,9 +585,12 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
   if !self.can_read_station_key(station, "chats:" + station) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  match self.choose_pick_view(station, of_name) {
-    Ok(Some(v)) => Some(protocol::CoreEvent::Value(id, present::shape_fit(v, present::ShapeTy::Of("PickView")), None))
-    Ok(None) => Some(protocol::CoreEvent::Waiting(id))
-    Err(e) => Some(protocol::CoreEvent::Err(id, e))
-  }
+  self.overview_cache.pick_runs += 1
+  self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
+    match self.timed_part("pick.make", fn() -> Result[Option[base_codec::Json], protocol::CoreError] { self.choose_pick_view(station, of_name) }) {
+      Ok(Some(v)) => Some(protocol::CoreEvent::Value(id, present::shape_fit(v, present::ShapeTy::Of("PickView")), None))
+      Ok(None) => Some(protocol::CoreEvent::Waiting(id))
+      Err(e) => Some(protocol::CoreEvent::Err(id, e))
+    }
+  })
 }

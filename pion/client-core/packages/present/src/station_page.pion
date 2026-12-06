@@ -253,19 +253,11 @@ fn sp_legacy_origin(overview : Option[base_codec::Json], joined : Bool) -> Optio
   }
 }
 
-/// The `stationPart` topic's value: the part as its page's overview has it, put through that field's shape; null
-/// where there is none, or where the overview cannot be read here (`SETTINGS_PARTS`' parts, made of what is kept of
-/// them beside the overview, are then null too: the same as the whole's).
-pub fn station_part(overview : Option[base_codec::Json], station : String, part : String, c : PresentClock, settings_only : Bool = false) -> base_codec::Json {
-  let shown = match overview {
-    // The settings column contains only these fields. They have their own shape below.
-    Some(o) if settings_only => decorate_overview(o, c, Some(station))
-    Some(o) => overview_shown(o, c, station)
-    None => base_codec::Json::Null
-  }
+/// Extract and shape one overview field from an already-decorated overview (whole or projected).
+pub fn station_part_from_shown(shown : base_codec::Json, part : String, c : PresentClock) -> base_codec::Json {
   let value = match cj_get(shown, part) {
     Some(v) => v
-    None => base_codec::Json::Null
+    None => if part == "machineLogins" && cj_is_obj(shown) { base_codec::json_arr([]) } else { base_codec::Json::Null }
   }
   let ty = match shape_field_of("Overview", part) {
     Some(SchTy::Opt(t)) => SchTy::Opt(t)
@@ -279,4 +271,17 @@ pub fn station_part(overview : Option[base_codec::Json], station : String, part 
     Some(v) => v
     None => base_codec::Json::Null
   }
+}
+
+/// The `stationPart` topic's value: the part as its page's overview has it, put through that field's shape; null
+/// where there is none, or where the overview cannot be read here (`SETTINGS_PARTS` and `PROFILED_PARTS` parts, made
+/// of what is kept of them beside the overview, are then null too: the same as the whole's).
+pub fn station_part(overview : Option[base_codec::Json], station : String, part : String, c : PresentClock, settings_only : Bool = false) -> base_codec::Json {
+  let shown = match overview {
+    // The settings column contains only these fields. They have their own shape below.
+    Some(o) if settings_only => decorate_overview(o, c, Some(station))
+    Some(o) => overview_shown(o, c, station)
+    None => base_codec::Json::Null
+  }
+  station_part_from_shown(shown, part, c)
 }

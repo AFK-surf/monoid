@@ -3832,3 +3832,240 @@ test("a connect links each session to its newest listed thread, including Slack 
     sql.close();
   }
 });
+
+// PR #10692 parity: cold SQLite byte budgets for stationPart(profiles|machineLogins) and pick (1x & 3x stations),
+// in-memory overviewProfiled === SQL station_part_profiles.profiled, and volatile-tick isolation on real SQLite.
+test("cold pick and profiled stationParts stay within SQLite byte budgets and isolate volatile overview ticks", async () => {
+  function realisticOverview(index, opts = {}) {
+    const id = `st-${index}`;
+    const models = ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon", "claude-sonnet-5-5"];
+    const runtimes = ["claude", "codex", "agy", "claude"];
+    const rt = runtimes[index % runtimes.length];
+    const model = models[index % models.length];
+    // Realistic ~36 KB schema-valid overview: small profiled slice (~2.5 KB) + bulky connects/processes/updates/agentEnv/slackUsers (~33.5 KB).
+    const connects = Array.from({ length: 18 }, (_, c) => ({
+      id: `conn-${index}-${c}`, kind: "slack", name: `Team Connect ${c}`, team: "Example", enabled: true, mode: "multi-session",
+      requireMention: true, bind: { runtime: rt, model }, sessions: c + 1,
+      connection: { state: "connected" },
+      slack: { botToken: "", appToken: "" },
+    }));
+    const processes = Array.from({ length: 24 }, (_, p) => ({
+      pgid: 10000 + p, startedAt: now - p * 60_000, runtime: rt, rssMb: 128 + p * 4,
+      label: `/srv/work/${id}/repo-${p} --model ${model} ${"task-context ".repeat(14)}`,
+    }));
+    const agentEnv = Array.from({ length: 24 }, (_, e) => ({
+      key: `ENV_${index}_${e}`, secret: false, value: `configured-value-${e}-` + "payload-".repeat(60),
+    }));
+    const updates = [
+      { id: "station", name: "Station", version: "2026.12.06", latest: "2026.12.06", installed: true, newer: false, updatable: false, channel: "stable", state: "idle" },
+      { id: "claude", name: "Claude Code", version: "2.1.0", latest: "2.1.0", installed: true, newer: false, updatable: false, state: "idle" },
+      { id: "codex", name: "Codex", version: "1.9.0", latest: "1.9.0", installed: true, newer: false, updatable: false, state: "idle" },
+      { id: "agy", name: "Antigravity CLI", version: "1.4.0", latest: "1.4.0", installed: true, newer: false, updatable: false, state: "idle" },
+    ];
+    const profileCount = opts.profileCount ?? 4;
+    const profiles = Array.from({ length: profileCount }, (_, p) => ({
+      id: `p-${index}-${p}`, name: `Lin ${index}-${p}`, runtime: rt, runtimes: [rt], enabled: true,
+      access: { kind: "subscription", key: "" }, home: `/home/lin/${p}`, homeExists: true, env: [], usedBy: [],
+      loginCommand: `${rt} /login`, models: [model],
+      check: { state: "ok", plan: "max_20x", detail: "", checkedAt: Math.floor(now / 1000) },
+      quota: { state: "ok", checkedAt: Math.floor(now / 1000), windows: [{ label: "5 小时", usedPercent: 15 + (p % 10) * 5 }] },
+    }));
+    const machineLogins = opts.machineLogins ?? [
+      { runtime: rt, email: `lin+${index}@example.com`, loggedIn: true, plan: "max_20x" },
+    ];
+    const slackUsers = opts.slackUsers ?? Array.from({ length: 120 }, (_, u) => `U${String(index * 1000 + u).padStart(9, "0")}`);
+    return {
+      viewer: { via: "mesh" },
+      sharing: opts.sharing ?? true,
+      shareAllowAuto: true,
+      accountSubsets: true,
+      sessionRuntimeChange: true,
+      connectRuntimeChange: true,
+      claudeTui: true,
+      interrupted: opts.interrupted ?? 0,
+      counts: { sessions: 40, running: opts.running ?? 2, warm: 4 },
+      connects,
+      processes,
+      agentEnv,
+      updates,
+      profiles,
+      machineLogins,
+      slackUsers,
+      slackTeams: [],
+      logins: [],
+      archiving: { days: 7, slackDays: 0, reviewed: true, canEdit: true },
+      diagnostics: { logs: true },
+    };
+  }
+
+  async function seedColdWorkspace(name, stationCount, profileCount = 4) {
+    const file = path.join(dir, `${name}.sqlite`);
+    const sql = nodeSql(file);
+    const ids = Array.from({ length: stationCount }, (_, i) => `st-${i}`);
+    const primary = `${workspace}/${ids[0]}`;
+    await pion.call(sql, "budget.open", { workspace, station: primary, email, sub: "s1", openAccount: true, startMs: now }, false);
+    const wsDoc = {
+      id: workspace, name: "Example", role: "owner",
+      stations: ids.map((id, i) => ({ id, name: `Station ${i}`, joined: false })),
+      members: [{ id: "m1", email, name: "Lin", role: "owner" }],
+    };
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify(wsDoc)]);
+    sql.run("INSERT OR REPLACE INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+      user: { sub: "s1", email }, workspaces: [{ id: workspace, name: "Example", role: "owner" }],
+    })]);
+    for (let i = 0; i < stationCount; i++) {
+      const addr = `${workspace}/${ids[i]}`;
+      if (i > 0) {
+        await pion.call(sql, "budget.stationReplies", { workspace, station: addr, replies: [] }, false);
+      }
+      await pion.call(sql, "budget.stationEvent", { station: addr, event: "overview", body: realisticOverview(i, { profileCount }) }, false);
+    }
+    return { sql, ids, primary };
+  }
+
+  async function openCold(sql, ids, primary) {
+    await pion.call(sql, "budget.open", { workspace, station: primary, email, sub: "s1", openAccount: true, startMs: now }, false);
+    for (let i = 0; i < ids.length; i++) {
+      const addr = `${workspace}/${ids[i]}`;
+      if (i > 0) {
+        await pion.call(sql, "budget.stationReplies", { workspace, station: addr, replies: [] }, false);
+      }
+      await pion.call(sql, "budget.link", { station: addr, state: "online" }, false);
+    }
+    await pion.call(sql, "budget.overviewWork", { reset: true }, false);
+  }
+
+  // 1x workspace (4 stations): cold stationPart(machineLogins & profiles), cold pick, in-memory overviewProfiled parity, and 25 volatile ticks.
+  const one = await seedColdWorkspace("cold-1x-pick", 4);
+  try {
+    // Cold stationPart(machineLogins) + stationPart(profiles): <= 24 KB, 0 full overviews read/decorated, 1 profiled decoration shared.
+    await openCold(one.sql, one.ids, one.primary);
+    const loginsRes = await pion.call(one.sql, "core.wire", {
+      msg: { id: 601, subscribe: { topic: "stationPart", scope: workspace, station: one.primary, part: "machineLogins" } },
+    });
+    assert.ok(Array.isArray(loginsRes.ok.value) && loginsRes.ok.value.length === 1,
+      JSON.stringify(loginsRes.ok) + " fits=" + JSON.stringify(one.sql.all("SELECT address, readable FROM station_fit")) +
+      " parts=" + JSON.stringify(one.sql.all("SELECT address, length(profiled) FROM station_part_profiles")));
+    assert.ok(loginsRes.count.bytes <= 24 * 1024, `cold stationPart machineLogins read ${loginsRes.count.bytes} > 24576 bytes`);
+    const profilesRes = await pion.call(one.sql, "core.wire", {
+      msg: { id: 602, subscribe: { topic: "stationPart", scope: workspace, station: one.primary, part: "profiles" } },
+    });
+    assert.ok(Array.isArray(profilesRes.ok.value) && profilesRes.ok.value.length === 4, JSON.stringify(profilesRes.ok));
+    const partWork = (await pion.call(one.sql, "budget.overviewWork", {}, false)).ok;
+    assert.equal(partWork.overviewsRead, 0, `cold stationPart must read 0 full overviews: ${JSON.stringify(partWork)}`);
+    assert.equal(partWork.overviewsDecorated, 0, `cold stationPart must decorate 0 full overviews: ${JSON.stringify(partWork)}`);
+    assert.equal(partWork.profiledPartsDecorated, 1, `profiles & machineLogins share 1 profiled decoration: ${JSON.stringify(partWork)}`);
+
+    // Cold pick (1x = 4 stations): <= 96 KB, only 1 full overview read (target station), others read overviewProfiled.
+    await openCold(one.sql, one.ids, one.primary);
+    const pick1x = await pion.call(one.sql, "core.wire", {
+      msg: { id: 603, subscribe: { topic: "pick", station: one.primary, of: "new" } },
+    });
+    assert.ok((pick1x.ok.value?.options?.length ?? 0) >= 1 && pick1x.ok.value?.otherStations === false, JSON.stringify(pick1x.ok).slice(0, 300));
+    assert.ok(pick1x.count.bytes <= 96 * 1024, `cold 1x pick read ${pick1x.count.bytes} > 98304 bytes`);
+    const pick1xWork = (await pion.call(one.sql, "budget.overviewWork", {}, false)).ok;
+    assert.equal(pick1xWork.overviewsRead, 1, `cold 1x pick must read only target full overview: ${JSON.stringify(pick1xWork)}`);
+
+    // In-memory overviewProfiled (when full overview is cached in read scope) runs 0 SQL queries and equals cold SQL overviewProfiled.
+    const memProf = await pion.call(one.sql, "budget.overviewProfiled", { station: one.primary, fromMemory: true });
+    assert.equal(memProf.ok.sqlQueries, 0, `in-memory overviewProfiled must run 0 SQL queries (got ${memProf.ok.sqlQueries})`);
+    await openCold(one.sql, one.ids, one.primary);
+    const sqlProf = await pion.call(one.sql, "budget.overviewProfiled", { station: one.primary });
+    const sqlProfWork = (await pion.call(one.sql, "budget.overviewWork", {}, false)).ok;
+    assert.equal(sqlProfWork.overviewsRead, 0, "cold overviewProfiled must not read full overview");
+    assert.deepEqual(memProf.ok.value, sqlProf.ok, "in-memory overviewProfiled must equal SQL station_part_profiles.profiled");
+
+    // 25 volatile ticks across all 4 stations on real SQLite: 0 profiled stationPart updates/recomputes.
+    await openCold(one.sql, one.ids, one.primary);
+    await pion.call(one.sql, "core.wire", { msg: { id: 611, subscribe: { topic: "stationPart", scope: workspace, station: one.primary, part: "profiles" } } }, false);
+    await pion.call(one.sql, "core.wire", { msg: { id: 612, subscribe: { topic: "stationPart", scope: workspace, station: one.primary, part: "machineLogins" } } }, false);
+    // Warm StationEvents baseline once, then run 25 volatile ticks on all 4 stations.
+    for (let i = 0; i < one.ids.length; i++) {
+      await pion.call(one.sql, "budget.stationEvent", { station: `${workspace}/${one.ids[i]}`, event: "overview", body: realisticOverview(i, { running: 2, interrupted: 0 }) }, false);
+    }
+    await pion.call(one.sql, "budget.overviewWork", { reset: true }, false);
+    let emittedPartFrames = 0;
+    for (let tick = 1; tick <= 25; tick++) {
+      for (let i = 0; i < one.ids.length; i++) {
+        const res = await pion.call(one.sql, "budget.stationEvent", {
+          station: `${workspace}/${one.ids[i]}`,
+          event: "overview",
+          body: realisticOverview(i, { running: 2 + tick, interrupted: tick % 2, slackUsers: [`U${tick}`] }),
+        }, false);
+        emittedPartFrames += res.ok.filter(f => f.id === 611 || f.id === 612).length;
+      }
+    }
+    const volWork = (await pion.call(one.sql, "budget.overviewWork", {}, false)).ok;
+    assert.equal(emittedPartFrames, 0, `volatile ticks must emit 0 profiled stationPart frames (got ${emittedPartFrames})`);
+    assert.equal(volWork.stationPartRuns, 0, `volatile ticks must not recompute profiled stationParts: ${JSON.stringify(volWork)}`);
+    assert.equal(volWork.profiledPartsDecorated, 0, `volatile ticks must not re-decorate profiled parts: ${JSON.stringify(volWork)}`);
+    if (process.env.CORE_PERF_PRINT) {
+      console.log(JSON.stringify({ label: "cold.stationPart.machineLogins", bytes: loginsRes.count.bytes, limit: 24 * 1024 }));
+      console.log(JSON.stringify({ label: "cold.pick.1x", bytes: pick1x.count.bytes, limit: 96 * 1024 }));
+    }
+
+    // Burst with [overview (machineLogins cleared), overview-patch (volatile interrupted)] must preserve Write 1's delta in the write hook.
+    const burstRes = await pion.call(one.sql, "budget.stationEvent", {
+      station: one.primary,
+      events: [
+        { event: "overview", body: realisticOverview(0, { running: 30, interrupted: 0, machineLogins: [] }) },
+        { event: "overview-patch", body: { set: { interrupted: 9 } } },
+      ],
+    }, false);
+    assert.equal(burstRes.ok.filter(f => f.id === 612).length, 1, `burst [overview, volatile patch] must update stationPart(machineLogins) from write hook: ${JSON.stringify(burstRes.ok)}`);
+  } finally {
+    one.sql.close();
+  }
+
+  // 3x profiles workspace (4 stations x 12 profiles): cold stationPart machineLogins <= 48 KB, cold pick <= 216 KB (topic-work.test.ts parity).
+  const prof3x = await seedColdWorkspace("cold-3x-profiles", 4, 12);
+  try {
+    await openCold(prof3x.sql, prof3x.ids, prof3x.primary);
+    const logins3x = await pion.call(prof3x.sql, "core.wire", {
+      msg: { id: 625, subscribe: { topic: "stationPart", scope: workspace, station: prof3x.primary, part: "machineLogins" } },
+    });
+    assert.ok(Array.isArray(logins3x.ok.value) && logins3x.ok.value.length === 1, JSON.stringify(logins3x.ok));
+    assert.ok(logins3x.count.bytes <= 48 * 1024, `cold 3x-profiles stationPart machineLogins read ${logins3x.count.bytes} > 49152 bytes`);
+    const profiles3x = await pion.call(prof3x.sql, "core.wire", {
+      msg: { id: 626, subscribe: { topic: "stationPart", scope: workspace, station: prof3x.primary, part: "profiles" } },
+    });
+    assert.ok(Array.isArray(profiles3x.ok.value) && profiles3x.ok.value.length === 12, JSON.stringify(profiles3x.ok));
+    const part3xWork = (await pion.call(prof3x.sql, "budget.overviewWork", {}, false)).ok;
+    assert.equal(part3xWork.overviewsRead, 0, `cold 3x-profiles stationPart must read 0 full overviews: ${JSON.stringify(part3xWork)}`);
+    assert.equal(part3xWork.overviewsDecorated, 0, `cold 3x-profiles stationPart must decorate 0 full overviews: ${JSON.stringify(part3xWork)}`);
+    assert.equal(part3xWork.profiledPartsDecorated, 1, `cold 3x-profiles stationPart shares 1 profiled decoration: ${JSON.stringify(part3xWork)}`);
+
+    await openCold(prof3x.sql, prof3x.ids, prof3x.primary);
+    const pickProf3x = await pion.call(prof3x.sql, "core.wire", {
+      msg: { id: 627, subscribe: { topic: "pick", station: prof3x.primary, of: "new" } },
+    });
+    assert.ok((pickProf3x.ok.value?.options?.length ?? 0) >= 1 && pickProf3x.ok.value?.otherStations === false, JSON.stringify(pickProf3x.ok).slice(0, 300));
+    assert.ok(pickProf3x.count.bytes <= 216 * 1024, `cold 3x-profiles pick read ${pickProf3x.count.bytes} > 221184 bytes`);
+    const pickProf3xWork = (await pion.call(prof3x.sql, "budget.overviewWork", {}, false)).ok;
+    assert.equal(pickProf3xWork.overviewsRead, 1, `cold 3x-profiles pick must read only target full overview: ${JSON.stringify(pickProf3xWork)}`);
+    if (process.env.CORE_PERF_PRINT) {
+      console.log(JSON.stringify({ label: "cold.stationPart.machineLogins.profiles3x", bytes: logins3x.count.bytes, limit: 48 * 1024 }));
+      console.log(JSON.stringify({ label: "cold.pick.profiles3x", bytes: pickProf3x.count.bytes, limit: 216 * 1024 }));
+    }
+  } finally {
+    prof3x.sql.close();
+  }
+
+  // 3x stations workspace (12 stations): cold pick <= 240 KB, only 1 full overview read.
+  const three = await seedColdWorkspace("cold-3x-pick", 12);
+  try {
+    await openCold(three.sql, three.ids, three.primary);
+    const pick3x = await pion.call(three.sql, "core.wire", {
+      msg: { id: 620, subscribe: { topic: "pick", station: three.primary, of: "new" } },
+    });
+    assert.ok((pick3x.ok.value?.options?.length ?? 0) >= 1 && pick3x.ok.value?.otherStations === false, JSON.stringify(pick3x.ok).slice(0, 300));
+    assert.ok(pick3x.count.bytes <= 240 * 1024, `cold 3x stations pick read ${pick3x.count.bytes} > 245760 bytes`);
+    const pick3xWork = (await pion.call(three.sql, "budget.overviewWork", {}, false)).ok;
+    assert.equal(pick3xWork.overviewsRead, 1, `cold 3x pick must read only target full overview: ${JSON.stringify(pick3xWork)}`);
+    if (process.env.CORE_PERF_PRINT) {
+      console.log(JSON.stringify({ label: "cold.pick.3x", bytes: pick3x.count.bytes, limit: 240 * 1024 }));
+    }
+  } finally {
+    three.sql.close();
+  }
+});

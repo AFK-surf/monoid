@@ -40,6 +40,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if !sess.live_sync_enabled {
     sess.core.drain_station_observations()
   }
+  let mut refresh_preset_overview = false
   if sess.live_sync_enabled {
     let evs = sess.core.drain_frame()
     let mut refresh_chat = false
@@ -53,6 +54,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut chat_commit = false
     let mut refresh_chats = false
     let mut refresh_stations = false
+    let mut refresh_stations_broad = false
+    let overview_events : Array[(String, Array[String], Option[sync::OverviewDelta])] = []
+    let seen_overview_deltas : Map[String, Option[sync::OverviewDelta]] = Map::new()
     let mut refresh_station_list = false
     let mut refresh_station_accounts = false
     let mut refresh_connects = false
@@ -100,6 +104,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat = true
           refresh_chat_all = true
           refresh_stations = true
+          refresh_stations_broad = true
           refresh_station_list = true
           refresh_connects = true
           refresh_marks = true
@@ -139,12 +144,23 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
             }
           }
         }
-        sync::CoreEvent::OverviewChanged(_, changed) => {
+        sync::CoreEvent::OverviewChanged(st, changed) => {
+          sess.core.invalidate_overview_cache(st)
+          let delta = match seen_overview_deltas.get(st) {
+            Some(d) => d
+            None => {
+              let d = sess.core.take_station_overview_delta(st)
+              seen_overview_deltas.set(st, d)
+              d
+            }
+          }
+          overview_events.push((st, changed, delta))
           refresh_stations = true
           if changed.contains("connects") { refresh_connects = true }
           if sync::overview_changes_chats(changed) { refresh_chats_head = true }
+          if sync::overview_changes_fit(changed, delta=delta) { refresh_station_list = true }
           for col in changed {
-            if col == "row" || col == "part" || col == "fit" || col == "software" { refresh_station_list = true }
+            if col == "row" || col == "part" || col == "software" { refresh_station_list = true }
             if col == "profiles" || col == "profiled" {
               refresh_station_accounts = true
             }
@@ -230,7 +246,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           emit_topic_refresh(sess, "draft")
           emit_topic_refresh(sess, "composer")
         } else if kind == "overview" {
+          sess.core.invalidate_overview_cache(at)
           refresh_stations = true
+          refresh_stations_broad = true
           refresh_station_list = true
           refresh_connects = true
           refresh_station_accounts = true
@@ -417,9 +435,18 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         emit_wire(json, payload=bytes)
       }
     }
-    // (an agent's card reads its chat's row and its station's overview: `views.ts` `agentCard`)
-    if refresh_chats || refresh_stations {
+    // (an agent's card reads its chat's row and its station's non-volatile overview fields: `views.ts` `agentCard`)
+    if refresh_chats || refresh_stations_broad {
       emit_topic_refresh(sess, "agentCard")
+    } else if overview_events.length() > 0 {
+      emit_topic_refresh(sess, "agentCard", only=fn(topic : protocol::Topic) -> Bool {
+        let params = base_codec::json_obj(topic.params)
+        let tst = opt_str_param(params, "station").unwrap_or("")
+        for ev in overview_events {
+          if ev.0 == tst && sync::overview_changes_agent_card(ev.1, delta=ev.2) { return true }
+        }
+        false
+      })
     }
     if refresh_stations && !refresh_pending_made {
       emit_topic_refresh(sess, "chatWatch")
@@ -464,19 +491,62 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     // (a station's page and its parts read its overview, its link and the lock: `views.ts` `#stationsOf`)
     if refresh_stations || refresh_lock {
       emit_topic_refresh(sess, "station")
-      emit_topic_refresh(sess, "stationPart")
       emit_topic_refresh(sess, "overview")
       // (an account's page and the stations to add say what safe mode does to each: `unprotected`, `needsLock`)
       emit_topic_refresh(sess, "profile")
       emit_topic_refresh(sess, "joinable")
     }
-    // (a new chat's page and a model control read the stations, their overviews and the lock: `choose.ts`)
-    if refresh_stations || refresh_lock || all_chats_dirty {
-      emit_topic_refresh(sess, "newChat")
+    if refresh_stations_broad || refresh_lock {
+      emit_topic_refresh(sess, "stationPart")
+    } else if overview_events.length() > 0 {
+      emit_topic_refresh(sess, "stationPart", only=fn(topic : protocol::Topic) -> Bool {
+        let params = base_codec::json_obj(topic.params)
+        let tst = opt_str_param(params, "station").unwrap_or("")
+        let eff = if tst.length() > 0 { tst } else { sess.core.station }
+        let part = opt_str_param(params, "part").unwrap_or("")
+        for ev in overview_events {
+          if ev.0 == eff && sync::overview_changes_station_part(ev.1, part, delta=ev.2) { return true }
+        }
+        false
+      })
     }
-    // (a chat's control reads its chat's row: one chat changed is enough)
-    if refresh_stations || refresh_lock || refresh_chats {
+    // (a new chat's page and a model control read the stations, their non-volatile overviews and the lock: `choose.ts`)
+    if refresh_stations_broad || refresh_lock || all_chats_dirty {
+      emit_topic_refresh(sess, "newChat")
+    } else if overview_events.length() > 0 {
+      emit_topic_refresh(sess, "newChat", only=fn(topic : protocol::Topic) -> Bool {
+        let params = base_codec::json_obj(topic.params)
+        let sc = opt_str_param(params, "scope").unwrap_or("")
+        let eff_ws = if sc.length() > 0 { sc } else { sess.core.workspace }
+        for ev in overview_events {
+          let ev_ws = sess.core.membership.station_workspace(ev.0, fallback_ws=sess.core.workspace)
+          if (ev_ws.length() == 0 || eff_ws == ev_ws) && sync::overview_changes_new_chat(ev.1, delta=ev.2) { return true }
+        }
+        false
+      })
+    }
+    // (a chat's control reads its chat's row and non-volatile overview fields: volatile ticks stay isolated)
+    if refresh_stations_broad || refresh_lock || refresh_chats {
       emit_topic_refresh(sess, "pick")
+    } else if overview_events.length() > 0 {
+      emit_topic_refresh(sess, "pick", only=fn(topic : protocol::Topic) -> Bool {
+        let params = base_codec::json_obj(topic.params)
+        let tst = opt_str_param(params, "station").unwrap_or("")
+        let of_name = opt_str_param(params, "of").unwrap_or("")
+        let t_ws = sess.core.membership.station_workspace(tst, fallback_ws=sess.core.workspace)
+        for ev in overview_events {
+          let ev_ws = sess.core.membership.station_workspace(ev.0, fallback_ws=sess.core.workspace)
+          if (ev_ws.length() == 0 || t_ws.length() == 0 || t_ws == ev_ws) && sync::overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) { return true }
+        }
+        false
+      })
+    }
+    if refresh_stations_broad {
+      refresh_preset_overview = true
+    } else {
+      for ev in overview_events {
+        if sync::overview_changes_model(ev.1, delta=ev.2) { refresh_preset_overview = true; break }
+      }
     }
     if refresh_marks {
       emit_topic_refresh(sess, "workspaceMarks")
@@ -513,6 +583,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     emit_topic_refresh(sess, "shareIn")
     // (a wizard's model control changed: where its bot was made by scanning, the connect is added, `hooks.ready`)
     sess.core.forms_station_changed("")
+  } else if refresh_preset_overview {
+    emit_topic_refresh(sess, "preset")
   }
   let choices = sess.core.take_choice_record_refreshes()
   let names : Map[String, Bool] = Map::new()
