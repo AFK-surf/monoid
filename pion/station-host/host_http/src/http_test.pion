@@ -54,7 +54,7 @@ test "ambiguous or invalid body framing is refused before any route" {
 }
 
 fn held_client(fd : Int) -> Client {
-  Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: 0L, answered: false, json_reply: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L, gone: None}
+  Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: 0L, answered: false, json_reply: false, streaming: false, status_watch: false, next_status: "", response: "", offset: 0, read_eof: false, held: 0L, gone: None}
 }
 
 test "MCP replies carry JSON media type and notifications have no body" {
