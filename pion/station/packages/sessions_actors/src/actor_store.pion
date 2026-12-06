@@ -314,6 +314,19 @@ pub fn ActorsGen::local_store_with_db(
     return Ok(Some(sessions_core::jbool(rows.length() > 0)))
   }
 
+  // Whether the session said anything in a thread since the conversation of its turn began (the latest turn of its own
+  // that a nudge or resume did not carry on): a thread it kept silent in is told no end. Its newest entries alone.
+  if f == "postedInThread" {
+    let rows = match (sdb.all)(
+      "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND m.connect = ?2 AND t.channel = ?3 AND t.thread_ts = ?4 AND EXISTS (SELECT 1 FROM (SELECT kind, author_kind, author, at FROM entries WHERE thread = t.id ORDER BY n DESC LIMIT 64) e WHERE e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ?1 AND e.at >= (SELECT COALESCE(MAX(started_at), 0) FROM turns WHERE session_key = ?1 AND kind NOT IN ('nudge', 'resume'))) LIMIT 1",
+      [arg_at(args, 0), arg_at(args, 1), arg_at(args, 2), arg_at(args, 3)],
+    ) {
+      Ok(r) => r
+      Err(e) => return Err(e)
+    }
+    return Ok(Some(sessions_core::jbool(rows.length() > 0)))
+  }
+
   if f == "hasPending" {
     let r1 = match (sdb.all)(
       "SELECT 1 FROM deliveries d INDEXED BY deliveries_pending JOIN entries m ON m.thread = d.thread AND m.n = d.n AND m.kind = 'message' JOIN threads t ON t.id = d.thread JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session WHERE d.session = ? AND d.delivered_at IS NULL LIMIT 1",

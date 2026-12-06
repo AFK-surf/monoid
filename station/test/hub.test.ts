@@ -412,6 +412,26 @@ test("an agent hears the current time again when a message or job wakes it after
   await waiting.close();
 });
 
+test("a turn that kept silent in its thread says no end there; one that posted there says it is done", async () => {
+  const r = new Rig();
+  const first = message();
+  await r.accept(first);
+  await settle();
+  const key = sessionKey("cl", "C1", first.threadTs);
+  const to = `C1/${first.threadTs}`;
+  await r.call(key, "chat_state", { kind: "all_done", done: "这条消息不需要回复，保持安静" });
+  r.claude.last().complete();
+  await settle();
+  assert.deepEqual(r.chat.stands.filter(([t]) => t === to).at(-1), [to, null]);
+  await r.accept(reply(first, "9999.2", "那这个呢"));
+  await settle();
+  await r.call(key, "chat_post", { to, text: "这个也看了，没问题", kind: "all_done", done: "回答了第二个问题" });
+  r.claude.last().complete();
+  await settle();
+  assert.deepEqual(r.chat.stands.filter(([t]) => t === to).at(-1), [to, { kind: "done", words: "回答了第二个问题" }]);
+  await r.close();
+});
+
 test("a message steered in as the turn ends is worked on in its thread, and the ended turn's state no longer stands", async () => {
   const r = new Rig();
   const first = message();
@@ -429,7 +449,8 @@ test("a message steered in as the turn ends is worked on in its thread, and the 
   session.events({ type: "turnStarted" });
   await settle();
   const thread = `C1/${first.threadTs}`;
-  assert.deepEqual(r.chat.stands.filter(([t]) => t === thread).map(([, s]) => s?.kind ?? null), ["done"]);
+  // (it said nothing in the thread: no end said there)
+  assert.deepEqual(r.chat.stands.filter(([t]) => t === thread).map(([, s]) => s?.kind ?? null), [null]);
   const last = r.chat.statuses.filter(([t]) => t === thread).at(-1)!;
   assert.equal(last[1], "9999.1", "the status line is on the message it works on");
   assert.notEqual(last[2], "", "it shows working again, which takes the done line away");

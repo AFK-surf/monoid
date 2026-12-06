@@ -754,6 +754,15 @@ pub fn slack_call_working(
   if status_text != "" {
     let target = match message_ts { Some(m) if m != "" => m; _ => "" }
     if target != "" && prev_reacted != target {
+      // (the work moved on to a newer message: the eyes go with it, never left behind on the one before; a reaction
+      // already gone, `no_reaction`, is as good)
+      if prev_reacted != "" {
+        let _ = slack_api_call(w, data, connect_id, want_ws, home_ws, "reactions.remove", base_codec::json_obj([
+          ("channel", base_codec::json_str(channel)),
+          ("timestamp", base_codec::json_str(prev_reacted)),
+          ("name", base_codec::json_str("eyes")),
+        ]))
+      }
       let _ = slack_api_call(w, data, connect_id, want_ws, home_ws, "reactions.add", base_codec::json_obj([
         ("channel", base_codec::json_str(channel)),
         ("timestamp", base_codec::json_str(target)),

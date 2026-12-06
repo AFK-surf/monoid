@@ -75,6 +75,13 @@ export class ThreadStatus extends StatusLine {
     try {
       if (status !== "") {
         if (target !== null && reacted !== target) {
+          // (the work moved on to a newer message: the 👀 goes with it, never left behind on the one before)
+          if (reacted !== null) {
+            this.reacted = null;
+            await this.call("reactions.remove", this.reaction(reacted)).catch((error: Error) => {
+              if (!error.message.includes("no_reaction")) log.warn("slack", "could not mark the agent's work in Slack", { channel: this.channel, error: error.message });
+            });
+          }
           await this.call("reactions.add", this.reaction(target));
           this.reacted = target;
         }

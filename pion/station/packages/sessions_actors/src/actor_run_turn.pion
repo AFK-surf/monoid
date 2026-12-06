@@ -7337,25 +7337,54 @@ fn ActorsGen::on_turn_ended_finalize_k(
                       Ok(base_codec::Json::Bool(true)) => true
                       _ => false
                     }
-                    let at_v = if is_left {
-                      base_codec::json_obj([
-                        ("kind", sessions_core::jstr("left")),
-                        ("words", base_codec::json_null()),
-                      ])
-                    } else {
-                      stands
+                    let say_at = fn(at_v : base_codec::Json) -> Unit {
+                      self.tell(
+                        a.key,
+                        "chat.standsAt",
+                        [
+                          sessions_core::jstr(w.connect),
+                          sessions_core::jstr(w.channel),
+                          sessions_core::jstr(w.thread_ts),
+                          at_v,
+                        ],
+                      )
+                      sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
                     }
-                    self.tell(
-                      a.key,
-                      "chat.standsAt",
-                      [
-                        sessions_core::jstr(w.connect),
-                        sessions_core::jstr(w.channel),
-                        sessions_core::jstr(w.thread_ts),
-                        at_v,
-                      ],
-                    )
-                    sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
+                    if is_left {
+                      say_at(
+                        base_codec::json_obj([
+                          ("kind", sessions_core::jstr("left")),
+                          ("words", base_codec::json_null()),
+                        ]),
+                      )
+                    } else if opt_str_is(ended, "all_done") {
+                      // (a thread the turn said nothing in is told nothing of its end: it kept silent there)
+                      sessions_core::try_k(
+                        fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+                          self.store_k(
+                            a,
+                            "postedInThread",
+                            [
+                              sessions_core::jstr(a.key),
+                              sessions_core::jstr(w.connect),
+                              sessions_core::jstr(w.channel),
+                              sessions_core::jstr(w.thread_ts),
+                            ],
+                            tk,
+                          )
+                        },
+                        fn(ex_pt : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
+                          match ex_pt {
+                            effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                            effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
+                            effect::Exit::Succeeded(Ok(base_codec::Json::Bool(false))) => say_at(base_codec::json_null())
+                            effect::Exit::Succeeded(_) => say_at(stands)
+                          }
+                        },
+                      )
+                    } else {
+                      say_at(stands)
+                    }
                   }
                 }
               },
