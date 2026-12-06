@@ -26,6 +26,7 @@ import { pushKey, registration, stationNotify } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
 import { receiveHubLoad } from "./hub-load";
+import { receiveHubWake, verifyWorkspaceL4es } from "./l4es";
 import { receiveLoad, relaysLoad } from "./relay-load";
 import { receiveIncidents, receiveReleased, serveStatus } from "./status";
 import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUnreached, type SpanNotes } from "./tracing";
@@ -204,6 +205,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
 
   if (path === "/v1/hub/load" && method === "POST") return receiveHubLoad(request, env);
+  if (path === "/v1/hub/wake" && method === "POST") return receiveHubWake(request, env);
 
   // ── the relays on machines of their own: their counters, a minute apart (relay-load.ts) ──
   if (path === "/v1/relays/load" && method === "POST") return receiveLoad(request, env);
@@ -427,7 +429,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         ? MARK_BODY
         : method === "POST" && LOCK_WRITE_ROUTE.test(path)
           ? LOCK_BODY
-          : undefined;
+          : method === "PUT" && path.endsWith("/l4es") ? 8192 : undefined;
     input = await body(request, maxBody);
   } catch {
     return reply({ error: "invalid_request" }, 400);
@@ -546,6 +548,16 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "GET") return directory(() => dir.workspace(sub, ws));
     if (method === "PATCH") return directory(async () => dir.updateWorkspace(sub, ws, { name: input.name, emoji: input.emoji, icon: await icon() }));
     if (method === "DELETE") return directory(() => dir.deleteWorkspace(sub, ws));
+  }
+  if (kind === "l4es" && parts.length === 2) {
+    if (method === "GET") return directory(() => dir.workspaceL4es(sub, ws));
+    if (method === "DELETE") return directory(() => dir.deleteWorkspaceL4es(sub, ws));
+    if (method === "PUT") return directory(async () => {
+      await dir.manages(sub, ws);
+      const verified = await verifyWorkspaceL4es(input, env);
+      if (verified instanceof Response) return verified;
+      return dir.setWorkspaceL4es(sub, ws, verified);
+    });
   }
   if (kind === "invitations" && !target && method === "POST") {
     const email = text("email").trim().toLowerCase() || null;
@@ -952,6 +964,9 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   }
   if (path === "/v1/admin/hub/rotate-report-token" && method === "POST") {
     return audited(env, by, "hub.rotate_report_token", "monoid-hub", "", () => directory(() => dir.adminRotateHubReportToken()));
+  }
+  if (path === "/v1/admin/hub/rotate-wake-token" && method === "POST") {
+    return audited(env, by, "hub.rotate_wake_token", "monoid-hub", "", () => directory(() => dir.adminRotateHubWakeToken()));
   }
   if (path === "/v1/admin/hub/load" && method === "GET") {
     return reply(await env.RELAY_LOAD.getByName("primary").hubView());

@@ -269,6 +269,23 @@ pub fn project_workspace(db : sql::Sql, workspace_id : String, lang : String = "
     ("stations", stations_out),
     ("rigs", base_codec::json_arr(j_arr(j, "rigs"))),
   ]
+  if role_s == "owner" || role_s == "admin" {
+    match base_codec::json_get(j, "l4es") {
+      Some(binding) => {
+        let summary : Array[(String, base_codec::Json)] = []
+        for key in ["url", "org_id", "org_name", "token_prefix", "updated_at"] {
+          match base_codec::json_get(binding, key) {
+            Some(value) => summary.push((key, value))
+            None => ()
+          }
+        }
+        if summary.length() == 5 {
+          fields.push(("l4es", base_codec::json_obj(summary)))
+        }
+      }
+      None => ()
+    }
+  }
   push_opt_str(fields, "emoji", j_opt_str(j, "emoji"))
   push_opt_str(fields, "icon", j_opt_str(j, "icon"))
   match base_codec::json_get(j, "lock") {

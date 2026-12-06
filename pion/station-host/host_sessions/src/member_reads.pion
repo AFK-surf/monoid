@@ -412,7 +412,12 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
     }
     Ok(true)
   }
-  let thread = fn(j : base_codec::Json) -> Int64 { match j { Num(n, _) => n.to_int64(); _ => 0L } }
+  let thread = fn(j : base_codec::Json) -> Int64 {
+    match j {
+      Num(n, repr) => if repr != "" { sql_db::parse_int64_strict(repr).unwrap_or(n.to_int64()) } else { n.to_int64() }
+      _ => 0L
+    }
+  }
   if refused == readops_core::LEGACY_EDITS_PENDING {
     wait_legacy_edits_ready(db, cancel=cancel)?
     return Ok(true)
@@ -478,7 +483,30 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
     }
     None => ()
   }
-  match listed(readops_core::CARD_POSTS_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::card_posts_step(db, thread(t), limit=128) }); None => () }
+  match parse_card_posts_pending_threads(refused) {
+    Some(threads) => {
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => {
+          let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+          b.prepare_card_posts(threads, tok)?
+          return Ok(true)
+        }
+        None => ()
+      }
+      for tid in threads {
+        for _ in 0..<4096 {
+          match builders_core::card_posts_step(db, tid, limit=128) {
+            Ok(true) => break
+            Ok(false) => ()
+            Err(e) => return Err(step_err(e))
+          }
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
   match listed(readops_chats::CLOSED_CARDS_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::closed_cards_step(db, thread(t), limit=64) }); None => () }
   match listed(readops_chats::PEOPLE_TIME_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::people_since_step(db, thread(t), limit=64) }); None => () }
   match listed(readops_views::CC_SESSIONS_PENDING) {

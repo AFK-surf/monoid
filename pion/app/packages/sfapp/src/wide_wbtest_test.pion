@@ -2098,6 +2098,8 @@ test "wide: the workspace's page as on a phone: its name its title, who you are 
   { let __mbt_aa_696 = t.find("移出 workspace") is Some(_); let __mbt_aa_697 : String = t.drawn_text(); if !(__mbt_aa_696) { panic("assertion failed at wide_wbtest.mbt:2130: " + __mbt_aa_697) } }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
+  t.wheel(950.0, 750.0, 1200.0)
+  t.run_for(ui::move_most_ms)
   t.tap_text("退出此 workspace")
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_698 = t.find("退出工作区") is Some(_) && t.find("星火工作室") is Some(_); let __mbt_aa_699 : String = "asked again"; if !(__mbt_aa_698) { panic("assertion failed at wide_wbtest.mbt:2135: " + __mbt_aa_699) } }

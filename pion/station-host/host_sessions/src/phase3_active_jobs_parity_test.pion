@@ -85,6 +85,7 @@ fn p3_open_legacy_jobs_db(path : String, recursive : Bool) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic("Db::create failed: " + e.message)
   }
+  p3_exec(db, "PRAGMA synchronous = OFF;", "pragma sync off")
   p3_exec(db, if recursive { "PRAGMA recursive_triggers = ON;" } else { "PRAGMA recursive_triggers = OFF;" }, "pragma recursive")
   p3_exec(
     db,

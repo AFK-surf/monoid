@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3281
+pub let CATALOG_COUNT : Int = 3288
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -724,6 +724,10 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.cloud.invalid_session" => Some(LangEntries::{ zh: CatalogEntry::Plain("登录已失效，请重新登录"), zh_tw: CatalogEntry::Plain("登入已失效，請重新登入"), en: CatalogEntry::Plain("Session expired. Sign in again"), ja: CatalogEntry::Plain("セッションの有効期限が切れました。もう一度サインインしてください"), ko: CatalogEntry::Plain("세션이 만료되었습니다. 다시 로그인하세요") })
     "core-misc.cloud.invitation_for_other_email" => Some(LangEntries::{ zh: CatalogEntry::Plain("此邀请发送至其他邮箱，请使用对应的账号接受"), zh_tw: CatalogEntry::Plain("此邀請傳送至其他信箱，請使用對應的帳號接受"), en: CatalogEntry::Plain("This invite is for another email. Accept it with that account"), ja: CatalogEntry::Plain("この招待は別のメールアドレス宛てです。該当するアカウントで承諾してください"), ko: CatalogEntry::Plain("다른 이메일 주소로 발송된 초대입니다. 해당 계정으로 수락하세요") })
     "core-misc.cloud.invitation_not_found" => Some(LangEntries::{ zh: CatalogEntry::Plain("邀请链接无效或已过期"), zh_tw: CatalogEntry::Plain("邀請連結無效或已過期"), en: CatalogEntry::Plain("Invite link invalid or expired"), ja: CatalogEntry::Plain("招待リンクが無効か、有効期限が切れています"), ko: CatalogEntry::Plain("초대 링크가 유효하지 않거나 만료되었습니다") })
+    "core-misc.cloud.l4es_invalid_url" => Some(LangEntries::{ zh: CatalogEntry::Plain("请输入允许使用的 HTTPS L4ES 服务地址。"), zh_tw: CatalogEntry::Plain("請輸入允許使用的 HTTPS L4ES 服務位址。"), en: CatalogEntry::Plain("Enter an allowed HTTPS L4ES service URL."), ja: CatalogEntry::Plain("許可されている HTTPS の L4ES サービス URL を入力してください。"), ko: CatalogEntry::Plain("허용된 HTTPS L4ES 서비스 URL을 입력하세요.") })
+    "core-misc.cloud.l4es_token_rejected" => Some(LangEntries::{ zh: CatalogEntry::Plain("L4ES 拒绝了令牌。请检查令牌权限与服务地址。"), zh_tw: CatalogEntry::Plain("L4ES 拒絕了權杖。請檢查權杖權限與服務位址。"), en: CatalogEntry::Plain("L4ES rejected the token. Check its scope and service URL."), ja: CatalogEntry::Plain("L4ES がトークンを拒否しました。権限とサービス URL を確認してください。"), ko: CatalogEntry::Plain("L4ES가 토큰을 거부했습니다. 권한과 서비스 URL을 확인하세요.") })
+    "core-misc.cloud.l4es_token_required" => Some(LangEntries::{ zh: CatalogEntry::Plain("请输入新的 L4ES 唤醒令牌。"), zh_tw: CatalogEntry::Plain("請輸入新的 L4ES 喚醒權杖。"), en: CatalogEntry::Plain("Enter a new L4ES wake token."), ja: CatalogEntry::Plain("新しい L4ES 起動トークンを入力してください。"), ko: CatalogEntry::Plain("새 L4ES 깨우기 토큰을 입력하세요.") })
+    "core-misc.cloud.l4es_unavailable" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法向 L4ES 验证令牌。请检查服务地址后重试。"), zh_tw: CatalogEntry::Plain("無法向 L4ES 驗證權杖。請檢查服務位址後重試。"), en: CatalogEntry::Plain("L4ES could not verify the token. Check the service URL and try again."), ja: CatalogEntry::Plain("L4ES でトークンを確認できませんでした。サービス URL を確認して再試行してください。"), ko: CatalogEntry::Plain("L4ES에서 토큰을 확인할 수 없습니다. 서비스 URL을 확인하고 다시 시도하세요.") })
     "core-misc.cloud.last_owner" => Some(LangEntries::{ zh: CatalogEntry::Plain("workspace 至少要保留一个 owner"), zh_tw: CatalogEntry::Plain("workspace 至少要保留一個 owner"), en: CatalogEntry::Plain("A workspace needs at least one owner"), ja: CatalogEntry::Plain("ワークスペースには少なくとも 1 人のオーナーが必要です"), ko: CatalogEntry::Plain("워크스페이스에는 최소 1명의 소유자가 있어야 합니다") })
     "core-misc.cloud.last_station" => Some(LangEntries::{ zh: CatalogEntry::Plain("workspace 至少要保留一台完整的 station"), zh_tw: CatalogEntry::Plain("workspace 至少要保留一台完整的 station"), en: CatalogEntry::Plain("A workspace keeps at least one full station"), ja: CatalogEntry::Plain("ワークスペースには少なくとも 1 台のフル station が必要です"), ko: CatalogEntry::Plain("워크스페이스에는 최소 1대의 전체 기능 station이 있어야 합니다") })
     "core-misc.cloud.locked_workspace" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 station 的主 workspace 已开启安全模式，不能切换到未开启安全模式的 workspace"), zh_tw: CatalogEntry::Plain("此 station 的主 workspace 已開啟安全模式，不能切換到未開啟安全模式的 workspace"), en: CatalogEntry::Plain("This station's home workspace is in security mode and cannot hand off to an unlocked workspace"), ja: CatalogEntry::Plain("この station のホームワークスペースはセキュリティモードが有効なため、未有効のワークスペースへ切り替えられません"), ko: CatalogEntry::Plain("이 station의 홈 워크스페이스는 보안 모드가 켜져 있어 보안 모드가 꺼진 워크스페이스로 전환할 수 없습니다") })
@@ -1426,10 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.permissions.removable.name" => Some(LangEntries::{ zh: CatalogEntry::Plain("外接磁盘"), zh_tw: CatalogEntry::Plain("外接磁碟"), en: CatalogEntry::Plain("Removable volumes"), ja: CatalogEntry::Plain("リムーバブルボリューム"), ko: CatalogEntry::Plain("이동식 볼륨") })
     "core-views.permissions.unavailable" => Some(LangEntries::{ zh: CatalogEntry::Plain("当前不可用：{features}"), zh_tw: CatalogEntry::Plain("目前無法使用：{features}"), en: CatalogEntry::Plain("Unavailable now: {features}"), ja: CatalogEntry::Plain("現在利用できません: {features}"), ko: CatalogEntry::Plain("현재 사용할 수 없음: {features}") })
     "core-views.pinned" => Some(LangEntries::{ zh: CatalogEntry::Plain("已固定"), zh_tw: CatalogEntry::Plain("已釘選"), en: CatalogEntry::Plain("Pinned"), ja: CatalogEntry::Plain("ピン留め済み"), ko: CatalogEntry::Plain("고정됨") })
-    "core-views.plain.file" => Some(LangEntries::{ zh: CatalogEntry::Plain("[文件]"), zh_tw: CatalogEntry::Plain("[檔案]"), en: CatalogEntry::Plain("[file]"), ja: CatalogEntry::Plain("[ファイル]"), ko: CatalogEntry::Plain("[파일]") })
-    "core-views.plain.image" => Some(LangEntries::{ zh: CatalogEntry::Plain("[图片]"), zh_tw: CatalogEntry::Plain("[圖片]"), en: CatalogEntry::Plain("[image]"), ja: CatalogEntry::Plain("[画像]"), ko: CatalogEntry::Plain("[이미지]") })
-    "core-views.plain.link" => Some(LangEntries::{ zh: CatalogEntry::Plain("[链接]"), zh_tw: CatalogEntry::Plain("[連結]"), en: CatalogEntry::Plain("[link]"), ja: CatalogEntry::Plain("[リンク]"), ko: CatalogEntry::Plain("[링크]") })
-    "core-views.policy.byAgent" => Some(LangEntries::{ zh: CatalogEntry::Plain("{agent}（在「{chat}」里）"), zh_tw: CatalogEntry::Plain("{agent}（在「{chat}」裡）"), en: CatalogEntry::Plain("{agent} (in “{chat}”)"), ja: CatalogEntry::Plain("{agent}（「{chat}」内）"), ko: CatalogEntry::Plain("{agent} (“{chat}” 대화)") })
     _ => catalog_entries_2(key)
   }
 }

@@ -707,6 +707,12 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--search-job-bg" {
+    match test_search_job_bg_start_with_gate(w, base) {
+      Ok(_) => { io_println(w, "PASS: search_job_bg_start_with_gate"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -784,6 +790,10 @@ pub fn main(w : World) -> Int {
   }
   match test_comma_ws_inflight_and_surface_scope(w, base) {
     Ok(_) => io_println(w, "PASS: comma_ws_inflight_and_surface_scope")
+    Err(e) => return fail(w, e)
+  }
+  match test_search_job_bg_start_with_gate(w, base) {
+    Ok(_) => io_println(w, "PASS: search_job_bg_start_with_gate")
     Err(e) => return fail(w, e)
   }
   0

@@ -36,6 +36,19 @@ struct HubConnectorCall {
   reply : effect::Deferred[base_codec::Json]
 }
 
+enum HubStationLife { Online; Sleeping; WakeFailed; Offline }
+
+struct HubLife {
+  status : HubStationLife
+  mode : String
+  at : Int64
+}
+
+struct HubWake {
+  id : String
+  reply : effect::Deferred[Unit]
+}
+
 struct SharedHubLink {
   sh : shell::Shell
   url : String
@@ -44,7 +57,10 @@ struct SharedHubLink {
   ready : effect::Deferred[Unit]
   outgoing : effect::Semaphore
   streams : Map[Int64, HubStream]
-  online : Map[String, Bool]
+  life : Map[String, HubLife]
+  life_seen : Map[String, Bool]
+  wakes : Map[String, HubWake]
+  mut client_wake : Bool
   rosters : Map[String, effect::Deferred[Unit]]
   connector_calls : Map[String, HubConnectorCall]
   connector_changed : (String, Bool) -> Unit
@@ -199,7 +215,11 @@ fn SharedHubLink::close(self : SharedHubLink, why : String, remote_eof : Bool = 
   }
   self.connector_calls.clear()
   self.end_streams(why, remote_eof)
-  self.online.clear()
+  self.client_wake = false
+  for key in self.wakes.keys() {
+    if let Some(wake) = self.wakes.get(key) { let _ = wake.reply.fail(hub_error("station_wake_failed")) }
+  }
+  self.wakes.clear()
   (self.presence)()
   for ws in self.rosters.keys() {
     match self.rosters.get(ws) {
@@ -354,12 +374,20 @@ fn SharedHubLink::roster(self : SharedHubLink, frame : base_codec::Json) -> Unit
     Some(base_codec::Json::Arr(rows)) => rows
     _ => return
   }
+  let listed : Map[String, Bool] = Map::new()
   for row in stations {
     let station = j_str(row, "station")
     let key = ws + "/" + station
-    // A presence event can arrive while the roster is in flight.
-    if station != "" && self.online.get(key).is_none() {
-      self.online.set(key, j_str(row, "status") == "online")
+    if station == "" { continue }
+    listed.set(key, true)
+    let heard = hub_life(row)
+    // A newer event can arrive while the roster is in flight.
+    let newer = self.life_seen.contains(key) && self.life_at(key) >= heard.at
+    if !newer { self.life.set(key, heard) }
+  }
+  for key in self.life.keys() {
+    if key.starts_with(ws + "/") && !listed.contains(key) && !self.life_seen.contains(key) {
+      self.life.remove(key)
     }
   }
   let _ = ready.succeed(())
@@ -421,7 +449,9 @@ fn SharedHubLink::control_k(
         return
       }
       self.welcomed = true
-      self.connectors = json_strs(frame, "caps").contains("connectors")
+      let caps = json_strs(frame, "caps")
+      self.connectors = caps.contains("connectors")
+      self.client_wake = caps.contains("client-wake")
       let dt = self.sh.rt.now() - self.hello_sent_at
       self.rtt_ms = Some(if dt < 1L { 1.0 } else { dt.to_double() })
       self.query_k(0, k)
@@ -446,9 +476,18 @@ fn SharedHubLink::control_k(
       let ws = j_str(frame, "workspace")
       let station = j_str(frame, "station")
       if self.welcomed && self.workspaces.contains(ws) && station != "" {
-        self.online.set(ws + "/" + station, j_str(frame, "status") == "online")
-        (self.presence)()
+        let key = ws + "/" + station
+        let heard = hub_life(frame)
+        if !self.life_seen.contains(key) || heard.at == 0L || heard.at >= self.life_at(key) {
+          self.life_seen.set(key, true)
+          self.life.set(key, heard)
+          (self.presence)()
+        }
       }
+      k(effect::Exit::Succeeded(()))
+    }
+    "client.wake.ok" | "client.wake.err" => {
+      self.wake_answered(frame)
       k(effect::Exit::Succeeded(()))
     }
     "connect.status.event" => {
@@ -787,12 +826,17 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     Some(value) => value
     None => return None
   }
-  match self.links.get(url) {
+  let life = match self.links.get(url) {
     Some(link) => {
       if !link.closed { return Some(link) }
       if link.streams.keys().length() > 0 { self.draining.push(link) }
+      let retained : Map[String, HubLife] = Map::new()
+      for key in link.life.keys() {
+        if link.is_sleeping(key) { retained.set(key, link.life[key]) }
+      }
+      retained
     }
-    None => ()
+    None => Map::new()
   }
   let workspaces = hub_workspaces(self.routes, url)
   let rosters : Map[String, effect::Deferred[Unit]] = Map::new()
@@ -807,7 +851,10 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     ready: effect::Deferred::new(),
     outgoing: effect::Semaphore::new(1),
     streams: Map::new(),
-    online: Map::new(),
+    life: life,
+    life_seen: Map::new(),
+    wakes: Map::new(),
+    client_wake: false,
     rosters: rosters,
     connector_calls: Map::new(),
     connector_changed: self.connector_changed,

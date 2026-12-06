@@ -480,6 +480,8 @@ fn handle_phone_control_op(
   workspace : String,
   head_json : String,
   reply : Channel[PhoneControlReply],
+  phone_displays : Option[PhoneDisplays] = None,
+  grant_servers : Option[GrantServers] = None,
 ) -> Unit {
   let head = match base_codec::json_parse(head_json) {
     Ok(v) => v
@@ -532,7 +534,7 @@ fn handle_phone_control_op(
               match store.get_phone_request(req_id) {
                 Ok(Some(g)) => {
                   if ascii_lower(g.owner) == email_lc && store.session_workspace(g.session) == Ok(Some(workspace)) {
-                    cut_phone_grant_tunnels(doors, phones, req_id, email_lc, workspace)
+                    let _ = revoke_grant_teardown(phone_displays, grant_servers, doors, phones, req_id, email_lc, workspace)
                   }
                 }
                 _ => ()
@@ -617,7 +619,7 @@ fn handle_phone_control_op(
           _ => ()
         }
         let _ = store.replay_card_outcomes(now_ms)
-        cut_phone_grant_tunnels(doors, phones, id, email_lc, workspace)
+        let _ = revoke_grant_teardown(phone_displays, grant_servers, doors, phones, id, email_lc, workspace)
         let shown = phone_request_shown_json(store, ended)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",

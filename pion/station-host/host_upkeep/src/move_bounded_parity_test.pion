@@ -360,7 +360,7 @@ test "move-plan-bounded parity: non-home workspace uses 2-branch pagination (ws 
 // 30 vs 300 persisted jobs in `move/jobs.log`.
 
 fn move_bounded_tmp(tag : String) -> String {
-  let dir = "/tmp/pion-move-bounded-" + tag + "-" + random_hex(4)
+  let dir = station_sys::tmpdir() + "/pion-move-bounded-" + tag + "-" + random_hex(4)
   let _ = station_sys::mkdir_p(dir)
   dir
 }

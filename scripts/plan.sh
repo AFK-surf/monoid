@@ -145,6 +145,9 @@ decide() {
   # macOS arm64 station-host gate (check, unit tests, host_main Mach-O build, and 14/14 host_upkeep contract).
   station_host_macos=false
   if has '^(pion/station-host/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/|pion/rules/packages/|pion/base/packages/base_codec/|client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/native\.ts$|\.github/workflows/(pipeline|pion-station-main)\.yml$|\.github/actions/pion-cas/)'; then station_host_macos=true; fi
+  # Linux x64 host_sessions unit test shard (100% superset of pion-station-main.yml's host_unit paths, incl. main pushes and range=all).
+  station_host_sessions=false
+  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${range:-}" = all ] || [ "$station_host_macos" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/(src/|test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|sessions-host-ops\.json|mb-harness\.ts)$)|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)'; then station_host_sessions=true; fi
 }
 
 print() {
@@ -173,6 +176,7 @@ print() {
     echo "cold_start=$cold_start"
     echo "mac_build_macos=$mac_build_macos"
     echo "station_host_macos=$station_host_macos"
+    echo "station_host_sessions=$station_host_sessions"
   }
 }
 

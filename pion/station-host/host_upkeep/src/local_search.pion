@@ -178,6 +178,46 @@ fn search_files_group(w : World, data : String, viewer : UpkeepViewer, words : A
   ])))
 }
 
+let SEARCH_INDEX_ENQUEUER : Mutex[Array[(String, Bool, Bool) -> Bool]] = Mutex::new([])
+
+pub fn set_search_index_enqueuer(cb : Option[(String, Bool, Bool) -> Bool]) -> Unit {
+  let cur = SEARCH_INDEX_ENQUEUER.lock()
+  cur.clear()
+  match cb {
+    Some(f) => cur.push(f)
+    None => ()
+  }
+  SEARCH_INDEX_ENQUEUER.unlock()
+}
+
+fn search_db_main_path(db : sql_db::Db) -> String {
+  match db.all("PRAGMA database_list", []) {
+    Ok(rows) => {
+      for r in rows {
+        if (match r.get("name") { Some(Str(s)) => s; _ => "" }) == "main" {
+          return match r.get("file") { Some(Str(f)) => f; _ => "" }
+        }
+      }
+      ""
+    }
+    Err(_) => ""
+  }
+}
+
+fn try_enqueue_search_index(db : sql_db::Db, scope_pending : Bool, list_pending : Bool) -> Bool {
+  let cur = SEARCH_INDEX_ENQUEUER.lock()
+  let cb = if cur.length() > 0 { Some(cur[0]) } else { None }
+  SEARCH_INDEX_ENQUEUER.unlock()
+  match cb {
+    Some(f) => {
+      let path = search_db_main_path(db)
+      if path == "" { return false }
+      f(path, scope_pending, list_pending)
+    }
+    None => false
+  }
+}
+
 // Take bounded preparation steps for each dirty index so search_scope_meta
 // finishes promptly without monopolizing the actor.
 pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_runtime::CancelToken, viewer : UpkeepViewer, raw : String) -> Result[String, String] {
@@ -232,6 +272,9 @@ pub fn run_local_search_with(
   }
   let found = search_query(db, data, stop, viewer, ask, catalog, archived=archived, offset=offset, until_ms=Some(deadline))?
   let pending = flags.load()
+  if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0) {
+    return Ok(upkeep_routes_wire::SearchResult::{groups:found.groups,building:true}.to_json())
+  }
   if host_shim::now_ms() >= deadline {
     return Ok(upkeep_routes_wire::SearchResult::{groups:found.groups,building:pending != 0}.to_json())
   }

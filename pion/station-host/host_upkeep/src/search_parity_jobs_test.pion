@@ -187,12 +187,30 @@ test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL
     ).is_ok(),
     "seed 400 away",
   )
+  // Negative control BEFORE audit: unprepared job search falls back and visits away sessions (>100).
+  let unprep_visited : Map[String, Bool] = Map::new()
+  let mut unprep_vm = 0
+  db.set_query_observer(
+    Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+      unprep_vm += vm
+      if sql == "SELECT * FROM sessions WHERE key = ?" && params.length() > 0 {
+        match params[0] { Str(k) => unprep_visited.set(k, true); _ => () }
+      }
+    }),
+  )
+  let _ = spd_run_reading(db, dir, Some(["job"]), builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }, false, builders_search::terms("needle"), 10, 0)
+  db.set_query_observer(None)
+  debug_assert(unprep_vm > 0, "negative control observed non-zero vm_steps")
+  debug_assert(unprep_visited.length() > 100, "negative control: unprepared fallback must visit >100 away sessions, got " + unprep_visited.length().to_string())
+
   spd_audit_session_list(db)
   for home in [false, true] {
     let asker = builders_search::Asker::{ workspace: "mine", home: home, scopes: ["write"] }
     let visited : Map[String, Bool] = Map::new()
+    let mut total_vm = 0
     db.set_query_observer(
-      Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+        total_vm += vm
         if sql == "SELECT * FROM sessions WHERE key = ?" && params.length() > 0 {
           match params[0] { Str(k) => visited.set(k, true); _ => () }
         }
@@ -201,7 +219,9 @@ test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL
     let hits = spd_hit_field(spd_run_reading(db, dir, Some(["job"]), asker, false, builders_search::terms("needle"), 10, 0), "job")
     db.set_query_observer(None)
     hits.sort()
-    debug_assert(visited.length() <= (if home { 3 } else { 2 }), "visited " + visited.length().to_string() + " sessions (must not visit 400 away)")
+    let want_visits = if home { 3 } else { 2 }
+    debug_assert(total_vm > 0 && total_vm < unprep_vm, "prepared vm_steps (" + total_vm.to_string() + ") must be >0 and < unprepared (" + unprep_vm.to_string() + ")")
+    debug_assert(visited.length() == want_visits, "visited " + visited.length().to_string() + " sessions, expected exact " + want_visits.to_string())
     if home {
       debug_assert(hits.join(",") == "job-default,job-mine,job-public", "home hits")
     } else {
@@ -296,6 +316,7 @@ test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL
   // 4. Two-connection SAME-SEARCH interleaving: writer moves 's' right after reader checks session_list_meta readiness!
   let db_path = dir + "/two-conn-job.db"
   let writer = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = writer.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(writer, 1).is_ok() && station_store::install_session_list_index(writer).is_ok(), "init two-conn")
   spd_add_session(writer, "s", Some("mine"))
   debug_assert(writer.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('job','s','needle','run','/w','job','exited',1,'')").is_ok(), "job")

@@ -344,8 +344,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         profiles.pending_overviews.expire_local(now_mono)
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
         awake.sync(w, data, jobs, owner)
-        // (a serverless station sleeps only while no turn or job runs here: host_mesh hub_fanout.pion)
-        match plane { Some(p) => p.busy_sessions(owner.active.length(), running_jobs(jobs)); None => () }
+        if let Some(p) = plane {
+          let turns = owner.active.length()
+          let up_jobs = running_jobs(jobs)
+          // Keep the original job check, including port services. Also hold for waiting turns.
+          let working = !p.hub_sleep_enabled() || owner.waiting.length() > 0 ||
+          (turns == 0 && up_jobs == 0 && awake_needs_hold_on_db(db, turns, fn() -> Array[station_jobs::JobRecord] { jobs.list() }, now_tick).unwrap_or(true))
+          p.busy_sessions(turns, up_jobs, working)
+        }
         let cur_bgen = bindings_ready_gen()
         if cur_bgen != seen_bindings_gen {
           seen_bindings_gen = cur_bgen

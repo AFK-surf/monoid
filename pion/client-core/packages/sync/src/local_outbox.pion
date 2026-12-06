@@ -127,6 +127,7 @@ pub struct LocalOutbox {
   /// files of a message once it took them (`release`): `local_outbox_upload.pion` `dispatch_uploads`.
   pub mut uploads_k : (String, Array[(String, String)], (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit
   pub mut station_down : (String) -> Bool
+  pub mut station_sleeping : (String) -> Bool
   pub mut on_uploads_sent : (Array[String]) -> Unit
   pub mut on_archive_changed : (String) -> Unit
   pub mut on_pending_made : (String, String) -> Unit
@@ -212,6 +213,7 @@ pub fn LocalOutbox::new(
       k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
     ) -> Unit { k(Ok([])) },
     station_down: fn(_st : String) -> Bool { false },
+    station_sleeping: fn(_st : String) -> Bool { false },
     on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
     send_reports: None,
     on_archive_changed: fn(_st : String) -> Unit {},
@@ -986,7 +988,7 @@ pub fn LocalOutbox::send_message(
   }
   on_kept()
   self.outbox.tell(CoreEvent::OutboxQueued(st, thread, client_key, text))
-  if !self.online || (self.station_down)(st) || self.transport_for(st).is_none() {
+  if !self.online || self.wait_for_station(st) || self.transport_for(st).is_none() {
     self.send_failed(st, client_key)
   }
   if self.online {
@@ -1055,6 +1057,10 @@ fn LocalOutbox::mark_message_transient_failed(
   ))
 }
 
+fn LocalOutbox::wait_for_station(self : LocalOutbox, st : String) -> Bool {
+  (self.station_down)(st) && !(self.station_sleeping)(st)
+}
+
 fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg : OutboxMessage) -> Unit {
   let fk = thread_flight_key(msg.station, msg.thread)
   let transport = match self.transport_for(msg.station) {
@@ -1069,8 +1075,8 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       return
     }
   }
-  // Its station down: not tried, sent once it is reached (`#deliver`, #9811).
-  if (self.station_down)(msg.station) {
+  // A known sleeping station can be woken by this write. Ordinary offline messages wait for reconnect.
+  if self.wait_for_station(msg.station) {
     self.in_flight_threads.remove(fk)
     self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station))
     return
