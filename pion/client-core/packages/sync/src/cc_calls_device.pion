@@ -207,6 +207,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   } else {
     app + b_suffix
   }
+  let app_changed = self.device_app != app
   self.device_app = app
   self.device_build = build
   self.build_said.build = build
@@ -282,6 +283,13 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   // takes what the device is, `hooks.device`)
   self.asks.own_app = client_name.length() == 0
   self.changelog_device(params)
+  if app_changed {
+    self.device_touch("chats")
+    for pair in self.refresh_chats_headers() {
+      let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
+      self.emit_wire_out(json, bytes=bytes)
+    }
+  }
   self.device_touch("prefs")
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   self.router.handle(req)

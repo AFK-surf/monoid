@@ -5,6 +5,7 @@
 import "base_codec"
 import "effect"
 import "outbox"
+import "present"
 import "protocol"
 import "shell"
 import "sql"
@@ -638,4 +639,65 @@ test "b6c1 shared-changed [14]: transient 503 retries with bounded backoff witho
     Some(effect::Exit::Succeeded(_)) => ()
     _ => b6c1_sc_must(false, "retry should succeed on attempt 2")
   }
+}
+
+test "a changed shared row keeps an unknown agent and pushes the update notice after marks commit" {
+  let rt = effect::Runtime::new()
+  let h = ScDbHarness::new(rt, "shared-runtime")
+  let peer = ChStation::new()
+  let st = ch_st("st1")
+  let core = ClientCore::new(CH_WS, st, rt, h.db, peer.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L)
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  let roster = "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\",\"online\":true}]}"
+  let _ = h.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(roster), base_codec::json_int64(1001L)])
+  let before = b6c1_sc_row("chat-10", "One chat", 100.0)
+  b6c1_seed_baseline(core.events, [before])
+  let topic = "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"
+  let first = ch_topic(core, 710, topic)
+  ch_must(ch_text(first, ["trouble", "state"]) == "absent", "no initial update notice")
+  let agents = base_codec::json_arr([
+    base_codec::json_obj([("key", base_codec::json_str("recent")), ("runtime", base_codec::json_str("nova"))]),
+    base_codec::json_obj([("key", base_codec::json_str("known")), ("runtime", base_codec::json_str("codex"))]),
+  ])
+  let next = j_set_field(j_set_field(before, "agents", agents), "digest", base_codec::json_str("changed-agents"))
+  let truth = [next]
+  let marks = #|{"selves":["alice@example.com"],"reads":{},"pins":{},"hidden":[],"muted":[]}
+  let tr = StationTransport::{
+    request_k: fn(m, p, _headers, body, k) -> Unit {
+      if m == "POST" && p == "/changed/shared" {
+        k(effect::Exit::Succeeded(b6c1_station_changed_reply(body, truth)))
+      } else if m == "GET" && p.starts_with("/chats?marks=1") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: marks.to_bytes() }))
+      } else {
+        panic("unexpected " + m + " " + p)
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  core.sync.set_transport(tr)
+  core.events.marks_pending = true
+  ch_must(b6c1_fetch_sync(rt, core.sync) is effect::Exit::Succeeded(_), "changed/shared reply arrived")
+  ch_must(core.events.has_staged_shared(), "waits for viewer marks before publishing")
+  ch_must(core.drain_pending_wire_events().length() == 0, "nothing published before marks")
+  match b6c1_fetch_marks(rt, core.sync) {
+    effect::Exit::Succeeded(_) => ()
+    effect::Exit::Failed(e) => panic("staged reply refused: " + effect_error_text(e))
+    effect::Exit::Interrupted => panic("staged reply interrupted")
+  }
+  let pushed = ch_later(core, 710)
+  ch_must(base_codec::json_stringify(pushed).contains("nova"), "the existing subscription received the runtime warning")
+  let visible = ch_topic(core, 711, topic)
+  let row = present::cj_arr(present::cj_arr(visible, "days")[0], "items")[0]
+  let listed = present::cj_arr(row, "agents")
+  ch_must(listed.length() == 1 && j_str(listed[0], "runtime") == "codex", "the known agent still shows")
+  match store::get_chat_by_thread(h.db, st, 10) {
+    sql::SqlResult::Ok(Some(held)) => match base_codec::json_parse(held.json) {
+      base_codec::JsonParseResult::Ok(j) => ch_must(base_codec::json_eq(ch_at(j, ["agents"]), agents), "the SQLite record keeps both original agents")
+      _ => panic("invalid stored row")
+    }
+    _ => panic("chat row was not written")
+  }
+  ch_must(h.digests.get(st + ":chat-10") == Some("changed-agents"), "the original digest is kept")
 }

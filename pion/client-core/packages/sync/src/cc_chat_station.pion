@@ -575,7 +575,7 @@ fn ClientCore::with_chats_projects(self : ClientCore, v : base_codec::Json, ws :
 /// `views.ts` `#chatsOf`'s parts of its stations: `projects` and `projectsWritable` (`with_chats_projects`), each row
 /// whose chat's move to another station failed (`#unsentRow`'s `withMove`, `#moveFailedRow`) and the stations not
 /// working as they should, in a line (`trouble`).
-fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : String, briefs : Array[views::StationBrief], host : TopicHost) -> base_codec::Json {
+fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : String, briefs : Array[views::StationBrief], host : TopicHost, unknown_runtimes : Array[String]) -> base_codec::Json {
   let mut out = self.with_chats_moves(self.with_chats_projects(v, ws, briefs), ws, briefs, host)
   let ins : Array[views::StationTroubleIn] = []
   let states = present::cj_arr(out, "stations").copy()
@@ -591,7 +591,7 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     if i < states.length() { states[i] = present::cj_with(states[i], "state", base_codec::json_str(shown.list_state())) }
   }
   out = present::cj_with(out,"stations",base_codec::json_arr(states))
-  match views::chats_trouble(ins, host.lang) {
+  match views::chats_trouble(ins, host.lang, unknown_runtimes=unknown_runtimes, web=self.device_app == "web") {
     Some(t) => out = present::cj_with(out, "trouble", t)
     None => ()
   }

@@ -58,6 +58,8 @@ test "chats looks: the list's trouble, one alone with its station, several the w
   clt_must(cst_text(one) == "{\"text\":\"正在重新连接 A\",\"state\":\"reconnecting\",\"retry\":false,\"station\":\"w/a\"}", "one: " + cst_text(one))
   let two = chats_trouble([cst_in("w/a", "A", true, "{\"state\":\"reconnecting\"}", true), cst_in("w/b", "B", true, "{\"state\":\"error\"}", true)], "zh")
   clt_must(cst_text(two) == "{\"text\":\"2 台 station 异常\",\"state\":\"error\",\"retry\":false}", "the worst: " + cst_text(two))
+  let mixed = chats_trouble([cst_in("w/a", "A", false, "{\"state\":\"offline\"}", true), cst_in("w/b", "B", true, "{\"state\":\"error\"}", true)], "zh", unknown_runtimes=["nova", "quasar"])
+  clt_must(cst_text(mixed) == "{\"text\":\"3 台 station 异常\",\"state\":\"error\",\"retry\":false}", "both unknown words count as one incompatibility")
   let net = chats_trouble([cst_in("w/a", "A", false, "{\"state\":\"offline\",\"cause\":\"network\"}", true), cst_in("w/b", "B", false, "{\"state\":\"offline\",\"cause\":\"network\"}", false)], "zh")
   clt_must(cst_text(net) == "{\"text\":\"本机网络不可用\",\"state\":\"offline\",\"retry\":false}", "the network once: " + cst_text(net))
   let lock = chats_trouble([cst_in("w/a", "A", false, "{\"state\":\"offline\",\"cause\":\"lock\"}", true)], "en")

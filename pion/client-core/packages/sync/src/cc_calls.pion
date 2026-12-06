@@ -322,7 +322,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
 /// else `Some` of what is answered at once (`Some(None)`: answered later, through `emit_wire_out`).
 fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[Option[protocol::CoreEvent]] {
   let enriched = match base_codec::json_get(params, "station") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { params } else { j_set_field(params, "station", base_codec::json_str(self.station)) }
+    Some(base_codec::Json::Str(_)) => params
     _ => j_set_field(params, "station", base_codec::json_str(self.station))
   }
   // (people added are mailed in the language of the one who added them: `ops.ts` `lang: current()`)
@@ -335,6 +335,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
       match req.target {
         OpTarget::Cloud(acc) => return Some(self.call_cloud_op(id, call_name, req, acc))
         OpTarget::Station(st_target) => {
+          if st_target.length() == 0 {
+            return Some(Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station"))))
+          }
           if !self.can_read_station(st_target) {
             return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
           }

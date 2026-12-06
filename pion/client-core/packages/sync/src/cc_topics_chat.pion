@@ -34,14 +34,34 @@ fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : proto
 
 /// A link changed. Read the header through the same topic gates and keep the subscriber's keyed delta.
 pub fn ClientCore::refresh_chats_headers(self : ClientCore) -> Array[(protocol::Topic, protocol::CoreEvent)] {
+  self.refresh_chats_subs(None, [], true)
+}
+
+/// Refresh a standalone core's active lists after the station committed its changed rows.
+fn ClientCore::refresh_chats_after_station_rows(self : ClientCore, station : String, changed : Array[(String, String)]) -> Unit {
+  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+  for pair in self.refresh_chats_subs(Some(ws), changed, false) {
+    let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
+    self.emit_wire_out(json, bytes=bytes)
+  }
+}
+
+fn ClientCore::refresh_chats_subs(self : ClientCore, ws : Option[String], changed : Array[(String, String)], header_only : Bool) -> Array[(protocol::Topic, protocol::CoreEvent)] {
   let out : Array[(protocol::Topic, protocol::CoreEvent)] = []
   for pair in self.router.active_subs_snapshot() {
     let (id, topic) = pair
     if topic.name != "chats" { continue }
-    let read = fn() -> protocol::CoreEvent {
-      self.answer_chats_topic(id,topic,self.own_topic_host(),changed_keys=Some([]),header_only=true).unwrap_or(protocol::CoreEvent::Waiting(id))
+    match ws {
+      Some(scope_) => {
+        let asked = match topic.param("scope") { Some(base_codec::Json::Str(s)) => s; _ => self.workspace }
+        if asked != "" && asked != scope_ { continue }
+      }
+      None => ()
     }
-    match self.router.refresh_sub(id,read_value=Some(read)) { Some(ev) => out.push((topic,ev)); None => () }
+    let read = fn() -> protocol::CoreEvent {
+      self.answer_chats_topic(id, topic, self.own_topic_host(), changed_keys=Some(changed), header_only=header_only).unwrap_or(protocol::CoreEvent::Waiting(id))
+    }
+    match self.router.refresh_sub(id, read_value=Some(read)) { Some(ev) => out.push((topic, ev)); None => () }
   }
   out
 }
@@ -154,7 +174,10 @@ pub fn ClientCore::answer_chats_topic(
     syncing=self.history_syncing(brief_addresses(briefs)),
     filter=filter,
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_chats_station(j, ws_scope, briefs, host), None))
+    sql::SqlResult::Ok(j) => {
+      let (list, unknown) = present::chats_known_runtime_agents(j)
+      return Some(protocol::CoreEvent::Value(id, self.with_chats_station(list, ws_scope, briefs, host, unknown), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -195,7 +218,7 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
 pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
   // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`)
   match self.answer_chat_view(id, topic, host) {
-    Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, self.with_chat_tabs(v, topic), extra))
+    Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, self.with_chat_tabs(present::chat_known_runtime_agents(v), topic), extra))
     other => other
   }
 }
