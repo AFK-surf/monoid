@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "protocol"
 
 struct HeldPhoneOffer {
   station : String
@@ -70,12 +71,28 @@ test "core-flows: an Android share starts a scoped native offer and stop closes 
   let _ = rt.run_ready()
   ad_must(base_codec::json_get(ch_later(core, 17), "ok").is_some() &&
     ports == [41235, 41234] && offers.length() == 4, "pair and hold use both ports from the manual offer")
+  ad_must((offers[3].may)(), "cleanup of the replaced offer leaves the renewed one live")
   let _ = ch_ok(core, 15, "adb.stop", "{}")
-  ad_must(!(offers[3].may)(), "stop revokes the offer before its asynchronous cleanup runs")
   let _ = rt.run_ready()
   ad_must(!(offers[3].may)() && offers[3].ended.poll().is_none(), "stopping removes the offer's authority without a reply from the station")
   let off = phone_topic(core, 16)
   ad_must(adb_str(off, "phase") == Some("off") && base_codec::json_get(off, "station").is_none(), "stopping clears the offer from the topic")
+}
+
+test "core-flows: adb.stop revokes a live offer before native cleanup" {
+  let rt = effect::Runtime::new()
+  let st = ad_station()
+  let (core, _) = ad_core(rt, "phone-legacy", lw_seed(227), LwStation::new(rt), AdKept::new())
+  let offers : Array[HeldPhoneOffer] = []
+  core.set_adb_lend_host(phone_lend_host(offers))
+  phone_device(core, 1)
+  let _ = ch_ok(core, 2, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234}")
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 1 && (offers[0].may)(), "the manual offer is live before stop")
+  // Dispatch without draining the runtime, so the close task cannot hide late revocation.
+  ad_must(core.call_adb(3L, "adb.stop", ad_json("{}")) is Some(protocol::CoreEvent::Ok(_, _, _)), "adb.stop answers immediately")
+  ad_must(!(offers[0].may)(), "stop revokes the offer before its asynchronous cleanup runs")
+  let _ = rt.run_ready()
 }
 
 test "core-flows: the phone lends its kept signed grants after device identification and persists the switch" {
