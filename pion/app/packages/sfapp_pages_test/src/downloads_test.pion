@@ -90,7 +90,7 @@ test "downloads: a message's file and video offer 下载 by right click and long
       let (x, y) = if name == "演示录屏.mp4" {
         video_middle(t, name)
       } else {
-        let words = collections::arr_filter(t.words(), fn(w) { w.0 == "发布包" })
+        let words = collections::arr_filter(t.words(), fn(w) { w.0 == "发布包.zip" })
         (words[0].1 + 4.0, words[0].2 + 4.0)
       }
       if platform == 0 {
@@ -427,13 +427,10 @@ test "desk: a file's card has its name's extension right after its stem, not at 
   sfapp::open_fixture_mode("chat-download")
   t.run_for(ui::move_most_ms)
   let words = t.words()
-  let stem = collections::arr_filter(words, fn(w) { w.0 == "发布包" })
-  let ext = collections::arr_filter(words, fn(w) { w.0 == ".zip" })
-  { let __mbt_aa_122 = stem.length(); let __mbt_aa_123 = 1; if !(__mbt_aa_122 == __mbt_aa_123) { panic("assert_eq failed at downloads_test.mbt:446") } }
-  { let __mbt_aa_124 = ext.length(); let __mbt_aa_125 = 1; if !(__mbt_aa_124 == __mbt_aa_125) { panic("assert_eq failed at downloads_test.mbt:447") } }
-  // right after three characters of 13 (not some 180 on, where the card's words end)
-  { let __mbt_aa_126 = (ext[0].1 - (stem[0].1 + stem[0].3)).abs() < 0.5; let __mbt_aa_127 : String = "\{{ let __mbt_dbg_t_0 = stem[0]; repr_tuple([utf16::debug_quote(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3), dmath::format_double_shortest(__mbt_dbg_t_0.4), dmath::format_double_shortest(__mbt_dbg_t_0.5)]) }} \{{ let __mbt_dbg_t_0 = ext[0]; repr_tuple([utf16::debug_quote(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3), dmath::format_double_shortest(__mbt_dbg_t_0.4), dmath::format_double_shortest(__mbt_dbg_t_0.5)]) }}"; if !(__mbt_aa_126) { panic("assertion failed at downloads_test.mbt:449: " + __mbt_aa_127) } }
-  { let __mbt_aa_128 = ext[0].1 - stem[0].1 < 3.0 * 13.0 + 1.0; let __mbt_aa_129 : String = "\{{ let __mbt_dbg_t_0 = stem[0]; repr_tuple([utf16::debug_quote(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3), dmath::format_double_shortest(__mbt_dbg_t_0.4), dmath::format_double_shortest(__mbt_dbg_t_0.5)]) }} \{{ let __mbt_dbg_t_0 = ext[0]; repr_tuple([utf16::debug_quote(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3), dmath::format_double_shortest(__mbt_dbg_t_0.4), dmath::format_double_shortest(__mbt_dbg_t_0.5)]) }}"; if !(__mbt_aa_128) { panic("assertion failed at downloads_test.mbt:450: " + __mbt_aa_129) } }
+  let full = collections::arr_filter(words, fn(w) { w.0 == "发布包.zip" })
+  { let __mbt_aa_122 = full.length(); let __mbt_aa_123 = 1; if !(__mbt_aa_122 == __mbt_aa_123) { panic("assert_eq failed at downloads_test.mbt:446: expected single contiguous 发布包.zip node") } }
+  // single cut_middle text node keeps stem + .zip contiguous and compact (not stretched across the card)
+  if !(full[0].3 < 80.0) { panic("expected compact 发布包.zip width, got \{dmath::format_double_shortest(full[0].3)}") }
 }
 
 ///|
