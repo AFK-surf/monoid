@@ -701,6 +701,15 @@ pub fn credit_limit_phrases() -> Array[String] {
   ]
 }
 
+/// True when provider output says the account itself is restricted (Verification Portal / cannot receive replies).
+/// Mirrors `accountRestricted` in `station/src/agents/runtime.ts`.
+pub fn account_restricted(text : String) -> Bool {
+  let lower = station_common::ascii_lower(text)
+  station_common::str_contains(lower, "can't receive replies") ||
+  station_common::str_contains(lower, "cannot receive replies") ||
+  station_common::str_contains(lower, "verification portal")
+}
+
 pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
   let lower = station_common::ascii_lower(text)
   let words = split_word_tokens(lower)
@@ -718,9 +727,6 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
     "token expired",
     "expired token",
     "expiredtoken",
-    "can't receive replies",
-    "cannot receive replies",
-    "verification portal",
   ]
   let refused_base = [
     "request not allowed",
@@ -748,7 +754,7 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
     return FailureReason::Auth
   }
   if station_common::str_array_contains(words, "403") {
-    if any_contains(lower, auth_base) || any_contains(lower, extra.auth) || station_common::str_contains(lower, "token") || station_common::str_contains(lower, "scope") {
+    if any_contains(lower, auth_base) || account_restricted(text) || any_contains(lower, extra.auth) || station_common::str_contains(lower, "token") || station_common::str_contains(lower, "scope") {
       return FailureReason::Auth
     }
     if any_contains(lower, refused_base) {
@@ -774,7 +780,7 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
   if any_contains(lower, credit_limit_phrases()) {
     return FailureReason::RateLimit
   }
-  if any_contains(lower, auth_base) || any_contains(lower, extra.auth) {
+  if any_contains(lower, auth_base) || account_restricted(text) || any_contains(lower, extra.auth) {
     return FailureReason::Auth
   }
   if any_contains(lower, limit_base) || any_contains(lower, extra.limit) {

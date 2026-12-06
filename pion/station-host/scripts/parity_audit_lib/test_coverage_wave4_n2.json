@@ -85,7 +85,7 @@
     },
     {
       "ts_file": "station/test/git-identity.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/git_identities_test.pion",
@@ -94,6 +94,10 @@
         {
           "file": "pion/station-host/host_sessions/src/git_identities_test.pion",
           "test": "/git-identities: a member's own, a manager's of others, nothing for one who reads only"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/git_identities_test.pion",
+          "test": "parity(git-identity): two members commit in one repo via job_git_env without modifying ~/.gitconfig"
         },
         {
           "file": "pion/station-main/packages/station_drivers/src/git_identity_test.pion",
@@ -113,10 +117,8 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Concurrent real `git commit` execution by two workspace members in one repo without modifying ~/.gitconfig"
-      ],
-      "notes": "Email normalization, v2 persistence, per-workspace isolation, legacy ignore, RBAC route checks, and GIT_CONFIG_* injection covered."
+      "missing_assertions": [],
+      "notes": "Email normalization, v2 persistence, per-workspace isolation, legacy ignore, RBAC route checks, GIT_CONFIG_* injection, and real git commit execution by two workspace members in one repo without modifying ~/.gitconfig all verified."
     },
     {
       "ts_file": "station/test/golden-corpus.test.ts",
@@ -405,14 +407,14 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/state_question_parity_test.pion",
-          "test": "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL uses covering index across 5000 rows and isolates viewer marks"
+          "test": "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_chats with bounded vm_steps across 500 vs 5000 rows"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/kept-viewer-bounded.test.ts:18-35,42-49 JS Proxy SQLite UDF visit_kept row-visit counter (visited == 2) and null-viewer full-set enumeration via keptChats dispatch"
+        "station/test/kept-viewer-bounded.test.ts:42-49 null-viewer keptChats(null) and store.keptChats(null) enumeration (Pion readops_chats always scopes by viewer; autoarchive uses archive_keep_rows)"
       ],
-      "notes": "Covering index EXPLAIN QUERY PLAN (SEARCH kept_chats USING COVERING INDEX ... (viewer=?)), 5000-row viewer isolation, and absent viewer verified on production KEPT_CHATS_BY_VIEWER_SQL; JS Proxy UDF visit counter and null-viewer keptChats dispatch (lines 18-35, 42-49) remain partial."
+      "notes": "Covering index EXPLAIN QUERY PLAN (SEARCH kept_chats USING COVERING INDEX ... (viewer=?), zero SCAN) and real production conv_read('chats') Db::set_query_observer vm_steps invariance across 500 vs 5000 unrelated rows for mine and absent viewers verified; null-viewer keptChats(null) (lines 42-49) remains partial."
     },
     {
       "ts_file": "station/test/kiro.test.ts",
@@ -470,7 +472,7 @@
     },
     {
       "ts_file": "station/test/last-known-read-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
@@ -480,10 +482,8 @@
       "bugs_fixed": [
         "station_store/src/store_bounded.pion: replaced unbounded `SELECT MAX(n) FROM reads WHERE thread = ?1` with Node's bounded per-viewer LAST_READ_N_SQL and Option[Int64] negative-number handling"
       ],
-      "missing_assertions": [
-        "SQLite UDF row-visit counter proxy assertion (0 < visited <= 2048 across 40,000 reads)"
-      ],
-      "notes": "Fixed both full-table scan and negative-number bugs in station_store::last_known_in_tx; verified all 4 numbering cases and EXPLAIN QUERY PLAN per-viewer index seeks."
+      "missing_assertions": [],
+      "notes": "Fixed both full-table scan and negative-number bugs in station_store::last_known_in_tx; verified all 4 numbering cases via production insert_message_in_tx with Db::set_query_observer real non-zero vm_steps (<=8192), sqlite3_stmt_status fullscan_steps (<=2048), and EXPLAIN QUERY PLAN per-viewer index seeks."
     },
     {
       "ts_file": "station/test/launcher-carry.test.ts",
@@ -554,9 +554,9 @@
         "station_store/src/store_bounded.pion & host_main/src/schema.pion: added O(1) ensure_job_ran_at_column migration on v13 fast-path DB open"
       ],
       "missing_assertions": [
-        "SQLite UDF row-visit counter proxy assertion (seen == 0 across 40 vs 400 unrelated process records during Jobs.stop)"
+        "station/test/left-behind-job-bounded.test.ts:19-40 End-to-end JobsLive::stop + Remoting::jobs_store \"getJob\" RPC branch observation of processes scans (current unit test observes get_job_store_row + make_end_left_behind_port + update_job_state directly)"
       ],
-      "notes": "Fixed real SCAN processes bug in station_store::update_job_state; verified PK seek EXPLAIN QUERY PLAN and retention of other-runtime process records."
+      "notes": "Fixed real SCAN processes bug in station_store::update_job_state; verified 5000ms boundary, non-blocking SIGTERM->SIGKILL escalation, Db::set_query_observer real non-zero vm_steps invariance across 40 vs 400 unrelated processes via get_job_store_row -> make_end_left_behind_port -> update_job_state, PK seek EXPLAIN QUERY PLAN, and retention of other-runtime process records; full JobsLive::stop + Remoting::jobs_store RPC branch observation remains partial."
     },
     {
       "ts_file": "station/test/left-running.test.ts",
