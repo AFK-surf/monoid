@@ -1194,7 +1194,7 @@ jobs:
             process.exit(!r.error && String(r.status) === want ? 0 : 1);
           ' "$1" "$(cygpath -w "$2")" "${@:3}"; }
           node scripts/native.ts check-win "$app" win32-arm64 --redist agent-desktop.exe
-          expect 0 "$app/station/stillfail-pion.exe" --version
+          expect 0 "$app/station/stillfail-station-pion.exe" --pion-reader --version
           grep -q 'target=win32-arm64' "$RUNNER_TEMP/said"
           expect 0 "$app/station/stillfail-station-pion.exe" --version
           expect 0 "$app/mesh/target/release/stillfail-station.exe" handoff-version
