@@ -24,6 +24,8 @@ let MEMBERS_BUFFERED : Int = 67108864
 // At most this many trailing bytes drained and discarded after an early rejection (413 / floor) before resetting.
 let MEMBER_DISCARD_MAX : Int64 = 134217728L
 let ASKED_MS : Int64 = 120000L
+// Fail-open monotonic cap for refused/ending control streams while awaiting QUIC FIN ACK (`istream.stopped`).
+let REFUSED_CLOSE_CAP_MS : Int64 = 2000L
 
 // Who a member's request is from, as the credential and the lock let them in (credential.ts `Viewer`).
 pub struct Viewer {
@@ -324,9 +326,12 @@ struct Members {
   leaves : MemberLeaves
   // Workspace & personal lock change events pushed to `/events` (lock_events.pion).
   lock_events : LockEvents
+  // Refused/ending doors waiting for control-stream transport completion (`istream.stopped`).
+  refusal_watching : Map[Int64,Bool]
+  refusal_stopped : Map[Int64,Bool]
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new()} }
 
 // A member's device connected (serve.ts `serve`).
 fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit {
@@ -579,6 +584,8 @@ fn Plane::member_flush(self : Plane, door : Door) -> Unit {
 fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -> Unit {
   if !self.members.doors.contains(door.conn) { return }
   let _ = self.members.doors.remove(door.conn)
+  let _ = self.members.refusal_watching.remove(door.conn)
+  let _ = self.members.refusal_stopped.remove(door.conn)
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {
       let _ = self.members.asked.remove(token)
@@ -600,6 +607,54 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   self.reverse_fail_conn(door.conn, "phone connection closed")
   self.leaf_conn_closed(door.conn)
   self.member_issue(door.conn,Closing,mesh_door::direct_conn_close(door.conn,code,reason))
+}
+
+// Handles control-stream completions (hello/renewal read, refusal/reply write, and QUIC FIN ACK via istream.stopped).
+fn Plane::member_control_done(self : Plane, door : Door, step : MemberStep, d : host_shim::ShellDone, secs : Int64) -> Unit {
+  match step {
+    CredentialRead => {
+      let was_pending = door.state.is_pending_close()
+      let actions = match d.bytes {
+        Some(b) if d.error == "" => door.state.feed_control(b,clock_now_ms_host(),fn(hello : base_codec::Json) -> mesh_door::AdmitResult {
+          match self.member_line(door,hello,true,secs) { Ok(l) => mesh_door::AdmitResult::Admitted(l,Some(door.exp*1000L)); Err(r) => mesh_door::AdmitResult::Refused(r) }
+        },fn(line : base_codec::Json) -> mesh_door::RenewOutcome {
+          match self.member_line(door,line,false,secs) { Ok(l) => mesh_door::RenewOutcome::Reply(l,Some(door.exp*1000L)); Err(r) => mesh_door::RenewOutcome::SoftError(r.error) }
+        })
+        _ => door.state.eof_control()
+      }
+      let open = d.bytes.is_some() && d.error == "" && !door.state.is_closed() && !door.state.is_pending_close()
+      self.member_actions(door,actions)
+      if !was_pending && door.state.is_pending_close() && self.members.doors.contains(door.conn) && !self.members.refusal_watching.contains(door.conn) {
+        self.members.refusal_watching.set(door.conn,true)
+        door.state.rearm_pending_close(clock_monotonic_us()/1000L,REFUSED_CLOSE_CAP_MS)
+        self.member_issue(door.conn,CredentialStopped,mesh_door::direct_istream_stopped(door.control))
+      }
+      if open && self.members.doors.contains(door.conn) { self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(door.control)) }
+      if self.members.recheck {
+        self.members.recheck = false
+        self.ask_new_kept_person_locks(secs)
+        self.members_changed(secs)
+      }
+    }
+    CredentialWrite => {
+      door.writing = false
+      self.member_flush(door)
+      if !door.writing && door.queue.length() == 0 && self.members.refusal_stopped.contains(door.conn) && door.state.is_pending_close() {
+        let actions = door.state.complete_pending_close()
+        if actions.length() > 0 { self.member_actions(door,actions) }
+      }
+    }
+    CredentialStopped => {
+      if d.error == "" && door.state.is_pending_close() {
+        self.members.refusal_stopped.set(door.conn,true)
+        if !door.writing && door.queue.length() == 0 {
+          let actions = door.state.complete_pending_close()
+          if actions.length() > 0 { self.member_actions(door,actions) }
+        }
+      }
+    }
+    _ => ()
+  }
 }
 
 // A shell call of a member's door answered (false: none of theirs).
@@ -627,25 +682,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
       door.control = handle
       self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(handle))
     }
-    CredentialRead => {
-      let actions = match d.bytes {
-        Some(b) if d.error == "" => door.state.feed_control(b,clock_now_ms_host(),fn(hello : base_codec::Json) -> mesh_door::AdmitResult {
-          match self.member_line(door,hello,true,secs) { Ok(l) => mesh_door::AdmitResult::Admitted(l,Some(door.exp*1000L)); Err(r) => mesh_door::AdmitResult::Refused(r) }
-        },fn(line : base_codec::Json) -> mesh_door::RenewOutcome {
-          match self.member_line(door,line,false,secs) { Ok(l) => mesh_door::RenewOutcome::Reply(l,Some(door.exp*1000L)); Err(r) => mesh_door::RenewOutcome::SoftError(r.error) }
-        })
-        _ => door.state.eof_control()
-      }
-      let open = d.bytes.is_some() && d.error == "" && !door.state.is_closed()
-      self.member_actions(door,actions)
-      if open && self.members.doors.contains(door.conn) { self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(door.control)) }
-      if self.members.recheck {
-        self.members.recheck = false
-        self.ask_new_kept_person_locks(secs)
-        self.members_changed(secs)
-      }
-    }
-    CredentialWrite => { door.writing = false; self.member_flush(door) }
+    CredentialRead | CredentialWrite | CredentialStopped => self.member_control_done(door,call.step,d,secs)
     NextAsk => {
       // The device closed its connection.
       if d.error != "" || handle < 0L { self.member_close(door,0,"served"); return true }
@@ -682,7 +719,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
               if !frame.floor_checked {
                 frame.floor_checked = true
                 match door.viewer {
-                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs,lock_id=door.lock_id) {
+                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs,lock_id=door.lock_id,now_ms=now) {
                     Some((status,answer)) => { self.member_reject_early(door,sid,status,answer); return true }
                     None => ()
                   }
@@ -712,7 +749,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
               if !frame.floor_checked {
                 frame.floor_checked = true
                 match door.viewer {
-                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs,lock_id=door.lock_id) {
+                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs,lock_id=door.lock_id,now_ms=now) {
                     Some((status,answer)) => { self.drop_frame(sid); self.member_reply(door,sid,status,"application/json",answer); return true }
                     None => ()
                   }
@@ -832,7 +869,7 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   let viewer = match door.viewer { Some(v) => v; None => { self.member_reply(door,sid,401,"application/json","{\"error\":\"no credential\"}"); return } }
   if !frame.floor_checked {
     frame.floor_checked = true
-    match self.members.builds.check_floor_and_record(self.client.store,viewer,head,secs,lock_id=door.lock_id) {
+    match self.members.builds.check_floor_and_record(self.client.store,viewer,head,secs,lock_id=door.lock_id,now_ms=now) {
       Some((status,answer)) => { self.member_reply(door,sid,status,"application/json",answer); return }
       None => ()
     }

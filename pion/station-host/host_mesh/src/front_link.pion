@@ -292,6 +292,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
         self.link_issue(LinkFinish(id,serial),"tcp.write",[("id",base_codec::json_int64(s.handle))],Some(be32(END)))
       }
     }
+    "istream.stopped" => self.front_ask(serial,"stopped",[("stream",base_codec::json_int64(id))])
     "istream.reset" => {
       self.front_ask(serial,"reset",[("stream",base_codec::json_int64(id)),("code",base_codec::json_get(call.args,"code").unwrap_or(base_codec::json_int(0)))])
       self.sock_close(id)

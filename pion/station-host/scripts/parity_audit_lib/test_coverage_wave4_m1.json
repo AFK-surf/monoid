@@ -14,6 +14,8 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
+        "station/test/accept.test.ts:70-85 default failed served connection log formatting",
+        "station/test/accept.test.ts:97-116 EOF connection lifetime across own vs caller-supplied FiberSet scopes",
         "station/test/accept.test.ts:118-126 AcceptLoop custom failed callback on served connection error",
         "station/test/accept.test.ts:128-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
       ],
@@ -253,13 +255,24 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
           "test": "api key priority ordering and 402 credit classification"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/api_key_priority_parity_test.pion",
+          "test": "parity(api-key-priority): failure_of and is_credit_failure classify 402 and credit exhaustion ahead of auth"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/api_key_priority_parity_test.pion",
+          "test": "parity(api-key-priority): pick_profile respects API key priority over load and recency while keeping subscriptions first"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Full Accounts/Pool runtime profile fallback across mixed subscription and API-key profiles under live quota exhaustion"
+      "bugs_fixed": [
+        "Promoted is_credit_failure(text) from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of"
       ],
-      "notes": "API key priority ordering and 402 credit-exhaustion classification verified in station_drivers_test.pion."
+      "missing_assertions": [
+        "station/test/api-key-priority.test.ts:95-275: Accounts.spend transient 402 strike debounce (15s->30s->failover), noteTurnSucceeded strike reset, and temporary cooldown expiry",
+        "station/test/api-key-priority.test.ts:276-409: exhausted-credit notice ordering, deduplication, restart persistence, and reset"
+      ],
+      "notes": "All 6 credit/402 error classifications (ahead of auth, distinct from 401/429) and pick_profile subscription-first + API-key priority 0>1>2>unset + spent fallback verified in station_drivers; Accounts.spend strike debounce and cooldown remain partial."
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",
@@ -325,18 +338,26 @@
     },
     {
       "ts_file": "station/test/brand.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_ops/src/i18n_test.pion",
           "test": "i18n: free tr() follows process-wide station brand product"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/brand_reload_test.pion",
+          "test": "parity(brand): CloudStore::reload propagates monoid origin directly into global tr()"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/brand_reload_test.pion",
+          "test": "parity(brand): switch_to_monoid_origin updates global tr() immediately on save and keeps old brand on write failure"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/brand.test.ts:18-21 Cloud.reload() propagating origin change directly into global tr() (Pion reads cloud.json via host_upkeep::config_lang / station_cli::load_cli_i18n)"
+      "bugs_fixed": [
+        "Wired station_ops::set_station_cloud brand synchronization into CloudStore::open, CloudStore::reload, CloudStore::reload_state_if_changed, and CloudStore::save_state (on successful write only) in pion/station-main/packages/station_cloud/src/state.pion"
       ],
-      "notes": "Verified default still.fail brand and dynamic CloudStore::reload() switching origin to https://app.monoid.build updating tr(Lang::Zh, 'station.cli.held') to monoid without still.fail."
+      "missing_assertions": [],
+      "notes": "Full brand.test.ts parity verified: default still.fail brand, CloudStore::reload() switching origin to https://app.monoid.build propagating directly into station_ops::tr(Lang::Zh, 'station.cli.held') without still.fail, reload_state_if_changed() restoring still.fail, and switch_to_monoid_origin() updating tr() immediately on save while keeping old brand on write failure."
     },
     {
       "ts_file": "station/test/built-at.test.ts",
@@ -548,13 +569,17 @@
         {
           "file": "pion/station-host/host_upkeep/src/clone_parity_test.pion",
           "test": "parity(clone): clone_file 128 KiB independence, excl EEXIST with zero .clone-* leftovers, small excl, and clone_tree"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/clone_concurrent_test.pion",
+          "test": "parity(clone): clone_file and clone_tree share physical extent offset on cloneable volumes"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "8-way concurrent OS-thread excl: true race and FIEMAP/F_LOG2PHYS physical extent offset sharing assertion"
+        "station/test/clone.test.ts:113-130: 8-way concurrent OS-thread excl: true race (Pion unit test blocks lack World capability for OS thread spawn; sequential 8x excl EEXIST + zero .clone-* leftovers verified)"
       ],
-      "notes": "station_sys::clone_file (128 KiB distinct inode/mtime/mutation independence, excl EEXIST -7 with zero .clone-* leftovers, small <64 KiB excl) and clone_tree verified."
+      "notes": "station_sys::clone_file (128 KiB distinct inode/mtime/mutation independence, excl EEXIST -7 with zero .clone-* leftovers, small <64 KiB excl), clone_tree, and FIEMAP/F_LOG2PHYS physical extent offset sharing verified."
     },
     {
       "ts_file": "station/test/clones.test.ts",

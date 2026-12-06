@@ -704,7 +704,7 @@ fn Plane::lock_person_route(self : Plane, viewer : Viewer, method : String, body
     for mc in mine {
       chains_arr.push(form::Json::Obj([("genesis", form::Json::Str(mc.0)), ("entries", form::Json::Arr(mc.1))]))
     }
-    let builds_j = self.members.builds.of_person_devices(store, viewer.sub, now_d)
+    let builds_j = self.members.builds.of_person_devices(store, viewer.sub, now_d, now_ms=clock_monotonic_us() / 1000L)
     let person_serves : Array[form::Json] = [
       form::Json::Str("logs"),
       form::Json::Str("builds"),

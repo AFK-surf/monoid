@@ -520,6 +520,91 @@ pub struct DriverCapabilities {
   pub notice_failure : Bool
 }
 
+/// Explicit capability table across all 11 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
+/// Note: `opening_meta` denotes runtime protocol `_meta` sent on session open/load (`agy` `_meta.antigravity.systemPrompt.append`,
+/// `grok` `_meta.rules`); `pi`'s `DriverLaunchSpec.opening_meta_json` carries host-side session file paths only, so `pi.opening_meta` is `false`.
+pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
+  match runtime {
+    RuntimeKind::Claude => DriverCapabilities::{
+      outlived: true,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Codex => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Dsh => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: false,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Grok => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: true,
+      notice_failure: false,
+    }
+    RuntimeKind::Cursor => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Devin => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Hermes => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: false,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Agy => DriverCapabilities::{
+      outlived: true,
+      sign_in_expired: true,
+      set_model: true,
+      opening_meta: true,
+      notice_failure: true,
+    }
+    RuntimeKind::Pi => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: false,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Copilot => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Kiro => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Failure classification & speaking-tool guards
 // ---------------------------------------------------------------------------
@@ -710,6 +795,12 @@ pub fn account_restricted(text : String) -> Bool {
   station_common::str_contains(lower, "verification portal")
 }
 
+pub fn is_credit_failure(text : String) -> Bool {
+  let lower = station_common::ascii_lower(text)
+  let words = split_word_tokens(lower)
+  station_common::str_array_contains(words, "402") || any_contains(lower, credit_limit_phrases())
+}
+
 pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
   let lower = station_common::ascii_lower(text)
   let words = split_word_tokens(lower)
@@ -777,7 +868,7 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
   if station_common::str_contains(lower, "forbidden") {
     return FailureReason::Denied
   }
-  if any_contains(lower, credit_limit_phrases()) {
+  if is_credit_failure(text) {
     return FailureReason::RateLimit
   }
   if any_contains(lower, auth_base) || account_restricted(text) || any_contains(lower, extra.auth) {
