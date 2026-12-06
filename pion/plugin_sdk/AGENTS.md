@@ -1,0 +1,43 @@
+# Working in `pion/plugin_sdk` (for agents)
+
+Standalone pure-Pion workspace for the `monoid-plugin-v1` plugin protocol: the shared protocol and
+policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI and example plugins.
+
+## Boundaries
+
+- Reuse `pion/station/TOOLCHAIN` and `pion/station/scripts/ensure-pionc.sh`; never pin a second toolchain.
+- Depend on no other part of the repository (`pion/app`, `pion/station`, `pion/client-core`, `cloud/`, any Wasm engine). Hosts depend on
+  this workspace, not the other way round.
+- No Node, no JIT, no C: every package is pure Pion. Plugins are written in Pion and built with
+  `pionc build --release --target wasm32 --wasm-plugin`.
+
+## Guest code (`packages/plugin_proto`, `packages/plugin_sdk`, `examples/`)
+
+- Anything a guest can reach must compile to a module with zero `pion_rt.*` imports. Never use `Double`/`Float`
+  formatting or parsing there (it imports `pion_rt.pion_double_to_str`), nor std/json or base_codec's `Json`, which
+  carry `Double`; `plugin_proto`'s float-free `Json` is the one to use.
+- Pion's `Ptr` is 64-bit even on wasm32. Exports and `#wasm_import` declarations take and return addresses as `Int`
+  (Wasm i32) and convert with the SDK's `ptr_at` / `addr_of`, or the canonical signatures break.
+- Host functions are `#wasm_import("monoid", …)` and must match `plugin_proto`'s `HOST_IMPORTS` exactly. Network,
+  timers, connect messages, schedule signals and UI are effects, never imports.
+- Handlers take the clock from `Ctx.now_ms`, never from `host_now_ms`: native tests cannot link the imports, and
+  schedule hooks get no clock at all.
+
+## Policy
+
+- Validation fails closed: unknown manifest keys, ambiguous URLs, unreadable addresses and malformed modules are
+  refusals, never normalised into something else. Report every manifest problem, not only the first.
+- A change to what a host enforces lands in `plugin_proto` (`net_policy`, `effect_policy`, `wasm_audit`) with
+  adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
+
+## Tests and examples
+
+- `debug_assert` is stripped by `pionc test --release`: tests assert with a local `ck` that panics.
+- Example plugins are reproducible: their committed `manifest.json` carries the module's SHA-256. After changing the
+  SDK, an example or the toolchain pin, run `scripts/examples.sh --stamp <out>` and commit the manifests. Each
+  example's test keeps a copy of its manifest; change both together.
+
+## Verification
+
+- `bash pion/plugin_sdk/scripts/ci.sh [<out>]` (what `.github/workflows/pion-plugin-sdk.yml` runs)
+- `pionc test --release --filter <case> pion/plugin_sdk`

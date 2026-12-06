@@ -1,0 +1,45 @@
+import "plugin_proto" as proto
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+let ZERO : String = "0000000000000000000000000000000000000000000000000000000000000000"
+
+fn manifest(sha : String) -> String {
+  "{\n  \"schema\": 1,\n  \"id\": \"acme.calc\",\n  \"version\": \"1.0.0\",\n  \"name\": \"Calc\",\n  \"abi\": \"monoid-plugin-v1\",\n" +
+  "  \"wasm\": { \"file\": \"plugin.wasm\", \"sha256\": \"" +
+  sha +
+  "\" },\n  \"contributes\": { \"sched\": { \"hooks\": [\"score\"] } }\n}\n"
+}
+
+test "cli: stamp rewrites only the hash" {
+  let sha = "15ba722a1e010dd4bcaa633fbb6062c0d9c89580df519105089114b65f2b5e0a"
+  match stamp(manifest(ZERO), sha) {
+    Ok(t) => ck(t == manifest(sha), "only the value changed")
+    Err(e) => ck(false, e)
+  }
+  ck(stamp("{\"wasm\":{\"sha256\":\"\"}}", sha).is_err(), "empty placeholder refused")
+  ck(stamp("{\"x\":\"" + ZERO + "\",\"wasm\":{\"sha256\":\"" + ZERO + "\"}}", sha).is_err(), "ambiguous value refused")
+  ck(stamp("{}", sha).is_err(), "no wasm object")
+}
+
+test "cli: verify reports manifest problems and malformed modules as refusals" {
+  let bad = verify("{\"schema\":1}", Bytes::new(0))
+  ck(!bad.ok && proto::jstr_or(bad.report, "stage", "") == "manifest", "manifest stage")
+  ck(proto::jarr(bad.report, "issues").length() >= 5, "all problems listed")
+  let garbage = Bytes::new(16)
+  let v = verify(manifest(ZERO), garbage)
+  ck(!v.ok && proto::jstr_or(v.report, "stage", "") == "audit", "audit stage")
+  let mut malformed = false
+  let mut mismatch = false
+  for i in proto::jarr(v.report, "issues") {
+    let c = proto::jstr_or(i, "code", "")
+    malformed = malformed || c == "malformed"
+    mismatch = mismatch || c == "sha256_mismatch"
+  }
+  ck(malformed && mismatch, "both reported")
+  ck(proto::jstr_or(v.report, "tier", "") == "Tier0Ephemeral", "tier still reported")
+}

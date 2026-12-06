@@ -1,0 +1,196 @@
+let SHA : String = "15ba722a1e010dd4bcaa633fbb6062c0d9c89580df519105089114b65f2b5e0a"
+
+fn full_manifest() -> String {
+  "{\"schema\":1,\"id\":\"acme.linear\",\"version\":\"0.3.0\",\"name\":\"Linear\",\"summary\":\"Issues\"," +
+  "\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" +
+  SHA +
+  "\",\"profile\":\"core1+bulk+signext\"}," +
+  "\"contributes\":{\"sched\":{\"hooks\":[\"filter\",\"score\"]}," +
+  "\"views\":[{\"slot\":\"sidebar_applet\",\"id\":\"board\",\"title\":\"Board\"},{\"slot\":\"message_card\",\"mime\":\"application/vnd.acme.issue+json\"}]," +
+  "\"tools\":[{\"name\":\"linear_get_issue\",\"description\":\"Read an issue\",\"inputSchema\":{\"type\":\"object\"}}]," +
+  "\"connect\":{\"kind\":\"linear-comments\",\"identityMode\":\"external\"},\"hooks\":{\"events\":[\"turn.completed\"]}}," +
+  "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.linear.app/*\"],\"allowPrivateIp\":false}," +
+  "\"ws\":{\"outbound\":[\"wss://*.linear.app/socket\"]},\"kv\":{\"scope\":\"workspace\",\"maxBytes\":1048576}," +
+  "\"secrets\":[{\"key\":\"api_token\",\"label\":\"Linear API Key\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.linear.app\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]," +
+  "\"workspaceRead\":[\"projects\",\"chats.meta\"],\"schedSignal\":{\"taintPrefix\":\"plugin.acme.linear/\"},\"identityClaim\":false}," +
+  "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":2000000,\"maxAsyncSteps\":8,\"maxConcurrentOps\":4}}"
+}
+
+fn sched_manifest(extra : String) -> String {
+  "{\"schema\":1,\"id\":\"acme.sched\",\"version\":\"1.0.0\",\"name\":\"S\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
+  SHA +
+  "\"},\"contributes\":{\"sched\":{\"hooks\":[\"score\"]}}" +
+  extra +
+  "}"
+}
+
+/// The issue codes reported for `text` (empty when it is accepted).
+fn codes(text : String) -> Array[String] {
+  match parse_manifest(text) {
+    Ok(_) => []
+    Err(xs) => {
+      let out : Array[String] = []
+      for x in xs {
+        out.push(x.path + "#" + x.code)
+      }
+      out
+    }
+  }
+}
+
+fn has_code(text : String, want : String) -> Bool {
+  for c in codes(text) {
+    if c == want {
+      return true
+    }
+  }
+  false
+}
+
+fn refused(text : String, want : String) -> Unit {
+  let cs = codes(text)
+  let sb = StringBuilder::new()
+  for c in cs {
+    sb.write_string(c + " ")
+  }
+  ck(has_code(text, want), "expected " + want + ", got [" + sb.to_string() + "]")
+}
+
+fn mut_full(a : String, b : String) -> String {
+  let s = full_manifest()
+  ck(s.index_of(a) >= 0, "fixture lacks " + a)
+  s.replace(a, b)
+}
+
+test "manifest: the full example parses with every field" {
+  match parse_manifest(full_manifest()) {
+    Ok(m) => {
+      ck(m.id == "acme.linear" && m.version == "0.3.0", "identity")
+      ck(m.wasm.sha256 == SHA, "sha")
+      ck(m.contributes.views.length() == 2 && m.contributes.tools.length() == 1, "contributions")
+      ck(m.contributes.hook_events.length() == 1, "hooks")
+      ck(m.capabilities.secrets.length() == 1 && m.capabilities.secrets[0].mode == "inject", "secret")
+      ck(m.capabilities.sched_signal_prefix == Some("plugin.acme.linear/"), "signal prefix")
+      ck(m.limits.max_memory_pages == 64L && m.limits.max_async_steps == 8L, "limits")
+    }
+    Err(xs) => ck(false, "rejected: " + xs[0].path + " " + xs[0].message)
+  }
+}
+
+test "manifest: defaults apply when limits and capabilities are absent" {
+  match parse_manifest(sched_manifest("")) {
+    Ok(m) => {
+      ck(m.limits.max_memory_pages == DEFAULT_MEMORY_PAGES, "default memory")
+      ck(m.limits.fuel_per_call == DEFAULT_FUEL_PER_CALL, "default fuel")
+      ck(m.capabilities.http.outbound.length() == 0 && !m.capabilities.identity_claim, "no grants")
+      ck(m.wasm.profile == "core1+bulk+signext", "default profile")
+      ck(is_sched_only(m.contributes), "sched only")
+    }
+    Err(xs) => ck(false, xs[0].message)
+  }
+}
+
+test "manifest: identity fields are strict" {
+  for bad in ["a", "Acme.linear", "acme", ".acme.x", "acme..x", "acme.x.", "-acme.x", "acme.-x", "acme.x-", "acme/x.y", "acme x.y"] {
+    refused(mut_full("\"id\":\"acme.linear\"", "\"id\":\"" + bad + "\""), "id#invalid")
+  }
+  for bad in ["1.0", "01.0.0", "1.0.0-", "1.0.0+", "1.0.0-01", "v1.0.0", "1.0.0.0"] {
+    refused(mut_full("\"version\":\"0.3.0\"", "\"version\":\"" + bad + "\""), "version#invalid")
+  }
+  ck(is_valid_semver("1.2.3-rc.1+build.5") && is_valid_semver("0.0.0-0a"), "valid semver")
+  refused(mut_full("\"schema\":1", "\"schema\":2"), "schema#unsupported")
+  refused(mut_full("\"abi\":\"monoid-plugin-v1\"", "\"abi\":\"monoid-plugin-v2\""), "abi#unsupported")
+  refused(mut_full("\"name\":\"Linear\"", "\"name\":\"\""), "name#invalid")
+  refused(mut_full(SHA, "ABC"), "wasm.sha256#invalid")
+  refused(mut_full(SHA, SHA.slice(0, 63) + "G"), "wasm.sha256#invalid")
+  refused(mut_full("\"file\":\"plugin.wasm\"", "\"file\":\"../plugin.wasm\""), "wasm.file#invalid")
+  refused(mut_full("\"file\":\"plugin.wasm\"", "\"file\":\"plugin.so\""), "wasm.file#invalid")
+  refused(mut_full("core1+bulk+signext", "bulk+core1"), "wasm.profile#invalid")
+  refused(mut_full("core1+bulk+signext", "core1+simd"), "wasm.profile#invalid")
+}
+
+test "manifest: unknown keys are refused at every level" {
+  refused(mut_full("\"schema\":1,", "\"schema\":1,\"extra\":true,"), ".extra#unknown_key")
+  refused(mut_full("\"allowPrivateIp\":false", "\"allowPrivateIP\":true"), "capabilities.http.allowPrivateIP#unknown_key")
+  refused(mut_full("\"header\":\"Authorization\"", "\"header\":\"Authorization\",\"hostz\":[]"), "capabilities.secrets[0].inject.hostz#unknown_key")
+  refused(mut_full("\"maxAsyncSteps\":8", "\"maxAsyncStep\":8"), "limits.maxAsyncStep#unknown_key")
+  refused(mut_full("\"kind\":\"linear-comments\"", "\"kind\":\"linear-comments\",\"as\":\"member\""), "contributes.connect.as#unknown_key")
+}
+
+test "manifest: outbound templates refuse open or unsafe patterns" {
+  for bad in [
+    "*", "https://*", "https://*/x", "https://*.com/x", "https://api.*.app/x", "https://api.linear.app",
+    "http://api.linear.app/*", "https://user@api.linear.app/*", "https://api.linear.app/*/x", "https://api.linear.app/a?b",
+    "https://api.linear.app/%2e%2e/*", "https://api.linear.app/../*", "https://localhost/*", "ftp://api.linear.app/*",
+    "https://api.linear.app.:443/*",
+  ] {
+    refused(mut_full("\"https://api.linear.app/*\"", "\"" + bad + "\""), "capabilities.http.outbound[0]#template")
+  }
+  refused(mut_full("\"https://api.linear.app/*\"", "\"wss://api.linear.app/*\""), "capabilities.http.outbound[0]#scheme")
+  refused(mut_full("\"wss://*.linear.app/socket\"", "\"ws://x.linear.app/socket\""), "capabilities.ws.outbound[0]#template")
+  refused(mut_full("\"https://api.linear.app/*\"", "\"https://10.0.0.5/*\""), "capabilities.http.outbound[0]#private_ip")
+  refused(mut_full("\"https://api.linear.app/*\"", "\"https://127.0.0.1/*\""), "capabilities.http.outbound[0]#blocked_ip")
+  refused(mut_full("\"https://api.linear.app/*\"", "\"https://[::1]/*\""), "capabilities.http.outbound[0]#blocked_ip")
+  // An allowed private address with the explicit grant.
+  let priv = mut_full("\"https://api.linear.app/*\"", "\"https://10.0.0.5/*\"").replace("\"allowPrivateIp\":false", "\"allowPrivateIp\":true")
+  ck(!has_code(priv, "capabilities.http.outbound[0]#private_ip"), "private with grant")
+}
+
+test "manifest: injected secrets are bound to exact reachable hosts and safe headers" {
+  refused(mut_full("\"hosts\":[\"api.linear.app\"]", "\"hosts\":[\"*\"]"), "capabilities.secrets[0].inject.hosts[0]#wildcard")
+  refused(mut_full("\"hosts\":[\"api.linear.app\"]", "\"hosts\":[\"*.linear.app\"]"), "capabilities.secrets[0].inject.hosts[0]#wildcard")
+  refused(mut_full("\"hosts\":[\"api.linear.app\"]", "\"hosts\":[]"), "capabilities.secrets[0].inject.hosts#missing")
+  refused(mut_full("\"hosts\":[\"api.linear.app\"]", "\"hosts\":[\"evil.example.com\"]"), "capabilities.secrets[0].inject.hosts[0]#unreachable")
+  refused(mut_full("\"hosts\":[\"api.linear.app\"]", "\"hosts\":[\"API.linear.app\"]"), "capabilities.secrets[0].inject.hosts[0]#invalid")
+  refused(mut_full("\"header\":\"Authorization\"", "\"header\":\"Host\""), "capabilities.secrets[0].inject.header#forbidden")
+  refused(mut_full("\"header\":\"Authorization\"", "\"header\":\"Proxy-Authorization\""), "capabilities.secrets[0].inject.header#forbidden")
+  refused(mut_full("\"header\":\"Authorization\"", "\"header\":\"X Bad\""), "capabilities.secrets[0].inject.header#invalid")
+  refused(mut_full("\"prefix\":\"Bearer \"", "\"prefix\":\"Bearer\\r\\nX: \""), "capabilities.secrets[0].inject.prefix#invalid")
+  refused(mut_full("\"mode\":\"inject\"", "\"mode\":\"raw\""), "capabilities.secrets[0].inject#invalid")
+  refused(mut_full("\"mode\":\"inject\"", "\"mode\":\"plain\""), "capabilities.secrets[0].mode#invalid")
+  refused(mut_full("\"key\":\"api_token\"", "\"key\":\"Api-Token\""), "capabilities.secrets[0].key#invalid")
+  // A wildcard ws template covers a concrete host under it.
+  let ws_host = mut_full("\"hosts\":[\"api.linear.app\"]", "\"hosts\":[\"rt.linear.app\"]")
+  ck(codes(ws_host).length() == 0, "rt.linear.app is covered by wss://*.linear.app/socket")
+}
+
+test "manifest: namespaces, identities and limits" {
+  refused(mut_full("plugin.acme.linear/", "plugin.acme.other/"), "capabilities.schedSignal.taintPrefix#namespace")
+  refused(mut_full("plugin.acme.linear/", "acme.linear/"), "capabilities.schedSignal.taintPrefix#namespace")
+  refused(mut_full("\"identityMode\":\"external\"", "\"identityMode\":\"claimed\""), "contributes.connect.identityMode#identity")
+  ck(codes(mut_full("\"identityMode\":\"external\"", "\"identityMode\":\"claimed\"").replace("\"identityClaim\":false", "\"identityClaim\":true")).length() == 0, "claimed with grant")
+  refused(mut_full("\"workspaceRead\":[\"projects\",\"chats.meta\"]", "\"workspaceRead\":[\"vault\"]"), "capabilities.workspaceRead#invalid")
+  refused(mut_full("\"workspaceRead\":[\"projects\",\"chats.meta\"]", "\"workspaceRead\":[\"projects\",\"projects\"]"), "capabilities.workspaceRead[1]#duplicate")
+  refused(mut_full("\"maxMemoryPages\":64", "\"maxMemoryPages\":257"), "limits.maxMemoryPages#range")
+  refused(mut_full("\"maxAsyncSteps\":8", "\"maxAsyncSteps\":17"), "limits.maxAsyncSteps#range")
+  refused(mut_full("\"maxConcurrentOps\":4", "\"maxConcurrentOps\":0"), "limits.maxConcurrentOps#range")
+  refused(mut_full("\"maxBytes\":1048576", "\"maxBytes\":16777217"), "capabilities.kv.maxBytes#range")
+  refused(mut_full("\"scope\":\"workspace\"", "\"scope\":\"global\""), "capabilities.kv.scope#invalid")
+  // Schedule-only plugins are capped at 4 MiB.
+  refused(sched_manifest(",\"limits\":{\"maxMemoryPages\":65}"), "limits.maxMemoryPages#range")
+  ck(codes(sched_manifest(",\"limits\":{\"maxMemoryPages\":64}")).length() == 0, "64 pages ok for sched")
+}
+
+test "manifest: contributions are validated" {
+  refused(mut_full("\"hooks\":[\"filter\",\"score\"]", "\"hooks\":[\"rank\"]"), "contributes.sched.hooks#invalid")
+  refused(mut_full("\"slot\":\"sidebar_applet\"", "\"slot\":\"overlay\""), "contributes.views[0].slot#invalid")
+  refused(mut_full(",\"mime\":\"application/vnd.acme.issue+json\"", ""), "contributes.views[1].mime#missing")
+  refused(mut_full("\"name\":\"linear_get_issue\"", "\"name\":\"Linear Get\""), "contributes.tools[0].name#invalid")
+  refused(mut_full("\"events\":[\"turn.completed\"]", "\"events\":[\"vault.opened\"]"), "contributes.hooks.events#invalid")
+  refused(sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"]}}", "{}"), "contributes#missing")
+  let two_tools = mut_full(
+    "{\"name\":\"linear_get_issue\",\"description\":\"Read an issue\",\"inputSchema\":{\"type\":\"object\"}}",
+    "{\"name\":\"t\",\"description\":\"a\"},{\"name\":\"t\",\"description\":\"b\"}",
+  )
+  refused(two_tools, "contributes.tools[1].name#duplicate")
+  refused(sched_manifest(",\"capabilities\":{\"identityClaim\":true}"), "capabilities.identityClaim#unused")
+}
+
+test "manifest: every problem is reported in one pass, malformed JSON is one issue" {
+  let bad = mut_full("\"id\":\"acme.linear\"", "\"id\":\"X\"").replace("\"version\":\"0.3.0\"", "\"version\":\"x\"").replace("\"maxAsyncSteps\":8", "\"maxAsyncSteps\":99")
+  ck(codes(bad).length() >= 3, "three issues at once")
+  refused("{\"schema\":1,", "#json")
+  refused("{\"schema\":1,\"schema\":1}", "#json")
+  refused("[]", "#type")
+}

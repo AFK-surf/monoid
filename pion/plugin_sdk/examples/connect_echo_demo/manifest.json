@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "monoid.example.connect-echo",
+  "version": "0.1.0",
+  "name": "Echo connect",
+  "summary": "Bridges a chat to an external WebSocket chat service, outbound only.",
+  "abi": "monoid-plugin-v1",
+  "wasm": { "file": "plugin.wasm", "sha256": "c584a266c9918e4761a0816e44a0cf1f75a8c1aadd40574394ac7cea35420551", "profile": "core1+bulk+signext" },
+  "contributes": { "connect": { "kind": "echo", "identityMode": "external" } },
+  "capabilities": {
+    "ws": { "outbound": ["wss://echo.example.com/socket"], "allowPrivateIp": false },
+    "secrets": [
+      {
+        "key": "bot_token",
+        "label": "Echo bot token",
+        "mode": "inject",
+        "inject": { "hosts": ["echo.example.com"], "header": "Authorization", "prefix": "Bot " }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+}

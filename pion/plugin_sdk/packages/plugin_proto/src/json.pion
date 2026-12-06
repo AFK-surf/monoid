@@ -1,0 +1,613 @@
+// Strict, float-free JSON for the plugin wire and the manifest, shared by hosts and guests.
+//
+// Neither std/json nor base_codec fits a `--wasm-plugin` guest: both carry `Double`, whose
+// formatting imports `pion_rt.pion_double_to_str`, so a guest using them is no longer
+// import-free. Here integers that fit `Int64` are `Int`; every other number keeps its exact text
+// (`Num`), so nothing is rounded and nothing needs a float.
+//
+// Parsing fails closed: invalid UTF-8, control characters in strings, lone surrogates in `\u`
+// escapes, duplicate object keys (two `sha256` fields must never be read two ways), trailing
+// bytes and nesting beyond `JSON_MAX_DEPTH` are errors.
+
+pub let JSON_MAX_DEPTH : Int = 64
+
+pub enum Json {
+  Null
+  Bool(Bool)
+  Int(Int64)
+  Num(String)
+  Str(String)
+  Arr(Array[Json])
+  Obj(Array[(String, Json)])
+}
+
+struct JsonParser {
+  src : String
+  mut pos : Int
+  mut err : String
+}
+
+fn jp_fail(p : JsonParser, msg : String) -> Unit {
+  if p.err.length() == 0 {
+    p.err = msg + " at byte " + p.pos.to_string()
+  }
+}
+
+fn jp_peek(p : JsonParser) -> Int {
+  if p.pos < p.src.length() {
+    p.src.code_unit_at(p.pos) & 0xFF
+  } else {
+    -1
+  }
+}
+
+fn jp_ws(p : JsonParser) -> Unit {
+  while p.pos < p.src.length() {
+    let c = p.src.code_unit_at(p.pos) & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      p.pos = p.pos + 1
+    } else {
+      break
+    }
+  }
+}
+
+fn jp_lit(p : JsonParser, word : String) -> Bool {
+  let n = word.length()
+  if p.pos + n > p.src.length() {
+    return false
+  }
+  for i in 0..<n {
+    if p.src.code_unit_at(p.pos + i) != word.code_unit_at(i) {
+      return false
+    }
+  }
+  p.pos = p.pos + n
+  true
+}
+
+fn hex_val(c : Int) -> Int {
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+}
+
+fn jp_hex4(p : JsonParser) -> Int {
+  if p.pos + 4 > p.src.length() {
+    return -1
+  }
+  let mut v = 0
+  for i in 0..<4 {
+    let h = hex_val(p.src.code_unit_at(p.pos + i) & 0xFF)
+    if h < 0 {
+      return -1
+    }
+    v = v * 16 + h
+  }
+  p.pos = p.pos + 4
+  v
+}
+
+/// Appends the UTF-8 encoding of scalar `cp` (caller guarantees a valid scalar).
+pub fn write_utf8(sb : StringBuilder, cp : Int) -> Unit {
+  if cp < 0x80 {
+    sb.write_byte(cp as Byte)
+  } else if cp < 0x800 {
+    sb.write_byte((0xC0 | (cp >> 6)) as Byte)
+    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
+  } else if cp < 0x10000 {
+    sb.write_byte((0xE0 | (cp >> 12)) as Byte)
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
+    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
+  } else {
+    sb.write_byte((0xF0 | (cp >> 18)) as Byte)
+    sb.write_byte((0x80 | ((cp >> 12) & 0x3F)) as Byte)
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
+    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
+  }
+}
+
+/// Length of the well-formed UTF-8 sequence starting at `i` (RFC 3629: no overlongs, no
+/// surrogates, at most U+10FFFF), or 0 when it is malformed.
+pub fn utf8_seq_len(s : String, i : Int) -> Int {
+  let n = s.length()
+  let b0 = s.code_unit_at(i) & 0xFF
+  if b0 < 0x80 {
+    return 1
+  }
+  let mut need = 0
+  let mut lo = 0x80
+  let mut hi = 0xBF
+  if b0 >= 0xC2 && b0 <= 0xDF {
+    need = 1
+  } else if b0 == 0xE0 {
+    need = 2
+    lo = 0xA0
+  } else if b0 >= 0xE1 && b0 <= 0xEC {
+    need = 2
+  } else if b0 == 0xED {
+    need = 2
+    hi = 0x9F
+  } else if b0 >= 0xEE && b0 <= 0xEF {
+    need = 2
+  } else if b0 == 0xF0 {
+    need = 3
+    lo = 0x90
+  } else if b0 >= 0xF1 && b0 <= 0xF3 {
+    need = 3
+  } else if b0 == 0xF4 {
+    need = 3
+    hi = 0x8F
+  } else {
+    return 0
+  }
+  if i + need >= n {
+    return 0
+  }
+  for k in 1..=need {
+    let b = s.code_unit_at(i + k) & 0xFF
+    if k == 1 {
+      if b < lo || b > hi {
+        return 0
+      }
+    } else if b < 0x80 || b > 0xBF {
+      return 0
+    }
+  }
+  need + 1
+}
+
+/// Whether `s` is entirely well-formed UTF-8.
+pub fn is_valid_utf8(s : String) -> Bool {
+  let mut i = 0
+  while i < s.length() {
+    let k = utf8_seq_len(s, i)
+    if k == 0 {
+      return false
+    }
+    i = i + k
+  }
+  true
+}
+
+fn jp_string(p : JsonParser) -> String {
+  // at the opening quote
+  p.pos = p.pos + 1
+  let sb = StringBuilder::new()
+  let n = p.src.length()
+  while p.pos < n {
+    let c = p.src.code_unit_at(p.pos) & 0xFF
+    if c == 34 {
+      p.pos = p.pos + 1
+      return sb.to_string()
+    }
+    if c == 92 {
+      p.pos = p.pos + 1
+      if p.pos >= n {
+        break
+      }
+      let e = p.src.code_unit_at(p.pos) & 0xFF
+      p.pos = p.pos + 1
+      if e == 34 {
+        sb.write_byte(34 as Byte)
+      } else if e == 92 {
+        sb.write_byte(92 as Byte)
+      } else if e == 47 {
+        sb.write_byte(47 as Byte)
+      } else if e == 98 {
+        sb.write_byte(8 as Byte)
+      } else if e == 102 {
+        sb.write_byte(12 as Byte)
+      } else if e == 110 {
+        sb.write_byte(10 as Byte)
+      } else if e == 114 {
+        sb.write_byte(13 as Byte)
+      } else if e == 116 {
+        sb.write_byte(9 as Byte)
+      } else if e == 117 {
+        let u = jp_hex4(p)
+        if u < 0 {
+          jp_fail(p, "bad \\u escape")
+          return ""
+        }
+        if u >= 0xD800 && u <= 0xDBFF {
+          if !jp_lit(p, "\\u") {
+            jp_fail(p, "lone high surrogate")
+            return ""
+          }
+          let lo = jp_hex4(p)
+          if lo < 0xDC00 || lo > 0xDFFF {
+            jp_fail(p, "bad low surrogate")
+            return ""
+          }
+          write_utf8(sb, 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00))
+        } else if u >= 0xDC00 && u <= 0xDFFF {
+          jp_fail(p, "lone low surrogate")
+          return ""
+        } else {
+          write_utf8(sb, u)
+        }
+      } else {
+        jp_fail(p, "bad escape")
+        return ""
+      }
+    } else if c < 32 {
+      jp_fail(p, "control character in string")
+      return ""
+    } else if c < 0x80 {
+      sb.write_byte(c as Byte)
+      p.pos = p.pos + 1
+    } else {
+      let k = utf8_seq_len(p.src, p.pos)
+      if k == 0 {
+        jp_fail(p, "invalid UTF-8")
+        return ""
+      }
+      for j in 0..<k {
+        sb.write_byte((p.src.code_unit_at(p.pos + j) & 0xFF) as Byte)
+      }
+      p.pos = p.pos + k
+    }
+  }
+  jp_fail(p, "unterminated string")
+  ""
+}
+
+fn is_digit(c : Int) -> Bool {
+  c >= 48 && c <= 57
+}
+
+fn jp_number(p : JsonParser) -> Json {
+  let start = p.pos
+  let n = p.src.length()
+  let mut neg = false
+  if jp_peek(p) == 45 {
+    neg = true
+    p.pos = p.pos + 1
+  }
+  let int_start = p.pos
+  if jp_peek(p) == 48 {
+    p.pos = p.pos + 1
+  } else if is_digit(jp_peek(p)) {
+    while p.pos < n && is_digit(jp_peek(p)) {
+      p.pos = p.pos + 1
+    }
+  } else {
+    jp_fail(p, "bad number")
+    return Json::Null
+  }
+  let int_end = p.pos
+  let mut integral = true
+  if jp_peek(p) == 46 {
+    integral = false
+    p.pos = p.pos + 1
+    if !is_digit(jp_peek(p)) {
+      jp_fail(p, "bad fraction")
+      return Json::Null
+    }
+    while p.pos < n && is_digit(jp_peek(p)) {
+      p.pos = p.pos + 1
+    }
+  }
+  if jp_peek(p) == 101 || jp_peek(p) == 69 {
+    integral = false
+    p.pos = p.pos + 1
+    if jp_peek(p) == 43 || jp_peek(p) == 45 {
+      p.pos = p.pos + 1
+    }
+    if !is_digit(jp_peek(p)) {
+      jp_fail(p, "bad exponent")
+      return Json::Null
+    }
+    while p.pos < n && is_digit(jp_peek(p)) {
+      p.pos = p.pos + 1
+    }
+  }
+  let text = p.src.slice(start, p.pos)
+  if integral && int_end - int_start <= 18 {
+    let mut v = 0L
+    for i in int_start..<int_end {
+      v = v * 10L + ((p.src.code_unit_at(i) & 0xFF) - 48).to_int64()
+    }
+    if neg {
+      if v == 0L {
+        return Json::Num(text)
+      }
+      return Json::Int(0L - v)
+    }
+    return Json::Int(v)
+  }
+  Json::Num(text)
+}
+
+fn jp_value(p : JsonParser, depth : Int) -> Json {
+  if depth > JSON_MAX_DEPTH {
+    jp_fail(p, "nesting too deep")
+    return Json::Null
+  }
+  jp_ws(p)
+  let c = jp_peek(p)
+  if c == 123 {
+    p.pos = p.pos + 1
+    let fields : Array[(String, Json)] = []
+    jp_ws(p)
+    if jp_peek(p) == 125 {
+      p.pos = p.pos + 1
+      return Json::Obj(fields)
+    }
+    while p.err.length() == 0 {
+      jp_ws(p)
+      if jp_peek(p) != 34 {
+        jp_fail(p, "expected object key")
+        break
+      }
+      let key = jp_string(p)
+      if p.err.length() > 0 {
+        break
+      }
+      for f in fields {
+        if f.0 == key {
+          jp_fail(p, "duplicate key \"" + key + "\"")
+        }
+      }
+      jp_ws(p)
+      if jp_peek(p) != 58 {
+        jp_fail(p, "expected ':'")
+        break
+      }
+      p.pos = p.pos + 1
+      let v = jp_value(p, depth + 1)
+      if p.err.length() > 0 {
+        break
+      }
+      fields.push((key, v))
+      jp_ws(p)
+      let d = jp_peek(p)
+      if d == 44 {
+        p.pos = p.pos + 1
+      } else if d == 125 {
+        p.pos = p.pos + 1
+        return Json::Obj(fields)
+      } else {
+        jp_fail(p, "expected ',' or '}'")
+      }
+    }
+    return Json::Null
+  }
+  if c == 91 {
+    p.pos = p.pos + 1
+    let items : Array[Json] = []
+    jp_ws(p)
+    if jp_peek(p) == 93 {
+      p.pos = p.pos + 1
+      return Json::Arr(items)
+    }
+    while p.err.length() == 0 {
+      let v = jp_value(p, depth + 1)
+      if p.err.length() > 0 {
+        break
+      }
+      items.push(v)
+      jp_ws(p)
+      let d = jp_peek(p)
+      if d == 44 {
+        p.pos = p.pos + 1
+      } else if d == 93 {
+        p.pos = p.pos + 1
+        return Json::Arr(items)
+      } else {
+        jp_fail(p, "expected ',' or ']'")
+      }
+    }
+    return Json::Null
+  }
+  if c == 34 {
+    return Json::Str(jp_string(p))
+  }
+  if c == 116 && jp_lit(p, "true") {
+    return Json::Bool(true)
+  }
+  if c == 102 && jp_lit(p, "false") {
+    return Json::Bool(false)
+  }
+  if c == 110 && jp_lit(p, "null") {
+    return Json::Null
+  }
+  if c == 45 || is_digit(c) {
+    return jp_number(p)
+  }
+  jp_fail(p, "unexpected character")
+  Json::Null
+}
+
+/// Parses exactly one JSON document.
+pub fn parse_json(text : String) -> Result[Json, String] {
+  let p = JsonParser::{ src: text, pos: 0, err: "" }
+  let v = jp_value(p, 0)
+  if p.err.length() == 0 {
+    jp_ws(p)
+    if p.pos != text.length() {
+      jp_fail(p, "trailing characters")
+    }
+  }
+  if p.err.length() > 0 {
+    return Err(p.err)
+  }
+  Ok(v)
+}
+
+fn hex_digit(n : Int) -> Byte {
+  if n < 10 {
+    (48 + n) as Byte
+  } else {
+    (87 + n) as Byte
+  }
+}
+
+/// Writes `s` as a quoted JSON string.
+pub fn write_json_str(sb : StringBuilder, s : String) -> Unit {
+  sb.write_byte(34 as Byte)
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c == 34 {
+      sb.write_string("\\\"")
+    } else if c == 92 {
+      sb.write_string("\\\\")
+    } else if c == 10 {
+      sb.write_string("\\n")
+    } else if c == 13 {
+      sb.write_string("\\r")
+    } else if c == 9 {
+      sb.write_string("\\t")
+    } else if c < 32 || c == 127 {
+      sb.write_string("\\u00")
+      sb.write_byte(hex_digit(c / 16))
+      sb.write_byte(hex_digit(c % 16))
+    } else {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sb.write_byte(34 as Byte)
+}
+
+/// Appends the compact JSON text of `v`.
+pub fn write_json(sb : StringBuilder, v : Json) -> Unit {
+  match v {
+    Json::Null => sb.write_string("null")
+    Json::Bool(b) => sb.write_string(if b { "true" } else { "false" })
+    Json::Int(n) => sb.write_string(n.to_string())
+    Json::Num(t) => sb.write_string(t)
+    Json::Str(s) => write_json_str(sb, s)
+    Json::Arr(items) => {
+      sb.write_byte(91 as Byte)
+      for i, x in items {
+        if i > 0 {
+          sb.write_byte(44 as Byte)
+        }
+        write_json(sb, x)
+      }
+      sb.write_byte(93 as Byte)
+    }
+    Json::Obj(fields) => {
+      sb.write_byte(123 as Byte)
+      for i, f in fields {
+        if i > 0 {
+          sb.write_byte(44 as Byte)
+        }
+        write_json_str(sb, f.0)
+        sb.write_byte(58 as Byte)
+        write_json(sb, f.1)
+      }
+      sb.write_byte(125 as Byte)
+    }
+  }
+}
+
+/// Compact JSON text of `v`.
+pub fn json_text(v : Json) -> String {
+  let sb = StringBuilder::new()
+  write_json(sb, v)
+  sb.to_string()
+}
+
+/// Quoted JSON text of a string.
+pub fn json_quote(s : String) -> String {
+  let sb = StringBuilder::new()
+  write_json_str(sb, s)
+  sb.to_string()
+}
+
+/// The field `key` of an object, if any.
+pub fn jget(v : Json, key : String) -> Option[Json] {
+  match v {
+    Json::Obj(fields) => {
+      for f in fields {
+        if f.0 == key {
+          return Some(f.1)
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+pub fn jstr(v : Json, key : String) -> Option[String] {
+  match jget(v, key) {
+    Some(Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+pub fn jint(v : Json, key : String) -> Option[Int64] {
+  match jget(v, key) {
+    Some(Json::Int(n)) => Some(n)
+    _ => None
+  }
+}
+
+pub fn jbool(v : Json, key : String) -> Option[Bool] {
+  match jget(v, key) {
+    Some(Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+pub fn jarr(v : Json, key : String) -> Array[Json] {
+  match jget(v, key) {
+    Some(Json::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+pub fn jstr_or(v : Json, key : String, dflt : String) -> String {
+  jstr(v, key).unwrap_or(dflt)
+}
+
+pub fn jint_or(v : Json, key : String, dflt : Int64) -> Int64 {
+  jint(v, key).unwrap_or(dflt)
+}
+
+/// Object builder: `obj([("a", Json::Int(1L))])`.
+pub fn obj(fields : Array[(String, Json)]) -> Json {
+  Json::Obj(fields)
+}
+
+pub fn js(s : String) -> Json {
+  Json::Str(s)
+}
+
+pub fn ji(n : Int64) -> Json {
+  Json::Int(n)
+}
+
+/// Strings of a JSON array of strings; `None` when any element is not a string.
+pub fn str_list(v : Json) -> Option[Array[String]] {
+  match v {
+    Json::Arr(xs) => {
+      let out : Array[String] = []
+      for x in xs {
+        match x {
+          Json::Str(s) => out.push(s)
+          _ => return None
+        }
+      }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+pub fn str_list_json(xs : Array[String]) -> Json {
+  let out : Array[Json] = []
+  for x in xs {
+    out.push(Json::Str(x))
+  }
+  Json::Arr(out)
+}

@@ -1,0 +1,137 @@
+import "plugin_proto" as proto
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn answer(p : Plugin, op : Int, req : String) -> proto::InvokeResult {
+  match proto::parse_result(p.handle(op, req)) {
+    Ok(r) => r
+    Err(e) => panic("unparsable answer: " + e)
+  }
+}
+
+fn err_code(r : proto::InvokeResult) -> String {
+  match r {
+    proto::InvokeResult::Err(c, _) => c
+    _ => ""
+  }
+}
+
+fn tool_call(ctx : Ctx, name : String, args : proto::Json) -> proto::InvokeResult {
+  let fx = effects()
+  if name == "two" {
+    let a = fx.kv_get("a")
+    let b = fx.get("https://api.example.com/" + proto::jstr_or(args, "q", ""), "tok")
+    ck(a == 1L && b == 2L, "ids count from 1")
+    return fx.then("waiting-" + ctx.now_ms.to_string())
+  }
+  if name == "none" {
+    return fx.finish()
+  }
+  fail("unknown_tool", name)
+}
+
+fn tool_resume(ctx : Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  let kv = kv_result(results, 1L)
+  let http = http_result(results, 2L)
+  let f = failure(results, 2L)
+  done(
+    proto::obj([
+      ("state", proto::js(state)),
+      ("kv", proto::js(match kv {
+        Some(Some(v)) => v
+        Some(None) => "<absent>"
+        None => "<missing>"
+      })),
+      ("http", proto::js(match http {
+        Some((st, body)) => st.to_string() + ":" + body
+        None => "<none>"
+      })),
+      ("failed", proto::js(match f {
+        Some((c, _)) => c
+        None => ""
+      })),
+    ]),
+  )
+}
+
+fn tool_plugin() -> Plugin {
+  Plugin::new().with_tool(ToolPlugin::{ call: tool_call, resume: tool_resume })
+}
+
+test "sdk: a tool's continuation state is tagged by surface and handed back bare" {
+  let p = tool_plugin()
+  match answer(p, proto::OP_TOOL_CALL, "{\"tool\":\"two\",\"args\":{\"q\":\"x\"},\"nowMs\":42}") {
+    proto::InvokeResult::Pending(es, st) => {
+      ck(st == "tool:waiting-42", "tagged state: " + st)
+      ck(es.length() == 2 && proto::effect_kind(es[1]) == "http", "effects")
+    }
+    _ => ck(false, "pending expected")
+  }
+  let results = [proto::AsyncResult::KvValue(1L, None), proto::AsyncResult::HttpResponse(2L, 200, [], "body")]
+  let req = proto::json_text(proto::async_request_json("tool:waiting-42", results, 43L))
+  match answer(p, proto::OP_ASYNC_COMPLETE, req) {
+    proto::InvokeResult::Done(d) => {
+      ck(proto::jstr_or(d, "state", "") == "waiting-42", "bare state")
+      ck(proto::jstr_or(d, "kv", "") == "<absent>" && proto::jstr_or(d, "http", "") == "200:body", "results")
+    }
+    _ => ck(false, "done expected")
+  }
+  let failed = [proto::AsyncResult::Failed(2L, "ssrf_blocked", "no")]
+  match answer(p, proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("tool:w", failed, 0L))) {
+    proto::InvokeResult::Done(d) => ck(proto::jstr_or(d, "failed", "") == "ssrf_blocked" && proto::jstr_or(d, "kv", "") == "<missing>", "failure seen")
+    _ => ck(false, "done expected")
+  }
+}
+
+test "sdk: finish with nothing is done; unknown surfaces and ops are errors, never traps" {
+  let p = tool_plugin()
+  match answer(p, proto::OP_TOOL_CALL, "{\"tool\":\"none\"}") {
+    proto::InvokeResult::Done(_) => ()
+    _ => ck(false, "done expected")
+  }
+  ck(err_code(answer(p, proto::OP_TOOL_CALL, "{\"tool\":\"zzz\"}")) == "unknown_tool", "handler error passes through")
+  ck(err_code(answer(p, proto::OP_SCHED_SCORE, "{}")) == "unsupported_op", "no sched surface")
+  ck(err_code(answer(p, proto::OP_CONNECT_START, "{}")) == "unsupported_op", "no connect surface")
+  ck(err_code(answer(p, 0x7777, "{}")) == "unsupported_op", "unknown op")
+  ck(err_code(answer(p, proto::OP_ASYNC_COMPLETE, "{\"state\":\"connect:x\",\"results\":[]}")) == "bad_state", "state for an absent surface")
+  ck(err_code(answer(p, proto::OP_ASYNC_COMPLETE, "{\"state\":\"x\",\"results\":[]}")) == "bad_state", "untagged state")
+  ck(err_code(answer(p, proto::OP_TOOL_CALL, "{\"tool\":")) == "bad_request", "malformed request")
+  ck(err_code(answer(p, proto::OP_ASYNC_COMPLETE, "{\"state\":\"tool:x\",\"results\":[{\"kind\":\"http\"}]}")) == "bad_request", "result without id")
+}
+
+fn keep_all(r : SchedRequest) -> Array[Bool] {
+  let out : Array[Bool] = []
+  for c in r.candidates {
+    out.push(c.label("ok") == "1")
+  }
+  out
+}
+
+fn short_score(r : SchedRequest) -> Array[ScoreDelta] {
+  ignore(r)
+  [ScoreDelta::add(1L, "x")]
+}
+
+test "sdk: schedule hooks answer one verdict per candidate" {
+  let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(keep_all), score: Some(short_score) })
+  let req = "{\"request\":{},\"candidates\":[{\"labels\":{\"ok\":\"1\"}},{\"labels\":{}}]}"
+  match answer(p, proto::OP_SCHED_FILTER, req) {
+    proto::InvokeResult::Done(d) => ck(proto::json_text(d) == "{\"keep\":[true,false]}", proto::json_text(d))
+    _ => ck(false, "done expected")
+  }
+  ck(err_code(answer(p, proto::OP_SCHED_SCORE, req)) == "bad_answer", "wrong count refused, so the host fails open")
+}
+
+test "sdk: init answers the configured handler or null" {
+  ck(tool_plugin().init_text("{}") == "{\"status\":\"done\",\"data\":null}", "default init")
+  let p = tool_plugin().with_init(fn(cfg : proto::Json) -> proto::InvokeResult {
+    done(proto::obj([("echo", proto::jget(cfg, "x").unwrap_or(proto::Json::Null))]))
+  })
+  ck(p.init_text("{\"x\":7}") == "{\"status\":\"done\",\"data\":{\"echo\":7}}", "custom init")
+  ck(p.init_text("nope").index_of("bad_config") >= 0, "bad config")
+}
