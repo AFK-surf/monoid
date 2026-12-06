@@ -300,6 +300,7 @@ function Download([string]$url, [string]$file) {
       # without a strong ETag, discard the 1-byte probe and fetch a complete 200 response to avoid cross-version splicing.
       if (-not $etag) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; $total = $null }
       $stalls = 0
+      $bestOffset = if ($etag -and (Test-Path -LiteralPath $file)) { (Get-Item -LiteralPath $file).Length } else { 0L }
       $restartRound = $false
       while ($true) {
         $have = if ($etag -and (Test-Path -LiteralPath $file)) { (Get-Item -LiteralPath $file).Length } else { 0L }
@@ -311,14 +312,15 @@ function Download([string]$url, [string]$file) {
         }
         $sresp = $null
         $status = $null
-        $gained = 0L
         try {
           $sresp = $client.SendAsync($sreq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
           $status = [int]$sresp.StatusCode
           if ($status -eq 200) {
             # Switch ETag and expected total BEFORE overwriting $file so a mid-body disconnect never compares
-            # new bytes against a stale representation's length.
+            # new bytes against a stale representation's length. Reset high-water mark only on a genuinely new ETag.
+            $prevEtag = $etag
             $etag = if ($sresp.Headers.ETag -and -not $sresp.Headers.ETag.IsWeak) { $sresp.Headers.ETag.Tag } else { $null }
+            if ($etag -ne $prevEtag) { $bestOffset = 0L }
             $total = if ($null -ne $sresp.Content.Headers.ContentLength) { [long]$sresp.Content.Headers.ContentLength } else { $null }
             $sfs = [IO.File]::Create($file)
             try {
@@ -330,7 +332,6 @@ function Download([string]$url, [string]$file) {
                 $sn = $srt.GetAwaiter().GetResult()
                 if ($sn -le 0) { break }
                 $sfs.Write($sbuf, 0, $sn)
-                $gained += $sn
               }
             } finally { $sfs.Dispose() }
             if ($null -ne $total -and (Get-Item -LiteralPath $file).Length -ne $total) {
@@ -349,7 +350,6 @@ function Download([string]$url, [string]$file) {
                 $sn = $srt.GetAwaiter().GetResult()
                 if ($sn -le 0) { break }
                 $sfs.Write($sbuf, 0, $sn)
-                $gained += $sn
               }
             } finally { $sfs.Dispose() }
             $haveNow = (Get-Item -LiteralPath $file).Length
@@ -367,7 +367,9 @@ function Download([string]$url, [string]$file) {
         } catch {
           if ($status -and $status -notin 200, 206, 502, 503, 504) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; throw }
           if (-not $etag) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
-          if ($gained -gt 0 -and $etag) {
+          $haveAfter = if ($etag -and (Test-Path -LiteralPath $file)) { (Get-Item -LiteralPath $file).Length } else { 0L }
+          if ($etag -and $haveAfter -gt $bestOffset) {
+            $bestOffset = $haveAfter
             $stalls = 0
             [Console]::Error.WriteLine(__SAY(cloud.install.downloadAgain, seconds=1))
             Start-Sleep -Seconds 1

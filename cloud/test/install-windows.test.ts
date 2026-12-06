@@ -381,6 +381,8 @@ test("Windows Download resumes mid-body 200/206 disconnects in parallel and sing
   let active = payloadV1;
   let etag: string | null = '"win-v1"';
   let dropAt = new Set<number>();
+  let ignoreRange = false;
+  let alwaysDrop200 = false;
   let flipAt = 0;
   let reqs = 0;
   const seenRanges: string[] = [];
@@ -395,7 +397,7 @@ test("Windows Download resumes mid-body 200/206 disconnects in parallel and sing
     if (range) seenRanges.push(`${range}|${ifRange ?? ""}`);
     const base: Record<string, string> = { "content-type": "application/octet-stream", "accept-ranges": "bytes" };
     if (etag) base.etag = etag;
-    if (range && (!ifRange || (etag !== null && ifRange === etag))) {
+    if (!ignoreRange && range && (!ifRange || (etag !== null && ifRange === etag))) {
       const m = /^bytes=(\d+)-(\d*)$/.exec(range);
       if (m) {
         const s = Number(m[1]);
@@ -412,7 +414,7 @@ test("Windows Download resumes mid-body 200/206 disconnects in parallel and sing
       }
     }
     res.writeHead(200, { ...base, "content-length": String(active.length) });
-    if (dropAt.has(-1)) {
+    if (alwaysDrop200 || dropAt.has(-1)) {
       dropAt.delete(-1);
       res.write(active.subarray(0, 8192), () => res.socket?.destroy());
       return;
@@ -460,12 +462,19 @@ test("Windows Download resumes mid-body 200/206 disconnects in parallel and sing
   assert.equal(sha(readFileSync(out3)), sha(payloadV2));
 
   // 4. Version switch from short v1 (8192) to longer v2 (65536) with disconnect at 8192 resumes v2 instead of returning truncated file.
-  active = Buffer.alloc(8192, 0x41); etag = '"win-short"'; dropAt = new Set([-1]); flipAt = 2; reqs = 0; seenRanges.length = 0;
+  active = Buffer.alloc(8192, 0x41); etag = '"win-short"'; dropAt = new Set([-1]); ignoreRange = false; alwaysDrop200 = false; flipAt = 2; reqs = 0; seenRanges.length = 0;
   const out4 = join(dir, "out4.bin");
   const r4 = await runPs(out4, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "999999" });
   assert.equal(r4.code, 0, r4.out);
   assert.equal(sha(readFileSync(out4)), sha(payloadV2));
   assert.ok(seenRanges.some((x) => x.startsWith('bytes=8192-|"win-v2"')), `expected v2 resume at 8192: ${seenRanges.join(", ")}`);
+
+  // 5. Server ignoring Range and repeating the same 8192-byte 200 prefix exhausts retry budget instead of looping forever.
+  active = payloadV1; etag = '"win-v1"'; dropAt = new Set(); ignoreRange = true; alwaysDrop200 = true; flipAt = 0; reqs = 0; seenRanges.length = 0;
+  const out5 = join(dir, "out5.bin");
+  const r5 = await runPs(out5, { STILLFAIL_DOWNLOAD_JOBS: "1", STILLFAIL_DOWNLOAD_PAUSES: "0 0" });
+  assert.notEqual(r5.code, 0, "repeating same prefix must stop");
+  assert.ok(reqs <= 6, `expected bounded attempts, got ${reqs}`);
 });
 
 test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node: no download, no node.exe, the old ones' cache taken away", () => {

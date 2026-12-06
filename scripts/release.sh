@@ -145,16 +145,9 @@ if [ "${1:-}" = promote ]; then
             echo "copied beta/stillfail-station-$platform.tar.xz to stillfail-station-$platform.tar.xz"
           else
             rm -f "$out/copy-xz"
-            if grep -qiE 'specified key does not exist|NoSuchKey|404|not found' "$out/copy-xz.err"; then
+            if grep -qF 'The specified key does not exist.' "$out/copy-xz.err"; then
               rm -f "$out/copy-xz.err"
-              if ! (cd "$root/cloud" && pnpm exec wrangler r2 object delete "stillfail-releases/stillfail-station-$platform.tar.xz" --remote >/dev/null 2>"$out/del-xz.err"); then
-                if ! grep -qiE 'specified key does not exist|NoSuchKey|404|not found' "$out/del-xz.err"; then
-                  cat "$out/del-xz.err" >&2
-                  rm -f "$out/del-xz.err"
-                  exit 1
-                fi
-              fi
-              rm -f "$out/del-xz.err"
+              (cd "$root/cloud" && pnpm exec wrangler r2 object delete "stillfail-releases/stillfail-station-$platform.tar.xz" --remote >/dev/null)
             else
               cat "$out/copy-xz.err" >&2
               rm -f "$out/copy-xz.err"
