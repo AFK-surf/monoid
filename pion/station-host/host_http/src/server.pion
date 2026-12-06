@@ -17,6 +17,8 @@ struct Client {
   mut cursor : Int64
   deadline : Int64
   mut streaming : Bool
+  mut status_watch : Bool
+  mut next_status : String
   mut response : String
   mut offset : Int
   mut read_eof : Bool
@@ -29,6 +31,7 @@ struct Client {
 }
 
 let max_hijacks : Int = 64
+let status_settle_us : Int64 = 500000L
 
 fn reply(c : Client, status : String, body : String) -> Unit {
   write_reply(c,status,[],body)
@@ -66,6 +69,9 @@ struct Server {
   token : host_runtime::CancelToken
   active_hijacks : AtomicInt
   mut last_overview : Option[String]
+  mut status_dirty : Bool
+  mut status_due_us : Int64
+  mut last_status_sent : String
 }
 
 fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
@@ -105,7 +111,23 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
       }
     }
     Health => reply(c, "200 OK", "ok\n")
-    Status => reply(c, "200 OK", status())
+    Status => {
+      let watch = match target.params.get("watch") {
+        Some(v) => v != "0" && v != "false"
+        None => false
+      }
+      let text = status()
+      if watch {
+        c.answered = true
+        c.streaming = true
+        c.status_watch = true
+        c.next_status = ""
+        self.last_status_sent = text
+        c.response = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + text + "\n"
+      } else {
+        write_reply(c, "200 OK", [("Content-Type", "application/json"), ("Cache-Control", "no-store")], text + "\n")
+      }
+    }
     Events | SessionEvents => {
       let is_session = match route {
         SessionEvents => {
@@ -139,14 +161,71 @@ fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
   tcp_close(w, fd)
 }
 
+fn Server::has_status_watchers(self : Server) -> Bool {
+  for fd in self.clients.keys() {
+    if self.clients[fd].status_watch { return true }
+  }
+  false
+}
+
+fn stage_status_watch(clients : Map[Int, Client], last_status_sent : String, status : () -> String) -> Option[String] {
+  let mut has_watcher = false
+  for fd in clients.keys() {
+    if clients[fd].status_watch {
+      has_watcher = true
+      break
+    }
+  }
+  if !has_watcher { return None }
+  let text = status()
+  if text == last_status_sent { return None }
+  let line = text + "\n"
+  for fd in clients.keys() {
+    let c = clients[fd]
+    if c.status_watch {
+      if c.response == "" {
+        c.response = line
+        c.offset = 0
+      } else {
+        c.next_status = line
+      }
+    }
+  }
+  Some(text)
+}
+
+fn Server::flush_status_watch(self : Server, w : World, status : () -> String) -> Unit {
+  self.status_dirty = false
+  match stage_status_watch(self.clients, self.last_status_sent, status) {
+    None => ()
+    Some(text) => {
+      self.last_status_sent = text
+      for fd in self.clients.keys() {
+        let c = self.clients[fd]
+        if c.status_watch { self.update(w, fd, c) }
+      }
+    }
+  }
+}
+
 fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
   c.offset = c.offset + c.out.enqueue_from(c.response, c.offset)
-  let has_suffix = c.offset < c.response.length()
+  let mut has_suffix = c.offset < c.response.length()
   if !has_suffix {
     c.response = ""
     c.offset = 0
+    if c.status_watch && c.next_status != "" {
+      c.response = c.next_status
+      c.next_status = ""
+      c.offset = c.out.enqueue_from(c.response, 0)
+      has_suffix = c.offset < c.response.length()
+      if !has_suffix {
+        c.response = ""
+        c.offset = 0
+      }
+    }
   }
-  if c.streaming && !has_suffix {
+  if c.streaming && !c.status_watch && !has_suffix {
     while true {
       match self.history.next(c.cursor) {
         None => break
@@ -165,7 +244,7 @@ fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
     }
   }
   if !c.out.drain(w) || (c.answered && !c.streaming && !has_suffix && c.out.pending() == 0) ||
-  !self.reactor.interest(w, fd, !c.read_eof && ((!c.answered && !has_suffix && c.out.pending() == 0) || c.streaming), has_suffix || c.out.pending() > 0 || (c.streaming && c.cursor != self.history.last)) { self.drop_client(w, fd) }
+  !self.reactor.interest(w, fd, !c.read_eof && ((!c.answered && !has_suffix && c.out.pending() == 0) || c.streaming), has_suffix || c.out.pending() > 0 || (c.streaming && !c.status_watch && c.cursor != self.history.last) || (c.status_watch && c.next_status != "")) { self.drop_client(w, fd) }
 }
 
 fn Server::client_ready(self : Server, w : World, workers : Scope, fd : Int, mask : Int, status : () -> String) -> Unit {
@@ -175,7 +254,7 @@ fn Server::client_ready(self : Server, w : World, workers : Scope, fd : Int, mas
     let buf = StringBuilder()
     let n = tcp_read_nb(w, fd, buf, 4096)
     if n == 0 { c.read_eof = true }
-    if (n == 0 && !c.answered && c.held == 0L) || (n < 0 && n != net::IO_AGAIN) || ((c.answered || c.held != 0L) && n > 0) { self.drop_client(w, fd); return }
+    if (n == 0 && (!c.answered || c.status_watch) && c.held == 0L) || (n < 0 && n != net::IO_AGAIN) || ((c.answered || c.held != 0L) && n > 0) { self.drop_client(w, fd); return }
     if n > 0 {
       if c.body.is_some() {
         self.serial = self.serial + 1L
@@ -211,7 +290,7 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
 
 fn Server::watch_client(self : Server, w : World, fd : Int, until_us : Int64) -> Bool {
   if !self.reactor.add(w, fd, Client(fd), net::EV_READ) { return false }
-  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + until_us, answered: false, json_reply: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L, gone: None})
+  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + until_us, answered: false, json_reply: false, streaming: false, status_watch: false, next_status: "", response: "", offset: 0, read_eof: false, held: 0L, gone: None})
   true
 }
 
@@ -241,6 +320,14 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
   let _ = ready.send(true)
   while true {
     let mut timeout = -1
+    if self.status_dirty {
+      let left = ((self.status_due_us - clock_monotonic_us()) / 1000L).to_int()
+      if left <= 0 {
+        self.flush_status_watch(w, status)
+      } else if timeout < 0 || left < timeout {
+        timeout = left
+      }
+    }
     for fd in self.clients.keys() {
       let c = self.clients[fd]
       if !c.streaming && c.stream_close.is_none() && c.held == 0L {
@@ -251,7 +338,7 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
     for event in self.reactor.wait(w, timeout)? {
       match event {
         Cancelled => return Ok(())
-        Timeout => ()
+        Timeout => if self.status_dirty && clock_monotonic_us() >= self.status_due_us { self.flush_status_watch(w, status) }
         Source(Listen, _) => self.accept(w, listener)
         Source(Client(fd), mask) => self.client_ready(w, workers, fd, mask, status)
         // Replies given later: each to its client if it is still there, waiting for that request.
@@ -260,13 +347,17 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
           None => return Ok(())
           Some(p) => {
             if p.name == "overview" { self.last_overview = Some(p.data) }
+            if self.has_status_watchers() && !self.status_dirty {
+              self.status_dirty = true
+              self.status_due_us = clock_monotonic_us() + status_settle_us
+            }
             match self.history.publish(p.name, p.data) {
               Err(_) => continue
               Ok(_) => ()
             }
             for fd in self.clients.keys() {
               let c = self.clients[fd]
-              if c.streaming {
+              if c.streaming && !c.status_watch {
                 self.update(w, fd, c)
               }
             }
@@ -316,7 +407,7 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   let answers = match opened_answers { Ok(b) => b; Err(e) => { reactor.close(w); let _ = ready.send(false); return Err(e) } }
   let mut result : Result[Unit, String] = Ok(())
   scope(w, fn(workers : Scope) -> Unit {
-    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), last_overview: None }
+    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), last_overview: None, status_dirty: false, status_due_us: 0L, last_status_sent: "" }
     result = s.run(w, workers, listener, inbox, status, ready)
     for fd in s.clients.keys() { s.drop_client(w, fd) }
     answers.stop()

@@ -9,6 +9,9 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "headless"
+import "mbt_compat"
+import "motion"
+import "signals"
 import "ui"
 import "view"
 
@@ -26,14 +29,53 @@ pub fn select_ring_node(parent : view::View, label : () -> String, order : () ->
   let side = match side { Some(__mbt_v) => __mbt_v, None => select_ring_side }
 
   let chosen = fn() { order() > 0 }
-  // (its two looks worked out once, for its side)
-  let off = select_ring_look(side)
-  let on = off.then(select_ring_on)
+  let base = select_ring_look(side).then(ui::css("align=ACenter justify=JCenter"))
+  let last_order : signals::Ref[Int] = mbt_compat::ref_new(signals::untracked(order))
   headless::toggle(made_for=loc, parent, .Checkbox, label, chosen, fn(_) { press() }, fn(r, _) {
-    style_node(r, fn() { if chosen() { on } else { off } }, in_row=true, loc="src/controls/select_ring_node.mbt:24:5-24:73@ui")
+    r.reacts(order, at_start=true, fn(n) { if n > 0 { last_order.v = n } })
+    let chosen_w = motion::NodeWay::new(if signals::untracked(chosen) { 1.0 } else { 0.0 })
+    r.reacts(chosen, at_start=false, fn(on) {
+      if on {
+        chosen_w.go(r, 1.0, motion::snappy_damped, loc="src/controls/select_ring_node.mbt:24:5-24:73@ui")
+      } else {
+        chosen_w.go_ms(r, 0.0, dur_ms, loc="src/controls/select_ring_node.mbt:24:5-24:73@ui")
+      }
+    })
+    style_node(r, fn() { base }, in_row=true, loc="src/controls/select_ring_node.mbt:24:5-24:73@ui")
+    r
+    .ground(.By(fn() {
+      let t = ui::tree_theme()
+      if chosen() {
+        t.primary
+      } else {
+        let off_bg = t.color(.A(.Theater, .O10))
+        let p = dmin(1.0, dmax(0.0, chosen_w.shown(r)))
+        if p <= 0.0 {
+          off_bg
+        } else if p >= 1.0 {
+          t.primary
+        } else {
+          mix_seen(t.primary, p, off_bg)
+        }
+      }
+    }), loc="src/controls/select_ring_node.mbt:24:5-24:73@ui")
     // (a soft dark halo outside its white edge, so it reads as a ring on a white picture too)
-    r.shadow(.By(fn() { if chosen() { select_ring_lift } else { select_ring_halo } }), loc="src/controls/select_ring_node.mbt:26:5-26:86@ui").shadow_outside(.Is(true), loc="src/controls/select_ring_node.mbt:26:5-26:111@ui") |> ignore
-    r.show(fn() { chosen() }, fn(w) { words_node(w, fn() { order().to_string() }, fn() { select_ring_words }, loc="src/controls/select_ring_node.mbt:29:15-29:86@ui") |> ignore }, at_once=true, loc="src/controls/select_ring_node.mbt:27:5-31:6@ui")
+    .shadow(.By(fn() { if chosen() { select_ring_lift } else { select_ring_halo } }), loc="src/controls/select_ring_node.mbt:26:5-26:86@ui")
+    .shadow_outside(.Is(true), loc="src/controls/select_ring_node.mbt:26:5-26:111@ui")
+    |> ignore
+    motion::press_feel(r, hovers=false, size=(side, side), loc="src/controls/select_ring_node.mbt:24:5-24:73@ui") |> ignore
+    r.show(fn() { chosen() || chosen_w.shown(r) > 0.01 }, fn(w) {
+      w
+      .scale(.By(fn() {
+        let p = dmin(1.0, dmax(0.0, chosen_w.shown(w)))
+        if chosen() { 0.35 + 0.65 * p } else { p }
+      }), loc="src/controls/select_ring_node.mbt:27:5-31:6@ui")
+      |> ignore
+      words_node(w, fn() {
+        let n = order()
+        if n > 0 { n.to_string() } else { last_order.v.to_string() }
+      }, fn() { select_ring_words }, loc="src/controls/select_ring_node.mbt:29:15-29:86@ui") |> ignore
+    }, at_once=true, loc="src/controls/select_ring_node.mbt:27:5-31:6@ui")
   }, loc="src/controls/select_ring_node.mbt:23:3-32:5@ui")
 }
 

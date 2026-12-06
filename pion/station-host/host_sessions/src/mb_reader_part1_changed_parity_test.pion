@@ -1,0 +1,166 @@
+import "base_codec"
+import "readops_core"
+
+// 6-op changed matrix parity test for station/test/mb-reader-changed.test.ts:
+// - chats, sharedChats, sessions (archived=false/true), threads (session=null/c1)
+// - 5 runtime capability sets (omitted, [], [claude], [claude,codex], [claude,codex,grok,dsh])
+// - matching/stale/swapped/non-string digests + id="nope"
+// - sharedChats runtime projection preserves last.authorRuntime while filtering unsupported agents
+
+test "mb-reader-changed: 6-op matrix across 5 runtime sets and sharedChats runtimeView projection" {
+  let db = mb_views_db()
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('c1','ember','c1','claude','cc','/w','c1',1,500,'w')," +
+      "('x1','ember','x1','codex','cc','/w','x1',1,400,'w')," +
+      "('g1','ember','g1','grok','cc','/w','g1',1,300,'w')," +
+      "('d1','ember','d1','dsh','cc','/w','d1',1,200,'w')",
+    ).is_ok(),
+    "sessions",
+  )
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES" +
+      "(1,'chat','CHAT','both','Both',100)," +
+      "(2,'chat','CHAT','grok','Grok',90)," +
+      "(3,'chat','CHAT','all','Everyone',80)," +
+      "(4,'chat','CHAT','none','Nobody',70)",
+    ).is_ok(),
+    "threads",
+  )
+  debug_assert(
+    db.exec(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(1,'c1','ember',1),(1,'x1','ember',1)," +
+      "(2,'g1','ember',1)," +
+      "(3,'d1','ember',1),(3,'c1','ember',1),(3,'x1','ember',1),(3,'g1','ember',1)",
+    ).is_ok(),
+    "join",
+  )
+  debug_assert(
+    db.exec(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(1,1,'message','1','person','p@x','hello both \"quoted\" \u{2028} é',100)," +
+      "(2,1,'message','2','person','p@x','hello grok',90)," +
+      "(2,2,'message','3','agent','g1','reply from g1',91)," +
+      "(3,1,'message','4','person','p@x','hello all',80)," +
+      "(3,2,'message','5','agent','g1','reply from g1',81)," +
+      "(4,1,'message','6','person','p@x','hello none',70)",
+    ).is_ok(),
+    "entries",
+  )
+  let viewer = base_codec::json_obj([
+    ("email", base_codec::json_str("p@x")),
+    ("workspace", base_codec::json_str("w")),
+    ("home", base_codec::json_bool(true)),
+  ])
+  let lists : Array[(String, base_codec::Json, String)] = [
+    ("chats", base_codec::json_obj([("viewer", viewer), ("archived", base_codec::json_bool(false))]), "id"),
+    ("sharedChats", base_codec::json_obj([("viewer", viewer), ("sessions", base_codec::json_null()), ("threads", base_codec::json_null())]), "id"),
+    ("sessions", base_codec::json_obj([("connect", base_codec::json_null()), ("archived", base_codec::json_bool(false)), ("viewer", viewer), ("lang", base_codec::json_str("en"))]), "key"),
+    ("sessions", base_codec::json_obj([("connect", base_codec::json_str("ember")), ("archived", base_codec::json_bool(true)), ("viewer", viewer), ("lang", base_codec::json_str("zh"))]), "key"),
+    ("threads", base_codec::json_obj([("viewer", viewer), ("session", base_codec::json_null()), ("lang", base_codec::json_str("en"))]), "id"),
+    ("threads", base_codec::json_obj([("viewer", viewer), ("session", base_codec::json_str("c1")), ("lang", base_codec::json_str("zh"))]), "id"),
+  ]
+  let rt_sets : Array[Option[Array[String]]] = [
+    None,
+    Some([]),
+    Some(["claude"]),
+    Some(["claude", "codex"]),
+    Some(["claude", "codex", "grok", "dsh"]),
+  ]
+  let mut saw_everyone = false
+  let mut saw_grok_rt = false
+  let mut saw_empty_rows = false
+  for item in lists {
+    let (op, args, id_key) = item
+    let whole_raw = mb_views_ok(db, op, args)
+    let whole = match base_codec::json_parse(whole_raw) { Ok(Arr(a)) => a; _ => panic("expected array for " + op) }
+    let held_entries : Array[(String, base_codec::Json)] = [
+      ("gone", base_codec::json_str("abc")),
+      ("", base_codec::json_int(1)),
+    ]
+    for i in 0..<whole.length() {
+      let row = whole[i]
+      let key = match base_codec::json_get(row, id_key) {
+        Some(Str(s)) => s
+        Some(Num(v, _)) => v.to_int64().to_string()
+        _ => ""
+      }
+      if key != "" {
+        if i % 4 == 0 {
+          held_entries.push((key, base_codec::json_str(readops_core::digest(row))))
+        } else if i % 4 == 1 {
+          held_entries.push((key, base_codec::json_str("stale-digest")))
+        } else if i % 4 == 2 && whole.length() > 0 {
+          held_entries.push((key, base_codec::json_str(readops_core::digest(whole[0]))))
+        } else {
+          held_entries.push((key, base_codec::json_int(7)))
+        }
+      }
+    }
+    let held = base_codec::json_obj(held_entries)
+    for rt_opt in rt_sets {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("op", base_codec::json_str(op)),
+        ("args", args),
+        ("id", base_codec::json_str(id_key)),
+        ("held", held),
+      ]
+      match rt_opt {
+        Some(rts) => {
+          let arr : Array[base_codec::Json] = []
+          for r in rts { arr.push(base_codec::json_str(r)) }
+          fields.push(("runtimes", base_codec::json_arr(arr)))
+        }
+        None => ()
+      }
+      let res = mb_views_ok(db, "changed", base_codec::json_obj(fields))
+      debug_assert(res.contains("\"order\":["), "changed returns order for " + op)
+      if res.contains("Everyone") { saw_everyone = true }
+      if res.contains("\"runtime\":\"grok\"") { saw_grok_rt = true }
+      if res.contains("\"rows\":[]") { saw_empty_rows = true }
+    }
+    // Unknown id field ("nope") returns cleanly without crashing
+    let nope = mb_views_ok(db, "changed", base_codec::json_obj([
+      ("op", base_codec::json_str(op)),
+      ("args", args),
+      ("id", base_codec::json_str("nope")),
+      ("held", held),
+    ]))
+    debug_assert(nope.contains("\"order\":["), "id=nope handled for " + op)
+  }
+  debug_assert(saw_everyone && saw_grok_rt && saw_empty_rows, "matrix covered Everyone, grok runtime, and 0-row deltas")
+
+  // Restricted runtimes=["claude"] on sharedChats: grok row preserves last.authorRuntime="grok" while filtering unsupported agents=[]
+  let delta_claude = mb_views_ok(db, "changed", base_codec::json_obj([
+    ("op", base_codec::json_str("sharedChats")),
+    ("args", base_codec::json_obj([("viewer", viewer), ("sessions", base_codec::json_null()), ("threads", base_codec::json_null())])),
+    ("id", base_codec::json_str("id")),
+    ("held", base_codec::json_obj([])),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+  ]))
+  debug_assert(delta_claude.contains("\"authorRuntime\":\"grok\""), "sharedChats preserves last.authorRuntime=grok even under runtimes=[claude]: " + delta_claude)
+  // Second consecutive call with digests of those projected rows returns rows:[]
+  let dc_j = match base_codec::json_parse(delta_claude) { Ok(j) => j; Err(e) => panic(e) }
+  let held2 : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(dc_j, "rows") {
+    Some(Arr(rows)) => {
+      for r in rows {
+        let k = match base_codec::json_get(r, "id") { Some(Str(s)) => s; _ => "" }
+        if k != "" { held2.push((k, base_codec::json_str(readops_core::digest(r)))) }
+      }
+    }
+    _ => panic("expected rows in delta_claude")
+  }
+  let delta_claude2 = mb_views_ok(db, "changed", base_codec::json_obj([
+    ("op", base_codec::json_str("sharedChats")),
+    ("args", base_codec::json_obj([("viewer", viewer), ("sessions", base_codec::json_null()), ("threads", base_codec::json_null())])),
+    ("id", base_codec::json_str("id")),
+    ("held", base_codec::json_obj(held2)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+  ]))
+  debug_assert(delta_claude2.contains("\"rows\":[]"), "consecutive changed/sharedChats with projected digests returns 0 rows: " + delta_claude2)
+  db.close()
+}

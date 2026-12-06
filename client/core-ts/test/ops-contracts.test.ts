@@ -109,3 +109,16 @@ test("gitIdentity operations map to /git-identities endpoints and query strings"
   const del = request("gitIdentity.delete", { station: "w/s", email: "a@b.com" });
   assert.deepEqual([del?.method, del?.path, del?.body], ["DELETE", "/git-identities?email=a%40b.com", null]);
 });
+
+test("connect.takeover goes to the station taking it over with the connect's id, origin and credentials", () => {
+  const credentials = { appId: "cli_x", appSecret: "s", domain: "lark" };
+  const op = request("connect.takeover", { station: "w/a", id: "c1", origin: "c", kind: "feishu", credentials });
+  assert.deepEqual([op?.target, op?.method, op?.path, op?.body], [{ station: "w/a" }, "POST", "/connects/takeover", { id: "c1", origin: "c", kind: "feishu", credentials }]);
+  const again = request("connect.takeover", { station: "w/a", id: "c1", origin: "c", kind: "slack", credentials: { botToken: "xoxb", appToken: "xapp" }, confirmRotate: true });
+  assert.deepEqual(again?.body, { id: "c1", origin: "c", kind: "slack", credentials: { botToken: "xoxb", appToken: "xapp" }, confirmRotate: true });
+});
+
+test("connect.drain goes to the station going down for maintenance, naming where its connects go", () => {
+  const op = request("connect.drain", { station: "w/c", to: "a" });
+  assert.deepEqual([op?.target, op?.method, op?.path, op?.body], [{ station: "w/c" }, "POST", "/connects/drain", { to: "a" }]);
+});

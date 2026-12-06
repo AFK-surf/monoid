@@ -186,7 +186,6 @@ test "runtime: what a chat's agent said in Slack and heard there, read of its tr
     ])),
   ]))
   re_must(said.keys.length() == 2, "kept with the transcript: " + said.keys.join(","))
-  re_must(sess.core.take_slack_touched(), "what was said in Slack told changed (the histories naming its people said again)")
   let initial = emitted_view(60L)
   pion_rt_test_emitted_clear()
   let _ = drain_and_emit(sess)
@@ -349,4 +348,67 @@ test "runtime: one chat shown twice: letting go of one keeps what the other read
   let _ = drain_and_emit(sess)
   re_must(!sess.core.transcript_watched(station, "k-sl"), "let go of with the last")
   re_must(sess.core.transcripts.chat_reads.keys().length() == 0 && sess.core.transcripts.chat_agents.keys().length() == 0, "nothing kept of it")
+}
+
+fn re_heard(sess : RuntimeSession, st : String, key : String, text : String) -> Unit {
+  let words = "<message from=\"Bob (U0BOB22)\" via=\"slack\" ts=\"1.5\" thread=\"C0OPS/1727.1\">" + text + "</message>"
+  sess.core.transcript_live_told(st, base_codec::json_obj([
+    ("key", base_codec::json_str(key)),
+    ("type", base_codec::json_str("timeline")),
+    ("start", base_codec::json_int(0)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str(words)), ("at", base_codec::json_str(re_iso(1)))]),
+    ])),
+  ]))
+}
+
+test "runtime: Slack transcript changes refresh only the sessions and Slack names each history reads" {
+  let h = Harness::new()
+  let _ = re_said(h)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST1])
+  let first = IT_WS1 + "/" + IT_ST1
+  let other = IT_WS2 + "/" + IT_ST1
+  let evaluated : Array[(String, String)] = []
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == "SELECT detail FROM session WHERE station = ? AND key = ?" {
+      evaluated.push((param_text(p, 0), param_text(p, 1)))
+    }
+    None
+  })
+  let readers = [(first, "used"), (first, "idle"), (other, "used")]
+  for i in 0..<readers.length() {
+    let pair = readers[i]
+    send(h, sess, "{\"id\":" + (201 + i).to_string() + ",\"subscribe\":{\"topic\":\"history\",\"station\":\"" + pair.0 + "\",\"key\":\"" + pair.1 + "\"}}")
+  }
+  re_must(emitted("\"id\":201,") >= 1 && emitted("\"id\":202,") >= 1 && emitted("\"id\":203,") >= 1, "each public subscription gets its first value")
+  evaluated.clear()
+  // The first speaker is a new station-wide name. Two history readers need it.
+  re_heard(sess, first, "used", "hello")
+  evaluated.clear()
+  let _ = drain_and_emit(sess)
+  re_must(evaluated == [(first, "used"), (first, "idle")], "new Slack names refresh only the station's readers")
+  evaluated.clear()
+  re_heard(sess, first, "used", "edited")
+  evaluated.clear()
+  let _ = drain_and_emit(sess)
+  re_must(evaluated == [(first, "used")], "unchanged Slack names leave both unrelated readers at zero evaluations, reads=" + evaluated.length().to_string())
+  evaluated.clear()
+  re_heard(sess, first, "unshown", "same speaker")
+  evaluated.clear()
+  let _ = drain_and_emit(sess)
+  re_must(evaluated.length() == 0, "an unobserved session with no sender changes causes no recomputations")
+  // Keep the same name in another watched transcript before releasing the first reader.
+  re_heard(sess, first, "idle", "second reader")
+  evaluated.clear()
+  let _ = drain_and_emit(sess)
+  re_must(evaluated == [(first, "idle")], "the second reader receives only its own transcript change")
+  send(h, sess, "{\"id\":201,\"unsubscribe\":true}")
+  re_heard(sess, first, "used", "edited again")
+  evaluated.clear()
+  let _ = drain_and_emit(sess)
+  re_must(evaluated.length() == 0, "an unsubscribed reader receives no further evaluations")
 }

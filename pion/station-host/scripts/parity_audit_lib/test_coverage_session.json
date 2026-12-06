@@ -120,6 +120,10 @@
         {
           "file": "pion/station-host/host_sessions/src/session_parity_indexes_test.pion",
           "test": "parity(session-counts): bounded 64-bit backfill, rollback, and incompatible version check"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-session-counts.test.ts",
+          "test": "blackbox HTTP: GET /overview tracks exact workspace-scoped session counts across create and delete"
         }
       ],
       "bugs_fixed": [],
@@ -127,7 +131,7 @@
         "station_store trigger DDL installation for session_count_* (currently not installed by read_indexes.pion)",
         "180-step PRNG replacement fuzz, buildSessionCounts handover wait/close, and overview single-snapshot counts"
       ],
-      "notes": "builders_core::session_counts_step 64-bit rowids, rollback on failure, and incompatible version refusal verified."
+      "notes": "builders_core::session_counts_step 64-bit rowids/rollback/incompatible-version refusal and real-binary HTTP GET /overview workspace-scoped session counts across create and delete verified."
     },
     {
       "ts_file": "station/test/session-directory-arguments.test.ts",

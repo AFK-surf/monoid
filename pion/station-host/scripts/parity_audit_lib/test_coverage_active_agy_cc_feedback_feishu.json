@@ -158,13 +158,17 @@
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
         "test": "cc-thread-index parity: install_cc_index and builders_requested cc_index track thread ordering and bounded lookup"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-cc.test.ts",
+        "test": "blackbox HTTP: GET /threads/:id and GET /threads project linked Slack cc destinations sorted by latest activity"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full HTTP /threads/:id/cc copy/relay flow and job/chat forwarding integration"
+      "POST /threads/:id/messages cc copy/relay forwarding to Slack/Feishu with author mention formatting and station.cc.failed error notice"
     ],
-    "notes": "CC thread index installation and Cc::step execution verified; end-to-end HTTP CC forwarding flow remains partial."
+    "notes": "CC thread index installation, Cc::step execution, and real-binary HTTP GET /threads/:id & GET /threads cc destination projection (omitted when unlinked, ordered most-recently-active first) verified; outbound Slack/Feishu cc message forwarding remains partial."
   },
   {
     "ts_file": "station/test/cc-index-builder.test.ts",

@@ -180,6 +180,8 @@ export const TOPICS = {
   // The Profile overview's pools (views/profiles-overview.ts), and what each station said of its accounts' last hours
   // (GET /profiles/pace), read while the overview shows.
   profilesOverview: { scope: S },
+  // The overview's 模型缓存 over one span (`span`: h6, h24, d7; views/model-cache.ts), of the same stations' hours.
+  modelCache: { scope: S, span: S },
   // A list's connects, each its row (ConnectRow); one connect's page asks that connect (ConnectView), and a
   // single-session one's page what its choice of a session lists, `connectCandidates`, while it can open that choice.
   connects: { scope: S, mine: ["bool", "def"] },

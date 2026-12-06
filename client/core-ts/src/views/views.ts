@@ -57,6 +57,7 @@ import * as logins from "../station/machine-logins.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { StationAddr } from "../station/addr.ts";
 import { hubConnectShown, type HubConnectors } from "../station/hub-connectors.ts";
+import * as directory from "./connect-directory.ts";
 import type { LinkDiag } from "../station/link.ts";
 import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
@@ -72,6 +73,7 @@ import { STALE_BUILD_MS } from "../station/oldest.ts";
 import { resourcesView } from "./resources.ts";
 import { stationProfileSummary, workspaceProfiles } from "./profiles.ts";
 import { profilesOverview } from "./profiles-overview.ts";
+import { CACHE_SPANS, type CacheSpanName, modelCaches } from "./model-cache.ts";
 import type { ProgressChoice } from "../progress-prefs.ts";
 import { settingsView } from "./settings.ts";
 import { waysView, type WaysView } from "./ways.ts";
@@ -127,7 +129,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "workspaceWays", "projects", "project", "tags"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "workspaceWays", "projects", "project", "tags"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -1166,7 +1168,7 @@ const connectsPartOf = (v: Value | undefined): J => {
   if (v === undefined) return undefined;
   if ("err" in v) return { err: v.err.message };
   const o = v.ok as J;
-  return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0 };
+  return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0, directory: arr(get(o, "connectDirectory")) };
 };
 
 /// The parts of a station's overview its page asks alone (`stationPart`) that are of its settings (data.ts
@@ -1912,6 +1914,11 @@ export class Views implements Owner {
         // (and each station's accounts' last hours, read while the overview shows: its `profilePace`)
         scope = view.scope as string;
         perStation = (s) => [{ topic: "link", station: s }, { topic: "overview", station: s }, { topic: "profilePace", station: s }];
+        break;
+      case "modelCache":
+        // (each station's accounts' last hours, read while the overview's 模型缓存 shows: its `profilePace`)
+        scope = view.scope as string;
+        perStation = (s) => [{ topic: "link", station: s }, { topic: "profilePace", station: s }];
         break;
       case "archive":
         scope = view.scope as string;
@@ -2683,6 +2690,17 @@ export class Views implements Owner {
         const stations = new Map(stations0.map((s) => [s.address, s.online]));
         const pace = (station: string) => (stations.get(station) === true ? this.ok({ topic: "profilePace", station }) : undefined);
         return { ok: profilesOverview(arr(listed.items), pace, now, this.#core.host.utcOffsetMin(now)) };
+      }
+      case "modelCache": {
+        // The overview's 模型缓存 (views/model-cache.ts) over the span asked, of the workspace's stations up, made again
+        // as one's hours change and at each quarter hour.
+        const stations0 = this.#stationsOr(view.scope as string);
+        if (stations0 === undefined || !Array.isArray(stations0)) return stations0 as Value | undefined;
+        const span = (CACHE_SPANS as readonly string[]).includes(String(view.span)) ? (view.span as CacheSpanName) : "h24";
+        const now = this.#core.host.nowMs();
+        this.#againIn(HOUR / 4 - (now % (HOUR / 4)));
+        const up = stations0.filter((s) => s.online === true).map((s) => s.address);
+        return { ok: modelCaches(up, (station) => this.ok({ topic: "profilePace", station }), now, span) };
       }
       case "settings": {
         // Each station's name, whether it is up and its overview: what the settings say of them, not their pages.
@@ -5201,8 +5219,35 @@ export class Views implements Owner {
     if (!mine) for (const row of hub?.rows ?? []) {
       items.push({ station: "hub", stationName: "Monoid Hub", hubHosted: true, connect: hubConnectShown(row) });
     }
+    // The connects of stations that are down, as the stations up know them (connect-directory.ts): never one the Hub
+    // runs. The directory does not say who made them: listed in the whole list alone (`mine` false).
+    const dir = this.#connectDirectory(scope, stations, hub?.rows ?? []);
+    if (!mine) for (const o of dir.offline) {
+      items.push({ station: o.station, stationName: o.stationName, offline: true, connect: directory.connectOfClaim(o.claim) });
+    }
     const hubFlags = hub?.hubConnectorsAvailable ? { hubConnectorsAvailable: true, hubCanManage: hub.hubCanManage } : {};
     return { ok: { me, items, wait: looks.waitNote(waiting, failing, items.length === 0), slackApps, noProfile, ...hubFlags } };
+  }
+
+  /// The connects of the scope's stations that are down as the stations up know them, the stations a connect may go
+  /// to, and whether the viewer may take one over or move them (an owner or admin).
+  #connectDirectory(scope: string, stations: StationInfo[], hubRows: Record<string, unknown>[]): { offline: directory.OfflineConnect[]; targets: { station: string; stationName: string }[]; manages: boolean; stations: directory.DirectoryStation[] } {
+    const ws = this.ok({ topic: "workspace", workspace: scope });
+    const role = str(get(ws, "role")) ?? (() => {
+      const email = this.#core.emailOf(scope)?.toLowerCase();
+      const m = email ? arr(get(ws, "members")).find((x) => typeof get(x, "email") === "string" && x.email.toLowerCase() === email) : undefined;
+      return str(get(m, "role"));
+    })();
+    const ds = directory.directoryStations(stations, get(ws, "stations"));
+    const parts = new Map<string, { connects: J[]; directory: J[] }>();
+    for (const s of stations) {
+      if (!s.online) continue;
+      const part = this.#connectsPart(s.address);
+      if (part === undefined || "err" in part) continue;
+      parts.set(s.address, { connects: arr(get(part, "connects")), directory: arr(get(part, "directory")) });
+    }
+    const hubIds = new Set(hubRows.map((r) => r.connectId).filter((x): x is string => typeof x === "string"));
+    return { offline: directory.offlineConnects(ds, parts, hubIds, scope), targets: directory.targetsOf(ds), manages: role === "owner" || role === "admin", stations: ds };
   }
 
   /// Connect `connect` as it is shown (Connect): its owner said as the viewer `me` knows them among the workspace's
@@ -5244,7 +5289,19 @@ export class Views implements Owner {
       } };
     }
     const s = stations.find((x) => x.address === station);
-    if (s === undefined || !s.online) return { ok: null };
+    if (s === undefined || !s.online) {
+      // A connect of a station that is down, as the stations up know it: its card and who may take it over, to where.
+      if (kind === "candidates") return { ok: { candidates: [] } };
+      const dir = this.#connectDirectory(scope, stations, hub?.rows ?? []);
+      const o = directory.offlineOf(dir.offline, station, id);
+      if (o === undefined) return { ok: null };
+      return { ok: {
+        station, stationName: o.stationName, offline: true, origin: o.claim.origin, directoryId: o.claim.id, epoch: o.claim.epoch,
+        ...(dir.manages && dir.targets.length > 0 && directory.TAKEOVER_KINDS.has(o.claim.kind) ? { canTakeover: true } : {}), targets: dir.targets,
+        connect: directory.connectOfClaim(o.claim),
+        sessions: [], bound: null, running: 0, changes: [], runtimeChanges: false,
+      } };
+    }
     // (of what is kept of its overview beside it, data.ts overviewConnects: never the whole)
     const kept = this.#core.data.overviewConnects(station);
     const v = kept !== undefined ? { ok: kept } : this.value({ topic: "overview", station });

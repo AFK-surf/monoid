@@ -187,7 +187,7 @@ start_cloud() {
   # (its sign-in limit 20 times the product's: every device of a run signs in from 127.0.0.1, nine with the moved
   # rounds, and runs in a row share the minute and the day; the product's own and the deployed cloud's untouched)
   (cd $E/cloud && PORT=$PORT ADMIN_PORT=$((PORT + 2)) RELAY=http://127.0.0.1:$RELAY_PORT PERSIST=$RUN/cloud-state \
-    LOGIN_LIMIT_TIMES=${E2E_LOGIN_LIMIT_TIMES:-20} \
+    LOGIN_LIMIT_TIMES=${E2E_LOGIN_LIMIT_TIMES:-20} LOCK_TEST_PLAN="$RUN/lock-test.json" \
     AUTH_KEY=$(cat $RUN/auth-key) RESUME=${1:+1} LOG_REQUESTS=1 detach node "$ROOT/pion/app/scripts/waitfor.mjs" --tee $RUN/cloud.log \
     --line 'READY still.fail cloud' --mark $RUN/cloud.ready -- pnpm exec tsx test/dev.ts 9>&- & echo $! > $RUN/cloud.pid)
   if ! IFS= read -r -t 120 ready <&9; then

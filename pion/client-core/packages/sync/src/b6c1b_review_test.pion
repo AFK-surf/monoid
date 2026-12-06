@@ -128,7 +128,7 @@ test "b6c1b R2: a scoped purge does no I/O and interrupts waiting station update
   let _ = rt.run_ready()
   let batch = b6b_required(core.software_batches.get(st))
   let contact = b6b_required(core.station_contacts.get(st))
-  ch_must(batch.timer.is_some() && contact.last != contact.kept, "a deadline and a deferred last contact are both held")
+  ch_must(batch.timer.is_some() && contact.last != contact.queued, "a deadline and a deferred last contact are both held")
   let _ = ch_call(core, 2, "widget.state", b6b_params(st, fields=",\"key\":\"k\",\"path\":\"a.html\""))
   let _ = rt.run_ready()
   let from = sim.ran.length()

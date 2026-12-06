@@ -11,6 +11,7 @@
 import "headless"
 import "hostapi"
 import "mbt_compat"
+import "motion"
 import "signals"
 import "ui"
 import "view"
@@ -113,10 +114,22 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
       }
       SearchInputKind::Panel => {
         panel_search_at_hand_node(typed)
-        style_node(g, fn() {
-          (if hovered_node(g) || typed.focused() { panel_search_ground_hot } else { panel_search_ground }).then(ui::style(h=ui::Len::Fixed(menu_row_min)))
-        }, loc="src/controls/search_input_node.mbt:135:9-139:11@ui")
-        g.show(at_once=true, held, fn(cl) {
+        let hot = fn() { hovered_node(g) || typed.focused() }
+        let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
+        g.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(g, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/search_input_node.mbt:135:9-139:11@ui") })
+        style_node(g, fn() { panel_search_ground.then(ui::style(h=ui::Len::Fixed(menu_row_min))) }, loc="src/controls/search_input_node.mbt:135:9-139:11@ui")
+        g.ground(.By(fn() {
+          let t = ui::tree_theme()
+          let p = hot_w.shown(g)
+          if p <= 0.0 {
+            t.color(.Tint)
+          } else if p >= 1.0 {
+            t.color(.TintStrong)
+          } else {
+            mix_seen(t.color(.TintStrong), p, t.color(.Tint))
+          }
+        }), loc="src/controls/search_input_node.mbt:135:9-139:11@ui") |> ignore
+        g.show(along_row=true, held, fn(cl) {
           // (concentric with the pill's right end: same inset from the right edge as from top and bottom)
           cl.margin(view::Live::By(fn() { (0.0, 0.0, (menu_row_min - 20.0) / 2.0 - ui::Space::px(ui::Space::S3), 0.0) }), loc="src/controls/search_input_node.mbt:142:11-142:99@ui") |> ignore
           icon_button_node(cl, "close", fn() { t("web-pages.drive.pickClear") }, fn() {

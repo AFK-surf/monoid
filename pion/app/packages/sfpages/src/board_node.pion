@@ -981,53 +981,61 @@ fn board_display_key(bar : view::View, own : BoardOwn) -> Unit {
 fn board_display(own : BoardOwn, btn : view::View) -> Unit {
   let projects_on = fn() { sfbase::workspace_projects_on(own.src, (own.ws)()) }
   sf::panel_nodes(board_words("display"), fn(held, _close) {
-    // (in a column of its own, down the panel)
-    held.row(.Is(false), loc="src/sfpages/board_node.mbt:1033:7-1033:26@stillfail").gap(.Is(10.0), loc="src/sfpages/board_node.mbt:1033:7-1033:40@stillfail") |> ignore
-    // how it is grouped: 3 options in a segmented bar; 4 options (with projects) in a 2×2 grid matching
-    // chats_view_panel's scope picker so the panel stays compact at 288pt
-    held.box(fn(g) {
-      g.row(.Is(false), loc="src/sfpages/board_node.mbt:1037:9-1037:25@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:1037:9-1037:38@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1037:9-1037:59@stillfail") |> ignore
-      g.box(fn(t) {
-        t.padding(.Is((board_display_in, 0.0, board_display_in, 0.0)), loc="src/sfpages/board_node.mbt:1039:11-1039:72@stillfail") |> ignore
-        sf::words_node(t, fn() { board_words("group-by") }, fn() { display_head_look }, loc="src/sfpages/board_node.mbt:1040:11-1040:90@stillfail") |> ignore
-      }, loc="src/sfpages/board_node.mbt:1038:9-1041:11@stillfail")
+    // Wrap in an inner column so we preserve panel_node's own `held_in()` 6pt side padding on `held`.
+    let in_pop = sf::in_small_panel_node(held)
+    held.box(fn(col) {
+      col.row(.Is(false), loc="src/sfpages/board_node.mbt:1033:7-1033:26@stillfail").gap(.Is(10.0), loc="src/sfpages/board_node.mbt:1033:7-1033:40@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1033:7-1033:40@stillfail") |> ignore
+      if in_pop {
+        // Exact symmetric 13pt visual inset inside r_menu=24 on all four edges (panel_pad=6 + 7 = 13pt top/left/right;
+        // 6 + switch_row vertical margin = 13pt bottom, so switch corner 11 + 13 = 24 is 0pt-error concentric with r_menu=24).
+        col.padding(.Is((7.0, 7.0, 7.0, 0.0)), loc="src/sfpages/board_node.mbt:1033:7-1033:40@stillfail") |> ignore
+        sf::corner_card_node(col, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + 7.0 })
+      }
+      // how it is grouped: 3 options in a segmented bar; 4 options (with projects) in a 2×2 grid matching
+      // chats_view_panel's scope picker so the panel stays compact at 288pt
+      col.box(fn(g) {
+        g.row(.Is(false), loc="src/sfpages/board_node.mbt:1037:9-1037:25@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.mbt:1037:9-1037:38@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1037:9-1037:59@stillfail") |> ignore
+        g.box(fn(t) {
+          sf::words_node(t, fn() { board_words("group-by") }, fn() { display_head_look }, loc="src/sfpages/board_node.mbt:1040:11-1040:90@stillfail") |> ignore
+        }, loc="src/sfpages/board_node.mbt:1038:9-1041:11@stillfail")
+        |> ignore
+        g.pick(projects_on, at_once=true, fn(sg, has_proj) {
+          sg.row(.Is(false), loc="src/sfpages/board_node.mbt:1044:11-1044:28@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1044:11-1044:49@stillfail") |> ignore
+          if has_proj {
+            board_group_grid_node(sg, own)
+          } else {
+            sf::seg_fill_node(sg, fn() { [board_words("by-state"), board_words("by-station"), board_words("by-person")] }, fn() {
+              match (own.group)() {
+                "station" => 1
+                "person" => 2
+                _ => 0
+              }
+            }, fn(i) {
+              sfbase::board_pick.set(Option::None)
+              (own.to_start)()
+              sfbase::set_board_group(own.src, signals::untracked(own.ws), match i {
+                1 => "station"
+                2 => "person"
+                _ => "state"
+              })
+            }, said=board_words("group-by"), loc="src/sfpages/board_node.mbt:1048:13-1068:14@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfpages/board_node.mbt:1043:9-1071:11@stillfail")
+      }, loc="src/sfpages/board_node.mbt:1036:7-1072:9@stillfail")
       |> ignore
-      g.pick(projects_on, at_once=true, fn(sg, has_proj) {
-        sg.row(.Is(false), loc="src/sfpages/board_node.mbt:1044:11-1044:28@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1044:11-1044:49@stillfail") |> ignore
-        if has_proj {
-          board_group_grid_node(sg, own)
-        } else {
-          sf::seg_fill_node(sg, fn() { [board_words("by-state"), board_words("by-station"), board_words("by-person")] }, fn() {
-            match (own.group)() {
-              "station" => 1
-              "person" => 2
-              _ => 0
-            }
-          }, fn(i) {
-            sfbase::board_pick.set(Option::None)
-            (own.to_start)()
-            sfbase::set_board_group(own.src, signals::untracked(own.ws), match i {
-              1 => "station"
-              2 => "person"
-              _ => "state"
-            })
-          }, said=board_words("group-by"), loc="src/sfpages/board_node.mbt:1048:13-1068:14@stillfail")
-          |> ignore
-        }
-      }, loc="src/sfpages/board_node.mbt:1043:9-1071:11@stillfail")
-    }, loc="src/sfpages/board_node.mbt:1036:7-1072:9@stillfail")
-    |> ignore
-    // a line, then whether its empty columns show
-    held.box(fn(l) {
-      l.height(.Is(Some(sf::rule_w)), loc="src/sfpages/board_node.mbt:1076:9-1076:39@stillfail").margin(.Is((board_display_in, 2.0, board_display_in, 0.0)), loc="src/sfpages/board_node.mbt:1076:9-1076:98@stillfail").ground(.By(sf::rule_color), loc="src/sfpages/board_node.mbt:1076:9-1076:125@stillfail") |> ignore
-    }, loc="src/sfpages/board_node.mbt:1075:7-1077:9@stillfail")
-    |> ignore
-    // (its words where 分组方式's are, its switch as far in from the panel's end as from its foot: concentric with its
-    // corner)
-    held.box(fn(r) {
-      r.padding(.Is((board_display_in, 0.0, board_display_in, 0.0)), loc="src/sfpages/board_node.mbt:1082:9-1082:70@stillfail") |> ignore
-      sf::switch_row_node(r, fn() { board_words("show-empty") }, fn() { sfbase::board_show_empty_of(own.src, (own.ws)()) }, fn(on) { sfbase::set_board_show_empty(own.src, signals::untracked(own.ws), on) }, loc="src/sfpages/board_node.mbt:1083:9-1088:10@stillfail")
-    }, loc="src/sfpages/board_node.mbt:1081:7-1089:9@stillfail")
+      // a line, then whether its empty columns show
+      col.box(fn(l) {
+        l.height(.Is(Some(sf::rule_w)), loc="src/sfpages/board_node.mbt:1076:9-1076:39@stillfail").margin(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/board_node.mbt:1076:9-1076:98@stillfail").ground(.By(sf::rule_color), loc="src/sfpages/board_node.mbt:1076:9-1076:125@stillfail") |> ignore
+      }, loc="src/sfpages/board_node.mbt:1075:7-1077:9@stillfail")
+      |> ignore
+      // (aligned on the same 13pt rail as 分组方式 and the 2×2 grid; its switch sits 13pt from both end and foot,
+      // 0pt-error concentric with r_menu=24)
+      col.box(fn(r) {
+        sf::switch_row_node(r, fn() { board_words("show-empty") }, fn() { sfbase::board_show_empty_of(own.src, (own.ws)()) }, fn(on) { sfbase::set_board_show_empty(own.src, signals::untracked(own.ws), on) }, in_words=!in_pop, loc="src/sfpages/board_node.mbt:1083:9-1088:10@stillfail")
+      }, loc="src/sfpages/board_node.mbt:1081:7-1089:9@stillfail")
+      |> ignore
+    }, loc="src/sfpages/board_node.mbt:1033:7-1089:9@stillfail")
     |> ignore
   }, from=.Node(btn), w=board_display_w, heads_itself=true, side=.Bottom, along=.End)
 }
@@ -1044,7 +1052,7 @@ fn board_group_grid_node(parent : view::View, own : BoardOwn) -> Unit {
     sfbase::board_pick.set(Option::None)
     (own.to_start)()
     sfbase::set_board_group(own.src, signals::untracked(own.ws), key)
-  }, round=fn(chip) { sf::concentric_radius_node(chip, fn() { sf::row_corner }, loc="src/sfpages/board_node.mbt:1121:22-1121:79@stillfail") })
+  }, round=fn(chip) { chip.radius(.By(fn() { ui::tree_theme().corner(.Lg) }), loc="src/sfpages/board_node.mbt:1121:22-1121:79@stillfail") |> ignore })
 }
 
 ///|

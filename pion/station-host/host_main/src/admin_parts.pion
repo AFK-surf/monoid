@@ -94,7 +94,7 @@ fn read_profile_status_map(data : String) -> Map[String, base_codec::Json] {
 }
 
 fn save_profile_check(data : String, id : String, check : base_codec::Json, now : Int64) -> Unit {
-  match sql_db::Db::attach(data + "/stillfail.db") {
+  match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(db) => {
       let _ = db.run(
         "INSERT INTO profile_status(profile, check_json, checked_at) VALUES(?1, ?2, ?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json, checked_at=excluded.checked_at",
@@ -519,7 +519,7 @@ fn register_admin_parts(
       if !fs_mkdir_p(w, ws_dir) {
         return parts_err(500, "cannot create session workspace")
       }
-      match sql_db::Db::attach(data + "/stillfail.db") {
+      match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
         Ok(db) => {
           let ins = db.run(
             "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,workspace,token,created_at,last_active_at) VALUES(?1,'ember',?1,'',?2,?3,?4,?5,?6,?7,?8,?8)",

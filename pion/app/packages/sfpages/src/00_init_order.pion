@@ -15099,3 +15099,40 @@ pub let chat_open_timing : signals::Ref[Option[(ChatOpenTiming) -> Unit]] = mbt_
 
 /// How many chats' openings were told in this process (chat_open_timing).
 let chat_opens_told : signals::Ref[Int] = mbt_compat::ref_new(0)
+
+// connect_takeover.pion: a down station's connect's note (its title over its words), the review card on top of a
+// dialog (Rule 9: the panel's inner card ground, concentric with it), its lines (a small label over a whole value), the
+// drain's connects one a line (name, then team cut first), what did not move.
+let ot_note : ui::Style = ui::css("w=Full px=S4 py=S3_5 gap=S1")
+
+let ot_note_title : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, w=.Full)
+
+let ot_note_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
+
+let ot_review : ui::Style = ui::css("w=Full p=S4 gap=S3 bg=A(Fg,O5) clip")
+
+let ot_review_field : ui::Style = ui::css("w=Full gap=S0_5")
+
+let ot_review_pair : ui::Style = ui::css("row w=Full gap=S4 align=AStart")
+
+let ot_review_label : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, dark=ui::text_patch(color=.Over(.Muted, .A(.Fg, .O95))), w=.Full)
+
+let ot_review_value : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, w=.Full)
+
+let ot_review_mono : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, w=.Full)
+
+let ot_review_team : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
+
+let ot_drain_row : ui::Style = ui::css("row w=Full gap=S2 align=AFirstLine")
+
+let ot_lead : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
+
+let ot_failed : ui::Style = ui::css("w=Full gap=S1")
+
+let ot_failed_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, w=.Full)
+
+// (chat_read_node.pion's chat_read_moved, what sfbase's window_chat.pion tells as a chat's reader moves between windows)
+let __mbt_init_chat_window_moved : Unit = {
+  sfbase::chat_window_moved.v = chat_read_moved
+  sfbase::chat_window_closed_left.v = chat_read_closed_left
+}

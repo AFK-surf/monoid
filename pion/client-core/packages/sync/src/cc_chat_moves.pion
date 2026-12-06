@@ -202,7 +202,7 @@ fn ClientCore::aim_chat_write(self : ClientCore, params : base_codec::Json) -> b
   }
 }
 
-fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : String, dest : Option[store::MovedTo], prior_thread : Option[Int]) -> Unit {
+fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : String, dest : Option[store::MovedTo], prior_thread : Option[Int], batch : Option[(String, Option[Int], Bool) -> Unit] = None) -> Unit {
   match dest {
     Some(to) =>
     match store::resolve_chat_now(self.db, st, session) {
@@ -214,11 +214,20 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
           Some(n) => self.has_open_chat_sub_for_thread(st, n)
           None => false
         }
-        self.chat_back_at(target.station, session, target.thread, source_open=source_open)
-        if self.composers.move_draft(st, target.station, session) {
-          self.outbox.tell(CoreEvent::OverlayApplied(st, session, "draft"))
+        match batch {
+          Some(came) => {
+            let draft = self.composers.move_draft(st, target.station, session)
+            came(target.station, target.thread, draft)
+            self.read_open_returned_chat(target.station, target.thread, source_open)
+          }
+          None => {
+            self.chat_back_at(target.station, session, target.thread, source_open=source_open)
+            if self.composers.move_draft(st, target.station, session) {
+              self.outbox.tell(CoreEvent::OverlayApplied(st, session, "draft"))
+            }
+            self.outbox.tell(CoreEvent::ChatsChanged(target.station, [session]))
+          }
         }
-        self.outbox.tell(CoreEvent::ChatsChanged(target.station, [session]))
       }
       _ => ()
     }
@@ -235,6 +244,10 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
 fn ClientCore::chat_back_at(self : ClientCore, st : String, session : String, thread : Option[Int], source_open : Bool = false) -> Unit {
   let threads = match thread { Some(n) => [n]; None => [] }
   self.handle_chat_peek_sse_invalidate(st, [session], threads, false)
+  self.read_open_returned_chat(st, thread, source_open)
+}
+
+fn ClientCore::read_open_returned_chat(self : ClientCore, st : String, thread : Option[Int], source_open : Bool) -> Unit {
   match thread {
     Some(n) if source_open || self.has_open_chat_sub_for_thread(st, n) => self.read_returned_chat(st, n)
     _ => ()
@@ -303,27 +316,46 @@ fn ClientCore::chat_move_still_named(self : ClientCore, st : String, dest : Stri
   }
 }
 
-fn ClientCore::chat_move_came(self : ClientCore, dest : String, session : String, there : Option[Int], from : String) -> Unit {
+fn ClientCore::incoming_chat_move(self : ClientCore, dest : String, session : String, there : Option[Int], from : String) -> sql::SqlResult[Option[(String, store::MovedTo)]] {
   let workspace = choose_scope_of(dest)
   if workspace.length() == 0 || session.length() == 0 || from.length() == 0 || from.contains("/") {
-    return
+    return sql::SqlResult::Ok(None)
   }
   let origin = workspace + "/" + from
   if origin == dest || !self.station_read_open(origin) {
-    return
+    return sql::SqlResult::Ok(None)
   }
-  let thread = match store::get_moved(self.db, origin, session) {
+  let known_thread = match store::get_moved(self.db, origin, session) {
     sql::SqlResult::Ok(Some(known)) if known.came && known.station == dest && known.there.is_none() && there.is_some() => known.thread
-    sql::SqlResult::Ok(None) => self.lookup_thread_for_session(origin, session)
-    _ => return
+    sql::SqlResult::Ok(Some(_)) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(None) => None
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  let to = store::MovedTo::{ station: dest, thread, there, at: None, came: true }
-  if self.keep_chat_move(origin, session, Some(to)) {
-    match self.chat_move_reads.get(origin) {
-      Some(read) if !read.rows.contains(session) => read.newer.set(session, true)
-      _ => ()
+  let thread = match known_thread {
+    Some(_) => known_thread
+    None => match store::chat_thread_for_move(self.db, origin, session) {
+      sql::SqlResult::Ok(value) => value
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
-    self.refresh_chat_moves(origin)
+  }
+  sql::SqlResult::Ok(Some((origin, store::MovedTo::{ station: dest, thread, there, at: None, came: true })))
+}
+
+fn ClientCore::note_chat_move_came(self : ClientCore, origin : String, session : String) -> Unit {
+  match self.chat_move_reads.get(origin) {
+    Some(read) if !read.rows.contains(session) => read.newer.set(session, true)
+    _ => ()
+  }
+}
+
+fn ClientCore::chat_move_came(self : ClientCore, dest : String, session : String, there : Option[Int], from : String) -> Unit {
+  match self.incoming_chat_move(dest, session, there, from) {
+    sql::SqlResult::Ok(Some((origin, to))) =>
+    if self.keep_chat_move(origin, session, Some(to)) {
+      self.note_chat_move_came(origin, session)
+      self.refresh_chat_moves(origin)
+    }
+    _ => ()
   }
 }
 
@@ -348,6 +380,87 @@ fn ClientCore::chat_moves_rows(self : ClientCore, dest : String, rows : Array[Ro
       }
     }
   }
+}
+
+/// Commit the summaries, their incoming routes, and removal of the stale source rows together.
+fn ClientCore::keep_session_list(self : ClientCore, dest : String, list : Array[base_codec::Json]) -> Bool {
+  let changes : Array[(String, String, store::MovedTo)] = []
+  let saved = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match store::sessions_put_in_burst(b, dest, list) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    for summary in list {
+      let from = match j_opt_str(summary, "from") { Some(s) => s; None => continue }
+      let session = j_str(summary, "key")
+      let row = match store::get_chat_by_session(self.db, dest, session) {
+        sql::SqlResult::Ok(Some(row)) => row
+        sql::SqlResult::Ok(None) => continue
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      let value = match base_codec::json_parse(row.json) {
+        base_codec::JsonParseResult::Ok(value) => value
+        _ => continue
+      }
+      match self.incoming_chat_move(dest, session, moved_thread(value, "thread"), j_str(value, "from", fallback=from)) {
+        sql::SqlResult::Ok(Some((origin, to))) =>
+        match store::put_moved_in_burst(b, origin, session, Some(to)) {
+          sql::SqlResult::Ok(true) => changes.push((origin, session, to))
+          sql::SqlResult::Ok(false) => ()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        sql::SqlResult::Ok(None) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  if saved is sql::SqlResult::Err(_) {
+    return false
+  }
+  self.finish_incoming_chat_moves(changes)
+  true
+}
+
+fn ClientCore::finish_incoming_chat_moves(self : ClientCore, changes : Array[(String, String, store::MovedTo)]) -> Unit {
+  if changes.length() == 0 {
+    return
+  }
+  let affected : Map[String, Array[String]] = Map::new()
+  let peeks : Map[String, (Array[String], Array[Int])] = Map::new()
+  let drafts : Map[String, String] = Map::new()
+  for change in changes {
+    let (origin, session, to) = change
+    if !affected.contains(origin) {
+      affected.set(origin, [])
+    }
+    self.note_chat_move_came(origin, session)
+    self.chat_move_changed(origin, session, Some(to), None, batch=Some(fn(target : String, thread : Option[Int], draft : Bool) -> Unit {
+      if draft {
+        drafts.set(origin, session)
+      }
+      let (keys, threads) = peeks.get(target).unwrap_or(([], []))
+      keys.push(session)
+      match thread { Some(n) => threads.push(n); None => () }
+      peeks.set(target, (keys, threads))
+    }))
+  }
+  for station in peeks.keys() {
+    let (keys, threads) = peeks.get(station).unwrap_or(([], []))
+    self.handle_chat_peek_sse_invalidate(station, keys, threads, false)
+    if !affected.contains(station) {
+      affected.set(station, keys)
+    }
+  }
+  for station in drafts.keys() {
+    self.outbox.tell(CoreEvent::OverlayApplied(station, drafts.get(station).unwrap_or(""), "draft"))
+  }
+  for station in affected.keys() {
+    self.outbox.tell(CoreEvent::ChatsChanged(station, affected.get(station).unwrap_or([])))
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "chats" || ((t.name == "chat" || t.name == "chatRow") && affected.contains(topic_text(t, "station")))
+  })
 }
 
 fn ClientCore::chat_move_summary(self : ClientCore, dest : String, summary : base_codec::Json) -> Unit {

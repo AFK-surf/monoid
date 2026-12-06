@@ -1,6 +1,6 @@
 // The pages of one thing of a workspace's: an account (`profile`), a connect and its choice of a session (`connect`,
 // `connectCandidates`), 1:1 with `client/core-ts/src/views/views.ts` `#profileOf` (of `#profilesView`'s
-// `workspaceProfiles`) and `#connectOf`.
+// `workspaceProfiles`) and `#connectOf` (a station down's of the connect directory, `cc_connect_directory.pion`).
 
 import "base_codec"
 import "present"
@@ -135,9 +135,18 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
       found = Some(s)
     }
   }
+  // (a station down, or one the view no longer names: its connect as the stations up know it, `#connectOf`)
+  let offline = fn() -> Option[protocol::CoreEvent] {
+    let value = if topic.name == "connectCandidates" {
+      base_codec::json_obj([("candidates", base_codec::json_arr([]))])
+    } else {
+      self.offline_connect_page(ws, infos, st, cid)
+    }
+    Some(protocol::CoreEvent::Value(id, value, None))
+  }
   let s = match found {
-    Some(s) => if s.online { s } else { return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None)) }
-    None => return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
+    Some(s) => if s.online { s } else { return offline() }
+    None => return offline()
   }
   let overview = match self.overview_part(st, "connects") {
     Some(o) => o
