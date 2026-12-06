@@ -474,7 +474,7 @@ fn StationEvents::write_chat_listing_in_burst(
       }
       self.upsert_chat_shared_in_burst(b, item, held_marks=held_marks, viewer=viewer)
     } else {
-      upsert_chat_change_in_burst(b, self.station, self.compatible_chat_row(item))
+      upsert_chat_change_in_burst(b, self.station, item)
     }
     match put_res {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

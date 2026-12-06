@@ -47,12 +47,31 @@ test "explicit empty station is refused before local or station chat operations 
     ("chat.send", "{\"station\":\"\",\"thread\":7,\"text\":\"sent to nowhere\"}"),
     ("chat.read", "{\"station\":\"\",\"thread\":7}"),
     ("chat.latest", "{\"station\":\"\",\"thread\":7}"),
+    ("chat.place", "{\"station\":\"\",\"thread\":7,\"seq\":2}"),
+    ("chat.window", "{\"station\":\"\",\"thread\":7,\"rows\":12}"),
+    ("login.browser", "{\"station\":\"\",\"provider\":\"anthropic\"}"),
+    ("profile.delete", "{\"station\":\"\",\"id\":\"work\"}"),
+    ("profile.put", "{\"station\":\"\",\"id\":\"work\",\"input\":{\"models\":[]}}"),
+    ("composer.add", "{\"station\":\"\",\"key\":\"new:chat-7\",\"files\":[]}"),
+    ("composer.mode", "{\"station\":\"\",\"key\":\"new:chat-7\",\"id\":\"f\",\"mode\":\"file\"}"),
+    ("search.chats", "{\"station\":\"\",\"query\":\"word\"}"),
     ("decision.answer", "{\"station\":\"\",\"thread\":7,\"seq\":3,\"option\":\"Yes\"}"),
   ] {
     let (name, params) = example
     let (code, _) = ch_refused(core, 1, name, params)
     ch_must(code == "invalid_params" || code == "bad_params", name + ": " + code)
   }
+  let op = base_codec::json_obj([("station", base_codec::json_str("")), ("thread", base_codec::json_int(7))])
+  match core.perform_op("chat.regenerateTitle", op) {
+    Err(message) => ch_must(message == chat_param_missing(core.lang, "station").message, "the typed operation uses the same station validation")
+    Ok(_) => panic("the typed operation accepted an empty address")
+  }
+  let take = fn(params : String) -> base_codec::Json {
+    let fresh = ch_core(effect::Runtime::new(), ChStation::new())
+    ch_ok(fresh, 2, "composer.take", params)
+  }
+  let kit = "{\"key\":\"new:chat-7\""
+  ch_must(base_codec::json_eq(take(kit + "}"), take(kit + ",\"station\":\"\"}")), "composer.take treats an empty station as omitted")
   let _ = rt.run_ready()
   ch_must(station.asked.length() == 0, "no station requests")
 }
@@ -61,15 +80,28 @@ test "a shared chat with a newer runtime stays in chats and carries the app upda
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   let roster = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\",\"online\":true}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(roster), base_codec::json_int64(1001L)])
-  let body = #|[{"id":"chat-7","thread":7,"title":"New runtime","lastActive":1000,"agents":[{"key":"agent-7","runtime":"nova","agentText":"Nova"}],"mineOf":[]}]
-  match base_codec::json_parse(body) {
+  let row_json = #|{"id":"chat-7","thread":7,"title":"New runtime","lastActive":1000,"agents":[{"key":"agent-7","runtime":"nova","agentText":"Nova"}],"mineOf":[]}
+  match base_codec::json_parse("[" + row_json + "]") {
     base_codec::JsonParseResult::Ok(v) => match core.events.apply_snapshot(v) {
       sql::SqlResult::Ok(_) => ()
       sql::SqlResult::Err(e) => panic(e.to_string())
     }
     base_codec::JsonParseResult::Err(_) => panic("invalid fixture")
   }
+  // Reading through a fresh core must work with a row already on disk, including one
+  // written by Electron. The station can return no changed rows for its current digest.
+  let restarted = ch_core(effect::Runtime::new(), ChStation::new())
+  let _ = restarted.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(roster), base_codec::json_int64(1001L)])
+  sf_insert_chat(restarted.db, ch_st("st1"), "chat-7", row_json, Some(7), Some("chat-7"), 1000L, 3)
   let topic = "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"
+  let cold = ch_topic(restarted, 1, topic)
+  let cold_rows = present::cj_arr(present::cj_arr(cold, "days")[0], "items")
+  ch_must(ch_s(cold_rows[0], "agents") == "[]", "cold chats must hide unknown agents")
+  ch_must(ch_text(cold, ["trouble", "text"]) == i18n::tr("zh", "core-views.station.unknownRuntime", [("runtimes", "nova")]), "cold chats must show the update")
+  let _ = ch_ok(restarted, 2, "client.device", "{\"app\":\"web\"}")
+  let updated = ch_later(restarted, 1)
+  ch_must(base_codec::json_stringify(updated).contains(i18n::tr("zh", "core-views.station.unknownRuntimePage", [("runtimes", "nova")])), "existing subscription changes to web refresh text")
+
   let list = ch_topic(core, 1, topic)
   let days = present::cj_arr(list, "days")
   let rows : Array[base_codec::Json] = []

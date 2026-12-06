@@ -583,15 +583,10 @@ fn StationEvents::apply_one_sse_event(
   }
   if ev_name == "chat-shared" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-    let runtimes_before = self.unknown_runtimes.length()
     match self.upsert_chat_shared_in_burst(b, payload) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         if !put.changed {
-          if self.unknown_runtimes.length() > runtimes_before {
-            changed_chats.push(cid)
-            return sql::SqlResult::Ok(1)
-          }
           return sql::SqlResult::Ok(0)
         }
         if !put.archived {

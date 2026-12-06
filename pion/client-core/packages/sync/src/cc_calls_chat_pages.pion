@@ -260,10 +260,9 @@ fn ClientCore::chat_page_moved(self : ClientCore, station : String, thread : Int
 
 /// The thread's `(station, thread)` params of a page call, the station's access checked.
 fn ClientCore::chat_page_target(self : ClientCore, id : Int64, params : base_codec::Json) -> Result[(String, Int), protocol::CoreEvent] {
-  let st = match proto_str(params, "station") {
-    Some("") => return Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
-    Some(s) => s
-    None => self.station
+  let st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Err(protocol::CoreEvent::Err(id, e))
   }
   if !self.can_read_station(st) {
     return Err(protocol::CoreEvent::Err(id, self.gate_err()))
@@ -276,6 +275,15 @@ fn ClientCore::chat_page_target(self : ClientCore, id : Int64, params : base_cod
   match proto_int(params, "thread") {
     Some(th) => if th >= 0 { Ok((st, th)) } else { Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread"))) }
     None => Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))
+  }
+}
+
+/// An omitted station takes the core's default. An explicitly empty address is invalid.
+fn ClientCore::call_station_param(self : ClientCore, params : base_codec::Json) -> Result[String, protocol::CoreError] {
+  match proto_str(params, "station") {
+    Some("") => Err(chat_param_missing(self.lang, "station"))
+    Some(station) => Ok(station)
+    None => Ok(self.station)
   }
 }
 

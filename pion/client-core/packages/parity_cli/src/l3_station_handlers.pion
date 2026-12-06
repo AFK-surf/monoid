@@ -244,6 +244,22 @@ pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityC
     let topic = base_codec::json_obj([("topic", base_codec::json_str("agentCard")), ("station", base_codec::json_str("ws/st")), ("key", base_codec::json_str(get_str(args, "key")))])
     return Some(ok_resp(pw_topic(sess, 9401, topic)))
   }
+  if op == "present.enumWords" {
+    let fields : Array[(String, base_codec::Json)] = []
+    for word in get_arr(args, "names") {
+      match word {
+        base_codec::Json::Str(name) => match present::shape_of(name) {
+          Some(present::Shape::Words(values, _, _)) => fields.push((name, present::ch_str_arr(values)))
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    return Some(ok_resp(base_codec::json_obj(fields)))
+  }
+  if op == "present.asShaped" {
+    return Some(ok_resp(present::as_shaped(get_str(args, "shape"), get_json(args, "value"))))
+  }
   if op == "conform" {
     return Some(ok_resp(match present::conform_ty(psh_ty(get_json(args, "ty")), get_json(args, "value")) {
       Some(v) => base_codec::json_obj([("ok", v)])

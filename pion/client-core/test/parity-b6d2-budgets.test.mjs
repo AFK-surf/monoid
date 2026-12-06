@@ -317,7 +317,8 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
 });
 
 test("real-size output decoration is repeatable for every ASKED variant", async () => {
-  const { asked, first, values } = loadCorpus();
+  const corpus = loadCorpus();
+  const { asked, first, values, types, shapes } = corpus;
   const root = new URL("../../../", import.meta.url);
   const source = "client/core-ts/test/real-size-asked.ts";
   const file = new URL(source, root);
@@ -330,10 +331,66 @@ test("real-size output decoration is repeatable for every ASKED variant", async 
   assert.deepEqual(new Set(Object.keys(first)), new Set(Object.keys(asked)));
   const decorate = (op, value) => rpc(op, { value, now, lang: "zh", offsetMin: 0 });
 
-  // Wire values are synthetic, with some words replaced. Re-run the common time decoration at a fixed clock.
+  // The byte-budget corpus substitutes text even in enum fields. Restore only that
+  // vocabulary using the production schema so the typed pass exercises populated rows.
+  const names = new Set();
+  const namesIn = ty => {
+    if (typeof ty === "string") names.add(ty);
+    else if ("tuple" in ty) ty.tuple.forEach(namesIn);
+    else namesIn(ty.opt ?? ty.vec ?? ty.map);
+  };
+  Object.values(types).forEach(namesIn);
+  for (const shape of Object.values(shapes)) {
+    if (shape.kind === "struct") shape.fields.forEach(field => namesIn(field.ty));
+    if (shape.kind === "tagged") Object.values(shape.variants).forEach(namesIn);
+  }
+  const words = await rpc("present.enumWords", { names: [...names] });
+  const restoreWords = (ty, value) => {
+    if (value === null || value === undefined || ty === undefined) return value;
+    if (typeof ty !== "string") {
+      if ("opt" in ty) return restoreWords(ty.opt, value);
+      if ("vec" in ty && Array.isArray(value)) return value.map(item => restoreWords(ty.vec, item));
+      if ("tuple" in ty && Array.isArray(value)) return value.map((item, index) => restoreWords(ty.tuple[index], item));
+      if ("map" in ty && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, restoreWords(ty.map, item)]));
+      }
+      return value;
+    }
+    const allowed = words[ty];
+    if (allowed && typeof value === "string" && !allowed.includes(value)) {
+      return allowed.find(word => word.length === value.length) ?? allowed[0];
+    }
+    const shape = shapes[ty];
+    if (typeof value !== "object" || !shape) return value;
+    if (shape.kind === "tagged") {
+      const variant = shape.variants[value[shape.tag]];
+      return { ...value, [shape.content]: restoreWords(variant, value[shape.content]) };
+    }
+    if (shape.kind !== "struct") return value;
+    const out = { ...value };
+    for (const field of shape.fields) {
+      if (Object.hasOwn(out, field.name)) out[field.name] = restoreWords(field.ty, out[field.name]);
+    }
+    return out;
+  };
+
+  const output = async (name, value) => {
+    const timed = await decorate("present.times", value);
+    const ty = types[name];
+    if (ty === undefined) return timed;
+    if (typeof ty === "string") {
+      const shaped = await rpc("present.asShaped", { shape: ty, value: timed });
+      assert.ok(shaped !== null, `${name} conforms to ${ty}`);
+      return shaped;
+    }
+    const shaped = await rpc("conform", { ty, value: timed });
+    assert.ok("ok" in shaped && shaped.ok !== null, `${name} conforms`);
+    return shaped.ok;
+  };
   for (const [name, index] of Object.entries(first)) {
-    const once = await decorate("present.times", values[index]);
-    assert.deepEqual(await decorate("present.times", once), once, name);
+    const once = await output(name, restoreWords(types[name], values[index]));
+    assertCorpusShape(name, once, corpus);
+    assert.deepEqual(await output(name, once), once, name);
     if (asked[name].topic === "chat" && asked[name].compact === true) {
       assert.ok(once.agents.some(agent => agent.hasJobs), name);
       assert.deepEqual(await decorate("present.compactChat", once), once, name);
@@ -1424,6 +1481,26 @@ async function listFixture(label, places, per, shown) {
 const listTopic = { topic: "chats", scope: workspace };
 const listItems = value => value.days.flatMap(day => day.items);
 
+test("a cold SQLite chat keeps future runtime data and shows the application update notice", async () => {
+  const { sql, row, call } = await listFixture("cold-unknown-runtime", ["maple"], 1, 10);
+  try {
+    sql.run("UPDATE workspace SET json=json_set(json, '$.stations[0].online', json('true')) WHERE id=?", [workspace]);
+    const chat = row(0);
+    const agents = [...chat.agents, { key: "future-agent", runtime: "nova", process: "cold" }];
+    sql.run("UPDATE chat SET json=? WHERE station=? AND id=?", [JSON.stringify({ ...chat, agents }), station, chat.id]);
+    await call("budget.open", { workspace, station, sub: "s1", email, openAccount: true });
+    const frame = (await call("core.wire", { msg: { id: 926, subscribe: listTopic } })).ok;
+    assert.ok(frame.value, JSON.stringify(frame));
+    assert.deepEqual(listItems(frame.value).map(item => item.agents.map(a => a.runtime)), [["claude"]]);
+    assert.equal(frame.value.trouble.state, "incompatible");
+    assert.match(frame.value.trouble.text, /nova/);
+    const detail = (await call("core.wire", { msg: { id: 927, subscribe: { topic: "chat", station, thread: chat.thread } } })).ok;
+    assert.ok(detail.value);
+    assert.deepEqual(detail.value.agents.map(a => a.session.runtime), ["claude"]);
+    assert.deepEqual(JSON.parse(sql.all("SELECT json FROM chat WHERE station=? AND id=?", [station, chat.id])[0][0]).agents, agents);
+  } finally { sql.close(); }
+});
+
 test("one chat changes only its own row text, indexed window and station counts", async () => {
   const { sql, row, call } = await listFixture("changed-list", ["maple","b","c","d","e","f"], 60, 30);
   try {
@@ -1823,6 +1900,10 @@ test("a project note shrinks and expands under 4 KiB with all 24 refs reachable"
     storeNote(long, 300);
     await changed();
     assert.deepEqual(await reconstruct(await subscribe(941), 942), [long, refs]);
+    storeNote("😀", 400);
+    const stale = await subscribe(960, "n:1");
+    assert.equal(Object.hasOwn(stale.value, "note"), false);
+    assert.deepEqual(stale.value.refs, refs);
   } finally {
     sql.close();
   }

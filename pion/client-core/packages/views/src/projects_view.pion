@@ -853,7 +853,7 @@ pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String
         let units = utf16_len(n)
         if offset < units {
           let (chunk, next) = slice_json_string(n, offset, DETAIL_NOTE_PAGE_BYTES)
-          note_chunk = Some(chunk)
+          if chunk != "" { note_chunk = Some(chunk) }
           if next < units {
             return sql::SqlResult::Ok(out(note_chunk, [], Some("n:" + next.to_string())))
           }

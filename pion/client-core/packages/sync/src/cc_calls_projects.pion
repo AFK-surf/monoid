@@ -237,9 +237,10 @@ fn ClientCore::call_projects(self : ClientCore, id : Int64, name : String, param
       let st = match projects_text(params, "station") { Some(s) => s; None => return missing("station") }
       let thread = match projects_u64(params, "thread") { Some(t) => t; None => return missing("thread") }
       let entry_n = match projects_u64(params, "entryN") { Some(n) => n; None => return missing("entryN") }
-      let action = match projects_text(params, "action") { Some(a) => a; None => return missing("action") }
-      if adb_ws_of(st).is_none() {
-        return missing("station")
+      let action = match projects_text(params, "action") { Some(a) if a != "" => a; _ => return missing("action") }
+      match station_addr_error(self.lang, st) {
+        Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+        None => ()
       }
       let body : Array[(String, base_codec::Json)] = [("action", base_codec::json_str(action))]
       match projects_text(params, "name") { Some(v) => body.push(("name", base_codec::json_str(v))); None => () }
@@ -264,7 +265,7 @@ fn ClientCore::call_projects(self : ClientCore, id : Int64, name : String, param
     }
     "project.updateInfo" => {
       let ws = match projects_text(params, "scope") { Some(s) => s; None => return missing("scope") }
-      let pname = match projects_text(params, "name") { Some(s) => s; None => return missing("name") }
+      let pname = match projects_text(params, "name") { Some(s) if s != "" => s; _ => return missing("name") }
       let body : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(pname))]
       match base_codec::json_get(params, "note") { Some(v) => body.push(("note", v)); None => () }
       match base_codec::json_get(params, "refs") { Some(v) => body.push(("refs", v)); None => () }

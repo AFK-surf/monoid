@@ -426,3 +426,25 @@ test "a pending assigned card keeps its project asking count through pin and rol
     check(123)
   }
 }
+
+test "project writes refuse empty input and malformed addresses before contacting the station" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  ch_overview(core, "st1", "{\"features\":[\"projects\"]}")
+  let resolve = "{\"station\":\"" + st + "\",\"thread\":7,\"entryN\":2,\"action\":\"\"}"
+  let save = "{\"scope\":\"" + CH_WS + "\",\"name\":\"\",\"note\":\"No empty keys\"}"
+  let (action_code, _) = ch_refused(core, 731, "proposal.resolve", resolve)
+  let (name_code, _) = ch_refused(core, 732, "project.updateInfo", save)
+  ch_must(action_code == "invalid_params" && name_code == "invalid_params", "empty fields are rejected locally")
+  let bad = "{\"station\":\"wrong\",\"thread\":7,\"entryN\":2,\"action\":\"dismiss\"}"
+  let (code, message) = ch_refused(core, 733, "proposal.resolve", bad)
+  match station_addr_error(core.lang, "wrong") {
+    Some(expected) => ch_must(code == expected.code && message == expected.message, "the canonical station address error")
+    None => panic("malformed fixture station accepted")
+  }
+  let _ = rt.run_ready()
+  ch_must(station.asked.length() == 0, "invalid inputs make no request")
+  ch_must(pj_pref(core, "choice:projectsInfo") == "none", "no empty-key project was kept")
+}
