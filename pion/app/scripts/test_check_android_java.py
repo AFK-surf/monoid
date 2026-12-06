@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for `pion/app/scripts/check-android-java.py`."""
+"""Unit and integration tests for `pion/app/scripts/check-android-java.py` and `android-pion.sh` stage-only mode."""
 from __future__ import annotations
 
 import functools
@@ -7,16 +7,20 @@ import hashlib
 import http.server
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 import zipfile
 
-SCRIPT_PATH = Path(__file__).resolve().parent / "check-android-java.py"
+SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_PATH = SCRIPT_DIR / "check-android-java.py"
+STAGE_SCRIPT = SCRIPT_DIR / "android-pion.sh"
 SPEC = importlib.util.spec_from_file_location("check_android_java", SCRIPT_PATH)
 assert SPEC and SPEC.loader
 MOD = importlib.util.module_from_spec(SPEC)
@@ -29,6 +33,109 @@ def make_zip_bytes(entries: dict[str, bytes]) -> bytes:
         for name, data in entries.items():
             zf.writestr(name, data)
     return buf.getvalue()
+
+
+def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
+    """Create a minimal invar + pion/app tree consumable by real `android-pion.sh`."""
+    invar_dir = root / "invar"
+    invar_java = invar_dir / "android/app/src/main/java/dev/invar"
+    invar_java.mkdir(parents=True)
+    (invar_java / "MainActivity.java").write_text(
+        "package dev.invar;\n"
+        "import androidx.webkit.WebViewCompat;\n"
+        "public class MainActivity { public static void init() { WebViewCompat.ping(); int x = R.string.posthog_host; } }\n",
+        encoding="utf-8",
+    )
+    (invar_java / "Delta.java").write_text("package dev.invar;\npublic class Delta {}\n", encoding="utf-8")
+    (invar_dir / "android/app/src/main/res/values").mkdir(parents=True)
+    (invar_dir / "android/app/src/main/res/values/invar.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string></resources>\n',
+        encoding="utf-8",
+    )
+
+    app_dir = root / "app"
+    android_dir = app_dir / "android"
+    app_java = android_dir / "app/src/main/java/dev/mbui"
+    app_java.mkdir(parents=True)
+    (app_java / "StillfailApp.java").write_text(
+        "package dev.mbui;\npublic class StillfailApp extends android.app.Application { void go() { MainActivity.init(); } }\n",
+        encoding="utf-8",
+    )
+    (app_java / "CoreHost.java").write_text(
+        "package dev.mbui;\n"
+        "import com.facebook.soloader.nativeloader.NativeLoader;\n"
+        "import com.facebook.soloader.nativeloader.SystemDelegate;\n"
+        "final class CoreHost {\n"
+        "  static {\n"
+        "    if (!NativeLoader.isInitialized()) NativeLoader.init(new SystemDelegate());\n"
+        '    System.loadLibrary("fbjni");\n'
+        '    System.loadLibrary("mbui");\n'
+        "  }\n"
+        "  static native boolean startAlone(String cloud, boolean beta);\n"
+        "  static native void stopAlone();\n"
+        "  static native boolean running();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (android_dir / "delta/dev/mbui").mkdir(parents=True)
+    (android_dir / "delta/dev/mbui/Delta.java").write_text(
+        "package dev.mbui;\npublic class Delta {}\n", encoding="utf-8"
+    )
+    (android_dir / "app/proguard-rules.pro").write_text(
+        "-keep class dev.mbui.** { *; }\n"
+        "-keep class com.facebook.jni.** { *; }\n",
+        encoding="utf-8",
+    )
+    (android_dir / "app/src/main/res/values").mkdir(parents=True)
+    (android_dir / "app/src/main/res/values/app.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string></resources>\n',
+        encoding="utf-8",
+    )
+    (android_dir / "app/src/beta/res/values").mkdir(parents=True)
+    (android_dir / "app/src/beta/res/values/beta.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="beta_ok">ok</string></resources>\n',
+        encoding="utf-8",
+    )
+    (android_dir / "app/src/main/AndroidManifest.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">\n'
+        '    <application android:name=".StillfailApp" android:label="${appLabel}">\n'
+        '        <activity android:name=".MainActivity" android:exported="true">\n'
+        '            <intent-filter>\n'
+        '                <action android:name="android.intent.action.MAIN" />\n'
+        '            </intent-filter>\n'
+        '        </activity>\n'
+        '        <meta-data android:name="dev.mbui.env" android:value="${mbuiEnv}" />\n'
+        '    </application>\n'
+        '</manifest>\n',
+        encoding="utf-8",
+    )
+    (android_dir / "apk.json").write_text(
+        json.dumps(
+            {
+                "namespace": "dev.mbui",
+                "applicationId": "fail.still.test",
+                "minSdk": 30,
+                "targetSdk": 36,
+                "compileSdk": 36,
+                "manifest": "app/src/main/AndroidManifest.xml",
+                "res": ["app/src/main/res"],
+                "lock": "apk.lock",
+                "merged": [],
+                "strings": {"posthog_host": ["STILLFAIL_POSTHOG", "host"]},
+                "variants": {
+                    "beta": {
+                        "applicationId": "fail.still.test.beta",
+                        "res": ["app/src/beta/res"],
+                        "placeholders": {"appLabel": "Test Beta", "mbuiEnv": "MBUI_BETA=1"},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (android_dir / "apk.lock").write_text(lock_content, encoding="utf-8")
+    return app_dir, invar_dir
 
 
 class CheckAndroidJavaTest(unittest.TestCase):
@@ -70,7 +177,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
                 {
                     "classes.jar": b"JAR_DATA",
                     "libs/nested.jar": b"NESTED_JAR",
-                    "AndroidManifest.xml": b"<manifest package=\"x.y\"/>",
+                    "AndroidManifest.xml": b'<manifest package="x.y"/>',
                     "res/values/strings.xml": b"<resources/>",
                     "jni/arm64-v8a/libhuge.so": b"X" * 4096,
                     "proguard.txt": b"-keep class *",
@@ -100,7 +207,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
             aar_bytes = make_zip_bytes(
                 {
                     "classes.jar": b"PK\x03\x04inner",
-                    "AndroidManifest.xml": b"<manifest package=\"com.example.lib\"/>",
+                    "AndroidManifest.xml": b'<manifest package="com.example.lib"/>',
                     "jni/arm64-v8a/libbig.so": b"SO_DATA",
                 }
             )
@@ -124,7 +231,6 @@ class CheckAndroidJavaTest(unittest.TestCase):
                 thread.start()
                 try:
                     cache_dir = root / "cache"
-                    # Seed a stale cache entry that --prune-cache must remove.
                     (cache_dir / "jar").mkdir(parents=True, exist_ok=True)
                     stale_jar = cache_dir / "jar" / ("f" * 24 + ".jar")
                     stale_jar.write_bytes(b"stale")
@@ -144,14 +250,12 @@ class CheckAndroidJavaTest(unittest.TestCase):
                     self.assertFalse(stale_jar.exists())
                     self.assertFalse((cache_dir / "aar" / ("e" * 24)).exists())
 
-                    # Warm offline hit downloads 0 files.
                     resolved2, dl2 = MOD.ensure_all_dependencies(
                         deps, cache_dir, (url,), offline=True, prune_cache=False
                     )
                     self.assertEqual(dl2, 0)
                     self.assertEqual(resolved2, resolved)
 
-                    # Tampered SHA-256 must fail closed.
                     bad_deps = [("com.example:foo:1.0.0", "jar", "0" * 64)]
                     with self.assertRaises(MOD.GateError):
                         MOD.ensure_all_dependencies(
@@ -160,111 +264,83 @@ class CheckAndroidJavaTest(unittest.TestCase):
                 finally:
                     httpd.shutdown()
 
-    def test_stage_app_java_ts_and_pion_modes(self) -> None:
+    def test_real_android_pion_stage_only_ts_pion_and_fail_closed(self) -> None:
+        """Exercises real `android-pion.sh` with `ANDROID_PION_STAGE_ONLY=1` (no NDK required)."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            invar_pkg = root / "invar"
-            invar_pkg.mkdir()
-            (invar_pkg / "MainActivity.java").write_text("package dev.invar;\n", encoding="utf-8")
-
-            src = root / "CoreHost.java"
-            src.write_text(
-                "package dev.mbui;\n"
-                "import com.facebook.soloader.nativeloader.NativeLoader;\n"
-                "import com.facebook.soloader.nativeloader.SystemDelegate;\n"
-                "class CoreHost {\n"
-                "  static {\n"
-                "    if (!NativeLoader.isInitialized()) NativeLoader.init(new SystemDelegate());\n"
-                '    System.loadLibrary("fbjni");\n'
-                '    System.loadLibrary("mbui");\n'
-                "  }\n"
-                "  static native boolean startAlone(String cloud, boolean beta);\n"
-                "  static native void stopAlone();\n"
-                "  static native boolean running();\n"
-                "}\n",
-                encoding="utf-8",
+            lock = (
+                f"androidx.webkit:webkit:1.12.1 aar {'a' * 64}\n"
+                f"com.facebook.soloader:nativeloader:0.10.5 jar {'b' * 64}\n"
             )
-            dest_ts = root / "out-ts/CoreHost.java"
-            MOD.stage_app_java_file(src, dest_ts, invar_pkg, core_mode="ts")
-            ts_text = dest_ts.read_text(encoding="utf-8")
-            self.assertIn("import dev.invar.*;", ts_text)
-            self.assertIn('System.loadLibrary("invar_android");', ts_text)
-            self.assertIn("NativeLoader.init", ts_text)
+            app_dir, invar_dir = make_mini_app_and_invar(root, lock)
 
-            dest_pion = root / "out-pion/CoreHost.java"
-            MOD.stage_app_java_file(src, dest_pion, invar_pkg, core_mode="pion")
-            pion_text = dest_pion.read_text(encoding="utf-8")
-            self.assertNotIn("NativeLoader", pion_text)
-            self.assertNotIn('loadLibrary("fbjni")', pion_text)
-            self.assertIn('System.loadLibrary("invar_android");', pion_text)
-            self.assertIn("static native boolean startAlone(String cloud, boolean beta);", pion_text)
+            # STILLFAIL_CORE=ts stage
+            out_ts = root / "stage-ts"
+            cfg_ts = MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, out_ts, "ts", "beta")
+            self.assertEqual(cfg_ts["namespace"], "dev.invar")
+            ts_core = (out_ts / "java/dev/mbui/CoreHost.java").read_text(encoding="utf-8")
+            self.assertIn("import dev.invar.*;", ts_core)
+            self.assertIn('System.loadLibrary("invar_android");', ts_core)
+            self.assertIn("NativeLoader.init", ts_core)
+            ts_man = (out_ts / "AndroidManifest.xml").read_text(encoding="utf-8")
+            self.assertIn('android:name="dev.mbui.StillfailApp"', ts_man)
+            self.assertIn('android:name="dev.invar.MainActivity"', ts_man)
+            self.assertIn('<activity-alias android:name="dev.mbui.MainActivity"', ts_man)
+            self.assertIn('android:name="dev.invar.env"', ts_man)
 
-            # Name collision with dev.invar must fail closed.
-            collide = root / "MainActivity.java"
-            collide.write_text("package dev.mbui;\n", encoding="utf-8")
+            # STILLFAIL_CORE=pion stage strips Facebook from CoreHost, proguard, and staged apk.lock
+            out_pion = root / "stage-pion"
+            cfg_pion = MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, out_pion, "pion", "beta")
+            pion_core = (out_pion / "java/dev/mbui/CoreHost.java").read_text(encoding="utf-8")
+            self.assertNotIn("NativeLoader", pion_core)
+            self.assertNotIn('loadLibrary("fbjni")', pion_core)
+            self.assertIn("static native boolean startAlone(String cloud, boolean beta);", pion_core)
+            pion_lock = (out_pion / cfg_pion["lock"]).read_text(encoding="utf-8")
+            self.assertNotIn("com.facebook.", pion_lock)
+            self.assertIn("androidx.webkit", pion_lock)
+
+            # Delta.java mismatch must fail closed in real android-pion.sh
+            (app_dir / "android/delta/dev/mbui/Delta.java").write_text(
+                "package dev.mbui;\npublic class Delta { int x; }\n", encoding="utf-8"
+            )
             with self.assertRaises(MOD.GateError):
-                MOD.stage_app_java_file(collide, root / "out-col/MainActivity.java", invar_pkg, core_mode="ts")
+                MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-delta", "ts", "beta")
 
-    def test_delta_parity_and_manifest_rewrite(self) -> None:
+    def test_finalize_manifest_placeholders_activity_alias_and_merged_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            invar_delta = root / "invar_Delta.java"
-            app_delta = root / "app_Delta.java"
-            invar_delta.write_text("package dev.invar;\nclass Delta {}\n", encoding="utf-8")
-            app_delta.write_text("package dev.mbui;\nclass Delta {}\n", encoding="utf-8")
-            MOD.check_delta_parity(invar_delta, app_delta)
-
-            app_delta.write_text("package dev.mbui;\nclass Delta { int x; }\n", encoding="utf-8")
-            with self.assertRaises(MOD.GateError):
-                MOD.check_delta_parity(invar_delta, app_delta)
-
-            app_java = root / "app_java"
-            invar_java = root / "invar_java"
-            app_java.mkdir()
-            invar_java.mkdir()
-            (app_java / "StillfailApp.java").write_text("", encoding="utf-8")
-            (invar_java / "MainActivity.java").write_text("", encoding="utf-8")
-
-            raw_manifest = (
+            man = (
                 '<?xml version="1.0" encoding="utf-8"?>\n'
                 '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">\n'
-                '    <application android:name=".StillfailApp" android:label="${appLabel}">\n'
-                '        <activity android:name=".MainActivity" android:exported="true">\n'
-                '            <intent-filter>\n'
-                '                <action android:name="android.intent.action.MAIN" />\n'
-                '            </intent-filter>\n'
-                '        </activity>\n'
-                '        <meta-data android:name="dev.mbui.env" android:value="${mbuiEnv}" />\n'
+                '    <application android:name="dev.mbui.StillfailApp" android:label="${appLabel}">\n'
+                '        <activity-alias android:name=".LegacyAlias" android:targetActivity="dev.invar.MainActivity" />\n'
                 '    </application>\n'
                 '</manifest>\n'
             )
-            rewritten = MOD.rewrite_pion_manifest(raw_manifest, app_java, invar_java)
-            self.assertIn('android:name="dev.mbui.StillfailApp"', rewritten)
-            self.assertIn('android:name="dev.invar.MainActivity"', rewritten)
-            self.assertIn('<activity-alias android:name="dev.mbui.MainActivity" android:targetActivity="dev.invar.MainActivity"', rewritten)
-            self.assertIn('android:name="dev.invar.env"', rewritten)
-
-            # Unmerged AAR component must fail closed.
             bad_aar = root / "bad_aar"
             bad_aar.mkdir()
             (bad_aar / "AndroidManifest.xml").write_text(
                 '<manifest package="com.unmerged"><application><service android:name=".Sneaky"/></application></manifest>',
                 encoding="utf-8",
             )
-            cfg = {"merged": ["androidx.core:core:"]}
-            variant = {"placeholders": {"appLabel": "Test", "mbuiEnv": ""}, "debuggable": True}
+            variant = {"placeholders": {"appLabel": "Test"}, "debuggable": True}
             with self.assertRaises(MOD.GateError):
-                MOD.finalize_manifest(rewritten, cfg, variant, "fail.still.dev", [("com.unmerged:lib:1.0", bad_aar)])
+                MOD.finalize_manifest(
+                    man, {"namespace": "dev.invar", "merged": ["androidx.core:core:"]}, variant, "fail.still.dev",
+                    [("com.unmerged:lib:1.0", bad_aar)],
+                )
 
-            # Adding prefix to merged allows it and strips tools: / sets package.
-            cfg_ok = {"merged": ["com.unmerged:"]}
-            final = MOD.finalize_manifest(rewritten, cfg_ok, variant, "fail.still.dev", [("com.unmerged:lib:1.0", bad_aar)])
+            final = MOD.finalize_manifest(
+                man, {"namespace": "dev.invar", "merged": ["com.unmerged:"]}, variant, "fail.still.dev",
+                [("com.unmerged:lib:1.0", bad_aar)],
+            )
             self.assertIn('package="fail.still.dev"', final)
+            self.assertIn('android:name="dev.invar.LegacyAlias"', final)
             self.assertIn('android:debuggable="true"', final)
             self.assertNotIn("xmlns:tools", final)
 
     def test_parse_host_from_real_pion_lock(self) -> None:
-        lock = Path(__file__).resolve().parent.parent / "pion.lock"
+        lock = SCRIPT_DIR.parent / "pion.lock"
         loc = MOD.parse_host_from_pion_lock(lock)
         self.assertIsNotNone(loc)
         rev, subdir = loc
@@ -272,13 +348,10 @@ class CheckAndroidJavaTest(unittest.TestCase):
         self.assertIn("host", subdir)
 
     def test_end_to_end_aapt2_javac_positive_and_missing_dep_negative(self) -> None:
-        """When Android SDK + javac are present (as on CI ubuntu-24.04), verify real aapt2+javac
-        passes in both ts and pion modes and fails closed when a required AAR is dropped from apk.lock."""
-        import json
-        import subprocess
-
+        """When Android SDK + javac are present (enforced on Linux CI), verify real android-pion.sh
+        + aapt2 + javac passes for both ts and pion on variant=beta and fails when androidx.webkit is dropped."""
         try:
-            android_jar, aapt2_bin, javac_bin = MOD.find_sdk_tools(None, "36")
+            _android_jar, _aapt2_bin, javac_bin = MOD.find_sdk_tools(None, "36")
         except MOD.GateError:
             if os.environ.get("CI") == "true" and sys.platform == "linux":
                 raise
@@ -286,7 +359,6 @@ class CheckAndroidJavaTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Build a tiny real classes.jar providing androidx.webkit.WebViewCompat and a com.facebook jar.
             dep_src = root / "dep-src"
             (dep_src / "androidx/webkit").mkdir(parents=True)
             (dep_src / "androidx/webkit/WebViewCompat.java").write_text(
@@ -349,101 +421,12 @@ class CheckAndroidJavaTest(unittest.TestCase):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(payload)
 
-            # Minimal invar + app tree
-            invar_dir = root / "invar"
-            invar_java = invar_dir / "android/app/src/main/java/dev/invar"
-            invar_java.mkdir(parents=True)
-            (invar_java / "MainActivity.java").write_text(
-                "package dev.invar;\n"
-                "import androidx.webkit.WebViewCompat;\n"
-                "public class MainActivity { public static void init() { WebViewCompat.ping(); int x = R.string.posthog_host; } }\n",
-                encoding="utf-8",
-            )
-            (invar_java / "Delta.java").write_text("package dev.invar;\npublic class Delta {}\n", encoding="utf-8")
-            (invar_dir / "android/app/src/main/res/values").mkdir(parents=True)
-            (invar_dir / "android/app/src/main/res/values/invar.xml").write_text(
-                '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string></resources>\n',
-                encoding="utf-8",
-            )
-
-            app_dir = root / "app"
-            android_dir = app_dir / "android"
-            app_java = android_dir / "app/src/main/java/dev/mbui"
-            app_java.mkdir(parents=True)
-            (app_java / "StillfailApp.java").write_text(
-                "package dev.mbui;\npublic class StillfailApp extends android.app.Application { void go() { MainActivity.init(); } }\n",
-                encoding="utf-8",
-            )
-            (app_java / "CoreHost.java").write_text(
-                "package dev.mbui;\n"
-                "import com.facebook.soloader.nativeloader.NativeLoader;\n"
-                "import com.facebook.soloader.nativeloader.SystemDelegate;\n"
-                "final class CoreHost {\n"
-                "  static {\n"
-                "    if (!NativeLoader.isInitialized()) NativeLoader.init(new SystemDelegate());\n"
-                '    System.loadLibrary("fbjni");\n'
-                '    System.loadLibrary("mbui");\n'
-                "  }\n"
-                "  static native boolean startAlone(String cloud, boolean beta);\n"
-                "  static native void stopAlone();\n"
-                "  static native boolean running();\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (android_dir / "delta/dev/mbui").mkdir(parents=True)
-            (android_dir / "delta/dev/mbui/Delta.java").write_text(
-                "package dev.mbui;\npublic class Delta {}\n", encoding="utf-8"
-            )
-            (android_dir / "app/proguard-rules.pro").write_text("-keep class dev.mbui.** { *; }\n", encoding="utf-8")
-            (android_dir / "app/src/main/res/values").mkdir(parents=True)
-            (android_dir / "app/src/main/res/values/app.xml").write_text(
-                '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string></resources>\n',
-                encoding="utf-8",
-            )
-            (android_dir / "app/src/main/AndroidManifest.xml").write_text(
-                '<?xml version="1.0" encoding="utf-8"?>\n'
-                '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
-                '    <application android:name=".StillfailApp" android:label="${appLabel}">\n'
-                '        <activity android:name=".MainActivity" android:exported="true">\n'
-                '            <intent-filter>\n'
-                '                <action android:name="android.intent.action.MAIN" />\n'
-                '            </intent-filter>\n'
-                '        </activity>\n'
-                '        <meta-data android:name="dev.mbui.env" android:value="${mbuiEnv}" />\n'
-                '    </application>\n'
-                '</manifest>\n',
-                encoding="utf-8",
-            )
-            (android_dir / "apk.json").write_text(
-                json.dumps(
-                    {
-                        "namespace": "dev.mbui",
-                        "applicationId": "fail.still.test",
-                        "minSdk": 30,
-                        "targetSdk": 36,
-                        "compileSdk": 36,
-                        "manifest": "app/src/main/AndroidManifest.xml",
-                        "res": ["app/src/main/res"],
-                        "lock": "apk.lock",
-                        "merged": [],
-                        "strings": {"posthog_host": ["STILLFAIL_POSTHOG", "host"]},
-                        "variants": {
-                            "debug": {
-                                "applicationId": "fail.still.test.dev",
-                                "debuggable": True,
-                                "placeholders": {"appLabel": "Test", "mbuiEnv": ""},
-                            }
-                        },
-                    }
-                ),
-                encoding="utf-8",
-            )
-            lock_file = android_dir / "apk.lock"
-            lock_file.write_text(
+            lock_full = (
                 f"androidx.webkit:webkit:1.12.1 aar {webkit_sha}\n"
-                f"com.facebook.soloader:nativeloader:0.10.5 jar {fb_sha}\n",
-                encoding="utf-8",
+                f"com.facebook.soloader:nativeloader:0.10.5 jar {fb_sha}\n"
             )
+            app_dir, invar_dir = make_mini_app_and_invar(root, lock_full)
+            lock_file = app_dir / "android/apk.lock"
 
             class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 def log_message(self, format: str, *args: object) -> None:  # noqa: A002
@@ -464,6 +447,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
                             "--cache-dir", str(cache_dir),
                             "--repo-url", repo_url,
                             "--core", "both",
+                            "--variant", "beta",
                         ]
                     )
                     self.assertEqual(rc, 0)
@@ -482,7 +466,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
                                 work_dir=None,
                                 sdk_dir=None,
                                 core="ts",
-                                variant="debug",
+                                variant="beta",
                                 offline=True,
                                 prune_cache=False,
                                 repo_url=[repo_url],

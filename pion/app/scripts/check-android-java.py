@@ -8,20 +8,16 @@ that the pure-Pion Android app's Java layer compiles cleanly against `pion/app`'
 
 1. Resolves the pinned `invar` checkout from `pion/app/pion.lock` in `PION_CACHE_DIR`
    (falling back to `$PIONC fetch pion/app`).
-2. Fetches and SHA-256-verifies all `jar`/`aar` dependencies from `pion/app/android/apk.lock`
+2. Runs `pion/app/scripts/android-pion.sh` with `ANDROID_PION_STAGE_ONLY=1` so the PR
+   gate executes the exact same single-source Java, `Delta.java` parity, `CoreHost.java`
+   pion stripping, `proguard-rules.pro`, `AndroidManifest.xml`, `apk.json`, and `apk.lock`
+   staging logic as production Android APK builds.
+3. Fetches and SHA-256-verifies every `jar`/`aar` dependency from the staged `apk.lock`
    into a pruned content-addressed cache (`classes.jar`, `libs/*.jar`, `AndroidManifest.xml`,
-   and `res/` only — omitting `jni/*.so` so the CI cache stays ~20 MB).
-3. Mirrors `pion/app/scripts/android-pion.sh` staging:
-   - `invar/android/app/src/main/java` + `invar/android/jzlib/src`
-   - `pion/app/android/app/src/main/java/dev/mbui/*.java` with `import dev.invar.*;` and
-     `System.loadLibrary("invar_android")` (fail-closed on class name collision or leftover `mbui`)
-   - `Delta.java` byte-parity against `invar`'s `Delta.java`
-   - `proguard-rules.pro` `dev.mbui.**` -> `dev.invar.**` check
-   - `AndroidManifest.xml` rewrite + placeholder substitution + AAR manifest `merged` check
-4. Runs `aapt2 compile` + `aapt2 link --java` to generate `dev.invar.R` and library `R` classes.
-5. Runs `javac -nowarn -encoding UTF-8 -source 17 -target 17 -Xlint:-options` for
-   `STILLFAIL_CORE=ts` (full `apk.lock`) and `STILLFAIL_CORE=pion` (`CoreHost.java` stripped
-   of `NativeLoader`/`fbjni`, `com.facebook.*` dropped from classpath).
+   and `res/` only — omitting `jni/*.so` so the CI cache stays ~15-20 MB).
+4. Fills manifest placeholders, validates AAR manifests against `apk.json["merged"]`,
+   runs `aapt2 compile` + `aapt2 link --java` (default `beta` variant, exercising
+   `app/src/beta/res`), and runs `javac -source 17 -target 17` for both `ts` and `pion`.
 """
 from __future__ import annotations
 
@@ -173,9 +169,7 @@ def extract_pruned_aar(aar_bytes: bytes, dest_dir: Path, expected_sha: str) -> N
 
 
 def _cache_key(coord: str, sha: str) -> str:
-    if sha:
-        return sha[:24]
-    return hashlib.sha256(coord.encode("utf-8")).hexdigest()[:24]
+    return sha[:24] if sha else hashlib.sha256(coord.encode("utf-8")).hexdigest()[:24]
 
 
 def ensure_dependency(
@@ -203,19 +197,26 @@ def ensure_dependency(
         if got_sha != sha:
             raise GateError(f"{coord}.{ext}: SHA-256 mismatch (expected {sha}, got {got_sha})")
         jar_dir.mkdir(parents=True, exist_ok=True)
-        tmp_file = Path(tempfile.mktemp(prefix=f".{key}.", suffix=".jar", dir=jar_dir))
+        tmp_path: Path | None = None
         try:
-            tmp_file.write_bytes(data)
-            os.replace(tmp_file, jar_path)
+            with tempfile.NamedTemporaryFile(
+                prefix=f".{key}.", suffix=".jar", dir=jar_dir, delete=False
+            ) as fh:
+                tmp_path = Path(fh.name)
+                fh.write(data)
+            os.replace(tmp_path, jar_path)
             marker.write_text(sha + "\n", encoding="utf-8")
         except BaseException:
-            tmp_file.unlink(missing_ok=True)
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             raise
         return (coord, ext, jar_path, True)
 
     if ext == "aar":
         aar_dir = cache_dir / "aar" / key
         marker = aar_dir / ".sha256"
+        # Trust `.sha256` marker on AAR cache hit: `extract_pruned_aar` verifies the full AAR SHA-256
+        # before extraction and publishes the extracted directory via atomic `os.replace`.
         if aar_dir.is_dir() and marker.is_file() and marker.read_text(encoding="utf-8").strip() == sha:
             return (coord, ext, aar_dir, False)
         if offline:
@@ -388,130 +389,6 @@ def find_sdk_tools(sdk_override: Path | None, compile_sdk: str) -> tuple[Path, P
     return android_jar, aapt2_bin, javac_bin
 
 
-def stage_app_java_file(src: Path, dest: Path, invar_java_dir: Path, core_mode: str) -> None:
-    name = src.name
-    if (invar_java_dir / name).exists():
-        raise GateError(f"{name} exists in both invar (dev.invar) and app (dev.mbui)")
-    text = src.read_text(encoding="utf-8")
-    text = re.sub(
-        r"^package dev\.mbui;$",
-        "package dev.mbui;\n\nimport dev.invar.*;",
-        text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    text = text.replace('System.loadLibrary("mbui");', 'System.loadLibrary("invar_android");')
-    if core_mode == "pion" and name == "CoreHost.java":
-        lines = text.splitlines(keepends=True)
-        filtered = [
-            ln for ln in lines
-            if not ln.startswith("import com.facebook.soloader.nativeloader.")
-            and "NativeLoader.init(" not in ln
-            and 'System.loadLibrary("fbjni");' not in ln
-        ]
-        text = "".join(filtered)
-        for lineno, ln in enumerate(text.splitlines(), 1):
-            stripped = ln.lstrip()
-            if stripped.startswith("//"):
-                continue
-            if "NativeLoader" in ln or 'loadLibrary("fbjni")' in ln:
-                raise GateError(f"{name}:{lineno} still references NativeLoader or fbjni under STILLFAIL_CORE=pion")
-        for nat in (
-            "static native boolean startAlone(String cloud, boolean beta);",
-            "static native void stopAlone();",
-            "static native boolean running();",
-        ):
-            if nat not in text:
-                raise GateError(f"{name} lost `{nat}` under STILLFAIL_CORE=pion")
-
-    if not re.search(r"^import dev\.invar\.\*;$", text, flags=re.MULTILINE):
-        raise GateError(f"{src} has no `package dev.mbui;`")
-    if 'loadLibrary("mbui")' in text or '"libmbui' in text:
-        raise GateError(f"{src} still references mbui's native library")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text, encoding="utf-8")
-
-
-def check_delta_parity(invar_delta: Path, app_delta: Path) -> None:
-    if not invar_delta.is_file():
-        raise GateError(f"invar Delta.java not found: {invar_delta}")
-    if not app_delta.is_file():
-        raise GateError(f"app Delta.java not found: {app_delta}")
-    expected = invar_delta.read_text(encoding="utf-8").replace("dev.invar", "dev.mbui")
-    actual = app_delta.read_text(encoding="utf-8")
-    if expected != actual:
-        raise GateError(f"invar's Delta.java differs from {app_delta} (beyond package rename)")
-
-
-def check_proguard_rules(rules_path: Path) -> None:
-    if not rules_path.is_file():
-        raise GateError(f"proguard-rules.pro not found: {rules_path}")
-    text = rules_path.read_text(encoding="utf-8")
-    invar_rules = [ln.replace("dev.mbui.**", "dev.invar.**") for ln in text.splitlines() if "dev.mbui.**" in ln]
-    if not invar_rules:
-        raise GateError(f"{rules_path} keeps nothing of dev.mbui.**")
-
-
-def rewrite_pion_manifest(
-    manifest_text: str,
-    app_java_dir: Path,
-    invar_java_dir: Path,
-) -> str:
-    """Mirror `android-pion.sh` lines 216-246 manifest rewrite."""
-    man = re.sub(
-        r'^([ \t]*)(<meta-data android:name="dev\.mbui\.(env|ground|edge)"[^>]*/>)$',
-        lambda m: f"{m.group(1)}{m.group(2)}\n{m.group(1)}{m.group(2).replace('\"dev.mbui.', '\"dev.invar.')}",
-        manifest_text,
-        flags=re.MULTILINE,
-    )
-    if '"dev.invar.env"' not in man:
-        raise GateError("AndroidManifest.xml has no dev.mbui.env meta-data")
-
-    def whole(name: str) -> str:
-        cls = name.split("$", 1)[0]
-        if (app_java_dir / f"{cls}.java").is_file():
-            return f"dev.mbui.{name}"
-        if (invar_java_dir / f"{cls}.java").is_file():
-            return f"dev.invar.{name}"
-        raise GateError(f"manifest component .{name} is neither the app's nor invar's")
-
-    def rewrite_activity(m: re.Match[str]) -> str:
-        sp, before, name, after, body = m.groups()
-        cls = whole(name)
-        if cls.startswith("dev.mbui."):
-            return m.group(0)
-        filters = re.findall(r"^[ \t]*<intent-filter[\s\S]*?</intent-filter>\n?", body, flags=re.MULTILINE)
-        rest = body
-        for f in filters:
-            rest = rest.replace(f, "", 1)
-        if not filters:
-            return f'{sp}<activity{before}android:name="{cls}"{after}>{rest}</activity>'
-        return (
-            f'{sp}<activity{before}android:name="{cls}"{after}>{rest}</activity>\n'
-            f'{sp}<activity-alias android:name="dev.mbui.{name}" android:targetActivity="{cls}" android:exported="true">\n'
-            + "".join(filters)
-            + f"{sp}</activity-alias>"
-        )
-
-    man = re.sub(
-        r'^([ \t]*)<activity\b([^>]*?)android:name="\.([A-Za-z0-9_$]+)"([^>]*?)(?<!/)>([\s\S]*?)</activity>',
-        rewrite_activity,
-        man,
-        flags=re.MULTILINE,
-    )
-    man = re.sub(
-        r'(<(?:application|activity|service|receiver|provider)\b[^>]*?android:name=")\.([A-Za-z0-9_$]+)"',
-        lambda m: f'{m.group(1)}{whole(m.group(2))}"',
-        man,
-    )
-    if re.search(r'android:name="\.[A-Za-z]', man):
-        raise GateError("a component of AndroidManifest.xml is not named whole")
-    for required in ("dev.mbui.StillfailApp", "dev.invar.MainActivity", "dev.mbui.MainActivity"):
-        if f'"{required}"' not in man:
-            raise GateError(f"AndroidManifest.xml is missing {required}")
-    return man
-
-
 def finalize_manifest(
     man: str,
     cfg: dict,
@@ -519,7 +396,7 @@ def finalize_manifest(
     app_id: str,
     aar_libs: list[tuple[str, Path]],
 ) -> str:
-    """Mirror `tools/apk/main.mbt` `manifest_text` (placeholders, AAR merged check, package)."""
+    """Fill placeholders, normalize namespace, strip tools:*, and validate AAR merged manifests."""
     placeholders = dict(variant.get("placeholders") or {})
     placeholders["applicationId"] = app_id
     for k, v in placeholders.items():
@@ -527,6 +404,14 @@ def finalize_manifest(
     left = re.findall(r"\$\{(\w+)\}", man)
     if left:
         raise GateError(f"manifest placeholders not given: {left}")
+
+    ns = str(cfg.get("namespace") or "")
+    if ns:
+        man = re.sub(
+            r'(<(?:application|activity|activity-alias|service|receiver|provider)\b[^>]*?android:name=")\.',
+            rf"\g<1>{ns}.",
+            man,
+        )
 
     man = re.sub(r'\s+tools:\w+="[^"]*"', "", man)
     man = re.sub(r'\s+xmlns:tools="[^"]*"', "", man)
@@ -575,7 +460,6 @@ def finalize_manifest(
         extra += ' android:debuggable="true"'
     man = man[: m_open.end()] + extra + man[m_open.end() :]
 
-    # Set package="<app_id>" on <manifest ...>
     m_man = re.search(r"<manifest\b[^>]*>", man)
     if m_man:
         open_tag = m_man.group(0)
@@ -604,17 +488,14 @@ def write_build_strings(cfg: dict, strings_dir: Path) -> None:
     )
 
 
-def run_checked(cmd: list[str], what: str) -> None:
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+def run_checked(cmd: list[str], what: str, env: dict[str, str] | None = None) -> None:
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
         detail = (proc.stdout + "\n" + proc.stderr).strip()
         raise GateError(f"{what} failed (exit {proc.returncode}):\n{detail}")
 
 
-def compile_res_dirs(
-    aapt2: Path,
-    res_inputs: list[tuple[Path, Path]],
-) -> None:
+def compile_res_dirs(aapt2: Path, res_inputs: list[tuple[Path, Path]]) -> None:
     def _one(src_dir: Path, out_zip: Path) -> None:
         run_checked([str(aapt2), "compile", "--dir", str(src_dir), "-o", str(out_zip)], f"aapt2 compile {src_dir.name}")
 
@@ -626,13 +507,10 @@ def compile_res_dirs(
 
 def collect_classpath_jars(
     deps: list[tuple[str, str, Path]],
-    drop_facebook: bool,
 ) -> tuple[list[Path], list[tuple[str, Path]]]:
     jars: list[Path] = []
     aars: list[tuple[str, Path]] = []
     for coord, ext, path in deps:
-        if drop_facebook and coord.startswith("com.facebook."):
-            continue
         if ext == "jar":
             jars.append(path)
         elif ext == "aar":
@@ -648,98 +526,109 @@ def collect_classpath_jars(
     return jars, aars
 
 
+def stage_via_android_pion(
+    stage_script: Path,
+    app_dir: Path,
+    invar_dir: Path,
+    out_dir: Path,
+    core_mode: str,
+    variant: str,
+) -> dict:
+    """Run `android-pion.sh` in `ANDROID_PION_STAGE_ONLY=1` mode and return its staged `apk.json`."""
+    env = dict(os.environ)
+    env["ANDROID_PION_STAGE_ONLY"] = "1"
+    env["ANDROID_PION_APP_DIR"] = str(app_dir)
+    env["ANDROID_PION_INVAR"] = str(invar_dir)
+    env["ANDROID_PION_OUT"] = str(out_dir)
+    env["STILLFAIL_CORE"] = core_mode
+    env["VARIANT"] = variant
+    run_checked(["bash", str(stage_script)], f"android-pion.sh stage (STILLFAIL_CORE={core_mode})", env=env)
+    apk_json = out_dir / "apk.json"
+    if not apk_json.is_file():
+        raise GateError(f"android-pion.sh did not write {apk_json}")
+    return json.loads(apk_json.read_text(encoding="utf-8"))
+
+
 def run_gate(args: argparse.Namespace) -> None:
     t0 = time.monotonic()
     app_dir = Path(args.app_dir).resolve()
-    android_dir = app_dir / "android"
-    apk_json_path = android_dir / "apk.json"
-    if not apk_json_path.is_file():
-        raise GateError(f"apk.json not found: {apk_json_path}")
-    cfg = json.loads(apk_json_path.read_text(encoding="utf-8"))
-    variants = cfg.get("variants") or {}
-    if args.variant not in variants:
-        raise GateError(f"variant {args.variant!r} not in {apk_json_path}")
-    variant = variants[args.variant]
-    app_id = (variant.get("applicationId") or cfg.get("applicationId") or "") + (
-        variant.get("applicationIdSuffix") or ""
-    )
+    stage_script = Path(__file__).resolve().parent / "android-pion.sh"
+    if not stage_script.is_file():
+        raise GateError(f"android-pion.sh not found: {stage_script}")
 
     invar_dir = resolve_invar_dir(app_dir, Path(args.invar_dir) if args.invar_dir else None)
-    android_jar, aapt2_bin, javac_bin = find_sdk_tools(
-        Path(args.sdk_dir) if args.sdk_dir else None,
-        str(cfg["compileSdk"]),
-    )
-
-    lock_path = (android_dir / cfg["lock"]).resolve()
-    raw_deps = read_lock(lock_path)
     cache_dir = Path(args.cache_dir).expanduser().resolve()
     repos = tuple(args.repo_url) if args.repo_url else DEFAULT_REPOS
-
-    t_dep0 = time.monotonic()
-    resolved_deps, downloaded = ensure_all_dependencies(
-        raw_deps,
-        cache_dir=cache_dir,
-        repos=repos,
-        offline=args.offline,
-        prune_cache=args.prune_cache,
-    )
-    t_dep = time.monotonic() - t_dep0
-
-    invar_java_root = invar_dir / "android/app/src/main/java"
-    invar_java_pkg = invar_java_root / "dev/invar"
-    invar_jzlib = invar_dir / "android/jzlib/src"
-    invar_res = invar_dir / "android/app/src/main/res"
-    app_java_pkg = android_dir / "app/src/main/java/dev/mbui"
-    app_delta = android_dir / "delta/dev/mbui/Delta.java"
-    invar_delta = invar_java_pkg / "Delta.java"
-    proguard_path = android_dir / "app/proguard-rules.pro"
-
-    check_delta_parity(invar_delta, app_delta)
-    check_proguard_rules(proguard_path)
-
     modes = ["ts", "pion"] if args.core == "both" else [args.core]
 
-    work_ctx = (
-        tempfile.TemporaryDirectory(prefix="android-java-gate-")
-        if not args.work_dir
-        else None
-    )
+    work_ctx = tempfile.TemporaryDirectory(prefix="android-java-gate-") if not args.work_dir else None
     work = Path(args.work_dir).resolve() if args.work_dir else Path(work_ctx.name)
     try:
         work.mkdir(parents=True, exist_ok=True)
-        # Base java staging shared across modes (invar + jzlib + Delta.java)
-        base_java = work / "java"
-        if base_java.exists():
-            shutil.rmtree(base_java)
-        shutil.copytree(invar_java_root, base_java)
-        if invar_jzlib.is_dir():
-            shutil.copytree(invar_jzlib, base_java, dirs_exist_ok=True)
-        mbui_dest = base_java / "dev/mbui"
-        mbui_dest.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(app_delta, mbui_dest / "Delta.java")
+        # Stage all requested core modes through the single-source `android-pion.sh`.
+        t_stage0 = time.monotonic()
+        staged: dict[str, tuple[Path, dict, list[tuple[str, str, str]]]] = {}
+        for mode in modes:
+            stage_dir = work / f"stage-{mode}"
+            cfg = stage_via_android_pion(stage_script, app_dir, invar_dir, stage_dir, mode, args.variant)
+            lock_path = (stage_dir / cfg["lock"]).resolve()
+            staged[mode] = (stage_dir, cfg, read_lock(lock_path))
+        t_stage = time.monotonic() - t_stage0
 
-        app_java_files = sorted(app_java_pkg.glob("*.java"))
-        if not app_java_files:
-            raise GateError(f"no Java files under {app_java_pkg}")
+        # Primary config (ts when running both, else the requested mode) supplies compileSdk/variants/res.
+        primary_mode = modes[0]
+        primary_dir, primary_cfg, primary_lock_deps = staged[primary_mode]
+        variants = primary_cfg.get("variants") or {}
+        if args.variant not in variants:
+            raise GateError(f"variant {args.variant!r} not in {primary_dir / 'apk.json'}")
+        variant = variants[args.variant]
+        app_id = (variant.get("applicationId") or primary_cfg.get("applicationId") or "") + (
+            variant.get("applicationIdSuffix") or ""
+        )
 
-        # Generate R.java once via aapt2 (using full ts AAR set so all library R packages exist).
+        android_jar, aapt2_bin, javac_bin = find_sdk_tools(
+            Path(args.sdk_dir) if args.sdk_dir else None,
+            str(primary_cfg["compileSdk"]),
+        )
+
+        # Resolve the union of lock dependencies across requested modes (deduplicated, preserving order).
+        union_deps: list[tuple[str, str, str]] = []
+        seen_deps: set[tuple[str, str, str]] = set()
+        for mode in modes:
+            for dep in staged[mode][2]:
+                if dep not in seen_deps:
+                    seen_deps.add(dep)
+                    union_deps.append(dep)
+
+        t_dep0 = time.monotonic()
+        resolved_union, downloaded = ensure_all_dependencies(
+            union_deps,
+            cache_dir=cache_dir,
+            repos=repos,
+            offline=args.offline,
+            prune_cache=args.prune_cache,
+        )
+        t_dep = time.monotonic() - t_dep0
+        dep_map = {(c, e): (c, e, p) for c, e, p in resolved_union}
+
+        # Generate R.java once via aapt2 from primary_dir's staged manifest & resources (default variant=beta).
         t_res0 = time.monotonic()
-        ts_jars, ts_aars = collect_classpath_jars(resolved_deps, drop_facebook=False)
-        raw_manifest = (android_dir / cfg["manifest"]).read_text(encoding="utf-8")
-        rewritten_manifest = rewrite_pion_manifest(raw_manifest, app_java_pkg, invar_java_pkg)
-        final_manifest = finalize_manifest(rewritten_manifest, cfg, variant, app_id, ts_aars)
+        primary_resolved = [dep_map[(c, e)] for c, e, _s in primary_lock_deps if e and e != "none"]
+        _primary_jars, primary_aars = collect_classpath_jars(primary_resolved)
+        raw_manifest = (primary_dir / primary_cfg["manifest"]).read_text(encoding="utf-8")
+        final_manifest = finalize_manifest(raw_manifest, primary_cfg, variant, app_id, primary_aars)
         man_path = work / "AndroidManifest.xml"
         man_path.write_text(final_manifest, encoding="utf-8")
 
         strings_dir = work / "strings"
-        write_build_strings(cfg, strings_dir)
+        write_build_strings(primary_cfg, strings_dir)
 
         flat_dir = work / "flat"
         flat_dir.mkdir(parents=True, exist_ok=True)
         res_jobs: list[tuple[Path, Path]] = []
         compiled_zips: list[Path] = []
         lib_packages: set[str] = set()
-        for idx, (_coord, aar_dir) in enumerate(ts_aars):
+        for idx, (_coord, aar_dir) in enumerate(primary_aars):
             res_d = aar_dir / "res"
             if not res_d.is_dir() or not any(res_d.iterdir()):
                 continue
@@ -752,15 +641,11 @@ def run_gate(args: argparse.Namespace) -> None:
             res_jobs.append((res_d, out_z))
             compiled_zips.append(out_z)
 
-        app_res_dirs: list[Path] = []
-        if invar_res.is_dir():
-            app_res_dirs.append(invar_res)
-        for r in cfg.get("res") or []:
-            app_res_dirs.append((android_dir / r).resolve())
-        for r in variant.get("res") or []:
-            app_res_dirs.append((android_dir / r).resolve())
+        app_res_dirs = [
+            (primary_dir / r).resolve()
+            for r in (*(primary_cfg.get("res") or ()), *(variant.get("res") or ()))
+        ]
         app_res_dirs.append(strings_dir)
-
         for idx, rd in enumerate(app_res_dirs):
             if rd.is_dir() and any(rd.iterdir()):
                 out_z = flat_dir / f"app-{idx}.zip"
@@ -784,15 +669,15 @@ def run_gate(args: argparse.Namespace) -> None:
             "--java",
             str(gen_dir),
             "--min-sdk-version",
-            str(cfg["minSdk"]),
+            str(primary_cfg["minSdk"]),
             "--target-sdk-version",
-            str(cfg["targetSdk"]),
+            str(primary_cfg["targetSdk"]),
             "--version-code",
             "1",
             "--version-name",
             "0.1.1",
             "--custom-package",
-            "dev.invar",
+            str(primary_cfg["namespace"]),
             "--auto-add-overlay",
             "--no-version-vectors",
         ]
@@ -808,10 +693,13 @@ def run_gate(args: argparse.Namespace) -> None:
         total_srcs = 0
         for mode in modes:
             t_m0 = time.monotonic()
-            for src in app_java_files:
-                stage_app_java_file(src, mbui_dest / src.name, invar_java_pkg, core_mode=mode)
-            jars, _aars = collect_classpath_jars(resolved_deps, drop_facebook=(mode == "pion"))
-            all_srcs = sorted(base_java.rglob("*.java")) + gen_java
+            stage_dir, cfg, lock_deps = staged[mode]
+            mode_resolved = [dep_map[(c, e)] for c, e, _s in lock_deps if e and e != "none"]
+            jars, _aars = collect_classpath_jars(mode_resolved)
+            java_srcs: list[Path] = []
+            for jdir in cfg.get("java") or ():
+                java_srcs.extend(sorted((stage_dir / jdir).resolve().rglob("*.java")))
+            all_srcs = java_srcs + gen_java
             total_srcs = len(all_srcs)
             srcs_argfile = work / f"srcs-{mode}.txt"
             srcs_argfile.write_text("\n".join(str(p) for p in all_srcs) + "\n", encoding="utf-8")
@@ -843,9 +731,9 @@ def run_gate(args: argparse.Namespace) -> None:
 
         elapsed = time.monotonic() - t0
         print(
-            f"OK: Android Java compile gate passed ({total_srcs} sources, {len(resolved_deps)} lock deps "
-            f"[{downloaded} downloaded], deps {t_dep:.1f}s, aapt2 {t_res:.1f}s, "
-            f"javac {', '.join(mode_times)}, total {elapsed:.1f}s)"
+            f"OK: Android Java compile gate passed (variant={args.variant}, {total_srcs} sources, "
+            f"{len(resolved_union)} lock deps [{downloaded} downloaded], stage {t_stage:.1f}s, "
+            f"deps {t_dep:.1f}s, aapt2 {t_res:.1f}s, javac {', '.join(mode_times)}, total {elapsed:.1f}s)"
         )
     finally:
         if work_ctx is not None:
@@ -865,7 +753,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--work-dir", default=None, help="Optional scratch directory (default: temp dir)")
     ap.add_argument("--sdk-dir", default=None, help="Android SDK root (default: ANDROID_HOME)")
     ap.add_argument("--core", choices=("both", "ts", "pion"), default="both")
-    ap.add_argument("--variant", default="debug")
+    ap.add_argument("--variant", default="beta")
     ap.add_argument("--offline", action="store_true", help="Fail instead of downloading missing deps")
     ap.add_argument("--prune-cache", action="store_true", help="Remove cache entries not in current apk.lock")
     ap.add_argument("--repo-url", action="append", default=[], help="Override Maven repository URL (repeatable)")

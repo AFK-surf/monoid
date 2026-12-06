@@ -28,66 +28,83 @@
 #   MBUI_SYMBOLS=<file>: libinvar_android.so's function symbols written there, as mbui's scripts/android.sh writes
 #            libmbui.so's (still.fail's release keeps them: scripts/crash-symbols.ts)
 #   PIONC, PION_RT_SRC, ANDROID_NDK_HOME: as pion/app/scripts/link-stillfail.sh takes them
+#   ANDROID_PION_STAGE_ONLY=1: stage Java, res-invar, proguard-rules.pro, AndroidManifest.xml, apk.json and apk.lock
+#            into $ANDROID_PION_OUT (default out/pion-ui/android) without NDK, native linking, or platform/apk
+#            (used by scripts/check-android-java.py so the PR compile gate shares this exact staging logic).
 set -e
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
+if [ -n "${ANDROID_PION_APP_DIR:-}" ]; then
+  A="$(cd "$ANDROID_PION_APP_DIR" && pwd)"
+fi
 cd "$A"
 export VARIANT=${VARIANT:-debug}
 export STILLFAIL_CORE=${STILLFAIL_CORE:-ts}
+STAGE_ONLY=${ANDROID_PION_STAGE_ONLY:-0}
 case "$STILLFAIL_CORE" in
   ts|pion) ;;
   *) echo "android-pion.sh: STILLFAIL_CORE must be ts or pion, not $STILLFAIL_CORE" >&2; exit 2 ;;
 esac
-# (the APK's packer, platform/apk, built in out/mbui-tools where none is built from its sources)
-export MBUI_TOOLS_OUT=${MBUI_TOOLS_OUT:-$A/out/mbui-tools}
-SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
-NDK=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-$SDK/ndk/28.2.13676358}}
-[ -d "$NDK" ] || NDK=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1)
-[ -d "$NDK" ] || { echo "android-pion.sh: no Android NDK (ANDROID_NDK_HOME)" >&2; exit 1; }
-export ANDROID_NDK_HOME=$NDK ANDROID_HOME=$SDK
-HOST_TAG=$([ "$(uname)" = Darwin ] && echo darwin-x86_64 || echo linux-x86_64)
-CC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/aarch64-linux-android30-clang"
-[ -z "${JAVA_HOME:-}" ] && [ -x /usr/libexec/java_home ] && export JAVA_HOME=$(/usr/libexec/java_home -v 20 2>/dev/null || /usr/libexec/java_home)
+if [ "$STAGE_ONLY" != 1 ]; then
+  # (the APK's packer, platform/apk, built in out/mbui-tools where none is built from its sources)
+  export MBUI_TOOLS_OUT=${MBUI_TOOLS_OUT:-$A/out/mbui-tools}
+  SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+  NDK=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-$SDK/ndk/28.2.13676358}}
+  [ -d "$NDK" ] || NDK=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1)
+  [ -d "$NDK" ] || { echo "android-pion.sh: no Android NDK (ANDROID_NDK_HOME)" >&2; exit 1; }
+  export ANDROID_NDK_HOME=$NDK ANDROID_HOME=$SDK
+  HOST_TAG=$([ "$(uname)" = Darwin ] && echo darwin-x86_64 || echo linux-x86_64)
+  CC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/aarch64-linux-android30-clang"
+  [ -z "${JAVA_HOME:-}" ] && [ -x /usr/libexec/java_home ] && export JAVA_HOME=$(/usr/libexec/java_home -v 20 2>/dev/null || /usr/libexec/java_home)
+fi
 size() { wc -c < "$1" | tr -d ' '; }
 now() { node -p "Date.now() / 1000"; }
 secs() { node -p "($2 - $1).toFixed(1)"; }
 
-OUT=$A/out/pion-ui/android
+OUT=${ANDROID_PION_OUT:-$A/out/pion-ui/android}
 apk=$OUT/apk
 jni=$apk/jniLibs/arm64-v8a
 APK_FILE=$OUT/app-$VARIANT.apk
 T0=$(now)
 rm -rf "${apk:?}" "$OUT/java" "$OUT/res-invar"
-mkdir -p "$jni" "$apk/assets"
-
-if [ "$STILLFAIL_CORE" = ts ]; then
-  # the core's parts (the engine, the shell, Hermes, fbjni) and its bytecode, as mbui's APK has them, beside the rest
-  # shellcheck source=android-core.sh
-  . "$D/android-core.sh"
-  app_libs > "$OUT/app-libs.log" 2>&1 &
-  LIBS=$!
-  app_assets > "$OUT/app-assets.log" 2>&1 &
-  HBC=$!
-else
-  # pure-Pion client core (STILLFAIL_CORE=pion): Rust shell alone, zero Hermes / fbjni / JSI / core.hbc
-  SHELL_DIR="${STILLFAIL_SHELL_DIR:-$(cd "$SF_SRC" && node scripts/native.ts path shell android-arm64)}"
-  [ -f "$SHELL_DIR/libstillfail_shell.so" ] || { echo "android-pion.sh: no $SHELL_DIR/libstillfail_shell.so" >&2; exit 1; }
-  cp "$SHELL_DIR/libstillfail_shell.so" "$jni/libstillfail_shell.so"
-  chmod u+w "$jni/libstillfail_shell.so"
+mkdir -p "$OUT"
+if [ "$STAGE_ONLY" != 1 ]; then
+  mkdir -p "$jni" "$apk/assets"
+  if [ "$STILLFAIL_CORE" = ts ]; then
+    # the core's parts (the engine, the shell, Hermes, fbjni) and its bytecode, as mbui's APK has them, beside the rest
+    # shellcheck source=android-core.sh
+    . "$D/android-core.sh"
+    app_libs > "$OUT/app-libs.log" 2>&1 &
+    LIBS=$!
+    app_assets > "$OUT/app-assets.log" 2>&1 &
+    HBC=$!
+  else
+    # pure-Pion client core (STILLFAIL_CORE=pion): Rust shell alone, zero Hermes / fbjni / JSI / core.hbc
+    SHELL_DIR="${STILLFAIL_SHELL_DIR:-$(cd "$SF_SRC" && node scripts/native.ts path shell android-arm64)}"
+    [ -f "$SHELL_DIR/libstillfail_shell.so" ] || { echo "android-pion.sh: no $SHELL_DIR/libstillfail_shell.so" >&2; exit 1; }
+    cp "$SHELL_DIR/libstillfail_shell.so" "$jni/libstillfail_shell.so"
+    chmod u+w "$jni/libstillfail_shell.so"
+  fi
 fi
 
-# invar's checkout at pion/app's pin (its host package's, as pionc fetch resolves it)
-PIONC_BIN="${PIONC:-$(command -v pionc || echo "$HOME/.pion/bin/pionc")}"
-HOST_DIR=$(cd "$SF_SRC" && "$PIONC_BIN" fetch pion/app | node -e '
+# invar's checkout at pion/app's pin (its host package's, as pionc fetch resolves it; ANDROID_PION_INVAR overrides)
+if [ -n "${ANDROID_PION_INVAR:-}" ]; then
+  INVAR=$(cd "$ANDROID_PION_INVAR" && pwd)
+else
+  PIONC_BIN="${PIONC:-$(command -v pionc || echo "$HOME/.pion/bin/pionc")}"
+  HOST_DIR=$(cd "$SF_SRC" && "$PIONC_BIN" fetch pion/app | node -e '
 let s = ""; process.stdin.on("data", d => (s += d)).on("end", () =>
   console.log(JSON.parse(s).packages.find(p => p.name === "host").dir))')
-INVAR=$(cd "$HOST_DIR/../.." && pwd)
+  INVAR=$(cd "$HOST_DIR/../.." && pwd)
+fi
 [ -d "$INVAR/android/app/src/main/java/dev/invar" ] || { echo "android-pion.sh: no invar Java at $INVAR/android" >&2; exit 1; }
 
 # the Java: invar's, and still.fail's in its own package over invar's public API
 mkdir -p "$OUT/java/dev/mbui"
 cp -R "$INVAR/android/app/src/main/java/." "$OUT/java/"
-cp -R "$INVAR/android/jzlib/src/." "$OUT/java/"
+if [ -d "$INVAR/android/jzlib/src" ]; then
+  cp -R "$INVAR/android/jzlib/src/." "$OUT/java/"
+fi
 for f in android/app/src/main/java/dev/mbui/*.java; do
   n=$(basename "$f")
   # (a class of the app's named as one of invar's would hide it from the app's other files: their import is on demand)
@@ -123,6 +140,7 @@ sed 's/dev\.invar/dev.mbui/g' "$INVAR/android/app/src/main/java/dev/invar/Delta.
 cp "$DELTA" "$OUT/java/dev/mbui/Delta.java"
 cp -R "$INVAR/android/app/src/main/res" "$OUT/res-invar"
 
+if [ "$STAGE_ONLY" != 1 ]; then
 if [ "$STILLFAIL_CORE" = ts ]; then
   # android_core.c (still.fail's dev.mbui.CoreHost), linked into the JNI library with the UI (the engine's .so files
   # there first)
@@ -192,6 +210,7 @@ if [ -n "${MBUI_SYMBOLS:-}" ]; then
     rm -f "$MBUI_SYMBOLS.part"
     echo "android-pion.sh: warning: no symbols written to $MBUI_SYMBOLS" >&2
   fi
+fi
 fi
 
 # apk.json for this APK: android/apk.json's, its paths from here, with the sources and libraries above
@@ -263,6 +282,9 @@ if (coreMode === "pion") {
 for (const v of Object.values(cfg.variants || {})) if (v.res) v.res = v.res.map(rel);
 fs.writeFileSync(path.join(out, "apk.json"), JSON.stringify(cfg, null, 2) + "\n");
 NODE
+if [ "$STAGE_ONLY" = 1 ]; then
+  exit 0
+fi
 if [ "$STILLFAIL_CORE" = ts ]; then
   wait $HBC || { cat "$OUT/app-assets.log"; exit 1; }
   cat "$OUT/app-assets.log"
