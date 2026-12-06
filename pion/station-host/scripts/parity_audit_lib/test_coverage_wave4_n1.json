@@ -668,7 +668,7 @@
     },
     {
       "ts_file": "station/test/forewarn.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
@@ -689,15 +689,25 @@
         {
           "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
           "test": "parity(forewarn): forewarn_look_at samples data directory disk, WAL, RSS, and open FDs"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_wired_parity_test.pion",
+          "test": "parity(forewarn): production forewarn_patrol_tick emits relay conflict once per episode with structured fields"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+          "test": "start_forewarn_patrol periodically emits relay conflict warnings and sweeps dead orphan runners"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/relay_load_conflict_test.pion",
+          "test": "parity(forewarn): Plane::relay_sample_done updates has_relay_conflict from relayStatus[].conflict"
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_upkeep/src/forewarn.pion + actor.pion: ported forewarn_look_at and forewarn_format_warning (preserving warn.fields), wired Patrol.relay_conflict into forewarn_look_at and patrol() output."
+        "host_mesh/src/relay_load.pion + host_main/src/{actors,main}.pion + host_upkeep/src/actor.pion: read Iroh relayStatus[].conflict in Plane::relay_sample_done into PlaneInbox::has_relay_conflict(), wired it into upkeep.start_forewarn_patrol(..., stop=Some(token)) without shutdown deadlock."
       ],
-      "missing_assertions": [
-        "Production Upkeep patrol enablement in host_main/src/actors.pion:30 (currently passes patrol: None; host_upkeep::patrol itself wires Patrol.relay_conflict and forewarn_format_warning)"
-      ],
-      "notes": "All 5 forewarn logic/warning blocks ported and wired into host_upkeep::patrol(); host_main/src/actors.pion:30 still passes patrol: None."
+      "missing_assertions": [],
+      "notes": "All forewarn.test.ts assertions verified against host_upkeep::Forewarn + forewarn_look_at + forewarn_patrol_tick and wired into production host_main/src/actors.pion via UpkeepHandle::start_forewarn_patrol."
     },
     {
       "ts_file": "station/test/front-alpns.test.ts",

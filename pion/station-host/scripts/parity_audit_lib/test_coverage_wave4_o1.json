@@ -214,15 +214,19 @@
         {
           "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
           "test": "parity(log-export): signed HTTP transport via station_log_emit -> LogExportHandle retries 503, drops 400, blocks disabled leaks, and flushes"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/log_export_settings_parity_test.pion",
+          "test": "parity(log-export): PUT /diagnostics/settings toggles logs, preserves telemetry.errors, checks diagnostics_view, and emits PublishOverview twice"
         }
       ],
       "bugs_fixed": [
         "Implemented OTLP JSON/HTTP log export (host_upkeep/src/log_export.pion, host_upkeep/src/log_export_worker.pion) with secret/email/slug/home/quote/WRITTEN/workspace-id scrubbing, traceId propagation, INFO-before-WARN/ERROR bounded queue eviction, drop counter record, enqueue-time telemetry.logs privacy gate, 4xx drop vs 5xx/network retry with backoff on dedicated worker thread with CancelToken 5s shutdown budget, closed-stream-safe stderr writer (upkeep_write_stderr), and production wiring in host_main/src/{main,rig,actors}.pion"
       ],
       "missing_assertions": [
-        "station/test/log-export.test.ts:45,57,60 (diagnosticsView response check and changed() callback count on PUT /diagnostics/settings)"
+        "log-export.test.ts:40-62: End-to-end HTTP PUT /diagnostics/settings through Remoting::settings_route and full log export stream"
       ],
-      "notes": "OTLP log export, redaction, workspace ID-only export, batching/retry/drop counters, INFO-before-WARN/ERROR eviction, traceId propagation, enqueue-time disabled no-leak privacy check, 5s CancelToken shutdown budget (verified in host_upkeep/tests/contract log-export-shutdown), and writeStderr EIO/EPIPE/ENOSPC handling are ported 1:1; only diagnosticsView response check and changed() callback count in PUT /diagnostics/settings remain partial."
+      "notes": "diagnostics_settings_with, diagnostics_view, role/body validation, and PublishOverview count verified in unit tests; full HTTP route & log export stream remain partial."
     },
     {
       "ts_file": "station/test/log-rotate.test.ts",

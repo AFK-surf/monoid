@@ -279,19 +279,39 @@ fn context_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_htt
   reply(200,base_codec::json_stringify(context_view(config_now(w,owner.data))))
 }
 
-// Whether the station's log goes to the cloud (diagnostics.ts): `telemetry.logs`, on unless false.
-fn diagnostics_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::Reply {
-  if !ask.viewer.manages() { return said(403,ask_words(w,owner.data,ask).tr("station.context.managersOnly",[])) }
+fn diagnostics_view(cfg : base_codec::Json) -> base_codec::Json {
+  let logs = !(prop(prop(cfg,"telemetry"),"logs") is Bool(false))
+  base_codec::json_obj([("logs",base_codec::json_bool(logs))])
+}
+
+fn diagnostics_settings_with(
+  owner : TurnOwner,
+  ask : SettingsAsk,
+  managers_only : () -> String,
+  save : ((Array[(String,base_codec::Json)]) -> Unit) -> Result[Unit,String],
+  read_cfg : () -> base_codec::Json,
+) -> host_http::Reply {
+  if !ask.viewer.manages() { return said(403,managers_only()) }
   let body = match body_of(ask,true) { Some(b) => b; None => return said(400,"invalid JSON") }
   let on = match base_codec::json_get(body,"logs") { Some(Bool(b)) if is_obj(body) => b; _ => return said(400,"logs is true or false") }
-  match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
+  match save(fn(fields : Array[(String,base_codec::Json)]) -> Unit {
     let t = fields_of(base_codec::json_obj_get(fields,"telemetry"))
     if on { fields_drop(t,"logs") } else { base_codec::json_obj_set(t,"logs",base_codec::json_bool(false)) }
     if t.length() > 0 { base_codec::json_obj_set(fields,"telemetry",base_codec::json_obj(t)) } else { fields_drop(fields,"telemetry") }
   }) { Err(e) => return said(400,e); Ok(_) => () }
   overview_changed(owner)
-  let logs = !(prop(prop(config_now(w,owner.data),"telemetry"),"logs") is Bool(false))
-  reply(200,base_codec::json_stringify(base_codec::json_obj([("logs",base_codec::json_bool(logs))])))
+  reply(200,base_codec::json_stringify(diagnostics_view(read_cfg())))
+}
+
+// Whether the station's log goes to the cloud (diagnostics.ts): `telemetry.logs`, on unless false.
+fn diagnostics_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::Reply {
+  diagnostics_settings_with(
+    owner,
+    ask,
+    fn() -> String { ask_words(w,owner.data,ask).tr("station.context.managersOnly",[]) },
+    fn(edit : (Array[(String,base_codec::Json)]) -> Unit) -> Result[Unit,String] { save_config(w,owner,edit) },
+    fn() -> base_codec::Json { config_now(w,owner.data) },
+  )
 }
 
 // Whether the station's search finds the machine's person's own things too (search.ts `search.personal`).

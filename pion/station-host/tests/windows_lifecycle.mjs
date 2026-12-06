@@ -29,7 +29,7 @@ async function start(n, ports) {
   server.listen(name);
   await once(server, "listening");
   const connected = once(server, "connection");
-  const child = spawn(binary, ["run", "--app", data, "--data", data, "--launcher-pipe", name, "--launcher-ports", ports.join(",")], {
+  const child = spawn(binary, ["run", "--app", data, "--data", data, "--launcher-pipe", name, "--launcher-ports", ports.join(","), "--launcher-carries"], {
     env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_SCREEN_SVC: join(data, "missing-screen-service.exe") },
     stdio: ["ignore", "ignore", "inherit"],
   });
