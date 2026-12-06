@@ -432,13 +432,24 @@
       {
         "file": "pion/station-host/host_sessions/src/members_test.pion",
         "test": "a member reaches the chats of their own workspace alone, never another's on the same station"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-sessions-jobs.test.ts",
+        "test": "blackbox HTTP: sessions create validation, clientKey idempotency, archive/unarchive session & thread, DELETE session, viewer 403"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-sessions-jobs.test.ts",
+        "test": "blackbox HTTP: session actions (/stop, /evict, /warm, /compact, /clear, /settings, /cancel-retry, /transcript), /jobs, and POST /batch"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "46 HTTP route integration tests for /sessions/*, /threads/*, /jobs/*, /usage/*, and /overview on live HTTP server"
+    "bugs_fixed": [
+      "host_sessions/src/admin.pion: reject missing/unknown runtime on POST /sessions with 400 and implement deterministic clientKey idempotency matching lifecycle.ts",
+      "host_sessions/src/configure.pion: include ok and profile fields in POST /sessions/:key/settings JSON response"
     ],
-    "notes": "Member visibility/authorization primitives are unit-tested; full HTTP route integration requires black-box E2E harness."
+    "missing_assertions": [
+      "Remaining hub-routes.test.ts cases: live agent turn retry/warm/regenerate-title, quoted pending-card checks, live job stop/clear with running child process, usage/summary/sidebar delta & catch-up pagination, and session file peek/open"
+    ],
+    "notes": "Core /sessions, /threads, /jobs, and /batch HTTP routes (validation, clientKey idempotency, archive/unarchive, delete, settings, cancel-retry, transcript, viewer 403, workspace isolation) verified black-box against stillfail-station-pion; remaining live-turn/card/usage/peek cases remain partial."
   },
   {
     "ts_file": "station/test/hub-serverless-sleep.test.ts",

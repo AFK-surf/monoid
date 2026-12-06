@@ -246,9 +246,23 @@ fn build_overview_fields(
     }),
     ("updates", base_codec::json_arr(updates_arr)),
     ("processes", base_codec::json_arr([])),
-    // (the Slack people of the viewer this host knows: none yet; the apps they made waiting for a connect and the Slack
+    // (the Slack people of the viewer this host knows, identities table; the apps they made waiting for a connect and the Slack
     // workspaces they make apps in, slack/index.ts `slackOverview`; their Feishu scans, feishu/module.ts)
-    ("slackUsers", base_codec::json_arr([])),
+    ("slackUsers", {
+      let su : Array[base_codec::Json] = []
+      if by != "" {
+        match db.all("SELECT slack_user FROM identities WHERE viewer = ?1 ORDER BY at", [base_codec::json_str(by)]) {
+          Ok(rows) => {
+            for r in rows {
+              let u = text_column(r, "slack_user")
+              if u != "" { su.push(base_codec::json_str(u)) }
+            }
+          }
+          Err(_) => ()
+        }
+      }
+      base_codec::json_arr(su)
+    }),
     ("slackTeams", slack_teams),
     ("slackApps", slack_apps),
     ("feishuRegistrations", registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
