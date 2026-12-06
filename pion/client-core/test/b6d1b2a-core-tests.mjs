@@ -1134,7 +1134,10 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       unread: false, mine: false, lastActiveAt: now - i * 1000,
       ...(archived ? { archived: true, archivedAt: now - i * 1000 } : {}),
     });
-    const isOpenedSql = (q) => q.includes("WITH RECURSIVE opened_path(") || (q.includes("FROM json_each") && q.includes("CASE WHEN c.archived = 0"));
+    const isMovedSql = (q) => q.includes("WITH RECURSIVE opened_path(");
+    const isNamedManySql = (q) => q.includes("AS req_id, c.ord, c.title, c.thread, c.archived_mark FROM json_each(?1)");
+    const isRecordsManySql = (q) => q.includes("SELECT c.station, c.archived, c.id, c.json FROM json_each(?1)");
+    const isOpenedSql = (q) => isMovedSql(q) || isNamedManySql(q) || isRecordsManySql(q);
     try {
       await pion.open(sql);
       sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
@@ -1165,8 +1168,8 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.equal(current.opened.find(x => x.session === "sub-0").title, "Active 0");
       assert.equal(current.opened.find(x => x.session === "sub-0").stationName, "Studio");
       assert.equal(current.opened.find(x => x.session === "sub-5").title, "Archived 5");
-      assert.ok(initReads.some(q => q.includes("WITH RECURSIVE opened_path(")), "initial open runs real SQLite moved_stations_for");
-      assert.ok(initReads.some(q => q.includes("FROM json_each") && q.includes("CASE WHEN c.archived = 0")), "initial open runs real SQLite chat_named_many");
+      assert.ok(initReads.some(isMovedSql), "initial open runs real SQLite moved_stations_for");
+      assert.ok(initReads.some(isNamedManySql), "initial open runs real SQLite chat_named_many");
 
       const streamReads = [];
       const observedStream = { ...sql, all(q, params) { streamReads.push(q); return sql.all(q, params); } };
