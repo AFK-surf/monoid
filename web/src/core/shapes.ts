@@ -961,8 +961,9 @@ export interface Profile {
 	 */
 	directQuota?: boolean;
 	/**
-	 * An Antigravity CLI subscription's: whether a local proxy cuts silent Google upstream stalls early so the CLI
-	 * retries immediately (off by default); absent on other profiles and from a station of before the setting.
+	 * An Antigravity CLI subscription's: whether a local transparent proxy cuts silent Google upstream stalls early and
+	 * the 4-minute silent-turn watchdog with auto-reopen is enabled (off by default: direct connection, 15-minute
+	 * timeout, no auto-reopen); absent on other profiles and from a station of before the setting.
 	 */
 	agyFastReset?: boolean;
 	/** Whether this profile may be used; absent on stations from before disabling profiles. */

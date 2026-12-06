@@ -2334,7 +2334,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               put(sf::t("web-pages.profiles.directQuota"), "directQuota", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
             }, note=fn() { if settings::flag(p(), "directQuota") { sf::t("web-pages.profiles.directQuotaOn") } else { sf::t("web-pages.profiles.directQuotaOff") } }, busy=busy, loc="src/sfpages/accounts.mbt:3089:15-3098:16@stillfail")
           }, loc="src/sfpages/accounts.mbt:3088:13-3099:15@stillfail")
-          // An Antigravity CLI subscription's opt-in local proxy to cut stalled upstream streams early (only those say `agyFastReset`).
+          // An Antigravity CLI subscription's opt-in fast recovery: local transparent proxy plus 4-minute stall watchdog and auto-reopen (only those say `agyFastReset`).
           g.show(at_once=true, fn() { settings::has(p(), "agyFastReset") && !profile_copy(p()) }, fn(r) {
             sf::switch_row_node(r, fn() { sf::t("web-pages.profiles.agyFastReset") }, fn() { settings::flag(p(), "agyFastReset") }, fn(next) {
               put(sf::t("web-pages.profiles.agyFastReset"), "agyFastReset", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
