@@ -17,7 +17,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "virtual sink/source lifecycle, 100ms pipe backpressure drop, and live virtual mic demand"
+        "station/test/linux-mic.test.ts:154-264 (virtual sink/source lifecycle, 100ms pipe backpressure drop, and live virtual mic demand)"
       ],
       "notes": "PulseAudio JSON/text recorder selection and exact station module cleanup are verified in host_connects/src/linux_mic_demand_test.pion; live virtual sink/source lifecycle remains."
     },
@@ -108,7 +108,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "1-minute CPU rolling average, Windows AMD+NVIDIA enumeration, unknown memory floor, and nvidia-smi spawn failure recovery"
+        "station/test/load.test.ts:10-48,145-271 (1-minute CPU rolling average, Windows AMD+NVIDIA enumeration, unknown memory floor, and nvidia-smi spawn failure recovery)"
       ],
       "notes": "NVIDIA/Apple/Intel-Mac/Linux-DRM GPU parsers are covered in host_upkeep/src/gpu_sample_test.pion; CPU rolling average and Windows/memory harness remain."
     },
@@ -135,15 +135,23 @@
         {
           "file": "pion/station-host/host_http/src/http_test.pion",
           "test": "status watch staging suppresses unchanged frames and coalesces slow-reader updates"
+        },
+        {
+          "file": "pion/station-host/host_main/src/local_status_parity_test.pion",
+          "test": "parity(local-status): station_status counts busy, warm, waiting, total each once and lists tasks with need and 50-task cap"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
+          "test": "parity(local-status): WAITING_FOR_PEOPLE and WAITING_FOR_PERSON_OF EXPLAIN QUERY PLAN, bounded vm_steps, and 400-delivered parity"
         }
       ],
       "bugs_fixed": [
         "Fixed host_http/src/server.pion + host_main/{main,rig}.pion + host_sessions/{actor,member_events}.pion to wire session/turn and cloud roster notifications to LocalStatus, support GET /v1/status?watch=1 500ms-debounced NDJSON streaming (single status() per burst, chunked c.response delivery with slow-reader coalescing, immediate EOF fd reclamation), and return application/json + no-store + trailing newline on GET /v1/status"
       ],
       "missing_assertions": [
-        "TASKS_MOST cap aggregation unit check, WaitingTracker O(1) incremental re-seed, and SQLite EXPLAIN/visit-count bounds"
+        "station/test/local-status.test.ts:285-286 (WaitingTracker O(1) incremental single-key waiting cache avoiding full WAITING_FOR_PEOPLE_SQL reload on unrelated updates)"
       ],
-      "notes": "Real Unix status.sock HTTP contract (/healthz, /v1/status, /v1/status?watch=1 multi-frame debounced push & unchanged-frame suppression, 130-disconnect fd reclamation under 128-client cap, 404/405 rejection, enrolled vs removed_at) verified on stillfail-station-pion in blackbox-http-local-status.test.ts alongside waiting_for_people SQLite semantics."
+      "notes": "StatusProcesses live warm/running snapshot (notifying status watch on change), host_main::station_status_with_state busy/warm/waiting/total/need & TASKS_MOST=50 cap, WAITING_FOR_PEOPLE/WAITING_FOR_PERSON_OF EXPLAIN QUERY PLAN & bounded vm_steps, 400-delivered parity, and live Unix status.sock blackbox HTTP E2E verified; incremental WaitingTracker single-key cache remains partial."
     },
     {
       "ts_file": "station/test/log-export.test.ts",
@@ -156,7 +164,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "log redaction (home/email/key/quoted text), workspace id-only export, batching/retry/drop counters, INFO-before-WARN eviction, and traceId propagation"
+        "station/test/log-export.test.ts:19-222 (log redaction, workspace id-only export, batching/retry/drop counters, INFO-before-WARN eviction, traceId propagation, and writeStderr EIO/EPIPE)"
       ],
       "notes": "Live PUT /diagnostics/settings manager toggle, validation, and config.json telemetry persistence verified on real stillfail-station-pion binary; OTLP batching/redaction remains."
     },
@@ -216,7 +224,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "full 36-case interactive CLI login PTY/VT100 E2E flows across Claude/Codex/Copilot/Kiro/Devin/gh/gcloud and update-gated login prompts"
+        "station/test/logins.test.ts:30-1314 (full 36-case interactive CLI login PTY/VT100 E2E flows across Claude/Codex/Copilot/Kiro/Devin/gh/gcloud and update-gated login prompts)"
       ],
       "notes": "Callback validation, workspace isolation, CRLF guards, and login.told persistence are verified in logins_parity_test.pion and vt100_logins_test.pion."
     },
@@ -231,7 +239,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "mid-turn steer injection on compaction in >LONG_CHAT thread, unsteerable next-prompt fallback, short-chat suppression, and cleared-conversation read-back prompt"
+        "station/test/long-chat.test.ts:27-106 (mid-turn steer injection on compaction in >LONG_CHAT thread, unsteerable next-prompt fallback, short-chat suppression, and cleared-conversation read-back prompt)"
       ],
       "notes": "Codex contextCompaction detection verified on parse_codex::compacted; actor-level steer/prompt injection requires fake-agent harness."
     },
@@ -262,7 +270,7 @@
     },
     {
       "ts_file": "station/test/machine-sessions.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/machine_sessions_test.pion",
@@ -275,13 +283,15 @@
         {
           "file": "pion/station-host/host_sessions/src/machine_sessions_test.pion",
           "test": "filter_machine_reply hides station session keys belonging to other workspaces"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/machine_sessions_test.pion",
+          "test": "parity(machine-sessions): machine_sessions entry forbids token/star reads, checks EXPLAIN QUERY PLAN, legacy schemas, and 2 MiB Codex rollout skip"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "EXPLAIN QUERY PLAN on SESSION_OF_RUNTIME with SQLite authorizer blocking sessions.token, legacy schema without runtime_sessions table, and 2 MiB rollout line skip"
-      ],
-      "notes": "Core machine session ownership, workspace filtering, and rollout copy are verified in machine_sessions_test.pion and tests/e2e/machine-sessions.test.ts."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: session_of_runtime ownership, EXPLAIN QUERY PLAN on sessions_by_runtime_id & runtime_sessions_by_id with zero sessions.token reads, all 3 legacy schemas (runtime/history/none), and 2 MiB Codex rollout line skip verified."
     },
     {
       "ts_file": "station/test/main-thread-waits.test.ts",
@@ -317,7 +327,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Legacy type:'sse' MCP server tool call returning 'from-sse' (existing Pion E2E currently asserts legacy SSE fails instead of succeeding)"
+        "station/test/managed-mcp.test.ts:44-900 (legacy type:'sse' MCP server tool call returning 'from-sse'; existing Pion E2E currently refuses legacy SSE)"
       ],
       "notes": "Streamable HTTP managed MCP server lifecycle is covered in Pion E2E; legacy SSE transport parity remains open."
     },
@@ -360,7 +370,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "10x thread count invariance across full Hub release/turn/state/need/refused/undecided/facts/autoArchive multi-step flows"
+        "station/test/many-threads-bounded.test.ts:93-140 (10x thread count invariance across full Hub release/turn/state/need/refused/undecided/facts/autoArchive multi-step flows)"
       ],
       "notes": "Core threads_told_of / told_addresses O(1) SQL call/row invariance across 10x threads (via Db::set_query_observer) and home-first/newest-joined ordering verified on real SQLite."
     },
@@ -454,33 +464,37 @@
     },
     {
       "ts_file": "station/test/message-page-read.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
           "test": "parity(message-page-read & message-pages-bounded): messages_before preserves boundaries, order, letters, edits, and index plan"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
+          "test": "parity(message-page-read): limited thread_entries fetches exactly 2 entries with bounded vm_steps while unlimited fetches all 1000"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite statement proxy counting exact rows fetched from entries on limited vs unlimited catch-up"
-      ],
-      "notes": "Production readops_views::thread_entries(after=0, limit=2 vs unlimited) and readops_core::messages_before covered in pages_notices_parity_test.pion."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: Db::set_query_observer confirms limited thread_entries(after=0, limit=2) fetches exactly 2 entries with bounded vm_steps while unlimited fetches all 1000."
     },
     {
       "ts_file": "station/test/message-pages-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
           "test": "parity(message-page-read & message-pages-bounded): messages_before preserves boundaries, order, letters, edits, and index plan"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
+          "test": "parity(message-pages-bounded): messages_before vm_steps stay invariant across 40 vs 400 edits and 40 vs 400 dual-index merge"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite UDF visit-count invariance across 40 vs 400 intervening edits and short (40) vs long (400) dual-index merge candidate count <= 6"
-      ],
-      "notes": "Boundaries, order, letters, edits, dropped entries_letters fallback, and EXPLAIN QUERY PLAN on production MESSAGES_BEFORE verified."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: Db::set_query_observer confirms bounded vm_steps across 40 vs 400 intervening edits and 40 vs 400 dual-index merge alongside boundaries, order, letters, dropped-index fallback, and EXPLAIN QUERY PLAN."
     },
     {
       "ts_file": "station/test/messages-page-legacy-edits.test.ts",
@@ -493,7 +507,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Readers pool handover cancellation sharing edit preparation across concurrent readers"
+        "station/test/messages-page-legacy-edits.test.ts:126-146 (Readers pool handover cancellation sharing edit preparation across concurrent readers)"
       ],
       "notes": "80/800 503 pending + edits_step/edits_maintenance convergence, short page readable with scanned=0, 64-bit edit key, numeric order, 64 vs 65 dirty keys, and dual-connection read_snapshot_err isolation verified on real SQLite."
     },
@@ -504,13 +518,17 @@
         {
           "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
           "test": "parity(messages-page-legacy-letters): 64 vs 65 unindexed letter tail boundary and Letters::step convergence"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion",
+          "test": "parity(messages-page-legacy-letters): legacy_said + missing entries_letters matrix, 64-bit key preservation, and dual-connection snapshot"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "legacy_said + missing entries_letters matrix, 64-bit key preservation, multi-connection snapshot proxy, and Readers handover cancellation"
+        "station/test/messages-page-legacy-letters.test.ts:114-179 (dual-connection snapshot proxy and Readers pool handover cancellation)"
       ],
-      "notes": "64 vs 65 unindexed letter tail boundary and builders_stateful::Letters::step convergence verified on real SQLite."
+      "notes": "Full legacy_said x missing entries_letters x 80/800 matrix, 64 vs 65 boundary, 64-bit key preservation (9007199254740993), and Letters::step convergence verified on real SQLite; Readers handover cancellation remains partial."
     },
     {
       "ts_file": "station/test/messages-page-legacy-said.test.ts",
@@ -523,7 +541,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "dual-connection changed-key snapshot proxy and Readers pool handover cancellation"
+        "station/test/messages-page-legacy-said.test.ts:108-153 (dual-connection changed-key snapshot proxy and Readers pool handover cancellation)"
       ],
       "notes": "80/800 65-row bounded tail probe (via Db::set_query_observer), 64 vs 65 changed keys, recent page readable + limit=0, 64-bit entry key, and dual legacy_edits+legacy_said boundary verified on real SQLite."
     },
@@ -538,7 +556,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "dual-connection unprepared-probe snapshot proxy and Readers pool handover cancellation"
+        "station/test/messages-page-unprepared-said.test.ts:127-168 (dual-connection unprepared-probe snapshot proxy and Readers pool handover cancellation)"
       ],
       "notes": "EXPLAIN QUERY PLAN PK seek on legacy_said_dirty, 80/800 65-row bounded tail probe, 64 vs 65 boundary, short/recent readable, 64-bit key, dual legacy_edits+unprepared said, and initial-scan write reconciliation verified on real SQLite."
     },
@@ -645,7 +663,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Hub newSession/configure profile subset persistence, connect.bind.profiles session creation, non-leaking spend/goesOnWith enforcement, and cross-runtime model fallback"
+        "station/test/multi-account.test.ts:12-221 (Hub newSession/configure profile subset persistence, connect.bind.profiles session creation, non-leaking spend/goesOnWith enforcement, and cross-runtime model fallback)"
       ],
       "notes": "pick_profile subset input selection (cap-aware rotation, spent failover, single-profile pin, full-pool healthy selection) and AccountCooldowns verified on station_drivers::pick_profile."
     }

@@ -149,6 +149,8 @@ pub fn VaultActor::settle_locked_save(
                       sign_key: sign_key,
                       vault: vault_id,
                       item: iid,
+                      cross_ws: "",
+                      cross_owner: "",
                       scope_name: field(g, "scope"),
                       session: checked.session,
                       mode: field(g, "mode"),

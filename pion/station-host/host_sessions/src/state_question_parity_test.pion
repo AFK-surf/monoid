@@ -262,49 +262,92 @@ test "parity(card-posts-builder): multi-thread card_posts_step and single-snapsh
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL uses covering index across 5000 rows and isolates viewer marks" {
-  let store = match station_store::Store::open(":memory:") {
-    Ok(s) => s
-    Err(e) => panic("open store: " + e.message)
-  }
-  let db = store.db
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<5001 {
-      let _ = t.run(
-        "INSERT INTO kept_chats(viewer, thread) VALUES (?1, ?2)",
-        [base_codec::json_str("other"), sql_db::int64_to_json(n.to_int64())],
-      )?
+test "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_chats with bounded vm_steps across 500 vs 5000 rows" {
+  let vm_mine : Array[Int] = []
+  let vm_absent : Array[Int] = []
+  for other_count in [500, 5000] {
+    let store = match station_store::Store::open(":memory:") {
+      Ok(s) => s
+      Err(e) => panic("open store: " + e.message)
     }
-    let _ = t.run("INSERT INTO kept_chats(viewer, thread) VALUES ('mine', 1)", [])?
-    let _ = t.run("INSERT INTO kept_chats(viewer, thread) VALUES ('mine', 3)", [])?
-    Ok(())
-  })
+    let db = store.db
+    debug_assert(read_indexes(db).is_ok(), "read_indexes")
+    let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for tid in 1..<4 {
+        let sk = "ks-" + tid.to_string()
+        let ts = "1." + tid.to_string()
+        let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES(?1,'chat','all','claude','cc','/w',?1,0,1,1)", [base_codec::json_str(sk)])?
+        let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','CHAT',?2,'T',1,?3)", [sql_db::int64_to_json(tid.to_int64()), base_codec::json_str(ts), base_codec::json_str(sk)])?
+        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [sql_db::int64_to_json(tid.to_int64()), base_codec::json_str(sk)])?
+        let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','mine@x.com','hi',100)", [sql_db::int64_to_json(tid.to_int64()), base_codec::json_str(ts)])?
+        let _ = t.run("INSERT OR REPLACE INTO thread_state(thread,last_n,said_n,person_n,letters) VALUES(?1,1,1,1,0)", [sql_db::int64_to_json(tid.to_int64())])?
+      }
+      for n in 10..<(other_count + 10) {
+        let _ = t.run(
+          "INSERT INTO kept_chats(viewer, thread) VALUES (?1, ?2)",
+          [base_codec::json_str("other@x.com"), sql_db::int64_to_json(n.to_int64())],
+        )?
+      }
+      let _ = t.run("INSERT INTO kept_chats(viewer, thread) VALUES ('mine@x.com', 1)", [])?
+      let _ = t.run("INSERT INTO kept_chats(viewer, thread) VALUES ('mine@x.com', 3)", [])?
+      Ok(())
+    })
 
-  // 1. EXPLAIN QUERY PLAN on production KEPT_CHATS_BY_VIEWER_SQL uses covering index on viewer
-  let plan_rows = match db.all("EXPLAIN QUERY PLAN " + readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("mine")]) {
-    Ok(r) => r
-    Err(e) => panic("explain: " + e.message)
-  }
-  let mut plan = ""
-  for r in plan_rows {
-    match r.get("detail") {
-      Some(Str(d)) => plan = plan + d + " | "
-      _ => ()
+    // 1. EXPLAIN QUERY PLAN on production KEPT_CHATS_BY_VIEWER_SQL uses covering index on viewer (never SCAN)
+    let plan_rows = match db.all("EXPLAIN QUERY PLAN " + readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("mine@x.com")]) {
+      Ok(r) => r
+      Err(e) => panic("explain: " + e.message)
     }
-  }
-  debug_assert(plan.contains("SEARCH kept_chats USING COVERING INDEX") && plan.contains("(viewer=?)"), "expected covering index seek, got: " + plan)
+    let mut plan = ""
+    for r in plan_rows {
+      match r.get("detail") {
+        Some(Str(d)) => plan = plan + d + " | "
+        _ => ()
+      }
+    }
+    debug_assert(plan.contains("SEARCH kept_chats USING COVERING INDEX") && plan.contains("(viewer=?)"), "expected covering index seek, got: " + plan)
+    debug_assert(!plan.contains("SCAN kept_chats"), "must not scan kept_chats: " + plan)
 
-  // 2. Production KEPT_CHATS_BY_VIEWER_SQL returns exact [1, 3] for "mine", [] for "absent"
-  let mine_rows = match db.all(readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("mine")]) {
-    Ok(r) => r
-    Err(e) => panic("mine query: " + e.message)
-  }
-  debug_assert(mine_rows.length() == 2, "mine has 2 kept chats")
-  let absent_rows = match db.all(readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("absent")]) {
-    Ok(r) => r
-    Err(e) => panic("absent query: " + e.message)
-  }
-  debug_assert(absent_rows.length() == 0, "absent has 0 kept chats")
+    // 2. Real production conv_read("chats") path observed for ALL kept_chats SQL queries
+    let mut obs_vm = 0
+    let mut obs_calls = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+      if sql.contains("kept_chats") {
+        obs_calls += 1
+        obs_vm += vm
+      }
+    }))
+    let mine_viewer = base_codec::json_obj([("email", base_codec::json_str("mine@x.com")), ("workspace", base_codec::json_null())])
+    let mine_res = conv_read(db, "chats", [("viewer", mine_viewer), ("limit", base_codec::json_int(20))], now=10000L)
+    let mine_rows = values(mine_res)
+    debug_assert(mine_rows.length() == 3, "mine sees 3 chats")
+    let mut kept_1 = false
+    let mut kept_2 = false
+    let mut kept_3 = false
+    for r in mine_rows {
+      let id = field(r, "id")
+      let is_kept = prop(r, "archiveReminderDismissed") is Bool(true)
+      if id == "ks-1" { kept_1 = is_kept }
+      if id == "ks-2" { kept_2 = is_kept }
+      if id == "ks-3" { kept_3 = is_kept }
+    }
+    debug_assert(kept_1 && !kept_2 && kept_3, "mine marks ks-1 and ks-3 kept, ks-2 unkept")
+    debug_assert(obs_calls >= 1 && obs_vm > 0 && obs_vm <= 256, "mine kept_chats vm_steps out of (0,256]: " + obs_vm.to_string())
+    vm_mine.push(obs_vm)
 
-  let _ = store.close()
+    obs_vm = 0
+    obs_calls = 0
+    let absent_viewer = base_codec::json_obj([("email", base_codec::json_str("absent@x.com")), ("workspace", base_codec::json_null())])
+    let absent_res = conv_read(db, "chats", [("viewer", absent_viewer), ("limit", base_codec::json_int(20))], now=10000L)
+    for r in values(absent_res) {
+      debug_assert(!(prop(r, "archiveReminderDismissed") is Bool(true)), "absent viewer has no kept chats")
+    }
+    debug_assert(obs_calls >= 1 && obs_vm > 0 && obs_vm <= 128, "absent kept_chats vm_steps out of (0,128]: " + obs_vm.to_string())
+    vm_absent.push(obs_vm)
+    db.set_query_observer(None)
+
+    let _ = store.close()
+  }
+  debug_assert(vm_mine.length() == 2 && vm_mine[0] == vm_mine[1], "mine vm_steps must stay invariant across 10x unrelated rows: " + vm_mine[0].to_string() + " vs " + vm_mine[1].to_string())
+  debug_assert(vm_absent.length() == 2 && vm_absent[0] == vm_absent[1], "absent vm_steps must stay invariant across 10x unrelated rows")
 }

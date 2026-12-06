@@ -120,6 +120,7 @@ test "peer-file-names parity: remote same-named transfers retain distinct copies
   claimed.clear(data)
   let kept = pfn_claimed_list(claimed)
   debug_assert(kept.length() == 2, "2 claimed")
+  debug_assert(field(kept[0], "name") == "report.txt" && field(kept[1], "name") == "report.txt", "remote display names preserved")
   let p0 = field(kept[0], "path")
   let p1 = field(kept[1], "path")
   debug_assert(p0 != p1, "distinct paths for same-named remote files")
@@ -151,10 +152,12 @@ test "peer-file-names parity: remote same-named transfers retain distinct copies
   let san_c = match peer_claim_files(data, "near", "from", "toA", "ws", dest_a, san_given) { Ok(c) => c; Err(e) => panic(e.message) }
   san_c.clear(data)
   let san = pfn_claimed_list(san_c)
+  debug_assert(field(san[0], "name") == "../a\\b\u{0}.txt" && field(san[1], "name") == ".._a_b_.txt", "sanitized remote attachments keep exact original display names")
   let sp0 = field(san[0], "path")
   let sp1 = field(san[1], "path")
-  let expected_dir = nodepath::join("/", [dest_a, "uploads"])
-  debug_assert(nodepath::dirname("/", sp0) == expected_dir && nodepath::dirname("/", sp1) == expected_dir, "both stay in uploads/")
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let expected_dir = nodepath::join(sep, [dest_a, "uploads"])
+  debug_assert(nodepath::dirname(sep, sp0) == expected_dir && nodepath::dirname(sep, sp1) == expected_dir, "both stay in uploads/")
   debug_assert(!sp0.contains("\u{0}") && !sp1.contains("\u{0}"), "no NUL in path")
   debug_assert(sp0 != sp1, "colliding sanitized names kept separate")
   debug_assert(pfn_read(sp0) == "first contents" && pfn_read(sp1) == "second contents", "colliding sanitized contents intact")

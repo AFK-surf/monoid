@@ -134,19 +134,34 @@ fn remote_queue_jobs_json(db : sql_db::Db) -> Result[base_codec::Json, station_s
 
 fn Remoting::persist(self : Remoting, j : station_jobs::JobRecord) -> Unit { (self.jobs.on_job_changed)(j) }
 
+fn get_job_store_row(
+  db : sql_db::Db,
+  mem_job : Option[station_jobs::JobRecord],
+  job_sandboxes : Map[String, base_codec::Json],
+  id : String,
+) -> base_codec::Json {
+  let rec : Option[station_jobs::JobRecord] = match mem_job {
+    Some(j) => Some(j)
+    None => match station_store::get_job(db, id) {
+      Ok(Some(sr)) => Some(stored_job(sr))
+      _ => None
+    }
+  }
+  match rec {
+    Some(j) => {
+      let sb = match load_job_sandbox(db, job_sandboxes, j.id) { Ok(v) => v; Err(_) => None }
+      job_row_with(j, sb)
+    }
+    None => base_codec::json_null()
+  }
+}
+
 fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   match op {
     "now" => reply(Ok(base_codec::json_int64(remote_now())))
     "getJob" => {
-      let id = arg_str(args,0)
-      let row = match self.jobs.get(id) {
-        Some(j) => self.job_row_for(j)
-        None => match station_store::get_job(self.db, id) {
-          Ok(Some(sr)) => self.job_row_for(stored_job(sr))
-          _ => base_codec::json_null()
-        }
-      }
-      reply(Ok(row))
+      let id = arg_str(args, 0)
+      reply(Ok(get_job_store_row(self.db, self.jobs.get(id), self.job_sandboxes, id)))
     }
     "jobsUp" => reply(Ok(self.jobs_up()))
     "jobEnded" => {
@@ -520,7 +535,7 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   let sb = sandbox_place.unwrap_or(base_codec::json_null())
   let use_colab = colab_name(self.colab_boxes(field(sb,"workspace")),field(sb,"sandbox")).is_some()
   let command = if use_colab {
-    colab_command(self.w,self.data,self.assets,sb,j.command,j.cwd,if self.door > 0 { [self.door] } else { [] },exit+".lost")
+    colab_command(self.data,self.assets,sb,j.command,j.cwd,if self.door > 0 { [self.door] } else { [] },exit+".lost")
   } else {
     resolve_job_spawn_command(self.data,self.exe,self.assets+"/sandbox-bridge.mjs",self.door,exit,j,sandbox_place)
   }

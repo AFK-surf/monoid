@@ -96,8 +96,8 @@
         "station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents"
       ],
       "missing_assertions": [
-        "station/test/cloud-state.test.ts:71-84 Cloud.reload() notifies listeners on state change",
-        "station/test/cloud-state.test.ts:116-131 corrupt cloud.json / missing dir marks MeshTransport.eligible false"
+        "station/test/cloud-state.test.ts:71-84 Node fs.watch EMFILE error handling (Node-only; Pion uses reload_state_if_changed without fs.watch)",
+        "station/test/cloud-state.test.ts:116-131 supplied station config callback keeps Cloud.transport.eligible isolated from corrupt config.json"
       ],
       "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency, workspace_emoji/icon persistence, peer refusal paths, and supplied CloudEntry config-document isolation verified; Node fs.watch EMFILE (lines 71-84) is Node-only as Pion reloads via reload_state_if_changed without fs.watch."
     },

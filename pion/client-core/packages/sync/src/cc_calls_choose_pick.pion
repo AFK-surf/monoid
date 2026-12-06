@@ -902,7 +902,10 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
     }
     "pick.set" =>
     match self.choose_set(station, field("of"), params) {
-      Ok(_) => ok(base_codec::Json::Null)
+      Ok(_) => {
+        self.wizard_pick_changed(station, field("of"))
+        ok(base_codec::Json::Null)
+      }
       Err(e) => err(e)
     }
     "pick.like" =>
@@ -953,7 +956,10 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       let of_name = field("of")
       match self.choose_save(station, of_name, params) {
         Err(e) => err(e)
-        Ok(ChooseSaved::Done(d)) => ok(d)
+        Ok(ChooseSaved::Done(d)) => {
+          self.wizard_pick_changed(station, of_name)
+          ok(d)
+        }
         Ok(ChooseSaved::Op(name, op_params, notice)) => {
           let epoch = self.account_epoch
           self.choose_perform_k(name, op_params, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {

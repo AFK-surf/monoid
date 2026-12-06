@@ -1574,6 +1574,97 @@ test("a warm process on a borrowed sign-in that runs out too soon for a turn is 
   }
 });
 
+test("a long-running passive nudge turn on a borrowed Antigravity sign-in reopens on expiry without posting an auth failure", async () => {
+  const { Hub } = await import("../src/sessions/hub.ts");
+  const { InternalChat } = await import("../src/sessions/internal.ts");
+  const { GO_ON_AFTER_AUTH } = await import("../src/agents/instructions.ts");
+  const { FakeChat, message, reply, settle } = await import("./hub-fakes.ts");
+  const hubDir = mkdtempSync(join(data, "hub-agy-passive-lent-"));
+  const dump = join(hubDir, "dump");
+  const home = join(hubDir, "homes", "ag");
+  const raw = {
+    askToName: false,
+    profiles: [{ id: "ag", runtime: "agy", home, access: { kind: "api-provider", provider: "google", key: "gemini-key" }, env: { PATH: fake, FAKE_DUMP: dump } }],
+    connects: [{ id: "cl", bind: { runtime: "agy" } }],
+  };
+  const cfg = hubConfig(raw, hubDir);
+  const store = Store.open(join(hubDir, "stillfail.db"));
+  const chat = new FakeChat("UBOT");
+  const signIn = (minutes: number) => JSON.stringify({ token: { access_token: `a${minutes}`, expiry: new Date(Date.now() + minutes * 60_000).toISOString() }, auth_method: "consumer" });
+  const lends: number[] = [];
+  const driver = new AgyDriver({
+    data: hubDir,
+    lent: {
+      borrowed: () => true,
+      write: async (p) => {
+        lends.push(55);
+        writeFileSync(agyToken(p.home), signIn(55));
+        return Date.now() + 55 * 60_000;
+      },
+    },
+  });
+  let completed = 0;
+  const open = driver.open.bind(driver);
+  driver.open = (options, events) => open(options, (event) => {
+    if (event.type === "turnEnded") completed++;
+    events(event);
+  });
+  mkdirSync(join(geminiDir(home), "antigravity-cli"), { recursive: true });
+  writeFileSync(agyToken(home), signIn(55));
+  const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "cl" ? chat : undefined), drivers: [driver], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat() });
+  hub.skillsLinker = async () => "";
+  try {
+    cfg.maxNudges = 1;
+    writeFileSync(dump + ".hold-nudge", "1");
+    const m1 = message({ text: "first ask" });
+    await hub.accept("cl", m1);
+    await until(() => store.listSessions().length === 1 && !existsSync(dump + ".hold-nudge") && [...(driver as any).live].some((s) => s.busy()));
+    const key = store.listSessions()[0]!.key;
+    await until(() => store.lastTurn(key)?.kind === "nudge");
+    const safeRpc = () => {
+      try {
+        return rpc(dump);
+      } catch {
+        return [];
+      }
+    };
+    const opens = () => safeRpc().filter((m) => m.method === "initialize").length;
+    const prompts = () => safeRpc().filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text as string);
+    assert.equal(opens(), 1);
+
+    // Passive nudge turn runs past AGY_LENT_MIN_RUN_MS and hits borrowed token expiry:
+    // must reopen with a fresh lent token and continue instead of posting an auth failure notice.
+    const live1 = [...(driver as any).live][0];
+    live1.signInOpenedAt = Date.now() - 55 * 60_000;
+    live1.signInUntil = Date.now() - 60_000;
+    writeFileSync(agyToken(home), signIn(-1));
+    cfg.maxNudges = 0;
+    await hub.accept("cl", reply(m1, "2000.2", "<@UBOT> oauth2-expired-mid-turn", { addressed: true }));
+    await until(() => opens() === 2 && !store.getSession(key)!.running && prompts().some((p) => p.includes(GO_ON_AFTER_AUTH)));
+    await settle();
+    assert.deepEqual(lends, [55]);
+    assert.equal(safeRpc().filter((m) => m.method === "session/load").length, 1);
+    assert.equal(chat.texts().some((t) => t.includes("token expired") || t.includes("认证失败") || t.includes("Sign-in failed")), false);
+
+    // Negative guard: a passive nudge turn on a freshly opened process (borrowed token not expired)
+    // still stops without auto-retrying on auth failure (FB-39).
+    cfg.maxNudges = 1;
+    writeFileSync(dump + ".hold-nudge", "1");
+    await hub.accept("cl", reply(m1, "2000.3", "<@UBOT> second ask", { addressed: true }));
+    await until(() => !existsSync(dump + ".hold-nudge") && [...(driver as any).live].some((s) => s.busy()) && store.lastTurn(key)?.kind === "nudge");
+    cfg.maxNudges = 0;
+    await hub.accept("cl", reply(m1, "2000.4", "<@UBOT> oauth2-expired-mid-turn", { addressed: true }));
+    await until(() => !store.getSession(key)!.running && chat.texts().some((t) => t.includes("token expired")));
+    await settle();
+    assert.equal(opens(), 2);
+    assert.deepEqual(lends, [55]);
+  } finally {
+    await hub.shutdown();
+    await driver.shutdown();
+    store.close();
+  }
+});
+
 test("which profiles run it, and none of the machine's Google accounts", (t) => {
   const { options } = setup();
   assert.deepEqual(accessKinds("agy"), ["subscription", "api-provider", "env"]);

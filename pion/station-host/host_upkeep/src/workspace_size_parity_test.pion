@@ -119,6 +119,12 @@ test "workspace-size parity: footprint walk stops over limit and ignores symlink
   let payload = Bytes::new(131072)
   for i in 0..<payload.length() { payload[i] = 1.to_byte() }
   debug_assert(station_sys::write_file_atomic(work + "/file", payload), "write file")
+  let has_hardlink = if station_sys::os_name() != "win32" {
+    debug_assert(hard_link(work + "/file", work + "/hard-link") == 0, "create hard-link")
+    true
+  } else {
+    false
+  }
   let outside = root + "/outside"
   let big = Bytes::new(1048576)
   for i in 0..<big.length() { big[i] = 2.to_byte() }
@@ -132,6 +138,10 @@ test "workspace-size parity: footprint walk stops over limit and ignores symlink
   let full_size = match base_codec::json_get(full, "size") { Some(Num(n, _)) => n.to_int64(); _ => panic("missing full size") }
   debug_assert(match base_codec::json_get(full, "complete") { Some(Bool(true)) => true; _ => false }, "full walk complete")
   debug_assert(full_size >= 131072L && full_size < 1048576L, "symlink not followed: " + full_size.to_string())
+  if has_hardlink {
+    // Hard link shares the same inode as work/file (128 KiB), so total must stay well below 2 * 128 KiB.
+    debug_assert(full_size < 200000L, "hard link must be counted once, got: " + full_size.to_string())
+  }
 
   let short = footprint::answer(
     FootprintAsk::{ path: work, stop_after: 1L, max_entries: 1000000, max_duration_ms: 60000 }.to_json(),
@@ -140,4 +150,29 @@ test "workspace-size parity: footprint walk stops over limit and ignores symlink
   let short_size = match base_codec::json_get(short, "size") { Some(Num(n, _)) => n.to_int64(); _ => panic("missing short size") }
   debug_assert(match base_codec::json_get(short, "complete") { Some(Bool(false)) => true; _ => false }, "short walk incomplete")
   debug_assert(short_size > 1L && short_size <= full_size, "short walk stopped early: " + short_size.to_string())
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), root.as_cstr(), -1, 30000)
+}
+
+test "workspace-size parity: 5-minute background sweep schedule warns initially and repeats after 1 hour (12 intervals)" {
+  let data = ws_size_dir("schedule")
+  let watch = WorkspaceWatch::new(data)
+  let told : Array[Int64] = []
+  let working = fn(_s : String) -> Bool { true }
+  let notify = fn(_s : String, _p : String, _sz : Int64, _lim : Int64, _c : Bool) -> Result[Unit, String] {
+    told.push(1L)
+    Ok(())
+  }
+  let check_ms = 300000L
+  let mut now = 60000L
+  debug_assert(watch.consider_reading("s1", "", "/work", 11L * WS_TEST_GIB, true, now, working, notify).is_ok(), "tick 1")
+  debug_assert(told.length() == 1, "warned on first tick")
+  for n in 2..<14 {
+    now = now + check_ms
+    debug_assert(watch.consider_reading("s1", "", "/work", 11L * WS_TEST_GIB, true, now, working, notify).is_ok(), "tick " + n.to_string())
+    if n < 13 {
+      debug_assert(told.length() == 1, "no repeat before 1 hour at tick " + n.to_string())
+    }
+  }
+  debug_assert(told.length() == 2, "repeats after 1 hour (12 * 5 min)")
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
 }

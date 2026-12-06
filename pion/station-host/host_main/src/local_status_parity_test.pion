@@ -1,0 +1,108 @@
+import "host_shim"
+import "json"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+fn ls_int(v : json::JsonValue, key : String) -> Int64 {
+  match json::obj_get(v, key) {
+    Some(json::JsonValue::JInt(n)) => n
+    _ => -1L
+  }
+}
+
+fn ls_str(v : json::JsonValue, key : String) -> String {
+  match json::obj_get(v, key) {
+    Some(json::JsonValue::JStr(s)) => s
+    _ => ""
+  }
+}
+
+fn ls_bool(v : json::JsonValue, key : String) -> Bool {
+  match json::obj_get(v, key) {
+    Some(json::JsonValue::JBool(b)) => b
+    _ => false
+  }
+}
+
+test "parity(local-status): station_status counts busy, warm, waiting, total each once and lists tasks with need and 50-task cap" {
+  let dir = station_sys::tmpdir() + "/local-status-cap-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let db_path = dir + "/stillfail.db"
+  let store = match station_store::Store::open(db_path) {
+    Ok(s) => s
+    Err(e) => panic("open store: " + e.message)
+  }
+  let now = 100000L
+  debug_assert(
+    store.db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,title,running) VALUES" +
+      "('a','chat','thread','claude','cc','/w','a',1,10,'build',1)," +
+      "('b','chat','thread','claude','cc','/w','b',1,20,'lint',1)," +
+      "('e','chat','thread','claude','cc','/w','e',1,5,'deploy?',0);" +
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES" +
+      "('t-a','a','message',1,1,'completed','need_human','old')," +
+      "('t-e','e','message',1,5,'completed','need_human','may I deploy');",
+    ).is_ok(),
+    "seed sessions and turns",
+  )
+  store.close()
+
+  let db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("open ffi db: " + e.message)
+  }
+  let state = obj([json::field("workspace", json::JsonValue::JStr("w1")), json::field("workspace_name", json::JsonValue::JStr("Lab")), json::field("station", json::JsonValue::JStr("st"))])
+  let procs : Array[(String, String)] = [("a", "running"), ("b", "running"), ("c", "warm"), ("d", "running")]
+  let raw = station_status_with_state(state, db, "0.1.9", now, procs)
+  let parsed = match json::parse(raw) {
+    Ok(v) => v
+    Err(e) => panic("parse status: " + e)
+  }
+  match json::obj_get(parsed, "agents") {
+    Some(a) => {
+      debug_assert(ls_int(a, "busy") == 3L, "busy == 3: " + raw)
+      debug_assert(ls_int(a, "warm") == 1L, "warm == 1: " + raw)
+      debug_assert(ls_int(a, "total") == 5L, "total == 5: " + raw)
+    }
+    None => panic("expected agents")
+  }
+  debug_assert(ls_int(parsed, "waiting") == 1L, "waiting == 1 (a is busy again): " + raw)
+  debug_assert(ls_bool(parsed, "enrolled"), "enrolled == true")
+  debug_assert(ls_str(parsed, "workspaceName") == "Lab", "workspaceName == Lab")
+  match json::obj_get(parsed, "tasks") {
+    Some(json::JsonValue::JArr(ts)) => {
+      debug_assert(ts.length() == 4, "4 deduped tasks, got " + ts.length().to_string())
+      debug_assert(ls_str(ts[0], "session") == "b" && ls_str(ts[0], "state") == "working", "task 0: b working")
+      debug_assert(ls_str(ts[1], "session") == "a" && ls_str(ts[1], "state") == "working", "task 1: a working")
+      debug_assert(ls_str(ts[2], "session") == "d" && ls_str(ts[2], "state") == "working", "task 2: d working")
+      debug_assert(ls_str(ts[3], "session") == "e" && ls_str(ts[3], "state") == "waiting", "task 3: e waiting")
+      debug_assert(ls_str(ts[3], "need") == "may I deploy", "task 3 need")
+    }
+    _ => panic("expected tasks array")
+  }
+
+  // TASKS_MOST = 50 cap while busy counts all 55 running sessions.
+  for i in 0..<53 {
+    let k = "cap-" + i.to_string()
+    debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running) VALUES('" + k + "','chat','thread','claude','cc','/w','" + k + "',1," + (100 + i).to_string() + ",1)").is_ok(), "insert " + k)
+  }
+  let raw_cap = station_status_with_state(state, db, "0.1.9", now, [])
+  let cap_j = match json::parse(raw_cap) { Ok(v) => v; Err(e) => panic(e) }
+  match json::obj_get(cap_j, "tasks") {
+    Some(json::JsonValue::JArr(ts)) => debug_assert(ts.length() == 50, "tasks capped at 50, got " + ts.length().to_string())
+    _ => panic("expected capped tasks array")
+  }
+  match json::obj_get(cap_j, "agents") {
+    Some(a) => debug_assert(ls_int(a, "busy") == 55L, "busy counts all 55")
+    None => panic("expected agents")
+  }
+
+  // Removed or empty workspace -> enrolled=false.
+  let removed = obj([json::field("workspace", json::JsonValue::JStr("w1")), json::field("removed_at", json::JsonValue::JInt(3L))])
+  debug_assert(station_status_with_state(removed, db, "0.1.9", now, []).contains("\"enrolled\":false"), "removed_at -> enrolled:false")
+  debug_assert(station_status_with_state(obj([]), db, "0.1.9", now, []).contains("\"enrolled\":false"), "empty -> enrolled:false")
+  let _ = db.close()
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::rmdir(dir)
+}

@@ -559,15 +559,6 @@ test("Hub load reads the account's on-demand list and formats the selected range
   assert.equal((admin(topic, () => ({ ok: { at: null } }), NOW * 1000, 480) as J).ok.empty, true);
 });
 
-test("Hub report token rotation routes a bodyless POST to the operator's cloud", () => {
-  const call = request("admin.hubRotateReportToken", { account: "operator", report_token: "ignored" });
-  assert.equal(call?.method, "POST");
-  assert.equal(call.path, "/v1/admin/hub/rotate-report-token");
-  assert.equal(call.body, null);
-  assert.deepEqual(call.target, { cloud: "operator" });
-  assert.throws(() => request("admin.hubRotateReportToken", {}), CoreError);
-});
-
 test("Client metrics reads only the operator list and projects the selected range", () => {
   const topic = { topic: "adminClientMetrics", account: "a", range: "week" };
   assert.deepEqual(sources(topic), [{ topic: "admin", account: "a", list: "client-metrics" }]);

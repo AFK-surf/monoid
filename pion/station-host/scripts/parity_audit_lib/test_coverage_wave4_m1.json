@@ -12,13 +12,12 @@
           "test": "accept loop routes ALPN, defaults unbounded, preserves handler close, and drains on shutdown"
         }
       ],
-      "bugs_fixed": [
-        "Added AcceptLoop::on_served_err (per-connection error callback forwarding before closing) and AcceptLoop::drain_all (shutdown/accept-error draining with explicit reason) in pion/station-main/packages/mesh_accept/src/accept.pion"
-      ],
+      "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/accept.test.ts:118-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
+        "station/test/accept.test.ts:118-126 AcceptLoop custom failed callback on served connection error",
+        "station/test/accept.test.ts:128-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
       ],
-      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, per-connection error callback forwarding, and shutdown/accept-error drain with explicit reason."
+      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, and normal on_served close directives."
     },
     {
       "ts_file": "station/test/actions-run.test.ts",

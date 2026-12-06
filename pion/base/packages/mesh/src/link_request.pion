@@ -11,6 +11,7 @@ pub fn Link::request_k(
   more : Array[(String, base_codec::Json)] = [],
   wrote : Option[(Int) -> Unit] = None,
   headers_at_send : Option[() -> Array[(String, String)]] = None,
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   match head_of(method_name, path, headers, more) {
     Some((_, Some(err))) => k(effect::Exit::Failed(err))
@@ -24,7 +25,7 @@ pub fn Link::request_k(
           None => first
         }
       }
-      self.begin_k(head, body, true, wrote, k)
+      self.begin_k(head, body, true, wrote, k, may_send=may_send)
     }
     None => k(effect::Exit::Failed(failed("cut")))
   }

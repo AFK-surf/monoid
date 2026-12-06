@@ -103,6 +103,7 @@ fn ClientCore::vault_put_vault_k(
   local_ok : Bool,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   query : Option[String] = None,
+  attempted : (String) -> Unit = fn(_s : String) -> Unit {},
   fence~ : () -> Option[protocol::CoreError] = fn() -> Option[protocol::CoreError] { None },
 ) -> Unit {
   let id = vj_text(next, "id")
@@ -123,7 +124,7 @@ fn ClientCore::vault_put_vault_k(
       }
     }
   }
-  let put = VaultPut::{ ws, id, next, path, targets, cap, local_ok, fence, k }
+  let put = VaultPut::{ ws, id, next, path, targets, cap, local_ok, fence, attempted, k }
   self.vault_put_step(put, 0)
 }
 
@@ -137,6 +138,7 @@ struct VaultPut {
   cap : VaultCapability
   local_ok : Bool
   fence : () -> Option[protocol::CoreError]
+  attempted : (String) -> Unit
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit
 }
 
@@ -172,7 +174,13 @@ fn ClientCore::vault_put_step(self : ClientCore, p : VaultPut, n : Int) -> Unit 
     return
   }
   let s = p.targets[n]
-  let may_extra = fn() -> Bool { (p.fence)().is_none() }
+  let may_extra = fn() -> Bool {
+    if (p.fence)().is_some() {
+      return false
+    }
+    (p.attempted)(s)
+    true
+  }
   self.vault_try_k(p.ws + "/" + s, p.path, p.next, p.targets.length() > 1, p.cap, fn(t : VaultTry) -> Unit {
     match self.vault_put_broken(p) {
       Some(e) => {

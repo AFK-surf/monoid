@@ -5,8 +5,13 @@ import "station_vault"
 import "vault"
 
 fn current_listing(db : sql_db::Db, ws : String, g : Lease) -> Result[Item, GrantError] {
-  let (item, members) = locked_item(db, ws, g.vault, g.item)?
-  if !members.contains(g.signer) { return Err(Refused(403,"vault membership changed")) }
+  let item = if g.cross_ws != "" {
+    cross_item(db, ws, g.session, g.vault, g.item, g.cross_ws, g.cross_owner)?
+  } else {
+    let (local, members) = locked_item(db, ws, g.vault, g.item)?
+    if !members.contains(g.signer) { return Err(Refused(403,"vault membership changed")) }
+    local
+  }
   if item.lasts != "" && scope_rank(item.lasts) < scope_rank(g.scope_name) {
     return Err(Refused(403, "item scope changed"))
   }
@@ -80,6 +85,11 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Bool, GrantError] {
     let key = held_key(ws, id)
     let lease = match entries.get(key) { Some(Granted(g, _, _)) => g; _ => return Ok(false) }
+    if lease.cross_ws != "" {
+      if lease.signer != viewer { return Err(Refused(403, "vault membership required")) }
+      entries.remove(key)
+      return Ok(true)
+    }
     let row = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(lease.vault)]) {
       Ok(Some(r)) => r
       Ok(None) => return Err(Refused(403, "vault membership required"))
@@ -178,7 +188,7 @@ pub fn VaultActor::deny_locked(
       let owner_only = is_save || is_browse || is_cross
       if owner_only {
         let req_owner = jscase::lower(field(r, "owner"))
-        if req_owner == "" || email_lc != req_owner {
+        if req_owner == "" || email_lc == "" || email_lc != req_owner {
           return Err(Refused(403, "only the person it is kept for decides it"))
         }
         if !signer_allowed(lock, [viewer], d, "stillfail-vault-deny/1") {

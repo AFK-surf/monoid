@@ -120,10 +120,10 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     workspace TEXT PRIMARY KEY, l4es_url TEXT NOT NULL, l4es_org_id INTEGER NOT NULL, l4es_org_name TEXT NOT NULL,
     token_prefix TEXT NOT NULL, wake_token TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL
   )`);
-  const hubColumns = new Set(db.rows("PRAGMA table_info(hub_config)").map((r) => r.name));
-  for (const column of ["report_token_hash TEXT", "report_token_prefix TEXT", "report_token_at INTEGER", "wake_token_hash TEXT", "wake_token_prefix TEXT", "wake_token_at INTEGER"]) {
-    if (!hubColumns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE hub_config ADD COLUMN ${column}`);
-  }
+  db.run(`CREATE TABLE IF NOT EXISTS hub_wake_jtis (
+    jti TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+  )`);
   runMigrations.freePlan();
   runMigrations.stationMembers();
   // A rig (a station that only runs tasks, 2026-11-10): a machine that only runs what the workspace's stations send it, its person's (the one

@@ -67,3 +67,38 @@ test "parity(adb-ask-latest-bounded): select_latest_session_thread uses latest_t
   alb_assert(saved.thread == Some(2L) && saved.chat == "C/old-0", "card posted to old-0")
   store.close()
 }
+
+test "parity(adb-ask-latest-bounded): ADB_LATEST_THREAD_ROW_SQL keeps constant non-zero SQLITE_STMTSTATUS_VM_STEP across 40 vs 400 older memberships" {
+  let vm_steps : Array[Int] = []
+  for size in [40, 400] {
+    let store = match DevicesStore::open(":memory:", "ws-1") { Ok(s) => s; Err(e) => panic(e) }
+    let ddl =
+    "CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT, channel TEXT, thread_ts TEXT, title TEXT, auto_title TEXT);" +
+    "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, left_at INTEGER, joined_at INTEGER, UNIQUE(thread, session));" +
+    "CREATE TABLE latest_thread_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL) WITHOUT ROWID;" +
+    "INSERT INTO latest_thread_meta VALUES(1, 1);" +
+    "CREATE TABLE latest_thread_scopes (session TEXT PRIMARY KEY, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
+    "CREATE TABLE latest_thread_rows (session TEXT NOT NULL, has_last INTEGER NOT NULL, last_delivery INTEGER NOT NULL, joined_at INTEGER NOT NULL, member_rowid INTEGER NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session, has_last DESC, last_delivery DESC, joined_at DESC, member_rowid DESC)) WITHOUT ROWID;"
+    alb_assert(store.db.exec(ddl).is_ok(), "ddl")
+    alb_assert(store.db.exec("BEGIN;").is_ok(), "begin")
+    let mut n = 0
+    while n < size {
+      let tid = (n + 1).to_int64()
+      alb_assert(store.db.exec("INSERT INTO threads VALUES(" + tid.to_string() + ",'slack','C','old-" + n.to_string() + "',NULL,NULL);").is_ok(), "ins thread")
+      alb_assert(store.db.exec("INSERT INTO thread_sessions VALUES(" + tid.to_string() + ",'s-b',NULL,1);").is_ok(), "ins ts")
+      alb_assert(store.db.exec("INSERT INTO latest_thread_rows VALUES('s-b', 1, " + tid.to_string() + ", 1, " + tid.to_string() + ", " + tid.to_string() + ");").is_ok(), "ins ltr")
+      n = n + 1
+    }
+    alb_assert(store.db.exec("INSERT INTO latest_thread_scopes VALUES('s-b', 1); COMMIT;").is_ok(), "commit")
+    let st = match store.db.prepare(ADB_LATEST_THREAD_ROW_SQL) { Ok(s) => s; Err(e) => panic(sql_err(e)) }
+    let _ = st.bind_text(1, "s-b")
+    alb_assert(st.step() == sqlite_ffi::SQLITE_ROW, "selected latest row")
+    alb_assert(st.column_int64(0) == size.to_int64(), "selected highest delivery thread")
+    let steps = st.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, false)
+    let _ = st.finalize()
+    alb_assert(steps > 0, "real non-zero vm_steps")
+    vm_steps.push(steps)
+    store.close()
+  }
+  alb_assert(vm_steps[0] == vm_steps[1], "constant vm_steps across 40 vs 400 memberships: " + vm_steps[0].to_string() + " vs " + vm_steps[1].to_string())
+}

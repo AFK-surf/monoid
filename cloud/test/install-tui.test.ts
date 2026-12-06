@@ -219,6 +219,17 @@ test("the routed shell installer selects channels, reads signed words, verifies 
     assert.deepEqual(asked.slice(start), ["tui/beta/latest.json"]);
     assert.deepEqual(readFileSync(installed), before);
   });
+
+  await t.test("HEAD on signed TUI feeds verifies signature and returns status/headers with empty body", async () => {
+    await bucket.put("tui/latest.json", JSON.stringify(stable.feed));
+    const headOk = await h.fetch("/releases/tui/latest.json", { method: "HEAD" });
+    assert.equal(headOk.status, 200);
+    assert.equal((await headOk.arrayBuffer()).byteLength, 0);
+    await bucket.put("tui/latest.json", JSON.stringify({ ...stable.feed, signature: Buffer.alloc(64, 9).toString("base64") }));
+    const headBad = await h.fetch("/releases/tui/latest.json", { method: "HEAD" });
+    assert.equal(headBad.status, 502);
+    assert.equal((await headBad.arrayBuffer()).byteLength, 0);
+  });
 });
 
 test("an installer request to a moved guest is forwarded with its origin and channel", async (t) => {

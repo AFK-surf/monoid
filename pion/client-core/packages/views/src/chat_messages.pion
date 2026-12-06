@@ -106,9 +106,10 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
     None => ck
   }
   let ob_at = match j_opt_int64(item, "createdAt") { Some(v) => v; None => now_ms }
+  let words = j_str(item, "text")
   let ob_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(ob_id)),
-    ("text", base_codec::json_str(j_str(item, "text"))),
+    ("text", base_codec::json_str(words)),
     ("attachments", base_codec::json_arr(outgoing_files_shown(item, sanitize_attachments(item)))),
     ("quotes", base_codec::json_arr(j_arr(item, "quotes"))),
     ("createdAt", base_codec::json_int64(ob_at)),
@@ -126,6 +127,9 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
       ]),
     ),
   ]
+  if words != "" {
+    ob_fields.push(("words", drawn_words(words_units(words), false)))
+  }
   push_opt_str(ob_fields, "error", j_opt_str(item, "error"))
   base_codec::json_obj(ob_fields)
 }
