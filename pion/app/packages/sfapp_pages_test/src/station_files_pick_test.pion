@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -61,7 +61,7 @@ fn pick_open(key? : String, platform? : Int, wide? : Bool, at? : sfpages::PickAt
 fn pick_no_stations(base : sfbase::Source) -> sfbase::Source {
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "stations" {
-      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: Option::None, version: 1 }
+      sfbase::Topic::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 }
     } else {
       base.topic(name, params).get().snapshot()
     }
@@ -201,12 +201,12 @@ test "Station 文件: a folder read the first time shows its bones, none of its 
 /// (drive.refresh): then, where it `reads`, they are read as the fixture has them, the topic said anew as the core says
 /// it (Fixture::changed's way); where not, they fail as before. Each call it is asked, by its name and parameters, in
 /// `asked`.
-fn pick_folder_failing(base : sfbase::Source, why : String, reads : Bool, asked : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
+fn pick_folder_failing(base : sfbase::Source, why : String, reads : Bool, asked : Array[(String, codec::Json)]) -> sfbase::Source {
   let read = signals::ref_new(false)
   { let __mbt_su_b_65 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     settings::fixture_followed()
     if name == "drive" && !read.v {
-      sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String(why))]))), version: 1 }
+      sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))), version: 1 }
     } else {
       base.topic(name, params).get().snapshot()
     }
@@ -222,7 +222,7 @@ fn pick_folder_failing(base : sfbase::Source, why : String, reads : Bool, asked 
 
 ///|
 /// The drive.refresh calls of `asked`, each its parameters.
-fn pick_refreshes(asked : Array[(String, mbt_compat::MbtJson)]) -> Array[mbt_compat::MbtJson] {
+fn pick_refreshes(asked : Array[(String, codec::Json)]) -> Array[codec::Json] {
   collections::arr_map(collections::arr_filter(asked, fn(a) { a.0 == "drive.refresh" }), fn(a) { a.1 })
 }
 
@@ -231,13 +231,13 @@ test "Station 文件: a folder that could not be read, 重试 pressed: the core 
   // (a sheet with touch, a dialog in the middle of a wide window)
   for s in [(2, false), (0, true)] {
     let about = "platform \{s.0}, wide \{s.1}"
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
+    let asked : Array[(String, codec::Json)] = []
     let (t, _) = pick_open(platform=s.0, wide=s.1, at=pick_docs(), src_of=fn(b) {
       pick_folder_failing(b, "无法读取：权限不足", true, asked)
     })
     { let __mbt_aa_66 = t.find("无法读取：权限不足") is Some(_) && pick_refreshes(asked).length() == 0; let __mbt_aa_67 : String = "\{about}"; if !(__mbt_aa_66) { panic("assertion failed at station_files_pick_test.mbt:233: " + __mbt_aa_67) } }
     pick_press(t, "重试")
-    let folder : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String(sffixture::fix_docs)), ("path", mbt_compat::MbtJson::String(""))]))
+    let folder : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String(sffixture::fix_docs)), ("path", codec::Json::String(""))]))
     { let __mbt_aa_68 = pick_refreshes(asked); let __mbt_aa_69 = [folder]; let __mbt_aa_70 : String = "\{about}: Willow's 文档 read again, once"; if !(__mbt_aa_68 == __mbt_aa_69) { panic("assert_eq failed at station_files_pick_test.mbt:236" + ": " + __mbt_aa_70) } }
     { let __mbt_aa_71 = t.find("整个文件夹") is Some(_) && t.find("发布清单.md") is Some(_); let __mbt_aa_72 : String = "\{about}: what is in it"; if !(__mbt_aa_71) { panic("assertion failed at station_files_pick_test.mbt:237: " + __mbt_aa_72) } }
     { let __mbt_aa_73 = t.find("无法读取：权限不足") is Option::None && t.find("重试") is Option::None; let __mbt_aa_74 : String = "\{about}: why and 重试 gone"; if !(__mbt_aa_73) { panic("assertion failed at station_files_pick_test.mbt:238: " + __mbt_aa_74) } }
@@ -246,7 +246,7 @@ test "Station 文件: a folder that could not be read, 重试 pressed: the core 
 
 ///|
 test "Station 文件: a folder that could not be read, 重试 pressed and it still cannot be: why and 重试 as they were" {
-  let asked : Array[(String, mbt_compat::MbtJson)] = []
+  let asked : Array[(String, codec::Json)] = []
   let (t, _) = pick_open(platform=0, at=pick_docs(), src_of=fn(b) {
     pick_folder_failing(b, "无法读取：权限不足", false, asked)
   })

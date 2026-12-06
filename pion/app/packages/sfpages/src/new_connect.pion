@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -81,7 +81,7 @@ pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : se
     words: collections::ordered_map_new(),
     stint: sfbase::app.nav.top_stay().1,
   }
-  let view = fn() { (core.topic)("connectFlow", ({ let __mbt_pairs_89_49 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(station)), ("form", settings::str(f.form))]; collections::ordered_map_from_array(__mbt_pairs_89_49) })).get().value }
+  let view = fn() { (core.topic)("connectFlow", ({ let __mbt_pairs_89_49 : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(f.form))]; collections::ordered_map_from_array(__mbt_pairs_89_49) })).get().value }
   // (back on any step the wizard's: told to the core, which goes back or says it is closed; the dialog's steps follow)
   let shut = fn() { sf::close_presented() }
   let close = fn() { nc_close(core, f, shut) }
@@ -93,9 +93,9 @@ pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : se
     settings::obj([("station", settings::str(station)), ("form", settings::str(f.form)), // (no `mobile`: one page draws the one flow, the web desktop's, on every screen; told it, the core's phone flow
       // asked for a step of its own (token) this page has not)
       ("input", settings::obj(if rebind_weixin == "" {
-        [("resume", if made_app == "" { mbt_compat::MbtJson::Null } else { settings::str(made_app) })]
+        [("resume", if made_app == "" { codec::Json::Null } else { settings::str(made_app) })]
       } else {
-        [("resume", if made_app == "" { mbt_compat::MbtJson::Null } else { settings::str(made_app) }), ("rebindWeixin", settings::str(rebind_weixin))]
+        [("resume", if made_app == "" { codec::Json::Null } else { settings::str(made_app) }), ("rebindWeixin", settings::str(rebind_weixin))]
     }))]),
     fn(r) {
       match r {
@@ -136,9 +136,9 @@ pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : se
 
 ///|
 /// The wizard's step as the core says it ("" before it has said it).
-fn nc_step_of(v : Option[mbt_compat::MbtJson]) -> String {
+fn nc_step_of(v : Option[codec::Json]) -> String {
   match v {
-    Some(mbt_compat::MbtJson::Object(_)) => settings::text(v, "step")
+    Some(codec::Json::Object(_)) => settings::text(v, "step")
     _ => ""
   }
 }
@@ -146,7 +146,7 @@ fn nc_step_of(v : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// The wizard's title, which of its steps it is on and what that is about, as the core says now (CoreNewConnectDialog's
 /// head), or the dialog's before it has said.
-fn nc_words(v : Option[mbt_compat::MbtJson]) -> (String, String, String) {
+fn nc_words(v : Option[codec::Json]) -> (String, String, String) {
   match v {
     Some(_) =>
     (settings::text(v, "title"), text_number(v, "number").to_string() + " / " + text_number(v, "total").to_string(), if settings::text(v, "step") == "team" && !settings::flag(v, "gettingToken") {
@@ -161,7 +161,7 @@ fn nc_words(v : Option[mbt_compat::MbtJson]) -> (String, String, String) {
 ///|
 /// The words of the dialog's step `at`: the core's as it says them now while the wizard is on that step, those it had
 /// then once it has gone on or back (the core says the wizard's step now, not the one the dialog's step was for).
-fn nc_words_at(f : NcFlow, view : () -> Option[mbt_compat::MbtJson], at : Int) -> (String, String, String) {
+fn nc_words_at(f : NcFlow, view : () -> Option[codec::Json], at : Int) -> (String, String, String) {
   let v = view()
   // (the core on this step still: gone on, the words are the next step's before the dialog has it on top)
   if f.pages.is_empty() || collections::arr_get(f.pages, at) == Some(settings::text(v, "step")) {
@@ -180,7 +180,7 @@ fn nc_words_at(f : NcFlow, view : () -> Option[mbt_compat::MbtJson], at : Int) -
 /// The dialog's steps brought to the wizard's step `step` as the core has it now: its first as it is first said (the
 /// dialog's own, `first`); gone on to another, that one slides in (its words as the core says them while it shows, back
 /// on it the wizard's); gone back to the one under the top, the top slides away.
-fn nc_follow(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[mbt_compat::MbtJson], step : String, first : signals::Signal[String], within : view::View, close : () -> Unit, back : () -> Unit) -> Unit {
+fn nc_follow(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], step : String, first : signals::Signal[String], within : view::View, close : () -> Unit, back : () -> Unit) -> Unit {
   guard step != "" && !f.gone else { return }
   let n = f.pages.length()
   // (done is no step of its own: the step it was done on shows it as the dialog closes onto what was made (each step's
@@ -226,7 +226,7 @@ fn nc_drop(core : settings::Core, f : NcFlow) -> Unit {
 
 ///|
 /// What is typed sent to the wizard's draft (`connect.flow.edit`).
-fn nc_edit(core : settings::Core, f : NcFlow, input : mbt_compat::MbtJson) -> Unit {
+fn nc_edit(core : settings::Core, f : NcFlow, input : codec::Json) -> Unit {
   (core.call)("connect.flow.edit", settings::obj([("station", settings::str(f.station)), ("form", settings::str(f.form)), ("input", input)]), fn(r) {
     match r {
       Ok(_) => ()
@@ -248,7 +248,7 @@ fn nc_go(core : settings::Core, f : NcFlow, to : String, close : () -> Unit) -> 
 
 ///|
 /// What the wizard does (`connect.flow.<action>`), not while it is doing another; `done` its answer.
-fn nc_act(core : settings::Core, f : NcFlow, action : String, done? : (mbt_compat::MbtJson) -> Unit) -> Unit {
+fn nc_act(core : settings::Core, f : NcFlow, action : String, done? : (codec::Json) -> Unit) -> Unit {
   let done = match done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   if nc_busy(core, f) {
@@ -307,8 +307,8 @@ fn nc_tokens(core : settings::Core, f : NcFlow, install : String) -> SlackTokens
 ///|
 /// What the dialog's step `step` shows (CoreNewConnectDialog's body; useFeishuStep's) as the core says the wizard now
 /// (`v`): "" while it has said nothing.
-fn nc_kind(step : String, v : Option[mbt_compat::MbtJson]) -> String {
-  guard v is Some(mbt_compat::MbtJson::Object(_)) else { return "" }
+fn nc_kind(step : String, v : Option[codec::Json]) -> String {
+  guard v is Some(codec::Json::Object(_)) else { return "" }
   let fe = settings::field(v, "feishu")
   match step {
     "platform" => "platform"
@@ -322,11 +322,11 @@ fn nc_kind(step : String, v : Option[mbt_compat::MbtJson]) -> String {
     "feishuBind" | "bind" => step
     "feishuWay" => "feishuWay"
     "feishuScan" => "scan"
-    "done" if settings::field(fe, "registration") is Some(mbt_compat::MbtJson::Object(_)) => "scan"
+    "done" if settings::field(fe, "registration") is Some(codec::Json::Object(_)) => "scan"
     "feishuApp" | "done" => "feishuApp"
     "team" => "team"
     "app" => "app"
-    "install" if settings::field(v, "made") is Some(mbt_compat::MbtJson::Object(_)) => "install"
+    "install" if settings::field(v, "made") is Some(codec::Json::Object(_)) => "install"
     "manual" => "manual"
     _ => "other"
   }
@@ -335,7 +335,7 @@ fn nc_kind(step : String, v : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// The dialog's step `step` in `p` (CoreNewConnectDialog's body; useFeishuStep's), as the core says the wizard now
 /// (`view`): one sliding away as another comes still shows what it was for.
-fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[mbt_compat::MbtJson], close : () -> Unit, step : String) -> Unit {
+fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], close : () -> Unit, step : String) -> Unit {
   let fe = fn() { settings::field(view(), "feishu") }
   let error = fn() { nc_error(core, f) }
   p.box(fn(b) {
@@ -378,7 +378,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
               let (mode, mention, _) = n
-              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]))
             })
           }, loc="src/sfpages/new_connect.mbt:418:11-426:13@stillfail")
         }
@@ -390,7 +390,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
               let (mode, mention, _) = n
-              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]))
             })
           }, loc="src/sfpages/new_connect.mbt:430:11-438:13@stillfail")
           nc_bad_node(k, error)
@@ -404,7 +404,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), settings::flag(v, "threads"))
             }, fn(n) {
               let (mode, mention, threads) = n
-              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("threads", (if threads { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False })), ("threads", (if threads { codec::Json::True } else { codec::Json::False }))]))
             })
           }, loc="src/sfpages/new_connect.mbt:444:11-457:13@stillfail")
           if kind == "bind" {
@@ -453,7 +453,7 @@ fn nc_bad_node(k : view::View, error : () -> String) -> Unit {
 ///|
 /// Where the connect goes (the platform step): Slack, Feishu (its note why not where the station is too old for it),
 /// Comma where the station offers it, each its mark on its title's line.
-fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json]) -> Unit {
   let offered = fn() { settings::strings(view(), "platforms").contains("feishu") }
   sf::choices_node(k, fn() { settings::opt_text(view(), "platform").unwrap_or("slack") }, fn() {
     let out = [
@@ -494,7 +494,7 @@ fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : ()
 ///|
 /// The model it runs (a field): the core's pick of `connect-new:<form>` in the model control, both runtimes said where
 /// its model runs on more than one; none on the station, to its profiles.
-fn nc_models_node(k : view::View, src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn nc_models_node(k : view::View, src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json]) -> Unit {
   let pick = fn() { settings::field(view(), "pick") }
   sf::field_node(k, fn() { sf::t("web-pages.profiles.models") }, hint=fn() { if settings::strings(settings::field(pick(), "valueOption"), "runtimes").length() > 1 { sf::t("web-pages.connect.bothRuntimes") } else { "" } }, fn(m) {
     m.pick(fn() { settings::items(pick(), "options").length() == 0 }, fn(p, none) {
@@ -511,7 +511,7 @@ fn nc_models_node(k : view::View, src : sfbase::Source, core : settings::Core, f
 /// The Slack workspace to make its app in (the team step): getting a configuration token, as a view of its own while
 /// there is none or another is added (why, the form, the way by hand where there is none); else the workspaces, each
 /// its icon and whose token it is, 添加配置 token and 手动创建 under them.
-fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> Option[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], close : () -> Unit) -> Unit {
   let teams = fn() { settings::items(view(), "teams") }
   let team = fn(id : String) { collections::arr_iter(teams()).find_first(fn(t) { settings::text(Some(t), "teamId") == id }) }
   k.pick(fn() { settings::flag(view(), "gettingToken") }, fn(p, getting) {
@@ -537,7 +537,7 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
       r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/new_connect.mbt:619:7-619:44@stillfail") |> ignore
       r.box(fn(b) {
         sf::style_node(b, fn() { sf::button_start_reach() }, in_row=true, loc="src/sfpages/new_connect.mbt:621:9-621:74@stillfail")
-        sf::button_node(b, fn() { sf::t("web-pages.connect.addTeamToken") }, fn() { nc_edit(core, f, settings::obj([("adding", mbt_compat::MbtJson::True)])) }, tone=.Ghost, icon="plus", loc="src/sfpages/new_connect.mbt:622:9-628:10@stillfail")
+        sf::button_node(b, fn() { sf::t("web-pages.connect.addTeamToken") }, fn() { nc_edit(core, f, settings::obj([("adding", codec::Json::True)])) }, tone=.Ghost, icon="plus", loc="src/sfpages/new_connect.mbt:622:9-628:10@stillfail")
         |> ignore
       }, loc="src/sfpages/new_connect.mbt:620:7-630:9@stillfail")
       |> ignore
@@ -550,7 +550,7 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
 ///|
 /// A Slack workspace's icon (SlackTeamIcon: its picture 28, round; Slack's mark 18 before it is known), `owner` as it
 /// is now.
-fn nc_team_icon_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn nc_team_icon_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[codec::Json]) -> Unit {
   let url = fn() { settings::opt_text(owner(), "teamIcon").unwrap_or("") }
   m.box(fn(b) {
     sf::style_node(b, fn() { nc_team_icon_box }, loc="src/sfpages/new_connect.mbt:644:5-644:49@stillfail")
@@ -568,8 +568,8 @@ fn nc_team_icon_node(m : view::View, core : settings::Core, f : NcFlow, owner : 
 ///|
 /// Whose configuration token it is there (TokenOwner: their picture 16, their name and email, the workspace's address
 /// muted, 6 apart), `owner` as it is now, in the words' box `m` of its choice.
-fn nc_token_owner_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[mbt_compat::MbtJson]) -> Unit {
-  m.show(fn() { owner() is Some(mbt_compat::MbtJson::Object(_)) }, fn(l) {
+fn nc_token_owner_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[codec::Json]) -> Unit {
+  m.show(fn() { owner() is Some(codec::Json::Object(_)) }, fn(l) {
     sf::style_node(l, fn() { nc_owner_line }, loc="src/sfpages/new_connect.mbt:661:5-661:46@stillfail")
     // (the workspace's address on a line of its own where the name and email leave it no room: the old row's flow)
     l.wraps(.Is(Some(0.0)), loc="src/sfpages/new_connect.mbt:663:5-663:27@stillfail") |> ignore
@@ -593,7 +593,7 @@ fn nc_token_owner_node(m : view::View, core : settings::Core, f : NcFlow, owner 
 ///|
 /// Its app's look and permissions (the app step: app_fields_node), what is picked and typed told to the wizard's draft,
 /// the icon made too; why the icon could not be made, and what went wrong, under them.
-fn nc_app_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> Option[mbt_compat::MbtJson], error : () -> String) -> Unit {
+fn nc_app_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], error : () -> String) -> Unit {
   let d = sa_draft(settings::field(signals::untracked(view), "settings"))
   let now = fn() { sa_settings(d, settings::field(view(), "settings")) }
   let sent = signals::ref_new(signals::untracked(now).stringify())
@@ -607,7 +607,7 @@ fn nc_app_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> O
   })
   k.reacts(at_start=false, fn() { (d.icon.get(), d.icon_error.get()) }, fn(icon) {
     let (made, wrong) = icon
-    nc_edit(core, f, settings::obj([("icon", if made == "" { mbt_compat::MbtJson::Null } else { settings::str(made) }), ("iconError", if wrong == "" { mbt_compat::MbtJson::Null } else { settings::str(wrong) })]))
+    nc_edit(core, f, settings::obj([("icon", if made == "" { codec::Json::Null } else { settings::str(made) }), ("iconError", if wrong == "" { codec::Json::Null } else { settings::str(wrong) })]))
   })
   nc_bad_node(k, fn() { settings::opt_text(view(), "iconError").unwrap_or("") })
   nc_bad_node(k, error)
@@ -617,7 +617,7 @@ fn nc_app_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> O
 /// What is left in Slack once the app is made (MadeAppSteps), `made` as the core says it now: installing it (through
 /// Slack's OAuth, which sends the bot token to the station itself; else by hand, its OAuth page to copy it from), its
 /// app-level token, the token or tokens filled in below.
-fn nc_made_steps_node(k : view::View, core : settings::Core, made : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn nc_made_steps_node(k : view::View, core : settings::Core, made : () -> Option[codec::Json]) -> Unit {
   let links = fn() { settings::field(made(), "links") }
   let oauth = fn() { settings::opt_text(made(), "install") }
   let words = fn(s : view::View, w : () -> String) { sf::words_node(s, w, fn() { sf::step_words }, loc="src/sfpages/new_connect.mbt:711:54-711:99@stillfail") |> ignore }
@@ -659,14 +659,14 @@ fn nc_made_steps_node(k : view::View, core : settings::Core, made : () -> Option
 /// A WeChat (ClawBot / iLink) connect being bound by scanning (`wx` as the core says it now): its QR code 196 (or,
 /// before it, a ring or WeChat's mark in its place), beside it (narrow: under it) where it stands, an optional PIN
 /// input when WeChat asks for extra verification, and what went wrong.
-fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : () -> Option[mbt_compat::MbtJson], error : () -> String) -> Unit {
+fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : () -> Option[codec::Json], error : () -> String) -> Unit {
   let r = fn() { settings::field(wx(), "registration") }
   let state = fn() { settings::text(r(), "state") }
   let waiting = fn() { state() == "waiting" || state() == "scanned" }
   let erred = fn() { settings::opt_text(wx(), "error") is Some(_) || error() != "" }
   let failing = fn() { settings::flag(wx(), "failed") || erred() }
   sf::figure_words_node(k, fn(g) {
-    g.pick(fn() { settings::field(wx(), "qr") is Some(mbt_compat::MbtJson::Object(_)) }, fn(p, code) {
+    g.pick(fn() { settings::field(wx(), "qr") is Some(codec::Json::Object(_)) }, fn(p, code) {
       if code {
         sf::qr_code_node(p, fn() { settings::field(wx(), "qr") }, nc_qr_size, fn() { sf::t("web-pages.connect.weixin.qr") }, loc="src/sfpages/new_connect.mbt:770:11-770:117@stillfail")
         return
@@ -719,7 +719,7 @@ fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : (
 /// A Feishu bot being made by scanning (`fe` as the core says it now): its QR code 196 (or, before it, a ring or
 /// Feishu's mark in its place), beside it (narrow: under it) where it stands (a ring while the connect is added, red
 /// where it failed), what went wrong, and while it waits how to scan it and the way to open it on this device.
-fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[codec::Json]) -> Unit {
   let r = fn() { settings::field(fe(), "registration") }
   let waiting = fn() { settings::text(r(), "state") == "waiting" }
   let failing = fn() { settings::flag(fe(), "failed") || settings::opt_text(fe(), "error") is Some(_) }
@@ -727,7 +727,7 @@ fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[mbt_com
   // (narrow, its words under the code: beside it they had a phone's leftover hundred points, three lines a sentence
   // and the button cut off)
   sf::figure_words_node(k, fn(g) {
-    g.pick(fn() { settings::field(fe(), "qr") is Some(mbt_compat::MbtJson::Object(_)) }, fn(p, code) {
+    g.pick(fn() { settings::field(fe(), "qr") is Some(codec::Json::Object(_)) }, fn(p, code) {
       if code {
         sf::qr_code_node(p, fn() { settings::field(fe(), "qr") }, nc_qr_size, fn() { sf::t("web-pages.connect.feishu.qr") }, loc="src/sfpages/new_connect.mbt:843:11-843:117@stillfail")
         return
@@ -767,7 +767,7 @@ fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[mbt_com
 /// A Feishu app of one's own (useFeishuStep's app step), `fe` as the core says it now: where to find it (its console
 /// opened), its App ID and App Secret (what verifying found wrong under the secret; each told to the wizard's draft as
 /// it is typed), whether it is Lark's; who it was verified as.
-fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : () -> Option[mbt_compat::MbtJson], error : () -> String) -> Unit {
+fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : () -> Option[codec::Json], error : () -> String) -> Unit {
   let lark = fn() { settings::flag(fe(), "lark") }
   k.box(fn(l) {
     sf::style_node(l, fn() { nc_hint_line }, loc="src/sfpages/new_connect.mbt:888:5-888:45@stillfail")
@@ -787,10 +787,10 @@ fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : ()
   k.reacts(at_start=false, fn() { f.app_id.text() }, fn(typed) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("appId", settings::str(typed))]))])) })
   sf::field_node(k, fn() { "App Secret" }, error=fn() { collections::arr_iter(settings::strings(fe(), "errors")).fold(init="", fn(a, e) { if a == "" { e } else { a + "；" + e } }) }, fn(m) { sf::input_node(m, f.app_secret, secret=true, label="App Secret") |> ignore }, loc="src/sfpages/new_connect.mbt:903:3-908:4@stillfail")
   k.reacts(at_start=false, fn() { f.app_secret.text() }, fn(typed) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("appSecret", settings::str(typed))]))])) })
-  sf::switch_row_node(k, fn() { sf::t("web-pages.connect.feishu.lark") }, lark, fn(now) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("lark", (if now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))])) }, note=fn() { sf::t("web-pages.connect.feishu.larkNote") }, in_words=true, loc="src/sfpages/new_connect.mbt:910:3-917:4@stillfail")
+  sf::switch_row_node(k, fn() { sf::t("web-pages.connect.feishu.lark") }, lark, fn(now) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("lark", (if now { codec::Json::True } else { codec::Json::False }))]))])) }, note=fn() { sf::t("web-pages.connect.feishu.larkNote") }, in_words=true, loc="src/sfpages/new_connect.mbt:910:3-917:4@stillfail")
   let verified = fn() {
     let identity = settings::field(fe(), "identity")
-    guard settings::flag(fe(), "verified") && identity is Some(mbt_compat::MbtJson::Object(_)) else { return "" }
+    guard settings::flag(fe(), "verified") && identity is Some(codec::Json::Object(_)) else { return "" }
     let tenant = settings::text(settings::field(identity, "tenant"), "name")
     if tenant != "" {
       sf::t("web-pages.connect.feishu.verified", args=[("bot", settings::text(identity, "botName")), ("tenant", tenant)])
@@ -810,7 +810,7 @@ fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : ()
 ///|
 /// The Comma path's last step (`cm` as the core says it now): where the line comes from (Comma's still.fail plugin),
 /// the line pasted (told to the wizard's draft as it is typed), why adding it failed.
-fn nc_comma_line_node(k : view::View, core : settings::Core, f : NcFlow, cm : () -> Option[mbt_compat::MbtJson], error : () -> String) -> Unit {
+fn nc_comma_line_node(k : view::View, core : settings::Core, f : NcFlow, cm : () -> Option[codec::Json], error : () -> String) -> Unit {
   let kept = settings::text(signals::untracked(cm), "line")
   if f.comma_line.text() == "" && kept != "" {
     f.comma_line.set(kept)
@@ -827,7 +827,7 @@ fn nc_comma_line_node(k : view::View, core : settings::Core, f : NcFlow, cm : ()
 ///|
 /// The group path's last step (`g` as the core says it now): the server it joins (its endpoint id, its relays one a line,
 /// the code it joins by, the name it joins as), each field's fault under it as the core finds it, why adding it failed.
-fn nc_group_form_node(k : view::View, core : settings::Core, f : NcFlow, g : () -> Option[mbt_compat::MbtJson], error : () -> String) -> Unit {
+fn nc_group_form_node(k : view::View, core : settings::Core, f : NcFlow, g : () -> Option[codec::Json], error : () -> String) -> Unit {
   // (the fields echo what is typed; the core has it a moment later: what it kept is put in them once, as they open)
   if !f.group_filled {
     f.group_filled = true
@@ -863,7 +863,7 @@ fn nc_group_form_node(k : view::View, core : settings::Core, f : NcFlow, g : () 
 /// The dialog's buttons for its step `step` in its foot `p` (CoreNewConnectDialog's footer; useFeishuStep's), as the
 /// core says the wizard now (`view`): 取消 where the wizard's back closes it (back a step is the step's head's, the
 /// dialog's steps following the wizard's), and the way on, each as the core says the step stands.
-fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> Option[mbt_compat::MbtJson], close : () -> Unit, step : String) -> Unit {
+fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], close : () -> Unit, step : String) -> Unit {
   let busy = fn() { nc_busy(core, f) }
   let fe = fn() { settings::field(view(), "feishu") }
   p.pick(fn() { nc_kind(step, view()) }, fn(row, kind) {
@@ -1016,14 +1016,14 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
         // (adding another token where there are workspaces already: back to them, not closed)
         let adding = fn() { settings::flag(view(), "adding") && settings::items(view(), "teams").length() > 0 }
         sf::foot_place_node(row, adding, fn(b) {
-          sf::button_node(b, words("common.back"), fn() { nc_edit(core, f, settings::obj([("adding", mbt_compat::MbtJson::False)])) }, tone=.Ghost, loc="src/sfpages/new_connect.mbt:1164:11-1164:131@stillfail") |> ignore
+          sf::button_node(b, words("common.back"), fn() { nc_edit(core, f, settings::obj([("adding", codec::Json::False)])) }, tone=.Ghost, loc="src/sfpages/new_connect.mbt:1164:11-1164:131@stillfail") |> ignore
         }, loc="src/sfpages/new_connect.mbt:1163:9-1165:11@stillfail")
         sf::foot_place_node(row, fn() { !adding() && settings::text(view(), "back") == "close" }, fn(s) {
           sf::button_node(s, words("common.cancel"), close, tone=.Ghost, loc="src/sfpages/new_connect.mbt:1167:11-1167:72@stillfail") |> ignore
         }, loc="src/sfpages/new_connect.mbt:1166:9-1168:11@stillfail")
         sf::foot_place_node(row, fn() { !settings::flag(view(), "gettingToken") }, fn(s) {
           sf::button_node(s, words("web-pages.connect.next"), fn() { nc_go(core, f, "app", close) }, tone=.Primary, disabled=fn() {
-            !(settings::field(view(), "chosen") is Some(mbt_compat::MbtJson::Object(_)))
+            !(settings::field(view(), "chosen") is Some(codec::Json::Object(_)))
           }, loc="src/sfpages/new_connect.mbt:1170:11-1172:13@stillfail")
           |> ignore
         }, loc="src/sfpages/new_connect.mbt:1169:9-1174:11@stillfail")
@@ -1047,7 +1047,7 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
 
 ///|
 /// Watching for a Feishu or WeChat connect added on its own (made by scanning): its page, once.
-fn nc_watch_added(core : settings::Core, f : NcFlow, v : Option[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn nc_watch_added(core : settings::Core, f : NcFlow, v : Option[codec::Json], close : () -> Unit) -> Unit {
   if settings::text(v, "step") == "done" {
     let platform = settings::text(v, "platform")
     if platform == "feishu" {

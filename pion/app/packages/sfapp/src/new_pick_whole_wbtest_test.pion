@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "sfpages"
@@ -54,11 +54,11 @@ fn late_pick_tester(sent : Array[String], w : Double, h : Double, platform : Int
 /// The ids the client asked the core for a model control's panel (`pick`) by, in `sent`.
 fn pick_asks(sent : Array[String]) -> Array[Int] {
   collections::arr_filter_map(sent, fn(m) {
-    let j = match mbt_compat::mbt_json_parse(utf16::slice(m, 4, utf16::len(m))) { Ok(__mbt_ok_117) => __mbt_ok_117, Err(_) => return Option::None }
+    let j = match codec::parse_json(utf16::slice(m, 4, utf16::len(m))) { Ok(__mbt_ok_117) => __mbt_ok_117, Err(_) => return Option::None }
     match j {
-      mbt_compat::MbtJson::Object(o) =>
+      codec::Json::Object(o) =>
       match (collections::ordered_map_get_mapkey(o, "id"), collections::ordered_map_get_mapkey(o, "subscribe")) {
-        (Some(mbt_compat::MbtJson::Number(n, _)), Some(.Object(t))) if collections::ordered_map_get_mapkey(t, "topic") == Some(mbt_compat::MbtJson::String("pick")) => Some(n.to_int())
+        (Some(codec::Json::Number(n, _)), Some(.Object(t))) if collections::ordered_map_get_mapkey(t, "topic") == Some(codec::Json::String("pick")) => Some(n.to_int())
         _ => Option::None
       }
       _ => Option::None
@@ -76,11 +76,11 @@ fn pick_asked(sent : Array[String]) -> Bool {
 /// Whether the client let go of each panel it asked for in `sent`.
 fn pick_let_go(sent : Array[String]) -> Bool {
   let gone : Array[Int] = collections::arr_filter_map(sent, fn(m) {
-    let j = match mbt_compat::mbt_json_parse(utf16::slice(m, 4, utf16::len(m))) { Ok(__mbt_ok_119) => __mbt_ok_119, Err(_) => return Option::None }
+    let j = match codec::parse_json(utf16::slice(m, 4, utf16::len(m))) { Ok(__mbt_ok_119) => __mbt_ok_119, Err(_) => return Option::None }
     match j {
-      mbt_compat::MbtJson::Object(o) =>
+      codec::Json::Object(o) =>
       match (collections::ordered_map_get_mapkey(o, "id"), collections::ordered_map_get_mapkey(o, "unsubscribe")) {
-        (Some(mbt_compat::MbtJson::Number(n, _)), Some(.True)) => Some(n.to_int())
+        (Some(codec::Json::Number(n, _)), Some(.True)) => Some(n.to_int())
         _ => Option::None
       }
       _ => Option::None

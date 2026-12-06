@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -260,14 +260,14 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
   settings::reset()
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
-  let log_calls : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+  let log_calls : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let base = sffixture::fixture("settings")
   sfbase::workspace_owner_set("ws-1", "u1")
   let src : sfbase::Source = { let __mbt_su_b_34 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_34.topic_read, topic_key: __mbt_su_b_34.topic_key, topic_keyed: __mbt_su_b_34.topic_keyed, topic_scope: __mbt_su_b_34.topic_scope, topic_alive: __mbt_su_b_34.topic_alive, topic_lease_own: __mbt_su_b_34.topic_lease_own, waits: __mbt_su_b_34.waits, generation: __mbt_su_b_34.generation, call: fn(name, _params, done) {
     if name == "screen.logs" {
       log_calls.push(done)
     } else {
-      done(Ok(mbt_compat::MbtJson::Null))
+      done(Ok(codec::Json::Null))
     }
   }, call_bytes: __mbt_su_b_34.call_bytes, read_bytes: __mbt_su_b_34.read_bytes, read_going: __mbt_su_b_34.read_going, stream: __mbt_su_b_34.stream, cancel: __mbt_su_b_34.cancel, sign_in: __mbt_su_b_34.sign_in, signing_in: __mbt_su_b_34.signing_in, sign_in_step: __mbt_su_b_34.sign_in_step, picture: __mbt_su_b_34.picture, picture_waits: __mbt_su_b_34.picture_waits, fatal: __mbt_su_b_34.fatal, file: __mbt_su_b_34.file, poster: __mbt_su_b_34.poster, draft_picture: __mbt_su_b_34.draft_picture, images: __mbt_su_b_34.images, now: __mbt_su_b_34.now, leave: __mbt_su_b_34.leave, release: __mbt_su_b_34.release, refresh: __mbt_su_b_34.refresh, read_only: __mbt_su_b_34.read_only, reads_ahead: __mbt_su_b_34.reads_ahead, asks_devices: __mbt_su_b_34.asks_devices, asks_outline: __mbt_su_b_34.asks_outline, switches_ahead: __mbt_su_b_34.switches_ahead, asks_station_updates: __mbt_su_b_34.asks_station_updates, asks_station_move: __mbt_su_b_34.asks_station_move, asks_station_workspaces: __mbt_su_b_34.asks_station_workspaces, asks_terminals: __mbt_su_b_34.asks_terminals, asks_agent_rates: __mbt_su_b_34.asks_agent_rates, swr_views: __mbt_su_b_34.swr_views, gates_opens: __mbt_su_b_34.gates_opens } }
   let s = screen_sess(src, "ws-1/st-1", "sim:1")
@@ -290,7 +290,7 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
   { let __mbt_aa_35 = log_calls.length(); let __mbt_aa_36 = 1; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:637") } }
   { let __mbt_aa_37 = d.asking; if !(__mbt_aa_37) { panic("assertion failed at screen_debug_node_wbtest.mbt:638: expected true") } }
   // Answer arrives -> schedules next poll via at_moment_active.
-  (log_calls[0])(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("lines", mbt_compat::MbtJson::Array([]))]))))
+  (log_calls[0])(Ok(codec::Json::Object(collections::ordered_map_from_array([("lines", codec::Json::Array([]))]))))
   t.draw()
   { let __mbt_aa_38 = d.asking; if __mbt_aa_38 { panic("assertion failed at screen_debug_node_wbtest.mbt:642: expected false") } }
   { let __mbt_aa_39 = t.subtree_timeline_count(lv) > 0; let __mbt_aa_40 : String = "active debug_lines_node should schedule next poll after answer"; if !(__mbt_aa_39) { panic("assertion failed at screen_debug_node_wbtest.mbt:643: " + __mbt_aa_40) } }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "sfrealsize"
 
 // What changes of the workspace of real size (src/sfrealsize's c_*.mbt files: what the core sends each way the app asks
@@ -14,7 +14,7 @@ test "every change of the workspace of real size reads, and applies to the value
   let all = sfrealsize::real_size_changes()
   for c in all {
     let (topic, params, cause, messages) = c
-    let name = "\{topic}/\{cause} \{mbt_compat::MbtJson::object(params).stringify()}"
+    let name = "\{topic}/\{cause} \{codec::Json::object(params).stringify()}"
     if messages.length() == 0 {
       faults.push("\{name}: no messages read")
       continue
@@ -26,8 +26,8 @@ test "every change of the workspace of real size reads, and applies to the value
     let mut v = first
     for m in messages {
       match m {
-        mbt_compat::MbtJson::Array(ops) => v = core::apply_delta(v, ops)
-        mbt_compat::MbtJson::Object(o) =>
+        codec::Json::Array(ops) => v = core::apply_delta(v, ops)
+        codec::Json::Object(o) =>
         match collections::ordered_map_get_mapkey(o, "value") {
           Some(whole) => v = whole
           Option::None => faults.push("\{name}: a message neither ops nor a value")
@@ -35,7 +35,7 @@ test "every change of the workspace of real size reads, and applies to the value
         _ => faults.push("\{name}: a message neither ops nor a value")
       }
     }
-    if v is mbt_compat::MbtJson::Null {
+    if v is codec::Json::Null {
       faults.push("\{name}: applied, no value")
     }
   }

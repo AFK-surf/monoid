@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -132,7 +132,7 @@ fn share_group_tab_label(key : String, title : String) -> String {
 /// by provider when more than one group exists, and masked as `share_mask_all` says.
 pub fn accounts_share_open(core : settings::Core, scope_ : () -> String) -> Unit {
   let entries = signals::computed(fn(_) {
-    collections::arr_filter(settings::items((core.topic)("profiles", ({ let __mbt_pairs_153_36 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_()))]; collections::ordered_map_from_array(__mbt_pairs_153_36) })).get().value, "items"), fn(e) {
+    collections::arr_filter(settings::items((core.topic)("profiles", ({ let __mbt_pairs_153_36 : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_()))]; collections::ordered_map_from_array(__mbt_pairs_153_36) })).get().value, "items"), fn(e) {
       let q = settings::field(settings::field(Some(e), "profile"), "quota")
       settings::text(q, "state") == "ok" && settings::items(q, "windows").length() > 0
     })
@@ -246,7 +246,7 @@ fn share_mask_tabs_node(v : view::View) -> Unit {
 ///|
 /// Whether the workspace has an account whose allowance a picture can show (its share offered only then).
 pub fn accounts_shareable(core : settings::Core, scope_ : String) -> Bool {
-  collections::arr_iter(settings::items((core.topic)("profiles", ({ let __mbt_pairs_292_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_))]; collections::ordered_map_from_array(__mbt_pairs_292_34) })).get().value, "items")).any(fn(e) {
+  collections::arr_iter(settings::items((core.topic)("profiles", ({ let __mbt_pairs_292_34 : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_))]; collections::ordered_map_from_array(__mbt_pairs_292_34) })).get().value, "items")).any(fn(e) {
     let q = settings::field(settings::field(Some(e), "profile"), "quota")
     settings::text(q, "state") == "ok" && settings::items(q, "windows").length() > 0
   })
@@ -319,7 +319,7 @@ fn share_name(name : String) -> String {
 /// - Line 1: 20x20 mark box (18pt provider mark), masked single-line account name (`share_name` or spoiler dots
 ///   via `@sf.masked_words_box` while `share_mask_all` holds) + droppable plan tag.
 /// - Line 2 (flush left under the mark): group-aligned equal-width 16pt micro-capsule quota strip (`quota_compact_node`).
-fn share_account_row(r : view::View, ev : () -> Option[mbt_compat::MbtJson], group : () -> sfbase::QuotaCompactGroup, at_foot : () -> Bool) -> Unit {
+fn share_account_row(r : view::View, ev : () -> Option[codec::Json], group : () -> sfbase::QuotaCompactGroup, at_foot : () -> Bool) -> Unit {
   let p = fn() { settings::field(ev(), "profile") }
   let name = fn() {
     match settings::text(p(), "name") {
@@ -371,7 +371,7 @@ fn share_account_row(r : view::View, ev : () -> Option[mbt_compat::MbtJson], gro
 /// 「消耗两个图横着排」, so the picture is pool_share_w wide).
 pub fn pool_share_open(core : settings::Core, scope_ : () -> String) -> Unit {
   let pools = signals::computed(fn(_) {
-    collections::arr_map(settings::items((core.topic)("profilesOverview", ({ let __mbt_pairs_440_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_()))]; collections::ordered_map_from_array(__mbt_pairs_440_44) })).get().value, "pools"), ov_pool_of)
+    collections::arr_map(settings::items((core.topic)("profilesOverview", ({ let __mbt_pairs_440_44 : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_()))]; collections::ordered_map_from_array(__mbt_pairs_440_44) })).get().value, "pools"), ov_pool_of)
   }, same=fn(a, b) { a == b }, loc="src/sfpages/share_quota.mbt:439:15-441:31@stillfail")
   share_picture_open("web-main.share.pool", w=pool_share_w, scroll=view::Scroll::new(), fn(v, flat) {
     share_frame_node(v, flat, fn() { "" }, fn(p) {

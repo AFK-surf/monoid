@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
@@ -12,7 +12,7 @@ import "ui"
 
 ///|
 /// The fixture's chat s-c1 on 大屏 with its page's inside nodes, its 文件 tab open beside it at the made-up station's 文档.
-fn drop_nodes_open(calls : Array[(String, mbt_compat::MbtJson)]) -> ui::Tester {
+fn drop_nodes_open(calls : Array[(String, codec::Json)]) -> ui::Tester {
   let (t, src) = chat_nodes_calling(1280.0, 800.0, 0, calls)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
@@ -24,7 +24,7 @@ fn drop_nodes_open(calls : Array[(String, mbt_compat::MbtJson)]) -> ui::Tester {
 
 ///|
 test "大屏, a chat's page made as nodes: a 文件 tab's row held over the messages' ground, where nothing takes a press, frosts the page with 松开以添加到消息, the messages where they were; let go there, into the draft once by its path" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = drop_nodes_open(calls)
   let hint = "松开以添加到消息"
   let last = "做完了：列表、跳到最新的按钮"
@@ -59,7 +59,7 @@ test "大屏, a chat's page made as nodes: a 文件 tab's row held over the mess
 
 ///|
 test "大屏, a chat's page made as nodes: a 文件 tab's row held over the messages' ground and taken back over the tab: the frost gone as it leaves, nothing goes into the draft" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = drop_nodes_open(calls)
   let hint = "松开以添加到消息"
   match t.find("首页截图.png") {
@@ -116,7 +116,7 @@ fn drop_nodes_composer_glass(t : ui::Tester, at? : Option[(Double, Double, Doubl
 
 ///|
 test "大屏, a chat's page made as nodes: a 文件 tab's row held over the composer tints its glass with the accent's (the old composer's drag_tint) and back as it leaves; let go on it, into the draft once by its path" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = drop_nodes_open(calls)
   match t.find("首页截图.png") {
     Some((x, y)) => {

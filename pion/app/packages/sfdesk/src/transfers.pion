@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -40,8 +40,8 @@ pub fn transfers_open() -> Unit {
 
 ///|
 /// The person's transfers into the workspace's stations (the `driveTransfers` topic), newest first.
-fn transfer_list(src : sfbase::Source, ws : String) -> Array[mbt_compat::MbtJson] {
-  settings::items(src.topic("driveTransfers", ({ let __mbt_pairs_34_37 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_34_37) })).get().value, "transfers")
+fn transfer_list(src : sfbase::Source, ws : String) -> Array[codec::Json] {
+  settings::items(src.topic("driveTransfers", ({ let __mbt_pairs_34_37 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_34_37) })).get().value, "transfers")
 }
 
 ///|
@@ -49,9 +49,9 @@ fn transfer_list(src : sfbase::Source, ws : String) -> Array[mbt_compat::MbtJson
 /// stations (a chat's file, a drive's, a folder zipped: the `downloads` topic) and what was opened and let go being
 /// brought after everything else (its `keeping`: client/core-ts fill.ts).
 struct Coming {
-  transfers : Array[mbt_compat::MbtJson]
-  downloads : Array[mbt_compat::MbtJson]
-  keeping : Array[mbt_compat::MbtJson]
+  transfers : Array[codec::Json]
+  downloads : Array[codec::Json]
+  keeping : Array[codec::Json]
 }
 
 ///|
@@ -97,7 +97,7 @@ fn Coming::going(self : Coming) -> Going {
       }
     }
   }
-  let sizes = fn(a : Array[mbt_compat::MbtJson], field : String) { collections::arr_fold(a, 0.0, fn(n, x) { n + settings::number(Some(x), field) }) }
+  let sizes = fn(a : Array[codec::Json], field : String) { collections::arr_fold(a, 0.0, fn(n, x) { n + settings::number(Some(x), field) }) }
   let total = sizes(going, "total") + sizes(coming, "size") + sizes(self.keeping, "size")
   let copied = sizes(going, "copied") + sizes(coming, "loaded") + sizes(self.keeping, "loaded")
   let percent = if total > 0.0 { (copied / total * 100.0).floor().to_int() } else { 0 }
@@ -222,7 +222,7 @@ fn transfers_body(v : view::View, src : sfbase::Source, ws : String, go : (sfbas
       }
     }
   }
-  let id = fn(j : mbt_compat::MbtJson) { settings::text(Some(j), "station") + "|" + settings::text(Some(j), "id") }
+  let id = fn(j : codec::Json) { settings::text(Some(j), "station") + "|" + settings::text(Some(j), "id") }
   // (each row in a box of no padding of its own: what comes and goes down a column closes its way to none of what it
   // holds, its padding not (flex's come_*), so a row's 8 over and under would be let go at once at its way's end)
   let rowed = fn(row : view::View, made : (view::View) -> Unit) { row.box(made, loc="src/sfdesk/transfers.mbt:259:67-259:80@stillfail") |> ignore }
@@ -276,7 +276,7 @@ fn transfer_bar(parent : view::View, part : () -> Double) -> Unit {
 /// A file opened and let go, being brought after everything else (fill.ts), in `row` as the core says it (`k`): its
 /// mark, what it is called, how far (a bar), how it stands (后台缓存 …); started at once by its ▶ while it is given way
 /// or waits after the others (已暂停: then one asked to load), stopped by its ✕, what was kept of it let go.
-fn keeping_row(row : view::View, src : sfbase::Source, k : signals::Signal[mbt_compat::MbtJson]) -> Unit {
+fn keeping_row(row : view::View, src : sfbase::Source, k : signals::Signal[codec::Json]) -> Unit {
   let j = fn() { Some(k.get()) }
   let kid = settings::text(Some(k.untracked()), "id")
   let paused = fn() {
@@ -305,7 +305,7 @@ fn keeping_row(row : view::View, src : sfbase::Source, k : signals::Signal[mbt_c
 /// What comes, by what it is called (and its `way`, where it says one), in `parent` as `j` says it: pressed, opened
 /// again where it was opened (its `from`, as what opened it said: a chat's file in the viewer over its chat's files, a
 /// drive's video or song in its player), or a drive's file's folder; only words where there is nowhere to go.
-fn opened_title(parent : view::View, j : () -> Option[mbt_compat::MbtJson], way : Option[() -> String]) -> Unit {
+fn opened_title(parent : view::View, j : () -> Option[codec::Json], way : Option[() -> String]) -> Unit {
   // (a button while there is somewhere to open it again, the library's block pressed as a whole; words alone else)
   sf::action_box_while_node(parent, fn() { opens(j()) }, fn() { settings::text(j(), "title") }, fn(_) { open_coming(signals::untracked(j)) }, fn(b) {
     sf::style_node(b, fn() { ftransfer_title }, loc="src/sfdesk/transfers.mbt:357:7-357:50@stillfail")
@@ -320,7 +320,7 @@ fn opened_title(parent : view::View, j : () -> Option[mbt_compat::MbtJson], way 
 ///|
 /// What comes (a download, a file being brought) marked by what it is (a video's, a sound's, an archive's …), so rows
 /// that all come here tell apart at a glance: a folder zipped is an archive.
-fn coming_mark(j : Option[mbt_compat::MbtJson]) -> String {
+fn coming_mark(j : Option[codec::Json]) -> String {
   if settings::flag(j, "zip") {
     "file-zip"
   } else {
@@ -331,7 +331,7 @@ fn coming_mark(j : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Whether it can be opened again from the list: where it was opened is known, or it is a drive's file.
-fn opens(j : Option[mbt_compat::MbtJson]) -> Bool {
+fn opens(j : Option[codec::Json]) -> Bool {
   let from = settings::field(j, "from")
   settings::field(from, "file") is Some(_) || settings::text(from, "root") != "" || settings::text(j, "root") != ""
 }
@@ -339,14 +339,14 @@ fn opens(j : Option[mbt_compat::MbtJson]) -> Bool {
 ///|
 /// Opened again where it was opened: a chat's file in the viewer over its chat's files (its message's file, as the
 /// core kept it), a drive's video or song in its player; else a drive's download's folder. The list goes.
-fn open_coming(j : Option[mbt_compat::MbtJson]) -> Unit {
+fn open_coming(j : Option[codec::Json]) -> Unit {
   let from = settings::field(j, "from")
   let station = settings::text(j, "station")
   ftransfers.open.set(false)
   match settings::field(from, "file") {
     Some(f) => {
       let thread = match settings::field(from, "thread") {
-        Some(mbt_compat::MbtJson::Number(n, _)) => Some(n)
+        Some(codec::Json::Number(n, _)) => Some(n)
         _ => Option::None
       }
       sfbase::open_preview(station, settings::text(j, "key"), sfbase::attachment_of(f), steps=sfbase::Stepping::InChat(thread, settings::text(from, "session")))
@@ -363,7 +363,7 @@ fn open_coming(j : Option[mbt_compat::MbtJson]) -> Unit {
 ///|
 /// A transfer (TransferRow) in `row` as the core says it (`x`): its mark, what goes and where, how far (a bar while it
 /// copies), how it stands; stopped while it goes, tried again once failed, its folder shown once done.
-fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[mbt_compat::MbtJson], go : (sfbase::DriveAt) -> Unit) -> Unit {
+fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[codec::Json], go : (sfbase::DriveAt) -> Unit) -> Unit {
   let j = fn() { Some(x.get()) }
   let state = fn() { settings::text(j(), "state") }
   let (station, tid) = (settings::text(Some(x.untracked()), "station"), settings::text(Some(x.untracked()), "id"))
@@ -380,7 +380,7 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[mbt_
     }
   }
   let call = fn(name : String) {
-    (src.call)(name, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(tid))])), sfpages::act_said(sf::t("web-pages.files.transferWhat")))
+    (src.call)(name, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(tid))])), sfpages::act_said(sf::t("web-pages.files.transferWhat")))
   }
   let mark = fn() {
     let t = sf::theme()
@@ -434,7 +434,7 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[mbt_
 ///|
 /// A file of the drive (a folder zipped) downloaded to this device, in `row` as the core says it (`d`): what, how far
 /// (a bar while it comes), how it stands; stopped while it comes, tried again once failed.
-fn download_row(row : view::View, src : sfbase::Source, d : signals::Signal[mbt_compat::MbtJson]) -> Unit {
+fn download_row(row : view::View, src : sfbase::Source, d : signals::Signal[codec::Json]) -> Unit {
   let j = fn() { Some(d.get()) }
   let failed = fn() { settings::text(j(), "state") == "failed" }
   let active = fn() { settings::flag(j(), "active") }

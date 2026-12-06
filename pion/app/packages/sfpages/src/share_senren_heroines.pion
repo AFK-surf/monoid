@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -176,7 +176,7 @@ fn hero_chars(words : String) -> Array[String] {
 
 ///|
 /// still.fail's line and when, at either end of a line.
-fn hero_foot(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], style : ui::Style, words : ui::TextStyle) -> Unit {
+fn hero_foot(c : Pen, fleet : () -> Option[codec::Json], style : ui::Style, words : ui::TextStyle) -> Unit {
   c.box(style=style, fn(c) {
     c.box(style=hero_grow, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, words) }) |> ignore
     sr_words(c, fn() { settings::text(fleet(), "at") }, words)
@@ -223,7 +223,7 @@ fn hero_but_last(words : Array[String]) -> String {
 /// foot; the seventh day, when and where in a chip, still.fail across from it; two choices, the chats at work the one
 /// chosen; her name on its tab over the box she says the week in (the top model's tokens and cost, that no one calls
 /// her a blunt blade now); the game's menu, still.fail's line.
-fn sr_adv(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_adv(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let hi = fn(name : String) -> (String, text::Run) { (name, hero_hi(sr_arg(args(), name), adv_gold, scale=adv_hi_scale)) }
   sr_box(c, flat, adv_ground, fn(c) {
@@ -533,7 +533,7 @@ fn adv_choice(c : Pen, words : () -> String, on : Bool) -> Unit {
 /// slip in its red frame the shrine and the slip's number (the week's chats archived, in Chinese figures), the fortune
 /// by how many of the seven days had work (all seven 大吉), seven lines of what it says (wish, visitor, study, trade,
 /// travel, love, quarrels: the week's figures), the shrine's seal; what she says under it, still.fail's line and when.
-fn sr_omikuji(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_omikuji(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let days = fn() { collections::arr_filter(sr_days(fleet()), fn(d) { d.3 > 0.0 }).length() }
   let grade = fn() {
@@ -891,7 +891,7 @@ fn omi_cn(x : Int) -> String {
 /// its moon; the scroll's rods over and under its paper, a band of navy and gold at its top; to 有地さん, its title, the
 /// red 极秘 stamp; five missions (the chats at work, the tasks across devices, the top model's tokens, the week's
 /// spend, the chats archived) each with its state; what she writes after, her name and seal; still.fail's line.
-fn sr_ninja(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_ninja(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   // (five missions, whatever the figures: each its key, its count, its note, its state and whether it is under way)
   let missions = fn() {
@@ -1270,7 +1270,7 @@ fn nin_rod(c : Pen) -> Unit {
 /// the title, the stay (the week's days, so many nights), the inn's stamp, every model a guest (様) with its tokens and
 /// its room (cost), the total, who checked out (archived), who is in tonight (at work), the rooms (devices); what she
 /// says in her English, the corridor's notice, still.fail's line.
-fn sr_ryokan(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_ryokan(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let days = fn() { sr_days(fleet()) }
   let nights = fn() { days().length().to_string() }
@@ -1692,7 +1692,7 @@ fn sr_ryokan(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) ->
 /// the 招牌 matcha parfait) drawn small, its cost the price and its tokens under it; 本日售出 stamped with today's chats
 /// archived and cost, the week's takings, the guests still waiting (at work); what she says, that 廉太郎 gets no
 /// discount, still.fail's line.
-fn sr_menu(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_menu(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let model = fn() {
     let model_words : Array[String] = (collections::arr_map(sr_arg(args(), "model").split(" "), fn(w) { w }))
@@ -2112,7 +2112,7 @@ fn menu_leader(c : Pen) -> Unit {
 /// shop's wine; on the cream paper bound along its top, the title and the week, a line a day of the chats archived
 /// counted in 正 (five strokes a five) and in figures (today in red), the week's takings with a soroban set to them,
 /// the top regular (the top model), today's and the guests in the shop (at work); what she says, still.fail's line.
-fn sr_ledger(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_ledger(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let days = fn() { sr_days(fleet()) }
   let range = fn() {
@@ -2718,7 +2718,7 @@ fn led_bead(c : Pen, x : Double, at : () -> (Double, Bool)) -> Unit {
 /// still.fail across from it; under her, when as the shop says it (深夜, 夜里), the guests still in (the chats at work)
 /// large, the week's takings and today's, what was ordered most (the top model), and what she says; still.fail's line
 /// and 大人の時間 at the foot.
-fn sr_night(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_night(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   // (when: its last word the clock, before it the day; the hour the clock's first figure)
   let parts = fn() -> Array[String] { (collections::arr_map(sr_arg(args(), "at").split(" "), fn(w) { w })) }

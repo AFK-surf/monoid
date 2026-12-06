@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -16,24 +16,24 @@ import "view"
 ///|
 /// A week's days, the last today, `parts` spent on each by each person (one person: one each), on the scale the core
 /// works out for them (views/usage.ts scale: the most 80, its top 100 in two steps).
-fn usage_week(parts : Array[Array[Double]]) -> mbt_compat::MbtJson {
-  let daily : Array[mbt_compat::MbtJson] = []
+fn usage_week(parts : Array[Array[Double]]) -> codec::Json {
+  let daily : Array[codec::Json] = []
   let mut max = 0.0
   for i, ps in parts {
     let mut cost = 0.0
     for p in ps {
       cost += p
     }
-    daily.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("day", mbt_compat::MbtJson::String("2026-10-\{17 + i}")), ("label", mbt_compat::MbtJson::String("10/\{17 + i}")), ("today", (if (i == parts.length() - 1) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), (// (what the core says of it: views/usage.ts)
-      "name", mbt_compat::MbtJson::String(if i == parts.length() - 1 { "今天" } else { "10/\{17 + i}" })), ("tick", mbt_compat::MbtJson::String(if i == parts.length() - 1 { "今天" } else { "10/\{17 + i}" })), ("shares", mbt_compat::MbtJson::Array(collections::arr_map(ps, fn(p) { mbt_compat::MbtJson::Number(if cost > 0.0 { p / cost } else { 0.0 }, Option::None) }))), ("cost", mbt_compat::MbtJson::Number(cost, Option::None)), ("parts", mbt_compat::MbtJson::Array(collections::arr_map(ps, fn(p) { mbt_compat::MbtJson::Number(p, Option::None) }))), ("partsText", mbt_compat::MbtJson::Array(collections::arr_map(ps, fn(p) { mbt_compat::MbtJson::String("$\{p.to_int()}") }))), ("costText", mbt_compat::MbtJson::String("$\{cost.to_int()}")), ("callsText", mbt_compat::MbtJson::String("\{(cost * 10.0).to_int()} 次调用"))])))
+    daily.push(codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-\{17 + i}")), ("label", codec::Json::String("10/\{17 + i}")), ("today", (if (i == parts.length() - 1) { codec::Json::True } else { codec::Json::False })), (// (what the core says of it: views/usage.ts)
+      "name", codec::Json::String(if i == parts.length() - 1 { "今天" } else { "10/\{17 + i}" })), ("tick", codec::Json::String(if i == parts.length() - 1 { "今天" } else { "10/\{17 + i}" })), ("shares", codec::Json::Array(collections::arr_map(ps, fn(p) { codec::Json::Number(if cost > 0.0 { p / cost } else { 0.0 }, Option::None) }))), ("cost", codec::Json::Number(cost, Option::None)), ("parts", codec::Json::Array(collections::arr_map(ps, fn(p) { codec::Json::Number(p, Option::None) }))), ("partsText", codec::Json::Array(collections::arr_map(ps, fn(p) { codec::Json::String("$\{p.to_int()}") }))), ("costText", codec::Json::String("$\{cost.to_int()}")), ("callsText", codec::Json::String("\{(cost * 10.0).to_int()} 次调用"))])))
     max = if cost > max { cost } else { max }
   }
-  let series : Array[mbt_compat::MbtJson] = if parts.length() > 0 && parts[0].length() > 1 {
-    [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("a")), ("name", mbt_compat::MbtJson::String("Ann"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("b")), ("name", mbt_compat::MbtJson::String("Bo"))]))]
+  let series : Array[codec::Json] = if parts.length() > 0 && parts[0].length() > 1 {
+    [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a")), ("name", codec::Json::String("Ann"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("b")), ("name", codec::Json::String("Bo"))]))]
   } else {
-    [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("a")), ("name", mbt_compat::MbtJson::String("Ann"))]))]
+    [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a")), ("name", codec::Json::String("Ann"))]))]
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("daily", mbt_compat::MbtJson::Array(daily)), ("split", mbt_compat::MbtJson::String("models")), ("series", mbt_compat::MbtJson::Array(series)), ("max", mbt_compat::MbtJson::Number(max, Option::None)), ("top", mbt_compat::MbtJson::Number(100.0, Option::None)), ("ticks", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("value", mbt_compat::MbtJson::Number(Double::from_bits(0x4049000000000000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("50"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("value", mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("100"))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("daily", codec::Json::Array(daily)), ("split", codec::Json::String("models")), ("series", codec::Json::Array(series)), ("max", codec::Json::Number(max, Option::None)), ("top", codec::Json::Number(100.0, Option::None)), ("ticks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(Double::from_bits(0x4049000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("50"))])), codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("100"))]))]))]))
 }
 
 ///|
@@ -69,7 +69,7 @@ fn usage_faded_bars(t : ui::Tester) -> Array[(Double, Double, Double, Double, In
 ///|
 /// usage_chart_node over `v` in a card's width (282: a phone's 346 less the page's 12 and the card's 20 each side), made
 /// once in the window's tree, the page's look narrow.
-fn days_tester(v : mbt_compat::MbtJson, filtered? : Option[mbt_compat::MbtJson]) -> ui::Tester {
+fn days_tester(v : codec::Json, filtered? : Option[codec::Json]) -> ui::Tester {
   let filtered = match filtered { Some(__mbt_v) => __mbt_v, None => Option::None }
 
   usage_reset()
@@ -160,15 +160,15 @@ test "usage: a finger slid across the days lets go on a day: it stays, the other
 ///|
 /// The year as the core says it (views/usage-summary.ts) with today in the first week of November: every day a little,
 /// November's name over its one week, the last.
-fn usage_year_now() -> mbt_compat::MbtJson {
-  let cells : Array[mbt_compat::MbtJson] = []
-  let tips : Array[mbt_compat::MbtJson] = []
+fn usage_year_now() -> codec::Json {
+  let cells : Array[codec::Json] = []
+  let tips : Array[codec::Json] = []
   for k in 0..<(52 * 7) {
-    cells.push(mbt_compat::MbtJson::Number(if k == 51 * 7 + 6 { -1.0 } else { 1.0 }, Option::None))
-    tips.push(mbt_compat::MbtJson::String(if k == 51 * 7 + 6 { "" } else { "第 \{k} 天 · 1 token" }))
+    cells.push(codec::Json::Number(if k == 51 * 7 + 6 { -1.0 } else { 1.0 }, Option::None))
+    tips.push(codec::Json::String(if k == 51 * 7 + 6 { "" } else { "第 \{k} 天 · 1 token" }))
   }
-  let weeks = collections::arr_makei(52, fn(w) { mbt_compat::MbtJson::String("第 \{w} 周") })
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("Token 活跃度")), ("sub", mbt_compat::MbtJson::String("近 12 个月")), ("views", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("按天"), mbt_compat::MbtJson::String("按周"), mbt_compat::MbtJson::String("累计")])), ("weekdays", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("日"), mbt_compat::MbtJson::String("一"), mbt_compat::MbtJson::String("二"), mbt_compat::MbtJson::String("三"), mbt_compat::MbtJson::String("四"), mbt_compat::MbtJson::String("五"), mbt_compat::MbtJson::String("六")])), ("months", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("week", mbt_compat::MbtJson::Number(Double::from_bits(0x4045800000000000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("9月"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("week", mbt_compat::MbtJson::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("10月"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("week", mbt_compat::MbtJson::Number(Double::from_bits(0x4049800000000000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("11月"))]))])), ("cells", mbt_compat::MbtJson::Array(cells)), ("weekly", mbt_compat::MbtJson::Array(Array::make(52, mbt_compat::MbtJson::Number(1.0, Option::None)))), ("cumulative", mbt_compat::MbtJson::Array(Array::make(52, mbt_compat::MbtJson::Number(1.0, Option::None)))), ("tips", mbt_compat::MbtJson::Array(tips)), ("weekTips", mbt_compat::MbtJson::Array(weeks)), ("runningTips", mbt_compat::MbtJson::Array(weeks)), ("less", mbt_compat::MbtJson::String("少")), ("more", mbt_compat::MbtJson::String("多")), ("captions", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(""), mbt_compat::MbtJson::String("每列一周"), mbt_compat::MbtJson::String("累计")]))]))
+  let weeks = collections::arr_makei(52, fn(w) { codec::Json::String("第 \{w} 周") })
+  codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("Token 活跃度")), ("sub", codec::Json::String("近 12 个月")), ("views", codec::Json::Array([codec::Json::String("按天"), codec::Json::String("按周"), codec::Json::String("累计")])), ("weekdays", codec::Json::Array([codec::Json::String("日"), codec::Json::String("一"), codec::Json::String("二"), codec::Json::String("三"), codec::Json::String("四"), codec::Json::String("五"), codec::Json::String("六")])), ("months", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("week", codec::Json::Number(Double::from_bits(0x4045800000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("9月"))])), codec::Json::Object(collections::ordered_map_from_array([("week", codec::Json::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("10月"))])), codec::Json::Object(collections::ordered_map_from_array([("week", codec::Json::Number(Double::from_bits(0x4049800000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("11月"))]))])), ("cells", codec::Json::Array(cells)), ("weekly", codec::Json::Array(Array::make(52, codec::Json::Number(1.0, Option::None)))), ("cumulative", codec::Json::Array(Array::make(52, codec::Json::Number(1.0, Option::None)))), ("tips", codec::Json::Array(tips)), ("weekTips", codec::Json::Array(weeks)), ("runningTips", codec::Json::Array(weeks)), ("less", codec::Json::String("少")), ("more", codec::Json::String("多")), ("captions", codec::Json::Array([codec::Json::String(""), codec::Json::String("每列一周"), codec::Json::String("累计")]))]))
 }
 
 ///|
@@ -648,12 +648,12 @@ test "用量 · 并行与整机资源: synchronized 3-row scrub without layout s
 ///|
 test "用量 · 实时输出速度: live row count changes at the page foot never shift workload or spending cards" {
   let rates_count : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-  let make_rates = fn(n : Int) -> mbt_compat::MbtJson {
-    let rows : Array[mbt_compat::MbtJson] = []
+  let make_rates = fn(n : Int) -> codec::Json {
+    let rows : Array[codec::Json] = []
     for i in 0..<n {
-      rows.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("live-\{i}")), ("title", mbt_compat::MbtJson::String("活跃会话 \{i + 1}")), ("sub", mbt_compat::MbtJson::String("Willow · Opus 5.5")), ("rate", mbt_compat::MbtJson::String("≈ \{40 - i * 5} token/s")), ("station", mbt_compat::MbtJson::String("ws/willow")), ("chat", mbt_compat::MbtJson::Null)])))
+      rows.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("live-\{i}")), ("title", codec::Json::String("活跃会话 \{i + 1}")), ("sub", codec::Json::String("Willow · Opus 5.5")), ("rate", codec::Json::String("≈ \{40 - i * 5} token/s")), ("station", codec::Json::String("ws/willow")), ("chat", codec::Json::Null)])))
     }
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("实时输出速度")), ("total", mbt_compat::MbtJson::String(if n == 0 { "0 token/s" } else { "≈ \{n * 35} token/s" })), ("status", mbt_compat::MbtJson::String("\{n} 个会话正在输出")), ("basis", mbt_compat::MbtJson::String("按模型输出估算；每个会话包含并行的子 agent。")), ("rows", mbt_compat::MbtJson::Array(rows)), ("more", mbt_compat::MbtJson::String("")), ("notes", mbt_compat::MbtJson::Array([]))]))
+    codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("实时输出速度")), ("total", codec::Json::String(if n == 0 { "0 token/s" } else { "≈ \{n * 35} token/s" })), ("status", codec::Json::String("\{n} 个会话正在输出")), ("basis", codec::Json::String("按模型输出估算；每个会话包含并行的子 agent。")), ("rows", codec::Json::Array(rows)), ("more", codec::Json::String("")), ("notes", codec::Json::Array([]))]))
   }
   usage_reset()
   let t = setting_tester(.Usage, 1280.0, platform=0, h=2800.0, over=fn(base) {
@@ -689,16 +689,16 @@ test "用量 · 实时输出速度: live row count changes at the page foot neve
 ///|
 test "用量 · 并行与整机资源: selecting an unreported/offline station keeps the card and filter chip mounted so the user can dismiss it" {
   usage_reset()
-  let empty_sum = fn(title : String, top : Double, top_lbl : String, mid_lbl : String) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String(title)), ("peakLabel", mbt_compat::MbtJson::String("峰值")), ("peakValue", mbt_compat::MbtJson::String("—")), ("avgLabel", mbt_compat::MbtJson::String("平均")), ("avgValue", mbt_compat::MbtJson::String("—")), ("top", mbt_compat::MbtJson::Number(top, Option::None)), ("topLabel", mbt_compat::MbtJson::String(top_lbl)), ("midLabel", mbt_compat::MbtJson::String(mid_lbl)), ("zeroLabel", mbt_compat::MbtJson::String("0")), ("empty", mbt_compat::MbtJson::True)]))
+  let empty_sum = fn(title : String, top : Double, top_lbl : String, mid_lbl : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title)), ("peakLabel", codec::Json::String("峰值")), ("peakValue", codec::Json::String("—")), ("avgLabel", codec::Json::String("平均")), ("avgValue", codec::Json::String("—")), ("top", codec::Json::Number(top, Option::None)), ("topLabel", codec::Json::String(top_lbl)), ("midLabel", codec::Json::String(mid_lbl)), ("zeroLabel", codec::Json::String("0")), ("empty", codec::Json::True)]))
   }
-  let ash_row : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws/ash")), ("name", mbt_compat::MbtJson::String("Ash")), ("online", mbt_compat::MbtJson::False), ("reported", mbt_compat::MbtJson::False), ("peakText", mbt_compat::MbtJson::String("—")), ("cpuText", mbt_compat::MbtJson::String("—")), ("cpuWarn", mbt_compat::MbtJson::False), ("memText", mbt_compat::MbtJson::String("—")), ("memWarn", mbt_compat::MbtJson::False)]))
-  let ash_wl : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("并行与整机资源")), ("station", mbt_compat::MbtJson::String("ws/ash")), ("stationName", mbt_compat::MbtJson::String("Ash")), ("empty", mbt_compat::MbtJson::False), ("reading", mbt_compat::MbtJson::False), ("concurrent", empty_sum("并行任务", 1000.0, "1", "0.5")), ("cpu", empty_sum("整机 CPU", 4000.0, "4 核", "2 核")), ("memory", empty_sum("整机内存", 16777216.0, "16 GB", "8 GB")), ("series", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Agent"), mbt_compat::MbtJson::String("后台任务"), mbt_compat::MbtJson::String("跨站任务")])), ("buckets", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x427A0F4C2C400000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("今天 00:00–02:00")), ("tick", mbt_compat::MbtJson::String("今天")), ("agent", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("job", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("task", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws/willow")), ("name", mbt_compat::MbtJson::String("Willow")), ("online", mbt_compat::MbtJson::True), ("reported", mbt_compat::MbtJson::True), ("peakText", mbt_compat::MbtJson::String("峰值 8")), ("cpuText", mbt_compat::MbtJson::String("10.2 / 24 核")), ("cpuWarn", mbt_compat::MbtJson::False), ("memText", mbt_compat::MbtJson::String("62.4 GB / 128 GB")), ("memWarn", mbt_compat::MbtJson::False)])), ash_row])), ("notes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("并行数按留存会话与任务记录还原，CPU 与内存为设备整机读数")]))]))
+  let ash_row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws/ash")), ("name", codec::Json::String("Ash")), ("online", codec::Json::False), ("reported", codec::Json::False), ("peakText", codec::Json::String("—")), ("cpuText", codec::Json::String("—")), ("cpuWarn", codec::Json::False), ("memText", codec::Json::String("—")), ("memWarn", codec::Json::False)]))
+  let ash_wl : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("并行与整机资源")), ("station", codec::Json::String("ws/ash")), ("stationName", codec::Json::String("Ash")), ("empty", codec::Json::False), ("reading", codec::Json::False), ("concurrent", empty_sum("并行任务", 1000.0, "1", "0.5")), ("cpu", empty_sum("整机 CPU", 4000.0, "4 核", "2 核")), ("memory", empty_sum("整机内存", 16777216.0, "16 GB", "8 GB")), ("series", codec::Json::Array([codec::Json::String("Agent"), codec::Json::String("后台任务"), codec::Json::String("跨站任务")])), ("buckets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x427A0F4C2C400000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("今天 00:00–02:00")), ("tick", codec::Json::String("今天")), ("agent", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("job", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("task", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws/willow")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True), ("reported", codec::Json::True), ("peakText", codec::Json::String("峰值 8")), ("cpuText", codec::Json::String("10.2 / 24 核")), ("cpuWarn", codec::Json::False), ("memText", codec::Json::String("62.4 GB / 128 GB")), ("memWarn", codec::Json::False)])), ash_row])), ("notes", codec::Json::Array([codec::Json::String("并行数按留存会话与任务记录还原，CPU 与内存为设备整机读数")]))]))
   let t = setting_tester(.Usage, 1280.0, platform=0, h=2800.0, over=fn(base) {
     { let __mbt_su_b_259 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "usageWorkload" {
         let st = match collections::ordered_map_get_mapkey(params, "station") {
-          Some(mbt_compat::MbtJson::String(s)) => s
+          Some(codec::Json::String(s)) => s
           _ => ""
         }
         if st == "ws/ash" {
@@ -706,18 +706,18 @@ test "用量 · 并行与整机资源: selecting an unreported/offline station k
         } else {
           let snap = base.topic(name, params).get().snapshot()
           let patched = match snap.value {
-            Some(mbt_compat::MbtJson::Object(m)) => {
+            Some(codec::Json::Object(m)) => {
               let copy = m.copy()
               let sts = match collections::ordered_map_get_mapkey(m, "stations") {
-                Some(mbt_compat::MbtJson::Array(arr)) => {
+                Some(codec::Json::Array(arr)) => {
                   let a = arr.copy()
                   a.push(ash_row)
                   a
                 }
                 _ => [ash_row]
               }
-              copy.set("stations", mbt_compat::MbtJson::Array(sts))
-              Some(mbt_compat::MbtJson::Object(copy))
+              copy.set("stations", codec::Json::Array(sts))
+              Some(codec::Json::Object(copy))
             }
             other => other
           }
@@ -749,19 +749,19 @@ test "用量 · 并行与整机资源: selecting an unreported/offline station k
         return snap
       }
       let patched = match snap.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
+        Some(codec::Json::Object(m)) => {
           let copy = m.copy()
           match collections::ordered_map_get_mapkey(m, "memory") {
-            Some(mbt_compat::MbtJson::Object(mm)) => {
+            Some(codec::Json::Object(mm)) => {
               let mc = mm.copy()
-              mc.set("top", mbt_compat::MbtJson::Number(314572800.0, Option::None))
-              mc.set("topLabel", mbt_compat::MbtJson::String("300 GB"))
-              mc.set("midLabel", mbt_compat::MbtJson::String("150 GB"))
-              copy.set("memory", mbt_compat::MbtJson::Object(mc))
+              mc.set("top", codec::Json::Number(314572800.0, Option::None))
+              mc.set("topLabel", codec::Json::String("300 GB"))
+              mc.set("midLabel", codec::Json::String("150 GB"))
+              copy.set("memory", codec::Json::Object(mc))
             }
             _ => ()
           }
-          Some(mbt_compat::MbtJson::Object(copy))
+          Some(codec::Json::Object(copy))
         }
         other => other
       }
@@ -812,13 +812,13 @@ test "用量: picking a day updates legend costs to that day's partsText and res
 ///|
 test "用量: cross-dimension only filter (model picked while chart is split by people) updates chart and legend" {
   usage_reset()
-  let opus_only : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("split", mbt_compat::MbtJson::String("people")), ("only", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("Opus 5.5"))]))), ("wait", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("failing", mbt_compat::MbtJson::Array([])), ("empty", mbt_compat::MbtJson::False)]))), ("empty", mbt_compat::MbtJson::False), ("tiles", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("折合费用")), ("value", mbt_compat::MbtJson::String("$40")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::String("按 API 标准单价估算"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("模型调用")), ("value", mbt_compat::MbtJson::String("300 次")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::String("日均 43 次"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("输入 token")), ("value", mbt_compat::MbtJson::String("500 万")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::String("缓存命中 90%"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("输出 token")), ("value", mbt_compat::MbtJson::String("10 万")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::String("平均每次 333"))]))])), ("versus", mbt_compat::MbtJson::String("比前 7 天")), ("period", mbt_compat::MbtJson::String("近 7 天")), ("series", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林")), ("costText", mbt_compat::MbtJson::String("$28"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("ana@example.com")), ("name", mbt_compat::MbtJson::String("Ana")), ("costText", mbt_compat::MbtJson::String("$12"))]))])), ("daily", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("day", mbt_compat::MbtJson::String("2026-10-01")), ("label", mbt_compat::MbtJson::String("10/1")), ("cost", mbt_compat::MbtJson::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("costText", mbt_compat::MbtJson::String("$10")), ("name", mbt_compat::MbtJson::String("10/1")), ("tick", mbt_compat::MbtJson::String("10/1")), ("shares", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)])), ("partsText", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("$7"), mbt_compat::MbtJson::String("$3")]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("day", mbt_compat::MbtJson::String("2026-10-02")), ("label", mbt_compat::MbtJson::String("10/2")), ("cost", mbt_compat::MbtJson::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("costText", mbt_compat::MbtJson::String("$30")), ("name", mbt_compat::MbtJson::String("今天")), ("tick", mbt_compat::MbtJson::String("今天")), ("shares", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)])), ("partsText", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("$21"), mbt_compat::MbtJson::String("$9")]))]))])), ("many", mbt_compat::MbtJson::False), ("top", mbt_compat::MbtJson::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("lists", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("people")), ("title", mbt_compat::MbtJson::String("按人")), ("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("lin@example.com")), ("title", mbt_compat::MbtJson::String("林")), ("costText", mbt_compat::MbtJson::String("$28")), ("share", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None)), ("shareText", mbt_compat::MbtJson::String("70%")), ("tokensText", mbt_compat::MbtJson::String("350 万"))]))])), ("parts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("lin@example.com"))]))]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("models")), ("title", mbt_compat::MbtJson::String("按模型")), ("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("claude-opus-5-5")), ("title", mbt_compat::MbtJson::String("Opus 5.5")), ("costText", mbt_compat::MbtJson::String("$40")), ("share", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("shareText", mbt_compat::MbtJson::String("100%")), ("tokensText", mbt_compat::MbtJson::String("510 万"))]))])), ("parts", mbt_compat::MbtJson::Array([]))]))])), ("notes", mbt_compat::MbtJson::Array([])), ("basis", mbt_compat::MbtJson::String("按各服务商公开的 API 价格折算，不是实际账单。"))]))
-  let opus_only_day : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("split", mbt_compat::MbtJson::String("people")), ("only", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("Opus 5.5"))]))), ("wait", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("failing", mbt_compat::MbtJson::Array([])), ("empty", mbt_compat::MbtJson::False)]))), ("empty", mbt_compat::MbtJson::False), ("tiles", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("折合费用")), ("value", mbt_compat::MbtJson::String("$30")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::String("按 API 标准单价估算"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("模型调用")), ("value", mbt_compat::MbtJson::String("200 次")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::Null)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("输入 token")), ("value", mbt_compat::MbtJson::String("350 万")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::String("缓存命中 90%"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("输出 token")), ("value", mbt_compat::MbtJson::String("7 万")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::String("平均每次 350"))]))])), ("versus", mbt_compat::MbtJson::String("比前 7 天")), ("period", mbt_compat::MbtJson::String("今天")), ("series", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林")), ("costText", mbt_compat::MbtJson::String("$21"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("ana@example.com")), ("name", mbt_compat::MbtJson::String("Ana")), ("costText", mbt_compat::MbtJson::String("$9"))]))])), ("daily", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("day", mbt_compat::MbtJson::String("2026-10-01")), ("label", mbt_compat::MbtJson::String("10/1")), ("cost", mbt_compat::MbtJson::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("costText", mbt_compat::MbtJson::String("$10")), ("name", mbt_compat::MbtJson::String("10/1")), ("tick", mbt_compat::MbtJson::String("10/1")), ("shares", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)])), ("partsText", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("$7"), mbt_compat::MbtJson::String("$3")]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("day", mbt_compat::MbtJson::String("2026-10-02")), ("label", mbt_compat::MbtJson::String("10/2")), ("cost", mbt_compat::MbtJson::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("costText", mbt_compat::MbtJson::String("$30")), ("name", mbt_compat::MbtJson::String("今天")), ("tick", mbt_compat::MbtJson::String("今天")), ("shares", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)])), ("partsText", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("$21"), mbt_compat::MbtJson::String("$9")]))]))])), ("many", mbt_compat::MbtJson::False), ("top", mbt_compat::MbtJson::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("lists", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("people")), ("title", mbt_compat::MbtJson::String("按人")), ("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("lin@example.com")), ("title", mbt_compat::MbtJson::String("林")), ("costText", mbt_compat::MbtJson::String("$21")), ("share", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None)), ("shareText", mbt_compat::MbtJson::String("70%")), ("tokensText", mbt_compat::MbtJson::String("250 万"))]))])), ("parts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("lin@example.com"))]))]))]))])), ("notes", mbt_compat::MbtJson::Array([])), ("basis", mbt_compat::MbtJson::String("按各服务商公开的 API 价格折算，不是实际账单。"))]))
+  let opus_only : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("split", codec::Json::String("people")), ("only", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("Opus 5.5"))]))), ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))), ("empty", codec::Json::False), ("tiles", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$40")), ("change", codec::Json::Null), ("sub", codec::Json::String("按 API 标准单价估算"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("300 次")), ("change", codec::Json::Null), ("sub", codec::Json::String("日均 43 次"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("500 万")), ("change", codec::Json::Null), ("sub", codec::Json::String("缓存命中 90%"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输出 token")), ("value", codec::Json::String("10 万")), ("change", codec::Json::Null), ("sub", codec::Json::String("平均每次 333"))]))])), ("versus", codec::Json::String("比前 7 天")), ("period", codec::Json::String("近 7 天")), ("series", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("costText", codec::Json::String("$28"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("ana@example.com")), ("name", codec::Json::String("Ana")), ("costText", codec::Json::String("$12"))]))])), ("daily", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-01")), ("label", codec::Json::String("10/1")), ("cost", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("costText", codec::Json::String("$10")), ("name", codec::Json::String("10/1")), ("tick", codec::Json::String("10/1")), ("shares", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)])), ("partsText", codec::Json::Array([codec::Json::String("$7"), codec::Json::String("$3")]))])), codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-02")), ("label", codec::Json::String("10/2")), ("cost", codec::Json::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("costText", codec::Json::String("$30")), ("name", codec::Json::String("今天")), ("tick", codec::Json::String("今天")), ("shares", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)])), ("partsText", codec::Json::Array([codec::Json::String("$21"), codec::Json::String("$9")]))]))])), ("many", codec::Json::False), ("top", codec::Json::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("lists", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("people")), ("title", codec::Json::String("按人")), ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("lin@example.com")), ("title", codec::Json::String("林")), ("costText", codec::Json::String("$28")), ("share", codec::Json::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None)), ("shareText", codec::Json::String("70%")), ("tokensText", codec::Json::String("350 万"))]))])), ("parts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("lin@example.com"))]))]))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("models")), ("title", codec::Json::String("按模型")), ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("claude-opus-5-5")), ("title", codec::Json::String("Opus 5.5")), ("costText", codec::Json::String("$40")), ("share", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("shareText", codec::Json::String("100%")), ("tokensText", codec::Json::String("510 万"))]))])), ("parts", codec::Json::Array([]))]))])), ("notes", codec::Json::Array([])), ("basis", codec::Json::String("按各服务商公开的 API 价格折算，不是实际账单。"))]))
+  let opus_only_day : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("split", codec::Json::String("people")), ("only", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("Opus 5.5"))]))), ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))), ("empty", codec::Json::False), ("tiles", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$30")), ("change", codec::Json::Null), ("sub", codec::Json::String("按 API 标准单价估算"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("200 次")), ("change", codec::Json::Null), ("sub", codec::Json::Null)])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("350 万")), ("change", codec::Json::Null), ("sub", codec::Json::String("缓存命中 90%"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输出 token")), ("value", codec::Json::String("7 万")), ("change", codec::Json::Null), ("sub", codec::Json::String("平均每次 350"))]))])), ("versus", codec::Json::String("比前 7 天")), ("period", codec::Json::String("今天")), ("series", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("costText", codec::Json::String("$21"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("ana@example.com")), ("name", codec::Json::String("Ana")), ("costText", codec::Json::String("$9"))]))])), ("daily", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-01")), ("label", codec::Json::String("10/1")), ("cost", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("costText", codec::Json::String("$10")), ("name", codec::Json::String("10/1")), ("tick", codec::Json::String("10/1")), ("shares", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)])), ("partsText", codec::Json::Array([codec::Json::String("$7"), codec::Json::String("$3")]))])), codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-02")), ("label", codec::Json::String("10/2")), ("cost", codec::Json::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("costText", codec::Json::String("$30")), ("name", codec::Json::String("今天")), ("tick", codec::Json::String("今天")), ("shares", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)])), ("partsText", codec::Json::Array([codec::Json::String("$21"), codec::Json::String("$9")]))]))])), ("many", codec::Json::False), ("top", codec::Json::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("lists", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("people")), ("title", codec::Json::String("按人")), ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("lin@example.com")), ("title", codec::Json::String("林")), ("costText", codec::Json::String("$21")), ("share", codec::Json::Number(Double::from_bits(0x3FE6666666666666UL.reinterpret_as_int64()), Option::None)), ("shareText", codec::Json::String("70%")), ("tokensText", codec::Json::String("250 万"))]))])), ("parts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("lin@example.com"))]))]))]))])), ("notes", codec::Json::Array([])), ("basis", codec::Json::String("按各服务商公开的 API 价格折算，不是实际账单。"))]))
   let t = setting_tester(.Usage, 1280.0, platform=0, h=2400.0, over=fn(base) {
     { let __mbt_su_b_291 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "usage" {
         let is_opus = match collections::ordered_map_get_mapkey(params, "only") {
-          Some(mbt_compat::MbtJson::Object(o)) =>
+          Some(codec::Json::Object(o)) =>
           match (collections::ordered_map_get_mapkey(o, "list"), collections::ordered_map_get_mapkey(o, "key")) {
             (Some(String("models")), Some(String("claude-opus-5-5"))) => true
             _ => false
@@ -826,7 +826,7 @@ test "用量: cross-dimension only filter (model picked while chart is split by 
           _ => false
         }
         if is_opus {
-          let has_day = collections::ordered_map_get_mapkey(params, "day") is Some(mbt_compat::MbtJson::String(_))
+          let has_day = collections::ordered_map_get_mapkey(params, "day") is Some(codec::Json::String(_))
           sfbase::Topic::{ value: Some(if has_day { opus_only_day } else { opus_only }), error: Option::None, version: 2 }
         } else {
           base.topic(name, params).get().snapshot()
@@ -897,18 +897,18 @@ test "usage: non-phone window warms usageWorkload before scroll while phone keep
 ///|
 test "用量: expanding or folding all items and switching rank while expanded wait for core without flashing" {
   usage_reset()
-  let make_chat_item = fn(i : Int) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-      ("key", mbt_compat::MbtJson::String("ws/ash/c-\{i}")),
-      ("title", mbt_compat::MbtJson::String("ChatItem-\{i}")),
-      ("costText", mbt_compat::MbtJson::String("$\{20 - i}")),
-      ("share", mbt_compat::MbtJson::Number(0.05, Option::None)),
-      ("shareText", mbt_compat::MbtJson::String("5%")),
-      ("tokensText", mbt_compat::MbtJson::String("10 万")),
+  let make_chat_item = fn(i : Int) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String("ws/ash/c-\{i}")),
+      ("title", codec::Json::String("ChatItem-\{i}")),
+      ("costText", codec::Json::String("$\{20 - i}")),
+      ("share", codec::Json::Number(0.05, Option::None)),
+      ("shareText", codec::Json::String("5%")),
+      ("tokensText", codec::Json::String("10 万")),
     ]))
   }
-  let full_chats : Array[mbt_compat::MbtJson] = []
-  let capped_chats : Array[mbt_compat::MbtJson] = []
+  let full_chats : Array[codec::Json] = []
+  let capped_chats : Array[codec::Json] = []
   for i in 0..<18 {
     let it = make_chat_item(i)
     full_chats.push(it)
@@ -916,51 +916,51 @@ test "用量: expanding or folding all items and switching rank while expanded w
       capped_chats.push(it)
     }
   }
-  let make_usage = fn(all : Bool) -> mbt_compat::MbtJson {
-    let chats_fields : Array[(String, mbt_compat::MbtJson)] = [
-      ("key", mbt_compat::MbtJson::String("chats")),
-      ("title", mbt_compat::MbtJson::String("按对话")),
-      ("items", mbt_compat::MbtJson::Array(if all { full_chats } else { capped_chats })),
-      ("parts", mbt_compat::MbtJson::Array([])),
+  let make_usage = fn(all : Bool) -> codec::Json {
+    let chats_fields : Array[(String, codec::Json)] = [
+      ("key", codec::Json::String("chats")),
+      ("title", codec::Json::String("按对话")),
+      ("items", codec::Json::Array(if all { full_chats } else { capped_chats })),
+      ("parts", codec::Json::Array([])),
     ]
     if !all {
-      chats_fields.push(("total", mbt_compat::MbtJson::Number(18.0, Option::None)))
+      chats_fields.push(("total", codec::Json::Number(18.0, Option::None)))
     }
-    let people_list = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-      ("key", mbt_compat::MbtJson::String("people")),
-      ("title", mbt_compat::MbtJson::String("按人")),
-      ("items", mbt_compat::MbtJson::Array([
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-          ("key", mbt_compat::MbtJson::String("lin@example.com")),
-          ("title", mbt_compat::MbtJson::String("林")),
-          ("costText", mbt_compat::MbtJson::String("$100")),
-          ("share", mbt_compat::MbtJson::Number(1.0, Option::None)),
-          ("shareText", mbt_compat::MbtJson::String("100%")),
-          ("tokensText", mbt_compat::MbtJson::String("100 万")),
+    let people_list = codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String("people")),
+      ("title", codec::Json::String("按人")),
+      ("items", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("key", codec::Json::String("lin@example.com")),
+          ("title", codec::Json::String("林")),
+          ("costText", codec::Json::String("$100")),
+          ("share", codec::Json::Number(1.0, Option::None)),
+          ("shareText", codec::Json::String("100%")),
+          ("tokensText", codec::Json::String("100 万")),
         ])),
       ])),
-      ("parts", mbt_compat::MbtJson::Array([])),
+      ("parts", codec::Json::Array([])),
     ]))
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-      ("split", mbt_compat::MbtJson::String("people")),
-      ("wait", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("failing", mbt_compat::MbtJson::Array([])), ("empty", mbt_compat::MbtJson::False)]))),
-      ("empty", mbt_compat::MbtJson::False),
-      ("tiles", mbt_compat::MbtJson::Array([
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("折合费用")), ("value", mbt_compat::MbtJson::String("$100")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::String("按 API 标准单价估算"))])),
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("split", codec::Json::String("people")),
+      ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))),
+      ("empty", codec::Json::False),
+      ("tiles", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$100")), ("change", codec::Json::Null), ("sub", codec::Json::String("按 API 标准单价估算"))])),
       ])),
-      ("versus", mbt_compat::MbtJson::String("比前 7 天")),
-      ("period", mbt_compat::MbtJson::String("近 7 天")),
-      ("series", mbt_compat::MbtJson::Array([
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林")), ("costText", mbt_compat::MbtJson::String("$100"))])),
+      ("versus", codec::Json::String("比前 7 天")),
+      ("period", codec::Json::String("近 7 天")),
+      ("series", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("costText", codec::Json::String("$100"))])),
       ])),
-      ("daily", mbt_compat::MbtJson::Array([
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("day", mbt_compat::MbtJson::String("2026-10-02")), ("label", mbt_compat::MbtJson::String("今天")), ("cost", mbt_compat::MbtJson::Number(100.0, Option::None)), ("costText", mbt_compat::MbtJson::String("$100")), ("name", mbt_compat::MbtJson::String("今天")), ("tick", mbt_compat::MbtJson::String("今天")), ("shares", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(1.0, Option::None)])), ("partsText", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("$100")]))])),
+      ("daily", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-02")), ("label", codec::Json::String("今天")), ("cost", codec::Json::Number(100.0, Option::None)), ("costText", codec::Json::String("$100")), ("name", codec::Json::String("今天")), ("tick", codec::Json::String("今天")), ("shares", codec::Json::Array([codec::Json::Number(1.0, Option::None)])), ("partsText", codec::Json::Array([codec::Json::String("$100")]))])),
       ])),
-      ("many", mbt_compat::MbtJson::False),
-      ("top", mbt_compat::MbtJson::Number(100.0, Option::None)),
-      ("lists", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array(chats_fields)), people_list])),
-      ("notes", mbt_compat::MbtJson::Array([])),
-      ("basis", mbt_compat::MbtJson::String("按各服务商公开的 API 价格折算，不是实际账单。")),
+      ("many", codec::Json::False),
+      ("top", codec::Json::Number(100.0, Option::None)),
+      ("lists", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(chats_fields)), people_list])),
+      ("notes", codec::Json::Array([])),
+      ("basis", codec::Json::String("按各服务商公开的 API 价格折算，不是实际账单。")),
     ]))
   }
   let compact_json = make_usage(false)
@@ -972,14 +972,14 @@ test "用量: expanding or folding all items and switching rank while expanded w
     { let __mbt_su_b_all : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "usage" {
         let is_all = match collections::ordered_map_get_mapkey(params, "all") {
-          Some(mbt_compat::MbtJson::True) => true
+          Some(codec::Json::True) => true
           _ => false
         }
         let is_30 = match collections::ordered_map_get_mapkey(params, "days") {
-          Some(mbt_compat::MbtJson::Number(d, _)) => d == 30.0
+          Some(codec::Json::Number(d, _)) => d == 30.0
           _ => false
         }
-        let has_day = collections::ordered_map_get_mapkey(params, "day") is Some(mbt_compat::MbtJson::String(_))
+        let has_day = collections::ordered_map_get_mapkey(params, "day") is Some(codec::Json::String(_))
         if is_all && is_30 {
           if pending_30_all.get() {
             sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }

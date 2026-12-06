@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "signals"
 import "ui"
@@ -192,7 +192,7 @@ pub fn ChatImages::track(self : ChatImages, id : String) -> Unit {
 ///|
 /// Picture `id` of `station`: its key once here (put up as `name`), "" while it comes (asked now with `ask`, the
 /// first time or again, told how far it has come as it comes and then its answer), "!" when it could not be had.
-pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : String, ask : ((mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit) -> Unit) -> String {
+pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : String, ask : ((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Unit) -> String {
   match collections::ordered_map_get_mapkey(self.keys, id) {
     Some(k) => {
       if k != "" && k != "!" {
@@ -204,10 +204,10 @@ pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : 
       self.keys.set(id, "")
       ask(fn(v) {
         match settings::field(Some(v), "loaded") {
-          Some(mbt_compat::MbtJson::Number(n, _)) if collections::ordered_map_get_mapkey(self.keys, id) == Some("") =>
+          Some(codec::Json::Number(n, _)) if collections::ordered_map_get_mapkey(self.keys, id) == Some("") =>
           {
             self.coming.set(id, (n, match settings::field(Some(v), "total") {
-              Some(mbt_compat::MbtJson::Number(t, _)) if t > 0.0 => Some(t)
+              Some(codec::Json::Number(t, _)) if t > 0.0 => Some(t)
               _ => Option::None
             }))
             self.tell(id)
@@ -225,7 +225,7 @@ pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : 
             ui::add_image(name, bytes)
             self.keys.set(id, name)
             self.unreached.remove(id)
-            if settings::field(Some(said), "held") is Some(mbt_compat::MbtJson::True) {
+            if settings::field(Some(said), "held") is Some(codec::Json::True) {
               self.held.set(id, true)
             }
             self.counted(id, bytes.length())
@@ -368,9 +368,9 @@ pub fn ChatImages::seen(self : ChatImages, station : String, reached : Bool) -> 
 ///|
 /// Whether a failure is the station's own answer that it has none (a 4xx: no such file, not one's to read): asked again
 /// it would say the same.
-fn refused(e : mbt_compat::MbtJson) -> Bool {
+fn refused(e : codec::Json) -> Bool {
   match settings::field(Some(e), "status") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n >= 400.0 && n < 500.0 && n != 408.0 && n != 429.0
+    Some(codec::Json::Number(n, _)) => n >= 400.0 && n < 500.0 && n != 408.0 && n != 429.0
     _ => settings::text(Some(e), "code").starts_with("http_4")
   }
 }

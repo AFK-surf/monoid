@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -22,7 +22,7 @@ import "view"
 /// 添加 station opened over the fixture's stations by `mode` (settings-stations-add, -existing, -command) on a window
 /// 390 by 844 with input `platform` (`wide`: 1200 by 800), each call kept in `calls` and answered by `answer` where it
 /// says (else the fixture's); at the first frame it is up in.
-fn sa_open(calls : Array[sfapptest::Made], platform~ : Int, wide~ : Bool, mode? : String, answer? : (String, mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]) -> ui::Tester {
+fn sa_open(calls : Array[sfapptest::Made], platform~ : Int, wide~ : Bool, mode? : String, answer? : (String, codec::Json) -> Option[Result[codec::Json, codec::Json]]) -> ui::Tester {
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "settings-stations-add" }
   let answer = match answer { Some(__mbt_v) => __mbt_v, None => fn(_, _) { Option::None } }
 
@@ -204,7 +204,7 @@ test "添加 station: 只执行任务 makes its command with rig.add; refused, w
     let at = "platform \{platform} wide \{wide}"
     let calls : Array[sfapptest::Made] = []
     let t = sa_open(calls, platform=platform, wide=wide, answer=fn(n, _) {
-      if n == "rig.add" { Some(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("forbidden")), ("message", mbt_compat::MbtJson::String("只有 owner 和 admin 可以添加"))])))) } else { Option::None }
+      if n == "rig.add" { Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("forbidden")), ("message", codec::Json::String("只有 owner 和 admin 可以添加"))])))) } else { Option::None }
     })
     t.run_for(ui::move_most_ms)
     t.tap_text("只执行任务")
@@ -238,7 +238,7 @@ test "添加 station: a station of another workspace, the first open one picked,
     let at = "platform \{platform} wide \{wide}"
     let calls : Array[sfapptest::Made] = []
     let t = sa_open(calls, platform=platform, wide=wide, mode="settings-stations-existing", answer=fn(n, _) {
-      if n == "station.join" { Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("joined", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("客厅的 mini"))])))])))) } else { Option::None }
+      if n == "station.join" { Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("joined", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("客厅的 mini"))])))])))) } else { Option::None }
     })
     t.run_for(ui::move_most_ms)
     for w in ["选择你在其他 workspace 的 station，添加到当前 workspace", "加入方式", "完整", "只执行任务", "家里的 mini", "个人 · 在线", "build-box", "个人 · 只执行任务 · 在线", "实验机", "所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加", "添加到此 workspace", "取消"] {
@@ -283,7 +283,7 @@ test "添加 station: a station of another workspace, the first open one picked,
 test "添加 station: joining an existing full station in tasks-only mode sends mode=tasks and shows tasks-only note" {
   let calls : Array[sfapptest::Made] = []
   let t = sa_open(calls, platform=0, wide=true, mode="settings-stations-existing", answer=fn(n, _) {
-    if n == "station.join" { Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("joined", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("家里的 mini"))])))])))) } else { Option::None }
+    if n == "station.join" { Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("joined", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("家里的 mini"))])))])))) } else { Option::None }
   })
   t.run_for(ui::move_most_ms)
   // mode selector is below the list so toggling/selecting rows never shifts the list

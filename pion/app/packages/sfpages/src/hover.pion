@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -73,8 +73,8 @@ fn line_entry(key : String) -> Option[Int] {
 ///|
 /// What can be done to agent `key`'s context on `station` (useContextActions; `s` its session as its chat's view has
 /// it), a menu beside `from`: 压缩上下文 at once, 清空上下文 (in red) asked first; neither while one is under way.
-pub fn open_context_actions(src : sfbase::Source, station : String, key : String, s : Option[mbt_compat::MbtJson], from : sf::Beside) -> Unit {
-  let params : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))]))
+pub fn open_context_actions(src : sfbase::Source, station : String, key : String, s : Option[codec::Json], from : sf::Beside) -> Unit {
+  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))]))
   let busy = sfbase::core_doing(src, context_calls, [("station", station), ("key", key)])
   let items : Array[Option[sf::MenuItem]] = []
   if settings::flag(s, "canCompact") {
@@ -300,7 +300,7 @@ pub struct ContextEntry {
 /// at either side, a row's corner, the ink at 5%; each figure as large as fits its tile's room, 20 down, 16 down where
 /// it is longer than six characters, its name on one line; the tiles of a row as tall as each other), `top` over them;
 /// else a hover card's (agent_card_tile).
-pub fn usage_tiles_node(parent : view::View, card : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, context? : (sf::Beside) -> Unit, busy? : () -> Bool, failed? : () -> Bool, compacts? : () -> Bool, roomy? : Bool, top? : Double) -> Unit {
+pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], tips : sf::TipLayer, context? : (sf::Beside) -> Unit, busy? : () -> Bool, failed? : () -> Bool, compacts? : () -> Bool, roomy? : Bool, top? : Double) -> Unit {
   let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let compacts = match compacts { Some(__mbt_v) => __mbt_v, None => fn() { false } }
@@ -409,13 +409,13 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[mbt_compat::Mbt
   }
   // (each tile's share of the row: what shows it takes it)
   let across = fn(t : view::View) { t.grow(.Is(1.0), loc="src/sfpages/hover.mbt:443:37-443:52@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/hover.mbt:443:37-443:73@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/hover.mbt:443:37-443:98@stillfail") |> ignore }
-  parent.show(at_once=true, fn() { cost() != "" || cache() is Some(mbt_compat::MbtJson::Object(_)) || ctx() is Some(mbt_compat::MbtJson::Object(_)) }, fn(r) {
+  parent.show(at_once=true, fn() { cost() != "" || cache() is Some(codec::Json::Object(_)) || ctx() is Some(codec::Json::Object(_)) }, fn(r) {
     sf::style_node(r, fn() { if roomy { usage_tiles_roomy.then(ui::style(pt=sf::room_of(top))) } else { agent_card_tiles_row } }, loc="src/sfpages/hover.mbt:445:5-445:130@stillfail")
     r.show(at_once=true, fn() { cost() != "" }, fn(t) {
       across(t)
       tile(t, cost, fn() { sf::t("web-main.chat.agentCard.cost") }, fn() { "" }, Option::None, Option::None) |> ignore
     }, loc="src/sfpages/hover.mbt:446:5-449:7@stillfail")
-    r.show(at_once=true, fn() { cache() is Some(mbt_compat::MbtJson::Object(_)) }, fn(t) {
+    r.show(at_once=true, fn() { cache() is Some(codec::Json::Object(_)) }, fn(t) {
       across(t)
       tile(t, fn() { settings::text(cache(), "text") }, fn() { sf::t("web-main.chat.agentCard.cache") }, fn() { "" }, Option::None, Option::None)
       |> ignore
@@ -427,7 +427,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[mbt_compat::Mbt
         dmath::round_half_up(settings::number(ctx(), "percent")).to_int().to_string() + "%"
       }
     }
-    r.show(at_once=true, fn() { ctx() is Some(mbt_compat::MbtJson::Object(_)) }, fn(t) {
+    r.show(at_once=true, fn() { ctx() is Some(codec::Json::Object(_)) }, fn(t) {
       across(t)
       match context {
         Some(open) =>

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "paint"
 import "sf"
 import "signals"
@@ -15,7 +15,7 @@ import "view"
 /// line; `gap` apart; nothing while the core cannot say or there is no window. Each says what is left of it and when it
 /// fills again over it while it is pointed at, in `tips` (`tips_within`: while the pointer is within it, fill_chip_node's).
 /// Use `localized_marks` to translate short period marks such as `W`.
-pub fn quota_chips_node(parent : view::View, q : () -> Option[mbt_compat::MbtJson], small? : Bool, marked? : Bool, gap? : Double, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool) -> Unit {
+pub fn quota_chips_node(parent : view::View, q : () -> Option[codec::Json], small? : Bool, marked? : Bool, gap? : Double, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool) -> Unit {
   let small = match small { Some(__mbt_v) => __mbt_v, None => false }
   let marked = match marked { Some(__mbt_v) => __mbt_v, None => true }
   let gap = match gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
@@ -24,7 +24,7 @@ pub fn quota_chips_node(parent : view::View, q : () -> Option[mbt_compat::MbtJso
 
   let windows = fn() {
     match sf::chip_field(q(), "windows") {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
   }
@@ -52,7 +52,7 @@ pub fn quota_chips_node(parent : view::View, q : () -> Option[mbt_compat::MbtJso
 /// is left in it, filled as far as is used, its mark before it; 8 apart in a line; what it is (its name, how much of
 /// how much, a note) over it while it is pointed at, in `tips`.
 
-pub fn meter_chips_node(parent : view::View, meters : () -> Array[mbt_compat::MbtJson], tips? : sf::TipLayer, loc~ : String = "") -> Unit {
+pub fn meter_chips_node(parent : view::View, meters : () -> Array[codec::Json], tips? : sf::TipLayer, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(r) {
     sf::style_node(r, fn() { meter_line_way }, in_row=true, loc="src/sfbase/quota_node.mbt:63:5-63:60@stillfail")
     r.shrink(.Is(0.0), loc="src/sfbase/quota_node.mbt:64:5-64:22@stillfail") |> ignore
@@ -79,13 +79,13 @@ pub fn meter_chips_node(parent : view::View, meters : () -> Array[mbt_compat::Mb
 /// beside it, what single models have to themselves a line by their marks; a line going on in lines where it must.
 /// Pointing at a chip shows its full quota and refill description.
 
-pub fn quota_worded_node(parent : view::View, q : () -> Option[mbt_compat::MbtJson], gap? : Double, tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
+pub fn quota_worded_node(parent : view::View, q : () -> Option[codec::Json], gap? : Double, tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
   let gap = match gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
 
   parent.show(fn() { has_quota(q()) }, fn(x) {
     let windows_sig = signals::computed(fn(_) {
       match sf::chip_field(q(), "windows") {
-        Some(mbt_compat::MbtJson::Array(a)) => a
+        Some(codec::Json::Array(a)) => a
         _ => []
       }
     }, loc="src/sfbase/quota_node.mbt:105:23-110:7@stillfail")
@@ -232,7 +232,7 @@ pub fn quota_worded_node(parent : view::View, q : () -> Option[mbt_compat::MbtJs
 ///|
 /// A window's mark on its line of an allowance's lines (quota_chips_lines'): within its pool, less the pool's name
 /// (`5h`, `W`); a single model's by its mark (`Fable`); the account's own by its name (`每周`).
-fn quota_line_mark(group : String, w : Option[mbt_compat::MbtJson]) -> String {
+fn quota_line_mark(group : String, w : Option[codec::Json]) -> String {
   if group != "" {
     quota_part_mark(group, w)
   } else {
@@ -244,10 +244,10 @@ fn quota_line_mark(group : String, w : Option[mbt_compat::MbtJson]) -> String {
 /// The room an allowance's chips need on one line of a sidebar's row (nav_quota_line's, in node `v`'s tree: its words at
 /// the system's size there), as nav_quota_chips_node lays them out: a pool's group's column and its short chips where
 /// the windows come in groups, the widest of those; else every chip; 0 where it shows none.
-pub fn nav_quota_line_node(v : view::View, q : Option[mbt_compat::MbtJson]) -> Double {
+pub fn nav_quota_line_node(v : view::View, q : Option[codec::Json]) -> Double {
   guard has_quota(q) else { return 0.0 }
   let windows = match sf::chip_field(q, "windows") {
-    Some(mbt_compat::MbtJson::Array(a)) => a
+    Some(codec::Json::Array(a)) => a
     _ => []
   }
   let chip = nav_quota_chip_w(v)
@@ -413,10 +413,10 @@ fn nav_quota_chip_w(v : view::View) -> (String, String, Bool) -> Double {
 /// How wide each of an allowance's chips is (`q`'s windows, every one a marked capsule) in node `v`'s tree, and the room
 /// all of it needs on one line (nav_quota_line_node): what a sidebar's rows of a provider are laid out by
 /// (nav_quota_chips_node's `widest`).
-pub fn nav_quota_room_node(v : view::View, q : Option[mbt_compat::MbtJson]) -> (Double, Array[Double]) {
+pub fn nav_quota_room_node(v : view::View, q : Option[codec::Json]) -> (Double, Array[Double]) {
   guard has_quota(q) else { return (0.0, []) }
   let windows = match sf::chip_field(q, "windows") {
-    Some(mbt_compat::MbtJson::Array(a)) => a
+    Some(codec::Json::Array(a)) => a
     _ => []
   }
   let chip = nav_quota_chip_w(v)
@@ -461,7 +461,7 @@ fn nav_quota_lines(widths : Array[Double], room : Double) -> Int {
 
 ///|
 /// How wide the widest of `parts`' group names is in node `v`'s tree (nav_quota_group's words): 0 where none has one.
-fn nav_quota_label_w(v : view::View, parts : Array[(String, Array[mbt_compat::MbtJson])]) -> Double {
+fn nav_quota_label_w(v : view::View, parts : Array[(String, Array[codec::Json])]) -> Double {
   let mut has_any = false
   for p in parts {
     if p.0 != "" {
@@ -512,14 +512,14 @@ fn nav_quota_label_w(v : view::View, parts : Array[(String, Array[mbt_compat::Mb
 /// Each says what is left of it and when it fills again over it while it is pointed at, in `tips`. `at`: where its
 /// row's list stands (its words' room: band_pad_in). Nothing while the core cannot say or there is no window.
 
-pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[mbt_compat::MbtJson], at : sf::ListAt, widest : () -> (Double, Array[Double]), tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
+pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[codec::Json], at : sf::ListAt, widest : () -> (Double, Array[Double]), tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
   let inset = paint::capsule_in(sf::row_corner, sf::fill_chip_small_h)
   let side = sf::band_pad_in(at)
   // (a capsule reaches the corner until it is past the outer corner's circle-equivalent radius)
   let clear = sf::dmax(0.0, inset + sf::fill_chip_small_h / 2.0 - side)
   let pad_y = fn() { sf::dmax(0.0, (sf::theme().chat_list.meta_h - sf::fill_chip_small_h) / 2.0) }
   // (the chips of `ws()`, each the window at its place there, its mark less its pool's name `group()`)
-  let chips = fn(r : view::View, ws : () -> Array[mbt_compat::MbtJson], group : () -> String) {
+  let chips = fn(r : view::View, ws : () -> Array[codec::Json], group : () -> String) {
     r.each(fn() { collections::arr_makei(ws().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
       // (its window as it is now, told on only as it comes out otherwise: another's changing runs none of this one's)
@@ -532,7 +532,7 @@ pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[mbt_compat::Mb
   parent.show(fn() { has_quota(q()) }, fn(x) {
     let windows_sig = signals::computed(fn(_) {
       match sf::chip_field(q(), "windows") {
-        Some(mbt_compat::MbtJson::Array(a)) => a
+        Some(codec::Json::Array(a)) => a
         _ => []
       }
     }, loc="src/sfbase/quota_node.mbt:611:23-616:7@stillfail")
@@ -706,7 +706,7 @@ fn quota_compact_tabular_sample(s : String) -> String {
 /// `1h -> 59m`, or entering/exiting refill) recompute group widths. When `tight` is true and tabular figures are
 /// active (wide sidebar), omits the extra 1pt slack since `nav_quota_chip_w` already rounds up via `.ceil()`,
 /// keeping 3 aligned Claude columns on one line at the default 240pt/248pt sidebar width.
-pub fn quota_compact_group(v : view::View, quotas : Array[Option[mbt_compat::MbtJson]], tight? : Bool) -> QuotaCompactGroup {
+pub fn quota_compact_group(v : view::View, quotas : Array[Option[codec::Json]], tight? : Bool) -> QuotaCompactGroup {
   let tight = match tight { Some(__mbt_v) => __mbt_v, None => false }
 
   let _ = sf::theme()
@@ -716,7 +716,7 @@ pub fn quota_compact_group(v : view::View, quotas : Array[Option[mbt_compat::Mbt
   let _ = sf::language()
   let chip = nav_quota_chip_w(v)
   let slack = if tight && tabular { 0.0 } else { 1.0 }
-  let slot_w = fn(mark : String, w : Option[mbt_compat::MbtJson]) -> Double {
+  let slot_w = fn(mark : String, w : Option[codec::Json]) -> Double {
     let shown = quota_compact_mark_text(mark)
     let fig = quota_compact_tabular_sample(quota_figure(w))
     chip(shown, fig, quota_is_refill(w)) + slack
@@ -724,13 +724,13 @@ pub fn quota_compact_group(v : view::View, quotas : Array[Option[mbt_compat::Mbt
   let non_pool_seen : Array[String] = []
   let pool_seen : Array[String] = []
   let mut pool_label_w = 0.0
-  let entries : Array[(Bool, Array[mbt_compat::MbtJson], Array[(String, Array[mbt_compat::MbtJson])])] = []
+  let entries : Array[(Bool, Array[codec::Json], Array[(String, Array[codec::Json])])] = []
   for q in quotas {
     if !has_quota(q) {
       continue
     }
     let ws = match sf::chip_field(q, "windows") {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
     let parts = quota_parts(ws)
@@ -789,14 +789,14 @@ pub fn quota_compact_group(v : view::View, quotas : Array[Option[mbt_compat::Mbt
 /// columns become `None` placeholders; trailing empty columns after the row's last present window are
 /// trimmed so narrow screens do not wrap unnecessarily; any window whose mark is not in `columns` is
 /// appended at the end.
-fn quota_compact_aligned(windows : Array[mbt_compat::MbtJson], columns : Array[String], mark_of : (Option[mbt_compat::MbtJson]) -> String) -> Array[(String, Option[mbt_compat::MbtJson])] {
+fn quota_compact_aligned(windows : Array[codec::Json], columns : Array[String], mark_of : (Option[codec::Json]) -> String) -> Array[(String, Option[codec::Json])] {
   if columns.length() == 0 {
     return collections::arr_map(windows, fn(w) { (mark_of(Some(w)), Some(w)) })
   }
   let used = Array::make(windows.length(), false)
-  let out : Array[(String, Option[mbt_compat::MbtJson])] = []
+  let out : Array[(String, Option[codec::Json])] = []
   for col in columns {
-    let mut found : Option[mbt_compat::MbtJson] = Option::None
+    let mut found : Option[codec::Json] = Option::None
     for i, w in windows {
       if !used[i] && mark_of(Some(w)) == col {
         used[i] = true
@@ -838,13 +838,13 @@ fn quota_compact_aligned(windows : Array[mbt_compat::MbtJson], columns : Array[S
 ///   row per pool (`gap=S1` between rows, `gap=S2` after the group-shared pool-name column `pool_label_w`)
 ///   with group-measured `pool_columns` / `pool_col_widths` on the right.
 
-pub fn quota_compact_node(parent : view::View, q : () -> Option[mbt_compat::MbtJson], group? : () -> QuotaCompactGroup, at_foot? : () -> Bool, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
+pub fn quota_compact_node(parent : view::View, q : () -> Option[codec::Json], group? : () -> QuotaCompactGroup, at_foot? : () -> Bool, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
   let at_foot = match at_foot { Some(__mbt_v) => __mbt_v, None => fn() { true } }
 
   parent.show(at_once=true, loc=loc, fn() { has_quota(q()) }, fn(x) {
     let windows_sig = signals::computed(fn(_) {
       match sf::chip_field(q(), "windows") {
-        Some(mbt_compat::MbtJson::Array(a)) => a
+        Some(codec::Json::Array(a)) => a
         _ => []
       }
     }, loc="src/sfbase/quota_node.mbt:929:23-934:7@stillfail")
@@ -958,7 +958,7 @@ fn quota_compact_mark_text(mark : String) -> String {
 
 ///|
 /// One equal-width ultra-compact quota micro-capsule (`@sf.fill_chip_node(small=true)`).
-fn quota_compact_slot_node(s : view::View, w : () -> Option[mbt_compat::MbtJson], mark : () -> String, min_w : () -> Double, tips? : sf::TipLayer) -> Unit {
+fn quota_compact_slot_node(s : view::View, w : () -> Option[codec::Json], mark : () -> String, min_w : () -> Double, tips? : sf::TipLayer) -> Unit {
   let shown_mark = fn() { quota_compact_mark_text(mark()) }
   let chip = sf::fill_chip_node(s, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, shown_mark, fn() { quota_figure(w()) }, small=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=true, loc="src/sfbase/quota_node.mbt:1056:14-1068:4@stillfail")
   chip
@@ -1023,10 +1023,10 @@ fn quota_absent_slot_node(c : view::View, mark : () -> String, col_w : () -> Dou
 
 ///|
 /// Whether `q`'s windows split into multiple lines in `quota_table_chips_node` (multi-pool allowances such as Google).
-pub fn quota_is_pooled(q : Option[mbt_compat::MbtJson]) -> Bool {
+pub fn quota_is_pooled(q : Option[codec::Json]) -> Bool {
   guard has_quota(q) else { return false }
   let windows = match sf::chip_field(q, "windows") {
-    Some(mbt_compat::MbtJson::Array(a)) => a
+    Some(codec::Json::Array(a)) => a
     _ => []
   }
   let parts = quota_parts(windows)
@@ -1037,7 +1037,7 @@ pub fn quota_is_pooled(q : Option[mbt_compat::MbtJson]) -> Bool {
 /// Render group-aligned compact quota micro-capsules inside row `r`: non-negative keys (`i`) mount a fill chip
 /// directly without an extra `pick` wrapper; negative keys (`-(i + 1)`) render a dashed placeholder
 /// (`quota_absent_slot_node`) when a leading/middle column is absent on this row. Shared by `quota_table_chips_node` and `nav_quota_compact_node`.
-fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Option[mbt_compat::MbtJson])], col_widths : () -> Array[Double], mark_of : (Option[mbt_compat::MbtJson]) -> String, tips? : sf::TipLayer, tips_within? : Bool, in_place? : Bool, at_once? : Bool, with_says? : Bool) -> Unit {
+fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Option[codec::Json])], col_widths : () -> Array[Double], mark_of : (Option[codec::Json]) -> String, tips? : sf::TipLayer, tips_within? : Bool, in_place? : Bool, at_once? : Bool, with_says? : Bool) -> Unit {
   let tips_within = match tips_within { Some(__mbt_v) => __mbt_v, None => false }
   let in_place = match in_place { Some(__mbt_v) => __mbt_v, None => false }
   let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
@@ -1093,8 +1093,8 @@ fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Optio
 /// rendering multi-pool allowances (such as Google subscriptions) with aligned pool-name columns. When `group` is
 /// provided, slots align vertically across sibling rows in the same provider group via `QuotaCompactGroup` and
 /// localize `W`/`M` to `周`/`月` in Chinese. Uses zero per-row `by_room` passes.
-pub fn quota_table_chips_node(parent : view::View, q : () -> Option[mbt_compat::MbtJson], group? : () -> QuotaCompactGroup, tips? : sf::TipLayer) -> Unit {
-  let chips = fn(r : view::View, ws : () -> Array[mbt_compat::MbtJson], grp_name : () -> String) {
+pub fn quota_table_chips_node(parent : view::View, q : () -> Option[codec::Json], group? : () -> QuotaCompactGroup, tips? : sf::TipLayer) -> Unit {
+  let chips = fn(r : view::View, ws : () -> Array[codec::Json], grp_name : () -> String) {
     r.each(fn() { collections::arr_makei(ws().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
       let held = signals::computed(fn(_) { collections::arr_get(ws(), k) }, loc="src/sfbase/quota_node.mbt:1238:18-1238:58@stillfail")
@@ -1103,13 +1103,13 @@ pub fn quota_table_chips_node(parent : view::View, q : () -> Option[mbt_compat::
       |> ignore
     }, loc="src/sfbase/quota_node.mbt:1236:5-1253:7@stillfail")
   }
-  let aligned_chips = fn(r : view::View, aligned : () -> Array[(String, Option[mbt_compat::MbtJson])], col_widths : () -> Array[Double], mark_of : (Option[mbt_compat::MbtJson]) -> String) {
+  let aligned_chips = fn(r : view::View, aligned : () -> Array[(String, Option[codec::Json])], col_widths : () -> Array[Double], mark_of : (Option[codec::Json]) -> String) {
     quota_aligned_chips_node(r, aligned, col_widths, mark_of, tips?=tips)
   }
   parent.show(at_once=true, fn() { has_quota(q()) }, fn(x) {
     let windows_sig = signals::computed(fn(_) {
       match sf::chip_field(q(), "windows") {
-        Some(mbt_compat::MbtJson::Array(a)) => a
+        Some(codec::Json::Array(a)) => a
         _ => []
       }
     }, loc="src/sfbase/quota_node.mbt:1264:23-1269:7@stillfail")
@@ -1190,7 +1190,7 @@ pub fn quota_table_chips_node(parent : view::View, q : () -> Option[mbt_compat::
 /// preserving sidebar concentric corner geometry (`inset`, `band_pad_in(at)`, right `clear`, and multi-line `pad_y`)
 /// without per-row `View::by_room`.
 
-pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[mbt_compat::MbtJson], at : sf::ListAt, group : () -> QuotaCompactGroup, room_w : () -> Double, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
+pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[codec::Json], at : sf::ListAt, group : () -> QuotaCompactGroup, room_w : () -> Double, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
   let side = sf::band_pad_in(at)
   let clear = sf::dmax(0.0, sf::row_corner - side)
   let gap = ui::Space::S1.px()
@@ -1207,7 +1207,7 @@ pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[mbt_compat::
   }
   let pad_y_top = fn(v : view::View) { sf::dmax(0.0, (sf::theme().chat_list.meta_h - chip_h_of(v)) / 2.0) }
   let pad_y_bot = fn(v : view::View) { inset_of(v) - row_pb() }
-  let aligned_chips = fn(r : view::View, aligned : () -> Array[(String, Option[mbt_compat::MbtJson])], col_widths : () -> Array[Double], mark_of : (Option[mbt_compat::MbtJson]) -> String) {
+  let aligned_chips = fn(r : view::View, aligned : () -> Array[(String, Option[codec::Json])], col_widths : () -> Array[Double], mark_of : (Option[codec::Json]) -> String) {
     quota_aligned_chips_node(r, aligned, col_widths, mark_of, tips?=tips, tips_within=true, in_place=true, at_once=true, with_says=true)
   }
   let windows_sig = signals::computed(fn(_) {
@@ -1215,7 +1215,7 @@ pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[mbt_compat::
       return []
     }
     match sf::chip_field(q(), "windows") {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
   }, loc="src/sfbase/quota_node.mbt:1398:21-1406:5@stillfail")

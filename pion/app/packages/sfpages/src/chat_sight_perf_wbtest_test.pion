@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -62,17 +62,17 @@ test "chat_ask_shown handles all range boundaries and multi-slice last message" 
   reset()
   let chat_json = scale_chat(20)
   // Make message index 10 (seq 11, key m:t11) a multi-slice agent message
-  if chat_json is mbt_compat::MbtJson::Object(o) && collections::ordered_map_get_mapkey(o, "messages") is Some(mbt_compat::MbtJson::Array(ms)) {
+  if chat_json is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "messages") is Some(codec::Json::Array(ms)) {
 
     let ms = ms.copy()
     match ms[10] {
       .Object(m10) => {
 
         let m10 = m10.copy()
-        m10.set("text", mbt_compat::MbtJson::String("第一段\n\n第二段\n\n第三段"))
-        m10.set("md", mbt_compat::MbtJson::Array([body_para("第一段"), body_para("第二段"), body_para("第三段")]))
-        ms[10] = mbt_compat::MbtJson::Object(m10)
-        let base_cv = sfbase::chat_view_made(keyed_with(chat_json, ({ let __mbt_pairs_61_62 : Array[(String, mbt_compat::MbtJson)] = [("messages", mbt_compat::MbtJson::Array(ms))]; collections::ordered_map_from_array(__mbt_pairs_61_62) })))
+        m10.set("text", codec::Json::String("第一段\n\n第二段\n\n第三段"))
+        m10.set("md", codec::Json::Array([body_para("第一段"), body_para("第二段"), body_para("第三段")]))
+        ms[10] = codec::Json::Object(m10)
+        let base_cv = sfbase::chat_view_made(keyed_with(chat_json, ({ let __mbt_pairs_61_62 : Array[(String, codec::Json)] = [("messages", codec::Json::Array(ms))]; collections::ordered_map_from_array(__mbt_pairs_61_62) })))
         let cv = { let __mbt_su_b_20 : sfbase::ChatView = base_cv; sfbase::ChatView::{ title: __mbt_su_b_20.title, thread: __mbt_su_b_20.thread, unread: __mbt_su_b_20.unread, people: __mbt_su_b_20.people, agents: __mbt_su_b_20.agents, messages: __mbt_su_b_20.messages, elsewhere: __mbt_su_b_20.elsewhere, more: __mbt_su_b_20.more, newer: __mbt_su_b_20.newer, first_entry: __mbt_su_b_20.first_entry, last_entry: __mbt_su_b_20.last_entry, older: __mbt_su_b_20.older, older_failed: __mbt_su_b_20.older_failed, letters: __mbt_su_b_20.letters, at: __mbt_su_b_20.at, at_offset: __mbt_su_b_20.at_offset, unread_line: __mbt_su_b_20.unread_line, unread_above: __mbt_su_b_20.unread_above, outbox: __mbt_su_b_20.outbox, joins_until: __mbt_su_b_20.joins_until, offline: __mbt_su_b_20.offline, offline_note: __mbt_su_b_20.offline_note, updating: __mbt_su_b_20.updating, moving: __mbt_su_b_20.moving, move_failed: __mbt_su_b_20.move_failed, cache_cold: __mbt_su_b_20.cache_cold, state: __mbt_su_b_20.state, state_ask: __mbt_su_b_20.state_ask, ask_clear: __mbt_su_b_20.ask_clear, archived: __mbt_su_b_20.archived, archivable: __mbt_su_b_20.archivable, pending: __mbt_su_b_20.pending, key: __mbt_su_b_20.key, asks: [11.0], station_update: __mbt_su_b_20.station_update, me: __mbt_su_b_20.me, tabs: __mbt_su_b_20.tabs, cc: __mbt_su_b_20.cc, screens: __mbt_su_b_20.screens, opener: __mbt_su_b_20.opener, openers: __mbt_su_b_20.openers, opened: __mbt_su_b_20.opened, opened_text: __mbt_su_b_20.opened_text, project: __mbt_su_b_20.project, project_locked: __mbt_su_b_20.project_locked, tags: __mbt_su_b_20.tags, projects: __mbt_su_b_20.projects, projects_writable: __mbt_su_b_20.projects_writable } }
         let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, cv, sfbase::entries_of(cv), [])
         let slices_11 = collections::opt_unwrap(collections::ordered_map_get_mapkey(made.rows, "m:t11")).slices
@@ -118,17 +118,17 @@ test "chat_read_whole_seq uses last_index_of on duplicate keys with multi-slice 
   sfbase::reset()
   reset()
   let chat_json = scale_chat(22)
-  if chat_json is mbt_compat::MbtJson::Object(o) && collections::ordered_map_get_mapkey(o, "messages") is Some(mbt_compat::MbtJson::Array(ms)) {
+  if chat_json is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "messages") is Some(codec::Json::Array(ms)) {
 
     let ms = ms.copy()
     match ms[10] {
       .Object(m10) => {
 
         let m10 = m10.copy()
-        m10.set("text", mbt_compat::MbtJson::String("第一段\n\n第二段\n\n第三段"))
-        m10.set("md", mbt_compat::MbtJson::Array([body_para("第一段"), body_para("第二段"), body_para("第三段")]))
-        ms[10] = mbt_compat::MbtJson::Object(m10)
-        let cv = sfbase::chat_view_made(keyed_with(chat_json, ({ let __mbt_pairs_110_57 : Array[(String, mbt_compat::MbtJson)] = [("messages", mbt_compat::MbtJson::Array(ms))]; collections::ordered_map_from_array(__mbt_pairs_110_57) })))
+        m10.set("text", codec::Json::String("第一段\n\n第二段\n\n第三段"))
+        m10.set("md", codec::Json::Array([body_para("第一段"), body_para("第二段"), body_para("第三段")]))
+        ms[10] = codec::Json::Object(m10)
+        let cv = sfbase::chat_view_made(keyed_with(chat_json, ({ let __mbt_pairs_110_57 : Array[(String, codec::Json)] = [("messages", codec::Json::Array(ms))]; collections::ordered_map_from_array(__mbt_pairs_110_57) })))
         let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, cv, sfbase::entries_of(cv), [])
         let w = "m:t11"
         { let __mbt_aa_34 = collections::opt_unwrap(collections::ordered_map_get_mapkey(made.rows, w)).slices >= 3; if !(__mbt_aa_34) { panic("assertion failed at chat_sight_perf_wbtest.mbt:113: expected true") } }

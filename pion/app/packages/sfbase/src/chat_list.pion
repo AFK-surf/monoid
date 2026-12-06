@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -523,7 +523,7 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
 ///|
 /// Chat `r`'s view (chat_view), its list's entries and its topic's error: worked out once for each version of it,
 /// whoever reads it in a frame (the page, its side panel, the frame round it, the chats kept: linger_tick).
-pub fn view_of_chat(src : Source, r : ChatRef) -> (Option[ChatView], Array[Entry], Option[mbt_compat::MbtJson]) {
+pub fn view_of_chat(src : Source, r : ChatRef) -> (Option[ChatView], Array[Entry], Option[codec::Json]) {
   let key = chat_inputs_key(r)
   let live = match chat_inputs.peek_from(src, key) {
     Some(input) => input.live
@@ -576,7 +576,7 @@ pub fn view_of_chat(src : Source, r : ChatRef) -> (Option[ChatView], Array[Entry
 
 ///|
 struct ChatInput {
-  source : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Topic
+  source : (String, collections::OrderedMap[String, codec::Json]) -> Topic
   read : Option[ChatRead]
   topic : Topic
   live : signals::Ref[Bool]
@@ -655,7 +655,7 @@ pub fn chat_inputs_left_from(src : Source, r : ChatRef) -> Unit {
 ///|
 /// The read kept of the chat whose value `v` (its messages `message_json`) is (chat_read_seeds): one whose value is it,
 /// or of whose messages one is the same JSON, as the core's client keeps them (the newest first); none else.
-fn chat_read_seed(v : mbt_compat::MbtJson, message_json : Array[mbt_compat::MbtJson]) -> Option[ChatRead] {
+fn chat_read_seed(v : codec::Json, message_json : Array[codec::Json]) -> Option[ChatRead] {
   let m = message_json.length()
   let mut i = chat_read_seeds.length() - 1
   while i >= 0 {
@@ -700,18 +700,18 @@ pub fn chat_kept_from(src : Source, r : ChatRef) -> Option[ChatView] {
 /// A chat as chat_read made it: its view, its list's entries, and each message with the JSON it was read from (the
 /// next version's same JSON, a message that did not change, not read again: made_again).
 struct ChatRead {
-  raw : mbt_compat::MbtJson
-  message_json : Array[mbt_compat::MbtJson]
+  raw : codec::Json
+  message_json : Array[codec::Json]
   view : ChatView
   list : Array[Entry]
   message_end : Int
-  read : Array[(mbt_compat::MbtJson, Message)]
+  read : Array[(codec::Json, Message)]
 }
 
 ///|
 /// Whether the messages are still the ones made last. A source can reuse its array and change its contents in place,
 /// so compare to the recorded messages, not just the array's identity.
-fn same_chat_messages(jsons : Array[mbt_compat::MbtJson], read : Array[(mbt_compat::MbtJson, Message)]) -> Bool {
+fn same_chat_messages(jsons : Array[codec::Json], read : Array[(codec::Json, Message)]) -> Bool {
   if jsons.length() != read.length() {
     return false
   }
@@ -803,7 +803,7 @@ fn chat_entries_appended(v : ChatView, was : ChatRead) -> Option[(Array[Entry], 
 /// stand or came after them (an edited message, a new message appended at the end): each the same JSON as before taken
 /// as it was, each changed where it stands (its key the same) and each come read, no other looked at or keyed. None
 /// where any came or went elsewhere, or moved: made_again's to find.
-fn chat_read_again(message_json : Array[mbt_compat::MbtJson], was : ChatRead) -> Option[(Array[(mbt_compat::MbtJson, Message)], Array[Message])] {
+fn chat_read_again(message_json : Array[codec::Json], was : ChatRead) -> Option[(Array[(codec::Json, Message)], Array[Message])] {
   let n = was.read.length()
   guard n > 0 && message_json.length() >= n && was.view.messages.length() == n else { return Option::None }
   let read = was.read.copy()
@@ -835,7 +835,7 @@ fn chat_read_again(message_json : Array[mbt_compat::MbtJson], was : ChatRead) ->
 
 ///|
 /// A message's key in its chat, as the core keys them (client/core-ts collections.ts: `seq` and `outgoing`).
-fn message_key(m : mbt_compat::MbtJson) -> String {
+fn message_key(m : codec::Json) -> String {
   let s = Some(m)
   dmath::format_double_shortest(settings::number(s, "seq")) + "\u{1}" + settings::text(s, "outgoing")
 }
@@ -1413,7 +1413,7 @@ pub fn tell_focus(src : Source, r : ChatRef, v : ChatView, rd : Reading, seen : 
   let chat = focus_chat(r, v, Some(seen))
   if whole >= 0.0 {
     match chat {
-      mbt_compat::MbtJson::Object(o) => o.set("seen", mbt_compat::MbtJson::Number(whole, Option::None))
+      codec::Json::Object(o) => o.set("seen", codec::Json::Number(whole, Option::None))
       _ => ()
     }
   }
@@ -1439,24 +1439,24 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, f
 fn chat_latest_act(src : Source, station : String, th : Double, what : String, rd : Reading, failed? : () -> Unit) -> Unit {
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
-  act(src, what, "", "chat.latest", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None))])), failed=fn() {
+  act(src, what, "", "chat.latest", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(th, Option::None))])), failed=fn() {
     rd.latest_asked = false
     failed()
   })
 }
 
 ///|
-pub fn focus_chat(r : ChatRef, v : ChatView, end : Option[Bool]) -> mbt_compat::MbtJson {
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session))])
+pub fn focus_chat(r : ChatRef, v : ChatView, end : Option[Bool]) -> codec::Json {
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session))])
   match v.thread {
-    Some(th) => o.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
+    Some(th) => o.set("thread", codec::Json::Number(th, Option::None))
     Option::None => ()
   }
   match end {
-    Some(e) => o.set("end", (if e { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+    Some(e) => o.set("end", (if e { codec::Json::True } else { codec::Json::False }))
     Option::None => ()
   }
-  mbt_compat::MbtJson::Object(o)
+  codec::Json::Object(o)
 }
 
 ///|
@@ -1487,12 +1487,12 @@ pub fn tell_place(src : Source, r : ChatRef, v : ChatView, rd : Reading, exact? 
   }
   guard v.thread is Some(th) && !src.read_only else { return }
   let scale = rd.scale
-  let place : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None))])
+  let place : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None))])
   if !rd.at_end && rd.top_seq >= 0.0 {
-    place.set("seq", mbt_compat::MbtJson::Number(rd.top_seq, Option::None))
-    place.set("offset", mbt_compat::MbtJson::Number(dmath::round_half_up((rd.top_off * scale)), Option::None))
+    place.set("seq", codec::Json::Number(rd.top_seq, Option::None))
+    place.set("offset", codec::Json::Number(dmath::round_half_up((rd.top_off * scale)), Option::None))
   }
-  let said = mbt_compat::MbtJson::Object(place).stringify()
+  let said = codec::Json::Object(place).stringify()
   let at = match collections::ordered_map_get_mapkey(place, "seq") {
     Some(seq) => seq.stringify()
     Option::None => ""
@@ -1502,7 +1502,7 @@ pub fn tell_place(src : Source, r : ChatRef, v : ChatView, rd : Reading, exact? 
   }
   rd.told_place = said
   rd.told_at = at
-  (src.call)("chat.place", mbt_compat::MbtJson::Object(place), answer_unread)
+  (src.call)("chat.place", codec::Json::Object(place), answer_unread)
 }
 
 ///|

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -35,7 +35,7 @@ test "stale build prompt appears on Small and Large with zero new audit faults a
       sfbase::set_update_source(Some(sfbase::UpdateSource::{
         check: fn(version, now, done) {
           asked.push("\{version} \{now}")
-          done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("versionCode", mbt_compat::MbtJson::Number(Double::from_bits(0x409F400000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.2000")), ("file", mbt_compat::MbtJson::String("app/stillfail-2000.zip")), ("sha256", mbt_compat::MbtJson::String("ab")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("news", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("新版修复")]))]))))
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(Double::from_bits(0x409F400000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.2000")), ("file", codec::Json::String("app/stillfail-2000.zip")), ("sha256", codec::Json::String("ab")), ("size", codec::Json::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("news", codec::Json::Array([codec::Json::String("新版修复")]))]))))
         },
         url: fn(file) { "https://example.test/releases/" + file },
       }))

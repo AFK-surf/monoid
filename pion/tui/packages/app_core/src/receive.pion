@@ -1,8 +1,8 @@
 import "base_codec"
-import "mbt_compat"
+import "codec"
 import "surfaces"
 
-pub fn App::topic(self : App, owner : Int, name : String, params : base_codec::Json, value : mbt_compat::MbtJson) -> Array[HostEffect] {
+pub fn App::topic(self : App, owner : Int, name : String, params : base_codec::Json, value : codec::Json) -> Array[HostEffect] {
   if owner != 0 {
     if let Some(page) = self.mounted(owner) {
       if contains_topic(page.topics, (name, params)) {
@@ -69,7 +69,7 @@ fn App::advance_startup(self : App, source : String) -> Array[HostEffect] {
   []
 }
 
-pub fn App::answered(self : App, owner : Int, name : String, ticket : String, params : base_codec::Json, result : Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Array[HostEffect] {
+pub fn App::answered(self : App, owner : Int, name : String, ticket : String, params : base_codec::Json, result : Result[(codec::Json, Option[Bytes]), codec::Json]) -> Array[HostEffect] {
   if owner == 0 {
     let wire = match result { Ok((answer, _)) => Ok(answer); Err(error) => Err(error) }
     if name == "link.parse" && ticket == "startup" {

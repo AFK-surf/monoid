@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfapp"
 import "sfapptest"
@@ -18,24 +18,24 @@ import "utf16"
 /// `older` turns of an agent's work (what it was asked, what it did, what it sent: words its card cuts), then its last: a
 /// wait that ended, its own words, a turn sending a card, a wait still going, its own words. `sent_first`: each older
 /// turn's card before what it did, its short group under the tall card.
-fn fling_history(older : Int, sent_first? : Bool) -> mbt_compat::MbtJson {
+fn fling_history(older : Int, sent_first? : Bool) -> codec::Json {
   let sent_first = match sent_first { Some(__mbt_v) => __mbt_v, None => false }
 
-  let items : Array[mbt_compat::MbtJson] = []
-  let item = fn(key : String, kind : String, content : mbt_compat::MbtJson, turn : Bool) -> mbt_compat::MbtJson {
-    let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String(kind)), ("content", content)])))])
+  let items : Array[codec::Json] = []
+  let item = fn(key : String, kind : String, content : codec::Json, turn : Bool) -> codec::Json {
+    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", codec::Json::String(key)), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("content", content)])))])
     if turn {
-      o.set("turn", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("time", mbt_compat::MbtJson::String("16:25")), ("text", mbt_compat::MbtJson::String("2 步 · 发了 1 条"))])))
+      o.set("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String("16:25")), ("text", codec::Json::String("2 步 · 发了 1 条"))])))
     }
-    mbt_compat::MbtJson::Object(o)
+    codec::Json::Object(o)
   }
   let sent = sffixture::fixture_markdown()
-  let post = fn(key : String) -> mbt_compat::MbtJson {
-    item(key, "post", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(sent)), ("place", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("整理发布清单")), ("surface", mbt_compat::MbtJson::String("ember")), ("session", mbt_compat::MbtJson::String("s-c1"))]))), ("block", mbt_compat::MbtJson::False), ("failed", mbt_compat::MbtJson::False)])), false)
+  let post = fn(key : String) -> codec::Json {
+    item(key, "post", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(sent)), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("整理发布清单")), ("surface", codec::Json::String("ember")), ("session", codec::Json::String("s-c1"))]))), ("block", codec::Json::False), ("failed", codec::Json::False)])), false)
   }
   for k in 0..<older {
-    items.push(item("o\{k}-in", "received", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("tasks", mbt_compat::MbtJson::Array([])), ("messages", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("m\{k}")), ("from", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("林")), ("bound", mbt_compat::MbtJson::False)]))), ("text", mbt_compat::MbtJson::String("看看 CI 为什么慢"))]))]))])), true))
-    let group = item("o\{k}-g", "group", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("summary", mbt_compat::MbtJson::String("读了文件，跑了命令 第\{k}轮")), ("title", mbt_compat::MbtJson::String("读取")), ("failures", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", mbt_compat::MbtJson::Array([]))])), false)
+    items.push(item("o\{k}-in", "received", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m\{k}")), ("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("林")), ("bound", codec::Json::False)]))), ("text", codec::Json::String("看看 CI 为什么慢"))]))]))])), true))
+    let group = item("o\{k}-g", "group", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("读了文件，跑了命令 第\{k}轮")), ("title", codec::Json::String("读取")), ("failures", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([]))])), false)
     if sent_first {
       items.push(post("o\{k}-p"))
       items.push(group)
@@ -44,14 +44,14 @@ fn fling_history(older : Int, sent_first? : Bool) -> mbt_compat::MbtJson {
       items.push(post("o\{k}-p"))
     }
   }
-  items.push(item("w1", "mark", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("wait", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("since", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("seconds", mbt_compat::MbtJson::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("until", mbt_compat::MbtJson::Number(Double::from_bits(0x40DD4C0000000000UL.reinterpret_as_int64()), Option::None))]))), ("text", mbt_compat::MbtJson::String("后台助手做完了"))])), false))
-  items.push(item("t1", "text", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("主线上又超时了")), ("line", mbt_compat::MbtJson::String("主线上又超时了")), ("subagent", mbt_compat::MbtJson::False)])), false))
-  items.push(item("r2", "received", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("tasks", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("后台助手做完了：跳过安装")), ("agent", mbt_compat::MbtJson::True)]))])), ("messages", mbt_compat::MbtJson::Array([]))])), true))
-  items.push(item("g2", "group", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("summary", mbt_compat::MbtJson::String("等 CI 跑完再合并")), ("title", mbt_compat::MbtJson::String("等待")), ("failures", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", mbt_compat::MbtJson::Array([]))])), false))
+  items.push(item("w1", "mark", codec::Json::Object(collections::ordered_map_from_array([("wait", codec::Json::Object(collections::ordered_map_from_array([("since", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("seconds", codec::Json::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("until", codec::Json::Number(Double::from_bits(0x40DD4C0000000000UL.reinterpret_as_int64()), Option::None))]))), ("text", codec::Json::String("后台助手做完了"))])), false))
+  items.push(item("t1", "text", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("主线上又超时了")), ("line", codec::Json::String("主线上又超时了")), ("subagent", codec::Json::False)])), false))
+  items.push(item("r2", "received", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("后台助手做完了：跳过安装")), ("agent", codec::Json::True)]))])), ("messages", codec::Json::Array([]))])), true))
+  items.push(item("g2", "group", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("等 CI 跑完再合并")), ("title", codec::Json::String("等待")), ("failures", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([]))])), false))
   items.push(post("p2"))
-  items.push(item("w2", "mark", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("wait", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("since", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("seconds", mbt_compat::MbtJson::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("what", mbt_compat::MbtJson::String("最终提交上的检查"))]))), ("text", mbt_compat::MbtJson::String(""))])), false))
-  items.push(item("t2", "text", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("改动已经提交")), ("line", mbt_compat::MbtJson::String("改动已经提交")), ("subagent", mbt_compat::MbtJson::False)])), false))
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(items)), ("live", mbt_compat::MbtJson::Array([])), ("usage", mbt_compat::MbtJson::Array([])), ("edge", mbt_compat::MbtJson::String("从 10/19 08:12 开始")), ("empty", mbt_compat::MbtJson::False), ("loaded", mbt_compat::MbtJson::True), ("more", mbt_compat::MbtJson::False)]))
+  items.push(item("w2", "mark", codec::Json::Object(collections::ordered_map_from_array([("wait", codec::Json::Object(collections::ordered_map_from_array([("since", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("seconds", codec::Json::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("what", codec::Json::String("最终提交上的检查"))]))), ("text", codec::Json::String(""))])), false))
+  items.push(item("t2", "text", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("改动已经提交")), ("line", codec::Json::String("改动已经提交")), ("subagent", codec::Json::False)])), false))
+  codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("usage", codec::Json::Array([])), ("edge", codec::Json::String("从 10/19 08:12 开始")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
 }
 
 ///|
@@ -111,15 +111,15 @@ test "touch wide: an agent's history as the agent writes builds no old view's ro
   sfapp::new_run()
   let base = sffixture::fixture("chat")
   let was = fling_history(12)
-  let with_live = fn(words : String) -> mbt_compat::MbtJson {
+  let with_live = fn(words : String) -> codec::Json {
     match was {
-      mbt_compat::MbtJson::Object(m) => {
-        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+      codec::Json::Object(m) => {
+        let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
         { let __mbt_mit_110 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_110.next)() { Some((k, v)) => {
           o.set(k, v)
         }, None => break } } }
-        o.set("live", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(words))]))]))
-        mbt_compat::MbtJson::Object(o)
+        o.set("live", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words))]))]))
+        codec::Json::Object(o)
       }
       _ => was
     }
@@ -133,13 +133,13 @@ test "touch wide: an agent's history as the agent writes builds no old view's ro
     } else if name == "prefs" && chose_dark.get() {
       let p = base.topic(name, params).get().snapshot()
       match p.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
-          let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+        Some(codec::Json::Object(m)) => {
+          let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
           { let __mbt_mit_130 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_130.next)() { Some((k, v)) => {
             o.set(k, v)
           }, None => break } } }
-          o.set("appearance", mbt_compat::MbtJson::String("dark"))
-          { let __mbt_su_b_8 : sfbase::Topic = p; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_8.error, version: __mbt_su_b_8.version } }
+          o.set("appearance", codec::Json::String("dark"))
+          { let __mbt_su_b_8 : sfbase::Topic = p; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_8.error, version: __mbt_su_b_8.version } }
         }
         _ => p
       }
@@ -207,7 +207,7 @@ test "touch wide: an agent's history as the agent writes builds no old view's ro
 
 ///|
 /// The app in a desktop's window, an agent's history (as `history` says it) beside its chat.
-fn wheel_history(history : () -> mbt_compat::MbtJson) -> ui::Tester {
+fn wheel_history(history : () -> codec::Json) -> ui::Tester {
   sfapp::new_run()
   let base = sffixture::fixture("chat-history-side")
   let src : sfbase::Source = { let __mbt_su_b_18 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
@@ -284,15 +284,15 @@ test "the desk's history beside a chat: a wheel up 60 at a time over turns whose
 
 ///|
 /// History `was` with the agent's words in flight (`words`).
-fn wheel_live(was : mbt_compat::MbtJson, words : String) -> mbt_compat::MbtJson {
+fn wheel_live(was : codec::Json, words : String) -> codec::Json {
   match was {
-    mbt_compat::MbtJson::Object(m) => {
-      let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+    codec::Json::Object(m) => {
+      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       { let __mbt_mit_284 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_284.next)() { Some((k, v)) => {
         o.set(k, v)
       }, None => break } } }
-      o.set("live", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(words))]))]))
-      mbt_compat::MbtJson::Object(o)
+      o.set("live", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words))]))]))
+      codec::Json::Object(o)
     }
     _ => was
   }

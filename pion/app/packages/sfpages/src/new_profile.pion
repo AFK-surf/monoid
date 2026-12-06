@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -28,9 +28,9 @@ import "view"
 /// in their bones; none online to add it on, back to where it was opened from, at the moment it is made. `src`: what
 /// its core is of (settings_core's), what another station's choice asks that station's flow of before it opens.
 pub fn new_profile_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  let online = fn() -> Option[Array[mbt_compat::MbtJson]] {
+  let online = fn() -> Option[Array[codec::Json]] {
     match settings::stations_of(core, here()).value {
-      Some(mbt_compat::MbtJson::Array(list)) => Some(collections::arr_filter(list, fn(s) { settings::flag(Some(s), "online") }))
+      Some(codec::Json::Array(list)) => Some(collections::arr_filter(list, fn(s) { settings::flag(Some(s), "online") }))
       _ => Option::None
     }
   }
@@ -79,7 +79,7 @@ pub fn new_profile_node(v : view::View, core : settings::Core, src : sfbase::Sou
 /// another draft), the step the core is at; a plan's sign-in started as its step comes (let go as it goes, unless it
 /// made its profile), its profile come: on to its page, in this page's place. Back goes to the step before (the
 /// providers), the system's back too; from the providers, to where it was opened from.
-fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, station : String, online : () -> Option[Array[mbt_compat::MbtJson]], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : Option[sf::TipLayer]) -> Unit {
+fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, station : String, online : () -> Option[Array[codec::Json]], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : Option[sf::TipLayer]) -> Unit {
   let n = settings::new_profile_opened(core, station, collections::ordered_map_get_mapkey(add_profile_start, station))
   add_profile_start.remove(station)
   let form = n.form
@@ -90,13 +90,13 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
   }
   let d = fn() { topic().value }
   let step = fn() { settings::text(d(), "step") }
-  let edit = fn(input : Array[(String, mbt_compat::MbtJson)]) {
+  let edit = fn(input : Array[(String, codec::Json)]) {
     settings::act(core, sf::t("web-pages.addProfile.editAction"), "profile.flow.edit", settings::obj([("station", settings::str(station)), ("form", settings::str(form)), ("input", settings::obj(input))]))
   }
   let sign = fn() { settings::field(d(), "signIn") }
   let install = fn() { settings::field(d(), "install") }
   let plan = fn() { step() == "connect" && signs_in(settings::text(d(), "method")) }
-  let planning = fn() { plan() && !(install() is Some(mbt_compat::MbtJson::Object(_))) && sign() is Some(mbt_compat::MbtJson::Object(_)) }
+  let planning = fn() { plan() && !(install() is Some(codec::Json::Object(_))) && sign() is Some(codec::Json::Object(_)) }
   // a plan's sign-in starts as its step comes; left unfinished, let go as it goes
   v.reacts(planning, fn(on) {
     if on && !n.asked {
@@ -192,8 +192,8 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
 
 ///|
 /// The flow of draft `form` on station `station` (`profileFlow`), as the page reads it: its topic and its arguments.
-fn new_profile_flow_ask(station : String, form : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
-  ("profileFlow", ({ let __mbt_pairs_231_19 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(__mbt_pairs_231_19) }))
+fn new_profile_flow_ask(station : String, form : String) -> (String, collections::OrderedMap[String, codec::Json]) {
+  ("profileFlow", ({ let __mbt_pairs_231_19 : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(__mbt_pairs_231_19) }))
 }
 
 ///|
@@ -201,7 +201,7 @@ fn new_profile_flow_ask(station : String, form : String) -> (String, collections
 /// opens it to ask ahead of it (sfbase's open_answered): the draft's flow (its title, hint and step) and the station
 /// whole (its machine's own logins offered over the providers, `overview.machineLogins`: settings' station_read). The
 /// stations' list it chooses from is the page's it is pressed in, held already.
-fn new_profile_asks(here : settings::Here, station : String, form : String) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
+fn new_profile_asks(here : settings::Here, station : String, form : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   [new_profile_flow_ask(station, form), settings::station_ask(here, station)]
 }
 
@@ -229,7 +229,7 @@ pub fn open_new_profile(src : sfbase::Source, core : settings::Core, here : sett
 /// it (sfbase's open_answered, press_wait: no page on its bones, no title, hint or providers coming in after it). The
 /// choice shows the station pressed from the press's frame; back to this one where the wait is given up (this page
 /// left, another pressed), that draft let go with it.
-fn new_profile_stations_node(b : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, station : String, online : () -> Option[Array[mbt_compat::MbtJson]]) -> Unit {
+fn new_profile_stations_node(b : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, station : String, online : () -> Option[Array[codec::Json]]) -> Unit {
   let list = fn() { online().unwrap_or([]) }
   // (the station pressed whose page is waited for, "" none; and what waits for it)
   let pressed : signals::Signal[String] = signals::signal("")
@@ -279,7 +279,7 @@ fn new_profile_stations_node(b : view::View, core : settings::Core, src : sfbase
 ///|
 /// A group of providers (`g`, as the core says it now) in node `b`, each by its mark and its name (pick_tiles_node);
 /// one pressed, `pick` given its id.
-fn provider_group_node(b : view::View, g : () -> Option[mbt_compat::MbtJson], pick : (String) -> Unit) -> Unit {
+fn provider_group_node(b : view::View, g : () -> Option[codec::Json], pick : (String) -> Unit) -> Unit {
   let providers = fn() { settings::items(g(), "providers") }
   sf::pick_tiles_node(b, fn() { settings::text(g(), "title") }, fn() { collections::arr_map(providers(), fn(p) { (settings::text(Some(p), "id"), settings::text(Some(p), "name")) }) }, fn(m, id) {
     let pv = fn() {
@@ -308,9 +308,9 @@ fn provider_group_node(b : view::View, g : () -> Option[mbt_compat::MbtJson], pi
 fn providers_sample_node(b : view::View) -> Unit {
   for g in [(4, 3), (5, 5)] {
     let providers = collections::arr_makei(g.1, fn(i) {
-      mbt_compat::MbtJson::Object(({ let __mbt_pairs_373_20 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String("sample" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(4 + i % 3)))]; collections::ordered_map_from_array(__mbt_pairs_373_20) }))
+      codec::Json::Object(({ let __mbt_pairs_373_20 : Array[(String, codec::Json)] = [("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(4 + i % 3)))]; collections::ordered_map_from_array(__mbt_pairs_373_20) }))
     })
-    let group = Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_375_35 : Array[(String, mbt_compat::MbtJson)] = [("title", mbt_compat::MbtJson::String(sf::sample_words(g.0))), ("providers", mbt_compat::MbtJson::Array(providers))]; collections::ordered_map_from_array(__mbt_pairs_375_35) })))
+    let group = Some(codec::Json::Object(({ let __mbt_pairs_375_35 : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(g.0))), ("providers", codec::Json::Array(providers))]; collections::ordered_map_from_array(__mbt_pairs_375_35) })))
     provider_group_node(b, fn() { group }, fn(_) { })
   }
 }
@@ -337,7 +337,7 @@ fn kiro_sign_in_lead(access : String) -> String {
 /// The ways to connect a vendor that has more than one (methods: a plan, Google's company plan too, a key) in node `b`,
 /// as the core says them (`d`'s choices): each its title and what it is (ways_node), a plan's by the subscription's
 /// mark, a key's by the provider's.
-fn new_profile_methods_node(b : view::View, d : () -> Option[mbt_compat::MbtJson], choose : (String) -> Unit) -> Unit {
+fn new_profile_methods_node(b : view::View, d : () -> Option[codec::Json], choose : (String) -> Unit) -> Unit {
   let tile = fn() { settings::field(d(), "tile") }
   sf::ways_node(b, fn() { collections::arr_map(settings::items(d(), "choices"), fn(c) { (settings::text(Some(c), "id"), settings::text(Some(c), "title"), settings::text(Some(c), "hint")) }) }, choose, mark=fn(m, id) {
     sfbase::provider_mark_node(m, fn() {
@@ -373,7 +373,7 @@ fn new_profile_methods_node(b : view::View, d : () -> Option[mbt_compat::MbtJson
 /// A plan's sign-in (`d`'s connect step, its method the plan) in node `b`: the runtime it signs in with installed first
 /// where the station has none (install_step_node); else what the person does in the browser (login_steps_node), or why
 /// it did not go on and the way to start it again; what it will be usable for under it.
-fn new_profile_plan_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, s : () -> Option[mbt_compat::MbtJson], d : () -> Option[mbt_compat::MbtJson], install : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn new_profile_plan_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, s : () -> Option[codec::Json], d : () -> Option[codec::Json], install : () -> Option[codec::Json]) -> Unit {
   let on = fn() { [("station", station), ("id", n.login.get())] }
   let job = fn() { settings::field(if n.login.get() == "" { Option::None } else { settings::pending_login(core, station, n.login.get()) }, "job") }
   let state = fn() { settings::text(job(), "state") }
@@ -381,7 +381,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
   let copied : signals::Signal[Bool] = signals::signal(false)
   b.box(fn(f) {
     sf::style_node(f, fn() { ap_form }, loc="src/sfpages/new_profile.mbt:458:5-458:40@stillfail")
-    f.pick(fn() { if install() is Some(mbt_compat::MbtJson::Object(_)) { 0 } else if failed() { 1 } else { 2 } }, fn(q, what) {
+    f.pick(fn() { if install() is Some(codec::Json::Object(_)) { 0 } else if failed() { 1 } else { 2 } }, fn(q, what) {
       q.gap(.Is(pf_card_gap), loc="src/sfpages/new_profile.mbt:460:7-460:29@stillfail") |> ignore
       match what {
         0 => install_step_node(q, core, station, install)
@@ -427,7 +427,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
     }, loc="src/sfpages/new_profile.mbt:459:5-514:7@stillfail")
     // (a Claude subscription's, on a station that takes it: the token `claude setup-token` makes, instead of the browser's steps)
     f.show(fn() {
-      !(install() is Some(mbt_compat::MbtJson::Object(_))) &&
+      !(install() is Some(codec::Json::Object(_))) &&
       settings::flag(settings::field(s(), "overview"), "claudeTokenSignIn") &&
       settings::text(settings::field(d(), "signIn"), "runtime") == "claude" &&
       settings::text(settings::field(d(), "signIn"), "access") == "" &&
@@ -459,7 +459,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
 /// A plan's sign-in on a station without the runtime it signs in with (InstallStep, the core's `install`), on a card in
 /// node `b`: installing it first, how that stands (a bar as far as it has gone), its button in the card's foot corner
 /// where the viewer may (`software.update`); the sign-in starts once it is.
-fn install_step_node(b : view::View, core : settings::Core, station : String, install : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn install_step_node(b : view::View, core : settings::Core, station : String, install : () -> Option[codec::Json]) -> Unit {
   let runtime = fn() { settings::text(install(), "runtime") }
   let action = fn() { settings::opt_text(install(), "action") }
   b.pick(fn() { action() is Some(_) }, fn(q, footed) {
@@ -477,7 +477,7 @@ fn install_step_node(b : view::View, core : settings::Core, station : String, in
       k.show(fn() { settings::text(install(), "state") == "installing" }, fn(bar) {
         sf::style_node(bar, fn() { ap_bar }, loc="src/sfpages/new_profile.mbt:573:9-573:45@stillfail")
         sf::progress_node(bar, fn() {
-          if settings::has(install(), "percent") && !(settings::field(install(), "percent") is Some(mbt_compat::MbtJson::Null)) {
+          if settings::has(install(), "percent") && !(settings::field(install(), "percent") is Some(codec::Json::Null)) {
             Some(settings::number(install(), "percent") / 100.0)
           } else {
             Option::None
@@ -504,15 +504,15 @@ fn install_step_node(b : view::View, core : settings::Core, station : String, in
 /// example as the placeholder), its region and protocol where it has a choice, the key (a secret's field: its hint, or
 /// what is wrong with it); 验证并添加, made only if it works (`profile.flow.submit`). What is typed told to the core as
 /// it is typed; each field begins with what the draft holds as the form is made.
-fn new_profile_form_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, d : () -> Option[mbt_compat::MbtJson], edit : (Array[(String, mbt_compat::MbtJson)]) -> Unit) -> Unit {
+fn new_profile_form_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, d : () -> Option[codec::Json], edit : (Array[(String, codec::Json)]) -> Unit) -> Unit {
   let form = n.form
-  let edit_with = fn(input : Array[(String, mbt_compat::MbtJson)], finish : (Bool, Option[Int64]) -> Unit) {
+  let edit_with = fn(input : Array[(String, codec::Json)], finish : (Bool, Option[Int64]) -> Unit) {
     settings::act(core, sf::t("web-pages.addProfile.editAction"), "profile.flow.edit", settings::obj([("station", settings::str(station)), ("form", settings::str(form)), ("input", settings::obj(input))]), then=fn(ans) { finish(true, opt_seq(Some(ans), "rev")) }, failed=fn() { finish(false, Option::None) })
   }
   let flow_scope = fn() { station + "\u{1}" + form }
   let (flow_topic_name, flow_topic_params) = new_profile_flow_ask(station, form)
   let flow_params_of = fn(_ : String) { flow_topic_params }
-  let flow_rev = fn(v : Option[mbt_compat::MbtJson]) -> Option[Int64] { opt_seq(v, "rev") }
+  let flow_rev = fn(v : Option[codec::Json]) -> Option[Int64] { opt_seq(v, "rev") }
   let region_opt = OptimisticChoice::new(b, core, flow_scope, flow_topic_name, flow_params_of, fn(v) { settings::text(v, "region") }, flow_rev)
   let protocol_opt = OptimisticChoice::new(b, core, flow_scope, flow_topic_name, flow_params_of, fn(v) { settings::text(v, "protocol") }, flow_rev)
   let pending = fn() { settings::flag(d(), "pending") }
@@ -629,7 +629,7 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
 /// refused one is said so. A list card's row each, as the profiles' list has them (machine_offers_list_node), titled by
 /// the station as the providers' groups under it are (pick_group_node). `logins`: those of station `s`'s overview (as its page has it, or that part alone where a list shows
 /// every station's).
-fn machine_offers_node(b : view::View, core : settings::Core, station : String, s : () -> Option[mbt_compat::MbtJson], logins : () -> Option[mbt_compat::MbtJson], sign_in : (String) -> Unit, tips : Option[sf::TipLayer]) -> Unit {
+fn machine_offers_node(b : view::View, core : settings::Core, station : String, s : () -> Option[codec::Json], logins : () -> Option[codec::Json], sign_in : (String) -> Unit, tips : Option[sf::TipLayer]) -> Unit {
   machine_offers_list_node(b, core, station, fn() {
     sf::t("web-pages.profiles.machineSignedIn", args=[("station", if settings::text(s(), "name") != "" { settings::text(s(), "name") } else { sf::t("web-main.machine.this") })])
   }, logins, fn(id) { (core.in_place)(.Profile(station, id)) }, sign_in, tips, frame=fn(x, heading, body) {
@@ -646,11 +646,11 @@ fn machine_offers_node(b : view::View, core : settings::Core, station : String, 
 pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let stations = fn() {
     match settings::stations_of(core, here()).value {
-      Some(mbt_compat::MbtJson::Array(list)) => list
+      Some(codec::Json::Array(list)) => list
       _ => []
     }
   }
-  let profiles = fn() { (core.topic)("profiles", ({ let __mbt_pairs_824_50 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_824_50) })).get().value }
+  let profiles = fn() { (core.topic)("profiles", ({ let __mbt_pairs_824_50 : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_824_50) })).get().value }
   sf::page_node(v, fn() { "Profile" }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["first"] }, fn(b, _) {
     sf::first_one_node(b, fn() { sf::t("web-pages.settings.profiles.addFirst") }, lead=fn() { sf::t("web-pages.settings.profiles.lead", args=[("name", sf::product())]) }, art=fn(a) { a.pick(fn() { sf::theme().dark }, fn(x, dark) { sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, pf_first_art_w, loc="src/sfpages/new_profile.mbt:830:67-830:168@stillfail") |> ignore }, loc="src/sfpages/new_profile.mbt:830:19-830:181@stillfail") }, fn(a) {
       a.box(fn(l) {
@@ -676,7 +676,7 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
           |> ignore
           row.show(online, fn(m) {
             // (its logins offered, as the profiles' list the place holds says them)
-            machine_offers_node(m, core, address, sv, fn() { Some(mbt_compat::MbtJson::Array(settings::profiles_offers_of(profiles(), address))) }, fn(rt) {
+            machine_offers_node(m, core, address, sv, fn() { Some(codec::Json::Array(settings::profiles_offers_of(profiles(), address))) }, fn(rt) {
               // the machine's login signed in again as its vendor's plan, on the add page
               add_profile_start.set(address, [("provider", settings::str(if rt == "claude" { "anthropic" } else { "openai" })), ("method", settings::str("plan"))])
               (core.push)(.NewProfile(address))

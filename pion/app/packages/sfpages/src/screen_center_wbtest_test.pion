@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -58,9 +58,9 @@ fn center_said_off(t : ui::Tester, want : Array[(String, String, Double, Double,
 fn center_all_said(r : ScreenRig, control? : Bool) -> Unit {
   let control = match control { Some(__mbt_v) => __mbt_v, None => true }
 
-  let scale : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("percent", mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("recommended", mbt_compat::MbtJson::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None)), ("steps", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4065E00000000000UL.reinterpret_as_int64()), Option::None)]))]))
-  let resolution : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("modes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
-  r.state("live", control=control, clipboard=["text", "png"], drop=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("folder", mbt_compat::MbtJson::String("/Users/alice/Downloads")), ("reveal", mbt_compat::MbtJson::True)])), more=({ let __mbt_pairs_61_10 : Array[(String, mbt_compat::MbtJson)] = [("scale", scale), ("resolution", resolution), ("otherViews", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("view-2"))]))]))]; collections::ordered_map_from_array(__mbt_pairs_61_10) }))
+  let scale : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("recommended", codec::Json::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None)), ("steps", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4065E00000000000UL.reinterpret_as_int64()), Option::None)]))]))
+  let resolution : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("modes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
+  r.state("live", control=control, clipboard=["text", "png"], drop=codec::Json::Object(collections::ordered_map_from_array([("folder", codec::Json::String("/Users/alice/Downloads")), ("reveal", codec::Json::True)])), more=({ let __mbt_pairs_61_10 : Array[(String, codec::Json)] = [("scale", scale), ("resolution", resolution), ("otherViews", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("view-2"))]))]))]; collections::ordered_map_from_array(__mbt_pairs_61_10) }))
 }
 
 ///|
@@ -165,7 +165,7 @@ test "控制中心's 快捷操作: each tile there only where it applies" {
   }
   shut(r)
   // the clipboard both ways and files taken, its sound come: those too
-  r.live(others=[], clipboard=["text"], drop=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("folder", mbt_compat::MbtJson::String("/Users/alice/Downloads")), ("reveal", mbt_compat::MbtJson::True)])))
+  r.live(others=[], clipboard=["text"], drop=codec::Json::Object(collections::ordered_map_from_array([("folder", codec::Json::String("/Users/alice/Downloads")), ("reveal", codec::Json::True)])))
   r.sess().audio_ready.set(true)
   open_center(r)
   for present in ["android-misc.screen.full", "web-pages.screen.paste", "android-misc.screen.sendFile", "web-pages.drive.player.mute", "android-misc.screen.trackpad"] {
@@ -185,7 +185,7 @@ test "控制中心's 快捷操作: each tile there only where it applies" {
 ///|
 test "控制中心's tiles: 全屏, 粘贴 and 发送文件 close it as they act; 静音 and 触控板 keep it open, lit while on" {
   let r = screen_rig()
-  r.live(others=[], clipboard=["text"], drop=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("folder", mbt_compat::MbtJson::String("/Users/alice/Downloads")), ("reveal", mbt_compat::MbtJson::True)])))
+  r.live(others=[], clipboard=["text"], drop=codec::Json::Object(collections::ordered_map_from_array([("folder", codec::Json::String("/Users/alice/Downloads")), ("reveal", codec::Json::True)])))
   r.sess().audio_ready.set(true)
   open_center(r)
   // 静音: lit, said pressed, 控制中心 open still; again, not
@@ -202,7 +202,7 @@ test "控制中心's tiles: 全屏, 粘贴 and 发送文件 close it as they act
   r.tap_label(tr("android-misc.screen.trackpad"))
   r.t.draw()
   { let __mbt_aa_30 = pressed_of(r, tr("android-misc.screen.trackpad")); if !(__mbt_aa_30 == Some(true)) { panic("assert_eq failed at screen_center_wbtest.mbt:203") } }
-  { let __mbt_aa_31 = collections::arr_last(r.told("prefs.set")) is Some(mbt_compat::MbtJson::Object(o)) && collections::ordered_map_get_mapkey(o, "screenTouch") == Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_31) { panic("assertion failed at screen_center_wbtest.mbt:204: expected true") } }
+  { let __mbt_aa_31 = collections::arr_last(r.told("prefs.set")) is Some(codec::Json::Object(o)) && collections::ordered_map_get_mapkey(o, "screenTouch") == Some(codec::Json::Null); if !(__mbt_aa_31) { panic("assertion failed at screen_center_wbtest.mbt:204: expected true") } }
   { let __mbt_aa_32 = sf::presenting(); if !(__mbt_aa_32) { panic("assertion failed at screen_center_wbtest.mbt:205: expected true") } }
   r.tap_label(tr("android-misc.screen.trackpad"))
   r.t.draw()
@@ -408,8 +408,8 @@ test "控制中心's 麦克风: there driving a screen with a virtual microphone
   { let __mbt_aa_73 = center_tile(r, mic); if __mbt_aa_73 { panic("assertion failed at screen_center_wbtest.mbt:491: expected false") } }
   shut(r)
   // a desktop whose app records its virtual microphone (the fixture's screen-center-mic)
-  let more : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop")), ("mic", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("active", mbt_compat::MbtJson::True), ("epoch", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])
-  r.state("live", others=[], clipboard=["text", "png"], drop=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("folder", mbt_compat::MbtJson::String("/Users/alice/Downloads")), ("reveal", mbt_compat::MbtJson::True)])), more=more)
+  let more : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::String("desktop")), ("mic", codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("active", codec::Json::True), ("epoch", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])
+  r.state("live", others=[], clipboard=["text", "png"], drop=codec::Json::Object(collections::ordered_map_from_array([("folder", codec::Json::String("/Users/alice/Downloads")), ("reveal", codec::Json::True)])), more=more)
   open_center(r)
   r.t.run_for(ui::move_most_ms)
   { let __mbt_aa_74 = pressed_of(r, mic); if !(__mbt_aa_74 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:501") } }
@@ -451,27 +451,27 @@ test "控制中心's 跨系统快捷键映射 & ⌃ 保留为 Ctrl: default on, 
   r.t.run_for(ui::move_most_ms)
   { let __mbt_aa_91 = r.keep_ctrl.untracked(); let __mbt_aa_92 = "off"; if !(__mbt_aa_91 == __mbt_aa_92) { panic("assert_eq failed at screen_center_wbtest.mbt:538") } }
   { let __mbt_aa_93 = collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == keep }).length(); let __mbt_aa_94 = 1; if !(__mbt_aa_93 == __mbt_aa_94) { panic("assert_eq failed at screen_center_wbtest.mbt:539") } }
-  { let __mbt_aa_95 = settings::field(collections::arr_last(r.told("prefs.set")), "screenKeepCtrl"); let __mbt_aa_96 = Some(mbt_compat::MbtJson::String("off")); if !(__mbt_aa_95 == __mbt_aa_96) { panic("assert_eq failed at screen_center_wbtest.mbt:540") } }
+  { let __mbt_aa_95 = settings::field(collections::arr_last(r.told("prefs.set")), "screenKeepCtrl"); let __mbt_aa_96 = Some(codec::Json::String("off")); if !(__mbt_aa_95 == __mbt_aa_96) { panic("assert_eq failed at screen_center_wbtest.mbt:540") } }
   // Toggle keepCtrl ON -> prefs.set { screenKeepCtrl: null }
   r.tap_label(keep)
   r.t.run_for(ui::move_most_ms)
   { let __mbt_aa_97 = r.keep_ctrl.untracked(); let __mbt_aa_98 = ""; if !(__mbt_aa_97 == __mbt_aa_98) { panic("assert_eq failed at screen_center_wbtest.mbt:544") } }
   { let __mbt_aa_99 = collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == keep }).length(); let __mbt_aa_100 = 1; if !(__mbt_aa_99 == __mbt_aa_100) { panic("assert_eq failed at screen_center_wbtest.mbt:545") } }
-  { let __mbt_aa_101 = settings::field(collections::arr_last(r.told("prefs.set")), "screenKeepCtrl"); let __mbt_aa_102 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_101 == __mbt_aa_102) { panic("assert_eq failed at screen_center_wbtest.mbt:546") } }
+  { let __mbt_aa_101 = settings::field(collections::arr_last(r.told("prefs.set")), "screenKeepCtrl"); let __mbt_aa_102 = Some(codec::Json::Null); if !(__mbt_aa_101 == __mbt_aa_102) { panic("assert_eq failed at screen_center_wbtest.mbt:546") } }
   // Toggle keyMap OFF -> prefs.set { screenKeyMap: "off" } and keepCtrl hides
   r.tap_label(title)
   r.t.run_for(ui::move_most_ms)
   { let __mbt_aa_103 = r.key_map.untracked(); let __mbt_aa_104 = "off"; if !(__mbt_aa_103 == __mbt_aa_104) { panic("assert_eq failed at screen_center_wbtest.mbt:550") } }
   { let __mbt_aa_105 = collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == title }).length(); let __mbt_aa_106 = 1; if !(__mbt_aa_105 == __mbt_aa_106) { panic("assert_eq failed at screen_center_wbtest.mbt:551") } }
   { let __mbt_aa_107 = r.t.find(keep) is Option::None; if !(__mbt_aa_107) { panic("assertion failed at screen_center_wbtest.mbt:552: expected true") } }
-  { let __mbt_aa_108 = settings::field(collections::arr_last(r.told("prefs.set")), "screenKeyMap"); let __mbt_aa_109 = Some(mbt_compat::MbtJson::String("off")); if !(__mbt_aa_108 == __mbt_aa_109) { panic("assert_eq failed at screen_center_wbtest.mbt:553") } }
+  { let __mbt_aa_108 = settings::field(collections::arr_last(r.told("prefs.set")), "screenKeyMap"); let __mbt_aa_109 = Some(codec::Json::String("off")); if !(__mbt_aa_108 == __mbt_aa_109) { panic("assert_eq failed at screen_center_wbtest.mbt:553") } }
   // Toggle keyMap ON -> prefs.set { screenKeyMap: null } and keepCtrl returns
   r.tap_label(title)
   r.t.run_for(ui::move_most_ms)
   { let __mbt_aa_110 = r.key_map.untracked(); let __mbt_aa_111 = ""; if !(__mbt_aa_110 == __mbt_aa_111) { panic("assert_eq failed at screen_center_wbtest.mbt:557") } }
   { let __mbt_aa_112 = collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == title }).length(); let __mbt_aa_113 = 1; if !(__mbt_aa_112 == __mbt_aa_113) { panic("assert_eq failed at screen_center_wbtest.mbt:558") } }
   { let __mbt_aa_114 = r.t.find(keep) is Some(_); if !(__mbt_aa_114) { panic("assertion failed at screen_center_wbtest.mbt:559: expected true") } }
-  { let __mbt_aa_115 = settings::field(collections::arr_last(r.told("prefs.set")), "screenKeyMap"); let __mbt_aa_116 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_115 == __mbt_aa_116) { panic("assert_eq failed at screen_center_wbtest.mbt:560") } }
+  { let __mbt_aa_115 = settings::field(collections::arr_last(r.told("prefs.set")), "screenKeyMap"); let __mbt_aa_116 = Some(codec::Json::Null); if !(__mbt_aa_115 == __mbt_aa_116) { panic("assert_eq failed at screen_center_wbtest.mbt:560") } }
   // Only looking -> both hidden
   shut(r)
   center_all_said(r, control=false)

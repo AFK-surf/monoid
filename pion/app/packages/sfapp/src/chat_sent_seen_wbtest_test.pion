@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -307,7 +307,7 @@ test "a chat's page made as nodes, 小屏 and 大屏: three lines sent, the comp
 
 ///|
 /// The fixture's chat on `screen` with passage `quote_passage` quoted into its draft (`file`: a picture with it).
-fn ss_quoting(screen : (String, Double, Double, Int), file? : mbt_compat::MbtJson) -> (ui::Tester, sfbase::Source) {
+fn ss_quoting(screen : (String, Double, Double, Int), file? : codec::Json) -> (ui::Tester, sfbase::Source) {
   let (_, w, h, platform) = screen
   new_run()
   let src = sffixture::fixture("chat")
@@ -315,7 +315,7 @@ fn ss_quoting(screen : (String, Double, Double, Int), file? : mbt_compat::MbtJso
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_sent_seen_wbtest.mbt:302:11-302:89@stillfail")
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)
-  sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(quote_passage)), ("ts", mbt_compat::MbtJson::String("ts8"))])), file?=file)
+  sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(quote_passage)), ("ts", codec::Json::String("ts8"))])), file?=file)
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
   (t, src)
 }
@@ -371,7 +371,7 @@ test "a chat's page made as nodes, 小屏 and 大屏: a quote with a comment sen
 test "a chat's page made as nodes, 小屏 and 大屏: a quoted picture with an empty comment sent: in its card's tile in the frame before the press, one picture whole at full ink in every frame after it, growing from the tile's size to its own in the row, never back (quote_image_wbtest's flight)" {
   for screen in ss_screens {
     let name = "seen.png"
-    let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("/w/uploads/" + name)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
+    let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String("/w/uploads/" + name)), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
     let (t, _) = ss_quoting(screen, file=file)
     let pics = fn() -> Array[(Double, Double)] {
       let all = match picture_instances(t, "mem:fixture/" + name) { Ok(__mbt_ok_28) => __mbt_ok_28, Err(_) => [] }

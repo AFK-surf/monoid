@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -136,8 +136,8 @@ test "a chat's 文件 tab, the same on a touch device and on a computer: the pla
 test "a chat's 文件 tab: its places as the files' sidebar has them: 个人收藏, each station's home, the home's folders and its disks, then what it pins" {
   let calls : Array[sfapptest::Made] = []
   let t = tab_tester(calls)
-  let kept : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String(sffixture::fix_docs)), ("path", mbt_compat::MbtJson::String("设计稿")), ("name", mbt_compat::MbtJson::String("设计稿"))]))])
-  sffixture::fix_browse_prefs_set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("driveFavorites", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::String(kept.stringify()))])))]))) |> ignore
+  let kept : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String(sffixture::fix_docs)), ("path", codec::Json::String("设计稿")), ("name", codec::Json::String("设计稿"))]))])
+  sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("driveFavorites", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::String(kept.stringify()))])))]))) |> ignore
   sfdesk::tab_place_set("ws1", Option::None)
   // (the station's places asked of the made-up core on the first frame, its rows on the next)
   t.frame()

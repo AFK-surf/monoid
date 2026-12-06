@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "signals"
@@ -23,7 +23,7 @@ test "a topic passes between readers in one batch without a wire interruption" {
   let second = signals::watch(fn() { })
   first.read(fn() { src.topic("doing", collections::ordered_map_new()).get() }) |> ignore
   let original = collections::opt_unwrap(client.peek_topic("doing"))
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("before"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("before"))])))])))
   sent.clear()
   signals::start_batch()
   first.stop()
@@ -34,7 +34,7 @@ test "a topic passes between readers in one batch without a wire interruption" {
   { let __mbt_aa_4 = client.peek_topic("doing") is Some(s) && physical_equal(s, original); let __mbt_aa_5 : String = "the replacement reader keeps the same subscription"; if !(__mbt_aa_4) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:32: " + __mbt_aa_5) } }
   { let __mbt_aa_6 = settings::text(read.value, "text"); let __mbt_aa_7 = "before"; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:33") } }
   { let __mbt_aa_8 = sent.length(); let __mbt_aa_9 = 0; let __mbt_aa_10 : String = "the handover made no subscribe or unsubscribe"; if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:34" + ": " + __mbt_aa_10) } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("after"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("after"))])))])))
   { let __mbt_aa_11 = settings::text(second.read(fn() { src.topic("doing", collections::ordered_map_new()).get() }).value, "text"); let __mbt_aa_12 = "after"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:36") } }
   second.stop()
   { let __mbt_aa_13 = client.peek_topic("doing") is Option::None; if !(__mbt_aa_13) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:38: expected true") } }
@@ -80,14 +80,14 @@ test "a topic passes between effects notified by the same change" {
     }
   }, loc="src/sfapp/batch_topic_handoff_wbtest.mbt:74:21-79:5@stillfail")
   let original = collections::opt_unwrap(client.peek_topic("doing"))
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("before"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("before"))])))])))
   sent.clear()
   first_active.set(false)
   { let __mbt_aa_20 = stages; let __mbt_aa_21 = ["first ended", "second read"]; let __mbt_aa_22 : String = "the old reader ends before its replacement reads"; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:84" + ": " + __mbt_aa_22) } }
   { let __mbt_aa_23 = client.peek_topic("doing") is Some(s) && physical_equal(s, original); let __mbt_aa_24 : String = "the flush keeps the original subscription"; if !(__mbt_aa_23) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:85: " + __mbt_aa_24) } }
   { let __mbt_aa_25 = seen.v; let __mbt_aa_26 = "before"; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:86") } }
   { let __mbt_aa_27 = sent.length(); let __mbt_aa_28 = 0; let __mbt_aa_29 : String = "the flush did not restart the subscription"; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:87" + ": " + __mbt_aa_29) } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("after"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("after"))])))])))
   { let __mbt_aa_30 = seen.v; let __mbt_aa_31 = "after"; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:89") } }
   stop_first()
   stop_second()

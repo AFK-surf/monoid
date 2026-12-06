@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -17,8 +17,8 @@ pub struct VizMbuiWidget {
   title : String
   subtitle : String
   icon : String
-  init_state : collections::OrderedMap[String, mbt_compat::MbtJson]
-  root : mbt_compat::MbtJson
+  init_state : collections::OrderedMap[String, codec::Json]
+  root : codec::Json
   wasm_bytes : Option[Bytes]
   gas_limit : Int
 }
@@ -26,11 +26,11 @@ pub struct VizMbuiWidget {
 ///|
 struct VizMbuiStore {
   key : String
-  signals : collections::OrderedMap[String, signals::Signal[mbt_compat::MbtJson]]
-  mut synced_raw : mbt_compat::MbtJson
+  signals : collections::OrderedMap[String, signals::Signal[codec::Json]]
+  mut synced_raw : codec::Json
   mut wasm : Option[VizWasmInstance]
   gas_limit : Int
-  root_sig : signals::Signal[mbt_compat::MbtJson]
+  root_sig : signals::Signal[codec::Json]
   title_sig : signals::Signal[String]
   subtitle_sig : signals::Signal[String]
   icon_sig : signals::Signal[String]
@@ -85,9 +85,9 @@ fn viz_mbui_valid_icon(raw : String) -> String {
 }
 
 ///|
-fn viz_first_root_title(node : mbt_compat::MbtJson) -> String {
+fn viz_first_root_title(node : codec::Json) -> String {
   match node {
-    mbt_compat::MbtJson::Object(ro) => {
+    codec::Json::Object(ro) => {
       let own = viz_json_str(ro, "title", "")
       if own != "" {
         return own
@@ -95,7 +95,7 @@ fn viz_first_root_title(node : mbt_compat::MbtJson) -> String {
       let ch = viz_children_of(ro)
       if ch.length() == 1 {
         match ch[0] {
-          mbt_compat::MbtJson::Object(co) => viz_json_str(co, "title", "")
+          codec::Json::Object(co) => viz_json_str(co, "title", "")
           _ => ""
         }
       } else {
@@ -300,65 +300,65 @@ fn viz_good() -> ui::TextStyle {
 
 ///|
 fn viz_parse_num(s : String, fallback : Double) -> Double {
-  match (match mbt_compat::mbt_json_parse(s.trim()) { Ok(__mbt_ok_20) => Some(__mbt_ok_20), Err(_) => None }) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
+  match (match codec::parse_json(s.trim()) { Ok(__mbt_ok_20) => Some(__mbt_ok_20), Err(_) => None }) {
+    Some(codec::Json::Number(n, _)) => n
     _ => fallback
   }
 }
 
 ///|
-fn viz_json_str(obj : collections::OrderedMap[String, mbt_compat::MbtJson], key : String, fallback : String) -> String {
+fn viz_json_str(obj : collections::OrderedMap[String, codec::Json], key : String, fallback : String) -> String {
   match collections::ordered_map_get_mapkey(obj, key) {
-    Some(mbt_compat::MbtJson::String(s)) => s
-    Some(mbt_compat::MbtJson::Number(n, _)) => viz_fmt_num(n, "")
-    Some(mbt_compat::MbtJson::True) => "true"
-    Some(mbt_compat::MbtJson::False) => "false"
+    Some(codec::Json::String(s)) => s
+    Some(codec::Json::Number(n, _)) => viz_fmt_num(n, "")
+    Some(codec::Json::True) => "true"
+    Some(codec::Json::False) => "false"
     _ => fallback
   }
 }
 
 ///|
-fn viz_json_num(obj : collections::OrderedMap[String, mbt_compat::MbtJson], key : String, fallback : Double) -> Double {
+fn viz_json_num(obj : collections::OrderedMap[String, codec::Json], key : String, fallback : Double) -> Double {
   match collections::ordered_map_get_mapkey(obj, key) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
-    Some(mbt_compat::MbtJson::String(s)) => viz_parse_num(s, fallback)
+    Some(codec::Json::Number(n, _)) => n
+    Some(codec::Json::String(s)) => viz_parse_num(s, fallback)
     _ => fallback
   }
 }
 
 ///|
-fn viz_json_int(obj : collections::OrderedMap[String, mbt_compat::MbtJson], key : String, fallback : Int) -> Int {
+fn viz_json_int(obj : collections::OrderedMap[String, codec::Json], key : String, fallback : Int) -> Int {
   viz_json_num(obj, key, fallback.to_double()).to_int()
 }
 
 ///|
-fn viz_json_bool(obj : collections::OrderedMap[String, mbt_compat::MbtJson], key : String, fallback : Bool) -> Bool {
+fn viz_json_bool(obj : collections::OrderedMap[String, codec::Json], key : String, fallback : Bool) -> Bool {
   match collections::ordered_map_get_mapkey(obj, key) {
-    Some(mbt_compat::MbtJson::True) => true
-    Some(mbt_compat::MbtJson::False) => false
-    Some(mbt_compat::MbtJson::Number(n, _)) => n != 0.0
-    Some(mbt_compat::MbtJson::String(s)) => s == "true" || s == "1"
+    Some(codec::Json::True) => true
+    Some(codec::Json::False) => false
+    Some(codec::Json::Number(n, _)) => n != 0.0
+    Some(codec::Json::String(s)) => s == "true" || s == "1"
     _ => fallback
   }
 }
 
 ///|
-fn viz_json_arr(obj : collections::OrderedMap[String, mbt_compat::MbtJson], key : String) -> Array[mbt_compat::MbtJson] {
+fn viz_json_arr(obj : collections::OrderedMap[String, codec::Json], key : String) -> Array[codec::Json] {
   match collections::ordered_map_get_mapkey(obj, key) {
-    Some(mbt_compat::MbtJson::Array(a)) => a
+    Some(codec::Json::Array(a)) => a
     _ => []
   }
 }
 
 ///|
-fn viz_json_str_arr(obj : collections::OrderedMap[String, mbt_compat::MbtJson], key : String) -> Array[String] {
+fn viz_json_str_arr(obj : collections::OrderedMap[String, codec::Json], key : String) -> Array[String] {
   let out : Array[String] = []
   for item in viz_json_arr(obj, key) {
     match item {
-      mbt_compat::MbtJson::String(s) => out.push(s)
-      mbt_compat::MbtJson::Number(n, _) => out.push(viz_fmt_num(n, ""))
-      mbt_compat::MbtJson::True => out.push("true")
-      mbt_compat::MbtJson::False => out.push("false")
+      codec::Json::String(s) => out.push(s)
+      codec::Json::Number(n, _) => out.push(viz_fmt_num(n, ""))
+      codec::Json::True => out.push("true")
+      codec::Json::False => out.push("false")
       _ => ()
     }
   }
@@ -366,12 +366,12 @@ fn viz_json_str_arr(obj : collections::OrderedMap[String, mbt_compat::MbtJson], 
 }
 
 ///|
-fn viz_json_num_arr(obj : collections::OrderedMap[String, mbt_compat::MbtJson], key : String) -> Array[Double] {
+fn viz_json_num_arr(obj : collections::OrderedMap[String, codec::Json], key : String) -> Array[Double] {
   let out : Array[Double] = []
   for item in viz_json_arr(obj, key) {
     match item {
-      mbt_compat::MbtJson::Number(n, _) => out.push(n)
-      mbt_compat::MbtJson::String(s) => out.push(viz_parse_num(s, 0.0))
+      codec::Json::Number(n, _) => out.push(n)
+      codec::Json::String(s) => out.push(viz_parse_num(s, 0.0))
       _ => ()
     }
   }
@@ -386,7 +386,7 @@ pub fn viz_mbui_parse_bytes(name : String, bytes : Bytes) -> Option[VizMbuiWidge
       subtitle: "",
       icon: "sparks",
       init_state: collections::ordered_map_new(),
-      root: mbt_compat::MbtJson::Object(collections::ordered_map_new()),
+      root: codec::Json::Object(collections::ordered_map_new()),
       wasm_bytes: Some(bytes),
       gas_limit: viz_wasm_default_gas,
     })
@@ -421,9 +421,9 @@ pub fn viz_mbui_parse(name : String, raw : String) -> Option[VizMbuiWidget] {
   if !is_mbui_viz(name) && !trimmed.starts_with("{") {
     return Option::None
   }
-  let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_21) => __mbt_ok_21, Err(_) => return Option::None }
+  let parsed : codec::Json = match codec::parse_json(raw) { Ok(__mbt_ok_21) => __mbt_ok_21, Err(_) => return Option::None }
   match parsed {
-    mbt_compat::MbtJson::Object(obj) => {
+    codec::Json::Object(obj) => {
       let is_widget = is_mbui_viz(name) ||
       collections::ordered_map_contains_mapkey(obj, "mbui") ||
       collections::ordered_map_contains_mapkey(obj, "wasm") ||
@@ -441,9 +441,9 @@ pub fn viz_mbui_parse(name : String, raw : String) -> Option[VizMbuiWidget] {
       let title = viz_json_str(obj, "title", "")
       let subtitle = viz_json_str(obj, "subtitle", "")
       let icon = viz_mbui_valid_icon(viz_json_str(obj, "icon", ""))
-      let init_state : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+      let init_state : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       match collections::ordered_map_get_mapkey(obj, "state") {
-        Some(mbt_compat::MbtJson::Object(st)) =>
+        Some(codec::Json::Object(st)) =>
         { { let __mbt_mit_466 = collections::ordered_map_iter_lazy(st); while true { match (__mbt_mit_466.next)() { Some((k, v)) => {
           init_state.set(k, v)
         }, None => break } } } }
@@ -480,12 +480,12 @@ pub fn viz_mbui_parse(name : String, raw : String) -> Option[VizMbuiWidget] {
 }
 
 ///|
-fn viz_extract_state_map(raw : mbt_compat::MbtJson) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let out : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+fn viz_extract_state_map(raw : codec::Json) -> collections::OrderedMap[String, codec::Json] {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   match raw {
-    mbt_compat::MbtJson::Object(obj) => {
+    codec::Json::Object(obj) => {
       match collections::ordered_map_get_mapkey(obj, "modelContent") {
-        Some(mbt_compat::MbtJson::Object(mc)) =>
+        Some(codec::Json::Object(mc)) =>
         { { let __mbt_mit_508 = collections::ordered_map_iter_lazy(mc); while true { match (__mbt_mit_508.next)() { Some((k, v)) => {
           if k != "__error" {
             out.set(k, v)
@@ -494,7 +494,7 @@ fn viz_extract_state_map(raw : mbt_compat::MbtJson) -> collections::OrderedMap[S
         _ => ()
       }
       match collections::ordered_map_get_mapkey(obj, "privateContent") {
-        Some(mbt_compat::MbtJson::Object(pc)) =>
+        Some(codec::Json::Object(pc)) =>
         { { let __mbt_mit_517 = collections::ordered_map_iter_lazy(pc); while true { match (__mbt_mit_517.next)() { Some((k, v)) => {
           if k != "__error" {
             out.set(k, v)
@@ -519,9 +519,9 @@ fn viz_sync_state_to_wasm(store : VizMbuiStore, inst : VizWasmInstance) -> Unit 
     let v = sig.untracked()
     inst.host.state_map.set(k, v)
     let iv : Option[Int] = match v {
-      mbt_compat::MbtJson::Number(n, _) => Some(n.to_int())
-      mbt_compat::MbtJson::True => Some(1)
-      mbt_compat::MbtJson::False => Some(0)
+      codec::Json::Number(n, _) => Some(n.to_int())
+      codec::Json::True => Some(1)
+      codec::Json::False => Some(0)
       _ => Option::None
     }
     match iv {
@@ -538,26 +538,26 @@ fn viz_sync_state_to_wasm(store : VizMbuiStore, inst : VizWasmInstance) -> Unit 
 
 ///|
 fn viz_apply_wasm_json_output(store : VizMbuiStore, hears : Option[VizHears], json_str : String) -> Unit {
-  let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(json_str) { Ok(__mbt_ok_22) => __mbt_ok_22, Err(_) => return }
+  let parsed : codec::Json = match codec::parse_json(json_str) { Ok(__mbt_ok_22) => __mbt_ok_22, Err(_) => return }
   match parsed {
-    mbt_compat::MbtJson::Object(obj) => {
+    codec::Json::Object(obj) => {
       match collections::ordered_map_get_mapkey(obj, "title") {
-        Some(mbt_compat::MbtJson::String(t)) if collections::ordered_map_contains_mapkey(obj, "root") || collections::ordered_map_contains_mapkey(obj, "body") =>
+        Some(codec::Json::String(t)) if collections::ordered_map_contains_mapkey(obj, "root") || collections::ordered_map_contains_mapkey(obj, "body") =>
         store.title_sig.set(t)
         _ => ()
       }
       match collections::ordered_map_get_mapkey(obj, "subtitle") {
-        Some(mbt_compat::MbtJson::String(sub)) if collections::ordered_map_contains_mapkey(obj, "root") || collections::ordered_map_contains_mapkey(obj, "body") =>
+        Some(codec::Json::String(sub)) if collections::ordered_map_contains_mapkey(obj, "root") || collections::ordered_map_contains_mapkey(obj, "body") =>
         store.subtitle_sig.set(sub)
         _ => ()
       }
       match collections::ordered_map_get_mapkey(obj, "icon") {
-        Some(mbt_compat::MbtJson::String(ic)) if collections::ordered_map_contains_mapkey(obj, "root") || collections::ordered_map_contains_mapkey(obj, "body") =>
+        Some(codec::Json::String(ic)) if collections::ordered_map_contains_mapkey(obj, "root") || collections::ordered_map_contains_mapkey(obj, "body") =>
         store.icon_sig.set(viz_mbui_valid_icon(ic))
         _ => ()
       }
       match collections::ordered_map_get_mapkey(obj, "state") {
-        Some(mbt_compat::MbtJson::Object(st)) =>
+        Some(codec::Json::Object(st)) =>
         { { let __mbt_mit_580 = collections::ordered_map_iter_lazy(st); while true { match (__mbt_mit_580.next)() { Some((k, v)) => {
           let sig = viz_state_sig(store, k, v)
           sig.set(v)
@@ -569,7 +569,7 @@ fn viz_apply_wasm_json_output(store : VizMbuiStore, hears : Option[VizHears], js
         _ => ()
       }
       match collections::ordered_map_get_mapkey(obj, "follow_up") {
-        Some(mbt_compat::MbtJson::String(p)) if p.trim() != "" =>
+        Some(codec::Json::String(p)) if p.trim() != "" =>
         match store.wasm {
           Some(inst) => inst.host.follow_up_draft = Some(p.trim())
           Option::None => ()
@@ -619,9 +619,9 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
       Ok(st_ret) =>
       match viz_wasm_extract_string(inst, st_ret) {
         Ok(Some(st_str)) => {
-          let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(st_str) { Ok(__mbt_ok_23) => __mbt_ok_23, Err(_) => mbt_compat::MbtJson::Null }
+          let parsed : codec::Json = match codec::parse_json(st_str) { Ok(__mbt_ok_23) => __mbt_ok_23, Err(_) => codec::Json::Null }
           match parsed {
-            mbt_compat::MbtJson::Object(m) =>
+            codec::Json::Object(m) =>
             { { let __mbt_mit_644 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_644.next)() { Some((k, v)) => {
               let sig = viz_state_sig(store, k, v)
               sig.set(v)
@@ -636,7 +636,7 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
     }
   }
   match inst.host.out_state {
-    Some(mbt_compat::MbtJson::Object(m)) => {
+    Some(codec::Json::Object(m)) => {
       inst.host.out_state = Option::None
       { let __mbt_mit_660 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_660.next)() { Some((k, v)) => {
         let sig = viz_state_sig(store, k, v)
@@ -661,8 +661,8 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
         Ok(vals) if vals.length() > 0 => {
           let cur = sig.untracked()
           let next_v = match cur {
-            mbt_compat::MbtJson::True | mbt_compat::MbtJson::False => (if (vals[0].to_int() != 0) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })
-            _ => mbt_compat::MbtJson::Number(vals[0].to_int().to_double(), Option::None)
+            codec::Json::True | codec::Json::False => (if (vals[0].to_int() != 0) { codec::Json::True } else { codec::Json::False })
+            _ => codec::Json::Number(vals[0].to_int().to_double(), Option::None)
           }
           if cur != next_v {
             sig.set(next_v)
@@ -676,8 +676,8 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
         Some(gv) => {
           let cur = sig.untracked()
           let next_v = match cur {
-            mbt_compat::MbtJson::True | mbt_compat::MbtJson::False => (if (gv.to_int() != 0) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })
-            _ => mbt_compat::MbtJson::Number(gv.to_int().to_double(), Option::None)
+            codec::Json::True | codec::Json::False => (if (gv.to_int() != 0) { codec::Json::True } else { codec::Json::False })
+            _ => codec::Json::Number(gv.to_int().to_double(), Option::None)
           }
           if cur != next_v {
             sig.set(next_v)
@@ -708,7 +708,7 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
 }
 
 ///|
-fn viz_notify_wasm_event(store : VizMbuiStore, hears : VizHears, ev_json : mbt_compat::MbtJson) -> Unit {
+fn viz_notify_wasm_event(store : VizMbuiStore, hears : VizHears, ev_json : codec::Json) -> Unit {
   match store.wasm {
     Some(inst) => {
       viz_sync_state_to_wasm(store, inst)
@@ -757,7 +757,7 @@ fn viz_notify_wasm_event(store : VizMbuiStore, hears : VizHears, ev_json : mbt_c
 }
 
 ///|
-fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : mbt_compat::MbtJson) -> VizMbuiStore {
+fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : codec::Json) -> VizMbuiStore {
   for s in viz_mbui_stores {
     if s.key == key {
       if s.synced_raw != external_state {
@@ -785,8 +785,8 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : mbt_compa
       return s
     }
   }
-  let merged_state : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  let signals : collections::OrderedMap[String, signals::Signal[mbt_compat::MbtJson]] = collections::ordered_map_new()
+  let merged_state : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let signals : collections::OrderedMap[String, signals::Signal[codec::Json]] = collections::ordered_map_new()
   { let __mbt_mit_809 = collections::ordered_map_iter_lazy(widget.init_state); while true { match (__mbt_mit_809.next)() { Some((k, v)) => {
     merged_state.set(k, v)
     signals.set(k, signals::signal(v))
@@ -816,7 +816,7 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : mbt_compa
         store.wasm = Some(inst)
         viz_sync_state_to_wasm(store, inst)
         if viz_wasm_has_export(inst, "mbui_init") {
-          let init_json = mbt_compat::MbtJson::Object(merged_state).stringify()
+          let init_json = codec::Json::Object(merged_state).stringify()
           let (ptr, len) = match viz_wasm_pass_input(inst, utf16::encode_utf8(init_json), gas_limit=store.gas_limit) {
             Ok(p) => p
             Err(_) => (0, 0)
@@ -856,7 +856,7 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : mbt_compa
 }
 
 ///|
-fn viz_state_sig(store : VizMbuiStore, key : String, fallback : mbt_compat::MbtJson) -> signals::Signal[mbt_compat::MbtJson] {
+fn viz_state_sig(store : VizMbuiStore, key : String, fallback : codec::Json) -> signals::Signal[codec::Json] {
   match collections::ordered_map_get_mapkey(store.signals, key) {
     Some(sig) => sig
     Option::None => {
@@ -868,16 +868,16 @@ fn viz_state_sig(store : VizMbuiStore, key : String, fallback : mbt_compat::MbtJ
 }
 
 ///|
-fn viz_state_get(store : VizMbuiStore, key : String) -> mbt_compat::MbtJson {
+fn viz_state_get(store : VizMbuiStore, key : String) -> codec::Json {
   match collections::ordered_map_get_mapkey(store.signals, key) {
     Some(sig) => sig.get()
-    Option::None => mbt_compat::MbtJson::Null
+    Option::None => codec::Json::Null
   }
 }
 
 ///|
-fn viz_state_snapshot(store : VizMbuiStore) -> mbt_compat::MbtJson {
-  let obj : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+fn viz_state_snapshot(store : VizMbuiStore) -> codec::Json {
+  let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   { let __mbt_mit_900 = collections::ordered_map_iter_lazy(store.signals); while true { match (__mbt_mit_900.next)() { Some((k, sig)) => {
     if k != "__error" {
       obj.set(k, sig.untracked())
@@ -885,9 +885,9 @@ fn viz_state_snapshot(store : VizMbuiStore) -> mbt_compat::MbtJson {
   }, None => break } } }
   let err = store.wasm_error.untracked()
   if err != "" {
-    obj.set("__error", mbt_compat::MbtJson::String(err))
+    obj.set("__error", codec::Json::String(err))
   }
-  mbt_compat::MbtJson::Object(obj)
+  codec::Json::Object(obj)
 }
 
 ///|
@@ -910,15 +910,15 @@ fn viz_persist_diagnostics(store : VizMbuiStore, hears : VizHears, err : String)
 }
 
 ///|
-fn viz_state_set(store : VizMbuiStore, hears : VizHears, key : String, val_ : mbt_compat::MbtJson) -> Unit {
+fn viz_state_set(store : VizMbuiStore, hears : VizHears, key : String, val_ : codec::Json) -> Unit {
   let sig = viz_state_sig(store, key, val_)
   sig.set(val_)
-  let ev_map : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([
-    ("type", mbt_compat::MbtJson::String("change")),
-    ("key", mbt_compat::MbtJson::String(key)),
+  let ev_map : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("type", codec::Json::String("change")),
+    ("key", codec::Json::String(key)),
     ("value", val_),
   ])
-  viz_notify_wasm_event(store, hears, mbt_compat::MbtJson::Object(ev_map))
+  viz_notify_wasm_event(store, hears, codec::Json::Object(ev_map))
   let snap = viz_state_snapshot(store)
   store.synced_raw = snap
   match hears.keep {
@@ -928,26 +928,26 @@ fn viz_state_set(store : VizMbuiStore, hears : VizHears, key : String, val_ : mb
 }
 
 ///|
-fn viz_json_val_str(v : mbt_compat::MbtJson) -> String {
+fn viz_json_val_str(v : codec::Json) -> String {
   match v {
-    mbt_compat::MbtJson::String(s) => s
-    mbt_compat::MbtJson::Number(n, _) => viz_fmt_num(n, "")
-    mbt_compat::MbtJson::True => "true"
-    mbt_compat::MbtJson::False => "false"
-    mbt_compat::MbtJson::Null => ""
+    codec::Json::String(s) => s
+    codec::Json::Number(n, _) => viz_fmt_num(n, "")
+    codec::Json::True => "true"
+    codec::Json::False => "false"
+    codec::Json::Null => ""
     _ => v.stringify()
   }
 }
 
 ///|
-fn viz_json_truthy(v : mbt_compat::MbtJson) -> Bool {
+fn viz_json_truthy(v : codec::Json) -> Bool {
   match v {
-    mbt_compat::MbtJson::True => true
-    mbt_compat::MbtJson::False | mbt_compat::MbtJson::Null => false
-    mbt_compat::MbtJson::Number(n, _) => n != 0.0
-    mbt_compat::MbtJson::String(s) => s != "" && s != "false" && s != "0"
-    mbt_compat::MbtJson::Array(a) => a.length() > 0
-    mbt_compat::MbtJson::Object(o) => o.length() > 0
+    codec::Json::True => true
+    codec::Json::False | codec::Json::Null => false
+    codec::Json::Number(n, _) => n != 0.0
+    codec::Json::String(s) => s != "" && s != "false" && s != "0"
+    codec::Json::Array(a) => a.length() > 0
+    codec::Json::Object(o) => o.length() > 0
   }
 }
 
@@ -992,12 +992,12 @@ fn viz_interp(store : VizMbuiStore, template : String) -> String {
 }
 
 ///|
-fn viz_eval_cond(store : VizMbuiStore, cond : Option[mbt_compat::MbtJson]) -> Bool {
+fn viz_eval_cond(store : VizMbuiStore, cond : Option[codec::Json]) -> Bool {
   match cond {
-    Option::None | Some(mbt_compat::MbtJson::Null) => true
-    Some(mbt_compat::MbtJson::True) => true
-    Some(mbt_compat::MbtJson::False) => false
-    Some(mbt_compat::MbtJson::String(expr)) => {
+    Option::None | Some(codec::Json::Null) => true
+    Some(codec::Json::True) => true
+    Some(codec::Json::False) => false
+    Some(codec::Json::String(expr)) => {
       let s = expr.trim()
       if s == "" || s == "true" {
         return true
@@ -1035,7 +1035,7 @@ fn viz_eval_cond(store : VizMbuiStore, cond : Option[mbt_compat::MbtJson]) -> Bo
       }
       viz_json_truthy(viz_state_get(store, s))
     }
-    Some(mbt_compat::MbtJson::Object(obj)) => {
+    Some(codec::Json::Object(obj)) => {
       let key = viz_json_str(obj, "key", viz_json_str(obj, "state", ""))
       if key == "" {
         return true
@@ -1055,10 +1055,10 @@ fn viz_eval_cond(store : VizMbuiStore, cond : Option[mbt_compat::MbtJson]) -> Bo
 }
 
 ///|
-fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections::OrderedMap[String, codec::Json]) -> Unit {
   let mut mutated = false
   match collections::ordered_map_get_mapkey(obj, "set") {
-    Some(mbt_compat::MbtJson::Object(pairs)) => {
+    Some(codec::Json::Object(pairs)) => {
       mutated = true
       { let __mbt_mit_1082 = collections::ordered_map_iter_lazy(pairs); while true { match (__mbt_mit_1082.next)() { Some((k, v)) => {
         let sig = viz_state_sig(store, k, v)
@@ -1068,32 +1068,32 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
     _ => ()
   }
   match collections::ordered_map_get_mapkey(obj, "inc") {
-    Some(mbt_compat::MbtJson::Object(pairs)) => {
+    Some(codec::Json::Object(pairs)) => {
       mutated = true
       { let __mbt_mit_1092 = collections::ordered_map_iter_lazy(pairs); while true { match (__mbt_mit_1092.next)() { Some((k, delta_json)) => {
         let delta = match delta_json {
-          mbt_compat::MbtJson::Number(n, _) => n
+          codec::Json::Number(n, _) => n
           _ => 1.0
         }
         let cur = match viz_state_get(store, k) {
-          mbt_compat::MbtJson::Number(n, _) => n
-          mbt_compat::MbtJson::String(s) => viz_parse_num(s, 0.0)
+          codec::Json::Number(n, _) => n
+          codec::Json::String(s) => viz_parse_num(s, 0.0)
           _ => 0.0
         }
-        let next = mbt_compat::MbtJson::Number(cur + delta, Option::None)
+        let next = codec::Json::Number(cur + delta, Option::None)
         let sig = viz_state_sig(store, k, next)
         sig.set(next)
       }, None => break } } }
     }
-    Some(mbt_compat::MbtJson::String(inc_key)) if inc_key != "" => {
+    Some(codec::Json::String(inc_key)) if inc_key != "" => {
       mutated = true
       let delta = viz_json_num(obj, "by", 1.0)
       let cur = match viz_state_get(store, inc_key) {
-        mbt_compat::MbtJson::Number(n, _) => n
-        mbt_compat::MbtJson::String(s) => viz_parse_num(s, 0.0)
+        codec::Json::Number(n, _) => n
+        codec::Json::String(s) => viz_parse_num(s, 0.0)
         _ => 0.0
       }
-      let next = mbt_compat::MbtJson::Number(cur + delta, Option::None)
+      let next = codec::Json::Number(cur + delta, Option::None)
       let sig = viz_state_sig(store, inc_key, next)
       sig.set(next)
     }
@@ -1114,8 +1114,8 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
   if toggle_key != "" {
     mutated = true
     let cur = viz_json_truthy(viz_state_get(store, toggle_key))
-    let sig = viz_state_sig(store, toggle_key, (if (!cur) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-    sig.set((if (!cur) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+    let sig = viz_state_sig(store, toggle_key, (if (!cur) { codec::Json::True } else { codec::Json::False }))
+    sig.set((if (!cur) { codec::Json::True } else { codec::Json::False }))
   }
   let wasm_fn = viz_json_str(obj, "wasm_call", viz_json_str(obj, "wasmCall", viz_json_str(obj, "call", "")))
   if wasm_fn != "" {
@@ -1126,10 +1126,10 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
         let call_args : Array[Int64] = []
         for item in viz_json_arr(obj, "args") {
           match item {
-            mbt_compat::MbtJson::Number(n, _) => call_args.push(n.to_int().to_int64() & 0xffffffffL)
-            mbt_compat::MbtJson::True => call_args.push(1L)
-            mbt_compat::MbtJson::False => call_args.push(0L)
-            mbt_compat::MbtJson::String(s) => {
+            codec::Json::Number(n, _) => call_args.push(n.to_int().to_int64() & 0xffffffffL)
+            codec::Json::True => call_args.push(1L)
+            codec::Json::False => call_args.push(0L)
+            codec::Json::String(s) => {
               let resolved = viz_interp(store, s)
               call_args.push(viz_parse_num(resolved, 0.0).to_int().to_int64() & 0xffffffffL)
             }
@@ -1141,7 +1141,7 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
             store.wasm_error.set("")
             let into_key = viz_json_str(obj, "into", viz_json_str(obj, "result_key", ""))
             if into_key != "" && ret.length() > 0 {
-              let v = mbt_compat::MbtJson::Number(ret[0].to_int().to_double(), Option::None)
+              let v = codec::Json::Number(ret[0].to_int().to_double(), Option::None)
               let sig = viz_state_sig(store, into_key, v)
               sig.set(v)
               inst.host.state_map.set(into_key, v)
@@ -1156,21 +1156,21 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
   }
   let ev_id = viz_json_str(obj, "id", viz_json_str(obj, "event", ""))
   let has_sub_action = match collections::ordered_map_get_mapkey(obj, "action") {
-    Some(mbt_compat::MbtJson::Object(_)) => true
+    Some(codec::Json::Object(_)) => true
     _ => false
   }
   if mutated || ev_id != "" || (store.wasm is Some(_) && !has_sub_action) {
     if wasm_fn == "" {
-      let ev_map : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([
-        ("type", mbt_compat::MbtJson::String(if ev_id != "" { ev_id } else { "action" })),
-        ("id", mbt_compat::MbtJson::String(ev_id)),
-        ("label", mbt_compat::MbtJson::String(viz_json_str(obj, "label", viz_json_str(obj, "text", "")))),
+      let ev_map : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+        ("type", codec::Json::String(if ev_id != "" { ev_id } else { "action" })),
+        ("id", codec::Json::String(ev_id)),
+        ("label", codec::Json::String(viz_json_str(obj, "label", viz_json_str(obj, "text", "")))),
       ])
       if state_key != "" {
-        ev_map.set("key", mbt_compat::MbtJson::String(state_key))
+        ev_map.set("key", codec::Json::String(state_key))
         ev_map.set("value", viz_state_get(store, state_key))
       }
-      viz_notify_wasm_event(store, hears, mbt_compat::MbtJson::Object(ev_map))
+      viz_notify_wasm_event(store, hears, codec::Json::Object(ev_map))
     }
     let snap = viz_state_snapshot(store)
     store.synced_raw = snap
@@ -1199,10 +1199,10 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
 }
 
 ///|
-fn viz_run_action(store : VizMbuiStore, hears : VizHears, obj : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn viz_run_action(store : VizMbuiStore, hears : VizHears, obj : collections::OrderedMap[String, codec::Json]) -> Unit {
   viz_run_action_map(store, hears, obj)
   match collections::ordered_map_get_mapkey(obj, "action") {
-    Some(mbt_compat::MbtJson::Object(act)) => viz_run_action_map(store, hears, act)
+    Some(codec::Json::Object(act)) => viz_run_action_map(store, hears, act)
     _ => ()
   }
 }
@@ -1230,7 +1230,7 @@ fn viz_btn_tone(tone : String) -> sf::Tone {
 }
 
 ///|
-fn viz_text_style_of(obj : collections::OrderedMap[String, mbt_compat::MbtJson]) -> ui::TextStyle {
+fn viz_text_style_of(obj : collections::OrderedMap[String, codec::Json]) -> ui::TextStyle {
   let kind = sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", "")))
   let size = if kind == "h1" {
     "h1"
@@ -1295,14 +1295,14 @@ fn viz_justify_of(s : String) -> ui::Justify {
 }
 
 ///|
-fn viz_children_of(obj : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn viz_children_of(obj : collections::OrderedMap[String, codec::Json]) -> Array[codec::Json] {
   match collections::ordered_map_get_mapkey(obj, "body") {
-    Some(mbt_compat::MbtJson::Array(a)) => if a.length() > 0 { return a }
+    Some(codec::Json::Array(a)) => if a.length() > 0 { return a }
     Option::Some(o) if (match o { .Object(_) => true, _ => false }) => return [o]
     _ => ()
   }
   match collections::ordered_map_get_mapkey(obj, "children") {
-    Some(mbt_compat::MbtJson::Array(a)) => if a.length() > 0 { return a }
+    Some(codec::Json::Array(a)) => if a.length() > 0 { return a }
     Option::Some(o) if (match o { .Object(_) => true, _ => false }) => return [o]
     _ => ()
   }
@@ -1314,7 +1314,7 @@ fn viz_children_of(obj : collections::OrderedMap[String, mbt_compat::MbtJson]) -
 }
 
 ///|
-fn viz_chart_of(store : VizMbuiStore, obj : collections::OrderedMap[String, mbt_compat::MbtJson]) -> VizChart {
+fn viz_chart_of(store : VizMbuiStore, obj : collections::OrderedMap[String, codec::Json]) -> VizChart {
   let kind = viz_json_str(obj, "chart", viz_json_str(obj, "kind", "bar"))
   let title = viz_interp(store, viz_json_str(obj, "title", ""))
   let subtitle = viz_interp(store, viz_json_str(obj, "subtitle", ""))
@@ -1324,21 +1324,21 @@ fn viz_chart_of(store : VizMbuiStore, obj : collections::OrderedMap[String, mbt_
   let series : Array[VizSeries] = []
   for item in viz_json_arr(obj, "series") {
     match item {
-      mbt_compat::MbtJson::Object(sobj) => {
+      codec::Json::Object(sobj) => {
         let name = viz_interp(store, viz_json_str(sobj, "name", viz_json_str(sobj, "label", "")))
         let vals = viz_json_num_arr(sobj, "values")
         let color = viz_json_str(sobj, "tone", viz_json_str(sobj, "color", ""))
         for pt in viz_json_arr(sobj, "points") {
           match pt {
-            mbt_compat::MbtJson::Array(pair) =>
+            codec::Json::Array(pair) =>
             if pair.length() >= 2 {
               let y = match pair[1] {
-                mbt_compat::MbtJson::Number(n, _) => n
+                codec::Json::Number(n, _) => n
                 _ => 0.0
               }
               vals.push(y)
             }
-            mbt_compat::MbtJson::Object(pobj) => {
+            codec::Json::Object(pobj) => {
               let y = viz_json_num(pobj, "y", 0.0)
               vals.push(y)
             }
@@ -1361,7 +1361,7 @@ fn viz_chart_of(store : VizMbuiStore, obj : collections::OrderedMap[String, mbt_
   let slices : Array[VizPieSlice] = []
   for item in viz_json_arr(obj, "items") {
     match item {
-      mbt_compat::MbtJson::Object(iobj) => {
+      codec::Json::Object(iobj) => {
         let label = viz_interp(store, viz_json_str(iobj, "label", viz_json_str(iobj, "name", "")))
         let value = viz_json_num(iobj, "value", 0.0)
         let color = viz_json_str(iobj, "tone", viz_json_str(iobj, "color", ""))
@@ -1380,15 +1380,15 @@ fn viz_chart_of(store : VizMbuiStore, obj : collections::OrderedMap[String, mbt_
     }
   }
   let min = match collections::ordered_map_get_mapkey(obj, "min") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => Some(n)
+    Some(codec::Json::Number(n, _)) => Some(n)
     _ => Option::None
   }
   let max = match collections::ordered_map_get_mapkey(obj, "max") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => Some(n)
+    Some(codec::Json::Number(n, _)) => Some(n)
     _ => Option::None
   }
   let reference = match collections::ordered_map_get_mapkey(obj, "reference") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => Some(n)
+    Some(codec::Json::Number(n, _)) => Some(n)
     _ => Option::None
   }
   let reference_label = viz_interp(store, viz_json_str(obj, "reference_label", ""))
@@ -1461,10 +1461,10 @@ fn viz_prepare_svg(raw : String, w : Double, h : Double) -> String {
 }
 
 ///|
-fn viz_node_is_text(n : mbt_compat::MbtJson) -> Bool {
+fn viz_node_is_text(n : codec::Json) -> Bool {
   match n {
-    mbt_compat::MbtJson::String(_) => true
-    mbt_compat::MbtJson::Object(o) =>
+    codec::Json::String(_) => true
+    codec::Json::Object(o) =>
     match sf::lower(viz_json_str(o, "type", viz_json_str(o, "kind", ""))) {
       "text" | "p" | "h1" | "h2" | "h3" | "label" => true
       _ => false
@@ -1474,7 +1474,7 @@ fn viz_node_is_text(n : mbt_compat::MbtJson) -> Bool {
 }
 
 ///|
-fn viz_last_text_index(children : Array[mbt_compat::MbtJson]) -> Int {
+fn viz_last_text_index(children : Array[codec::Json]) -> Int {
   let mut last = -1
   for let mut i = 0; i < children.length(); i = i + 1 {
     if viz_node_is_text(children[i]) {
@@ -1487,7 +1487,7 @@ fn viz_last_text_index(children : Array[mbt_compat::MbtJson]) -> Int {
 ///|
 /// What a widget says to be read is picked with the pointer as its message's words are (@sf.read_words_node); what is
 /// pressed (a button, a tab, a switch's row, a details' head) and a flow's arrows are not.
-fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, node : mbt_compat::MbtJson, path : String, depth : Int, in_row? : Bool, in_row_grow? : Bool, in_card? : Bool) -> Unit {
+fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, node : codec::Json, path : String, depth : Int, in_row? : Bool, in_row_grow? : Bool, in_card? : Bool) -> Unit {
   let in_row = match in_row { Some(__mbt_v) => __mbt_v, None => false }
   let in_row_grow = match in_row_grow { Some(__mbt_v) => __mbt_v, None => false }
   let in_card = match in_card { Some(__mbt_v) => __mbt_v, None => false }
@@ -1496,14 +1496,14 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
     return
   }
   match node {
-    mbt_compat::MbtJson::String(s) =>
+    codec::Json::String(s) =>
     parent.box(fn(w) {
       let st = if in_row_grow { ui::style(w=sf::grow, min_w=viz_zero_len) } else { ui::style() }
       sf::style_node(w, fn() { st }, in_row=in_row, loc="src/sfbase/viz_mbui_node.mbt:1593:9-1593:48@stillfail")
       sf::read_words_node(w, fn() { viz_interp(store, s) }, fn() { sf::body }, loc="src/sfbase/viz_mbui_node.mbt:1594:9-1594:81@stillfail") |> ignore
     }, loc="src/sfbase/viz_mbui_node.mbt:1591:7-1595:9@stillfail")
     |> ignore
-    mbt_compat::MbtJson::Array(items) =>
+    codec::Json::Array(items) =>
     parent.box(fn(col) {
       sf::style_node(col, fn() { viz_col_s2 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.mbt:1599:9-1599:58@stillfail")
       for let mut i = 0; i < items.length(); i = i + 1 {
@@ -1511,13 +1511,13 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
       }
     }, loc="src/sfbase/viz_mbui_node.mbt:1598:7-1603:9@stillfail")
     |> ignore
-    mbt_compat::MbtJson::Object(obj) => {
+    codec::Json::Object(obj) => {
       if collections::ordered_map_contains_mapkey(obj, "when") || collections::ordered_map_contains_mapkey(obj, "if") {
         let cond_json = match collections::ordered_map_get_mapkey(obj, "when") {
           Some(w) => Some(w)
           Option::None => collections::ordered_map_get_mapkey(obj, "if")
         }
-        let stripped : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+        let stripped : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
         { let __mbt_mit_1540 = collections::ordered_map_iter_lazy(obj); while true { match (__mbt_mit_1540.next)() { Some((k, v)) => {
           if k != "when" && k != "if" {
             stripped.set(k, v)
@@ -1525,7 +1525,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
         }, None => break } } }
         parent.show(fn() { viz_eval_cond(store, cond_json) }, fn(s) {
           sf::style_node(s, fn() { ui::style(w=.Full) }, in_row=in_row, loc="src/sfbase/viz_mbui_node.mbt:1620:13-1620:67@stillfail")
-          viz_render_node(s, store, hears, mbt_compat::MbtJson::Object(stripped), path + "/w", depth + 1, in_row_grow=in_row_grow, in_card=in_card)
+          viz_render_node(s, store, hears, codec::Json::Object(stripped), path + "/w", depth + 1, in_row_grow=in_row_grow, in_card=in_card)
         }, loc="src/sfbase/viz_mbui_node.mbt:1617:9-1623:10@stillfail")
         return
       }
@@ -1802,7 +1802,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             sf::style_node(col, fn() { viz_col_s1 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.mbt:1932:13-1932:62@stillfail")
             for item in items {
               match item {
-                mbt_compat::MbtJson::Object(iobj) => {
+                codec::Json::Object(iobj) => {
                   let k = viz_json_str(iobj, "label", viz_json_str(iobj, "key", ""))
                   let v = viz_json_str(iobj, "value", "")
                   let badge = viz_json_str(iobj, "badge", "")
@@ -1873,7 +1873,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             }
             for let mut r_idx = 0; r_idx < rows.length(); r_idx = r_idx + 1 {
               match rows[r_idx] {
-                mbt_compat::MbtJson::Array(cells) =>
+                codec::Json::Array(cells) =>
                 tbl.box(fn(r) {
                   sf::style_node(r, fn() { viz_row_between_s2 }, loc="src/sfbase/viz_mbui_node.mbt:2008:21-2008:67@stillfail")
                   for let mut c_idx = 0; c_idx < cells.length(); c_idx = c_idx + 1 {
@@ -1884,7 +1884,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                       cell_read(cell, at.0, at.1, false)
                       sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_mbui_node.mbt:2015:25-2015:110@stillfail")
                       match cell_json {
-                        mbt_compat::MbtJson::Object(cobj) => {
+                        codec::Json::Object(cobj) => {
                           let c_kind = sf::lower(viz_json_str(cobj, "type", viz_json_str(cobj, "kind", "")))
                           if collections::ordered_map_contains_mapkey(cobj, "badge") || c_kind == "badge" || c_kind == "pill" {
                             let b_txt = viz_json_str(cobj, "badge", viz_json_str(cobj, "text", viz_json_str(cobj, "label", "")))
@@ -1936,7 +1936,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                 |> ignore
               }
               match nodes[i] {
-                mbt_compat::MbtJson::Object(nobj) => {
+                codec::Json::Object(nobj) => {
                   let title = viz_json_str(nobj, "title", viz_json_str(nobj, "label", ""))
                   let body = viz_json_str(nobj, "body", viz_json_str(nobj, "note", viz_json_str(nobj, "sub", viz_json_str(nobj, "subtitle", ""))))
                   let badge = viz_json_str(nobj, "badge", "")
@@ -2036,10 +2036,10 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }
           let ids : Array[String] = []
           let labels : Array[String] = []
-          let bodies : Array[Array[mbt_compat::MbtJson]] = []
+          let bodies : Array[Array[codec::Json]] = []
           for let mut idx = 0; idx < raw_items.length(); idx = idx + 1 {
             match raw_items[idx] {
-              mbt_compat::MbtJson::Object(tobj) => {
+              codec::Json::Object(tobj) => {
                 let id = viz_json_str(tobj, "id", idx.to_string())
                 let lbl = viz_json_str(tobj, "label", viz_json_str(tobj, "title", id))
                 ids.push(id)
@@ -2051,7 +2051,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }
           if ids.length() > 0 {
             let def_id = viz_json_str(obj, "active", ids[0])
-            let sig = viz_state_sig(store, state_key, mbt_compat::MbtJson::String(def_id))
+            let sig = viz_state_sig(store, state_key, codec::Json::String(def_id))
             let active_idx = fn() -> Int {
               let cur = viz_json_val_str(sig.get())
               for let mut i = 0; i < ids.length(); i = i + 1 {
@@ -2071,7 +2071,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
               sf::style_node(col, fn() { viz_col_s2_5 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.mbt:2218:15-2218:66@stillfail")
               sf::seg_node(col, fn() { collections::arr_map(labels, fn(l) { viz_interp(store, l) }) }, active_idx, fn(picked) {
                 if picked >= 0 && picked < ids.length() {
-                  viz_state_set(store, hears, state_key, mbt_compat::MbtJson::String(ids[picked]))
+                  viz_state_set(store, hears, state_key, codec::Json::String(ids[picked]))
                 }
               }, loc="src/sfbase/viz_mbui_node.mbt:2219:15-2228:16@stillfail")
               |> ignore
@@ -2093,7 +2093,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let det_id = viz_json_str(obj, "id", "det_" + path)
           let state_key = viz_json_str(obj, "state_key", viz_json_str(obj, "bind", viz_json_str(obj, "key", "open:" + det_id)))
           let def_open = viz_json_bool(obj, "open", false)
-          let sig = viz_state_sig(store, state_key, (if def_open { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+          let sig = viz_state_sig(store, state_key, (if def_open { codec::Json::True } else { codec::Json::False }))
           let open = fn() { viz_json_truthy(sig.get()) }
           let title = viz_json_str(obj, "title", viz_json_str(obj, "label", "详情"))
           let subtitle = viz_json_str(obj, "subtitle", viz_json_str(obj, "note", ""))
@@ -2108,7 +2108,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             }
             sf::action_box_node(col, label_fn, fn(_) {
               let next = !viz_json_truthy(sig.untracked())
-              viz_state_set(store, hears, state_key, (if next { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+              viz_state_set(store, hears, state_key, (if next { codec::Json::True } else { codec::Json::False }))
             }, expanded=open, fn(head) {
               sf::style_node(head, fn() { head_style }, loc="src/sfbase/viz_mbui_node.mbt:2282:17-2282:58@stillfail")
               head
@@ -2151,12 +2151,12 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
         "switch" | "toggle" | "check" | "checkbox" => {
           let key = viz_json_str(obj, "key", viz_json_str(obj, "state_key", viz_json_str(obj, "bind", "sw_" + path)))
           let def_val = viz_json_bool(obj, "value", viz_json_bool(obj, "checked", false))
-          let sig = viz_state_sig(store, key, (if def_val { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+          let sig = viz_state_sig(store, key, (if def_val { codec::Json::True } else { codec::Json::False }))
           let label = viz_json_str(obj, "label", viz_json_str(obj, "title", key))
           let note = viz_json_str(obj, "note", viz_json_str(obj, "subtitle", ""))
           parent.box(fn(b) {
             sf::style_node(b, fn() { ui::style(w=.Full) }, in_row=in_row, loc="src/sfbase/viz_mbui_node.mbt:2346:13-2346:67@stillfail")
-            sf::switch_row_node(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, key, (if next { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })) }, note=fn() { viz_interp(store, note) }, in_words=true, loc="src/sfbase/viz_mbui_node.mbt:2347:13-2354:14@stillfail")
+            sf::switch_row_node(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, key, (if next { codec::Json::True } else { codec::Json::False })) }, note=fn() { viz_interp(store, note) }, in_words=true, loc="src/sfbase/viz_mbui_node.mbt:2347:13-2354:14@stillfail")
           }, loc="src/sfbase/viz_mbui_node.mbt:2345:11-2355:13@stillfail")
           |> ignore
         }
@@ -2210,15 +2210,15 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
 // moved to 00_init_order.pion: viz_col_s2_5
 
 ///|
-fn viz_root_has_title(root_json : mbt_compat::MbtJson, title : String) -> Bool {
+fn viz_root_has_title(root_json : codec::Json, title : String) -> Bool {
   match root_json {
-    mbt_compat::MbtJson::Object(ro) => title != "" && viz_json_str(ro, "title", "") == title
+    codec::Json::Object(ro) => title != "" && viz_json_str(ro, "title", "") == title
     _ => false
   }
 }
 
 ///|
-pub fn viz_mbui_node(parent : view::View, place : String, widget : VizMbuiWidget, state : () -> mbt_compat::MbtJson, hears : VizHears) -> Unit {
+pub fn viz_mbui_node(parent : view::View, place : String, widget : VizMbuiWidget, state : () -> codec::Json, hears : VizHears) -> Unit {
   let store = viz_store_of(place, widget, state())
   let in_shell = place.starts_with("beside/") || place.starts_with("viewer/")
   parent.box(fn(root) {

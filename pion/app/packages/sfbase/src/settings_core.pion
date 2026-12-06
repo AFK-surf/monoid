@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -74,7 +74,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
       let stations = station_rows(src, w.id)
       let mut name = ""
       match stations.value {
-        Some(mbt_compat::MbtJson::Array(a)) =>
+        Some(codec::Json::Array(a)) =>
         { for x in a {
           if settings::text(Some(x), "station") == station {
             name = settings::text(Some(x), "name")
@@ -168,7 +168,7 @@ pub struct ReportingHost {
 /// nothing of it, so the app tells it nothing of it there either.
 pub fn core_counts(src : Source) -> Bool {
   match src.topic("prefs", collections::ordered_map_new()).get().value {
-    Some(mbt_compat::MbtJson::Object(m)) => collections::ordered_map_get_mapkey(m, "counted") is Some(mbt_compat::MbtJson::True)
+    Some(codec::Json::Object(m)) => collections::ordered_map_get_mapkey(m, "counted") is Some(codec::Json::True)
     _ => false
   }
 }
@@ -179,7 +179,7 @@ pub fn core_counts(src : Source) -> Bool {
 /// a replay, whose core says nothing of it (a recorded trace's calls stay as recorded).
 pub fn core_traces(src : Source) -> Bool {
   match src.topic("prefs", collections::ordered_map_new()).get().value {
-    Some(mbt_compat::MbtJson::Object(m)) => collections::ordered_map_get_mapkey(m, "traced") is Some(mbt_compat::MbtJson::True)
+    Some(codec::Json::Object(m)) => collections::ordered_map_get_mapkey(m, "traced") is Some(codec::Json::True)
     _ => false
   }
 }

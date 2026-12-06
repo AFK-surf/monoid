@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -289,12 +289,12 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
                     }
                   }
                 }
-                let sr = signals::untracked(fn() { src.topic("screens", ({ let __mbt_pairs_318_73 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_318_73) })).get() })
+                let sr = signals::untracked(fn() { src.topic("screens", ({ let __mbt_pairs_318_73 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_318_73) })).get() })
                 if sfbase::cap_settled(sr) {
                   go(sr)
                 } else {
                   let scope_ = "chat-switcher-browser/" + r.station
-                  let ssub = sfbase::hold(src, scope_, "screens", ({ let __mbt_pairs_323_66 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_323_66) }))
+                  let ssub = sfbase::hold(src, scope_, "screens", ({ let __mbt_pairs_323_66 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_323_66) }))
                   sfbase::press_wait(fn() { sfbase::cap_settled(ssub.get()) }, fn() {
                     let cur = ssub.untracked()
                     sfbase::let_go(src, scope_)
@@ -328,7 +328,7 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
           let on = [("station", r.station), ("id", "station")]
           if settings::flag(notice, "canUpdate") && !sfbase::core_doing(src, ["software.update"], on) {
             offer(action_offered("update.station", "update", station=settings::text(notice, "station"), fn() {
-              sfbase::act(src, sf::t("web-main.stationUpdate.updateAction"), "", "software.update", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("id", mbt_compat::MbtJson::String("station"))])))
+              sfbase::act(src, sf::t("web-main.stationUpdate.updateAction"), "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("id", codec::Json::String("station"))])))
             }))
           }
         }

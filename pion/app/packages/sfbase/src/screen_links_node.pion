@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -239,7 +239,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
 
         p.acked = n + 1
         next_at.v = v.cause_at() + peek_ms
-        (src.call)("screen.ack", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("view", mbt_compat::MbtJson::String(view)), ("ts", ts)])), answer_unread)
+        (src.call)("screen.ack", codec::Json::Object(collections::ordered_map_from_array([("view", codec::Json::String(view)), ("ts", ts)])), answer_unread)
       }
       (ack_next.v)()
     }

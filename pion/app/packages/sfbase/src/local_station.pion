@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "ui"
 import "utf16"
@@ -27,14 +27,14 @@ import "utf16"
 fn local_install_ask(token : String, lock? : String) -> String {
   let lock = match lock { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("origin", mbt_compat::MbtJson::String(cloud_origin())), ("channel", mbt_compat::MbtJson::String(if ui::env("MBUI_BETA") == "1" { "beta" } else { "stable" }))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("origin", codec::Json::String(cloud_origin())), ("channel", codec::Json::String(if ui::env("MBUI_BETA") == "1" { "beta" } else { "stable" }))])
   if token != "" {
-    o.set("token", mbt_compat::MbtJson::String(token))
+    o.set("token", codec::Json::String(token))
     if lock != "" {
-      o.set("lock", mbt_compat::MbtJson::String(lock))
+      o.set("lock", codec::Json::String(lock))
     }
   }
-  mbt_compat::MbtJson::Object(o).stringify()
+  codec::Json::Object(o).stringify()
 }
 
 ///|
@@ -47,8 +47,8 @@ fn local_station_install(src : Source, workspace : String) -> Unit {
   }
   // (the cloud names the station by its token: a token asked without a name is refused, invalid_name; the core asks
   // it as the account the workspace is reached through, none said refused too: 缺少 account)
-  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(workspace)), ("name", mbt_compat::MbtJson::String(local_machine_name())), ("account", mbt_compat::MbtJson::String(account_of(src, workspace)))])
-  (src.call)("workspace.enroll", mbt_compat::MbtJson::Object(ask), fn(r) {
+  let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(workspace)), ("name", codec::Json::String(local_machine_name())), ("account", codec::Json::String(account_of(src, workspace)))])
+  (src.call)("workspace.enroll", codec::Json::Object(ask), fn(r) {
     match r {
       Ok(v) =>
       match settings::text(Some(v), "token") {
@@ -67,7 +67,7 @@ fn local_station_install(src : Source, workspace : String) -> Unit {
 /// The account `workspace` is reached through (the `workspaces` topic, as the settings' here_of reads it), "" none.
 fn account_of(src : Source, workspace : String) -> String {
   match src.topic("workspaces", collections::ordered_map_new()).get().value {
-    Some(mbt_compat::MbtJson::Array(accounts)) =>
+    Some(codec::Json::Array(accounts)) =>
     { for a in accounts {
       for w in settings::items(Some(a), "workspaces") {
         if settings::text(Some(w), "id") == workspace {
@@ -115,7 +115,7 @@ pub fn local_station_carry_on() -> Unit {
   }
   let s = match hostapi::app_said("local_station") {
     "" => return
-    j => match mbt_compat::mbt_json_parse(j) { Ok(__mbt_ok_3) => Some(__mbt_ok_3), Err(_) => None }
+    j => match codec::parse_json(j) { Ok(__mbt_ok_3) => Some(__mbt_ok_3), Err(_) => None }
   }
   let workspace = settings::field(s, "workspace")
   let only_that_apps = settings::text(workspace, "id") != "" &&

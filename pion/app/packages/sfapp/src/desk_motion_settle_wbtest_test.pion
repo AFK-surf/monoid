@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -20,7 +20,7 @@ import "view"
 ///|
 /// The fixture's chat s-c1 on 大屏 at rest, its frames a
 /// display's at 60 a second; the fixture's source as `over` makes it.
-fn ms_open(over? : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::Topic) -> sfbase::Topic) -> ui::Tester {
+fn ms_open(over? : (String, collections::OrderedMap[String, codec::Json], sfbase::Topic) -> sfbase::Topic) -> ui::Tester {
   let over = match over { Some(__mbt_v) => __mbt_v, None => fn(_, _, t) { t } }
 
   new_run()
@@ -171,23 +171,23 @@ test "大屏, either chat's page: the side panel opened and closed by its switch
 ///|
 /// `chats`' value as the core sends it with the rows `new` put first in its first day, that day's next two rows
 /// swapped where `swap`, and what is still coming said where `syncing`.
-fn ms_chats(v : mbt_compat::MbtJson, new : Array[(String, String)], swap : Bool, syncing : Bool) -> mbt_compat::MbtJson {
-  guard v is mbt_compat::MbtJson::Object(o) && collections::ordered_map_get_mapkey(o, "days") is Some(mbt_compat::MbtJson::Array(days)) && days.length() > 0 else { return v }
-  guard days[0] is mbt_compat::MbtJson::Object(d0) && collections::ordered_map_get_mapkey(d0, "items") is Some(mbt_compat::MbtJson::Array(rows)) && rows.length() > 2 else { return v }
+fn ms_chats(v : codec::Json, new : Array[(String, String)], swap : Bool, syncing : Bool) -> codec::Json {
+  guard v is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "days") is Some(codec::Json::Array(days)) && days.length() > 0 else { return v }
+  guard days[0] is codec::Json::Object(d0) && collections::ordered_map_get_mapkey(d0, "items") is Some(codec::Json::Array(rows)) && rows.length() > 2 else { return v }
   let out = o.copy()
   if syncing {
-    out.set("syncing", mbt_compat::MbtJson::String("正在同步"))
+    out.set("syncing", codec::Json::String("正在同步"))
   } else {
     out.remove("syncing")
   }
-  let items : Array[mbt_compat::MbtJson] = collections::arr_map(new, fn(n) {
-    guard rows[0] is mbt_compat::MbtJson::Object(r0) else { return rows[0] }
+  let items : Array[codec::Json] = collections::arr_map(new, fn(n) {
+    guard rows[0] is codec::Json::Object(r0) else { return rows[0] }
     let r = r0.copy()
-    r.set("id", mbt_compat::MbtJson::String(n.0))
-    r.set("session", mbt_compat::MbtJson::String(n.0))
-    r.set("clientKey", mbt_compat::MbtJson::String(""))
-    r.set("title", mbt_compat::MbtJson::String(n.1))
-    mbt_compat::MbtJson::Object(r)
+    r.set("id", codec::Json::String(n.0))
+    r.set("session", codec::Json::String(n.0))
+    r.set("clientKey", codec::Json::String(""))
+    r.set("title", codec::Json::String(n.1))
+    codec::Json::Object(r)
   })
   let rest = rows.copy()
   if swap {
@@ -199,11 +199,11 @@ fn ms_chats(v : mbt_compat::MbtJson, new : Array[(String, String)], swap : Bool,
     items.push(r)
   }
   let d = d0.copy()
-  d.set("items", mbt_compat::MbtJson::Array(items))
+  d.set("items", codec::Json::Array(items))
   let ds = days.copy()
-  ds[0] = mbt_compat::MbtJson::Object(d)
-  out.set("days", mbt_compat::MbtJson::Array(ds))
-  mbt_compat::MbtJson::Object(out)
+  ds[0] = codec::Json::Object(d)
+  out.set("days", codec::Json::Array(ds))
+  codec::Json::Object(out)
 }
 
 ///|
@@ -248,24 +248,24 @@ test "大屏: the sidebar while what changed since the app was last with the sta
 test "大屏, the old chat's page: a chat the device kept nothing of, drawn empty, its first page there at once as the station answers, what is at work in it too" {
   let stage = signals::signal(0)
   let t = ms_open(over=fn(name, params, tp) {
-    guard name == "chat" && collections::ordered_map_get_mapkey(params, "session") is Some(mbt_compat::MbtJson::String("s-c1")) && tp.value is Some(mbt_compat::MbtJson::Object(o)) else {
+    guard name == "chat" && collections::ordered_map_get_mapkey(params, "session") is Some(codec::Json::String("s-c1")) && tp.value is Some(codec::Json::Object(o)) else {
       return tp
     }
     let e = o.copy()
     if stage.get() == 0 {
       // (none of it kept: drawn empty till the station answers)
-      e.set("messages", mbt_compat::MbtJson::Array([]))
+      e.set("messages", codec::Json::Array([]))
       e.remove("firstEntry")
-      e.set("more", mbt_compat::MbtJson::False)
+      e.set("more", codec::Json::False)
       // (nothing at work in it as far as the device knows)
       e.remove("stateText")
-      e.set("agents", mbt_compat::MbtJson::Array([]))
+      e.set("agents", codec::Json::Array([]))
     } else {
       // (its last page, more before it, where it stands and its agent at work)
-      e.set("more", mbt_compat::MbtJson::True)
-      return { let __mbt_su_b_38 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(sffixture::with_working(mbt_compat::MbtJson::Object(e)), ("正在处理", "", ""))), error: __mbt_su_b_38.error, version: __mbt_su_b_38.version } }
+      e.set("more", codec::Json::True)
+      return { let __mbt_su_b_38 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(sffixture::with_working(codec::Json::Object(e)), ("正在处理", "", ""))), error: __mbt_su_b_38.error, version: __mbt_su_b_38.version } }
     }
-    { let __mbt_su_b_39 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(e)), error: __mbt_su_b_39.error, version: __mbt_su_b_39.version } }
+    { let __mbt_su_b_39 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(e)), error: __mbt_su_b_39.error, version: __mbt_su_b_39.version } }
   })
   { let __mbt_aa_40 = dk_at(t, dk_last) is Option::None; let __mbt_aa_41 : String = "drawn empty first"; if !(__mbt_aa_40) { panic("assertion failed at desk_motion_settle_wbtest.mbt:246: " + __mbt_aa_41) } }
   let seen : Array[(Double, Option[(Double, Double, Double)], Double)] = []
@@ -295,18 +295,18 @@ test "大屏: chat_bar_wide_node settles at once when station, people, agents an
       }
       return tp
     }
-    guard name == "chat" && collections::ordered_map_get_mapkey(params, "session") is Some(mbt_compat::MbtJson::String("s-c1")) && tp.value is Some(mbt_compat::MbtJson::Object(o)) else {
+    guard name == "chat" && collections::ordered_map_get_mapkey(params, "session") is Some(codec::Json::String("s-c1")) && tp.value is Some(codec::Json::Object(o)) else {
       return tp
     }
     let e = o.copy()
     if stage.get() == 0 {
-      e.set("agents", mbt_compat::MbtJson::Array([]))
-      e.set("people", mbt_compat::MbtJson::Array([]))
-      e.set("archivable", mbt_compat::MbtJson::False)
+      e.set("agents", codec::Json::Array([]))
+      e.set("people", codec::Json::Array([]))
+      e.set("archivable", codec::Json::False)
     } else {
-      e.set("archivable", mbt_compat::MbtJson::True)
+      e.set("archivable", codec::Json::True)
     }
-    { let __mbt_su_b_51 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(e)), error: __mbt_su_b_51.error, version: __mbt_su_b_51.version } }
+    { let __mbt_su_b_51 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(e)), error: __mbt_su_b_51.error, version: __mbt_su_b_51.version } }
   })
   let archive = sf::t("web-pages.chat.archive")
   { let __mbt_aa_52 = wide_bar_button(t, archive) is Option::None; let __mbt_aa_53 : String = "archive absent before late chat arrives"; if !(__mbt_aa_52) { panic("assertion failed at desk_motion_settle_wbtest.mbt:286: " + __mbt_aa_53) } }
@@ -322,32 +322,32 @@ test "大屏: chat_bar_wide_node settles at once when station, people, agents an
 test "大屏: sidebar chat_row_node background status, tone and unread updates settle at once with zero ways" {
   let stage = signals::signal(0)
   let t = ms_open(over=fn(name, _, tp) {
-    guard name == "chats" && tp.value is Some(mbt_compat::MbtJson::Object(o)) && collections::ordered_map_get_mapkey(o, "days") is Some(mbt_compat::MbtJson::Array(days)) && days.length() > 0 else {
+    guard name == "chats" && tp.value is Some(codec::Json::Object(o)) && collections::ordered_map_get_mapkey(o, "days") is Some(codec::Json::Array(days)) && days.length() > 0 else {
       return tp
     }
-    guard days[0] is mbt_compat::MbtJson::Object(d0) && collections::ordered_map_get_mapkey(d0, "items") is Some(mbt_compat::MbtJson::Array(rows)) && rows.length() > 0 else { return tp }
-    guard rows[0] is mbt_compat::MbtJson::Object(r0) else { return tp }
+    guard days[0] is codec::Json::Object(d0) && collections::ordered_map_get_mapkey(d0, "items") is Some(codec::Json::Array(rows)) && rows.length() > 0 else { return tp }
+    guard rows[0] is codec::Json::Object(r0) else { return tp }
     let r = r0.copy()
     if stage.get() == 0 {
-      r.set("unread", mbt_compat::MbtJson::False)
-      r.set("tone", mbt_compat::MbtJson::String(""))
-      r.set("state", mbt_compat::MbtJson::String(""))
+      r.set("unread", codec::Json::False)
+      r.set("tone", codec::Json::String(""))
+      r.set("state", codec::Json::String(""))
       r.remove("stateText")
     } else {
-      r.set("unread", mbt_compat::MbtJson::True)
-      r.set("tone", mbt_compat::MbtJson::String("attention"))
-      r.set("state", mbt_compat::MbtJson::String("need"))
-      r.set("stateText", mbt_compat::MbtJson::String("等待回复"))
+      r.set("unread", codec::Json::True)
+      r.set("tone", codec::Json::String("attention"))
+      r.set("state", codec::Json::String("need"))
+      r.set("stateText", codec::Json::String("等待回复"))
     }
     let next_rows = rows.copy()
-    next_rows[0] = mbt_compat::MbtJson::Object(r)
+    next_rows[0] = codec::Json::Object(r)
     let d = d0.copy()
-    d.set("items", mbt_compat::MbtJson::Array(next_rows))
+    d.set("items", codec::Json::Array(next_rows))
     let ds = days.copy()
-    ds[0] = mbt_compat::MbtJson::Object(d)
+    ds[0] = codec::Json::Object(d)
     let out = o.copy()
-    out.set("days", mbt_compat::MbtJson::Array(ds))
-    { let __mbt_su_b_58 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(out)), error: __mbt_su_b_58.error, version: __mbt_su_b_58.version } }
+    out.set("days", codec::Json::Array(ds))
+    { let __mbt_su_b_58 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(out)), error: __mbt_su_b_58.error, version: __mbt_su_b_58.version } }
   })
   t.ways_set_out() |> ignore
   stage.set(1)
@@ -360,12 +360,12 @@ test "大屏: sidebar chat_row_node background status, tone and unread updates s
 test "大屏, 新对话页: unread line disappearing from chat_body_node sets out zero ways (structural placeholder is not a live cause)" {
   let stage = signals::signal(0)
   let t = ms_open(over=fn(name, params, tp) {
-    guard name == "chat" && collections::ordered_map_get_mapkey(params, "session") is Some(mbt_compat::MbtJson::String("s-c1")) && tp.value is Some(mbt_compat::MbtJson::Object(o)) else {
+    guard name == "chat" && collections::ordered_map_get_mapkey(params, "session") is Some(codec::Json::String("s-c1")) && tp.value is Some(codec::Json::Object(o)) else {
       return tp
     }
-    guard collections::ordered_map_get_mapkey(o, "messages") is Some(mbt_compat::MbtJson::Array(msgs)) && msgs.length() > 0 else { return tp }
+    guard collections::ordered_map_get_mapkey(o, "messages") is Some(codec::Json::Array(msgs)) && msgs.length() > 0 else { return tp }
     let last_seq = match msgs[msgs.length() - 1] {
-      mbt_compat::MbtJson::Object(m) => collections::ordered_map_get_mapkey(m, "seq")
+      codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, "seq")
       _ => Option::None
     }
     let e = o.copy()
@@ -377,7 +377,7 @@ test "大屏, 新对话页: unread line disappearing from chat_body_node sets ou
     } else {
       e.remove("unreadLine")
     }
-    { let __mbt_su_b_61 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(e)), error: __mbt_su_b_61.error, version: __mbt_su_b_61.version } }
+    { let __mbt_su_b_61 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(e)), error: __mbt_su_b_61.error, version: __mbt_su_b_61.version } }
   })
   let label = sf::t("web-main.chat.unreadLine")
   let has_line = fn() { collections::arr_iter(t.words()).any(fn(w) { w.0 == label && w.5 > 0.5 }) }

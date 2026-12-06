@@ -1,12 +1,12 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 
 // How the presets' menu names each preset (presets.mbt preset_menu_label): its name alone, its station's only beside
 // another of the same name kept on another station.
 
 ///|
-fn label_row(id : String, name : String, station : String, station_name : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("station", mbt_compat::MbtJson::String(station)), ("stationName", mbt_compat::MbtJson::String(station_name))]))
+fn label_row(id : String, name : String, station : String, station_name : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("station", codec::Json::String(station)), ("stationName", codec::Json::String(station_name))]))
 }
 
 ///|

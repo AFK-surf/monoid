@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "ui"
 import "utf16"
 import "view"
@@ -15,7 +15,7 @@ import "view"
 /// its name, how much of how much, a note) in the layer of tips the panel it is in is lent (panel_tips_lent; none
 /// outside a panel). `in_row`: what holds it lays what it holds in a row (its width what that leaves it).
 
-pub fn meter_line_node(parent : view::View, meters : () -> Array[mbt_compat::MbtJson], in_row? : Bool, loc~ : String = "") -> Unit {
+pub fn meter_line_node(parent : view::View, meters : () -> Array[codec::Json], in_row? : Bool, loc~ : String = "") -> Unit {
   let in_row = match in_row { Some(v) => v, None => false }
 
   let tips = parent.lent(panel_tips_lent)
@@ -56,7 +56,7 @@ pub fn meter_line_node(parent : view::View, meters : () -> Array[mbt_compat::Mbt
 /// A machine's CPU, memory or disk (`m`, as it is now) in `c`: its mark and what is left, filled as far as
 /// is used; while `figure` says, the figure alone with its unit's first letter at the chip's own size. What it is over it while
 /// pointed at, in `tips`.
-fn meter_chip_node(c : view::View, m : () -> Option[mbt_compat::MbtJson], figure : () -> Bool, tips : Option[TipLayer]) -> Unit {
+fn meter_chip_node(c : view::View, m : () -> Option[codec::Json], figure : () -> Bool, tips : Option[TipLayer]) -> Unit {
   let words = fn() {
     let unit = chip_str(m(), "unit")
     if figure() && chip_str(m(), "big") != "" {

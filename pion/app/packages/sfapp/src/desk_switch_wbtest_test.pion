@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -20,7 +20,7 @@ test "desk: a chat switched to shows once its view has come, the chat before it 
   let asked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let slow = signals::signal(false)
   let client = core::Client::new(fn(_) { })
-  let key = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) { name + " " + mbt_compat::MbtJson::Object(params).stringify() }
+  let key = fn(name : String, params : collections::OrderedMap[String, codec::Json]) { name + " " + codec::Json::Object(params).stringify() }
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     client.follow_topic(name, params=params) |> ignore
     if slow.get() && !collections::ordered_map_contains_mapkey(asked, key(name, params)) {

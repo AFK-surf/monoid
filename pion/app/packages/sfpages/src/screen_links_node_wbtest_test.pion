@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -27,20 +27,20 @@ fn sl_src(said? : Bool, up? : Bool, peek? : Bool) -> sfbase::Source {
       sfbase::Topic::{ ..t, value: Option::None }
     } else if !peek && name == "screenCard" {
       match t.value {
-        Some(mbt_compat::MbtJson::Object(o)) => {
+        Some(codec::Json::Object(o)) => {
           let m = o.copy()
-          m.set("peek", mbt_compat::MbtJson::False)
-          { let __mbt_su_b_2 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+          m.set("peek", codec::Json::False)
+          { let __mbt_su_b_2 : sfbase::Topic = t; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
         }
         _ => t
       }
     } else if !up && name == "job" {
       match t.value {
-        Some(mbt_compat::MbtJson::Object(o)) => {
+        Some(codec::Json::Object(o)) => {
           let m = o.copy()
-          m.set("open", mbt_compat::MbtJson::False)
-          m.set("word", mbt_compat::MbtJson::String("已停止"))
-          { let __mbt_su_b_3 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_3.error, version: __mbt_su_b_3.version } }
+          m.set("open", codec::Json::False)
+          m.set("word", codec::Json::String("已停止"))
+          { let __mbt_su_b_3 : sfbase::Topic = t; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_3.error, version: __mbt_su_b_3.version } }
         }
         _ => t
       }

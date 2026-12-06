@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -37,7 +37,7 @@ pub fn ProfilesBatch::picked(self : ProfilesBatch, key : String) -> Bool {
 ///|
 /// Whether a row can be ticked on the batch management page: any online, single-host, non-borrowed own account
 /// (including `unshareable`, `unsupported`, and `machine` logins, which can still be refreshed or deleted).
-pub fn can_select_row(r : mbt_compat::MbtJson, stations? : Array[mbt_compat::MbtJson]) -> Bool {
+pub fn can_select_row(r : codec::Json, stations? : Array[codec::Json]) -> Bool {
   let stations = match stations { Some(__mbt_v) => __mbt_v, None => [] }
 
   let rv = Some(r)
@@ -66,14 +66,14 @@ pub fn can_select_row(r : mbt_compat::MbtJson, stations? : Array[mbt_compat::Mbt
 
 ///|
 /// Whether a row's sharing policy can be edited in batch or inline (`canBatchShare`).
-pub fn can_share_row(r : mbt_compat::MbtJson) -> Bool {
+pub fn can_share_row(r : codec::Json) -> Bool {
   settings::flag(Some(r), "canBatchShare")
 }
 
 ///|
 /// Whether a row can be moved to another station (`profile.move`): selectable, station supports sharing/move
 /// (not `unsupported`), and not a machine login (`machine != true`).
-pub fn can_move_row(r : mbt_compat::MbtJson, stations? : Array[mbt_compat::MbtJson]) -> Bool {
+pub fn can_move_row(r : codec::Json, stations? : Array[codec::Json]) -> Bool {
   let stations = match stations { Some(__mbt_v) => __mbt_v, None => [] }
 
   let rv = Some(r)
@@ -82,7 +82,7 @@ pub fn can_move_row(r : mbt_compat::MbtJson, stations? : Array[mbt_compat::MbtJs
 
 ///|
 /// Of the list's rows (`rows`, ProfileRows or rows made by `profiles_batch_row`), those picked that are selectable.
-pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[mbt_compat::MbtJson], stations? : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[codec::Json], stations? : Array[codec::Json]) -> Array[codec::Json] {
   let stations = match stations { Some(__mbt_v) => __mbt_v, None => [] }
 
   collections::arr_filter(rows, fn(r) { can_select_row(r, stations=stations) && self.picked(settings::text(Some(r), "key")) })
@@ -92,7 +92,7 @@ pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[mbt_compat::MbtJso
 /// Projects a station's own profile `p` (on station `address`, overview `o`, station row `s`, workspace `stations`)
 /// into the same row shape as `ProfileRow`. `group` and `group_title` come from the station's `profileGroups` when
 /// available so workspace filtering and section headings stay accurate.
-pub fn profiles_batch_row(address : String, p : mbt_compat::MbtJson, o : Option[mbt_compat::MbtJson], s : Option[mbt_compat::MbtJson], stations? : Array[mbt_compat::MbtJson], group? : String, group_title? : String) -> mbt_compat::MbtJson {
+pub fn profiles_batch_row(address : String, p : codec::Json, o : Option[codec::Json], s : Option[codec::Json], stations? : Array[codec::Json], group? : String, group_title? : String) -> codec::Json {
   let stations = match stations { Some(__mbt_v) => __mbt_v, None => [] }
   let group = match group { Some(__mbt_v) => __mbt_v, None => "" }
   let group_title = match group_title { Some(__mbt_v) => __mbt_v, None => "" }
@@ -105,26 +105,26 @@ pub fn profiles_batch_row(address : String, p : mbt_compat::MbtJson, o : Option[
     "offline"
   } else if !settings::flag(o, "sharing") {
     "unsupported"
-  } else if !(share is Some(mbt_compat::MbtJson::Object(_))) && settings::field(pv, "shareable") is Some(mbt_compat::MbtJson::False) {
+  } else if !(share is Some(codec::Json::Object(_))) && settings::field(pv, "shareable") is Some(codec::Json::False) {
     "unshareable"
   } else {
     ""
   }
-  let shared = share is Some(mbt_compat::MbtJson::Object(_))
+  let shared = share is Some(codec::Json::Object(_))
   let share_auto = settings::flag(share, "allowAuto")
   let g = if group != "" { group } else { settings::text(pv, "group") }
   let gt = if group_title != "" { group_title } else { settings::text(pv, "groupTitle") }
-  let out : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("key", settings::str(settings::text(pv, "id"))), ("group", settings::str(g)), ("groupTitle", settings::str(gt)), ("station", settings::str(address)), ("profile", p), ("title", settings::str(settings::text(pv, "name"))), ("shared", (if shared { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("shareAuto", (if share_auto { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("canBatchShare", (if (why == "") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("batchShareAllowAuto", (if settings::flag(o, "shareAllowAuto") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", settings::str(settings::text(pv, "id"))), ("group", settings::str(g)), ("groupTitle", settings::str(gt)), ("station", settings::str(address)), ("profile", p), ("title", settings::str(settings::text(pv, "name"))), ("shared", (if shared { codec::Json::True } else { codec::Json::False })), ("shareAuto", (if share_auto { codec::Json::True } else { codec::Json::False })), ("canBatchShare", (if (why == "") { codec::Json::True } else { codec::Json::False })), ("batchShareAllowAuto", (if settings::flag(o, "shareAllowAuto") { codec::Json::True } else { codec::Json::False }))])
   if settings::flag(pv, "machine") {
-    out.set("machine", mbt_compat::MbtJson::True)
+    out.set("machine", codec::Json::True)
   }
   if why == "" && shared && !share_auto && !stations.is_empty() {
     match settings::field(share, "allow") {
-      Some(mbt_compat::MbtJson::Array(allow_list)) => {
+      Some(codec::Json::Array(allow_list)) => {
         let host_id = share_station_id(address)
         let allow_ids = collections::arr_filter_map(allow_list, fn(x) {
           match x {
-            mbt_compat::MbtJson::String(id) => Some(id)
+            codec::Json::String(id) => Some(id)
             _ => Option::None
           }
         })
@@ -133,7 +133,7 @@ pub fn profiles_batch_row(address : String, p : mbt_compat::MbtJson, o : Option[
           sid == host_id || allow_ids.contains(sid)
         })
         .length()
-        out.set("shareStationCount", mbt_compat::MbtJson::Number(n.to_double(), Option::None))
+        out.set("shareStationCount", codec::Json::Number(n.to_double(), Option::None))
       }
       _ => ()
     }
@@ -141,12 +141,12 @@ pub fn profiles_batch_row(address : String, p : mbt_compat::MbtJson, o : Option[
   if why != "" {
     out.set("batchShareWhy", settings::str(why))
   }
-  mbt_compat::MbtJson::Object(out)
+  codec::Json::Object(out)
 }
 
 ///|
 /// An account's display name: its profile's name, else the account's title.
-fn profiles_batch_name(e : Option[mbt_compat::MbtJson]) -> String {
+fn profiles_batch_name(e : Option[codec::Json]) -> String {
   match settings::text(settings::field(e, "profile"), "name") {
     "" => settings::text(e, "title")
     n => n
@@ -157,7 +157,7 @@ fn profiles_batch_name(e : Option[mbt_compat::MbtJson]) -> String {
 /// The floating batch bar body in `f`: a single reactive node structure that displays as one horizontal row on
 /// wide/medium viewports (`已选 N 项` + `清空`, then equal-peer `共享` / `迁移` / `刷新` / `删除` / `⋯`) and flips to
 /// a balanced two-row layout on narrow viewports via attribute bindings (`row(By(wide))`), never rebuilding the tree.
-pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[mbt_compat::MbtJson], stations : () -> Array[mbt_compat::MbtJson], on_edit_one~ : (mbt_compat::MbtJson) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
+pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
 
   let picked = fn() { batch.rows(rows(), stations=stations()) }
@@ -296,7 +296,7 @@ pub fn profiles_batch_room(narrow? : Bool) -> Double {
 
 ///|
 /// Centered compact liquid-glass batch action dock capsule inside `parent`.
-fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[mbt_compat::MbtJson], stations : () -> Array[mbt_compat::MbtJson], on_edit_one~ : (mbt_compat::MbtJson) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
+fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
 
   let wide = fn() { sf::width_is_wide(width) }
@@ -321,7 +321,7 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
 ///|
 /// Centered compact floating liquid-glass batch action dock over the foot of `v` (all screen sizes), shown whenever
 /// at least one selectable row in `rows()` is selected without changing the table's height.
-pub fn profiles_batch_foot_node(v : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[mbt_compat::MbtJson], stations : () -> Array[mbt_compat::MbtJson], on_edit_one~ : (mbt_compat::MbtJson) -> Unit, foot? : () -> Double, width? : () -> Double, still_here? : () -> Bool) -> Unit {
+pub fn profiles_batch_foot_node(v : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, foot? : () -> Double, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let foot = match foot { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
   let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
 

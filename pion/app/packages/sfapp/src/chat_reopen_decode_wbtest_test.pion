@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "core"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -24,24 +24,24 @@ import "ui"
 ///|
 /// A chat of 30 posts as the core gives it: a person's with a link to a screen in its runs, an agent's with a link to a
 /// terminal in its runs and one with a login's card under it (an active login's every other), each with its face.
-fn rd_chat() -> mbt_compat::MbtJson {
-  let messages : Array[mbt_compat::MbtJson] = []
+fn rd_chat() -> codec::Json {
+  let messages : Array[codec::Json] = []
   for i in 0..<10 {
-    let other : mbt_compat::MbtJson = if i % 3 == 0 { mbt_compat::MbtJson::String("st2") } else { mbt_compat::MbtJson::String("") }
-    messages.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number((3 * i + 1).to_double(), Option::None)), ("ts", mbt_compat::MbtJson::String("t\{3 * i + 1}")), ("authorKind", mbt_compat::MbtJson::String("person")), ("author", mbt_compat::MbtJson::String("ada@example.com")), ("text", mbt_compat::MbtJson::String("看下屏幕 \{i}")), ("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("看下"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("屏幕 \{i}")), ("link", mbt_compat::MbtJson::String("stillfail://screen/\{i}")), ("to", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("card", mbt_compat::MbtJson::String("screen")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("screen", mbt_compat::MbtJson::String("scr-\{i}"))])))]))])), ("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Ada")), ("picture", mbt_compat::MbtJson::String("face-\{i % 4}"))])))])))
-    messages.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number((3 * i + 2).to_double(), Option::None)), ("ts", mbt_compat::MbtJson::String("t\{3 * i + 2}")), ("authorKind", mbt_compat::MbtJson::String("agent")), ("author", mbt_compat::MbtJson::String("claude")), ("text", mbt_compat::MbtJson::String("终端 \{i}")), ("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("终端 \{i}")), ("link", mbt_compat::MbtJson::String("stillfail://terminal/\{i}")), ("to", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("card", mbt_compat::MbtJson::String("terminal")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("terminal", mbt_compat::MbtJson::String("term-\{i}"))])))])), // (a link to no station: no card asked)
-      mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("文档")), ("link", mbt_compat::MbtJson::String("https://example.com/doc")), ("to", mbt_compat::MbtJson::Object(collections::ordered_map_new()))]))])), ("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Claude")), ("agent", mbt_compat::MbtJson::String("claude")), ("picture", mbt_compat::MbtJson::String("agent-face"))])))])))
-    messages.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number((3 * i + 3).to_double(), Option::None)), ("ts", mbt_compat::MbtJson::String("t\{3 * i + 3}")), ("authorKind", mbt_compat::MbtJson::String("agent")), ("author", mbt_compat::MbtJson::String("claude")), ("text", mbt_compat::MbtJson::String("请登录")), ("card", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("login")), ("login", mbt_compat::MbtJson::String("login-\{i}")), ("station", other)]))), ("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Claude")), ("agent", mbt_compat::MbtJson::String("claude"))])))])))
+    let other : codec::Json = if i % 3 == 0 { codec::Json::String("st2") } else { codec::Json::String("") }
+    messages.push(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number((3 * i + 1).to_double(), Option::None)), ("ts", codec::Json::String("t\{3 * i + 1}")), ("authorKind", codec::Json::String("person")), ("author", codec::Json::String("ada@example.com")), ("text", codec::Json::String("看下屏幕 \{i}")), ("words", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("看下"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("屏幕 \{i}")), ("link", codec::Json::String("stillfail://screen/\{i}")), ("to", codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::String("screen")), ("station", codec::Json::String("ws1/st1")), ("screen", codec::Json::String("scr-\{i}"))])))]))])), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Ada")), ("picture", codec::Json::String("face-\{i % 4}"))])))])))
+    messages.push(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number((3 * i + 2).to_double(), Option::None)), ("ts", codec::Json::String("t\{3 * i + 2}")), ("authorKind", codec::Json::String("agent")), ("author", codec::Json::String("claude")), ("text", codec::Json::String("终端 \{i}")), ("words", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("终端 \{i}")), ("link", codec::Json::String("stillfail://terminal/\{i}")), ("to", codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::String("terminal")), ("station", codec::Json::String("ws1/st1")), ("terminal", codec::Json::String("term-\{i}"))])))])), // (a link to no station: no card asked)
+      codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("文档")), ("link", codec::Json::String("https://example.com/doc")), ("to", codec::Json::Object(collections::ordered_map_new()))]))])), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Claude")), ("agent", codec::Json::String("claude")), ("picture", codec::Json::String("agent-face"))])))])))
+    messages.push(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number((3 * i + 3).to_double(), Option::None)), ("ts", codec::Json::String("t\{3 * i + 3}")), ("authorKind", codec::Json::String("agent")), ("author", codec::Json::String("claude")), ("text", codec::Json::String("请登录")), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("login")), ("login", codec::Json::String("login-\{i}")), ("station", other)]))), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Claude")), ("agent", codec::Json::String("claude"))])))])))
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("整理发布清单")), ("people", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("email", mbt_compat::MbtJson::String("ada@example.com")), ("name", mbt_compat::MbtJson::String("Ada")), ("picture", mbt_compat::MbtJson::String("face-0"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("email", mbt_compat::MbtJson::String("bo@example.com")), ("picture", mbt_compat::MbtJson::String("face-9"))]))])), ("messages", mbt_compat::MbtJson::Array(messages))]))
+  codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("整理发布清单")), ("people", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("ada@example.com")), ("name", codec::Json::String("Ada")), ("picture", codec::Json::String("face-0"))])), codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("bo@example.com")), ("picture", codec::Json::String("face-9"))]))])), ("messages", codec::Json::Array(messages))]))
 }
 
 ///|
 /// What chat_opens asked of chat `r` with value `v` before it read the chat's value once (as it was till then: each
 /// post read as a Message every time), in order: each topic asked and each face waited for.
-fn rd_asks_before(r : sfbase::ChatRef, v : mbt_compat::MbtJson) -> Array[String] {
+fn rd_asks_before(r : sfbase::ChatRef, v : codec::Json) -> Array[String] {
   let out : Array[String] = []
-  let ask = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) { out.push(name + " " + mbt_compat::MbtJson::Object(params).stringify()) }
+  let ask = fn(name : String, params : collections::OrderedMap[String, codec::Json]) { out.push(name + " " + codec::Json::Object(params).stringify()) }
   ask("chat", sfbase::chat_params(r))
   let faces = collections::arr_map(settings::items(Some(v), "people"), fn(p) { sfbase::person_of(p).picture })
   for m in settings::items(Some(v), "messages") {
@@ -101,12 +101,12 @@ test "what opens waits on a chat, asked again and again with the chat's value th
     asked.push("face " + url)
     false
   }, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
-  let ask = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState {
-    asked.push(name + " " + mbt_compat::MbtJson::Object(params).stringify())
-    let value : mbt_compat::MbtJson = match name {
+  let ask = fn(name : String, params : collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState {
+    asked.push(name + " " + codec::Json::Object(params).stringify())
+    let value : codec::Json = match name {
       "chat" => v
-      "machineLogin" => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("active", (if rd_login_active(settings::text(Some(mbt_compat::MbtJson::Object(params)), "id")) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
-      _ => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("card"))]))
+      "machineLogin" => codec::Json::Object(collections::ordered_map_from_array([("active", (if rd_login_active(settings::text(Some(codec::Json::Object(params)), "id")) { codec::Json::True } else { codec::Json::False }))]))
+      _ => codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("card"))]))
     }
     sfbase::TopicState::{ value: Some(value), error: Option::None, version: 1, waiting: false }
   }
@@ -135,17 +135,17 @@ fn rd_reopen(one_more : Bool, screen : (String, Double, Double, Int)) -> (Int, I
   new_run()
   sf::presenters_reset()
   let held : LsHeld = LsHeld::{ value: Option::None, version: 0, changes: signals::signal(0), ops: Option::None }
-  let told : Array[(String, mbt_compat::MbtJson)] = []
+  let told : Array[(String, codec::Json)] = []
   // (its unread line over a message in its middle, so its rows hold one)
   let base = sffixture::fixture("chat")
   let lined : sfbase::Source = { let __mbt_su_b_10 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
-    guard ls_mine(name, params) && t.value is Some(mbt_compat::MbtJson::Object(o)) else { return t }
+    guard ls_mine(name, params) && t.value is Some(codec::Json::Object(o)) else { return t }
     let ms = settings::items(t.value, "messages")
     guard ms.length() > 1 else { return t }
     let v = o.copy()
-    v.set("unreadLine", mbt_compat::MbtJson::Number(settings::number(Some(ms[ms.length() / 2]), "seq"), Option::None))
-    { let __mbt_su_b_11 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_11.error, version: __mbt_su_b_11.version } }
+    v.set("unreadLine", codec::Json::Number(settings::number(Some(ms[ms.length() / 2]), "seq"), Option::None))
+    { let __mbt_su_b_11 : sfbase::Topic = t; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_11.error, version: __mbt_su_b_11.version } }
   }, topic_key: __mbt_su_b_10.topic_key, topic_keyed: __mbt_su_b_10.topic_keyed, topic_scope: __mbt_su_b_10.topic_scope, topic_alive: __mbt_su_b_10.topic_alive, topic_lease_own: __mbt_su_b_10.topic_lease_own, waits: __mbt_su_b_10.waits, generation: __mbt_su_b_10.generation, call: __mbt_su_b_10.call, call_bytes: __mbt_su_b_10.call_bytes, read_bytes: __mbt_su_b_10.read_bytes, read_going: __mbt_su_b_10.read_going, stream: __mbt_su_b_10.stream, cancel: __mbt_su_b_10.cancel, sign_in: __mbt_su_b_10.sign_in, signing_in: __mbt_su_b_10.signing_in, sign_in_step: __mbt_su_b_10.sign_in_step, picture: __mbt_su_b_10.picture, picture_waits: __mbt_su_b_10.picture_waits, fatal: __mbt_su_b_10.fatal, file: __mbt_su_b_10.file, poster: __mbt_su_b_10.poster, draft_picture: __mbt_su_b_10.draft_picture, images: __mbt_su_b_10.images, now: __mbt_su_b_10.now, leave: __mbt_su_b_10.leave, release: __mbt_su_b_10.release, refresh: __mbt_su_b_10.refresh, read_only: __mbt_su_b_10.read_only, reads_ahead: __mbt_su_b_10.reads_ahead, asks_devices: __mbt_su_b_10.asks_devices, asks_outline: __mbt_su_b_10.asks_outline, switches_ahead: __mbt_su_b_10.switches_ahead, asks_station_updates: __mbt_su_b_10.asks_station_updates, asks_station_move: __mbt_su_b_10.asks_station_move, asks_station_workspaces: __mbt_su_b_10.asks_station_workspaces, asks_terminals: __mbt_su_b_10.asks_terminals, asks_agent_rates: __mbt_su_b_10.asks_agent_rates, swr_views: __mbt_su_b_10.swr_views, gates_opens: __mbt_su_b_10.gates_opens } }
   let src = ls_source(lined, held, told)
   let first0 = sfbase::messages_decoded.v
@@ -172,7 +172,7 @@ fn rd_reopen(one_more : Bool, screen : (String, Double, Double, Int)) -> (Int, I
     // (the core's first answer, `same`, taken; then a message comes, sent as what changed)
     t.run_for(ui::frame_period_default * 2.0)
     let seq = 1000.0
-    ls_change(held, [mbt_compat::MbtJson::Object(({ let __mbt_pairs_219_20 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("put", mbt_compat::MbtJson::Object(({ let __mbt_pairs_222_29 : Array[(String, mbt_compat::MbtJson)] = [("seq", mbt_compat::MbtJson::Number(seq, Option::None)), ("ts", mbt_compat::MbtJson::String("t-more")), ("authorKind", mbt_compat::MbtJson::String("agent")), ("author", mbt_compat::MbtJson::String("claude")), ("text", mbt_compat::MbtJson::String("又来了一条")), ("by", mbt_compat::MbtJson::Object(({ let __mbt_pairs_228_30 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("Claude")), ("agent", mbt_compat::MbtJson::String("claude"))]; collections::ordered_map_from_array(__mbt_pairs_228_30) })))]; collections::ordered_map_from_array(__mbt_pairs_222_29) })))]; collections::ordered_map_from_array(__mbt_pairs_219_20) }))])
+    ls_change(held, [codec::Json::Object(({ let __mbt_pairs_219_20 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("put", codec::Json::Object(({ let __mbt_pairs_222_29 : Array[(String, codec::Json)] = [("seq", codec::Json::Number(seq, Option::None)), ("ts", codec::Json::String("t-more")), ("authorKind", codec::Json::String("agent")), ("author", codec::Json::String("claude")), ("text", codec::Json::String("又来了一条")), ("by", codec::Json::Object(({ let __mbt_pairs_228_30 : Array[(String, codec::Json)] = [("name", codec::Json::String("Claude")), ("agent", codec::Json::String("claude"))]; collections::ordered_map_from_array(__mbt_pairs_228_30) })))]; collections::ordered_map_from_array(__mbt_pairs_222_29) })))]; collections::ordered_map_from_array(__mbt_pairs_219_20) }))])
   }
   t.run_for(long_rest_ms * 2.0)
   let again = sfbase::messages_decoded.v - again0

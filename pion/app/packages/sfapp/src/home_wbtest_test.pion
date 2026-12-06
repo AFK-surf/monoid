@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -293,12 +293,12 @@ test "small screen home: filter on the left, workspace and settings on the right
 test "small screen home: a long workspace name gives way to syncing and transfers" {
   new_run()
   let long_name = "一个很长的 workspace 名称，需要给顶栏按钮留出足够空间"
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let base = downloads_src("home-syncing", [listed("dist.zip", "going", 1.0, 50.0, "正在下载")], calls)
   let src : sfbase::Source = { let __mbt_su_b_74 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaces" {
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("email", mbt_compat::MbtJson::String("lin@example.com"))]))), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String(long_name)), ("emoji", mbt_compat::MbtJson::String("🔥")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])),
+        value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("lin@example.com"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String(long_name)), ("emoji", codec::Json::String("🔥")), ("stations", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))])),
         error: Option::None,
         version: 1,
       }
@@ -806,7 +806,7 @@ test "a finger swipes a waiting, failed or unread chat to archive it on both sma
       let asked = named(calls, "chat.archive")
       { let __mbt_aa_211 = asked.length(); let __mbt_aa_212 = 1; let __mbt_aa_213 : String = "\{dmath::format_double_shortest(w)}: \{title}"; if !(__mbt_aa_211 == __mbt_aa_212) { panic("assert_eq failed at home_wbtest.mbt:807" + ": " + __mbt_aa_213) } }
       { let __mbt_aa_214 = settings::text(Some(asked[0].params), "session"); let __mbt_aa_215 = session; let __mbt_aa_216 : String = "\{dmath::format_double_shortest(w)}: \{title}"; if !(__mbt_aa_214 == __mbt_aa_215) { panic("assert_eq failed at home_wbtest.mbt:808" + ": " + __mbt_aa_216) } }
-      { let __mbt_aa_217 = settings::field(Some(asked[0].params), "archived"); let __mbt_aa_218 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_217 == __mbt_aa_218) { panic("assert_eq failed at home_wbtest.mbt:809") } }
+      { let __mbt_aa_217 = settings::field(Some(asked[0].params), "archived"); let __mbt_aa_218 = Some(codec::Json::True); if !(__mbt_aa_217 == __mbt_aa_218) { panic("assert_eq failed at home_wbtest.mbt:809") } }
     }
   }
 }
@@ -849,7 +849,7 @@ test "a finger swiping a chat keeping watch asks before archiving it" {
 
 ///|
 test "a row's state line tapped while it names a message opens the chat there; its title, or with something unread, not" {
-  let item = sfbase::chat_item(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c5")), ("session", mbt_compat::MbtJson::String("s-c5")), ("title", mbt_compat::MbtJson::String("盯着 CI，绿了告诉我")), ("station", mbt_compat::MbtJson::String("ws1/st2")), ("stateText", mbt_compat::MbtJson::String("监控中：每 5 分钟看一次主干的构建")), ("stateAbout", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None))])))
+  let item = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c5")), ("session", codec::Json::String("s-c5")), ("title", codec::Json::String("盯着 CI，绿了告诉我")), ("station", codec::Json::String("ws1/st2")), ("stateText", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateAbout", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None))])))
   ignore(item)
   // in Home: tapped on its line, its chat
   let t = tester("home")
@@ -890,7 +890,7 @@ test "the filter's other lists read once its menu opens; one picked slides in ov
   let read : Array[String] = []
   let src : sfbase::Source = { let __mbt_su_b_240 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chats" {
-      let k = mbt_compat::MbtJson::Object(params).stringify()
+      let k = codec::Json::Object(params).stringify()
       if !read.contains(k) {
         read.push(k)
       }
@@ -931,12 +931,12 @@ test "under it all the page's own ground, dark too (the host cleared to blue the
     let want = collections::arr_map([(bg >> 24) & 0xFFL, (bg >> 16) & 0xFFL, (bg >> 8) & 0xFFL], fn(v) { v.to_double() })
     let line = collections::opt_unwrap(collections::arr_find_first(t.drawlist().split("\n"), fn(l) { l.starts_with("clear ") }))
     let nums = (collections::arr_map(collections::arr_drop(line.split(" "), 1), fn(v) { v }))
-    let parsed = match mbt_compat::mbt_json_parse("[" + nums.join(",") + "]") { Ok(__mbt_ok_88) => __mbt_ok_88, Err(_) => mbt_compat::MbtJson::Null }
+    let parsed = match codec::parse_json("[" + nums.join(",") + "]") { Ok(__mbt_ok_88) => __mbt_ok_88, Err(_) => codec::Json::Null }
     let got : Array[Double] = []
     match parsed {
-      mbt_compat::MbtJson::Array(a) =>
+      codec::Json::Array(a) =>
       { for j in a {
-        if j is mbt_compat::MbtJson::Number(n, _) {
+        if j is codec::Json::Number(n, _) {
           got.push(n)
         }
       } }
@@ -1006,7 +1006,7 @@ test "a chat archived from its row's menu says so in its place with 撤销, whic
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   let asked = named(calls, "chat.archive")
   { let __mbt_aa_270 = asked.length(); let __mbt_aa_271 = 2; if !(__mbt_aa_270 == __mbt_aa_271) { panic("assert_eq failed at home_wbtest.mbt:1030") } }
-  { let __mbt_aa_272 = settings::field(Some(asked[1].params), "archived"); let __mbt_aa_273 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_272 == __mbt_aa_273) { panic("assert_eq failed at home_wbtest.mbt:1031") } }
+  { let __mbt_aa_272 = settings::field(Some(asked[1].params), "archived"); let __mbt_aa_273 = Some(codec::Json::False); if !(__mbt_aa_272 == __mbt_aa_273) { panic("assert_eq failed at home_wbtest.mbt:1031") } }
   { let __mbt_aa_274 = settings::text(Some(asked[1].params), "session"); let __mbt_aa_275 = settings::text(Some(asked[0].params), "session"); if !(__mbt_aa_274 == __mbt_aa_275) { panic("assert_eq failed at home_wbtest.mbt:1032") } }
   // its row back over its tray from the left, where it was; nothing of the tray left, nothing said
   t.run_for(ui::move_most_ms)
@@ -1117,7 +1117,7 @@ test "a chat archived from its row: its tray at once, its station not answered y
   { let __mbt_aa_304 = row_undo(t, y0); if !(__mbt_aa_304) { panic("assertion failed at home_wbtest.mbt:1142: expected true") } }
   { let __mbt_aa_305 = sfbase::app.toast.get().words; let __mbt_aa_306 = ""; if !(__mbt_aa_305 == __mbt_aa_306) { panic("assert_eq failed at home_wbtest.mbt:1143") } }
   // no: why, in the toast; the row back where it was, its tray gone
-  (named(calls, "chat.archive")[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("坏了"))]))))
+  (named(calls, "chat.archive")[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("坏了"))]))))
   t.draw()
   { let __mbt_aa_307 = sfbase::app.toast.get().words.contains("坏了"); let __mbt_aa_308 : String = sfbase::app.toast.get().words; if !(__mbt_aa_307) { panic("assertion failed at home_wbtest.mbt:1147: " + __mbt_aa_308) } }
   t.run_for(ui::move_most_ms)
@@ -1234,7 +1234,7 @@ test "wide: a chat archived from its row with a mouse says so in its place with 
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   let asked = named(calls, "chat.archive")
   { let __mbt_aa_349 = asked.length(); let __mbt_aa_350 = 2; if !(__mbt_aa_349 == __mbt_aa_350) { panic("assert_eq failed at home_wbtest.mbt:1261") } }
-  { let __mbt_aa_351 = settings::field(Some(asked[1].params), "archived"); let __mbt_aa_352 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_351 == __mbt_aa_352) { panic("assert_eq failed at home_wbtest.mbt:1262") } }
+  { let __mbt_aa_351 = settings::field(Some(asked[1].params), "archived"); let __mbt_aa_352 = Some(codec::Json::False); if !(__mbt_aa_351 == __mbt_aa_352) { panic("assert_eq failed at home_wbtest.mbt:1262") } }
   { let __mbt_aa_353 = settings::text(Some(asked[1].params), "session"); let __mbt_aa_354 = settings::text(Some(asked[0].params), "session"); if !(__mbt_aa_353 == __mbt_aa_354) { panic("assert_eq failed at home_wbtest.mbt:1263") } }
   t.run_for(ui::move_most_ms)
   let (x1, y1, _, _) = collections::opt_unwrap(t.rect_of(title))
@@ -1295,7 +1295,7 @@ test "a row swiped off and archived: its tray in its place with 撤销, no toast
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   let asked = named(calls, "chat.archive")
   { let __mbt_aa_380 = asked.length(); let __mbt_aa_381 = 2; if !(__mbt_aa_380 == __mbt_aa_381) { panic("assert_eq failed at home_wbtest.mbt:1325") } }
-  { let __mbt_aa_382 = settings::field(Some(asked[1].params), "archived"); let __mbt_aa_383 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_382 == __mbt_aa_383) { panic("assert_eq failed at home_wbtest.mbt:1326") } }
+  { let __mbt_aa_382 = settings::field(Some(asked[1].params), "archived"); let __mbt_aa_383 = Some(codec::Json::False); if !(__mbt_aa_382 == __mbt_aa_383) { panic("assert_eq failed at home_wbtest.mbt:1326") } }
   { let __mbt_aa_384 = settings::text(Some(asked[1].params), "session"); let __mbt_aa_385 = settings::text(Some(asked[0].params), "session"); if !(__mbt_aa_384 == __mbt_aa_385) { panic("assert_eq failed at home_wbtest.mbt:1327") } }
   t.run_for(ui::move_most_ms)
   // where it rests, nothing of its tray left
@@ -1432,7 +1432,7 @@ test "the only row of the list in view archived from its row: no line kept for i
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   let asked = named(calls, "chat.archive")
   { let __mbt_aa_422 = asked.length(); let __mbt_aa_423 = 2; if !(__mbt_aa_422 == __mbt_aa_423) { panic("assert_eq failed at home_wbtest.mbt:1462") } }
-  { let __mbt_aa_424 = settings::field(Some(asked[1].params), "archived"); let __mbt_aa_425 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_424 == __mbt_aa_425) { panic("assert_eq failed at home_wbtest.mbt:1463") } }
+  { let __mbt_aa_424 = settings::field(Some(asked[1].params), "archived"); let __mbt_aa_425 = Some(codec::Json::False); if !(__mbt_aa_424 == __mbt_aa_425) { panic("assert_eq failed at home_wbtest.mbt:1463") } }
   { let __mbt_aa_426 = settings::text(Some(asked[1].params), "session"); let __mbt_aa_427 = settings::text(Some(asked[0].params), "session"); if !(__mbt_aa_426 == __mbt_aa_427) { panic("assert_eq failed at home_wbtest.mbt:1464") } }
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_428 = t.locate("=整理发布清单 · 已隐藏").length(); let __mbt_aa_429 = 1; if !(__mbt_aa_428 == __mbt_aa_429) { panic("assert_eq failed at home_wbtest.mbt:1466") } }
@@ -1456,14 +1456,14 @@ fn words_seen(t : ui::Tester, s : String) -> Bool {
 test "the workspaces' sheet: more workspaces than it holds are reached by scrolling it, the last one switched to" {
   new_run()
   let base = sffixture::fixture("home")
-  let many : Array[mbt_compat::MbtJson] = []
+  let many : Array[codec::Json] = []
   for let mut i = 1; i <= 20; i = i + 1 {
-    many.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws\{i}")), ("name", mbt_compat::MbtJson::String("工作区 \{i}")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))
+    many.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws\{i}")), ("name", codec::Json::String("工作区 \{i}")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))
   }
   let src : sfbase::Source = { let __mbt_su_b_430 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaces" {
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("email", mbt_compat::MbtJson::String("lin@example.com"))]))), ("workspaces", mbt_compat::MbtJson::Array(many)), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])),
+        value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("lin@example.com"))]))), ("workspaces", codec::Json::Array(many)), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))])),
         error: Option::None,
         version: 1,
       }
@@ -1561,23 +1561,23 @@ fn across_source() -> sfbase::Source {
     let t = base.topic(name, params).get().snapshot()
     if name == "prefs" {
       let o = match t.value {
-        Some(mbt_compat::MbtJson::Object(v)) => v.copy()
+        Some(codec::Json::Object(v)) => v.copy()
         _ => collections::ordered_map_new()
       }
-      o.set("barsBy", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws2", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sets", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("chats"), mbt_compat::MbtJson::String("files"), mbt_compat::MbtJson::String("stations")])])), ("current", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))])))
-      return { let __mbt_su_b_451 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_451.error, version: __mbt_su_b_451.version } }
+      o.set("barsBy", codec::Json::Object(collections::ordered_map_from_array([("ws2", codec::Json::Object(collections::ordered_map_from_array([("sets", codec::Json::Array([codec::Json::Array([codec::Json::String("chats"), codec::Json::String("files"), codec::Json::String("stations")])])), ("current", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))])))
+      return { let __mbt_su_b_451 : sfbase::Topic = t; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_451.error, version: __mbt_su_b_451.version } }
     }
     guard name == "workspaceMarks" else { return t }
     match t.value {
-      Some(mbt_compat::MbtJson::Object(v)) => {
+      Some(codec::Json::Object(v)) => {
         let wss = match collections::ordered_map_get_mapkey(v, "workspaces") {
-          Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+          Some(codec::Json::Object(m)) => m.copy()
           _ => collections::ordered_map_new()
         }
-        wss.set("ws2", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceName", mbt_compat::MbtJson::String("个人")), ("unread", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", mbt_compat::MbtJson::String("done")), ("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("done")), ("title", mbt_compat::MbtJson::String("另一边的对话")), ("what", mbt_compat::MbtJson::String("写好了")), ("station", mbt_compat::MbtJson::String("ws2/st1")), ("stationName", mbt_compat::MbtJson::String("Oak")), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("session", mbt_compat::MbtJson::String("s-o1")), ("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))]))])))
+        wss.set("ws2", codec::Json::Object(collections::ordered_map_from_array([("workspaceName", codec::Json::String("个人")), ("unread", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("done")), ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("done")), ("title", codec::Json::String("另一边的对话")), ("what", codec::Json::String("写好了")), ("station", codec::Json::String("ws2/st1")), ("stationName", codec::Json::String("Oak")), ("thread", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("session", codec::Json::String("s-o1")), ("seq", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))]))])))
         let o = v.copy()
-        o.set("workspaces", mbt_compat::MbtJson::Object(wss))
-        { let __mbt_su_b_452 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_452.error, version: __mbt_su_b_452.version } }
+        o.set("workspaces", codec::Json::Object(wss))
+        { let __mbt_su_b_452 : sfbase::Topic = t; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_452.error, version: __mbt_su_b_452.version } }
       }
       _ => t
     }
@@ -1614,17 +1614,17 @@ fn more_source(told : Array[Int], left : Array[String]) -> sfbase::Source {
     let t = base.topic(name, params).get().snapshot()
     guard name == "chats" && !windowed.get() else { return t }
     match t.value {
-      Some(mbt_compat::MbtJson::Object(v)) => {
+      Some(codec::Json::Object(v)) => {
         let more = v.copy()
-        more.set("more", mbt_compat::MbtJson::Number(10.0, Option::None))
-        { let __mbt_su_b_461 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(more)), error: __mbt_su_b_461.error, version: __mbt_su_b_461.version } }
+        more.set("more", codec::Json::Number(10.0, Option::None))
+        { let __mbt_su_b_461 : sfbase::Topic = t; sfbase::Topic::{ value: Some(codec::Json::Object(more)), error: __mbt_su_b_461.error, version: __mbt_su_b_461.version } }
       }
       _ => t
     }
   }, topic_key: __mbt_su_b_460.topic_key, topic_keyed: __mbt_su_b_460.topic_keyed, topic_scope: __mbt_su_b_460.topic_scope, topic_alive: __mbt_su_b_460.topic_alive, topic_lease_own: __mbt_su_b_460.topic_lease_own, waits: __mbt_su_b_460.waits, generation: __mbt_su_b_460.generation, call: fn(name, params, done) {
     if name == "chats.window" {
       match settings::field(Some(params), "rows") {
-        Some(mbt_compat::MbtJson::Number(n, _)) => told.push(n.to_int())
+        Some(codec::Json::Number(n, _)) => told.push(n.to_int())
         _ => ()
       }
       windowed.set(true)
@@ -1632,7 +1632,7 @@ fn more_source(told : Array[Int], left : Array[String]) -> sfbase::Source {
     (base.call)(name, params, done)
   }, call_bytes: __mbt_su_b_460.call_bytes, read_bytes: __mbt_su_b_460.read_bytes, read_going: __mbt_su_b_460.read_going, stream: __mbt_su_b_460.stream, cancel: __mbt_su_b_460.cancel, sign_in: __mbt_su_b_460.sign_in, signing_in: __mbt_su_b_460.signing_in, sign_in_step: __mbt_su_b_460.sign_in_step, picture: __mbt_su_b_460.picture, picture_waits: __mbt_su_b_460.picture_waits, fatal: __mbt_su_b_460.fatal, file: __mbt_su_b_460.file, poster: __mbt_su_b_460.poster, draft_picture: __mbt_su_b_460.draft_picture, images: __mbt_su_b_460.images, now: __mbt_su_b_460.now, leave: fn(name, params, reason) {
     if name == "chats" {
-      left.push(mbt_compat::MbtJson::Object(params).stringify())
+      left.push(codec::Json::Object(params).stringify())
     }
     (base.leave)(name, params, reason)
   }, release: __mbt_su_b_460.release, refresh: __mbt_su_b_460.refresh, read_only: __mbt_su_b_460.read_only, reads_ahead: __mbt_su_b_460.reads_ahead, asks_devices: __mbt_su_b_460.asks_devices, asks_outline: __mbt_su_b_460.asks_outline, switches_ahead: __mbt_su_b_460.switches_ahead, asks_station_updates: __mbt_su_b_460.asks_station_updates, asks_station_move: __mbt_su_b_460.asks_station_move, asks_station_workspaces: __mbt_su_b_460.asks_station_workspaces, asks_terminals: __mbt_su_b_460.asks_terminals, asks_agent_rates: __mbt_su_b_460.asks_agent_rates, swr_views: __mbt_su_b_460.swr_views, gates_opens: __mbt_su_b_460.gates_opens } }
@@ -1728,14 +1728,14 @@ test "Home's list: two new chats arriving back-to-back while the first is still 
   new_run()
   let base = sffixture::fixture("home")
   let stage = signals::signal(0)
-  let make_new = fn(first : mbt_compat::MbtJson, id : String, title : String) -> mbt_compat::MbtJson {
+  let make_new = fn(first : codec::Json, id : String, title : String) -> codec::Json {
     match first {
-      mbt_compat::MbtJson::Object(o) => {
+      codec::Json::Object(o) => {
         let m = o.copy()
-        m.set("id", mbt_compat::MbtJson::String(id))
-        m.set("session", mbt_compat::MbtJson::String("s-" + id))
-        m.set("title", mbt_compat::MbtJson::String(title))
-        mbt_compat::MbtJson::Object(m)
+        m.set("id", codec::Json::String(id))
+        m.set("session", codec::Json::String("s-" + id))
+        m.set("title", codec::Json::String(title))
+        codec::Json::Object(m)
       }
       _ => first
     }
@@ -1745,14 +1745,14 @@ test "Home's list: two new chats arriving back-to-back while the first is still 
     let n = stage.get()
     guard name == "chats" && n > 0 else { return snap }
     match snap.value {
-      Some(mbt_compat::MbtJson::Object(v)) =>
+      Some(codec::Json::Object(v)) =>
       match collections::ordered_map_get_mapkey(v, "days") {
-        Some(mbt_compat::MbtJson::Array(days)) if days.length() > 0 =>
+        Some(codec::Json::Array(days)) if days.length() > 0 =>
         match days[0] {
-          mbt_compat::MbtJson::Object(d0) =>
+          codec::Json::Object(d0) =>
           match collections::ordered_map_get_mapkey(d0, "items") {
-            Some(mbt_compat::MbtJson::Array(its)) if its.length() > 0 => {
-              let out : Array[mbt_compat::MbtJson] = []
+            Some(codec::Json::Array(its)) if its.length() > 0 => {
+              let out : Array[codec::Json] = []
               if n >= 2 {
                 out.push(make_new(its[0], "arr-2", "刚到的第二条会话"))
               }
@@ -1760,12 +1760,12 @@ test "Home's list: two new chats arriving back-to-back while the first is still 
               out.extend(its)
 
               let d_copy = d0.copy()
-              d_copy.set("items", mbt_compat::MbtJson::Array(out))
+              d_copy.set("items", codec::Json::Array(out))
               let days_copy = days.copy()
-              days_copy[0] = mbt_compat::MbtJson::Object(d_copy)
+              days_copy[0] = codec::Json::Object(d_copy)
               let v_copy = v.copy()
-              v_copy.set("days", mbt_compat::MbtJson::Array(days_copy))
-              sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v_copy)), error: snap.error, version: snap.version + n }
+              v_copy.set("days", codec::Json::Array(days_copy))
+              sfbase::Topic::{ value: Some(codec::Json::Object(v_copy)), error: snap.error, version: snap.version + n }
             }
             _ => snap
           }
@@ -1831,13 +1831,13 @@ test "D3a: filter key stays stable during skeleton wait for workspaces with stat
     let src : sfbase::Source = { let __mbt_su_b_489 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "workspaces" {
         sfbase::Topic::{
-          value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("email", mbt_compat::MbtJson::String("lin@example.com"))]))), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("stations", mbt_compat::MbtJson::Number(stations.to_double(), Option::None))]))])), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])),
+          value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("lin@example.com"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(stations.to_double(), Option::None))]))])), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))])),
           error: Option::None,
           version: 1,
         }
       } else if name == "chats" {
         if err {
-          sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("offline"))]))), version: 1 }
+          sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("offline"))]))), version: 1 }
         } else {
           sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
         }
@@ -1862,13 +1862,13 @@ test "D3b: others badge overlays workspace pill with zero horizontal shift to pi
     let base = sffixture::fixture("home")
     let src : sfbase::Source = { let __mbt_su_b_495 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "workspaceMarks" {
-        let ws_mark : collections::OrderedMap[String, mbt_compat::MbtJson] = if others_on.get() {
-          ({ let __mbt_pairs_1932_13 : Array[(String, mbt_compat::MbtJson)] = [("others", mbt_compat::MbtJson::String("done")), ("othersLabel", mbt_compat::MbtJson::String("其他工作区有未读"))]; collections::ordered_map_from_array(__mbt_pairs_1932_13) })
+        let ws_mark : collections::OrderedMap[String, codec::Json] = if others_on.get() {
+          ({ let __mbt_pairs_1932_13 : Array[(String, codec::Json)] = [("others", codec::Json::String("done")), ("othersLabel", codec::Json::String("其他工作区有未读"))]; collections::ordered_map_from_array(__mbt_pairs_1932_13) })
         } else {
           collections::ordered_map_new()
         }
         sfbase::Topic::{
-          value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Object(ws_mark))])))]))),
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Object(ws_mark))])))]))),
           error: Option::None,
           version: if others_on.get() { 2 } else { 1 },
         }
@@ -1994,7 +1994,7 @@ fn assert_button_unclipped_in_glass_pill(t : ui::Tester, tx : Double, ty : Doubl
 ///|
 test "small screen home: drops optional board key at 320pt while keeping required keys unclipped and tappable" {
   let long_name = "一个很长的 workspace 名称，需要给顶栏按钮留出足够空间"
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let make_src = fn() -> sfbase::Source {
     let base = downloads_src("board-list", [listed("dist.zip", "going", 1.0, 50.0, "正在下载")], calls)
     {
@@ -2004,7 +2004,7 @@ test "small screen home: drops optional board key at 320pt while keeping require
         match (name, got.value) {
           ("workspaces", Some(v)) =>
           sfbase::Topic::{
-            value: Some(match mbt_compat::mbt_json_parse(utf16::replace_first(v.stringify(), old="星火工作室", new=long_name)) {
+            value: Some(match codec::parse_json(utf16::replace_first(v.stringify(), old="星火工作室", new=long_name)) {
               Ok(ok) => ok
               Err(_) => v
             }),
@@ -2015,9 +2015,9 @@ test "small screen home: drops optional board key at 320pt while keeping require
           sfbase::Topic::{ value: Some(sffixture::fix_with_syncing(v)), error: got.error, version: got.version }
           ("prefs", Some(.Object(m))) => {
             let m = m.copy()
-            m.set("experimental", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("board", mbt_compat::MbtJson::True)])))
-            m.set("features", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("board", mbt_compat::MbtJson::True)])))
-            sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: got.error, version: got.version }
+            m.set("experimental", codec::Json::Object(collections::ordered_map_from_array([("board", codec::Json::True)])))
+            m.set("features", codec::Json::Object(collections::ordered_map_from_array([("board", codec::Json::True)])))
+            sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: got.error, version: got.version }
           }
           _ => got
         }

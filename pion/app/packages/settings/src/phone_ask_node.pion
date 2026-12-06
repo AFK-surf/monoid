@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "text"
@@ -54,7 +54,7 @@ fn phone_decide(core : Core, station : String, card : () -> PhoneCard, scope_ : 
   } else if yes {
     adb_switch_on()
   }
-  let params : Array[(String, mbt_compat::MbtJson)] = [("station", str(station)), ("request", str(request))]
+  let params : Array[(String, codec::Json)] = [("station", str(station)), ("request", str(request))]
   if yes {
     params.push(("scope", str(signals::untracked(scope_))))
   }

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -48,38 +48,38 @@ struct RsCore {
 
 ///|
 /// The long chat's value as `k` changes it.
-fn rs_value(k : RsCore, v : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+fn rs_value(k : RsCore, v : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
   let out = v.copy()
   if k.working.v {
-    out.set("agents", mbt_compat::MbtJson::Array(collections::arr_map(settings::items(Some(mbt_compat::MbtJson::Object(v)), "agents"), fn(a) {
-      guard a is mbt_compat::MbtJson::Object(m) else { return a }
+    out.set("agents", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(v)), "agents"), fn(a) {
+      guard a is codec::Json::Object(m) else { return a }
       let m = m.copy()
-      m.set("status", mbt_compat::MbtJson::String("running"))
-      m.set("since", mbt_compat::MbtJson::Number(1.0e9, Option::None))
-      mbt_compat::MbtJson::Object(m)
+      m.set("status", codec::Json::String("running"))
+      m.set("since", codec::Json::Number(1.0e9, Option::None))
+      codec::Json::Object(m)
     })))
   }
   if k.grown.length() > 0 || k.carded.length() > 0 {
-    out.set("messages", mbt_compat::MbtJson::Array(collections::arr_map(settings::items(Some(mbt_compat::MbtJson::Object(v)), "messages"), fn(j) {
-      guard j is mbt_compat::MbtJson::Object(was) else { return j }
+    out.set("messages", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(v)), "messages"), fn(j) {
+      guard j is codec::Json::Object(was) else { return j }
       let seq = settings::number(Some(j), "seq").to_int()
       let m = was.copy()
       if k.grown.contains(seq) {
         let words = long_words(seq) + rs_more
-        m.set("text", mbt_compat::MbtJson::String(words))
-        m.set("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(words))]))]))
-        m.set("md", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(utf16::len(words).to_double(), Option::None)])])])]))
+        m.set("text", codec::Json::String(words))
+        m.set("words", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words))]))]))
+        m.set("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(utf16::len(words).to_double(), Option::None)])])])]))
       }
       match collections::ordered_map_get_mapkey(k.carded, seq) {
         Some(answered) => {
-          m.set("ending", mbt_compat::MbtJson::String("need_decision"))
-          m.set("card", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("assigneeText", mbt_compat::MbtJson::String("等 林 决定")), ("options", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("先不换")), ("detail", mbt_compat::MbtJson::String("这次只改列表，截图下次再说"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("一起换")), ("detail", mbt_compat::MbtJson::String("把首页和聊天页的截图都更新")), ("recommended", mbt_compat::MbtJson::True)]))]))])))
-          m.set("decision", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", (if answered { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])))
-          m.set("asked", (if (!answered) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+          m.set("ending", codec::Json::String("need_decision"))
+          m.set("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assigneeText", codec::Json::String("等 林 决定")), ("options", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("先不换")), ("detail", codec::Json::String("这次只改列表，截图下次再说"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("一起换")), ("detail", codec::Json::String("把首页和聊天页的截图都更新")), ("recommended", codec::Json::True)]))]))])))
+          m.set("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", (if answered { codec::Json::True } else { codec::Json::False }))])))
+          m.set("asked", (if (!answered) { codec::Json::True } else { codec::Json::False }))
         }
         Option::None => ()
       }
-      mbt_compat::MbtJson::Object(m)
+      codec::Json::Object(m)
     })))
   }
   out
@@ -91,9 +91,9 @@ fn rs_source(k : RsCore) -> sfbase::Source {
   let base = long_source(k.l)
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
-    guard name == "chat" && got.value is Some(mbt_compat::MbtJson::Object(v)) else { return got }
+    guard name == "chat" && got.value is Some(codec::Json::Object(v)) else { return got }
     let n = k.told.get()
-    { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(rs_value(k, v))), error: __mbt_su_b_2.error, version: got.version + n * 1000000 } }
+    { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(rs_value(k, v))), error: __mbt_su_b_2.error, version: got.version + n * 1000000 } }
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     let go = fn() { (base.call)(name, params, done) }
     if name == "chat.older" {

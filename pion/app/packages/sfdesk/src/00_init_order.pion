@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -1440,7 +1440,7 @@ let rail_edge_past : Double = 0.5
 pub let rail_lifted : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
 
 // origin: service_tab.mbt:110:1:39:73
-let jobs_handed : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+let jobs_handed : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
 
 // origin: service_tab.mbt:383:1:27:27
 let sv_wait : ui::Style = ui::css("w=Full h=Full align=ACenter justify=JCenter")

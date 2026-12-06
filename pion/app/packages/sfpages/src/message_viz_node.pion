@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -72,13 +72,13 @@ fn message_viz_node(parent : view::View, src : sfbase::Source, tips : sf::TipLay
 
 ///|
 /// The page come (`html`, what its widget kept: `state`) of message_viz_node's, and the ways under it.
-fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, station : String, session : String, key : String, ts : String, a : sfbase::Attachment, html : String, state : Option[mbt_compat::MbtJson]) -> Unit {
+fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, station : String, session : String, key : String, ts : String, a : sfbase::Attachment, html : String, state : Option[codec::Json]) -> Unit {
   parent.box(fn(b) {
     sf::style_node(b, fn() { sfbase::viz_file_box }, loc="src/sfpages/message_viz_node.mbt:89:5-89:53@stillfail")
     let place = "chat/" + station + ":" + session + "/" + ts + "/" + a.path
     match sfbase::viz_mbui_parse(a.name, html) {
       Some(widget) =>
-      sfbase::viz_mbui_node(b, place, widget, fn() { sfbase::viz_state_of(station, key, a.path).unwrap_or(state.unwrap_or(mbt_compat::MbtJson::Null)) }, sfbase::VizHears::{
+      sfbase::viz_mbui_node(b, place, widget, fn() { sfbase::viz_state_of(station, key, a.path).unwrap_or(state.unwrap_or(codec::Json::Null)) }, sfbase::VizHears::{
         keep: Some(fn(s) { sfbase::viz_keep(src, station, key, a.path, s) }),
         failed: Option::None,
         follow_up: Some(sfbase::viz_follow_up(station, session)),
@@ -116,7 +116,7 @@ fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer
 /// of its width; its view ui's native, kept past its node (its chat keeps its pages as it is left), one of its own for
 /// each copy drawn at once (viz_frame_of); its place, breathing, over it till it has drawn itself, then brought in
 /// (viz_reveal_node). Its frame.
-fn viz_page_node(parent : view::View, place : String, html : String, state : Option[mbt_compat::MbtJson], hears : sfbase::VizHears) -> sfbase::VizFrame {
+fn viz_page_node(parent : view::View, place : String, html : String, state : Option[codec::Json], hears : sfbase::VizHears) -> sfbase::VizFrame {
   let mut made : Option[sfbase::VizFrame] = Option::None
   parent.box(fn(b) {
     // (its node's own: a view to each node drawing it, the same one again for the node that comes after it)

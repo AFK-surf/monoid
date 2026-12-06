@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "sf"
 import "sffixture"
 import "ui"
@@ -50,13 +50,13 @@ fn duo_side_acted(r : view::Role) -> Bool {
 /// Whether the system's column stands as the app's bars were handed last (Tester::nav_said): all but where something
 /// up over the whole window put the tabs away and hands no action at all (a film's 全屏).
 fn duo_side_column_up(said : String) -> Bool {
-  let j = match mbt_compat::mbt_json_parse(said) { Ok(__mbt_ok_76) => __mbt_ok_76, Err(_) => return true }
-  guard j is mbt_compat::MbtJson::Object(o) else { return true }
-  guard collections::ordered_map_get_mapkey(o, "bare") is Some(mbt_compat::MbtJson::True) else { return true }
+  let j = match codec::parse_json(said) { Ok(__mbt_ok_76) => __mbt_ok_76, Err(_) => return true }
+  guard j is codec::Json::Object(o) else { return true }
+  guard collections::ordered_map_get_mapkey(o, "bare") is Some(codec::Json::True) else { return true }
   match collections::ordered_map_get_mapkey(o, "groups") {
-    Some(mbt_compat::MbtJson::Array(gs)) => {
+    Some(codec::Json::Array(gs)) => {
       for g in gs {
-        if g is mbt_compat::MbtJson::Object(go) && collections::ordered_map_get_mapkey(go, "items") is Some(mbt_compat::MbtJson::Array(items)) && items.length() > 0 {
+        if g is codec::Json::Object(go) && collections::ordered_map_get_mapkey(go, "items") is Some(codec::Json::Array(items)) && items.length() > 0 {
           return true
         }
       }

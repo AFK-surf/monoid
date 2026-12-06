@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -278,32 +278,32 @@ test "profiles side widths: unrelated profile fields (usedCount / checkText) do 
   new_run()
   let bump : signals::Signal[Int] = signals::signal(0)
   let base = sffixture::fixture("settings")
-  let patch_non_quota = fn(v : mbt_compat::MbtJson, n : Int) -> mbt_compat::MbtJson {
+  let patch_non_quota = fn(v : codec::Json, n : Int) -> codec::Json {
     if n == 0 {
       return v
     }
     match v {
-      mbt_compat::MbtJson::Object(o) => {
+      codec::Json::Object(o) => {
         let copy = o.copy()
-        if collections::ordered_map_get_mapkey(copy, "items") is Some(mbt_compat::MbtJson::Array(arr)) {
+        if collections::ordered_map_get_mapkey(copy, "items") is Some(codec::Json::Array(arr)) {
           let next = collections::arr_map(arr, fn(e) {
             match e {
-              mbt_compat::MbtJson::Object(eo) => {
+              codec::Json::Object(eo) => {
                 let ec = eo.copy()
-                if collections::ordered_map_get_mapkey(ec, "profile") is Some(mbt_compat::MbtJson::Object(po)) && collections::ordered_map_get_mapkey(po, "id") == Some(mbt_compat::MbtJson::String("cc")) {
+                if collections::ordered_map_get_mapkey(ec, "profile") is Some(codec::Json::Object(po)) && collections::ordered_map_get_mapkey(po, "id") == Some(codec::Json::String("cc")) {
                   let pc = po.copy()
-                  pc.set("usedCount", mbt_compat::MbtJson::Number((n + 10).to_double(), Option::None))
-                  pc.set("checkText", mbt_compat::MbtJson::String("已检查 " + n.to_string()))
-                  ec.set("profile", mbt_compat::MbtJson::Object(pc))
+                  pc.set("usedCount", codec::Json::Number((n + 10).to_double(), Option::None))
+                  pc.set("checkText", codec::Json::String("已检查 " + n.to_string()))
+                  ec.set("profile", codec::Json::Object(pc))
                 }
-                mbt_compat::MbtJson::Object(ec)
+                codec::Json::Object(ec)
               }
               _ => e
             }
           })
-          copy.set("items", mbt_compat::MbtJson::Array(next))
+          copy.set("items", codec::Json::Array(next))
         }
-        mbt_compat::MbtJson::Object(copy)
+        codec::Json::Object(copy)
       }
       _ => v
     }

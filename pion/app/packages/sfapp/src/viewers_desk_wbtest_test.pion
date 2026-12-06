@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -345,7 +345,7 @@ fn desk_viewer_three() -> ui::Tester {
   let tiny = sffixture::fixture_png(16, 16)
   let src : sfbase::Source = { let __mbt_su_b_121 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_121.topic_read, topic_key: __mbt_su_b_121.topic_key, topic_keyed: __mbt_su_b_121.topic_keyed, topic_scope: __mbt_su_b_121.topic_scope, topic_alive: __mbt_su_b_121.topic_alive, topic_lease_own: __mbt_su_b_121.topic_lease_own, waits: __mbt_su_b_121.waits, generation: __mbt_su_b_121.generation, call: __mbt_su_b_121.call, call_bytes: __mbt_su_b_121.call_bytes, read_bytes: __mbt_su_b_121.read_bytes, read_going: fn(name, params, on_value, done) {
     if name == "station.file" {
-      done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("contentType", mbt_compat::MbtJson::String("image/png"))])), tiny)))
+      done(Ok((codec::Json::Object(collections::ordered_map_from_array([("contentType", codec::Json::String("image/png"))])), tiny)))
     } else {
       (base.read_going)(name, params, on_value, done)
     }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfapp"
 import "sfbase"
 import "sffixture"
@@ -13,15 +13,15 @@ import "ui"
 
 ///|
 /// Pages `from` to 4 of an agent's history (its words, 30 to a page), more before them while `from` is past the first.
-fn older_history(from : Int) -> mbt_compat::MbtJson {
-  let items : Array[mbt_compat::MbtJson] = []
+fn older_history(from : Int) -> codec::Json {
+  let items : Array[codec::Json] = []
   for p in from..<5 {
     for j in 0..<30 {
       let words = "第 \{p} 页第 \{j} 条"
-      items.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("p\{p}-\{j}")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number((p * 30 + j).to_double(), Option::None), mbt_compat::MbtJson::Number((p * 30 + j).to_double(), Option::None)])), ("body", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("text")), ("content", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(words)), ("line", mbt_compat::MbtJson::String(words)), ("subagent", mbt_compat::MbtJson::False)])))])))])))
+      items.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("p\{p}-\{j}")), ("entries", codec::Json::Array([codec::Json::Number((p * 30 + j).to_double(), Option::None), codec::Json::Number((p * 30 + j).to_double(), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("content", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words)), ("line", codec::Json::String(words)), ("subagent", codec::Json::False)])))])))])))
     }
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(items)), ("live", mbt_compat::MbtJson::Array([])), ("usage", mbt_compat::MbtJson::Array([])), ("edge", mbt_compat::MbtJson::String("从 10/19 08:12 开始")), ("empty", mbt_compat::MbtJson::False), ("loaded", mbt_compat::MbtJson::True), ("more", (if (from > 0) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+  codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("usage", codec::Json::Array([])), ("edge", codec::Json::String("从 10/19 08:12 开始")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", (if (from > 0) { codec::Json::True } else { codec::Json::False }))]))
 }
 
 ///|
@@ -39,7 +39,7 @@ test "an agent's history read up toward its top asks for the page before once, w
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     if name == "history.older" {
       asked.push(from.get())
-      done(Ok(mbt_compat::MbtJson::Null))
+      done(Ok(codec::Json::Null))
     } else {
       (base.call)(name, params, done)
     }
@@ -120,7 +120,7 @@ test "an agent's history opened at an entry before what is loaded asks for its p
     if name == "history.older" {
       asked.push(from.get())
       from.set(from.get() - 1)
-      done(Ok(mbt_compat::MbtJson::Null))
+      done(Ok(codec::Json::Null))
     } else {
       (base.call)(name, params, done)
     }
@@ -145,13 +145,13 @@ test "an agent's history asks for the page before again only once the core no lo
   let src : sfbase::Source = { let __mbt_su_b_24 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "history" {
       let h = match older_history(4) {
-        mbt_compat::MbtJson::Object(m) => {
+        codec::Json::Object(m) => {
           let m = m.copy()
           if older.get() != "" {
-            m.set("older", mbt_compat::MbtJson::String(older.get()))
-            m.set("edge", mbt_compat::MbtJson::String("读取更早的执行历史失败：busy，稍后重试"))
+            m.set("older", codec::Json::String(older.get()))
+            m.set("edge", codec::Json::String("读取更早的执行历史失败：busy，稍后重试"))
           }
-          mbt_compat::MbtJson::Object(m)
+          codec::Json::Object(m)
         }
         j => j
       }
@@ -163,7 +163,7 @@ test "an agent's history asks for the page before again only once the core no lo
     if name == "history.older" {
       asked.v = asked.v + 1
       older.set("failed")
-      done(Err(mbt_compat::MbtJson::String("busy")))
+      done(Err(codec::Json::String("busy")))
     } else {
       (base.call)(name, params, done)
     }
@@ -205,7 +205,7 @@ test "an agent's history whose first read failed says why over its bones" {
   let src : sfbase::Source = { let __mbt_su_b_32 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "history" {
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([])), ("live", mbt_compat::MbtJson::Array([])), ("usage", mbt_compat::MbtJson::Array([])), ("edge", mbt_compat::MbtJson::String("正在读取执行历史")), ("empty", mbt_compat::MbtJson::True), ("loaded", mbt_compat::MbtJson::False), ("failed", mbt_compat::MbtJson::String("station 正忙"))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([])), ("live", codec::Json::Array([])), ("usage", codec::Json::Array([])), ("edge", codec::Json::String("正在读取执行历史")), ("empty", codec::Json::True), ("loaded", codec::Json::False), ("failed", codec::Json::String("station 正忙"))]))),
         error: Option::None,
         version: 1,
       }

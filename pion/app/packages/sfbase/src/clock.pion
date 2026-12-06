@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "settings"
 
 // Clocks shown running, and a chat's agent read from its view: what both frames show of them.
@@ -28,7 +28,7 @@ pub fn elapsed(ms : Double) -> String {
 
 ///|
 /// The agent of a chat by its session, as the chat's view has it.
-pub fn agent_json(chat : Option[mbt_compat::MbtJson], key : String) -> Option[mbt_compat::MbtJson] {
+pub fn agent_json(chat : Option[codec::Json], key : String) -> Option[codec::Json] {
   for a in settings::items(chat, "agents") {
     if settings::text(settings::field(Some(a), "session"), "key") == key {
       return Some(a)

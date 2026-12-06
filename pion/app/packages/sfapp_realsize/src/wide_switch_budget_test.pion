@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -193,14 +193,14 @@ fn wide_pick_station(t : ui::Tester, src : sfbase::Source, ws : String, address 
 /// Collect real-size profiles `(station, id)` pairs from the workspace's `profiles` topic.
 fn wide_real_profiles(src : sfbase::Source, ws : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  let v = signals::untracked(fn() { src.topic("profiles", ({ let __mbt_pairs_212_59 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_212_59) })).get().value })
+  let v = signals::untracked(fn() { src.topic("profiles", ({ let __mbt_pairs_212_59 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_212_59) })).get().value })
   match v {
-    Some(mbt_compat::MbtJson::Object(m)) =>
+    Some(codec::Json::Object(m)) =>
     match collections::ordered_map_get_mapkey(m, "items") {
-      Some(mbt_compat::MbtJson::Array(items)) =>
+      Some(codec::Json::Array(items)) =>
       { for item in items {
         match item {
-          mbt_compat::MbtJson::Object(e) =>
+          codec::Json::Object(e) =>
           match (collections::ordered_map_get_mapkey(e, "station"), collections::ordered_map_get_mapkey(e, "profile")) {
             (Some(String(st)), Some(.Object(pm))) =>
             match collections::ordered_map_get_mapkey(pm, "id") {
@@ -225,12 +225,12 @@ fn wide_real_stations(src : sfbase::Source, ws : String) -> Array[String] {
   let out : Array[String] = []
   let v = signals::untracked(fn() { sfbase::station_rows(src, ws).value })
   match v {
-    Some(mbt_compat::MbtJson::Array(items)) =>
+    Some(codec::Json::Array(items)) =>
     { for item in items {
       match item {
-        mbt_compat::MbtJson::Object(e) =>
+        codec::Json::Object(e) =>
         match collections::ordered_map_get_mapkey(e, "station") {
-          Some(mbt_compat::MbtJson::String(st)) => out.push(st)
+          Some(codec::Json::String(st)) => out.push(st)
           _ => ()
         }
         _ => ()
@@ -682,14 +682,14 @@ test "wide switch budget (dim 5b): side panel passive tabs hot-return with 0 bod
             let (open, shown) = tabs_sig.get()
             let ver = tabs_ver.get()
             match st.value {
-              Some(mbt_compat::MbtJson::Object(m)) => {
-                let copy : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+              Some(codec::Json::Object(m)) => {
+                let copy : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
                 { let __mbt_mit_669 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_669.next)() { Some((k, v)) => {
                   copy.set(k, v)
                 }, None => break } } }
-                let tabs_obj : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("open", mbt_compat::MbtJson::Array(collections::arr_map(open, mbt_compat::MbtJson::string))), ("shown", if shown == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(shown) }), ("canReopen", mbt_compat::MbtJson::False)])
-                copy.set("tabs", mbt_compat::MbtJson::Object(tabs_obj))
-                { let __mbt_su_b_234 : sfbase::Topic = st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_234.error, version: st.version + ver } }
+                let tabs_obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("open", codec::Json::Array(collections::arr_map(open, codec::Json::string))), ("shown", if shown == "" { codec::Json::Null } else { codec::Json::String(shown) }), ("canReopen", codec::Json::False)])
+                copy.set("tabs", codec::Json::Object(tabs_obj))
+                { let __mbt_su_b_234 : sfbase::Topic = st; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_234.error, version: st.version + ver } }
               }
               _ => st
             }
@@ -700,9 +700,9 @@ test "wide switch budget (dim 5b): side panel passive tabs hot-return with 0 bod
           if name.starts_with("chat.tabs.") {
             let act = utf16::exact_view(name, start=utf16::len("chat.tabs."))
             let tab = match params {
-              mbt_compat::MbtJson::Object(m) =>
+              codec::Json::Object(m) =>
               match collections::ordered_map_get_mapkey(m, "tab") {
-                Some(mbt_compat::MbtJson::String(t)) => t
+                Some(codec::Json::String(t)) => t
                 _ => ""
               }
               _ => ""
@@ -726,7 +726,7 @@ test "wide switch budget (dim 5b): side panel passive tabs hot-return with 0 bod
             }
             tabs_sig.set(next)
             tabs_ver.set(tabs_ver.untracked() + 1)
-            on_done(Ok(mbt_compat::MbtJson::Null))
+            on_done(Ok(codec::Json::Null))
           } else {
             (base.call)(name, params, on_done)
           }

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -199,7 +199,7 @@ fn phase_over(p : String) -> Bool {
 
 ///|
 /// The view's state as the core last told it, read where it is followed (what reads it told as another is taken).
-fn ScreenSess::state_now(self : ScreenSess) -> Option[mbt_compat::MbtJson] {
+fn ScreenSess::state_now(self : ScreenSess) -> Option[codec::Json] {
   self.said.get() |> ignore
   self.state
 }
@@ -1506,7 +1506,7 @@ fn screen_window_given(p : sfbase::Page, wid : Int, owner : String) -> Unit {
 
 ///|
 /// What is done with the answer of a call to the screen: its failure said as 无法<what>：<why>.
-fn screen_act(what : String) -> (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit {
+fn screen_act(what : String) -> (Result[codec::Json, codec::Json]) -> Unit {
   fn(r) {
     match r {
       Ok(_) => ()
@@ -1614,7 +1614,7 @@ fn screen_pasted(s : ScreenSess, u : ScreenUi, got : ui::Clipboard) -> Unit {
   let image = !(got.picture is .NoPicture)
   let words = got.text
   let what = sf::t("android-misc.screen.pasteWhat")
-  let done = fn(r : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) {
+  let done = fn(r : Result[codec::Json, codec::Json]) {
     finish()
     (screen_act(what))(r)
   }
@@ -1658,7 +1658,7 @@ fn paste_key_sent(s : ScreenSess, key : String, mods : Int) -> Unit {
 /// `words` typed on the screen as the keyboard types them (screen_keys_in's Text), with the modifiers held on the keys
 /// row.
 fn type_into(s : ScreenSess, u : ScreenUi, words : String) -> Unit {
-  let sent : Array[mbt_compat::MbtJson] = []
+  let sent : Array[codec::Json] = []
   type_words(fn(j) { sent.push(j) }, u.held, words)
   for j in sent {
     s.input(s.src, j)
@@ -1739,7 +1739,7 @@ fn control_chosen(s : ScreenSess, u : ScreenUi, on : Bool) -> Unit {
 fn screen_keys_in(pg : ScreenPage, k : ui::KeyIn) -> Unit {
   let s = pg.s
   let u = pg.u
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   match k {
     ui::KeyIn::Text(words) => type_into(s, u, words)
     // the pointer held for an app there let go of by the person's own keys (⌃Esc, ⌃⌥⇧Q), whatever the app does

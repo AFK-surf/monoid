@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfbase"
@@ -453,11 +453,11 @@ test "大屏: a picture sent with a file and words, past the station delivering 
       // the one sent from here never did)
       let mut told = false
       for o in sffixture::fix_chat("s-c1").outbox {
-        guard o is mbt_compat::MbtJson::Object(om) && collections::ordered_map_get_mapkey(om, "attachments") is Some(mbt_compat::MbtJson::Array(files)) else { continue }
+        guard o is codec::Json::Object(om) && collections::ordered_map_get_mapkey(om, "attachments") is Some(codec::Json::Array(files)) else { continue }
         for a in files {
-          if a is mbt_compat::MbtJson::Object(m) && collections::ordered_map_get_mapkey(m, "name") == Some(mbt_compat::MbtJson::String("看图.png")) {
-            m.set("width", mbt_compat::MbtJson::Number(1500.0, Option::None))
-            m.set("height", mbt_compat::MbtJson::Number(1000.0, Option::None))
+          if a is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "name") == Some(codec::Json::String("看图.png")) {
+            m.set("width", codec::Json::Number(1500.0, Option::None))
+            m.set("height", codec::Json::Number(1000.0, Option::None))
             told = true
           }
         }

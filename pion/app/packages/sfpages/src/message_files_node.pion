@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -119,7 +119,7 @@ fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
             let key = k.get()
             match by_key.get(key) {
               Option::Some(x) => x
-              Option::None => sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("path", mbt_compat::MbtJson::String(key))])))
+              Option::None => sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("")), ("path", codec::Json::String(key))])))
             }
           }, loc="src/sfpages/message_files_node.mbt:127:23-135:12@stillfail")
           let a = fn() { sfbase::sent_attachment_with_size((place.station)(), found.get()) }

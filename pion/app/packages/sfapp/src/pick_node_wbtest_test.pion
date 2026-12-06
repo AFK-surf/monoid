@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfbase"
@@ -303,11 +303,11 @@ test "pick, long, 大屏 keyboard and mouse: words typed in its search, the lang
       return got
     }
     let o = match got.value {
-      Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+      Some(codec::Json::Object(m)) => m.copy()
       _ => collections::ordered_map_new()
     }
-    o.set("lang", mbt_compat::MbtJson::String(lang.get()))
-    { let __mbt_su_b_35 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_35.error, version: __mbt_su_b_35.version } }
+    o.set("lang", codec::Json::String(lang.get()))
+    { let __mbt_su_b_35 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_35.error, version: __mbt_su_b_35.version } }
   }, topic_key: __mbt_su_b_34.topic_key, topic_keyed: __mbt_su_b_34.topic_keyed, topic_scope: __mbt_su_b_34.topic_scope, topic_alive: __mbt_su_b_34.topic_alive, topic_lease_own: __mbt_su_b_34.topic_lease_own, waits: __mbt_su_b_34.waits, generation: __mbt_su_b_34.generation, call: __mbt_su_b_34.call, call_bytes: __mbt_su_b_34.call_bytes, read_bytes: __mbt_su_b_34.read_bytes, read_going: __mbt_su_b_34.read_going, stream: __mbt_su_b_34.stream, cancel: __mbt_su_b_34.cancel, sign_in: __mbt_su_b_34.sign_in, signing_in: __mbt_su_b_34.signing_in, sign_in_step: __mbt_su_b_34.sign_in_step, picture: __mbt_su_b_34.picture, picture_waits: __mbt_su_b_34.picture_waits, fatal: __mbt_su_b_34.fatal, file: __mbt_su_b_34.file, poster: __mbt_su_b_34.poster, draft_picture: __mbt_su_b_34.draft_picture, images: __mbt_su_b_34.images, now: __mbt_su_b_34.now, leave: __mbt_su_b_34.leave, release: __mbt_su_b_34.release, refresh: __mbt_su_b_34.refresh, read_only: __mbt_su_b_34.read_only, reads_ahead: __mbt_su_b_34.reads_ahead, asks_devices: __mbt_su_b_34.asks_devices, asks_outline: __mbt_su_b_34.asks_outline, switches_ahead: __mbt_su_b_34.switches_ahead, asks_station_updates: __mbt_su_b_34.asks_station_updates, asks_station_move: __mbt_su_b_34.asks_station_move, asks_station_workspaces: __mbt_su_b_34.asks_station_workspaces, asks_terminals: __mbt_su_b_34.asks_terminals, asks_agent_rates: __mbt_su_b_34.asks_agent_rates, swr_views: __mbt_su_b_34.swr_views, gates_opens: __mbt_su_b_34.gates_opens } }
   wide_src.v = Some(src)
   sfbase::open_chat(chat_a)

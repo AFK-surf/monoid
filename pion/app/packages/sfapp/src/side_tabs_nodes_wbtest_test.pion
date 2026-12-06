@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -281,13 +281,13 @@ fn with_local_side_tabs(base : sfbase::Source, initial : (Array[String], String)
       let (open, shown) = tabs_sig.get()
       let ver = tabs_ver.get()
       match st.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
-          let copy : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+        Some(codec::Json::Object(m)) => {
+          let copy : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
           { let __mbt_mit_272 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_272.next)() { Some((k, v)) => {
             copy.set(k, v)
           }, None => break } } }
-          copy.set("tabs", mbt_compat::MbtJson::Object(({ let __mbt_pairs_281_41 : Array[(String, mbt_compat::MbtJson)] = [("open", mbt_compat::MbtJson::Array(collections::arr_map(open, mbt_compat::MbtJson::string))), ("shown", if shown == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(shown) }), ("canReopen", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_281_41) })))
-          { let __mbt_su_b_122 : sfbase::Topic = st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_122.error, version: st.version + ver } }
+          copy.set("tabs", codec::Json::Object(({ let __mbt_pairs_281_41 : Array[(String, codec::Json)] = [("open", codec::Json::Array(collections::arr_map(open, codec::Json::string))), ("shown", if shown == "" { codec::Json::Null } else { codec::Json::String(shown) }), ("canReopen", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_281_41) })))
+          { let __mbt_su_b_122 : sfbase::Topic = st; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_122.error, version: st.version + ver } }
         }
         _ => st
       }
@@ -298,9 +298,9 @@ fn with_local_side_tabs(base : sfbase::Source, initial : (Array[String], String)
     if name.starts_with("chat.tabs.") {
       let act = utf16::exact_view(name, start=utf16::len("chat.tabs."))
       let tab = match params {
-        mbt_compat::MbtJson::Object(m) =>
+        codec::Json::Object(m) =>
         match collections::ordered_map_get_mapkey(m, "tab") {
-          Some(mbt_compat::MbtJson::String(t)) => t
+          Some(codec::Json::String(t)) => t
           _ => ""
         }
         _ => ""
@@ -324,7 +324,7 @@ fn with_local_side_tabs(base : sfbase::Source, initial : (Array[String], String)
       }
       tabs_sig.set(next)
       tabs_ver.set(tabs_ver.untracked() + 1)
-      on_done(Ok(mbt_compat::MbtJson::Null))
+      on_done(Ok(codec::Json::Null))
     } else {
       (base.call)(name, params, on_done)
     }
@@ -595,7 +595,7 @@ test "大屏: the right panel's + menu groups chat/history items, marks open tab
   side_tap_rightmost(t, "Claude · Opus 5.5")
   t.run_for(ui::move_most_ms)
   let after_switch = ({ let __mbt_sl_279 = calls; collections::array_slice_clamp(__mbt_sl_279, before_calls, __mbt_sl_279.length()) })
-  { let __mbt_aa_280 = collections::arr_iter(after_switch).any(fn(c) { c.name == "chat.tabs.front" && settings::text(Some(c.params), "tab") == "s-c1" }); let __mbt_aa_281 : String = "already-open tab switches via chat.tabs.front: \{repr_array(collections::arr_map(collections::arr_map(after_switch, fn(c) { (c.name, c.params) }), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), mbt_compat::mbt_json_debug(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_280) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:639: " + __mbt_aa_281) } }
+  { let __mbt_aa_280 = collections::arr_iter(after_switch).any(fn(c) { c.name == "chat.tabs.front" && settings::text(Some(c.params), "tab") == "s-c1" }); let __mbt_aa_281 : String = "already-open tab switches via chat.tabs.front: \{repr_array(collections::arr_map(collections::arr_map(after_switch, fn(c) { (c.name, c.params) }), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), __mbt_dbg_x_0.1.stringify()]) }))}"; if !(__mbt_aa_280) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:639: " + __mbt_aa_281) } }
   { let __mbt_aa_282 = collections::arr_iter(after_switch).any(fn(c) { c.name == "chat.tabs.open" && settings::text(Some(c.params), "tab") == "s-c1" }); let __mbt_aa_283 : String = "already-open tab must not emit chat.tabs.open"; if __mbt_aa_282 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:643: " + __mbt_aa_283) } }
   // End-to-end tab open & reopen via + menu on the live fixture (avoids kept-answers misses and verifies tab state).
   new_run()

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -15,13 +15,13 @@ import "view"
 ///|
 /// Whether workspace `ws` currently has workspace-wide `agyFileInput` enabled.
 fn agy_file_input_on(core : settings::Core, ws : String) -> Bool {
-  settings::flag((core.topic)("workspaceWays", ({ let __mbt_pairs_10_38 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_10_38) })).get().value, "agyFileInput")
+  settings::flag((core.topic)("workspaceWays", ({ let __mbt_pairs_10_38 : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_10_38) })).get().value, "agyFileInput")
 }
 
 ///|
 /// Whether the signed-in user can edit workspace settings for workspace `ws` (`owner` or `admin`).
 fn agy_file_input_can_manage(core : settings::Core, ws : String) -> Bool {
-  let role = settings::text((core.topic)("workspace", ({ let __mbt_pairs_16_45 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_16_45) })).get().value, "role")
+  let role = settings::text((core.topic)("workspace", ({ let __mbt_pairs_16_45 : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_16_45) })).get().value, "role")
   role == "owner" || role == "admin"
 }
 
@@ -98,7 +98,7 @@ fn agy_file_input_panel(core : settings::Core, from : sf::Anchor) -> Unit {
         sf::switch_node(e, all_on, fn(next) {
           for w in signals::untracked(manageable) {
             if signals::untracked(fn() { agy_file_input_on(core, w.id) }) != next {
-              settings::act(core, sf::t("web-pages.agyFileInput.what"), "workspaceSettings.set", settings::obj([("workspace", settings::str(w.id)), ("agyFileInput", (if next { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+              settings::act(core, sf::t("web-pages.agyFileInput.what"), "workspaceSettings.set", settings::obj([("workspace", settings::str(w.id)), ("agyFileInput", (if next { codec::Json::True } else { codec::Json::False }))]))
             }
           }
         }, fn() { sf::t("web-pages.agyFileInput.all") }, disabled=fn() { manageable().is_empty() }, loc="src/sfpages/experimental.mbt:128:13-145:14@stillfail")
@@ -118,7 +118,7 @@ fn agy_file_input_panel(core : settings::Core, from : sf::Anchor) -> Unit {
         let is_last = signals::untracked(fn() { item.get().0 })
         ws_way_row_node(row, title, note, last=is_last, fn(e) {
           sf::switch_node(e, on, fn(next) {
-            settings::act(core, sf::t("web-pages.agyFileInput.what"), "workspaceSettings.set", settings::obj([("workspace", settings::str(ws_id)), ("agyFileInput", (if next { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+            settings::act(core, sf::t("web-pages.agyFileInput.what"), "workspaceSettings.set", settings::obj([("workspace", settings::str(ws_id)), ("agyFileInput", (if next { codec::Json::True } else { codec::Json::False }))]))
           }, title, disabled=fn() { !can_manage() }, loc="src/sfpages/experimental.mbt:162:13-175:14@stillfail")
         })
       }, loc="src/sfpages/experimental.mbt:154:9-177:11@stillfail")

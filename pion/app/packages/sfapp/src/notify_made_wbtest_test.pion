@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -48,7 +48,7 @@ test "通知 and 权限 made once on each screen, as a page of the settings and 
           t.frame()
           let set = named(calls, "notify.set")
           { let __mbt_aa_3 = set.length(); let __mbt_aa_4 = 1; let __mbt_aa_5 : String = at; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at notify_made_wbtest.mbt:40" + ": " + __mbt_aa_5) } }
-          { let __mbt_aa_6 = settings::field(settings::field(Some(set[0].params), "kinds"), "wait"); let __mbt_aa_7 = Some(mbt_compat::MbtJson::False); let __mbt_aa_8 : String = at; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at notify_made_wbtest.mbt:41" + ": " + __mbt_aa_8) } }
+          { let __mbt_aa_6 = settings::field(settings::field(Some(set[0].params), "kinds"), "wait"); let __mbt_aa_7 = Some(codec::Json::False); let __mbt_aa_8 : String = at; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at notify_made_wbtest.mbt:41" + ": " + __mbt_aa_8) } }
           // Pay-as-you-go fallback row: off by default, expands with only banner switch (no badge switch).
           t.wheel(w / 2.0, 400.0, 400.0)
           t.run_for(ui::move_most_ms)
@@ -63,7 +63,7 @@ test "通知 and 权限 made once on each screen, as a page of the settings and 
           t.frame()
           let set2 = named(calls, "notify.set")
           { let __mbt_aa_13 = set2.length(); let __mbt_aa_14 = 2; let __mbt_aa_15 : String = at; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at notify_made_wbtest.mbt:55" + ": " + __mbt_aa_15) } }
-          { let __mbt_aa_16 = settings::field(settings::field(Some(set2[1].params), "kinds"), "billed"); let __mbt_aa_17 = Some(mbt_compat::MbtJson::True); let __mbt_aa_18 : String = at; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at notify_made_wbtest.mbt:56" + ": " + __mbt_aa_18) } }
+          { let __mbt_aa_16 = settings::field(settings::field(Some(set2[1].params), "kinds"), "billed"); let __mbt_aa_17 = Some(codec::Json::True); let __mbt_aa_18 : String = at; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at notify_made_wbtest.mbt:56" + ": " + __mbt_aa_18) } }
         }
       }
     }

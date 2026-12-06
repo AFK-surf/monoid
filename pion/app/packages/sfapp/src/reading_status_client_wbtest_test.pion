@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -37,12 +37,12 @@ fn reading_status_lifetime(legacy : Bool) -> Unit {
     Some(original) => {
 
       if old is Some(previous) { { let __mbt_aa_3 = physical_equal(previous, original); if !(__mbt_aa_3) { panic("assertion failed at reading_status_client_wbtest.mbt:34: expected true") } } }
-      client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("lines", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Connecting to the test station")]))])))])))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("lines", codec::Json::Array([codec::Json::String("Connecting to the test station")]))])))])))
       t.frame()
       { let __mbt_aa_4 = t.find("Connecting to the test station") is Some(_); let __mbt_aa_5 : String = "the reading splash shows the status value"; if !(__mbt_aa_4) { panic("assertion failed at reading_status_client_wbtest.mbt:37: " + __mbt_aa_5) } }
       { let __mbt_aa_6 = lease_ended(sent, original.id); let __mbt_aa_7 = 0; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at reading_status_client_wbtest.mbt:38") } }
       workspaces.set(sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1")), ("email", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林"))]))), ("workspaces", mbt_compat::MbtJson::Array([])), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])),
+        value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林"))]))), ("workspaces", codec::Json::Array([])), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))])),
         error: Option::None,
         version: 3,
       })
@@ -52,13 +52,13 @@ fn reading_status_lifetime(legacy : Bool) -> Unit {
       if old is Some(previous) {
         { let __mbt_aa_12 = client.peek_topic("status") is Some(s) && physical_equal(s, previous); let __mbt_aa_13 : String = "the independent reader survives the splash"; if !(__mbt_aa_12) { panic("assertion failed at reading_status_client_wbtest.mbt:48: " + __mbt_aa_13) } }
         { let __mbt_aa_14 = lease_ended(sent, original.id); let __mbt_aa_15 = 0; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at reading_status_client_wbtest.mbt:49") } }
-        client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("marker", mbt_compat::MbtJson::String("after splash"))])))])))
+        client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("marker", codec::Json::String("after splash"))])))])))
         { let __mbt_aa_16 = settings::text(previous.value, "marker"); let __mbt_aa_17 = "after splash"; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at reading_status_client_wbtest.mbt:51") } }
         client.leave_topic("status")
       }
       { let __mbt_aa_18 = client.peek_topic("status") is Option::None; let __mbt_aa_19 : String = "the last status reader has left"; if !(__mbt_aa_18) { panic("assertion failed at reading_status_client_wbtest.mbt:54: " + __mbt_aa_19) } }
       let subscribes = collections::arr_filter(sent, fn(s) {
-        let msg = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_258) => Some(__mbt_ok_258), Err(_) => None }
+        let msg = match codec::parse_json(s) { Ok(__mbt_ok_258) => Some(__mbt_ok_258), Err(_) => None }
         settings::text(settings::field(msg, "subscribe"), "topic") == "status"
       })
       { let __mbt_aa_20 = subscribes.length(); let __mbt_aa_21 = 1; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at reading_status_client_wbtest.mbt:59") } }

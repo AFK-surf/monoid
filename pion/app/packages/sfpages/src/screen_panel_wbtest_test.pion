@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -187,14 +187,14 @@ test "a host that decodes H.265 asks for it first; 自动 says no 画质" {
   s.pause(s.src)
   s.open(s.src)
   let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
-  { let __mbt_aa_63 = settings::items(Some(asked), "codecs"); let __mbt_aa_64 = [mbt_compat::MbtJson::String("h265"), mbt_compat::MbtJson::String("jpeg")]; if !(__mbt_aa_63 == __mbt_aa_64) { panic("assert_eq failed at screen_panel_wbtest.mbt:175") } }
+  { let __mbt_aa_63 = settings::items(Some(asked), "codecs"); let __mbt_aa_64 = [codec::Json::String("h265"), codec::Json::String("jpeg")]; if !(__mbt_aa_63 == __mbt_aa_64) { panic("assert_eq failed at screen_panel_wbtest.mbt:175") } }
   { let __mbt_aa_65 = settings::field(Some(asked), "quality") is Option::None; if !(__mbt_aa_65) { panic("assertion failed at screen_panel_wbtest.mbt:176: expected true") } }
   // (Android's decoder takes Main and Main 10 only: no 4:4:4 asked)
   { let __mbt_aa_66 = settings::field(Some(asked), "chroma444") is Option::None; if !(__mbt_aa_66) { panic("assertion failed at screen_panel_wbtest.mbt:178: expected true") } }
   // its config to the stream as H.265, its frames handed over after it
   r.live()
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("h265")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x01\x01".to_bytes())
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x409F400000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x00\x00\x00\x01\x26".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x01\x01".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x409F400000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x00\x00\x00\x01\x26".to_bytes())
   let fed = r.t.stream_fed(collections::opt_unwrap(s.stream).id())
   { let __mbt_aa_67 = fed.contains("hevc 1920x1080 hvcc=2"); let __mbt_aa_68 : String = repr_array(collections::arr_map(fed, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })).to_string(); if !(__mbt_aa_67) { panic("assertion failed at screen_panel_wbtest.mbt:184: " + __mbt_aa_68) } }
   { let __mbt_aa_69 = fed.contains("frame key=true ts=2000 bytes=5"); let __mbt_aa_70 : String = repr_array(collections::arr_map(fed, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })).to_string(); if !(__mbt_aa_69) { panic("assertion failed at screen_panel_wbtest.mbt:185: " + __mbt_aa_70) } }
@@ -359,7 +359,7 @@ test "4:4:4 色彩 switch shows for Apple H.265 -> macOS host, toggles chroma444
   r.t.run_for(ui::move_most_ms)
   { let __mbt_aa_151 = r.chroma444.untracked(); let __mbt_aa_152 = true; if !(__mbt_aa_151 == __mbt_aa_152) { panic("assert_eq failed at screen_panel_wbtest.mbt:345") } }
   { let __mbt_aa_153 = collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length(); let __mbt_aa_154 = 1; if !(__mbt_aa_153 == __mbt_aa_154) { panic("assert_eq failed at screen_panel_wbtest.mbt:346") } }
-  { let __mbt_aa_155 = settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444"); let __mbt_aa_156 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_155 == __mbt_aa_156) { panic("assert_eq failed at screen_panel_wbtest.mbt:347") } }
+  { let __mbt_aa_155 = settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444"); let __mbt_aa_156 = Some(codec::Json::True); if !(__mbt_aa_155 == __mbt_aa_156) { panic("assert_eq failed at screen_panel_wbtest.mbt:347") } }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
   { let __mbt_aa_157 = r.chroma444.untracked(); let __mbt_aa_158 = false; if !(__mbt_aa_157 == __mbt_aa_158) { panic("assert_eq failed at screen_panel_wbtest.mbt:350") } }
@@ -381,7 +381,7 @@ test "4:4:4 色彩 switch shows for Apple H.265 -> macOS host, toggles chroma444
 test "手柄 sub-panel shows host driver status and toggles live gamepadMode mouse emulation" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
   r.live()
-  r.state("live", more=({ let __mbt_pairs_369_24 : Array[(String, mbt_compat::MbtJson)] = [("gamepad", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("native", mbt_compat::MbtJson::False), ("driver", mbt_compat::MbtJson::String("missing")), ("mouse", mbt_compat::MbtJson::False)])))]; collections::ordered_map_from_array(__mbt_pairs_369_24) }))
+  r.state("live", more=({ let __mbt_pairs_369_24 : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(__mbt_pairs_369_24) }))
   open_center(r)
   { let __mbt_aa_161 = r.labelled(tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")) is Some(_); if !(__mbt_aa_161) { panic("assertion failed at screen_panel_wbtest.mbt:371: expected true") } }
   r.tap_label(tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing"))
@@ -396,7 +396,7 @@ test "手柄 sub-panel shows host driver status and toggles live gamepadMode mou
   { let __mbt_aa_167 = r.gamepad_mouse.untracked(); let __mbt_aa_168 = true; if !(__mbt_aa_167 == __mbt_aa_168) { panic("assert_eq failed at screen_panel_wbtest.mbt:381") } }
   let ins = collections::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "gamepadMode" })
   { let __mbt_aa_169 = ins.length(); let __mbt_aa_170 = 1; if !(__mbt_aa_169 == __mbt_aa_170) { panic("assert_eq failed at screen_panel_wbtest.mbt:383") } }
-  { let __mbt_aa_171 = settings::field(Some(ins[0]), "mouse"); let __mbt_aa_172 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_171 == __mbt_aa_172) { panic("assert_eq failed at screen_panel_wbtest.mbt:384") } }
+  { let __mbt_aa_171 = settings::field(Some(ins[0]), "mouse"); let __mbt_aa_172 = Some(codec::Json::True); if !(__mbt_aa_171 == __mbt_aa_172) { panic("assert_eq failed at screen_panel_wbtest.mbt:384") } }
   shut(r)
   screen_done(r.t)
 }
@@ -405,8 +405,8 @@ test "手柄 sub-panel shows host driver status and toggles live gamepadMode mou
 test "缩放 while driving a station that changes it: inside 受控端显示, its steps, the recommended one said, one chosen sent" {
   let r = screen_rig()
   r.live()
-  let scale : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("percent", mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("recommended", mbt_compat::MbtJson::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None)), ("steps", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4065E00000000000UL.reinterpret_as_int64()), Option::None)]))]))
-  r.state("live", more=({ let __mbt_pairs_394_24 : Array[(String, mbt_compat::MbtJson)] = [("scale", scale)]; collections::ordered_map_from_array(__mbt_pairs_394_24) }))
+  let scale : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("recommended", codec::Json::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None)), ("steps", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4065E00000000000UL.reinterpret_as_int64()), Option::None)]))]))
+  r.state("live", more=({ let __mbt_pairs_394_24 : Array[(String, codec::Json)] = [("scale", scale)]; collections::ordered_map_from_array(__mbt_pairs_394_24) }))
   open_center(r)
   r.tap_label(tr("web-pages.screen.hostDisplay") + " 100%")
   r.t.run_for(ui::move_most_ms)
@@ -429,8 +429,8 @@ test "缩放 with many steps: picked from a list with no search line (no keyboar
   // (an iPhone Duo's inner screen, sideways: 控制中心 a panel beside its button, its steps too many for one row)
   let r = screen_rig(w=951.0, h=669.0, platform=1)
   r.live()
-  let scale : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("percent", mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("recommended", mbt_compat::MbtJson::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None)), ("steps", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4065E00000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x406C200000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x406F400000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4072C00000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4075E00000000000UL.reinterpret_as_int64()), Option::None)]))]))
-  r.state("live", more=({ let __mbt_pairs_422_24 : Array[(String, mbt_compat::MbtJson)] = [("scale", scale)]; collections::ordered_map_from_array(__mbt_pairs_422_24) }))
+  let scale : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("recommended", codec::Json::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None)), ("steps", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4062C00000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4065E00000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x406C200000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x406F400000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4072C00000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4075E00000000000UL.reinterpret_as_int64()), Option::None)]))]))
+  r.state("live", more=({ let __mbt_pairs_422_24 : Array[(String, codec::Json)] = [("scale", scale)]; collections::ordered_map_from_array(__mbt_pairs_422_24) }))
   open_center(r)
   r.tap_label(tr("web-pages.screen.hostDisplay") + " 100%")
   r.t.run_for(ui::move_most_ms)
@@ -454,8 +454,8 @@ test "分辨率 while driving a station that changes it: inside 受控端显示,
   // (an iPhone Duo's inner screen, sideways)
   let r = screen_rig(w=951.0, h=669.0, platform=1)
   r.live()
-  let resolution : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4096800000000000UL.reinterpret_as_int64()), Option::None)), ("modes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4096800000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409A400000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090680000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
-  r.state("live", more=({ let __mbt_pairs_457_24 : Array[(String, mbt_compat::MbtJson)] = [("resolution", resolution)]; collections::ordered_map_from_array(__mbt_pairs_457_24) }))
+  let resolution : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4096800000000000UL.reinterpret_as_int64()), Option::None)), ("modes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4096800000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x409A400000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090680000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
+  r.state("live", more=({ let __mbt_pairs_457_24 : Array[(String, codec::Json)] = [("resolution", resolution)]; collections::ordered_map_from_array(__mbt_pairs_457_24) }))
   open_center(r)
   r.tap_label(tr("web-pages.screen.hostDisplay") + " 2560×1440")
   r.t.run_for(ui::move_most_ms)
@@ -529,7 +529,7 @@ test "控制中心 says how long it has been seen; its 连接 row pressed, the v
     r.frame(ts)
   }
   r.t.run_for(sfbase::second_ms)
-  r.state("live", more=({ let __mbt_pairs_533_10 : Array[(String, mbt_compat::MbtJson)] = [("latency", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Number(Double::from_bits(0x4048000000000000UL.reinterpret_as_int64()), Option::None)), ("before", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None))]))), ("video", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("capture", mbt_compat::MbtJson::String("ScreenCaptureKit")), ("encoder", mbt_compat::MbtJson::String("VideoToolbox")), ("hardware", mbt_compat::MbtJson::True)])))]; collections::ordered_map_from_array(__mbt_pairs_533_10) }))
+  r.state("live", more=({ let __mbt_pairs_533_10 : Array[(String, codec::Json)] = [("latency", codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Number(Double::from_bits(0x4048000000000000UL.reinterpret_as_int64()), Option::None)), ("before", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None))]))), ("video", codec::Json::Object(collections::ordered_map_from_array([("capture", codec::Json::String("ScreenCaptureKit")), ("encoder", codec::Json::String("VideoToolbox")), ("hardware", codec::Json::True)])))]; collections::ordered_map_from_array(__mbt_pairs_533_10) }))
   r.t.draw()
   { let __mbt_aa_217 = r.t.find("48 ms") is Some(_); if !(__mbt_aa_217) { panic("assertion failed at screen_panel_wbtest.mbt:539: expected true") } }
   { let __mbt_aa_218 = r.t.find("12 ms") is Some(_); if !(__mbt_aa_218) { panic("assertion failed at screen_panel_wbtest.mbt:540: expected true") } }
@@ -539,7 +539,7 @@ test "控制中心 says how long it has been seen; its 连接 row pressed, the v
   { let __mbt_aa_222 = r.t.find(tr("web-pages.screen.stat.hardware")) is Some(_); if !(__mbt_aa_222) { panic("assertion failed at screen_panel_wbtest.mbt:544: expected true") } }
   r.tap_label(tr("web-pages.screen.stat.copy"))
   r.t.draw()
-  let said = match mbt_compat::mbt_json_parse(r.t.clipboard()) { Ok(__mbt_ok_148) => __mbt_ok_148, Err(_) => halt::saying("not JSON", loc="src/sfpages/screen_panel_wbtest.mbt:547:110-547:134@stillfail") }
+  let said = match codec::parse_json(r.t.clipboard()) { Ok(__mbt_ok_148) => __mbt_ok_148, Err(_) => halt::saying("not JSON", loc="src/sfpages/screen_panel_wbtest.mbt:547:110-547:134@stillfail") }
   { let __mbt_aa_223 = settings::text(Some(said), "picture"); let __mbt_aa_224 = "1280x720"; if !(__mbt_aa_223 == __mbt_aa_224) { panic("assert_eq failed at screen_panel_wbtest.mbt:548") } }
   { let __mbt_aa_225 = settings::text(Some(said), "codec"); let __mbt_aa_226 = "jpeg"; if !(__mbt_aa_225 == __mbt_aa_226) { panic("assert_eq failed at screen_panel_wbtest.mbt:549") } }
   { let __mbt_aa_227 = settings::number(Some(said), "fps"); let __mbt_aa_228 = 3.0; if !(__mbt_aa_227 == __mbt_aa_228) { panic("assert_eq failed at screen_panel_wbtest.mbt:550") } }
@@ -555,25 +555,25 @@ test "控制中心 says how long it has been seen; its 连接 row pressed, the v
 /// A live view on a link of 57 ms through 北京中继, as pengxiao's (2026-11-17: 「明明丢包很严重，结果显示数据都正常」): its
 /// station saying it lost `loss` of what went to this device (None: a station before it says none), this device's own
 /// count of its connection `net_loss` (stationNet's, as the core words it); a phone's, or with keyboard and mouse.
-fn lossy_rig(loss : Option[Double], net_loss? : mbt_compat::MbtJson, mouse? : Bool) -> ScreenRig {
+fn lossy_rig(loss : Option[Double], net_loss? : codec::Json, mouse? : Bool) -> ScreenRig {
   let mouse = match mouse { Some(__mbt_v) => __mbt_v, None => false }
 
-  let net : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("path", mbt_compat::MbtJson::String("北京中继")), ("via", mbt_compat::MbtJson::String("relay")), ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("57 ms")), ("level", mbt_compat::MbtJson::String("ok"))])))])
+  let net : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("path", codec::Json::String("北京中继")), ("via", codec::Json::String("relay")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("57 ms")), ("level", codec::Json::String("ok"))])))])
   match net_loss {
     Some(l) => net.set("loss", l)
     Option::None => ()
   }
   let r = if mouse {
-    screen_rig(w=1280.0, h=800.0, platform=0, net=mbt_compat::MbtJson::Object(net))
+    screen_rig(w=1280.0, h=800.0, platform=0, net=codec::Json::Object(net))
   } else {
-    screen_rig(net=mbt_compat::MbtJson::Object(net))
+    screen_rig(net=codec::Json::Object(net))
   }
   if mouse {
     r.t.run_for(sf::later_ms)
   }
   r.live()
   match loss {
-    Some(p) => r.state("live", more=({ let __mbt_pairs_579_37 : Array[(String, mbt_compat::MbtJson)] = [("loss", mbt_compat::MbtJson::Number(p, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_579_37) }))
+    Some(p) => r.state("live", more=({ let __mbt_pairs_579_37 : Array[(String, codec::Json)] = [("loss", codec::Json::Number(p, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_579_37) }))
     Option::None => ()
   }
   r.t.draw()
@@ -611,7 +611,7 @@ test "a link of 57 ms losing 28.6% of what goes: 丢包率 says it in red, one b
   { let __mbt_aa_237 = r.t.audit(); if !(__mbt_aa_237 == []) { panic("assert_eq failed at screen_panel_wbtest.mbt:614") } }
   r.tap_label(tr("web-pages.screen.stat.copy"))
   r.t.draw()
-  let said = match mbt_compat::mbt_json_parse(r.t.clipboard()) { Ok(__mbt_ok_150) => __mbt_ok_150, Err(_) => halt::saying("not JSON", loc="src/sfpages/screen_panel_wbtest.mbt:617:110-617:134@stillfail") }
+  let said = match codec::parse_json(r.t.clipboard()) { Ok(__mbt_ok_150) => __mbt_ok_150, Err(_) => halt::saying("not JSON", loc="src/sfpages/screen_panel_wbtest.mbt:617:110-617:134@stillfail") }
   { let __mbt_aa_238 = settings::text(Some(said), "loss"); let __mbt_aa_239 = "28.6%"; if !(__mbt_aa_238 == __mbt_aa_239) { panic("assert_eq failed at screen_panel_wbtest.mbt:618") } }
   { let __mbt_aa_240 = settings::text(Some(said), "rtt"); let __mbt_aa_241 = "57 ms"; if !(__mbt_aa_240 == __mbt_aa_241) { panic("assert_eq failed at screen_panel_wbtest.mbt:619") } }
   shut(r)
@@ -624,7 +624,7 @@ test "with keyboard and mouse, a link losing 28.6%: the viewer's bar shows its c
   // live at 57 ms, nothing said yet of what was lost: no chip
   { let __mbt_aa_242 = r.labelled(tr("web-pages.screen.stats")) is Option::None; if !(__mbt_aa_242) { panic("assertion failed at screen_panel_wbtest.mbt:628: expected true") } }
   // the station's count comes with the view's state a second on: the chip comes as it is told
-  r.state("live", more=({ let __mbt_pairs_630_24 : Array[(String, mbt_compat::MbtJson)] = [("loss", mbt_compat::MbtJson::Number(28.6, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_630_24) }))
+  r.state("live", more=({ let __mbt_pairs_630_24 : Array[(String, codec::Json)] = [("loss", codec::Json::Number(28.6, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_630_24) }))
   r.t.draw()
   { let __mbt_aa_243 = r.labelled(tr("web-pages.screen.stats")) is Some(_); if !(__mbt_aa_243) { panic("assertion failed at screen_panel_wbtest.mbt:632: expected true") } }
   { let __mbt_aa_244 = link_now(r); let __mbt_aa_245 = ("red", 1); if !(__mbt_aa_244 == __mbt_aa_245) { panic("assert_eq failed at screen_panel_wbtest.mbt:633") } }
@@ -663,7 +663,7 @@ test "a link of 57 ms losing nothing: 0%, three bars green, the viewer's bar say
 
 ///|
 test "a station before the view's count: this device's own count shown as its share alone, its level the mark's" {
-  let r = lossy_rig(Option::None, net_loss=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("丢包 12.5%")), ("level", mbt_compat::MbtJson::String("red"))])))
+  let r = lossy_rig(Option::None, net_loss=codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("丢包 12.5%")), ("level", codec::Json::String("red"))])))
   { let __mbt_aa_260 = link_now(r); let __mbt_aa_261 = ("red", 1); if !(__mbt_aa_260 == __mbt_aa_261) { panic("assert_eq failed at screen_panel_wbtest.mbt:670") } }
   open_figures(r)
   { let __mbt_aa_262 = r.t.find("12.5%") is Some(_); if !(__mbt_aa_262) { panic("assertion failed at screen_panel_wbtest.mbt:672: expected true") } }
@@ -671,7 +671,7 @@ test "a station before the view's count: this device's own count shown as its sh
   { let __mbt_aa_264 = r.t.audit(); if !(__mbt_aa_264 == []) { panic("assert_eq failed at screen_panel_wbtest.mbt:674") } }
   r.tap_label(tr("web-pages.screen.stat.copy"))
   r.t.draw()
-  let said = match mbt_compat::mbt_json_parse(r.t.clipboard()) { Ok(__mbt_ok_152) => __mbt_ok_152, Err(_) => halt::saying("not JSON", loc="src/sfpages/screen_panel_wbtest.mbt:677:110-677:134@stillfail") }
+  let said = match codec::parse_json(r.t.clipboard()) { Ok(__mbt_ok_152) => __mbt_ok_152, Err(_) => halt::saying("not JSON", loc="src/sfpages/screen_panel_wbtest.mbt:677:110-677:134@stillfail") }
   { let __mbt_aa_265 = settings::text(Some(said), "loss"); let __mbt_aa_266 = "12.5%"; if !(__mbt_aa_265 == __mbt_aa_266) { panic("assert_eq failed at screen_panel_wbtest.mbt:678") } }
   shut(r)
   screen_done(r.t)
@@ -688,28 +688,28 @@ test "丢包率's words: to a tenth, its level by the share; the most of the sta
   { let __mbt_aa_279 = loss_pct_of_words("丢包 12.5%"); if !(__mbt_aa_279 == Some(12.5)) { panic("assert_eq failed at screen_panel_wbtest.mbt:691") } }
   { let __mbt_aa_280 = loss_pct_of_words("12.5% loss"); if !(__mbt_aa_280 == Some(12.5)) { panic("assert_eq failed at screen_panel_wbtest.mbt:692") } }
   { let __mbt_aa_281 = loss_pct_of_words("丢包"); if !(__mbt_aa_281 == Option::None) { panic("assert_eq failed at screen_panel_wbtest.mbt:693") } }
-  let net : Option[mbt_compat::MbtJson] = Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("57 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))), ("loss", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("丢包 2.0%")), ("level", mbt_compat::MbtJson::String("amber"))])))])))
-  { let __mbt_aa_282 = screen_loss(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loss", mbt_compat::MbtJson::Number(Double::from_bits(0x403C99999999999AUL.reinterpret_as_int64()), Option::None))]))), net); let __mbt_aa_283 = ("28.6%", "red"); if !(__mbt_aa_282 == __mbt_aa_283) { panic("assert_eq failed at screen_panel_wbtest.mbt:695") } }
-  { let __mbt_aa_284 = screen_loss(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loss", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net); let __mbt_aa_285 = ("2.0%", "amber"); if !(__mbt_aa_284 == __mbt_aa_285) { panic("assert_eq failed at screen_panel_wbtest.mbt:696") } }
-  { let __mbt_aa_286 = screen_loss(Option::None, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("57 ms")), ("level", mbt_compat::MbtJson::String("ok"))])))])))); let __mbt_aa_287 = ("0%", ""); if !(__mbt_aa_286 == __mbt_aa_287) { panic("assert_eq failed at screen_panel_wbtest.mbt:697") } }
+  let net : Option[codec::Json] = Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("57 ms")), ("level", codec::Json::String("ok"))]))), ("loss", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("丢包 2.0%")), ("level", codec::Json::String("amber"))])))])))
+  { let __mbt_aa_282 = screen_loss(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x403C99999999999AUL.reinterpret_as_int64()), Option::None))]))), net); let __mbt_aa_283 = ("28.6%", "red"); if !(__mbt_aa_282 == __mbt_aa_283) { panic("assert_eq failed at screen_panel_wbtest.mbt:695") } }
+  { let __mbt_aa_284 = screen_loss(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net); let __mbt_aa_285 = ("2.0%", "amber"); if !(__mbt_aa_284 == __mbt_aa_285) { panic("assert_eq failed at screen_panel_wbtest.mbt:696") } }
+  { let __mbt_aa_286 = screen_loss(Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("57 ms")), ("level", codec::Json::String("ok"))])))])))); let __mbt_aa_287 = ("0%", ""); if !(__mbt_aa_286 == __mbt_aa_287) { panic("assert_eq failed at screen_panel_wbtest.mbt:697") } }
   { let __mbt_aa_288 = screen_loss(Option::None, Option::None); let __mbt_aa_289 = ("—", ""); if !(__mbt_aa_288 == __mbt_aa_289) { panic("assert_eq failed at screen_panel_wbtest.mbt:698") } }
   // what was lost only makes it worse: before the round trip is known, none
-  { let __mbt_aa_290 = screen_link_level(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loss", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Option::None); let __mbt_aa_291 = ""; if !(__mbt_aa_290 == __mbt_aa_291) { panic("assert_eq failed at screen_panel_wbtest.mbt:700") } }
-  { let __mbt_aa_292 = screen_link_level(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loss", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net); let __mbt_aa_293 = "amber"; if !(__mbt_aa_292 == __mbt_aa_293) { panic("assert_eq failed at screen_panel_wbtest.mbt:701") } }
-  { let __mbt_aa_294 = screen_link_level(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loss", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("400 ms")), ("level", mbt_compat::MbtJson::String("red"))])))])))); let __mbt_aa_295 = "red"; if !(__mbt_aa_294 == __mbt_aa_295) { panic("assert_eq failed at screen_panel_wbtest.mbt:702") } }
+  { let __mbt_aa_290 = screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Option::None); let __mbt_aa_291 = ""; if !(__mbt_aa_290 == __mbt_aa_291) { panic("assert_eq failed at screen_panel_wbtest.mbt:700") } }
+  { let __mbt_aa_292 = screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net); let __mbt_aa_293 = "amber"; if !(__mbt_aa_292 == __mbt_aa_293) { panic("assert_eq failed at screen_panel_wbtest.mbt:701") } }
+  { let __mbt_aa_294 = screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("400 ms")), ("level", codec::Json::String("red"))])))])))); let __mbt_aa_295 = "red"; if !(__mbt_aa_294 == __mbt_aa_295) { panic("assert_eq failed at screen_panel_wbtest.mbt:702") } }
 }
 
 ///|
 test "remote desktop on a Hub station prefers stationNet.p2p for bars, figures, and diagnostics" {
-  let hub_with_p2p = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-    ("path", mbt_compat::MbtJson::String("Hub hub.monoid.build")),
-    ("via", mbt_compat::MbtJson::String("direct")),
-    ("hub", mbt_compat::MbtJson::True),
-    ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("801 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
-    ("p2p", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-      ("path", mbt_compat::MbtJson::String("直连")),
-      ("via", mbt_compat::MbtJson::String("direct")),
-      ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("23 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))),
+  let hub_with_p2p = codec::Json::Object(collections::ordered_map_from_array([
+    ("path", codec::Json::String("Hub hub.monoid.build")),
+    ("via", codec::Json::String("direct")),
+    ("hub", codec::Json::True),
+    ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("801 ms")), ("level", codec::Json::String("amber"))]))),
+    ("p2p", codec::Json::Object(collections::ordered_map_from_array([
+      ("path", codec::Json::String("直连")),
+      ("via", codec::Json::String("direct")),
+      ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("23 ms")), ("level", codec::Json::String("ok"))]))),
     ]))),
   ]))
   let r = screen_rig(net=hub_with_p2p)
@@ -731,7 +731,7 @@ test "remote desktop on a Hub station prefers stationNet.p2p for bars, figures, 
   }
   r.tap_label(tr("web-pages.screen.stat.copy"))
   r.t.draw()
-  let said = match mbt_compat::mbt_json_parse(r.t.clipboard()) {
+  let said = match codec::parse_json(r.t.clipboard()) {
     Ok(v) => v
     Err(_) => halt::saying("not JSON", loc="screen_panel_wbtest.p2p:copy")
   }
@@ -744,11 +744,11 @@ test "remote desktop on a Hub station prefers stationNet.p2p for bars, figures, 
 
 ///|
 test "remote desktop on a Hub station without P2P reading hides Hub RTT and path instead of leaking them" {
-  let hub_only = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-    ("path", mbt_compat::MbtJson::String("Hub hub.monoid.build")),
-    ("via", mbt_compat::MbtJson::String("direct")),
-    ("hub", mbt_compat::MbtJson::True),
-    ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("801 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
+  let hub_only = codec::Json::Object(collections::ordered_map_from_array([
+    ("path", codec::Json::String("Hub hub.monoid.build")),
+    ("via", codec::Json::String("direct")),
+    ("hub", codec::Json::True),
+    ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("801 ms")), ("level", codec::Json::String("amber"))]))),
   ]))
   let r = screen_rig(net=hub_only)
   r.live()
@@ -766,12 +766,12 @@ test "remote desktop on a Hub station without P2P reading hides Hub RTT and path
   }
   r.tap_label(tr("web-pages.screen.stat.copy"))
   r.t.draw()
-  let said = match mbt_compat::mbt_json_parse(r.t.clipboard()) {
+  let said = match codec::parse_json(r.t.clipboard()) {
     Ok(v) => v
     Err(_) => halt::saying("not JSON", loc="screen_panel_wbtest.hubonly:copy")
   }
   match (settings::field(Some(said), "rtt"), settings::field(Some(said), "path")) {
-    (Some(mbt_compat::MbtJson::Null), Some(mbt_compat::MbtJson::Null)) => ()
+    (Some(codec::Json::Null), Some(codec::Json::Null)) => ()
     _ => panic("expected null rtt and path in copied diagnostics when Hub station has no P2P reading yet")
   }
   shut(r)
@@ -792,7 +792,7 @@ test "断开 in 控制中心 closes the screen" {
 ///|
 test "sending files is 控制中心's, where the station takes them" {
   let r = screen_rig()
-  r.live(drop=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("folder", mbt_compat::MbtJson::String("/Users/alice/Downloads")), ("reveal", mbt_compat::MbtJson::True)])))
+  r.live(drop=codec::Json::Object(collections::ordered_map_from_array([("folder", codec::Json::String("/Users/alice/Downloads")), ("reveal", codec::Json::True)])))
   { let __mbt_aa_297 = r.labelled(tr("android-misc.screen.sendFile")) is Option::None; if !(__mbt_aa_297) { panic("assertion failed at screen_panel_wbtest.mbt:720: expected true") } }
   open_center(r)
   { let __mbt_aa_298 = r.t.find(tr("android-misc.screen.sendFile")) is Some(_); if !(__mbt_aa_298) { panic("assertion failed at screen_panel_wbtest.mbt:722: expected true") } }
@@ -810,7 +810,7 @@ test "bits a second as a link's speed is said" {
 ///|
 /// Live on a simulator this member may debug.
 fn simulator_live(r : ScreenRig) -> Unit {
-  r.state("live", more=({ let __mbt_pairs_737_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("debug", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_737_24) }))
+  r.state("live", more=({ let __mbt_pairs_737_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_737_24) }))
   r.config()
   r.frame(1.0)
   r.t.draw()
@@ -841,7 +841,7 @@ test "an iPhone Duo's poses are by its picture, each a press; another device has
   let r = screen_rig()
   simulator_live(r)
   { let __mbt_aa_316 = r.t.find(tr("web-pages.screen.device.pose.open")) is Option::None; if !(__mbt_aa_316) { panic("assertion failed at screen_panel_wbtest.mbt:767: expected true") } }
-  r.state("live", more=({ let __mbt_pairs_768_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("poses", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_768_24) }))
+  r.state("live", more=({ let __mbt_pairs_768_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("poses", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_768_24) }))
   r.t.draw()
   r.tap_label(tr("web-pages.screen.device.pose.closed"))
   r.t.draw()
@@ -862,10 +862,10 @@ test "a device's picture fitted still once its poses take room from the stage: i
   let r = screen_rig()
   simulator_live(r)
   // tall enough that the stage's height is what it is fitted to
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x409FE00000000000UL.reinterpret_as_int64()), Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x409FE00000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.t.draw()
   { let __mbt_aa_322 = !r.ui().zoom.zoomed_at(r.t.time()); if !(__mbt_aa_322) { panic("assertion failed at screen_panel_wbtest.mbt:791: expected true") } }
-  r.state("live", more=({ let __mbt_pairs_792_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("poses", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_792_24) }))
+  r.state("live", more=({ let __mbt_pairs_792_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("poses", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_792_24) }))
   r.t.draw()
   r.t.draw()
   { let __mbt_aa_323 = !r.ui().zoom.zoomed_at(r.t.time()); if !(__mbt_aa_323) { panic("assertion failed at screen_panel_wbtest.mbt:795: expected true") } }
@@ -876,15 +876,15 @@ test "a device's picture fitted still once its poses take room from the stage: i
 test "a pose pressed shows as chosen at once, before the picture has come" {
   let r = screen_rig()
   simulator_live(r)
-  r.state("live", more=({ let __mbt_pairs_803_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("poses", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_803_24) }))
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4096D00000000000UL.reinterpret_as_int64()), Option::None))])))])))
+  r.state("live", more=({ let __mbt_pairs_803_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("poses", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_803_24) }))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4096D00000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 2.0, 1000, 1460)
   r.t.draw()
   r.tap_label(tr("web-pages.screen.device.pose.open"))
   r.t.draw()
   { let __mbt_aa_324 = r.ui().logs.pose_asked.get(); let __mbt_aa_325 = 2; if !(__mbt_aa_324 == __mbt_aa_325) { panic("assert_eq failed at screen_panel_wbtest.mbt:809") } }
   // the picture of the inner panel come: it says which, nothing asked any longer
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4096480000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408F600000000000UL.reinterpret_as_int64()), Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4096480000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408F600000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 3.0, 1426, 1004)
   r.t.draw()
   { let __mbt_aa_326 = r.ui().logs.pose_asked.get(); let __mbt_aa_327 = -1; if !(__mbt_aa_326 == __mbt_aa_327) { panic("assert_eq failed at screen_panel_wbtest.mbt:814") } }
@@ -896,7 +896,7 @@ test "a pose pressed shows as chosen at once, before the picture has come" {
 ///|
 test "a device's body has the corners of the panel its picture is of" {
   let duo = Some(
-    mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(466.0, Option::None)), ("height", mbt_compat::MbtJson::Number(678.0, Option::None)), ("corners", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(0.02, Option::None), mbt_compat::MbtJson::Number(0.16, Option::None), mbt_compat::MbtJson::Number(0.16, Option::None), mbt_compat::MbtJson::Number(0.02, Option::None)]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("width", mbt_compat::MbtJson::Number(1252.0, Option::None)), ("height", mbt_compat::MbtJson::Number(1780.0, Option::None)), ("corners", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(0.1, Option::None), mbt_compat::MbtJson::Number(0.1, Option::None), mbt_compat::MbtJson::Number(0.1, Option::None), mbt_compat::MbtJson::Number(0.1, Option::None)]))]))]),
+    codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(466.0, Option::None)), ("height", codec::Json::Number(678.0, Option::None)), ("corners", codec::Json::Array([codec::Json::Number(0.02, Option::None), codec::Json::Number(0.16, Option::None), codec::Json::Number(0.16, Option::None), codec::Json::Number(0.02, Option::None)]))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(1252.0, Option::None)), ("height", codec::Json::Number(1780.0, Option::None)), ("corners", codec::Json::Array([codec::Json::Number(0.1, Option::None), codec::Json::Number(0.1, Option::None), codec::Json::Number(0.1, Option::None), codec::Json::Number(0.1, Option::None)]))]))]),
   )
   // the cover's 1398×2034, nearly square along its hinge, then the inner panel's 2007×2853
   { let __mbt_aa_328 = panel_corners(duo, 400.0, 582.0); let __mbt_aa_329 = (8.0, 64.0, 64.0, 8.0); if !(__mbt_aa_328 == __mbt_aa_329) { panic("assert_eq failed at screen_panel_wbtest.mbt:837") } }
@@ -920,7 +920,7 @@ test "a device's body has the corners of the panel its picture is of" {
 ///|
 test "日志 asks for what came since while it shows; a member who may not debug has neither it nor 重启 App" {
   let r = screen_rig()
-  r.state("live", more=({ let __mbt_pairs_858_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator"))]; collections::ordered_map_from_array(__mbt_pairs_858_24) }))
+  r.state("live", more=({ let __mbt_pairs_858_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator"))]; collections::ordered_map_from_array(__mbt_pairs_858_24) }))
   r.config()
   r.frame(1.0)
   r.t.draw()
@@ -958,7 +958,7 @@ test "App and 设备: what Device Hub does there, each told with what it is give
     { let __mbt_aa_350 = r.t.find(tr("web-pages.screen.debug." + word)) is Some(_); if !(__mbt_aa_350) { panic("assertion failed at screen_panel_wbtest.mbt:893: expected true") } }
   }
   let (s, d) = (r.sess(), r.ui().logs)
-  debug_act(s, d, "screen.statusBar", ({ let __mbt_pairs_896_39 : Array[(String, mbt_compat::MbtJson)] = [("tidy", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_896_39) }), "done")
+  debug_act(s, d, "screen.statusBar", ({ let __mbt_pairs_896_39 : Array[(String, codec::Json)] = [("tidy", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_896_39) }), "done")
   { let __mbt_aa_351 = settings::flag(Some(r.told("screen.statusBar")[0]), "tidy"); let __mbt_aa_352 = true; if !(__mbt_aa_351 == __mbt_aa_352) { panic("assert_eq failed at screen_panel_wbtest.mbt:897") } }
   { let __mbt_aa_353 = settings::text(Some(r.told("screen.statusBar")[0]), "screen"); let __mbt_aa_354 = s.screen; if !(__mbt_aa_353 == __mbt_aa_354) { panic("assert_eq failed at screen_panel_wbtest.mbt:898") } }
   screen_done(r.t)
@@ -967,7 +967,7 @@ test "App and 设备: what Device Hub does there, each told with what it is give
 ///|
 test "安装 App: offered where the state says; a file gone up asked to be installed by where it is" {
   let r = screen_rig()
-  r.state("live", more=({ let __mbt_pairs_905_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("debug", mbt_compat::MbtJson::True), ("install", mbt_compat::MbtJson::String("/tmp/up"))]; collections::ordered_map_from_array(__mbt_pairs_905_24) }))
+  r.state("live", more=({ let __mbt_pairs_905_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("install", codec::Json::String("/tmp/up"))]; collections::ordered_map_from_array(__mbt_pairs_905_24) }))
   r.config()
   r.frame(1.0)
   r.t.draw()
@@ -1063,7 +1063,7 @@ test "旋转 by the device: told to the device, whose picture says what it did" 
 ///|
 test "an Android device's volume: one button, a slider at the level it reads, asked again as it opens, set where it is moved to" {
   let r = screen_rig(w=1280.0, h=800.0, screen="android:emulator-5554")
-  r.state("live", more=({ let __mbt_pairs_1001_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("volume", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("level", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("max", mbt_compat::MbtJson::Number(Double::from_bits(0x402E000000000000UL.reinterpret_as_int64()), Option::None))])))]; collections::ordered_map_from_array(__mbt_pairs_1001_24) }))
+  r.state("live", more=({ let __mbt_pairs_1001_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("volume", codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("max", codec::Json::Number(Double::from_bits(0x402E000000000000UL.reinterpret_as_int64()), Option::None))])))]; collections::ordered_map_from_array(__mbt_pairs_1001_24) }))
   r.config()
   r.frame(1.0)
   r.t.draw()
@@ -1094,9 +1094,9 @@ test "an Android device's volume: one button, a slider at the level it reads, as
 ///|
 test "a device taller than wide: as large as the window's height leaves it, what it has itself right beside it" {
   let r = screen_rig(w=1280.0, h=800.0)
-  r.state("live", more=({ let __mbt_pairs_1032_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("debug", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_1032_24) }))
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4095D80000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x409FC80000000000UL.reinterpret_as_int64()), Option::None))])))])))
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.state("live", more=({ let __mbt_pairs_1032_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1032_24) }))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4095D80000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x409FC80000000000UL.reinterpret_as_int64()), Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
   r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1.0, 1398, 2034)
   r.t.draw()
   r.t.draw()
@@ -1115,7 +1115,7 @@ test "a device taller than wide: as large as the window's height leaves it, what
 ///|
 test "an Android device: its back and its volume by it, nothing it has not" {
   let r = screen_rig(w=1280.0, h=800.0, screen="android:emulator-5554")
-  r.state("live", more=({ let __mbt_pairs_1053_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator"))]; collections::ordered_map_from_array(__mbt_pairs_1053_24) }))
+  r.state("live", more=({ let __mbt_pairs_1053_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator"))]; collections::ordered_map_from_array(__mbt_pairs_1053_24) }))
   r.config()
   r.frame(1.0)
   r.t.draw()
@@ -1134,9 +1134,9 @@ test "an Android device: its back and its volume by it, nothing it has not" {
 ///|
 test "wide desktop simulator: unified top bar with model metadata, glass tool pill above pure stage, and collapsible 调试 drawer" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0)
-  r.state("live", others=[], more=({ let __mbt_pairs_1072_35 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("title", mbt_compat::MbtJson::String("ios-mbui-sf · iOS 27.2")), ("model", mbt_compat::MbtJson::String("iPhone 11 Pro")), ("debug", mbt_compat::MbtJson::True), ("poses", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_1072_35) }))
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4091940000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x40A3080000000000UL.reinterpret_as_int64()), Option::None))])))])))
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.state("live", others=[], more=({ let __mbt_pairs_1072_35 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("title", codec::Json::String("ios-mbui-sf · iOS 27.2")), ("model", codec::Json::String("iPhone 11 Pro")), ("debug", codec::Json::True), ("poses", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1072_35) }))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4091940000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x40A3080000000000UL.reinterpret_as_int64()), Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
   r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1.0, 1125, 2436)
   r.t.draw()
   r.t.draw()
@@ -1172,8 +1172,8 @@ test "wide desktop simulator: unified top bar with model metadata, glass tool pi
 ///|
 test "录屏: started, with the panel in use, and ended" {
   let r = screen_rig()
-  r.state("live", more=({ let __mbt_pairs_1116_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("debug", mbt_compat::MbtJson::True), ("poses", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_1116_24) }))
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4096480000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408F600000000000UL.reinterpret_as_int64()), Option::None))])))])))
+  r.state("live", more=({ let __mbt_pairs_1116_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("poses", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1116_24) }))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4096480000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408F600000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.frame(1.0)
   r.t.draw()
   r.tap_label(tr("web-pages.screen.debug.logs"))
@@ -1236,14 +1236,14 @@ fn address_of(screen : String) -> String {
 
 ///|
 /// A station's screens with a person's two pages on its browser, an agent's tab and its desktop.
-fn browser_screens() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::True), ("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("desktop")), ("kind", mbt_compat::MbtJson::String("desktop")), ("title", mbt_compat::MbtJson::String("Willow 的屏幕")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("1920 × 1080")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:u_mail")), ("kind", mbt_compat::MbtJson::String("browser")), ("userTab", mbt_compat::MbtJson::True), ("closable", mbt_compat::MbtJson::True), ("openUrl", mbt_compat::MbtJson::True), ("site", mbt_compat::MbtJson::String("mail.proton.me")), ("title", mbt_compat::MbtJson::String("收件箱 - Proton Mail")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("mail.proton.me")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:u_gh")), ("kind", mbt_compat::MbtJson::String("browser")), ("userTab", mbt_compat::MbtJson::True), ("sleeping", mbt_compat::MbtJson::True), ("closable", mbt_compat::MbtJson::True), ("openUrl", mbt_compat::MbtJson::True), ("site", mbt_compat::MbtJson::String("github.com")), ("title", mbt_compat::MbtJson::String("GitHub")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("github.com")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:tab-1")), ("kind", mbt_compat::MbtJson::String("browser")), ("closable", mbt_compat::MbtJson::True), ("openUrl", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("Sign in · Anthropic")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("浏览器标签页 · 1280 × 720")), ("link", mbt_compat::MbtJson::String(""))]))]))]))
+fn browser_screens() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("browser", codec::Json::True), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("width", codec::Json::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("1920 × 1080")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_mail")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("openUrl", codec::Json::True), ("site", codec::Json::String("mail.proton.me")), ("title", codec::Json::String("收件箱 - Proton Mail")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("mail.proton.me")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_gh")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("sleeping", codec::Json::True), ("closable", codec::Json::True), ("openUrl", codec::Json::True), ("site", codec::Json::String("github.com")), ("title", codec::Json::String("GitHub")), ("width", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("github.com")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:tab-1")), ("kind", codec::Json::String("browser")), ("closable", codec::Json::True), ("openUrl", codec::Json::True), ("title", codec::Json::String("Sign in · Anthropic")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("浏览器标签页 · 1280 × 720")), ("link", codec::Json::String(""))]))]))]))
 }
 
 ///|
 test "a person's page as a browser shows it: its tabs over it, ← → ⟳ and its address; pressed, a tab is shown in place" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_mail", screens=browser_screens())
-  r.state("live", more=({ let __mbt_pairs_1236_10 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("userTab", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("收件箱 - Proton Mail")), ("address", mbt_compat::MbtJson::String("https://mail.proton.me/u/0/inbox"))]; collections::ordered_map_from_array(__mbt_pairs_1236_10) }))
+  r.state("live", more=({ let __mbt_pairs_1236_10 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True), ("title", codec::Json::String("收件箱 - Proton Mail")), ("address", codec::Json::String("https://mail.proton.me/u/0/inbox"))]; collections::ordered_map_from_array(__mbt_pairs_1236_10) }))
   r.config()
   r.frame(1000.0)
   // all browser pages on the station (including sleeping and agent tabs), never the desktop
@@ -1281,7 +1281,7 @@ test "a person's page as a browser shows it: its tabs over it, ← → ⟳ and i
 ///|
 test "＋ opens a new tab at once, by an id made here, before its station answers; its address bar takes the keys" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_mail", screens=browser_screens())
-  r.state("live", more=({ let __mbt_pairs_1281_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("userTab", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_1281_24) }))
+  r.state("live", more=({ let __mbt_pairs_1281_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1281_24) }))
   r.config()
   r.frame(1000.0)
   r.tap_label(tr("web-pages.screen.newTab"))
@@ -1301,7 +1301,7 @@ test "＋ opens a new tab at once, by an id made here, before its station answer
 ///|
 test "words typed in the address bar go to the tab on Enter" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:tab-1", screens=browser_screens())
-  r.state("live", more=({ let __mbt_pairs_1301_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("address", mbt_compat::MbtJson::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1301_24) }))
+  r.state("live", more=({ let __mbt_pairs_1301_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("address", codec::Json::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1301_24) }))
   r.config()
   r.frame(1000.0)
   // an agent's tab: its address, ← → ⟳, and all browser pages on the station as tabs (current tab prefers live state title)
@@ -1326,7 +1326,7 @@ test "words typed in the address bar go to the tab on Enter" {
 ///|
 test "narrow, the tabs fold into a button counting them; its panel lists them and opens a new one" {
   let r = screen_rig(w=390.0, h=844.0, platform=2, screen="browser:u_mail", screens=browser_screens())
-  r.state("live", more=({ let __mbt_pairs_1326_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("userTab", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_1326_24) }))
+  r.state("live", more=({ let __mbt_pairs_1326_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1326_24) }))
   r.config()
   r.frame(1000.0)
   { let __mbt_aa_465 = r.labelled(tr("web-pages.screen.tabs") + " 3") is Some(_); if !(__mbt_aa_465) { panic("assertion failed at screen_panel_wbtest.mbt:1329: expected true") } }
@@ -1351,7 +1351,7 @@ test "narrow, the tabs fold into a button counting them; its panel lists them an
 ///|
 test "non-userTab browser page shows all station browser tabs on wide screen, switches, and handles ⌘T / ⌘W" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:tab-1", screens=browser_screens())
-  r.state("live", more=({ let __mbt_pairs_1353_10 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("Sign in · Anthropic")), ("address", mbt_compat::MbtJson::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1353_10) }))
+  r.state("live", more=({ let __mbt_pairs_1353_10 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("title", codec::Json::String("Sign in · Anthropic")), ("address", codec::Json::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1353_10) }))
   r.config()
   r.frame(1000.0)
   { let __mbt_aa_475 = r.labelled("收件箱 - Proton Mail") is Some(_); if !(__mbt_aa_475) { panic("assertion failed at screen_panel_wbtest.mbt:1362: expected true") } }
@@ -1375,7 +1375,7 @@ test "non-userTab browser page shows all station browser tabs on wide screen, sw
 
   // Separate run for clicking GitHub and ⌘T from non-userTab
   let r2 = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:tab-1", screens=browser_screens())
-  r2.state("live", more=({ let __mbt_pairs_1388_10 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("Sign in · Anthropic")), ("address", mbt_compat::MbtJson::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1388_10) }))
+  r2.state("live", more=({ let __mbt_pairs_1388_10 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("title", codec::Json::String("Sign in · Anthropic")), ("address", codec::Json::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1388_10) }))
   r2.config()
   r2.frame(1000.0)
   r2.key_in(true, "t", "KeyT", mod_meta)
@@ -1384,7 +1384,7 @@ test "non-userTab browser page shows all station browser tabs on wide screen, sw
   screen_done(r2.t)
 
   let r3 = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:tab-1", screens=browser_screens())
-  r3.state("live", more=({ let __mbt_pairs_1405_10 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("Sign in · Anthropic")), ("address", mbt_compat::MbtJson::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1405_10) }))
+  r3.state("live", more=({ let __mbt_pairs_1405_10 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("title", codec::Json::String("Sign in · Anthropic")), ("address", codec::Json::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1405_10) }))
   r3.config()
   r3.frame(1000.0)
   r3.tap_label("GitHub")
@@ -1398,9 +1398,9 @@ test "non-userTab browser page shows all station browser tabs on wide screen, sw
 
 ///|
 test "read-only or non-closable browser tabs show tabs without × or ＋, ignore ⌘T/⌘W, and still switch on click" {
-  let ro_screens : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::False), ("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("desktop")), ("kind", mbt_compat::MbtJson::String("desktop")), ("title", mbt_compat::MbtJson::String("Willow 的屏幕")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("1920 × 1080")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:fv-1")), ("kind", mbt_compat::MbtJson::String("browser")), ("closable", mbt_compat::MbtJson::False), ("openUrl", mbt_compat::MbtJson::False), ("site", mbt_compat::MbtJson::String("example.com")), ("title", mbt_compat::MbtJson::String("Farview Docs")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("example.com")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:u_gh")), ("kind", mbt_compat::MbtJson::String("browser")), ("userTab", mbt_compat::MbtJson::True), ("closable", mbt_compat::MbtJson::False), ("openUrl", mbt_compat::MbtJson::False), ("site", mbt_compat::MbtJson::String("github.com")), ("title", mbt_compat::MbtJson::String("GitHub")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("github.com")), ("link", mbt_compat::MbtJson::String(""))]))]))]))
+  let ro_screens : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("browser", codec::Json::True), ("control", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("width", codec::Json::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("1920 × 1080")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:fv-1")), ("kind", codec::Json::String("browser")), ("closable", codec::Json::False), ("openUrl", codec::Json::False), ("site", codec::Json::String("example.com")), ("title", codec::Json::String("Farview Docs")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("example.com")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_gh")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::False), ("openUrl", codec::Json::False), ("site", codec::Json::String("github.com")), ("title", codec::Json::String("GitHub")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("github.com")), ("link", codec::Json::String(""))]))]))]))
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:fv-1", screens=ro_screens)
-  r.state("live", control=false, more=({ let __mbt_pairs_1441_10 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::False), ("title", mbt_compat::MbtJson::String("Farview Docs")), ("address", mbt_compat::MbtJson::String("https://example.com/docs"))]; collections::ordered_map_from_array(__mbt_pairs_1441_10) }))
+  r.state("live", control=false, more=({ let __mbt_pairs_1441_10 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::False), ("title", codec::Json::String("Farview Docs")), ("address", codec::Json::String("https://example.com/docs"))]; collections::ordered_map_from_array(__mbt_pairs_1441_10) }))
   r.config()
   r.frame(1000.0)
   { let __mbt_aa_496 = r.labelled("Farview Docs") is Some(_); if !(__mbt_aa_496) { panic("assertion failed at screen_panel_wbtest.mbt:1450: expected true") } }
@@ -1426,7 +1426,7 @@ test "read-only or non-closable browser tabs show tabs without × or ＋, ignore
 ///|
 test "narrow screen on non-userTab browser page shows tab count 3 and panel with all tabs, new tab, and close tab" {
   let r = screen_rig(w=390.0, h=844.0, platform=2, screen="browser:tab-1", screens=browser_screens())
-  r.state("live", more=({ let __mbt_pairs_1475_10 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("Sign in · Anthropic")), ("address", mbt_compat::MbtJson::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1475_10) }))
+  r.state("live", more=({ let __mbt_pairs_1475_10 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("title", codec::Json::String("Sign in · Anthropic")), ("address", codec::Json::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_1475_10) }))
   r.config()
   r.frame(1000.0)
   { let __mbt_aa_509 = r.labelled(tr("web-pages.screen.tabs") + " 3") is Some(_); if !(__mbt_aa_509) { panic("assertion failed at screen_panel_wbtest.mbt:1484: expected true") } }
@@ -1452,7 +1452,7 @@ test "narrow screen on non-userTab browser page shows tab count 3 and panel with
 ///|
 test "browser tab bar keeps current page selected even before screens topic includes it" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:tab-99", screens=browser_screens())
-  r.state("live", more=({ let __mbt_pairs_1509_10 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("OAuth Login")), ("address", mbt_compat::MbtJson::String("https://accounts.example.com/oauth"))]; collections::ordered_map_from_array(__mbt_pairs_1509_10) }))
+  r.state("live", more=({ let __mbt_pairs_1509_10 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("title", codec::Json::String("OAuth Login")), ("address", codec::Json::String("https://accounts.example.com/oauth"))]; collections::ordered_map_from_array(__mbt_pairs_1509_10) }))
   r.config()
   r.frame(1000.0)
   { let __mbt_aa_519 = r.labelled("收件箱 - Proton Mail") is Some(_); if !(__mbt_aa_519) { panic("assertion failed at screen_panel_wbtest.mbt:1518: expected true") } }
@@ -1468,7 +1468,7 @@ test "browser tab bar keeps current page selected even before screens topic incl
 test "driving a browser page follows a child OAuth popup and returns when the popup closes" {
   let r = screen_rig()
   r.live()
-  r.state("live", more=({ let __mbt_pairs_1536_10 : Array[(String, mbt_compat::MbtJson)] = [("childOpened", mbt_compat::MbtJson::Number(1.0, Option::None)), ("childScreen", mbt_compat::MbtJson::String("browser:oauth-1")), ("childTitle", mbt_compat::MbtJson::String("Sign in with Google"))]; collections::ordered_map_from_array(__mbt_pairs_1536_10) }))
+  r.state("live", more=({ let __mbt_pairs_1536_10 : Array[(String, codec::Json)] = [("childOpened", codec::Json::Number(1.0, Option::None)), ("childScreen", codec::Json::String("browser:oauth-1")), ("childTitle", codec::Json::String("Sign in with Google"))]; collections::ordered_map_from_array(__mbt_pairs_1536_10) }))
   nav_rested(r.t)
   match sfbase::app.nav.top() {
     sfbase::Page::Screen(at) => {
@@ -1490,10 +1490,10 @@ test "driving a browser page follows a child OAuth popup and returns when the po
 
 ///|
 test "a desktop's windows as its tabs: the whole screen and each window; pressed, that window shown alone, looking or driving" {
-  let windows : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("app", mbt_compat::MbtJson::String("访达")), ("title", mbt_compat::MbtJson::String("下载"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x406AC00000000000UL.reinterpret_as_int64()), Option::None)), ("app", mbt_compat::MbtJson::String("Google Chrome")), ("title", mbt_compat::MbtJson::String("发布清单"))]))])
+  let windows : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("访达")), ("title", codec::Json::String("下载"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x406AC00000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("Google Chrome")), ("title", codec::Json::String("发布清单"))]))])
   // with keyboard and mouse: in the bar's middle
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="desktop")
-  r.state("live", control=false, more=({ let __mbt_pairs_1569_39 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(__mbt_pairs_1569_39) }))
+  r.state("live", control=false, more=({ let __mbt_pairs_1569_39 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(__mbt_pairs_1569_39) }))
   r.config()
   r.frame(1000.0)
   { let __mbt_aa_533 = r.labelled(tr("web-pages.screen.wholeScreen")) is Some(_); if !(__mbt_aa_533) { panic("assertion failed at screen_panel_wbtest.mbt:1572: expected true") } }
@@ -1505,7 +1505,7 @@ test "a desktop's windows as its tabs: the whole screen and each window; pressed
   { let __mbt_aa_536 = picks.length(); let __mbt_aa_537 = 1; if !(__mbt_aa_536 == __mbt_aa_537) { panic("assert_eq failed at screen_panel_wbtest.mbt:1578") } }
   { let __mbt_aa_538 = settings::number(Some(picks[0]), "id"); let __mbt_aa_539 = 214.0; if !(__mbt_aa_538 == __mbt_aa_539) { panic("assert_eq failed at screen_panel_wbtest.mbt:1579") } }
   // shown alone: its tab pressed; the whole screen again
-  r.state("live", control=false, more=({ let __mbt_pairs_1581_39 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("windows", windows), ("window", mbt_compat::MbtJson::Number(214.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_1581_39) }))
+  r.state("live", control=false, more=({ let __mbt_pairs_1581_39 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows), ("window", codec::Json::Number(214.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_1581_39) }))
   r.tap_label(tr("web-pages.screen.wholeScreen"))
   r.t.draw()
   let again = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "window" })
@@ -1514,7 +1514,7 @@ test "a desktop's windows as its tabs: the whole screen and each window; pressed
   screen_done(r.t)
   // upright: folded into the button counting them
   let p = screen_rig(screen="desktop")
-  p.state("live", more=({ let __mbt_pairs_1590_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(__mbt_pairs_1590_24) }))
+  p.state("live", more=({ let __mbt_pairs_1590_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(__mbt_pairs_1590_24) }))
   p.config()
   p.frame(1000.0)
   { let __mbt_aa_543 = p.labelled(tr("web-pages.screen.windows") + " 3") is Some(_); if !(__mbt_aa_543) { panic("assertion failed at screen_panel_wbtest.mbt:1593: expected true") } }
@@ -1530,33 +1530,33 @@ test "a Mac that decodes H.265 asks for 4:4:4 only when screenChroma444 is enabl
   s.pause(s.src)
   s.open(s.src)
   let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
-  { let __mbt_aa_545 = settings::items(Some(asked), "codecs"); let __mbt_aa_546 = [mbt_compat::MbtJson::String("h265"), mbt_compat::MbtJson::String("jpeg")]; if !(__mbt_aa_545 == __mbt_aa_546) { panic("assert_eq failed at screen_panel_wbtest.mbt:1606") } }
+  { let __mbt_aa_545 = settings::items(Some(asked), "codecs"); let __mbt_aa_546 = [codec::Json::String("h265"), codec::Json::String("jpeg")]; if !(__mbt_aa_545 == __mbt_aa_546) { panic("assert_eq failed at screen_panel_wbtest.mbt:1606") } }
   { let __mbt_aa_547 = settings::field(Some(asked), "chroma444") is Option::None; if !(__mbt_aa_547) { panic("assertion failed at screen_panel_wbtest.mbt:1607: expected true") } }
   r.chroma444.set(true)
   s.pause(s.src)
   s.open(s.src)
   let asked2 = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
-  { let __mbt_aa_548 = settings::field(Some(asked2), "chroma444"); let __mbt_aa_549 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_548 == __mbt_aa_549) { panic("assert_eq failed at screen_panel_wbtest.mbt:1612") } }
+  { let __mbt_aa_548 = settings::field(Some(asked2), "chroma444"); let __mbt_aa_549 = Some(codec::Json::True); if !(__mbt_aa_548 == __mbt_aa_549) { panic("assert_eq failed at screen_panel_wbtest.mbt:1612") } }
   s.pause(s.src)
   screen_done(r.t)
 }
 
 ///|
-fn switch_terminals(open : Bool, cwd? : String) -> mbt_compat::MbtJson {
+fn switch_terminals(open : Bool, cwd? : String) -> codec::Json {
   let cwd = match cwd { Some(__mbt_v) => __mbt_v, None => "~/still.fail/station" }
 
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("open", (if open { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("terminals", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("term-1")), ("by", mbt_compat::MbtJson::String("左子健")), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", mbt_compat::MbtJson::String(cwd)), ("looking", mbt_compat::MbtJson::Array([]))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("open", (if open { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("左子健")), ("at", codec::Json::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", codec::Json::String(cwd)), ("looking", codec::Json::Array([]))]))]))]))
 }
 
 ///|
-fn switch_screens(browser : Bool, control : Bool) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("browser", (if browser { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("control", (if control { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("desktop")), ("kind", mbt_compat::MbtJson::String("desktop")), ("title", mbt_compat::MbtJson::String("Willow 的屏幕")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("1920 × 1080")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:u_mail")), ("kind", mbt_compat::MbtJson::String("browser")), ("userTab", mbt_compat::MbtJson::True), ("closable", mbt_compat::MbtJson::True), ("openUrl", mbt_compat::MbtJson::True), ("site", mbt_compat::MbtJson::String("mail.proton.me")), ("title", mbt_compat::MbtJson::String("收件箱 - Proton Mail")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("mail.proton.me")), ("link", mbt_compat::MbtJson::String(""))]))]))]))
+fn switch_screens(browser : Bool, control : Bool) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("browser", (if browser { codec::Json::True } else { codec::Json::False })), ("control", (if control { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("width", codec::Json::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("1920 × 1080")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_mail")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("openUrl", codec::Json::True), ("site", codec::Json::String("mail.proton.me")), ("title", codec::Json::String("收件箱 - Proton Mail")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("mail.proton.me")), ("link", codec::Json::String(""))]))]))]))
 }
 
 ///|
 test "切换远程会话: with both terminal and browser, 新建 opens submenu with 新建终端 and 新建浏览器" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_mail", screens=switch_screens(true, true), terminals=switch_terminals(true))
-  r.state("live", more=({ let __mbt_pairs_1667_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("userTab", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_1667_24) }))
+  r.state("live", more=({ let __mbt_pairs_1667_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1667_24) }))
   r.config()
   r.frame(1000.0)
   r.tap_label(tr("web-pages.remote.switchSession"))
@@ -1588,7 +1588,7 @@ test "切换远程会话: with both terminal and browser, 新建 opens submenu w
   screen_done(r.t)
   // pick 新建浏览器 -> screen.openBrowser (u_ id) + immediate switch + address bar focus
   let r2 = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_mail", screens=switch_screens(true, true), terminals=switch_terminals(true))
-  r2.state("live", more=({ let __mbt_pairs_1706_25 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("userTab", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_1706_25) }))
+  r2.state("live", more=({ let __mbt_pairs_1706_25 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1706_25) }))
   r2.config()
   r2.frame(1000.0)
   r2.tap_label(tr("web-pages.remote.switchSession"))
@@ -1617,7 +1617,7 @@ test "切换远程会话: with both terminal and browser, 新建 opens submenu w
 test "切换远程会话: terminal only shows 新建终端 directly; browser only shows 新建浏览器 directly" {
   // terminal only (browser=false)
   let r_term = screen_rig(w=1280.0, h=800.0, platform=0, screen="desktop", screens=switch_screens(false, true), terminals=switch_terminals(true))
-  r_term.state("live", more=({ let __mbt_pairs_1742_29 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_1742_29) }))
+  r_term.state("live", more=({ let __mbt_pairs_1742_29 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_1742_29) }))
   r_term.config()
   r_term.frame(1000.0)
   r_term.tap_label(tr("web-pages.remote.switchSession"))
@@ -1636,7 +1636,7 @@ test "切换远程会话: terminal only shows 新建终端 directly; browser onl
   screen_done(r_term.t)
   // browser only (terminals.open=false)
   let r_br = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_mail", screens=switch_screens(true, true), terminals=switch_terminals(false))
-  r_br.state("live", more=({ let __mbt_pairs_1768_27 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("browser")), ("openUrl", mbt_compat::MbtJson::True), ("userTab", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_1768_27) }))
+  r_br.state("live", more=({ let __mbt_pairs_1768_27 : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1768_27) }))
   r_br.config()
   r_br.frame(1000.0)
   r_br.tap_label(tr("web-pages.remote.switchSession"))
@@ -1667,20 +1667,20 @@ test "terminal 控制中心: 切换远程会话 shows 新建 submenu with 新建
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   sf::set_dark(Some(false))
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let base = sfbase::made_source(topic=fn(name, _) {
     if name == "terminals" {
       Some(switch_terminals(true, cwd=""))
     } else if name == "screens" {
       Some(switch_screens(true, true))
     } else if name == "prefs" {
-      Some(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+      Some(codec::Json::Object(collections::ordered_map_new()))
     } else {
       Option::None
     }
   }, call=fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   })
   let src : sfbase::Source = { let __mbt_su_b_588 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_588.topic_read, topic_key: __mbt_su_b_588.topic_key, topic_keyed: __mbt_su_b_588.topic_keyed, topic_scope: __mbt_su_b_588.topic_scope, topic_alive: __mbt_su_b_588.topic_alive, topic_lease_own: __mbt_su_b_588.topic_lease_own, waits: __mbt_su_b_588.waits, generation: __mbt_su_b_588.generation, call: __mbt_su_b_588.call, call_bytes: __mbt_su_b_588.call_bytes, read_bytes: __mbt_su_b_588.read_bytes, read_going: __mbt_su_b_588.read_going, stream: __mbt_su_b_588.stream, cancel: __mbt_su_b_588.cancel, sign_in: __mbt_su_b_588.sign_in, signing_in: __mbt_su_b_588.signing_in, sign_in_step: __mbt_su_b_588.sign_in_step, picture: __mbt_su_b_588.picture, picture_waits: __mbt_su_b_588.picture_waits, fatal: __mbt_su_b_588.fatal, file: __mbt_su_b_588.file, poster: __mbt_su_b_588.poster, draft_picture: __mbt_su_b_588.draft_picture, images: __mbt_su_b_588.images, now: __mbt_su_b_588.now, leave: __mbt_su_b_588.leave, release: __mbt_su_b_588.release, refresh: __mbt_su_b_588.refresh, read_only: __mbt_su_b_588.read_only, reads_ahead: __mbt_su_b_588.reads_ahead, asks_devices: __mbt_su_b_588.asks_devices, asks_outline: __mbt_su_b_588.asks_outline, switches_ahead: __mbt_su_b_588.switches_ahead, asks_station_updates: __mbt_su_b_588.asks_station_updates, asks_station_move: __mbt_su_b_588.asks_station_move, asks_station_workspaces: __mbt_su_b_588.asks_station_workspaces, asks_terminals: fn() { true }, asks_agent_rates: __mbt_su_b_588.asks_agent_rates, swr_views: __mbt_su_b_588.swr_views, gates_opens: __mbt_su_b_588.gates_opens } }
   let t = ui::Tester::new(fn(c) {

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "text"
 
 // Delegated to `assets.pion`: `math_glyph_table` (with binary layout validation) and `math_outline`.
@@ -14,27 +14,27 @@ import "text"
 // moved to 00_init_order.pion: init_math
 
 ///|
-fn math_field(j : mbt_compat::MbtJson, key : String) -> mbt_compat::MbtJson {
-  match j { mbt_compat::MbtJson::Object(m) => collections::ordered_map_get_mapkey(m, key).unwrap_or(mbt_compat::MbtJson::Null); _ => mbt_compat::MbtJson::Null }
+fn math_field(j : codec::Json, key : String) -> codec::Json {
+  match j { codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, key).unwrap_or(codec::Json::Null); _ => codec::Json::Null }
 }
 
 ///|
-fn math_array(j : mbt_compat::MbtJson) -> Array[mbt_compat::MbtJson] {
-  match j { mbt_compat::MbtJson::Array(a) => a; _ => [] }
+fn math_array(j : codec::Json) -> Array[codec::Json] {
+  match j { codec::Json::Array(a) => a; _ => [] }
 }
 
 ///|
-fn math_string(j : mbt_compat::MbtJson) -> String {
-  match j { mbt_compat::MbtJson::String(s) => s; _ => "" }
+fn math_string(j : codec::Json) -> String {
+  match j { codec::Json::String(s) => s; _ => "" }
 }
 
 ///|
-fn math_number(j : mbt_compat::MbtJson) -> Double {
-  match j { mbt_compat::MbtJson::Number(n, _) => n; _ => 0.0 }
+fn math_number(j : codec::Json) -> Double {
+  match j { codec::Json::Number(n, _) => n; _ => 0.0 }
 }
 
 ///|
-fn math_inline(j : mbt_compat::MbtJson) -> Option[text::InlineDrawing] {
+fn math_inline(j : codec::Json) -> Option[text::InlineDrawing] {
   if math_string(math_field(j, "font")) != "tex-4.1.3" { return Option::None }
   let key = j.stringify()
   if collections::ordered_map_get_mapkey(math_drawings, key) is Some(d) { return Some(d) }

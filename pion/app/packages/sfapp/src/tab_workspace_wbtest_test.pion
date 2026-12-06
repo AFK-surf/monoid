@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -76,12 +76,12 @@ fn tab_src(base : sfbase::Source, away : Elsewhere, calls : Array[(String, Strin
       }
       let got = base.topic(name, params).get().snapshot()
       if name == "shareIn" {
-        away.shared_in.push(settings::text(Some(mbt_compat::MbtJson::Object(params)), "scope"))
+        away.shared_in.push(settings::text(Some(codec::Json::Object(params)), "scope"))
       }
       match (name, got.value) {
-        ("accounts", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
+        ("accounts", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(codec::Json::Array([])) }
         ("workspaces", Some(_)) if away.unanswered => sfbase::Topic::{ ..got, value: None }
-        ("workspaces", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
+        ("workspaces", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(codec::Json::Array([])) }
         ("workspaces", Some(.Array(accounts))) if !away.gone.is_empty() || away.failing || away.all_gone => {
           let kept = collections::arr_map(accounts, fn(a) {
             match a {
@@ -89,19 +89,19 @@ fn tab_src(base : sfbase::Source, away : Elsewhere, calls : Array[(String, Strin
                 let m = m.copy()
                 match collections::ordered_map_get_mapkey(m, "workspaces") {
                   Some(.Array(list)) =>
-                  m.set("workspaces", mbt_compat::MbtJson::Array(collections::arr_filter(list, fn(w) { !away.all_gone && !away.gone.contains(settings::text(Some(w), "id")) })))
+                  m.set("workspaces", codec::Json::Array(collections::arr_filter(list, fn(w) { !away.all_gone && !away.gone.contains(settings::text(Some(w), "id")) })))
                   _ => ()
                 }
                 if away.failing {
-                  m.set("loaded", mbt_compat::MbtJson::False)
-                  m.set("error", mbt_compat::MbtJson::String("network"))
+                  m.set("loaded", codec::Json::False)
+                  m.set("error", codec::Json::String("network"))
                 }
-                mbt_compat::MbtJson::Object(m)
+                codec::Json::Object(m)
               }
               _ => a
             }
           })
-          sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array(kept)) }
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Array(kept)) }
         }
         _ => got
       }

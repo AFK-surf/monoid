@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "sf"
 import "text"
 import "ui"
@@ -13,7 +13,7 @@ import "utf16"
 
 ///|
 /// 建实神社's ema rack: the week's offerings, the top model, four heroines' wishes on four plaques, the chats at work.
-fn sr_ema(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_ema(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() {
     let a = sr_args(fleet())
     a.push(("n", sr_num(sr_arg(a, "archived"))))

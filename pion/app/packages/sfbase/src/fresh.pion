@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -19,7 +19,7 @@ pub struct FreshChat {
   pub starting : signals::Signal[Bool]
   pub sending : signals::Signal[Bool]
   pub became : signals::Signal[Option[ChatRef]]
-  pub scene : signals::Signal[Option[mbt_compat::MbtJson]]
+  pub scene : signals::Signal[Option[codec::Json]]
   pub room : signals::Signal[Double]
   pub foot : signals::Signal[Double]
 }
@@ -152,7 +152,7 @@ pub fn fresh_reset() -> Unit {
 
 ///|
 /// What was picked, as one string: a pick changed makes the chat anew (until a message went to it).
-pub fn picked_sig(v : Option[mbt_compat::MbtJson]) -> String {
+pub fn picked_sig(v : Option[codec::Json]) -> String {
   settings::text(settings::field(v, "model"), "model") +
   "|" +
   settings::text(v, "runtime") +
@@ -162,8 +162,8 @@ pub fn picked_sig(v : Option[mbt_compat::MbtJson]) -> String {
   settings::text(v, "profile") +
   "|" +
   (match settings::field(v, "fast") {
-    Some(mbt_compat::MbtJson::True) => "fast"
-    Some(mbt_compat::MbtJson::False) => "standard"
+    Some(codec::Json::True) => "fast"
+    Some(codec::Json::False) => "standard"
     _ => ""
   })
 }
@@ -171,7 +171,7 @@ pub fn picked_sig(v : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// What is picked now (`v`, the newChat view): the chat made for it before is let go if it was made with other picks
 /// and nothing was sent to it yet.
-pub fn fresh_picked(v : Option[mbt_compat::MbtJson]) -> Unit {
+pub fn fresh_picked(v : Option[codec::Json]) -> Unit {
   if !fresh.sent.get() && !fresh.starting.get() && picked_sig(v) != fresh.made_sig.get() {
     fresh.made.set("")
   }
@@ -179,13 +179,13 @@ pub fn fresh_picked(v : Option[mbt_compat::MbtJson]) -> Unit {
 
 ///|
 /// Picks for a new chat in the workspace (`newChat.pick`, the core keeps them): each given changes only that.
-pub fn pick_new(src : Source, ws : String, fill : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn pick_new(src : Source, ws : String, fill : collections::OrderedMap[String, codec::Json]) -> Unit {
   if src.read_only {
     toast_later(read_only_words)
     return
   }
-  fill.set("scope", mbt_compat::MbtJson::String(ws))
-  (src.call)("newChat.pick", mbt_compat::MbtJson::Object(fill), fn(res) {
+  fill.set("scope", codec::Json::String(ws))
+  (src.call)("newChat.pick", codec::Json::Object(fill), fn(res) {
     match res {
       Err(e) => {
         toast_later(sf::t("android-chat.pick.failed", args=[("error", settings::text(Some(e), "message"))]))
@@ -206,7 +206,7 @@ pub fn fresh_view(r : ChatRef) -> Option[(ChatView, Array[Entry])] {
     match fresh_views.v {
       Some((k, v, list)) if k == r => Some((v, list))
       _ => {
-        let v = chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String(r.title)), ("pending", mbt_compat::MbtJson::True), ("key", mbt_compat::MbtJson::String(r.session))])))
+        let v = chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(r.title)), ("pending", codec::Json::True), ("key", codec::Json::String(r.session))])))
         // (never empty: its first message is in it from the frame it was sent, sent_local)
         let list = collections::arr_filter(entries_of(v), fn(e) { !(e is Entry::Empty) })
         fresh_views.v = Some((r, v, list))

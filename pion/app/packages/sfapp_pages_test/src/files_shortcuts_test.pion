@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfapp"
 import "sfapptest"
 import "sfbase"
@@ -13,8 +13,8 @@ import "ui"
 test "a pinned folder and the same favorite appear once in the common places" {
   sfapp::new_run()
   let src = sffixture::fixture("home")
-  let saved : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String("/Users/lin/文档")), ("path", mbt_compat::MbtJson::String("")), ("name", mbt_compat::MbtJson::String("文档"))]))])
-  sffixture::fix_browse_prefs_set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("driveFavorites", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::String(saved.stringify()))])))]))) |> ignore
+  let saved : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String("/Users/lin/文档")), ("path", codec::Json::String("")), ("name", codec::Json::String("文档"))]))])
+  sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("driveFavorites", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::String(saved.stringify()))])))]))) |> ignore
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/files_shortcuts_test.mbt:11:11-11:100@stillfail")
   sfbase::app.nav.replace(.Files)
   t.run_for(ui::move_most_ms)

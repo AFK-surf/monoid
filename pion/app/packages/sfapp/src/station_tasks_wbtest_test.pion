@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -270,11 +270,11 @@ test "a joined full station offers 改为只执行任务 in its ⋯ menu when mi
     let tp = base.topic(name, params).get().snapshot()
     if name == "station" {
       match tp.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
+        Some(codec::Json::Object(m)) => {
           let m2 = m.copy()
-          m2.set("joined", mbt_compat::MbtJson::True)
-          m2.set("home", mbt_compat::MbtJson::String("个人"))
-          { let __mbt_su_b_69 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_69.error, version: __mbt_su_b_69.version } }
+          m2.set("joined", codec::Json::True)
+          m2.set("home", codec::Json::String("个人"))
+          { let __mbt_su_b_69 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(m2)), error: __mbt_su_b_69.error, version: __mbt_su_b_69.version } }
         }
         _ => tp
       }

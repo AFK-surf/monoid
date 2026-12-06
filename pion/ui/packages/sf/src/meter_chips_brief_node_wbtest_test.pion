@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "signals"
 import "ui"
 import "utf16"
@@ -12,8 +12,8 @@ import "utf16"
 
 ///|
 /// A meter as the core says one (its short name, how much is left in %, its level, its figure and unit).
-fn mb_meter(short : String, left : Int, level : String, big : String, unit : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("short", mbt_compat::MbtJson::String(short)), ("left", mbt_compat::MbtJson::Number(left.to_double(), Option::None)), ("level", mbt_compat::MbtJson::String(level)), ("remaining", mbt_compat::MbtJson::String(if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" })), ("big", mbt_compat::MbtJson::String(big)), ("unit", mbt_compat::MbtJson::String(unit)), ("label", mbt_compat::MbtJson::String(short)), ("value", mbt_compat::MbtJson::String(big))]))
+fn mb_meter(short : String, left : Int, level : String, big : String, unit : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String(short)), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String(level)), ("remaining", codec::Json::String(if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" })), ("big", codec::Json::String(big)), ("unit", codec::Json::String(unit)), ("label", codec::Json::String(short)), ("value", codec::Json::String(big))]))
 }
 
 ///|

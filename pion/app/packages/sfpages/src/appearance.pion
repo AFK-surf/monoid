@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -254,7 +254,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
 
 ///|
 /// The faces chosen at a glance (FontRow: deduplicated names across all 6 slots, ignoring "" and "none"), or the app's own.
-fn fonts_said(prefs : Option[mbt_compat::MbtJson]) -> String {
+fn fonts_said(prefs : Option[codec::Json]) -> String {
   let fonts = settings::field(prefs, "fonts")
   let faces = settings::field(prefs, "faces")
   let list = settings::items(faces, "list")

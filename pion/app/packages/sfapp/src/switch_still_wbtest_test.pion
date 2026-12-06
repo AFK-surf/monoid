@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -50,29 +50,29 @@ fn still_chat(session : String, title : String) -> sfbase::ChatRef {
 ///|
 /// The chats' list `params` asks for as the made-up core says it, `n` changes on: a chat come at the top of the first
 /// day, the newest (another workspace's lists, empty in the fixture, given it as their first day).
-fn still_chats(v : Option[mbt_compat::MbtJson], n : Int, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
-  guard n > 0 && v is Some(mbt_compat::MbtJson::Object(m)) else { return v }
+fn still_chats(v : Option[codec::Json], n : Int, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  guard n > 0 && v is Some(codec::Json::Object(m)) else { return v }
   let m = m.copy()
   let come = sffixture::row("z\{n}", "新来的对话 \{n}", "ws1/st1", "刚刚", collections::ordered_map_new())
   let days = match collections::ordered_map_get_mapkey(m, "days") {
-    Some(mbt_compat::MbtJson::Array(ds)) => ds.copy()
+    Some(codec::Json::Array(ds)) => ds.copy()
     _ => []
   }
   match collections::arr_get(days, 0) {
-    Some(mbt_compat::MbtJson::Object(d)) => {
+    Some(codec::Json::Object(d)) => {
       let d = d.copy()
       let items = match collections::ordered_map_get_mapkey(d, "items") {
-        Some(mbt_compat::MbtJson::Array(a)) => collections::arr_concat([come], a)
+        Some(codec::Json::Array(a)) => collections::arr_concat([come], a)
         _ => [come]
       }
-      d.set("items", mbt_compat::MbtJson::Array(items))
-      days[0] = mbt_compat::MbtJson::Object(d)
+      d.set("items", codec::Json::Array(items))
+      days[0] = codec::Json::Object(d)
     }
-    _ => days.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("daysAgo", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("今天")), ("items", mbt_compat::MbtJson::Array([come]))])))
+    _ => days.push(codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("今天")), ("items", codec::Json::Array([come]))])))
   }
   ignore(params)
-  m.set("days", mbt_compat::MbtJson::Array(days))
-  Some(mbt_compat::MbtJson::Object(m))
+  m.set("days", codec::Json::Array(days))
+  Some(codec::Json::Object(m))
 }
 
 ///|
@@ -85,7 +85,7 @@ fn still_open(s : StillScreen) -> (ui::Tester, sfbase::Source, signals::Signal[I
   let base = sffixture::fixture("chat")
   // (read as the core's topic is worked out: a change of it told as the core tells one, to what holds the list)
   let bump = signals::signal(0)
-  let made : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Bool = fn() { true }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let made : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Bool = fn() { true }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let t = (base.topic_read)(name, params)
     if name == "chats" {
       { let __mbt_su_b_4 : sfbase::Topic = t; sfbase::Topic::{ value: still_chats(t.value, bump.get(), params), error: __mbt_su_b_4.error, version: __mbt_su_b_4.version } }

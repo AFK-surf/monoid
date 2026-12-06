@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -23,8 +23,8 @@ fn reading_case(ws : signals::Signal[sfbase::Topic], status : signals::Signal[St
       "workspaces" => ws.get()
       "status" => {
         let s = status.get()
-        let lines = if s == "" { [] } else { [mbt_compat::MbtJson::String(s)] }
-        sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(s)), ("lines", mbt_compat::MbtJson::Array(lines))]))), error: Option::None, version: utf16::len(s) + 1 }
+        let lines = if s == "" { [] } else { [codec::Json::String(s)] }
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(s)), ("lines", codec::Json::Array(lines))]))), error: Option::None, version: utf16::len(s) + 1 }
       }
       _ => base.topic(name, params).get().snapshot()
     }
@@ -43,7 +43,7 @@ fn reading_topic(error? : String, version? : Int) -> sfbase::Topic {
   let error = match error { Some(__mbt_v) => __mbt_v, None => "" }
   let version = match version { Some(__mbt_v) => __mbt_v, None => 1 }
 
-  sfbase::Topic::{ value: Option::None, error: if error == "" { Option::None } else { Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String(error))]))) }, version: version }
+  sfbase::Topic::{ value: Option::None, error: if error == "" { Option::None } else { Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(error))]))) }, version: version }
 }
 
 ///|
@@ -82,7 +82,7 @@ test "signed in, its workspaces read as nodes: what the core waits on said as it
   t.frame()
   let failed = (t.find("连接 still.fail cloud 失败") is Some(_), t.find("正在读取你的 workspace") is Option::None)
   // (read: none of them, every account answered: the landing)
-  ws.set(sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1")), ("email", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林"))]))), ("workspaces", mbt_compat::MbtJson::Array([])), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])), error: Option::None, version: 3 })
+  ws.set(sfbase::Topic::{ value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林"))]))), ("workspaces", codec::Json::Array([])), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))])), error: Option::None, version: 3 })
   t.frame()
   let landing = (t.find("尚未加入任何 workspace") is Some(_), t.find("连接 still.fail cloud 失败") is Option::None)
   { let __mbt_aa_4 = (reading, waits, failed, landing); let __mbt_aa_5 = (true, true, (true, true), (true, true)); if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at reading_tree_wbtest.mbt:86") } }
@@ -110,7 +110,7 @@ test "signed in, its workspaces read as nodes, then read with one in them: the w
   let t = reading_case(ws, signals::signal("", same=fn(a, b) { a == b }))
   let reading = t.find("正在读取你的 workspace") is Some(_)
   ws.set(sfbase::Topic::{
-    value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1")), ("email", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林"))]))), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("members", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])),
+    value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))])),
     error: Option::None,
     version: 3,
   })

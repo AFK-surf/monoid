@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -382,7 +382,7 @@ fn Viewer::md_mark_picked(self : Viewer, p : ui::WordsPicked, from : Int, to : I
   let (at, lines, section) = self.md_where(from, to, words)
   let (whose, said, _) = md_quote(self.file.name, lines, section, words, "")
   let mark = self.md_mark_whose() + md_mark_of((from, to), at, lines, section)
-  writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String(whose)), ("text", mbt_compat::MbtJson::String(said)), ("comment", mbt_compat::MbtJson::String("")), ("role", mbt_compat::MbtJson::String("file")), ("mark", mbt_compat::MbtJson::String(mark))])))
+  writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(whose)), ("text", codec::Json::String(said)), ("comment", codec::Json::String("")), ("role", codec::Json::String("file")), ("mark", codec::Json::String(mark))])))
   // (its comment line asks the composer for the focus; here the note's own field has it)
   writing_focused(src, w)
   let quotes = signals::untracked(fn() { w.quotes.get() })

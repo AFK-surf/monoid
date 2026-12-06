@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 // The core's topics read for something that ends (a page, a chat's sheets), let go of as it ends: a topic read is
@@ -69,8 +69,8 @@ pub fn held_end() -> Unit {
 
 ///|
 /// The topic `name` with `params`, read for `scope` (let go of with it: let_go).
-pub fn hold(src : Source, scope_ : String, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[TopicState] {
-  let key = name + "\u{1}" + mbt_compat::MbtJson::Object(params).stringify()
+pub fn hold(src : Source, scope_ : String, name : String, params : collections::OrderedMap[String, codec::Json]) -> signals::Computed[TopicState] {
+  let key = name + "\u{1}" + codec::Json::Object(params).stringify()
   let topics = match collections::ordered_map_get_mapkey(held_topics, scope_) {
     Some(m) => m
     Option::None => {
@@ -103,8 +103,8 @@ pub fn hold(src : Source, scope_ : String, name : String, params : collections::
 ///|
 /// The topic `name` with `params` as `scope` holds it of `src`, where it does (hold's); None where it holds none such.
 /// It asks nothing and holds nothing.
-fn held_state(src : Source, scope_ : String, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[signals::Computed[TopicState]] {
-  let key = name + "\u{1}" + mbt_compat::MbtJson::Object(params).stringify()
+fn held_state(src : Source, scope_ : String, name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[signals::Computed[TopicState]] {
+  let key = name + "\u{1}" + codec::Json::Object(params).stringify()
   match collections::ordered_map_get_mapkey(held_topics, scope_) {
     Some(m) =>
     match collections::ordered_map_get_mapkey(m, key) {

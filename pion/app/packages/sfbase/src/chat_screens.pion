@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -130,12 +130,12 @@ pub fn chat_remote_first(r : ChatRef, screens : Array[ChatScreen], can_terminal 
     __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { s => true, _ => false }) => match __mbt_ap_1[0] { s => {
       match src {
         Some(source) => {
-          let sr = signals::untracked(fn() { source.topic("screens", ({ let __mbt_pairs_121_70 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_121_70) })).get() })
+          let sr = signals::untracked(fn() { source.topic("screens", ({ let __mbt_pairs_121_70 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_121_70) })).get() })
           if live_screen_confirmed(sr, s.id) {
             open_screen(r.station, s.id, Some(s.title))
           } else if !cap_settled(sr) {
             let scope_ = "chat-remote-first/" + r.station
-            let ssub = hold(source, scope_, "screens", ({ let __mbt_pairs_126_55 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_126_55) }))
+            let ssub = hold(source, scope_, "screens", ({ let __mbt_pairs_126_55 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_126_55) }))
             press_wait(fn() { cap_settled(ssub.get()) }, fn() {
               let cur = ssub.untracked()
               let_go(source, scope_)
@@ -153,12 +153,12 @@ pub fn chat_remote_first(r : ChatRef, screens : Array[ChatScreen], can_terminal 
     __mbt_ap_2 if __mbt_ap_2.length() == 0 => if can_terminal && (terminals_capable_fn.v)() {
       match src {
         Some(source) => {
-          let tr = signals::untracked(fn() { source.topic("terminals", ({ let __mbt_pairs_150_74 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_150_74) })).get() })
+          let tr = signals::untracked(fn() { source.topic("terminals", ({ let __mbt_pairs_150_74 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_150_74) })).get() })
           if tr.is_confirmed_known() && settings::flag(tr.value, "open") {
             open_terminal(r.station, "new", "", r.session)
           } else if !cap_settled(tr) {
             let scope_ = "chat-remote-first/" + r.station
-            let tsub = hold(source, scope_, "terminals", ({ let __mbt_pairs_155_59 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_155_59) }))
+            let tsub = hold(source, scope_, "terminals", ({ let __mbt_pairs_155_59 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_155_59) }))
             press_wait(fn() { cap_settled(tsub.get()) }, fn() {
               let cur = tsub.untracked()
               let_go(source, scope_)
@@ -188,7 +188,7 @@ fn chat_terminal_short(cwd : String) -> String {
 
 ///|
 /// Build and show the unified remote menu for chat `r`.
-fn chat_remote_menu_show(src : Option[Source], r : ChatRef, screens : Array[ChatScreen], can_browser : Bool, can_terminal : Bool, terminals_val : Option[mbt_compat::MbtJson], from : sf::Beside, along : view::Along, terms_sig? : Option[signals::Computed[TopicState]], screens_sig? : Option[signals::Computed[TopicState]], on_gone? : () -> Unit) -> Unit {
+fn chat_remote_menu_show(src : Option[Source], r : ChatRef, screens : Array[ChatScreen], can_browser : Bool, can_terminal : Bool, terminals_val : Option[codec::Json], from : sf::Beside, along : view::Along, terms_sig? : Option[signals::Computed[TopicState]], screens_sig? : Option[signals::Computed[TopicState]], on_gone? : () -> Unit) -> Unit {
   let terms_sig = match terms_sig { Some(__mbt_v) => __mbt_v, None => Option::None }
   let screens_sig = match screens_sig { Some(__mbt_v) => __mbt_v, None => Option::None }
   let on_gone = match on_gone { Some(__mbt_v) => __mbt_v, None => fn() { } }
@@ -404,7 +404,7 @@ pub fn chat_remote_open(src : Source, r : ChatRef, v : ChatView, from~ : sf::Bes
 
   let term_ok = v.can_terminal() && (terminals_capable_fn.v)() && signals::untracked(fn() { (src.asks_terminals)() })
   let scope_ = "chat-remote/" + r.station
-  let ask_params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station))])
+  let ask_params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station))])
   let ssub = hold(src, scope_, "screens", ask_params)
   if !term_ok {
     press_wait(fn() { cap_settled(ssub.get()) }, fn() {

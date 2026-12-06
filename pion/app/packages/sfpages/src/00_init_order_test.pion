@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfkept"
@@ -14,7 +14,7 @@ let about_local : String =
 #|{"data":"~/.stillfail","runner":"service","version":"0.1.1288","service":{"kind":"launchd","name":"fail.still.station"},"workspace":{"id":"ws1","station":"st1","name":"星火工作室","stationName":"Willow","removed":false}}
 
 // origin: accounts_wbtest.mbt:1687:1:39:54
-let whitelisted_three : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st1")), ("name", mbt_compat::MbtJson::String("Willow")), ("online", mbt_compat::MbtJson::True), ("acceptAutoChats", mbt_compat::MbtJson::False)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st2")), ("name", mbt_compat::MbtJson::String("Maple")), ("online", mbt_compat::MbtJson::True), ("acceptAutoChats", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st3")), ("name", mbt_compat::MbtJson::String("Birch")), ("online", mbt_compat::MbtJson::True), ("acceptAutoChats", mbt_compat::MbtJson::False)]))]
+let whitelisted_three : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st3")), ("name", codec::Json::String("Birch")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::False)]))]
 
 // origin: agent_card_node_wbtest.mbt:9:1:25:25
 let agent_at : String = "s-c1"

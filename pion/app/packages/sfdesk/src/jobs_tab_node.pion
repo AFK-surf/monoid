@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -185,7 +185,7 @@ fn jobs_tab_row_shape(k : JobsTabRow) -> Int {
 /// end where it says one; a job one of those to pick between (`selected`: read out selected, on the picked ground while
 /// it says so), a service a button; while `press` says so, the pointer's ground on it and `on_press` as it is pressed,
 /// else nothing to the hand (a service that opens nothing, disabled).
-fn jobs_tab_row(row : view::View, job : () -> Option[mbt_compat::MbtJson], end : () -> String, selected? : () -> Bool, press : () -> Bool, on_press : () -> Unit) -> Unit {
+fn jobs_tab_row(row : view::View, job : () -> Option[codec::Json], end : () -> String, selected? : () -> Bool, press : () -> Bool, on_press : () -> Unit) -> Unit {
   sf::action_box_node(row, fn() { settings::text(job(), "name") }, fn(_) { on_press() }, selected?=selected, disabled=fn() { !press() }, fn(b) {
     sf::style_node(b, fn() { if press() { job_row_style } else { job_row_static } }, loc="src/sfdesk/jobs_tab_node.mbt:183:5-183:85@stillfail")
     match selected {
@@ -224,7 +224,7 @@ fn jobs_tab_row(row : view::View, job : () -> Option[mbt_compat::MbtJson], end :
 /// the tab's foot (in its corners), its dot, name and state, the choice of what it said and its output, its stop while it
 /// runs (round, in its corner, concentric with it); its command under them, whole in its tip; then what it said with the
 /// time of day and its last output, or its output as it grows.
-fn job_detail_node(v : view::View, src : sfbase::Source, station : String, id : String, job : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, foot_card : () -> ui::Style) -> Unit {
+fn job_detail_node(v : view::View, src : sfbase::Source, station : String, id : String, job : () -> Option[codec::Json], tips : sf::TipLayer, foot_card : () -> ui::Style) -> Unit {
   let running = fn() { settings::text(job(), "state") == "running" }
   v.box(fn(card) {
     sf::style_node(card, fn() { job_detail_box.then(foot_card()).then(job_detail_at(running())) }, loc="src/sfdesk/jobs_tab_node.mbt:231:5-231:99@stillfail")
@@ -317,12 +317,12 @@ fn job_detail_node(v : view::View, src : sfbase::Source, station : String, id : 
 /// them, a block a line by its number, following its end while it is scrolled there; words saying it wrote nothing
 /// where it did not, its line of bones while it is read.
 fn job_output_node(v : view::View, src : sfbase::Source, station : String, id : String) -> Unit {
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("job", mbt_compat::MbtJson::String(id)), ("lines", mbt_compat::MbtJson::Number(job_output_lines, Option::None))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("job", codec::Json::String(id)), ("lines", codec::Json::Number(job_output_lines, Option::None))])
   let log = sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", params)
   // (its lines as they are now, each by its number, in the theme's ink, a line's runs worked out as it comes and kept
   // while it is the same: job_output_of's)
   let lines : signals::Computed[Option[sfbase::TermLines]] = signals::computed(fn(_) {
-    guard log.get().value is Some(mbt_compat::MbtJson::Object(_)) else { return Option::None }
+    guard log.get().value is Some(codec::Json::Object(_)) else { return Option::None }
     let t = sf::theme()
     Some(sfbase::job_output_of(src, params, t.p.text, t.dark))
   }, loc="src/sfdesk/jobs_tab_node.mbt:334:55-338:5@stillfail")

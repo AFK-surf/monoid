@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -179,7 +179,7 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
         name: a.name,
         reason: a.reason,
         timeout: (a.timeout_kind, a.timeout_seconds),
-        ask: mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rig", mbt_compat::MbtJson::String(a.rig)), ("name", mbt_compat::MbtJson::String(a.name)), ("session", mbt_compat::MbtJson::String(a.session)), ("chat", mbt_compat::MbtJson::String(a.chat)), ("title", mbt_compat::MbtJson::String(a.title)), ("by", mbt_compat::MbtJson::String(a.by)), ("device", mbt_compat::MbtJson::String(a.device)), ("deviceName", mbt_compat::MbtJson::String(a.device_name))])),
+        ask: codec::Json::Object(collections::ordered_map_from_array([("rig", codec::Json::String(a.rig)), ("name", codec::Json::String(a.name)), ("session", codec::Json::String(a.session)), ("chat", codec::Json::String(a.chat)), ("title", codec::Json::String(a.title)), ("by", codec::Json::String(a.by)), ("device", codec::Json::String(a.device)), ("deviceName", codec::Json::String(a.device_name))])),
         mine: mine_to_node(here, assignee()),
         who: who(),
         device: a.device_name,
@@ -194,7 +194,7 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
       // (in safe mode its approval is 设置 › 安全's, to people the one safe mode there is, FB-45; else 共享调试's)
       let locked = match core {
         Some(c) =>
-        signals::untracked(fn() { settings::flag((c.topic)("rigs", ({ let __mbt_pairs_227_62 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(settings::workspace_of(here.station)))]; collections::ordered_map_from_array(__mbt_pairs_227_62) })).get().value, "locked") })
+        signals::untracked(fn() { settings::flag((c.topic)("rigs", ({ let __mbt_pairs_227_62 : Array[(String, codec::Json)] = [("workspace", settings::str(settings::workspace_of(here.station)))]; collections::ordered_map_from_array(__mbt_pairs_227_62) })).get().value, "locked") })
         Option::None => false
       }
       sfbase::open_page(if locked { .Setting(settings::Route::Security) } else { .Setting(settings::Route::AdbShare(here.station)) })

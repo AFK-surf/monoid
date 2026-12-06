@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -63,7 +63,7 @@ pub fn update_reset() -> Unit {
 /// AppRelease, or null), asking again at once when `now` (else it may answer what it last heard); `url(file)` is where
 /// a build's file is downloaded from.
 pub struct UpdateSource {
-  pub check : (Int, Bool, (Result[mbt_compat::MbtJson, String]) -> Unit) -> Unit
+  pub check : (Int, Bool, (Result[codec::Json, String]) -> Unit) -> Unit
   pub url : (String) -> String
 }
 
@@ -84,7 +84,7 @@ pub enum UpdateSaid {
 /// followed: update_how); whether it was asked at the start, the source, the update dialog (its presenter's serial, 0
 /// none yet).
 pub struct Update {
-  pub available : signals::Signal[Option[mbt_compat::MbtJson]]
+  pub available : signals::Signal[Option[codec::Json]]
   pub mut asked : Bool
   pub checking : signals::Signal[Bool]
   pub mut source : Option[UpdateSource]
@@ -116,7 +116,7 @@ pub fn stale_build_now() -> Bool {
 /// Updates `stale_build` from the core's `prefs` topic.
 /// Never in the App Store's build (MBUI_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
 /// TestFlight to send anyone to.
-pub fn stale_build_from_prefs(prefs : Option[mbt_compat::MbtJson]) -> Unit {
+pub fn stale_build_from_prefs(prefs : Option[codec::Json]) -> Unit {
   stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("MBUI_STORE") != "appstore")
 }
 
@@ -209,17 +209,17 @@ pub fn set_update_source(s : Option[UpdateSource]) -> Unit {
 pub fn cloud_updates(src : Source, feed : String, origin : String) -> UpdateSource {
   UpdateSource::{
     check: fn(version, now, done) {
-      let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("platform", mbt_compat::MbtJson::String(feed)), ("versionCode", mbt_compat::MbtJson::Number(version.to_double(), Option::None)), ("now", (if now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+      let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("platform", codec::Json::String(feed)), ("versionCode", codec::Json::Number(version.to_double(), Option::None)), ("now", (if now { codec::Json::True } else { codec::Json::False }))])
       // release keys taken beside the app's own (the core's app-release.ts): its environment's STILLFAIL_RELEASE_KEYS,
       // comma-separated, as the station and the desktop app take them (a test's own releases, a dev cloud's)
 
       let keys = (collections::arr_map(collections::arr_filter(collections::arr_map(ui::env("STILLFAIL_RELEASE_KEYS")
-        .split(","), fn(k) { k.trim() }), fn(k) { k != "" }), mbt_compat::MbtJson::string))
+        .split(","), fn(k) { k.trim() }), fn(k) { k != "" }), codec::Json::string))
 
       if keys.length() > 0 {
-        params.set("keys", mbt_compat::MbtJson::Array(keys))
+        params.set("keys", codec::Json::Array(keys))
       }
-      (src.call)("app.update", mbt_compat::MbtJson::Object(params), fn(r) {
+      (src.call)("app.update", codec::Json::Object(params), fn(r) {
         match r {
           Ok(v) => done(Ok(v))
           Err(e) => done(Err(settings::text(Some(e), "message")))
@@ -338,7 +338,7 @@ pub fn update_auto_on() -> Unit {
 
 ///|
 /// The build `v` (an AppRelease) by the name its file is downloaded as.
-fn update_file_name(v : mbt_compat::MbtJson) -> String {
+fn update_file_name(v : codec::Json) -> String {
   let file = settings::text(Some(v), "file")
   match utf16::rev_find(file, "/") {
     Option::Some(i) => utf16::exact_view(file, start=i + 1)
@@ -349,13 +349,13 @@ fn update_file_name(v : mbt_compat::MbtJson) -> String {
 ///|
 /// The newer build `v` handed to the host to be downloaded and made ready (@ui.update_fetch): `now`, the person's word,
 /// at once on any network.
-fn update_fetch_found(v : mbt_compat::MbtJson, now : Bool) -> Unit {
+fn update_fetch_found(v : codec::Json, now : Bool) -> Unit {
   match update.source {
     Some(source) => {
       let file = settings::text(Some(v), "file")
       let delta = match update_delta(v) {
         Some(d) =>
-        mbt_compat::MbtJson::Object(({ let __mbt_pairs_360_24 : Array[(String, mbt_compat::MbtJson)] = [("url", mbt_compat::MbtJson::String((source.url)(settings::text(Some(d), "file")))), ("sha256", mbt_compat::MbtJson::String(settings::text(Some(d), "sha256"))), ("size", mbt_compat::MbtJson::Number(settings::number(Some(d), "size"), Option::None)), ("makes_sha256", mbt_compat::MbtJson::String(settings::text(Some(d), "makesSha256"))), ("makes_size", mbt_compat::MbtJson::Number(settings::number(Some(d), "makesSize"), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_360_24) })).stringify()
+        codec::Json::Object(({ let __mbt_pairs_360_24 : Array[(String, codec::Json)] = [("url", codec::Json::String((source.url)(settings::text(Some(d), "file")))), ("sha256", codec::Json::String(settings::text(Some(d), "sha256"))), ("size", codec::Json::Number(settings::number(Some(d), "size"), Option::None)), ("makes_sha256", codec::Json::String(settings::text(Some(d), "makesSha256"))), ("makes_size", codec::Json::Number(settings::number(Some(d), "makesSize"), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_360_24) })).stringify()
         Option::None => ""
       }
       ui::update_fetch((source.url)(file), settings::text(Some(v), "sha256"), settings::number(Some(v), "size"), update_file_name(v), now, delta)
@@ -366,9 +366,9 @@ fn update_fetch_found(v : mbt_compat::MbtJson, now : Bool) -> Unit {
 
 ///|
 /// The delta from this build the build `v` (an AppRelease) comes with, none where it has none.
-fn update_delta(v : mbt_compat::MbtJson) -> Option[mbt_compat::MbtJson] {
+fn update_delta(v : codec::Json) -> Option[codec::Json] {
   match v {
-    mbt_compat::MbtJson::Object(o) =>
+    codec::Json::Object(o) =>
     match collections::ordered_map_get_mapkey(o, "delta") {
       Option::Some(d) if (match d { .Object(_) => true, _ => false }) => Some(d)
       _ => Option::None
@@ -379,7 +379,7 @@ fn update_delta(v : mbt_compat::MbtJson) -> Option[mbt_compat::MbtJson] {
 
 ///|
 /// How many bytes the build `v` downloads: its delta's where it comes with one, else its package's.
-fn update_size(v : mbt_compat::MbtJson) -> Double {
+fn update_size(v : codec::Json) -> Double {
   match update_delta(v) {
     Some(d) => settings::number(Some(d), "size")
     Option::None => settings::number(Some(v), "size")
@@ -396,12 +396,12 @@ pub enum UpdateNow {
   Checking
   Latest
   CouldNot(String)
-  Offered(mbt_compat::MbtJson, Bool)
-  Coming(mbt_compat::MbtJson, Option[Double])
-  Ready(mbt_compat::MbtJson, Bool)
-  Allow(mbt_compat::MbtJson)
-  Installing(mbt_compat::MbtJson)
-  Failed(mbt_compat::MbtJson, String)
+  Offered(codec::Json, Bool)
+  Coming(codec::Json, Option[Double])
+  Ready(codec::Json, Bool)
+  Allow(codec::Json)
+  Installing(codec::Json)
+  Failed(codec::Json, String)
 }
 
 ///|
@@ -601,7 +601,7 @@ pub fn update_stands() -> settings::VersionNow {
 ///|
 /// How `now` stands, as 关于's version row says it (update_stands).
 fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
-  let version = fn(v : mbt_compat::MbtJson) { [("version", settings::text(Some(v), "versionName"))] }
+  let version = fn(v : codec::Json) { [("version", settings::text(Some(v), "versionName"))] }
   let app = ("app", sf::product())
   let check = sf::t("android-settings.version.check")
   let (label, note, going, part) = match now {
@@ -798,7 +798,7 @@ fn update_newer_node(v : view::View) -> Unit {
     match now() {
       .Offered(v, _) | UpdateNow::Coming(v, _) | .Ready(v, _) | .Allow(v) | .Installing(v) | UpdateNow::Failed(v, _) =>
       { for n in settings::items(Some(v), "news") {
-        if n is mbt_compat::MbtJson::String(line) {
+        if n is codec::Json::String(line) {
           out.push(line)
         }
       } }

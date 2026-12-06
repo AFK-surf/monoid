@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -23,7 +23,7 @@ fn notice_back_case(w : Double, h : Double, opens : String, async_parse? : Bool,
   let chat_sig : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{ value: Option::None, error: Option::None, version: 1 })
   let pending_parse : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if delay_chat && name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == "s-c2" {
+    if delay_chat && name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-c2" {
       chat_sig.get()
     } else {
       base.topic(name, params).get().snapshot()
@@ -107,7 +107,7 @@ test "foldable tape: back pressed while a notified chat is still loading cancels
   { let __mbt_aa_24 = sfdesk::wide.tape_ask.get(); if !(__mbt_aa_24 == Option::None) { panic("assert_eq failed at notice_back_wbtest.mbt:101") } }
   { let __mbt_aa_25 = t.takes_back(); if __mbt_aa_25 { panic("assertion failed at notice_back_wbtest.mbt:102: expected false") } }
   // now let a second notice load its chat, wait for Page to arrive, and back returns to Side
-  chat_sig.set(sffixture::fixture("home").topic("chat", ({ let __mbt_pairs_104_46 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c2"))]; collections::ordered_map_from_array(__mbt_pairs_104_46) })).get().snapshot())
+  chat_sig.set(sffixture::fixture("home").topic("chat", ({ let __mbt_pairs_104_46 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c2"))]; collections::ordered_map_from_array(__mbt_pairs_104_46) })).get().snapshot())
   ui::notice_show(channel="消息", tag="back2", title="通知", body="再打开", opens="/o/ws1/st1/s-c2\n2")
   { let __mbt_aa_26 = t.tap_notice("再打开"); if !(__mbt_aa_26) { panic("assertion failed at notice_back_wbtest.mbt:106: expected true") } }
   t.draw()
@@ -198,7 +198,7 @@ test "phone: cold start, overlays, and predictive back return to Home" {
     t.check_looks(false)
   })
   { let __mbt_aa_58 = t3.takes_back(); let __mbt_aa_59 : String = "delayed chat immediate"; if !(__mbt_aa_58) { panic("assertion failed at notice_back_wbtest.mbt:194: " + __mbt_aa_59) } }
-  chat_sig.set(sffixture::fixture("home").topic("chat", ({ let __mbt_pairs_195_46 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c2"))]; collections::ordered_map_from_array(__mbt_pairs_195_46) })).get().snapshot())
+  chat_sig.set(sffixture::fixture("home").topic("chat", ({ let __mbt_pairs_195_46 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c2"))]; collections::ordered_map_from_array(__mbt_pairs_195_46) })).get().snapshot())
   t3.run_for(ui::move_most_ms)
   { let __mbt_aa_60 = t3.takes_back(); let __mbt_aa_61 : String = "delayed chat loaded"; if !(__mbt_aa_60) { panic("assertion failed at notice_back_wbtest.mbt:197: " + __mbt_aa_61) } }
   t3.back()
@@ -364,12 +364,12 @@ test "phone: tapping a notification for the currently open chat keeps its live p
   let base = sffixture::fixture("home")
   let chat_left_leaves : signals::Ref[Int] = signals::ref_new(0)
   let focus_left_calls : signals::Ref[Int] = signals::ref_new(0)
-  let src : sfbase::Source = { let __mbt_su_b_116 = base; let __mbt_su_f_117 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, how) {
-    if name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == "s-c2" {
+  let src : sfbase::Source = { let __mbt_su_b_116 = base; let __mbt_su_f_117 : (String, collections::OrderedMap[String, codec::Json], sfbase::TopicLeave) -> Unit = fn(name, params, how) {
+    if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-c2" {
       chat_left_leaves.v = chat_left_leaves.v + 1
     }
     (base.leave)(name, params, how)
-  }; let __mbt_su_f_118 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_118 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     if name == "client.focus" && settings::field(Some(params), "left") is Some(_) {
       focus_left_calls.v = focus_left_calls.v + 1
     }

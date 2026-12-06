@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 
 // A chat's whole row (the core's `chatRow {station, session}`, ChatItem): what a row of the list (the core's ListedChat)
 // is made without, read only as the row is pressed, held, swiped or pointed at, and by the chat's page's "…": its
@@ -11,8 +11,8 @@ import "mbt_compat"
 
 ///|
 /// What a chat's whole row is asked by: its station, its agent's session.
-pub fn whole_params(station : String, session : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  ({ let __mbt_pairs_12_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("session", mbt_compat::MbtJson::String(session))]; collections::ordered_map_from_array(__mbt_pairs_12_3) })
+pub fn whole_params(station : String, session : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let __mbt_pairs_12_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("session", codec::Json::String(session))]; collections::ordered_map_from_array(__mbt_pairs_12_3) })
 }
 
 ///|

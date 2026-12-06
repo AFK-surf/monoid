@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfbase"
@@ -74,7 +74,7 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
         let kept = kept_places.get()
         if ws != "" && (kept.contains("profiles") || kept.contains("stations")) {
-          src.topic("workspace", ({ let __mbt_pairs_70_36 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_70_36) })).get().version
+          src.topic("workspace", ({ let __mbt_pairs_70_36 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_70_36) })).get().version
         } else {
           -1
         }
@@ -114,7 +114,7 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
 /// opens_answered): its list as it is filtered (sfbase's list_opens); the band's and the foot's of all its chats
 /// (what is catching up, whether it has stations to filter, their trouble: chats_all_opens); 待处理's count, of the
 /// core's marks; what is left up long, the foot's 运行中 (where the foot shows it).
-fn side_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+fn side_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   let list = sfbase::list_opens(src, ws, ask)
   let all = sfbase::chats_all_opens(src, ws, ask)
   let marks = sfbase::opens_answered(ask("workspaceMarks", sfbase::marks_asked()))

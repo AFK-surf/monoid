@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -16,7 +16,7 @@ import "utf16"
 
 ///|
 /// The phone as AdbShare.java's adb.phone answers it.
-fn adb_phone_of(supported? : Bool, developer? : Bool, wireless? : Bool, wifi? : Bool, can_switch? : Bool, refused? : Bool) -> mbt_compat::MbtJson {
+fn adb_phone_of(supported? : Bool, developer? : Bool, wireless? : Bool, wifi? : Bool, can_switch? : Bool, refused? : Bool) -> codec::Json {
   let supported = match supported { Some(__mbt_v) => __mbt_v, None => true }
   let developer = match developer { Some(__mbt_v) => __mbt_v, None => true }
   let wireless = match wireless { Some(__mbt_v) => __mbt_v, None => false }
@@ -24,13 +24,13 @@ fn adb_phone_of(supported? : Bool, developer? : Bool, wireless? : Bool, wifi? : 
   let can_switch = match can_switch { Some(__mbt_v) => __mbt_v, None => false }
   let refused = match refused { Some(__mbt_v) => __mbt_v, None => false }
 
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("supported", (if supported { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("developer", (if developer { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("wireless", (if wireless { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("wifi", (if wifi { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("canSwitch", (if can_switch { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("switchRefused", (if refused { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+  codec::Json::Object(collections::ordered_map_from_array([("supported", (if supported { codec::Json::True } else { codec::Json::False })), ("developer", (if developer { codec::Json::True } else { codec::Json::False })), ("wireless", (if wireless { codec::Json::True } else { codec::Json::False })), ("wifi", (if wifi { codec::Json::True } else { codec::Json::False })), ("canSwitch", (if can_switch { codec::Json::True } else { codec::Json::False })), ("switchRefused", (if refused { codec::Json::True } else { codec::Json::False }))]))
 }
 
 ///|
 /// The native calls asked so far by `name`.
-fn asked_native(t : ui::Tester, name : String) -> Array[mbt_compat::MbtJson] {
-  collections::arr_map(collections::arr_filter(t.native_asked(), fn(a) { a.0 == name }), fn(a) { mbt_compat::json_of_codec(a.1) })
+fn asked_native(t : ui::Tester, name : String) -> Array[codec::Json] {
+  collections::arr_map(collections::arr_filter(t.native_asked(), fn(a) { a.0 == name }), fn(a) { a.1 })
 }
 
 ///|
@@ -38,7 +38,7 @@ fn asked_native(t : ui::Tester, name : String) -> Array[mbt_compat::MbtJson] {
 /// motions run to their declared end: nothing left waited on or moving.
 fn adb_done(t : ui::Tester) -> Unit {
   for c in t.native_calls() {
-    t.answer_native(c.0, mbt_compat::json_to_codec(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+    t.answer_native(c.0, codec::Json::Object(collections::ordered_map_new()))
   }
   t.draw()
   sfapptest::to_bar_rest(t)
@@ -54,7 +54,7 @@ test "共享调试 on a phone no chat holds: its switch and the chats alone, the
   let calls = t.native_calls()
   { let __mbt_aa_1 = calls.length(); let __mbt_aa_2 = 1; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at adb_test.mbt:49") } }
   { let __mbt_aa_3 = calls[0].1; let __mbt_aa_4 = "adb.phone"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at adb_test.mbt:50") } }
-  t.answer_native(calls[0].0, mbt_compat::json_to_codec(adb_phone_of(developer=false)))
+  t.answer_native(calls[0].0, adb_phone_of(developer=false))
   t.draw()
   t.run_for(ui::move_most_ms)
   let said = collections::arr_map(t.words(), fn(w) { w.0 })
@@ -74,12 +74,12 @@ test "共享调试 on a phone no chat holds: its switch and the chats alone, the
 ///|
 /// The chat at `mode` on a phone, each call of the core it makes kept in order; its host answering `phone` where the
 /// fixture has not said the phone already.
-fn phone_chat_calls(mode : String, phone? : mbt_compat::MbtJson) -> (ui::Tester, Array[(String, mbt_compat::MbtJson)]) {
+fn phone_chat_calls(mode : String, phone? : codec::Json) -> (ui::Tester, Array[(String, codec::Json)]) {
   let phone = match phone { Some(__mbt_v) => __mbt_v, None => adb_phone_of(wireless=true) }
 
   sfapp::new_run()
   let base = sffixture::fixture(mode)
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src : sfbase::Source = { let __mbt_su_b_11 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_11.topic_read, topic_key: __mbt_su_b_11.topic_key, topic_keyed: __mbt_su_b_11.topic_keyed, topic_scope: __mbt_su_b_11.topic_scope, topic_alive: __mbt_su_b_11.topic_alive, topic_lease_own: __mbt_su_b_11.topic_lease_own, waits: __mbt_su_b_11.waits, generation: __mbt_su_b_11.generation, call: fn(name, params, done) {
     calls.push((name, params))
     (base.call)(name, params, done)
@@ -89,7 +89,7 @@ fn phone_chat_calls(mode : String, phone? : mbt_compat::MbtJson) -> (ui::Tester,
   t.run_for(ui::move_most_ms)
   for c in t.native_calls() {
     if c.1 == "adb.phone" {
-      t.answer_native(c.0, mbt_compat::json_to_codec(phone))
+      t.answer_native(c.0, phone)
     }
   }
   t.draw()
@@ -112,7 +112,7 @@ test "an agent's request for this phone while it lacks something, or its switch 
   { let __mbt_aa_21 = allow.length(); let __mbt_aa_22 = 1; if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at adb_test.mbt:107") } }
   t.tap(allow[0].1 + allow[0].3 / 2.0, allow[0].2 + allow[0].4 / 2.0)
   t.draw()
-  { let __mbt_aa_23 = collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == "adb.on" }), fn(c) { c.1 }); let __mbt_aa_24 = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True)]))]; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at adb_test.mbt:110") } }
+  { let __mbt_aa_23 = collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == "adb.on" }), fn(c) { c.1 }); let __mbt_aa_24 = [codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True)]))]; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at adb_test.mbt:110") } }
   { let __mbt_aa_25 = collections::arr_filter(calls, fn(c) { c.0 == "adb.decide" }).length(); let __mbt_aa_26 = 1; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at adb_test.mbt:111") } }
   // (an hour unused at first, as a device's grant: 2026-11-10)
   { let __mbt_aa_27 = sffixture::fix_phone_scope.v; let __mbt_aa_28 = "idle"; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at adb_test.mbt:113") } }
@@ -137,7 +137,7 @@ test "an agent's request for this phone while it lacks something, or its switch 
 test "an agent's request for this phone refused via the top-right ×: adb.decide without scope, no 共享调试 toggle, and buttons disabled while pending" {
   sfapp::new_run()
   let base = sffixture::fixture("chat-phone-off")
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src : sfbase::Source = { let __mbt_su_b_38 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_38.topic_read, topic_key: __mbt_su_b_38.topic_key, topic_keyed: __mbt_su_b_38.topic_keyed, topic_scope: __mbt_su_b_38.topic_scope, topic_alive: __mbt_su_b_38.topic_alive, topic_lease_own: __mbt_su_b_38.topic_lease_own, waits: __mbt_su_b_38.waits, generation: __mbt_su_b_38.generation, call: fn(name, params, done) {
     calls.push((name, params))
     if name != "adb.decide" {
@@ -149,7 +149,7 @@ test "an agent's request for this phone refused via the top-right ×: adb.decide
   t.run_for(ui::move_most_ms)
   for c in t.native_calls() {
     if c.1 == "adb.phone" {
-      t.answer_native(c.0, mbt_compat::json_to_codec(adb_phone_of(wireless=true)))
+      t.answer_native(c.0, adb_phone_of(wireless=true))
     }
   }
   t.draw()
@@ -158,7 +158,7 @@ test "an agent's request for this phone refused via the top-right ×: adb.decide
   let made = collections::arr_filter(calls, fn(c) { c.0 == "adb.decide" })
   { let __mbt_aa_39 = made.length(); let __mbt_aa_40 = 1; if !(__mbt_aa_39 == __mbt_aa_40) { panic("assert_eq failed at adb_test.mbt:157") } }
   match made[0].1 {
-    mbt_compat::MbtJson::Object(m) => { let __mbt_aa_41 = collections::ordered_map_get_mapkey(m, "scope") is Option::None; let __mbt_aa_42 : String = "refuse must omit scope"; if !(__mbt_aa_41) { panic("assertion failed at adb_test.mbt:159: " + __mbt_aa_42) } }
+    codec::Json::Object(m) => { let __mbt_aa_41 = collections::ordered_map_get_mapkey(m, "scope") is Option::None; let __mbt_aa_42 : String = "refuse must omit scope"; if !(__mbt_aa_41) { panic("assertion failed at adb_test.mbt:159: " + __mbt_aa_42) } }
     _ => { let __mbt_aa_43 = "expected object params"; panic("abort: fail at adb_test.mbt:160: " + __mbt_aa_43) }
   }
   { let __mbt_aa_44 = collections::arr_filter(calls, fn(c) { c.0 == "adb.on" }).length(); let __mbt_aa_45 = 0; if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at adb_test.mbt:162") } }
@@ -180,12 +180,12 @@ test "共享调试: granted, the app turns Wireless debugging on itself; the hos
   t.draw()
   { let __mbt_aa_50 = asked_native(t, "adb.switch").length(); let __mbt_aa_51 = 1; if !(__mbt_aa_50 == __mbt_aa_51) { panic("assert_eq failed at adb_test.mbt:179") } }
   // the host's answer: on; the phone asked again, as the host says it now
-  t.answer_native(t.native_calls()[0].0, mbt_compat::json_to_codec(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True)]))))
+  t.answer_native(t.native_calls()[0].0, codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True)])))
   t.draw()
   t.draw()
   let again = t.native_calls()
   { let __mbt_aa_52 = collections::arr_map(again, fn(c) { c.1 }); let __mbt_aa_53 = ["adb.phone"]; if !(__mbt_aa_52 == __mbt_aa_53) { panic("assert_eq failed at adb_test.mbt:185") } }
-  t.answer_native(again[0].0, mbt_compat::json_to_codec(adb_phone_of(wireless=true, can_switch=true)))
+  t.answer_native(again[0].0, adb_phone_of(wireless=true, can_switch=true))
   t.draw()
   t.run_for(ui::move_most_ms)
   // all it needs on, its stations holding it: nothing left to say
@@ -198,7 +198,7 @@ test "共享调试: granted, the app turns Wireless debugging on itself; the hos
   { let __mbt_aa_56 = t.find("连接 WLAN") is Some(_); if !(__mbt_aa_56) { panic("assertion failed at adb_test.mbt:196: expected true") } }
   t.tap_text("前往 WLAN 设置")
   t.draw()
-  { let __mbt_aa_57 = asked_native(t, "adb.open"); let __mbt_aa_58 = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("what", mbt_compat::MbtJson::String("wifi"))]))]; if !(__mbt_aa_57 == __mbt_aa_58) { panic("assert_eq failed at adb_test.mbt:199") } }
+  { let __mbt_aa_57 = asked_native(t, "adb.open"); let __mbt_aa_58 = [codec::Json::Object(collections::ordered_map_from_array([("what", codec::Json::String("wifi"))]))]; if !(__mbt_aa_57 == __mbt_aa_58) { panic("assert_eq failed at adb_test.mbt:199") } }
   adb_done(t)
 }
 
@@ -215,7 +215,7 @@ test "共享调试 on a host with no adb at all (a computer's): no card saying a
   adb_done(t)
   // the host says the phone has no Wireless debugging: why, and the chats said of this phone
   let t = sfapptest::settings_tester("adb:", loc="src/sfapp_pages_test/adb_test.mbt:215:11-215:34@stillfail")
-  t.answer_native(t.native_calls()[0].0, mbt_compat::json_to_codec(adb_phone_of(supported=false)))
+  t.answer_native(t.native_calls()[0].0, adb_phone_of(supported=false))
   t.draw()
   { let __mbt_aa_63 = t.find("需要 Android 11 及以上：此设备不支持无线调试") is Some(_); if !(__mbt_aa_63) { panic("assertion failed at adb_test.mbt:218: expected true") } }
   { let __mbt_aa_64 = t.find("现在没有对话在用这台手机") is Some(_); if !(__mbt_aa_64) { panic("assertion failed at adb_test.mbt:219: expected true") } }
@@ -223,15 +223,15 @@ test "共享调试 on a host with no adb at all (a computer's): no card saying a
 }
 ///|
 /// The chat's tester with its phone's host answered (`phone`: what AdbShare.java says of it).
-fn phone_chat(mode : String, phone : mbt_compat::MbtJson) -> ui::Tester {
+fn phone_chat(mode : String, phone : codec::Json) -> ui::Tester {
   phone_chat_calls(mode, phone=phone).0
 }
 
 ///|
 test "a granted request on the phone: the first thing left a card under its line, each step done from the card, its line not saying it again; gone once connected" {
   // each kind of step: its title, its line, and what pressing it does (never a page about it)
-  let steps : Array[(String, String, String, Option[mbt_compat::MbtJson])] = [("chat-phone-step-off", "打开共享调试", "重启手机、更新 app 后也保持开启", Option::None), ("chat-phone-step-developer", "打开开发者选项", "设置 › 关于手机，连点「版本号」7 次", Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("what", mbt_compat::MbtJson::String("about"))])))), ("chat-phone-step-wifi", "连接 WLAN", "无线调试需要连接 WLAN", Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("what", mbt_compat::MbtJson::String("wifi"))])))), // (a press's own words are no line under its title: the card is the press)
-    ("chat-phone-step-wireless", "开启无线调试", "", Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("what", mbt_compat::MbtJson::String("wireless"))])))), ("chat-phone-linked-unpaired", "打开配对窗口", "在无线调试中点「使用配对码配对设备」", Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("what", mbt_compat::MbtJson::String("wireless")), ("beside", mbt_compat::MbtJson::True)]))))]
+  let steps : Array[(String, String, String, Option[codec::Json])] = [("chat-phone-step-off", "打开共享调试", "重启手机、更新 app 后也保持开启", Option::None), ("chat-phone-step-developer", "打开开发者选项", "设置 › 关于手机，连点「版本号」7 次", Some(codec::Json::Object(collections::ordered_map_from_array([("what", codec::Json::String("about"))])))), ("chat-phone-step-wifi", "连接 WLAN", "无线调试需要连接 WLAN", Some(codec::Json::Object(collections::ordered_map_from_array([("what", codec::Json::String("wifi"))])))), // (a press's own words are no line under its title: the card is the press)
+    ("chat-phone-step-wireless", "开启无线调试", "", Some(codec::Json::Object(collections::ordered_map_from_array([("what", codec::Json::String("wireless"))])))), ("chat-phone-linked-unpaired", "打开配对窗口", "在无线调试中点「使用配对码配对设备」", Some(codec::Json::Object(collections::ordered_map_from_array([("what", codec::Json::String("wireless")), ("beside", codec::Json::True)]))))]
   for step in steps {
     let (mode, title, line, opens) = step
     let (t, calls) = phone_chat_calls(mode)
@@ -249,7 +249,7 @@ test "a granted request on the phone: the first thing left a card under its line
       Some(o) => { let __mbt_aa_73 = asked_native(t, "adb.open"); let __mbt_aa_74 = [o]; let __mbt_aa_75 : String = mode; if !(__mbt_aa_73 == __mbt_aa_74) { panic("assert_eq failed at adb_test.mbt:253" + ": " + __mbt_aa_75) } }
       // (the switch: turned on as its own switch turns it)
       // (the switch: turned on as its own switch turns it)
-      Option::None => { let __mbt_aa_76 = collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == "adb.on" }), fn(c) { c.1 }); let __mbt_aa_77 = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True)]))]; let __mbt_aa_78 : String = mode; if !(__mbt_aa_76 == __mbt_aa_77) { panic("assert_eq failed at adb_test.mbt:255" + ": " + __mbt_aa_78) } }
+      Option::None => { let __mbt_aa_76 = collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == "adb.on" }), fn(c) { c.1 }); let __mbt_aa_77 = [codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True)]))]; let __mbt_aa_78 : String = mode; if !(__mbt_aa_76 == __mbt_aa_77) { panic("assert_eq failed at adb_test.mbt:255" + ": " + __mbt_aa_78) } }
     }
     // never the settings page
     { let __mbt_aa_79 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_80 : String = mode; if !(__mbt_aa_79) { panic("assertion failed at adb_test.mbt:258: " + __mbt_aa_80) } }
@@ -311,7 +311,7 @@ test "settings' 共享调试: a station waiting for the phone to be paired: the 
   { let __mbt_aa_108 = t.find("打开配对窗口") is Some(_); if !(__mbt_aa_108) { panic("assertion failed at adb_test.mbt:314: expected true") } }
   t.tap_text("前往无线调试")
   t.draw()
-  { let __mbt_aa_109 = asked_native(t, "adb.open"); let __mbt_aa_110 = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("what", mbt_compat::MbtJson::String("wireless")), ("beside", mbt_compat::MbtJson::True)]))]; if !(__mbt_aa_109 == __mbt_aa_110) { panic("assert_eq failed at adb_test.mbt:317") } }
+  { let __mbt_aa_109 = asked_native(t, "adb.open"); let __mbt_aa_110 = [codec::Json::Object(collections::ordered_map_from_array([("what", codec::Json::String("wireless")), ("beside", codec::Json::True)]))]; if !(__mbt_aa_109 == __mbt_aa_110) { panic("assert_eq failed at adb_test.mbt:317") } }
   // paired: nothing left to do, and nothing said of it
   settings::fixture_motion(1)
   t.draw()
@@ -341,7 +341,7 @@ test "settings' 共享调试: unfinished setup stands out before routine setting
               // its press: About phone, where Developer options are turned on
               t.tap_text("前往关于手机")
               t.draw()
-              { let __mbt_aa_120 = asked_native(t, "adb.open"); let __mbt_aa_121 = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("what", mbt_compat::MbtJson::String("about"))]))]; if !(__mbt_aa_120 == __mbt_aa_121) { panic("assert_eq failed at adb_test.mbt:341") } }
+              { let __mbt_aa_120 = asked_native(t, "adb.open"); let __mbt_aa_121 = [codec::Json::Object(collections::ordered_map_from_array([("what", codec::Json::String("about"))]))]; if !(__mbt_aa_120 == __mbt_aa_121) { panic("assert_eq failed at adb_test.mbt:341") } }
             }
             _ => { { let __mbt_aa_114 = "the chats are shown"; panic("abort: fail at adb_test.mbt:330: " + __mbt_aa_114) } }
           }
@@ -423,7 +423,7 @@ test "settings' 共享调试: the take back button acts on its own chat" {
   t.draw()
   let asked = collections::arr_filter(calls, fn(call) { call.name == "adb.revoke" })
   { let __mbt_aa_147 = asked.length(); let __mbt_aa_148 = 1; if !(__mbt_aa_147 == __mbt_aa_148) { panic("assert_eq failed at adb_test.mbt:416") } }
-  { let __mbt_aa_149 = asked[0].params; let __mbt_aa_150 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("request", mbt_compat::MbtJson::String("p-long-1"))])); if !(__mbt_aa_149 == __mbt_aa_150) { panic("assert_eq failed at adb_test.mbt:417") } }
+  { let __mbt_aa_149 = asked[0].params; let __mbt_aa_150 = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("request", codec::Json::String("p-long-1"))])); if !(__mbt_aa_149 == __mbt_aa_150) { panic("assert_eq failed at adb_test.mbt:417") } }
 }
 
 ///|
@@ -449,7 +449,7 @@ test "settings' 共享调试: wireless debugging opens its system setting" {
   let t = sfapptest::settings_tester("adb:", shows="settings-adb-chats-off", platform=2, loc="src/sfapp_pages_test/adb_test.mbt:430:11-430:78@stillfail")
   t.tap_text("前往设置开启")
   t.draw()
-  { let __mbt_aa_154 = asked_native(t, "adb.open"); let __mbt_aa_155 = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("what", mbt_compat::MbtJson::String("wireless"))]))]; if !(__mbt_aa_154 == __mbt_aa_155) { panic("assert_eq failed at adb_test.mbt:433") } }
+  { let __mbt_aa_154 = asked_native(t, "adb.open"); let __mbt_aa_155 = [codec::Json::Object(collections::ordered_map_from_array([("what", codec::Json::String("wireless"))]))]; if !(__mbt_aa_154 == __mbt_aa_155) { panic("assert_eq failed at adb_test.mbt:433") } }
 }
 
 ///|
@@ -538,7 +538,7 @@ test "settings' 共享调试: a grant the phone does not lend keeps its title wh
 
 ///|
 /// Settings' 共享调试 (`page`, a route's name) on a phone over the fixture's `mode`, each call it makes kept in order.
-fn adb_settings_calls(mode : String, page? : String, w? : Double, scale? : Double) -> (ui::Tester, Array[(String, mbt_compat::MbtJson)]) {
+fn adb_settings_calls(mode : String, page? : String, w? : Double, scale? : Double) -> (ui::Tester, Array[(String, codec::Json)]) {
   let page = match page { Some(__mbt_v) => __mbt_v, None => "adb:" }
   let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
   let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
@@ -546,7 +546,7 @@ fn adb_settings_calls(mode : String, page? : String, w? : Double, scale? : Doubl
   sfapp::new_run()
   settings::fixture_page(mode) |> ignore
   let base = sffixture::fixture("settings")
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src : sfbase::Source = { let __mbt_su_b_189 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_189.topic_read, topic_key: __mbt_su_b_189.topic_key, topic_keyed: __mbt_su_b_189.topic_keyed, topic_scope: __mbt_su_b_189.topic_scope, topic_alive: __mbt_su_b_189.topic_alive, topic_lease_own: __mbt_su_b_189.topic_lease_own, waits: __mbt_su_b_189.waits, generation: __mbt_su_b_189.generation, call: fn(name, params, done) {
     calls.push((name, params))
     (base.call)(name, params, done)
@@ -583,7 +583,7 @@ test "settings' 共享调试 on a device its person's trusted devices have not a
   t.draw()
   let asked = collections::arr_filter(calls, fn(call) { call.0 == "adb.personalJoin" })
   { let __mbt_aa_198 = asked.length(); let __mbt_aa_199 = 1; let __mbt_aa_200 : String = "\{repr_array(collections::arr_map(collections::arr_map(calls, fn(call) { call.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_198 == __mbt_aa_199) { panic("assert_eq failed at adb_test.mbt:570" + ": " + __mbt_aa_200) } }
-  { let __mbt_aa_201 = asked[0].1; let __mbt_aa_202 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("s"))])); if !(__mbt_aa_201 == __mbt_aa_202) { panic("assert_eq failed at adb_test.mbt:571") } }
+  { let __mbt_aa_201 = asked[0].1; let __mbt_aa_202 = codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s"))])); if !(__mbt_aa_201 == __mbt_aa_202) { panic("assert_eq failed at adb_test.mbt:571") } }
 }
 
 ///|
@@ -595,7 +595,7 @@ test "settings' 共享调试: a device being approved types the code its trusted
   t.type_text("123456")
   let typed = collections::arr_filter(calls, fn(call) { call.0 == "adb.personalCode" })
   { let __mbt_aa_205 = typed.length(); let __mbt_aa_206 = 1; let __mbt_aa_207 : String = "\{repr_array(collections::arr_map(collections::arr_map(calls, fn(call) { call.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_205 == __mbt_aa_206) { panic("assert_eq failed at adb_test.mbt:582" + ": " + __mbt_aa_207) } }
-  { let __mbt_aa_208 = typed[0].1; let __mbt_aa_209 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("123456"))])); if !(__mbt_aa_208 == __mbt_aa_209) { panic("assert_eq failed at adb_test.mbt:583") } }
+  { let __mbt_aa_208 = typed[0].1; let __mbt_aa_209 = codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("123456"))])); if !(__mbt_aa_208 == __mbt_aa_209) { panic("assert_eq failed at adb_test.mbt:583") } }
 }
 
 ///|
@@ -671,7 +671,7 @@ test "settings' 共享调试 with two accounts signed in, the workspace's accoun
   t.draw()
   let asked = collections::arr_filter(calls, fn(call) { call.0 == "adb.personalJoin" })
   { let __mbt_aa_238 = asked.length(); let __mbt_aa_239 = 1; let __mbt_aa_240 : String = "\{repr_array(collections::arr_map(collections::arr_map(calls, fn(call) { call.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_238 == __mbt_aa_239) { panic("assert_eq failed at adb_test.mbt:643" + ": " + __mbt_aa_240) } }
-  { let __mbt_aa_241 = asked[0].1; let __mbt_aa_242 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1"))])); if !(__mbt_aa_241 == __mbt_aa_242) { panic("assert_eq failed at adb_test.mbt:644") } }
+  { let __mbt_aa_241 = asked[0].1; let __mbt_aa_242 = codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1"))])); if !(__mbt_aa_241 == __mbt_aa_242) { panic("assert_eq failed at adb_test.mbt:644") } }
 }
 
 ///|
@@ -684,7 +684,7 @@ test "settings' 共享调试 with two accounts signed in, the workspace's accoun
   t.draw()
   let asked = collections::arr_filter(calls, fn(call) { call.0 == "adb.personalForget" })
   { let __mbt_aa_246 = asked.length(); let __mbt_aa_247 = 1; let __mbt_aa_248 : String = "\{repr_array(collections::arr_map(collections::arr_map(calls, fn(call) { call.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_246 == __mbt_aa_247) { panic("assert_eq failed at adb_test.mbt:656" + ": " + __mbt_aa_248) } }
-  { let __mbt_aa_249 = asked[0].1; let __mbt_aa_250 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1"))])); if !(__mbt_aa_249 == __mbt_aa_250) { panic("assert_eq failed at adb_test.mbt:657") } }
+  { let __mbt_aa_249 = asked[0].1; let __mbt_aa_250 = codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1"))])); if !(__mbt_aa_249 == __mbt_aa_250) { panic("assert_eq failed at adb_test.mbt:657") } }
 }
 
 ///|

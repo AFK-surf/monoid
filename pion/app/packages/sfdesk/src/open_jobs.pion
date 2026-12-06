@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -44,7 +44,7 @@ fn open_jobs_reset() -> Unit {
 
 ///|
 /// One left up long by its station and id: what it is kept gone by.
-fn open_job_key(job : Option[mbt_compat::MbtJson]) -> String {
+fn open_job_key(job : Option[codec::Json]) -> String {
   settings::text(job, "station") + "/" + settings::text(job, "id")
 }
 
@@ -58,8 +58,8 @@ fn open_jobs_group_key(ws : String, of : String, key : String) -> String {
 ///|
 /// The groups under `of` (`groups`, the viewer's own; `otherGroups`, the others') of workspace `w` as they show: those
 /// stopped here left out, a group's count (its head's ` · N`) said again of what is left; a group with none left out.
-fn open_jobs_groups(src : sfbase::Source, w : sfbase::Workspace, of : String) -> Array[mbt_compat::MbtJson] {
-  let out : Array[mbt_compat::MbtJson] = []
+fn open_jobs_groups(src : sfbase::Source, w : sfbase::Workspace, of : String) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
   for g in settings::items(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value, of) {
     let gv = Some(g)
     let all = settings::items(gv, "jobs")
@@ -78,14 +78,14 @@ fn open_jobs_groups(src : sfbase::Source, w : sfbase::Workspace, of : String) ->
     } else {
       head
     }
-    out.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String(settings::text(gv, "key"))), ("head", mbt_compat::MbtJson::String(now)), ("jobs", mbt_compat::MbtJson::Array(left))])))
+    out.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(settings::text(gv, "key"))), ("head", codec::Json::String(now)), ("jobs", codec::Json::Array(left))])))
   }
   out
 }
 
 ///|
 /// How many those groups hold.
-fn open_jobs_count(groups : Array[mbt_compat::MbtJson]) -> Int {
+fn open_jobs_count(groups : Array[codec::Json]) -> Int {
   collections::arr_fold(groups, 0, fn(n, g) { n + settings::items(Some(g), "jobs").length() })
 }
 
@@ -120,7 +120,7 @@ enum OpenJobGoes {
 }
 
 ///|
-fn open_job_goes(job : Option[mbt_compat::MbtJson]) -> OpenJobGoes {
+fn open_job_goes(job : Option[codec::Json]) -> OpenJobGoes {
   let station = settings::text(job, "station")
   let screen = settings::text(settings::field(job, "stop"), "screen")
   let terminal = settings::text(settings::field(job, "stop"), "terminal")
@@ -141,7 +141,7 @@ fn open_job_goes(job : Option[mbt_compat::MbtJson]) -> OpenJobGoes {
 ///|
 /// A row pressed: the list closed (`close`), then where it leads (open_job_goes). Beside a chat where the page has a
 /// side panel (the shell's `beside_room`), else the page itself, over Home: back comes to Home.
-fn open_job_go(src : sfbase::Source, job : Option[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn open_job_go(src : sfbase::Source, job : Option[codec::Json], close : () -> Unit) -> Unit {
   let beside = signals::untracked(sfbase::shell.v.beside_room)
   match open_job_goes(job) {
     .ToScreen(station, screen, name) => {
@@ -179,7 +179,7 @@ fn open_job_go(src : sfbase::Source, job : Option[mbt_compat::MbtJson], close : 
 ///|
 /// One left up long stopped from its row: gone from the list at once, the core asked; back, said failed, where that
 /// could not be done.
-fn open_job_stop_now(src : sfbase::Source, job : Option[mbt_compat::MbtJson]) -> Unit {
+fn open_job_stop_now(src : sfbase::Source, job : Option[codec::Json]) -> Unit {
   let gone = open_job_key(job)
   let (call, params, _) = sfbase::long_stop(settings::text(job, "station"), job)
   open_jobs_gone.put(gone, true)
@@ -190,7 +190,7 @@ fn open_job_stop_now(src : sfbase::Source, job : Option[mbt_compat::MbtJson]) ->
 
 ///|
 /// Its stop's word: the core's (关闭 a simulator, 断开 a view), else 停止.
-fn open_job_stop_word(job : Option[mbt_compat::MbtJson]) -> String {
+fn open_job_stop_word(job : Option[codec::Json]) -> String {
   match settings::text(settings::field(job, "stop"), "word") {
     "" => sf::t("web-main.jobs.stop")
     word => word
@@ -199,7 +199,7 @@ fn open_job_stop_word(job : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// What its stop is read out as: the word and what it stops.
-fn open_job_stop_label(job : Option[mbt_compat::MbtJson]) -> String {
+fn open_job_stop_label(job : Option[codec::Json]) -> String {
   match settings::text(settings::field(job, "stop"), "word") {
     "" => sf::t("web-main.jobs.stopNamed", args=[("name", settings::text(job, "name"))])
     word => word + " " + settings::text(job, "name")
@@ -208,7 +208,7 @@ fn open_job_stop_label(job : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Its second line: where it is, then how long it has been up.
-fn open_job_where_age(job : Option[mbt_compat::MbtJson]) -> String {
+fn open_job_where_age(job : Option[codec::Json]) -> String {
   let where_ = settings::text(job, "whereText")
   let age = settings::text(job, "age")
   if where_ != "" && age != "" {
@@ -450,7 +450,7 @@ fn open_jobs_groups_node(v : view::View, src : sfbase::Source, w : sfbase::Works
 /// name over where it is and how long it has been up, its stop's word at the end of its name's line, always there on
 /// every input. The row leads where it is (open_job_go: pressed, the hover grey under the pointer); one that leads
 /// nowhere presses nothing but its stop.
-fn open_job_node(parent : view::View, src : sfbase::Source, job : () -> Option[mbt_compat::MbtJson], close : () -> Unit, alone : Bool) -> Unit {
+fn open_job_node(parent : view::View, src : sfbase::Source, job : () -> Option[codec::Json], close : () -> Unit, alone : Bool) -> Unit {
   let stop_of = fn() { sfbase::long_stop(settings::text(job(), "station"), job()) }
   let stopping = fn() {
     let (call, _, on) = stop_of()

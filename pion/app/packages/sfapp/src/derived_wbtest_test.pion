@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -17,7 +17,7 @@ import "ui"
 ///|
 /// A source whose topic `counted` is `value` at version `version`, its changes said as the core client says a
 /// subscription's: a signal its readers follow (`changes`), set by the test as the value changes.
-fn pushed_source(value : signals::Ref[mbt_compat::MbtJson], version : signals::Ref[Int], changes : signals::Signal[Int]) -> sfbase::Source {
+fn pushed_source(value : signals::Ref[codec::Json], version : signals::Ref[Int], changes : signals::Signal[Int]) -> sfbase::Source {
   { let __mbt_su_b_1 : sfbase::Source = sffixture::fixture("home"); sfbase::Source::{ topic_read: fn(_, _) {
     changes.get() |> ignore
     sfbase::Topic::{ value: Some(value.v), error: Option::None, version: version.v }
@@ -26,20 +26,20 @@ fn pushed_source(value : signals::Ref[mbt_compat::MbtJson], version : signals::R
 
 ///|
 test "a topic's value is worked out once for each change the core pushes, however often the frames read it" {
-  let value = signals::ref_new(mbt_compat::MbtJson::Number(1.0, Option::None))
+  let value = signals::ref_new(codec::Json::Number(1.0, Option::None))
   let version = signals::ref_new(1)
   let changes = signals::signal(1)
   let src = pushed_source(value, version, changes)
   let worked = signals::ref_new(0)
   let made : sfbase::Derived[Double] = sfbase::Derived::new("counted", fn(v, _) {
     worked.v += 1
-    (if v is mbt_compat::MbtJson::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0)
+    (if v is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0)
   })
   let seen = signals::ref_new(0.0)
   let t = ui::Tester::new(fn(_) {
     // (read three times a frame: a page, its side panel and the frame round them)
     for _ in 0..<3 {
-      seen.v = made.read(src, ({ let __mbt_pairs_35_33 : Array[(String, mbt_compat::MbtJson)] = [("chat", mbt_compat::MbtJson::String("c1"))]; collections::ordered_map_from_array(__mbt_pairs_35_33) })).0.unwrap_or(-1.0)
+      seen.v = made.read(src, ({ let __mbt_pairs_35_33 : Array[(String, codec::Json)] = [("chat", codec::Json::String("c1"))]; collections::ordered_map_from_array(__mbt_pairs_35_33) })).0.unwrap_or(-1.0)
     }
   }, loc="src/sfapp/derived_wbtest.mbt:32:11-37:5@stillfail")
   t.draw()
@@ -48,7 +48,7 @@ test "a topic's value is worked out once for each change the core pushes, howeve
   { let __mbt_aa_2 = seen.v; let __mbt_aa_3 = 1.0; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at derived_wbtest.mbt:41") } }
   { let __mbt_aa_4 = worked.v; let __mbt_aa_5 = 1; if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at derived_wbtest.mbt:42") } }
   // the core says it changed: worked out again, once
-  value.v = mbt_compat::MbtJson::Number(2.0, Option::None)
+  value.v = codec::Json::Number(2.0, Option::None)
   version.v = 2
   changes.set(2)
   t.draw()
@@ -62,7 +62,7 @@ test "what is worked out of a topic another chat reads is that chat's own" {
   let src : sfbase::Source = { let __mbt_su_b_10 : sfbase::Source = sffixture::fixture("home"); sfbase::Source::{ topic_read: fn(_, params) { sfbase::Topic::{ value: collections::ordered_map_get_mapkey(params, "chat"), error: Option::None, version: 1 } }, topic_key: __mbt_su_b_10.topic_key, topic_keyed: __mbt_su_b_10.topic_keyed, topic_scope: __mbt_su_b_10.topic_scope, topic_alive: __mbt_su_b_10.topic_alive, topic_lease_own: __mbt_su_b_10.topic_lease_own, waits: __mbt_su_b_10.waits, generation: __mbt_su_b_10.generation, call: __mbt_su_b_10.call, call_bytes: __mbt_su_b_10.call_bytes, read_bytes: __mbt_su_b_10.read_bytes, read_going: __mbt_su_b_10.read_going, stream: __mbt_su_b_10.stream, cancel: __mbt_su_b_10.cancel, sign_in: __mbt_su_b_10.sign_in, signing_in: __mbt_su_b_10.signing_in, sign_in_step: __mbt_su_b_10.sign_in_step, picture: __mbt_su_b_10.picture, picture_waits: __mbt_su_b_10.picture_waits, fatal: __mbt_su_b_10.fatal, file: __mbt_su_b_10.file, poster: __mbt_su_b_10.poster, draft_picture: __mbt_su_b_10.draft_picture, images: __mbt_su_b_10.images, now: __mbt_su_b_10.now, leave: __mbt_su_b_10.leave, release: __mbt_su_b_10.release, refresh: __mbt_su_b_10.refresh, read_only: __mbt_su_b_10.read_only, reads_ahead: __mbt_su_b_10.reads_ahead, asks_devices: __mbt_su_b_10.asks_devices, asks_outline: __mbt_su_b_10.asks_outline, switches_ahead: __mbt_su_b_10.switches_ahead, asks_station_updates: __mbt_su_b_10.asks_station_updates, asks_station_move: __mbt_su_b_10.asks_station_move, asks_station_workspaces: __mbt_su_b_10.asks_station_workspaces, asks_terminals: __mbt_su_b_10.asks_terminals, asks_agent_rates: __mbt_su_b_10.asks_agent_rates, swr_views: __mbt_su_b_10.swr_views, gates_opens: __mbt_su_b_10.gates_opens } }
   let made : sfbase::Derived[String] = sfbase::Derived::new("named", fn(v, _) {
     match v {
-      mbt_compat::MbtJson::String(s) => s
+      codec::Json::String(s) => s
       _ => ""
     }
   })
@@ -70,7 +70,7 @@ test "what is worked out of a topic another chat reads is that chat's own" {
   let t = ui::Tester::new(fn(_) {
     seen.clear()
     for chat in ["c1", "c2"] {
-      seen.push(made.read(src, ({ let __mbt_pairs_69_32 : Array[(String, mbt_compat::MbtJson)] = [("chat", mbt_compat::MbtJson::String(chat))]; collections::ordered_map_from_array(__mbt_pairs_69_32) })).0.unwrap_or(""))
+      seen.push(made.read(src, ({ let __mbt_pairs_69_32 : Array[(String, codec::Json)] = [("chat", codec::Json::String(chat))]; collections::ordered_map_from_array(__mbt_pairs_69_32) })).0.unwrap_or(""))
     }
   }, loc="src/sfapp/derived_wbtest.mbt:66:11-71:5@stillfail")
   t.draw()
@@ -79,7 +79,7 @@ test "what is worked out of a topic another chat reads is that chat's own" {
 
 ///|
 test "what is worked out of a topic and a signal of the page's is worked out again only as one of them changes" {
-  let value = signals::ref_new(mbt_compat::MbtJson::Number(1.0, Option::None))
+  let value = signals::ref_new(codec::Json::Number(1.0, Option::None))
   let version = signals::ref_new(1)
   let changes = signals::signal(1)
   let src = pushed_source(value, version, changes)
@@ -91,7 +91,7 @@ test "what is worked out of a topic and a signal of the page's is worked out aga
     for _ in 0..<3 {
       seen.v = made.read(src, "rows", fn(_) {
         worked.v += 1
-        let n = (if collections::opt_unwrap(src.topic("counted", collections::ordered_map_new()).get().value) is mbt_compat::MbtJson::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0)
+        let n = (if collections::opt_unwrap(src.topic("counted", collections::ordered_map_new()).get().value) is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0)
         "\{n.to_int()} \{only_io.get()}"
       })
     }
@@ -107,7 +107,7 @@ test "what is worked out of a topic and a signal of the page's is worked out aga
   { let __mbt_aa_17 = seen.v; let __mbt_aa_18 = "1 true"; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at derived_wbtest.mbt:103") } }
   { let __mbt_aa_19 = worked.v; let __mbt_aa_20 = 2; if !(__mbt_aa_19 == __mbt_aa_20) { panic("assert_eq failed at derived_wbtest.mbt:104") } }
   // the topic's: once
-  value.v = mbt_compat::MbtJson::Number(2.0, Option::None)
+  value.v = codec::Json::Number(2.0, Option::None)
   version.v = 2
   changes.set(2)
   t.draw()
@@ -118,11 +118,11 @@ test "what is worked out of a topic and a signal of the page's is worked out aga
 
 ///|
 test "a computed of what was worked out of a topic follows the topic, the topic itself not read where it is read" {
-  let value = signals::ref_new(mbt_compat::MbtJson::Number(1.0, Option::None))
+  let value = signals::ref_new(codec::Json::Number(1.0, Option::None))
   let version = signals::ref_new(1)
   let changes = signals::signal(1)
   let src = pushed_source(value, version, changes)
-  let inner : sfbase::Derived[Double] = sfbase::Derived::new("counted", fn(v, _) { (if v is mbt_compat::MbtJson::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0) })
+  let inner : sfbase::Derived[Double] = sfbase::Derived::new("counted", fn(v, _) { (if v is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0) })
   let outer : sfbase::Kept[String] = sfbase::Kept::new()
   let worked = signals::ref_new(0)
   let seen = signals::ref_new("")
@@ -137,7 +137,7 @@ test "a computed of what was worked out of a topic follows the topic, the topic 
   t.draw()
   { let __mbt_aa_25 = seen.v; let __mbt_aa_26 = "seen 1"; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at derived_wbtest.mbt:134") } }
   { let __mbt_aa_27 = worked.v; let __mbt_aa_28 = 1; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at derived_wbtest.mbt:135") } }
-  value.v = mbt_compat::MbtJson::Number(2.0, Option::None)
+  value.v = codec::Json::Number(2.0, Option::None)
   version.v = 2
   changes.set(2)
   t.draw()
@@ -147,16 +147,16 @@ test "a computed of what was worked out of a topic follows the topic, the topic 
 
 ///|
 /// A message of a chat's topic as the core gives it.
-fn said(seq : Int, words : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("t\{seq}")), ("authorKind", mbt_compat::MbtJson::String("person")), ("author", mbt_compat::MbtJson::String("林")), ("text", mbt_compat::MbtJson::String(words))]))
+fn said(seq : Int, words : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None)), ("thread", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t\{seq}")), ("authorKind", codec::Json::String("person")), ("author", codec::Json::String("林")), ("text", codec::Json::String(words))]))
 }
 
 ///|
 test "a chat's messages the core's change did not touch are kept as they were read; only what came is read" {
   let first = said(1, "第一句")
   let second = said(2, "第二句")
-  let chat = fn(messages : Array[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("整理发布清单")), ("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", mbt_compat::MbtJson::Array(messages)), ("agents", mbt_compat::MbtJson::Array([])), ("people", mbt_compat::MbtJson::Array([]))]))
+  let chat = fn(messages : Array[codec::Json]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("整理发布清单")), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", codec::Json::Array(messages)), ("agents", codec::Json::Array([])), ("people", codec::Json::Array([]))]))
   }
   let value = signals::ref_new(chat([first, second]))
   let version = signals::ref_new(1)
@@ -203,7 +203,7 @@ test "a chat's messages the core's change did not touch are kept as they were re
 
 ///|
 test "a chat's unrelated metadata leaves its messages and rows as they were; an unread line or message change does not" {
-  let original : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("原名")), ("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", mbt_compat::MbtJson::Array([said(1, "第一句"), said(2, "第二句")])), ("agents", mbt_compat::MbtJson::Array([])), ("people", mbt_compat::MbtJson::Array([]))]))
+  let original : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("原名")), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", codec::Json::Array([said(1, "第一句"), said(2, "第二句")])), ("agents", codec::Json::Array([])), ("people", codec::Json::Array([]))]))
   let value = signals::ref_new(original)
   let version = signals::ref_new(1)
   let changes = signals::signal(1)
@@ -220,11 +220,11 @@ test "a chat's unrelated metadata leaves its messages and rows as they were; an 
   let old_messages = collections::opt_unwrap(seen_view.v).messages
   let old_list = seen_list.v
   let fields = match value.v {
-    mbt_compat::MbtJson::Object(m) => m.copy()
+    codec::Json::Object(m) => m.copy()
     _ => { let __mbt_aa_46 = "chat is not an object"; panic("abort: fail at derived_wbtest.mbt:236: " + __mbt_aa_46) }
   }
-  fields.set("title", mbt_compat::MbtJson::String("新名"))
-  value.v = mbt_compat::MbtJson::Object(fields)
+  fields.set("title", codec::Json::String("新名"))
+  value.v = codec::Json::Object(fields)
   version.v = 2
   changes.set(2)
   t.draw()
@@ -233,8 +233,8 @@ test "a chat's unrelated metadata leaves its messages and rows as they were; an 
   { let __mbt_aa_50 = physical_equal(seen_list.v, old_list); if !(__mbt_aa_50) { panic("assertion failed at derived_wbtest.mbt:245: expected true") } }
 
   let fields = fields.copy()
-  fields.set("unreadLine", mbt_compat::MbtJson::Number(2.0, Option::None))
-  value.v = mbt_compat::MbtJson::Object(fields)
+  fields.set("unreadLine", codec::Json::Number(2.0, Option::None))
+  value.v = codec::Json::Object(fields)
   version.v = 3
   changes.set(3)
   t.draw()
@@ -242,8 +242,8 @@ test "a chat's unrelated metadata leaves its messages and rows as they were; an 
   { let __mbt_aa_52 = collections::arr_iter(seen_list.v).any(fn(e) { e is sfbase::Entry::Line }); if !(__mbt_aa_52) { panic("assertion failed at derived_wbtest.mbt:254: expected true") } }
 
   let fields = fields.copy()
-  fields.set("messages", mbt_compat::MbtJson::Array([said(1, "第一句"), said(2, "改过")]))
-  value.v = mbt_compat::MbtJson::Object(fields)
+  fields.set("messages", codec::Json::Array([said(1, "第一句"), said(2, "改过")]))
+  value.v = codec::Json::Object(fields)
   version.v = 4
   changes.set(4)
   t.draw()
@@ -251,17 +251,17 @@ test "a chat's unrelated metadata leaves its messages and rows as they were; an 
   { let __mbt_aa_55 = collections::arr_iter(seen_list.v).any(fn(e) { match e { sfbase::Entry::Said(m) => m.text == "改过"; _ => false } }); if !(__mbt_aa_55) { panic("assertion failed at derived_wbtest.mbt:263: expected true") } }
 
   let fields = fields.copy()
-  fields.set("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("status", mbt_compat::MbtJson::String("running")), ("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("agent-1"))])))]))]))
-  value.v = mbt_compat::MbtJson::Object(fields)
+  fields.set("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::String("running")), ("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("agent-1"))])))]))]))
+  value.v = codec::Json::Object(fields)
   version.v = 5
   changes.set(5)
   t.draw()
   { let __mbt_aa_56 = collections::arr_iter(seen_list.v).any(fn(e) { match e { .Working(a) => a.key == "agent-1"; _ => false } }); if !(__mbt_aa_56) { panic("assertion failed at derived_wbtest.mbt:271: expected true") } }
 
   let fields = fields.copy()
-  fields.set("agents", mbt_compat::MbtJson::Array([]))
-  fields.set("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("pending-1")), ("text", mbt_compat::MbtJson::String("正发送"))]))]))
-  value.v = mbt_compat::MbtJson::Object(fields)
+  fields.set("agents", codec::Json::Array([]))
+  fields.set("outbox", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("pending-1")), ("text", codec::Json::String("正发送"))]))]))
+  value.v = codec::Json::Object(fields)
   version.v = 6
   changes.set(6)
   t.draw()
@@ -271,8 +271,8 @@ test "a chat's unrelated metadata leaves its messages and rows as they were; an 
 ///|
 test "a message appended after unchanged history keeps its old entries and rebuilds the live tail" {
   let messages = [said(1, "第一句"), said(2, "第二句")]
-  let fields : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", mbt_compat::MbtJson::Array(messages)), ("unreadLine", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("old")), ("text", mbt_compat::MbtJson::String("原发送"))]))])), ("stateText", mbt_compat::MbtJson::String("原状态")), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("status", mbt_compat::MbtJson::String("running")), ("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("agent"))])))]))]))])
-  let value = signals::ref_new(mbt_compat::MbtJson::Object(fields))
+  let fields : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", codec::Json::Array(messages)), ("unreadLine", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("outbox", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("old")), ("text", codec::Json::String("原发送"))]))])), ("stateText", codec::Json::String("原状态")), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::String("running")), ("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("agent"))])))]))]))])
+  let value = signals::ref_new(codec::Json::Object(fields))
   let version = signals::ref_new(1)
   let changes = signals::signal(1)
   let src = pushed_source(value, version, changes)
@@ -284,15 +284,15 @@ test "a message appended after unchanged history keeps its old entries and rebui
   { let __mbt_aa_58 = collections::arr_map(before, fn(e) { e.id() }); let __mbt_aa_59 = ["top", "m:t1", "m:t2", "o:old", "state", "act:agent", "foot"]; if !(__mbt_aa_58 == __mbt_aa_59) { panic("assert_eq failed at derived_wbtest.mbt:303") } }
 
   let message = match said(3, "第三句") {
-    mbt_compat::MbtJson::Object(m) => m.copy()
+    codec::Json::Object(m) => m.copy()
     _ => { let __mbt_aa_60 = "message is not an object"; panic("abort: fail at derived_wbtest.mbt:307: " + __mbt_aa_60) }
   }
-  message.set("elsewhere", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("forward")), ("text", mbt_compat::MbtJson::String("转发"))]))]))
-  messages.push(mbt_compat::MbtJson::Object(message))
+  message.set("elsewhere", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("forward")), ("text", codec::Json::String("转发"))]))]))
+  messages.push(codec::Json::Object(message))
   let next = fields.copy()
-  next.set("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("new")), ("text", mbt_compat::MbtJson::String("新发送"))]))]))
-  next.set("stateText", mbt_compat::MbtJson::String("新状态"))
-  value.v = mbt_compat::MbtJson::Object(next)
+  next.set("outbox", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("new")), ("text", codec::Json::String("新发送"))]))]))
+  next.set("stateText", codec::Json::String("新状态"))
+  value.v = codec::Json::Object(next)
   version.v = 2
   changes.set(2)
   t.draw()
@@ -306,7 +306,7 @@ test "a message appended after unchanged history keeps its old entries and rebui
 ///|
 test "messages replaced or reordered in the same source array keep the unread line and do not change old rows" {
   let messages = [said(1, "第一句"), said(2, "第二句"), said(3, "第三句")]
-  let initial : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", mbt_compat::MbtJson::Array(messages)), ("unreadLine", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))
+  let initial : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", codec::Json::Array(messages)), ("unreadLine", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))
   let value = signals::ref_new(initial)
   let version = signals::ref_new(1)
   let changes = signals::signal(1)
@@ -341,13 +341,13 @@ test "messages replaced or reordered in the same source array keep the unread li
 ///|
 /// What made_again made of `before` (each made the text of its words), then of `now` from that, and how many of `now`
 /// it made anew.
-fn made_again_of(before : Array[mbt_compat::MbtJson], now : Array[mbt_compat::MbtJson]) -> (Array[(mbt_compat::MbtJson, String)], Array[(mbt_compat::MbtJson, String)], Int) {
+fn made_again_of(before : Array[codec::Json], now : Array[codec::Json]) -> (Array[(codec::Json, String)], Array[(codec::Json, String)], Int) {
   let made = signals::ref_new(0)
-  let make = fn(j : mbt_compat::MbtJson) {
+  let make = fn(j : codec::Json) {
     made.v += 1
     settings::text(Some(j), "text")
   }
-  let key = fn(j : mbt_compat::MbtJson) { settings::text(Some(j), "ts") }
+  let key = fn(j : codec::Json) { settings::text(Some(j), "ts") }
   let was = sfbase::made_again(before, [], key, make)
   made.v = 0
   let then = sfbase::made_again(now, was, key, make)
@@ -357,7 +357,7 @@ fn made_again_of(before : Array[mbt_compat::MbtJson], now : Array[mbt_compat::Mb
 ///|
 test "made again: one come at the end, one changed, one gone, one moved back, a page come before: only what is new made" {
   let ms = collections::arr_makei(50, fn(i) { said(i + 1, "第 \{i + 1} 句") })
-  let same = fn(was : Array[(mbt_compat::MbtJson, String)], then : Array[(mbt_compat::MbtJson, String)], w : Int, t : Int) {
+  let same = fn(was : Array[(codec::Json, String)], then : Array[(codec::Json, String)], w : Int, t : Int) {
     physical_equal(was[w].1, then[t].1)
   }
   // one come at the end
@@ -404,9 +404,9 @@ test "a chat's page with nothing changed makes and lays out nothing again; a mes
   let title = signals::ref_new("整理发布清单")
   let changes = signals::signal(1)
   let src : sfbase::Source = { let __mbt_su_b_98 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "chat" && collections::ordered_map_get_mapkey(params, "session") == Some(mbt_compat::MbtJson::String("s-c1")) {
+    if name == "chat" && collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String("s-c1")) {
       let version = changes.get()
-      let chat : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String(title.v)), ("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", mbt_compat::MbtJson::Array(messages)), ("agents", mbt_compat::MbtJson::Array([])), ("people", mbt_compat::MbtJson::Array([]))]))
+      let chat : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title.v)), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", codec::Json::Array(messages)), ("agents", codec::Json::Array([])), ("people", codec::Json::Array([]))]))
       sfbase::Topic::{ value: Some(chat), error: Option::None, version: version }
     } else {
       base.topic(name, params).get().snapshot()
@@ -442,9 +442,9 @@ test "a chat keeps its rows when scrolled and renamed, then shows a new message 
   let title = signals::ref_new("整理发布清单")
   let changes = signals::signal(1)
   let src : sfbase::Source = { let __mbt_su_b_103 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "chat" && collections::ordered_map_get_mapkey(params, "session") == Some(mbt_compat::MbtJson::String("s-c1")) {
+    if name == "chat" && collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String("s-c1")) {
       let version = changes.get()
-      let chat : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String(title.v)), ("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", mbt_compat::MbtJson::Array(messages)), ("agents", mbt_compat::MbtJson::Array([])), ("people", mbt_compat::MbtJson::Array([]))]))
+      let chat : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title.v)), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", codec::Json::Array(messages)), ("agents", codec::Json::Array([])), ("people", codec::Json::Array([]))]))
       sfbase::Topic::{ value: Some(chat), error: Option::None, version: version }
     } else {
       base.topic(name, params).get().snapshot()

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 
 // What another app shares in, over the fixture (APP=sffix MBUI_FIXTURE=share-in | share-in-stations | share-in-files;
@@ -12,13 +12,13 @@ import "settings"
 
 ///|
 /// The `shareIn` view as the core has it for the made-up workspace.
-pub fn fixture_share_topic(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_share_topic(params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let query = match collections::ordered_map_get_mapkey(params, "query") {
-    Some(mbt_compat::MbtJson::String(q)) => q
+    Some(codec::Json::String(q)) => q
     _ => ""
   }
-  let chat = fn(id : String, title : String, preview : String, maker : String, runtime : String, ago : String) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String(id)), ("title", mbt_compat::MbtJson::String(title)), ("stationName", mbt_compat::MbtJson::String("Willow")), ("last", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("preview", mbt_compat::MbtJson::String(preview))]))), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("lastActiveAt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ago", mbt_compat::MbtJson::String(ago))])))]))), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(maker)), ("name", mbt_compat::MbtJson::String(maker))]))), ("runtime", mbt_compat::MbtJson::String(runtime))]))]))]))
+  let chat = fn(id : String, title : String, preview : String, maker : String, runtime : String, ago : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String(id)), ("title", codec::Json::String(title)), ("stationName", codec::Json::String("Willow")), ("last", codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::String(preview))]))), ("time", codec::Json::Object(collections::ordered_map_from_array([("lastActiveAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String(ago))])))]))), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(maker)), ("name", codec::Json::String(maker))]))), ("runtime", codec::Json::String(runtime))]))]))]))
   }
   // the one a thing from the same site went to last first, as the core lists them
   let all = [
@@ -26,20 +26,20 @@ pub fn fixture_share_topic(params : collections::OrderedMap[String, mbt_compat::
     chat("s-c1", "整理发布清单", "清单里还差签名那一项", "anthropic", "claude", "1 分钟前"),
   ]
   let items = collections::arr_filter(all, fn(c) { query == "" || settings::text(Some(c), "title").contains(query) })
-  Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("site", mbt_compat::MbtJson::String("youtube.com")), ("items", mbt_compat::MbtJson::Array(items)), ("kept", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String("s-c4")), ("text", mbt_compat::MbtJson::String("youtube.com 的链接上次发到这里"))]))), ("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("name", mbt_compat::MbtJson::String("Willow"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st2")), ("name", mbt_compat::MbtJson::String("Maple"))]))])), ("newOn", mbt_compat::MbtJson::String("ws1/st1")), ("loading", mbt_compat::MbtJson::False)])))
+  Some(codec::Json::Object(collections::ordered_map_from_array([("site", codec::Json::String("youtube.com")), ("items", codec::Json::Array(items)), ("kept", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("s-c4")), ("text", codec::Json::String("youtube.com 的链接上次发到这里"))]))), ("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Willow"))])), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple"))]))])), ("newOn", codec::Json::String("ws1/st1")), ("loading", codec::Json::False)])))
 }
 
 ///|
 /// `shareIn.open` as the core answers it: a chat's key and session, or the workspace's new chat's key.
-pub fn fixture_share_call(name : String, params : mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]] {
+pub fn fixture_share_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
   if name != "shareIn.open" {
     return Option::None
   }
   let p = Some(params)
   let station = settings::text(p, "station")
   match settings::text(p, "id") {
-    "" => Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String("new:" + settings::workspace_of(station)))]))))
+    "" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String("new:" + settings::workspace_of(station)))]))))
     id =>
-    Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(station + ":" + id)), ("session", mbt_compat::MbtJson::String(id)), ("title", mbt_compat::MbtJson::String("收集视频"))]))),)
+    Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(station + ":" + id)), ("session", codec::Json::String(id)), ("title", codec::Json::String("收集视频"))]))),)
   }
 }

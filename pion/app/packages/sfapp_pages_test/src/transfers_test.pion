@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -18,19 +18,19 @@ import "utf16"
 ///|
 /// A copy between stations as the `driveTransfers` topic says it: `id`, what goes (`title`), how it stands (`state`:
 /// copying, done, failed, cancelled), how far, how many files, whether it moves, from another station or the same.
-fn copy_said(id : String, title : String, state : String, progress? : Double, files? : Int, moves? : Bool, across? : Bool, said? : String) -> mbt_compat::MbtJson {
+fn copy_said(id : String, title : String, state : String, progress? : Double, files? : Int, moves? : Bool, across? : Bool, said? : String) -> codec::Json {
   let progress = match progress { Some(__mbt_v) => __mbt_v, None => 0.4 }
   let files = match files { Some(__mbt_v) => __mbt_v, None => 1 }
   let moves = match moves { Some(__mbt_v) => __mbt_v, None => false }
   let across = match across { Some(__mbt_v) => __mbt_v, None => true }
   let said = match said { Some(__mbt_v) => __mbt_v, None => "18.3 MB / 48.2 MB" }
 
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("station", mbt_compat::MbtJson::String("ws1/st2")), ("stationName", mbt_compat::MbtJson::String("Maple")), ("fromStation", if across { mbt_compat::MbtJson::String("ws1/st1") } else { mbt_compat::MbtJson::String("ws1/st2") }), ("fromStationName", mbt_compat::MbtJson::String("Willow")), ("toRoot", mbt_compat::MbtJson::String("/Users/lin/照片")), ("toPath", mbt_compat::MbtJson::String("旅行")), ("toText", mbt_compat::MbtJson::String("Maple › 旅行")), ("title", mbt_compat::MbtJson::String(title)), ("move", (if moves { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("state", mbt_compat::MbtJson::String(state)), ("active", (if (state == "copying") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("progress", mbt_compat::MbtJson::Number(progress, Option::None)), ("files", mbt_compat::MbtJson::Number(files.to_double(), Option::None)), ("statusText", mbt_compat::MbtJson::String(said))]))
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("station", codec::Json::String("ws1/st2")), ("stationName", codec::Json::String("Maple")), ("fromStation", if across { codec::Json::String("ws1/st1") } else { codec::Json::String("ws1/st2") }), ("fromStationName", codec::Json::String("Willow")), ("toRoot", codec::Json::String("/Users/lin/照片")), ("toPath", codec::Json::String("旅行")), ("toText", codec::Json::String("Maple › 旅行")), ("title", codec::Json::String(title)), ("move", (if moves { codec::Json::True } else { codec::Json::False })), ("state", codec::Json::String(state)), ("active", (if (state == "copying") { codec::Json::True } else { codec::Json::False })), ("progress", codec::Json::Number(progress, Option::None)), ("files", codec::Json::Number(files.to_double(), Option::None)), ("statusText", codec::Json::String(said))]))
 }
 
 ///|
 /// The copies most of these list: one copying (three files), one moved there done, one failed, one called off.
-fn copies_said() -> Array[mbt_compat::MbtJson] {
+fn copies_said() -> Array[codec::Json] {
   [copy_said("t1", "演示录屏.mp4", "copying", files=3), copy_said("t2", "设计稿", "done", moves=true, across=false, said="已完成", files=2), copy_said("t3", "季度报告.pdf", "failed", said="空间不足"), copy_said("t4", "旧照片", "cancelled", said="已取消")]
 }
 
@@ -38,7 +38,7 @@ fn copies_said() -> Array[mbt_compat::MbtJson] {
 /// The app on Home with every kind of what comes (fix_every_transfer: three files brought, a download) and `copies`,
 /// its calls kept in `calls`, in a phone's window (`platform` its input) or, `wide`, one 1200 by 800; then the list
 /// opened (open_transfers), at rest (`rest`) or at the frame it opened in.
-fn transfers_up(calls : Array[(String, mbt_compat::MbtJson)], platform? : Int, wide? : Bool, rest? : Bool, copies? : Array[mbt_compat::MbtJson], failed_download? : Bool) -> ui::Tester {
+fn transfers_up(calls : Array[(String, codec::Json)], platform? : Int, wide? : Bool, rest? : Bool, copies? : Array[codec::Json], failed_download? : Bool) -> ui::Tester {
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 2 }
   let wide = match wide { Some(__mbt_v) => __mbt_v, None => false }
   let rest = match rest { Some(__mbt_v) => __mbt_v, None => true }
@@ -68,7 +68,7 @@ fn transfers_up(calls : Array[(String, mbt_compat::MbtJson)], platform? : Int, w
     calls.push((name, params))
     // (the made-up core has none of a copy's: taken, as a station takes them)
     if name.starts_with("drive.transfer.") {
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     } else {
       (base.call)(name, params, done)
     }
@@ -89,7 +89,7 @@ fn transfers_up(calls : Array[(String, mbt_compat::MbtJson)], platform? : Int, w
 
 ///|
 /// The calls named `name` made.
-fn calls_named(calls : Array[(String, mbt_compat::MbtJson)], name : String) -> Array[mbt_compat::MbtJson] {
+fn calls_named(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
   collections::arr_map(collections::arr_filter(calls, fn(m) { m.0 == name }), fn(m) { m.1 })
 }
 
@@ -119,7 +119,7 @@ fn button_mid(t : ui::Tester, label : String, i? : Int) -> (Double, Double) {
 test "传输: what is brought, then the downloads, then the copies, each what it is, where it goes and how it stands" {
   for screen in [(2, false), (0, false), (0, true)] {
     let about = "platform \{screen.0}, wide \{screen.1}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = transfers_up(calls, platform=screen.0, wide=screen.1)
     { let __mbt_aa_2 = t.find("传输") is Some(_); let __mbt_aa_3 : String = about; if !(__mbt_aa_2) { panic("assertion failed at transfers_test.mbt:135: " + __mbt_aa_3) } }
     let order = ["产品演示.mp4", "周会录音.m4a", "上线演练.mov", "发布包.zip", "演示录屏.mp4", "设计稿", "季度报告.pdf", "旧照片"]
@@ -157,7 +157,7 @@ test "传输: what is brought, then the downloads, then the copies, each what it
 test "传输: what waits after the others is paused, its size said, and its ▶ starts it (fill.start); its key says how big and how fast all of it comes" {
   for screen in [(2, false), (0, true)] {
     let about = "platform \{screen.0}, wide \{screen.1}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = transfers_up(calls, platform=screen.0, wide=screen.1)
     let words = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join("|") }
     // the recording after the video: 已暂停, how big, a ▶ of its own; the video and the download coming say how fast
@@ -174,7 +174,7 @@ test "传输: what waits after the others is paused, its size said, and its ▶ 
     t.draw()
     let started = calls_named(calls, "fill.start")
     { let __mbt_aa_52 = started.length(); let __mbt_aa_53 = 1; let __mbt_aa_54 : String = about; if !(__mbt_aa_52 == __mbt_aa_53) { panic("assert_eq failed at transfers_test.mbt:187" + ": " + __mbt_aa_54) } }
-    { let __mbt_aa_55 = settings::text(Some(started[0]), "id").ends_with("周会录音.m4a"); let __mbt_aa_56 : String = "\{about}: \{repr_array(collections::arr_map(started, fn(__mbt_dbg_x_0) { mbt_compat::mbt_json_debug(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_55) { panic("assertion failed at transfers_test.mbt:188: " + __mbt_aa_56) } }
+    { let __mbt_aa_55 = settings::text(Some(started[0]), "id").ends_with("周会录音.m4a"); let __mbt_aa_56 : String = "\{about}: \{repr_array(collections::arr_map(started, fn(__mbt_dbg_x_0) { __mbt_dbg_x_0.stringify() }))}"; if !(__mbt_aa_55) { panic("assertion failed at transfers_test.mbt:188: " + __mbt_aa_56) } }
     // started: loading at once, no longer paused
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_57 = t.all(.Button, label="开始缓存").length(); let __mbt_aa_58 = 0; let __mbt_aa_59 : String = about; if !(__mbt_aa_57 == __mbt_aa_58) { panic("assert_eq failed at transfers_test.mbt:191" + ": " + __mbt_aa_59) } }
@@ -186,7 +186,7 @@ test "传输: what waits after the others is paused, its size said, and its ▶ 
 test "传输: each key asks the core what it says; 显示 goes to the copy's folder and closes the list" {
   for screen in [(2, false), (0, true)] {
     let about = "platform \{screen.0}, wide \{screen.1}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = transfers_up(calls, platform=screen.0, wide=screen.1, failed_download=true)
     // what is brought, stopped (the first: 产品演示.mp4)
     let (x, y) = button_mid(t, "停止缓存")
@@ -205,7 +205,7 @@ test "传输: each key asks the core what it says; 显示 goes to the copy's fol
     t.draw()
     let again = calls_named(calls, "download.retry")
     { let __mbt_aa_70 = again.length(); let __mbt_aa_71 = 1; let __mbt_aa_72 : String = about; if !(__mbt_aa_70 == __mbt_aa_71) { panic("assert_eq failed at transfers_test.mbt:218" + ": " + __mbt_aa_72) } }
-    { let __mbt_aa_73 = settings::text(Some(again[0]), "id").ends_with("日志.tar"); let __mbt_aa_74 : String = "\{about}: \{repr_array(collections::arr_map(again, fn(__mbt_dbg_x_0) { mbt_compat::mbt_json_debug(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_73) { panic("assertion failed at transfers_test.mbt:219: " + __mbt_aa_74) } }
+    { let __mbt_aa_73 = settings::text(Some(again[0]), "id").ends_with("日志.tar"); let __mbt_aa_74 : String = "\{about}: \{repr_array(collections::arr_map(again, fn(__mbt_dbg_x_0) { __mbt_dbg_x_0.stringify() }))}"; if !(__mbt_aa_73) { panic("assertion failed at transfers_test.mbt:219: " + __mbt_aa_74) } }
     // the copy going, called off; the failed one, tried again: each by its station and id
     let (x, y) = button_mid(t, "取消传输")
     t.tap(x, y)
@@ -235,7 +235,7 @@ test "传输: each key asks the core what it says; 显示 goes to the copy's fol
 
 ///|
 test "传输: a row comes as the core lists it, says how far it is as that changes, and goes; the list closes with the last" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = transfers_up(calls, copies=[copy_said("t1", "演示录屏.mp4", "copying")])
   { let __mbt_aa_93 = t.find("演示录屏.mp4") is Some(_); if !(__mbt_aa_93) { panic("assertion failed at transfers_test.mbt:251: expected true") } }
   // another copy asked: its row, under the one there was
@@ -283,7 +283,7 @@ test "传输: a row comes as the core lists it, says how far it is as that chang
 ///|
 test "传输 with keyboard and mouse: a key's name shows by it as the pointer rests on it; Escape closes the list" {
   for wide in [false, true] {
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = transfers_up(calls, platform=0, wide=wide)
     let (x, y) = button_mid(t, "取消传输")
     t.move_to(x, y)
@@ -320,7 +320,7 @@ test "传输 with keyboard and mouse: a key's name shows by it as the pointer re
 
 ///|
 test "传输 on a wide window: beside the rail, its foot level with the rail's key; a press outside closes it" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = transfers_up(calls, platform=0, wide=true)
   let (x, y, _, _) = transfer_word(t, "传输")
   { let __mbt_aa_121 = x >= sfdesk::rail_w && x < sfdesk::rail_w + 40.0; let __mbt_aa_122 : String = "its title at \{dmath::format_double_shortest(x)}"; if !(__mbt_aa_121) { panic("assertion failed at transfers_test.mbt:339: " + __mbt_aa_122) } }

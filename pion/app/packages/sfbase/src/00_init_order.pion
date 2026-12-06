@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
 import "kit"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "pixels"
@@ -19,7 +19,7 @@ import "view"
 pub let open_timing : signals::Ref[Option[OpenTiming]] = signals::ref_new(Option::None)
 
 // origin: account_open.mbt:100:5:108:169
-pub let station_open_more : signals::Ref[(Source, Workspace, String, mbt_compat::MbtJson) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])]] = signals::ref_new(fn(_, _, _, _) {
+pub let station_open_more : signals::Ref[(Source, Workspace, String, codec::Json) -> Array[(String, collections::OrderedMap[String, codec::Json])]] = signals::ref_new(fn(_, _, _, _) {
   []
 })
 
@@ -107,7 +107,7 @@ pub let nav_tapped_place : signals::Signal[(Double, Double, Double, Double)] = s
 pub let share_over : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: app_frame.mbt:538:1:87:121
-let workspace_order_cache : signals::Ref[Option[(Array[Workspace], Array[mbt_compat::MbtJson], Array[Workspace])]] = signals::ref_new(Option::None)
+let workspace_order_cache : signals::Ref[Option[(Array[Workspace], Array[codec::Json], Array[Workspace])]] = signals::ref_new(Option::None)
 
 // origin: app_frame.mbt:611:1:41:41
 let badge_told : signals::Signal[Int] = signals::signal(-1, same=fn(a, b) { a == b })
@@ -340,7 +340,7 @@ pub let chat_messages_read : signals::Ref[Int] = signals::ref_new(0)
 let chat_messages_kept : collections::OrderedMap[String, ChatMessages] = collections::ordered_map_new()
 
 // origin: chat_keyed.mbt:135:1:75:109
-let chat_messages_seeds : Array[(String, collections::OrderedMap[String, (mbt_compat::MbtJson, Message)])] = []
+let chat_messages_seeds : Array[(String, collections::OrderedMap[String, (codec::Json, Message)])] = []
 
 // origin: chat_keyed.mbt:142:1:51:51
 let chat_head_seeds : Array[(String, ChatHead)] = []
@@ -352,10 +352,10 @@ let __mbt_init_chat_keyed_mbt_1 : Unit = {
 }
 
 // origin: chat_keyed.mbt:310:1:51:80
-let chat_heads : SourceKept[(Option[ChatView], Option[mbt_compat::MbtJson])] = SourceKept::{ kept: collections::ordered_map_new(), listed: false }
+let chat_heads : SourceKept[(Option[ChatView], Option[codec::Json])] = SourceKept::{ kept: collections::ordered_map_new(), listed: false }
 
 // origin: chat_keyed.mbt:340:1:43:65
-let chat_head_jsons : SourceKept[Option[mbt_compat::MbtJson]] = SourceKept::{ kept: collections::ordered_map_new(), listed: false }
+let chat_head_jsons : SourceKept[Option[codec::Json]] = SourceKept::{ kept: collections::ordered_map_new(), listed: false }
 
 // origin: chat_keyed.mbt:428:5:37:49
 pub let chat_read_made : signals::Ref[Int] = signals::ref_new(0)
@@ -406,7 +406,7 @@ pub let at_end_env : signals::Ref[Int] = signals::ref_new(-1)
 pub let messages_decoded : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: chat_model.mbt:573:1:51:66
-let messages_read_last : Array[(mbt_compat::MbtJson, Message)] = []
+let messages_read_last : Array[(codec::Json, Message)] = []
 
 // origin: chat_model.mbt:577:1:32:32
 let messages_read_most : Int = 16
@@ -415,7 +415,7 @@ let messages_read_most : Int = 16
 let chat_remote_caps : collections::OrderedMap[String, (Bool, Bool)] = collections::ordered_map_new()
 
 // origin: chat_model.mbt:1308:1:59:93
-let stations_made : signals::Ref[Option[(Array[mbt_compat::MbtJson], Array[Station])]] = signals::ref_new(Option::None)
+let stations_made : signals::Ref[Option[(Array[codec::Json], Array[Station])]] = signals::ref_new(Option::None)
 
 // origin: chat_model.mbt:1474:1:38:38
 let chat_openings : Array[Opening] = []
@@ -4008,8 +4008,8 @@ pub let made_reset : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 pub let made_frame : signals::Ref[(ui::Ctx) -> Unit] = signals::ref_new(fn(_) { })
 
 // origin: made.mbt:19:5:105:184
-pub let screen_made_stream : signals::Ref[(mbt_compat::MbtJson, (mbt_compat::MbtJson, Option[Bytes]) -> Unit, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Int] = signals::ref_new(fn(_, _, done) {
-  done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unknown_call")), ("message", mbt_compat::MbtJson::String("no screen made up"))]))))
+pub let screen_made_stream : signals::Ref[(codec::Json, (codec::Json, Option[Bytes]) -> Unit, (Result[codec::Json, codec::Json]) -> Unit) -> Int] = signals::ref_new(fn(_, _, done) {
+  done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unknown_call")), ("message", codec::Json::String("no screen made up"))]))))
   0
 })
 
@@ -4023,7 +4023,7 @@ pub let absolute_times : signals::Signal[Bool] = signals::signal(false, same=fn(
 let ref_at_alpha : Double = 0.7
 
 // origin: model.mbt:685:1:70:104
-let workspaces_made : signals::Ref[Option[(mbt_compat::MbtJson, (Array[Workspace], Bool, Bool))]] = signals::ref_new(Option::None)
+let workspaces_made : signals::Ref[Option[(codec::Json, (Array[Workspace], Bool, Bool))]] = signals::ref_new(Option::None)
 
 // origin: model.mbt:691:1:51:70
 let workspace_stations_known : collections::OrderedMap[String, Int] = collections::ordered_map_new()
@@ -4566,7 +4566,7 @@ pub let tag_name_max : Int = 48
 pub let tags_max : Int = 3
 
 // origin: projects.mbt:1823:1:78:112
-let classify_queues : collections::OrderedMap[String, Array[(mbt_compat::MbtJson, (ClassifyResult) -> Unit)]] = collections::ordered_map_new()
+let classify_queues : collections::OrderedMap[String, Array[(codec::Json, (ClassifyResult) -> Unit)]] = collections::ordered_map_new()
 
 // origin: projects.mbt:1827:1:45:64
 let classify_inflight : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -4695,7 +4695,7 @@ let relay_opened : signals::Ref[Int] = signals::ref_new(0)
 let remote_tabs_local : sf::LiveMap[String, (Array[String], String)] = sf::LiveMap::new()
 
 // origin: rows.mbt:134:1:67:120
-let chats_asked_kept : collections::OrderedMap[String, (collections::OrderedMap[String, mbt_compat::MbtJson], String)] = collections::ordered_map_new()
+let chats_asked_kept : collections::OrderedMap[String, (collections::OrderedMap[String, codec::Json], String)] = collections::ordered_map_new()
 
 // origin: rows.mbt:138:1:41:41
 let chats_asked_order : Array[String] = []
@@ -4713,13 +4713,13 @@ pub let chat_grow_rows : Int = 20
 let windows_asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 // origin: rows.mbt:458:1:54:81
-let chats_read_last : signals::Ref[Array[(mbt_compat::MbtJson, ChatItem)]] = signals::ref_new([])
+let chats_read_last : signals::Ref[Array[(codec::Json, ChatItem)]] = signals::ref_new([])
 
 // origin: rows.mbt:416:1:39:39
 // origin-probes: mbt_idx_probe=444:20;mbt_val_probe=434:31,444:24;mbt_val_set_probe=439:19,445:8
 let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", fn(v, was) {
-  let jsons : Array[mbt_compat::MbtJson] = []
-  let buckets = if settings::field(Some(v), "groups") is Some(mbt_compat::MbtJson::Array(_)) {
+  let jsons : Array[codec::Json] = []
+  let buckets = if settings::field(Some(v), "groups") is Some(codec::Json::Array(_)) {
     settings::items(Some(v), "groups")
   } else {
     settings::items(Some(v), "days")
@@ -4987,7 +4987,7 @@ pub let service_pages : collections::OrderedMap[String, ServicePage] = collectio
 pub let svc_viewports : collections::OrderedMap[String, Option[Viewport]] = collections::ordered_map_new()
 
 // origin: service_page.mbt:98:5:42:69
-pub let svc_keep : signals::Ref[(mbt_compat::MbtJson) -> Unit] = signals::ref_new(fn(_) { })
+pub let svc_keep : signals::Ref[(codec::Json) -> Unit] = signals::ref_new(fn(_) { })
 
 // origin: service_page.mbt:224:1:39:58
 let service_held : collections::OrderedMap[String, Int] = collections::ordered_map_new()
@@ -5063,7 +5063,7 @@ pub let passwords_plugin_enabled : signals::Ref[() -> Bool] = signals::ref_new(f
 pub let hub_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
 
 // origin: source.mbt:410:1:33:48
-let empty_topic_params : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_new())
+let empty_topic_params : codec::Json = codec::Json::Object(collections::ordered_map_new())
 
 // origin: source.mbt:616:1:40:52
 let last_said : signals::Ref[Array[LastSaid]] = signals::ref_new([])
@@ -5081,7 +5081,7 @@ pub let mask_global : signals::Ref[() -> () -> Unit] = signals::ref_new(fn() { f
 pub let clear_vault_secrets : signals::Ref[(String, String) -> Unit] = signals::ref_new(fn(_, _) { })
 
 // origin: source.mbt:728:1:34:68
-let last_accounts : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+let last_accounts : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
 
 // origin: source.mbt:733:1:46:65
 let workspace_owners : collections::OrderedMap[String, String] = collections::ordered_map_new()
@@ -5126,10 +5126,10 @@ let workspace_owner_change_listeners : Array[(String, String, String) -> Unit] =
 let followed_topics : signals::Ref[Array[FollowedTopic]] = signals::ref_new([])
 
 // origin: source.mbt:1387:1:81:127
-let declared_topics : signals::Ref[Array[(Source, String, collections::OrderedMap[String, mbt_compat::MbtJson], String)]] = signals::ref_new([])
+let declared_topics : signals::Ref[Array[(Source, String, collections::OrderedMap[String, codec::Json], String)]] = signals::ref_new([])
 
 // origin: source.mbt:1446:1:79:125
-let page_declared : signals::Ref[Array[(Source, String, collections::OrderedMap[String, mbt_compat::MbtJson], String)]] = signals::ref_new([])
+let page_declared : signals::Ref[Array[(Source, String, collections::OrderedMap[String, codec::Json], String)]] = signals::ref_new([])
 
 // origin: source.mbt:1469:1:49:49
 let page_declared_told : signals::Signal[Int] = signals::signal(0)
@@ -5138,7 +5138,7 @@ let page_declared_told : signals::Signal[Int] = signals::signal(0)
 pub let sample_source : Source = Source::{ ..made_source(call=fn(_, _, _) { }), read_only: true }
 
 // origin: source.mbt:1720:5:56:86
-pub let answer_unread : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit = settings::answer_unread
+pub let answer_unread : (Result[codec::Json, codec::Json]) -> Unit = settings::answer_unread
 
 // Android watched-chat live notification state (live_watch.pion)
 let live_watch_state : signals::Signal[LiveWatchState] = signals::signal(live_watch_empty())
@@ -5150,7 +5150,7 @@ let __mbt_init_app_frame_mbt_1 : Unit = {
   // what the phone has for 共享调试, as its host says by itself (the app's Android: AdbShare.java)
   ui::on_message("native:adb.phone", fn(json, _) { settings::adb_phone_said(json) })
   // its notifications' words, for a share a chat's grant starts with no page shown (AdbShare.java `adb.texts`)
-  ui::native_call("adb.texts", mbt_compat::json_to_codec(settings::adb_texts())) |> ignore
+  ui::native_call("adb.texts", settings::adb_texts()) |> ignore
   // watched-chat live notification state (LiveWatch.java); localized words are sent by live_watch_sync_texts() once
   // sf::set_words(sfbase::fill) is installed (never during package init before catalog tables are ready).
   ui::on_message("native:watch.state", fn(json, _) { live_watch_said(json) })
@@ -5305,7 +5305,7 @@ pub let update_version : signals::Ref[Int] = signals::ref_new(0)
 pub let stale_build : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: updates.mbt:171:1:47:69
-let update_pending : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+let update_pending : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
 
 // origin: updates.mbt:175:1:47:64
 let update_follow_stop : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
@@ -5313,7 +5313,7 @@ let update_follow_stop : signals::Ref[Option[() -> Unit]] = signals::ref_new(Opt
 // origin: updates.mbt:530:1:49:49
 let update_how : signals::Computed[UpdateHow] = signals::computed(fn(_) {
   let raw = ui::update_state()
-  let v = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_16) => Some(__mbt_ok_16), Err(_) => None }
+  let v = match codec::parse_json(raw) { Ok(__mbt_ok_16) => Some(__mbt_ok_16), Err(_) => None }
   match v {
     Some(_) =>
     UpdateHow::{
@@ -5463,7 +5463,7 @@ pub let pv_strip : Strip = Strip::{
 }
 
 // origin: viewer.mbt:1294:5:55:108
-pub let near_asked : collections::OrderedMap[String, collections::OrderedMap[String, mbt_compat::MbtJson]] = collections::ordered_map_new()
+pub let near_asked : collections::OrderedMap[String, collections::OrderedMap[String, codec::Json]] = collections::ordered_map_new()
 
 // origin: viewer.mbt:1321:1:32:32
 let pv_out_mover : ui::Mover = ui::Mover::new()
@@ -7820,7 +7820,7 @@ let switch_wait : signals::Ref[Option[SwitchWait]] = signals::ref_new(Option::No
 let switch_closes : signals::Ref[Array[() -> Unit]] = signals::ref_new([])
 
 // origin: workspace_switch.mbt:103:1:123:176
-let switch_shell : signals::Ref[Option[(view::View, Source, (Source, String, (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool, Int)]] = signals::ref_new(Option::None,)
+let switch_shell : signals::Ref[Option[(view::View, Source, (Source, String, (String, collections::OrderedMap[String, codec::Json]) -> TopicState) -> Bool, Int)]] = signals::ref_new(Option::None,)
 
 // origin: workspace_switch.mbt:111:1:47:47
 let switch_held_more : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0, same=fn(a, b) { a == b }))
@@ -7847,7 +7847,7 @@ let shelf_workspace : signals::Ref[Option[String]] = signals::ref_new(Option::No
 let opens_declared_round : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
 
 // origin: workspace_switch.mbt:455:1:60:106
-let opens_more : signals::Ref[Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])]] = signals::ref_new([])
+let opens_more : signals::Ref[Array[(String, collections::OrderedMap[String, codec::Json])]] = signals::ref_new([])
 
 // origin: workspace_switch.mbt:460:1:41:60
 let opens_all_answered : signals::Ref[Option[String]] = signals::ref_new(Option::None)

@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -63,7 +62,7 @@ pub fn file_size(content : String) -> String {
 ///|
 /// What a vault call's failure says (vaultSaid): nothing when the person turned the system's prompt down
 /// (`user_cancelled`), that another device wrote first (`vault_conflict`), else why.
-pub fn vault_said(e : mbt_compat::MbtJson) -> Option[String] {
+pub fn vault_said(e : codec::Json) -> Option[String] {
   match text(Some(e), "code") {
     "user_cancelled" => Option::None
     "vault_conflict" => Some(tr("android-settings.vault.conflict"))
@@ -74,7 +73,7 @@ pub fn vault_said(e : mbt_compat::MbtJson) -> Option[String] {
 ///|
 /// A vault call (`vault.<name>` on the workspace), as act is for others (vaultAct): `done` said once through, a
 /// failure said (a write made elsewhere first said as such; the prompt turned down, nothing).
-pub fn vault_act(core : Core, ws : String, name : String, params : Array[(String, mbt_compat::MbtJson)], what : String, done? : String, then? : (mbt_compat::MbtJson) -> Unit, failed? : (mbt_compat::MbtJson) -> Unit) -> Unit {
+pub fn vault_act(core : Core, ws : String, name : String, params : Array[(String, codec::Json)], what : String, done? : String, then? : (codec::Json) -> Unit, failed? : (codec::Json) -> Unit) -> Unit {
   let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
   let then = match then { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
@@ -154,8 +153,8 @@ struct VaultInstance {
   mut pending_id : Int
   mut in_flight : Option[Int]
   mut alive : Bool
-  plain : signals::Signal[Option[mbt_compat::MbtJson]]
-  fields : signals::Signal[Array[mbt_compat::MbtJson]]
+  plain : signals::Signal[Option[codec::Json]]
+  fields : signals::Signal[Array[codec::Json]]
   opening : signals::Signal[Bool]
   reveal_field : signals::Signal[Option[String]]
   shown : sf::LiveMap[String, Bool]
@@ -349,7 +348,7 @@ fn vault_instances_reset() -> Unit {
 /// Opens an item (`vault.open`: the system's prompt first where its vault is locked here) for a specific `VaultItem`
 /// page instance, then invokes `then` with its plaintext. The async callback strictly verifies
 /// `(page_instance_id, pending_id, account, workspace, vault_gen)` and `active()` before mutating any state.
-pub fn open_item(instance_id : Int, core : Core, scope_now : () -> VaultScope, active : () -> Bool, then : (mbt_compat::MbtJson) -> Unit, reveal? : String) -> Unit {
+pub fn open_item(instance_id : Int, core : Core, scope_now : () -> VaultScope, active : () -> Bool, then : (codec::Json) -> Unit, reveal? : String) -> Unit {
   let reveal = match reveal { Some(__mbt_v) => __mbt_v, None => "" }
 
   guard collections::ordered_map_get_mapkey(vault_instances.instances, instance_id) is Some(inst) else { return }
@@ -372,7 +371,7 @@ pub fn open_item(instance_id : Int, core : Core, scope_now : () -> VaultScope, a
   } else {
     inst.reveal_field.set(Option::None)
   }
-  let params : Array[(String, mbt_compat::MbtJson)] = ({ let __mbt_sp_1 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_1.push(("workspace", str(captured.workspace))); __mbt_sp_1.push(("item", str(captured.item))); let __mbt_sps_3 : Array[(String, mbt_compat::MbtJson)] = if captured.vault != "" { [("vault", str(captured.vault))] } else { [] }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
+  let params : Array[(String, codec::Json)] = ({ let __mbt_sp_1 : Array[(String, codec::Json)] = []; __mbt_sp_1.push(("workspace", str(captured.workspace))); __mbt_sp_1.push(("item", str(captured.item))); let __mbt_sps_3 : Array[(String, codec::Json)] = if captured.vault != "" { [("vault", str(captured.vault))] } else { [] }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
   (core.call)("vault.open", obj(params), fn(r) {
     guard collections::ordered_map_get_mapkey(vault_instances.instances, instance_id) is Some(cur) else { return }
     guard cur.alive && signals::untracked(active) else { return }
@@ -431,7 +430,7 @@ pub fn vault_instance_alive_stay(instance_id : Int, stay_id : Int) -> Bool {
 
 ///|
 /// Plaintext opened for `instance_id`, if any.
-pub fn opened_plain(instance_id : Int) -> Option[mbt_compat::MbtJson] {
+pub fn opened_plain(instance_id : Int) -> Option[codec::Json] {
   match collections::ordered_map_get_mapkey(vault_instances.instances, instance_id) {
     Some(inst) if inst.alive => inst.plain.get()
     _ => Option::None
@@ -440,7 +439,7 @@ pub fn opened_plain(instance_id : Int) -> Option[mbt_compat::MbtJson] {
 
 ///|
 /// Shown fields (`vault.open`'s `shown`) for `instance_id`.
-pub fn opened_fields(instance_id : Int) -> Array[mbt_compat::MbtJson] {
+pub fn opened_fields(instance_id : Int) -> Array[codec::Json] {
   match collections::ordered_map_get_mapkey(vault_instances.instances, instance_id) {
     Some(inst) if inst.alive => inst.fields.get()
     _ => []
@@ -490,7 +489,7 @@ pub fn item_field_set_shown(instance_id : Int, field_key : String, shown : Bool)
 /// What `vault.putItem` is given for an item: the vault, the item's id where it is one already, what
 /// it holds (`words`: its fields' words by name, as typed; `about`, what it is for, its notes), and, where agents may
 /// ask for it, how (`mode`, its hosts, its variable), its longest grant (`lasts`: "default" its vault's) and its about.
-pub fn vault_put_params(vault : String, row : Option[mbt_compat::MbtJson], was : Option[mbt_compat::MbtJson], k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String, lasts : String) -> Array[(String, mbt_compat::MbtJson)] {
+pub fn vault_put_params(vault : String, row : Option[codec::Json], was : Option[codec::Json], k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String, lasts : String) -> Array[(String, codec::Json)] {
   let got = fn(f : String) { utf16::trim(collections::ordered_map_get_mapkey(words, f).unwrap_or(""), chars=" \n") }
   let name = utf16::trim(collections::ordered_map_get_mapkey(words, "name").unwrap_or(""), chars=" ")
   // (an editor without the field keeps the notes it had)
@@ -498,7 +497,7 @@ pub fn vault_put_params(vault : String, row : Option[mbt_compat::MbtJson], was :
     Some(a) => utf16::trim(a, chars=" \n")
     Option::None => text(was, "notes")
   }
-  let fields : Array[(String, mbt_compat::MbtJson)] = []
+  let fields : Array[(String, codec::Json)] = []
   for f in vault_fields(k) {
     // a private key as pasted (its last line break is part of it); the rest without the spaces around them
     let v = if f == "private_key" || f == "content" { collections::ordered_map_get_mapkey(words, f).unwrap_or("") } else { got(f) }
@@ -506,7 +505,7 @@ pub fn vault_put_params(vault : String, row : Option[mbt_compat::MbtJson], was :
       fields.push((f, str(v)))
     }
   }
-  let plain_item = obj([("kind", str(k)), ("name", str(name)), ("fields", obj(fields)), ("domains", mbt_compat::MbtJson::Array(collections::arr_map(strings(was, "domains"), str))), ("notes", str(about))])
+  let plain_item = obj([("kind", str(k)), ("name", str(name)), ("fields", obj(fields)), ("domains", codec::Json::Array(collections::arr_map(strings(was, "domains"), str))), ("notes", str(about))])
   let params = [("vault", str(vault)), ("plain", plain_item)]
   match row {
     Some(r) => params.push(("id", str(text(Some(r), "id"))))
@@ -522,8 +521,8 @@ pub fn vault_put_params(vault : String, row : Option[mbt_compat::MbtJson], was :
     let listing = [
       ("name", str(name)),
       ("kind", str(k)),
-      ("modes", mbt_compat::MbtJson::Array(collections::arr_map(modes, str))),
-      ("hosts", mbt_compat::MbtJson::Array(collections::arr_map((if modes == ["proxy"] || modes == ["browser"] { vault_hosts(words) } else { [] }), str))),
+      ("modes", codec::Json::Array(collections::arr_map(modes, str))),
+      ("hosts", codec::Json::Array(collections::arr_map((if modes == ["proxy"] || modes == ["browser"] { vault_hosts(words) } else { [] }), str))),
     ]
     let env = got("env")
     if env != "" && k != "ssh_key" && k != "browser" {

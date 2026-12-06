@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "pixels"
 import "ui"
 
@@ -8,7 +8,7 @@ import "ui"
 // the host's offscreen GPU renderer for inspection, not pictures of a whole app on a device.
 ///|
 test "core formulas use the packaged outlines, retain source and share the text baseline" {
-  let fixture = (match mbt_compat::mbt_json_parse(math_fixture) { Ok(v) => v, Err(_) => panic("test raising call failed") })
+  let fixture = (match codec::parse_json(math_fixture) { Ok(v) => v, Err(_) => panic("test raising call failed") })
   let text = math_string(math_field(fixture, "text"))
   let tree = math_field(fixture, "md")
   for dark in [false, true] {

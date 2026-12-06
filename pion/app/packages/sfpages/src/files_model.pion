@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -38,11 +38,11 @@ pub struct Favorite {
 fn favorites_read(src : sfbase::Source, ws : String, key : String) -> Array[Favorite] {
   let raw = settings::text(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, key), ws)
   let out : Array[Favorite] = []
-  match (match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_35) => __mbt_ok_35, Err(_) => mbt_compat::MbtJson::Null }) {
-    mbt_compat::MbtJson::Array(list) =>
+  match (match codec::parse_json(raw) { Ok(__mbt_ok_35) => __mbt_ok_35, Err(_) => codec::Json::Null }) {
+    codec::Json::Array(list) =>
     { for f in list {
       let f = Some(f)
-      let all = collections::arr_iter(["station", "root", "path", "name"]).all(fn(k) { settings::field(f, k) is Some(mbt_compat::MbtJson::String(_)) })
+      let all = collections::arr_iter(["station", "root", "path", "name"]).all(fn(k) { settings::field(f, k) is Some(codec::Json::String(_)) })
       if all {
         let kept : Favorite = Favorite::{ station: settings::text(f, "station"), root: settings::text(f, "root"), path: settings::text(f, "path"), name: settings::text(f, "name") }
         if !favorite_has(out, kept.station, kept.root, kept.path) {
@@ -79,20 +79,20 @@ pub fn favorites_in(src : sfbase::Source, ws : String, stations : Array[sfbase::
 
 ///|
 fn favorites_json(list : Array[Favorite]) -> String {
-  let kept = collections::arr_map(list, fn(f) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(f.station)), ("root", mbt_compat::MbtJson::String(f.root)), ("path", mbt_compat::MbtJson::String(f.path)), ("name", mbt_compat::MbtJson::String(f.name))]))
+  let kept = collections::arr_map(list, fn(f) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(f.station)), ("root", codec::Json::String(f.root)), ("path", codec::Json::String(f.path)), ("name", codec::Json::String(f.name))]))
   })
-  mbt_compat::MbtJson::Array(kept).stringify()
+  codec::Json::Array(kept).stringify()
 }
 
 ///|
 fn favorites_keep(src : sfbase::Source, ws : String, list : Array[Favorite], hidden : Array[Favorite]) -> Unit {
   let kept = if list.length() > favorites_most { collections::array_slice_clamp(list, 0, favorites_most) } else { list }
-  let favorites : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  let removed : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  favorites.set(ws, mbt_compat::MbtJson::String(favorites_json(kept)))
-  removed.set(ws, mbt_compat::MbtJson::String(favorites_json(hidden)))
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("driveFavorites", mbt_compat::MbtJson::Object(favorites)), ("driveFavoritesHidden", mbt_compat::MbtJson::Object(removed))])), sfbase::answer_unread)
+  let favorites : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let removed : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  favorites.set(ws, codec::Json::String(favorites_json(kept)))
+  removed.set(ws, codec::Json::String(favorites_json(hidden)))
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("driveFavorites", codec::Json::Object(favorites)), ("driveFavoritesHidden", codec::Json::Object(removed))])), sfbase::answer_unread)
 }
 
 ///|
@@ -159,7 +159,7 @@ pub fn favorite_remove(src : sfbase::Source, ws : String, station : String, root
 pub fn keep_opened(src : sfbase::Source, owner : String, at : sfbase::DriveAt, name : String) -> Unit {
   (src.call)(
     "drive.browse",
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("act", mbt_compat::MbtJson::String("opened")), ("owner", mbt_compat::MbtJson::String(owner)), ("station", mbt_compat::MbtJson::String(at.station)), ("root", mbt_compat::MbtJson::String(at.root.unwrap_or(""))), ("path", mbt_compat::MbtJson::String(at.path)), ("name", mbt_compat::MbtJson::String(name))])),
+    codec::Json::Object(collections::ordered_map_from_array([("act", codec::Json::String("opened")), ("owner", codec::Json::String(owner)), ("station", codec::Json::String(at.station)), ("root", codec::Json::String(at.root.unwrap_or(""))), ("path", codec::Json::String(at.path)), ("name", codec::Json::String(name))])),
     sfbase::answer_unread,
   )
 }
@@ -222,7 +222,7 @@ pub fn station_places_read(src : sfbase::Source, s : sfbase::DvStation) -> Optio
   if !collections::ordered_map_contains_mapkey(station_places_asked, s.station) {
     station_places_asked.set(s.station, true)
     signals::untracked(fn() {
-      (src.call)("drive.folders", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("path", mbt_compat::MbtJson::Null)])), fn(r) {
+      (src.call)("drive.folders", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("path", codec::Json::Null)])), fn(r) {
         station_places_got.put(s.station, match r {
           Ok(v) =>
           collections::arr_map(settings::items(Some(v), "places"), fn(p) {
@@ -301,24 +301,24 @@ pub fn pane_parts(p : sfbase::DriveAt, stations : Array[sfbase::DvStation]) -> (
 ///|
 /// A folder's entries as its station said them, and why it could not be read: read by what reads it (a node's binding),
 /// let go of with it, at rest as it rests (a page covered on its stack).
-pub fn drive_folder(src : sfbase::Source, station : String, root : String, path : String) -> (Option[mbt_compat::MbtJson], Option[String]) {
+pub fn drive_folder(src : sfbase::Source, station : String, root : String, path : String) -> (Option[codec::Json], Option[String]) {
   drive_folder_of(src.topic("drive", drive_folder_where(station, root, path)).get().snapshot())
 }
 
 ///|
 /// The same, held for the drive's pages till none is left on the stack (sfbase's drive_scope, let go of then): for
 /// what reads it outside a node's binding (what is let go on a folder no page shows, an old view's tab).
-pub fn drive_folder_held(src : sfbase::Source, station : String, root : String, path : String) -> (Option[mbt_compat::MbtJson], Option[String]) {
+pub fn drive_folder_held(src : sfbase::Source, station : String, root : String, path : String) -> (Option[codec::Json], Option[String]) {
   drive_folder_of(sfbase::hold(src, sfbase::drive_scope, "drive", drive_folder_where(station, root, path)).get().snapshot())
 }
 
 ///|
-fn drive_folder_where(station : String, root : String, path : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  ({ let __mbt_pairs_350_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path))]; collections::ordered_map_from_array(__mbt_pairs_350_3) })
+fn drive_folder_where(station : String, root : String, path : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let __mbt_pairs_350_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(__mbt_pairs_350_3) })
 }
 
 ///|
-fn drive_folder_of(t : sfbase::Topic) -> (Option[mbt_compat::MbtJson], Option[String]) {
+fn drive_folder_of(t : sfbase::Topic) -> (Option[codec::Json], Option[String]) {
   (t.value, match t.error {
     Some(e) => Some(sfbase::dv_error(e))
     Option::None => Option::None
@@ -341,7 +341,7 @@ pub fn opener_of(kind : String) -> String {
 
 ///|
 /// What a change set going said should it fail (useAct): 没能{what}：{error} in the toast; `done` once done.
-pub fn act_said(what : String, done? : String) -> (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit {
+pub fn act_said(what : String, done? : String) -> (Result[codec::Json, codec::Json]) -> Unit {
   let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
 
   fn(r) {
@@ -376,7 +376,7 @@ pub fn refresh_folder(src : sfbase::Source, at : sfbase::DriveAt) -> Unit {
   refreshing_now.put(key, true)
   (src.call)(
     "drive.refresh",
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(at.station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(at.path))])),
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(at.path))])),
     fn(r) {
       refreshing_now.remove(key, loc="src/sfpages/files_model.mbt:415:7-415:33@stillfail")
       (act_said(sf::t("web-pages.drive.refreshWhat")))(r)
@@ -475,7 +475,7 @@ pub fn remove_entries(src : sfbase::Source, st : sfbase::DvStation, items : Arra
     let (at, e) = x
     (src.call)(
       "drive.remove",
-      mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(at.station)), ("root", mbt_compat::MbtJson::String(at.root.unwrap_or(""))), ("path", mbt_compat::MbtJson::String(sfbase::dv_join(at.path, e.name)))])),
+      codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("root", codec::Json::String(at.root.unwrap_or(""))), ("path", codec::Json::String(sfbase::dv_join(at.path, e.name)))])),
       fn(r) {
         answered.v += 1
         match r {
@@ -513,7 +513,7 @@ fn ask_remove(src : sfbase::Source, asking : Array[(sfbase::DriveAt, sfbase::DvE
       let (at, e) = x
       (src.call)(
         "drive.remove",
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(at.station)), ("root", mbt_compat::MbtJson::String(at.root.unwrap_or(""))), ("path", mbt_compat::MbtJson::String(sfbase::dv_join(at.path, e.name))), ("permanent", mbt_compat::MbtJson::True)])),
+        codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("root", codec::Json::String(at.root.unwrap_or(""))), ("path", codec::Json::String(sfbase::dv_join(at.path, e.name))), ("permanent", codec::Json::True)])),
         act_said(what),
       )
     }

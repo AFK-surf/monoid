@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 
 // What a viewer (reader.mbt, player.mbt) asks of the page it is drawn on, told once as the app starts (web/ui
 // viewer/host.ts setViewerHost): how far its bars reach in, a phone's sheets, what a
@@ -23,7 +23,7 @@ pub struct ReadBook {
   pub wrapped : Int
   pub chapters : Array[Chapter]
   pub heads : Array[Int]
-  pub md : Array[mbt_compat::MbtJson]
+  pub md : Array[codec::Json]
 }
 
 ///|

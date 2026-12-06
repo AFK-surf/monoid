@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "pixels"
 import "settings"
 import "sf"
@@ -44,7 +44,7 @@ test "made as nodes: words typed go with send, by the chat's thread, the field e
   let p = Some(sent[0].params)
   { let __mbt_aa_11 = settings::text(p, "text"); let __mbt_aa_12 = "第一行\n第二行"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at composer_node_wbtest.mbt:31") } }
   { let __mbt_aa_13 = settings::text(p, "station"); let __mbt_aa_14 = "ws1/st1"; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at composer_node_wbtest.mbt:32") } }
-  { let __mbt_aa_16 = match settings::field(p, "thread") { Some(mbt_compat::MbtJson::Number(__mbt_fpat_15, _)) if __mbt_fpat_15 == 7.0 => true, _ => false }; if !(__mbt_aa_16) { panic("assertion failed at composer_node_wbtest.mbt:33: expected true") } }
+  { let __mbt_aa_16 = match settings::field(p, "thread") { Some(codec::Json::Number(__mbt_fpat_15, _)) if __mbt_fpat_15 == 7.0 => true, _ => false }; if !(__mbt_aa_16) { panic("assertion failed at composer_node_wbtest.mbt:33: expected true") } }
   let (_, after, _, _) = t.ime()
   { let __mbt_aa_17 = after; let __mbt_aa_18 = ""; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at composer_node_wbtest.mbt:35") } }
   let taken = named(calls, "composer.take")
@@ -119,7 +119,7 @@ test "made as nodes: words a visualization asks to send go into its draft at onc
 ///|
 test "made as nodes, keyboard and mouse: 抄送, named with what it copies to, opens a menu of the chat's Slack and Feishu threads; each ticked or not asks the core (chat.cc), the menu kept open to tick the next" {
   new_run()
-  let asked : Array[mbt_compat::MbtJson] = []
+  let asked : Array[codec::Json] = []
   let base = sffixture::fixture("chat-cc")
   let src : sfbase::Source = { let __mbt_su_b_45 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_45.topic_read, topic_key: __mbt_su_b_45.topic_key, topic_keyed: __mbt_su_b_45.topic_keyed, topic_scope: __mbt_su_b_45.topic_scope, topic_alive: __mbt_su_b_45.topic_alive, topic_lease_own: __mbt_su_b_45.topic_lease_own, waits: __mbt_su_b_45.waits, generation: __mbt_su_b_45.generation, call: fn(name, params, done) {
     if name == "chat.cc" {
@@ -140,8 +140,8 @@ test "made as nodes, keyboard and mouse: 抄送, named with what it copies to, o
   t.click(.MenuItemCheckbox, label="#still-fail")
   let said = collections::arr_map(asked, fn(p) { (settings::field(Some(p), "to"), settings::field(Some(p), "on"), settings::text(Some(p), "station")) })
   { let __mbt_aa_47 = said; let __mbt_aa_48 = [
-    (Some(mbt_compat::MbtJson::Number(22.0, Option::None)), Some(mbt_compat::MbtJson::True), "ws1/st1"),
-    (Some(mbt_compat::MbtJson::Number(21.0, Option::None)), Some(mbt_compat::MbtJson::False), "ws1/st1"),
+    (Some(codec::Json::Number(22.0, Option::None)), Some(codec::Json::True), "ws1/st1"),
+    (Some(codec::Json::Number(21.0, Option::None)), Some(codec::Json::False), "ws1/st1"),
   ]; if !(__mbt_aa_47 == __mbt_aa_48) { panic("assert_eq failed at composer_node_wbtest.mbt:131") } }
 }
 
@@ -185,9 +185,9 @@ test "made as nodes, on a touch screen with an error under the composer: opened 
   let src : sfbase::Source = { let __mbt_su_b_50 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let now = base.topic(name, params).get().snapshot()
     if name != "composer" { return now }
-    let m = match now.value { Some(mbt_compat::MbtJson::Object(v)) => v.copy(); _ => collections::ordered_map_new() }
-    m.set("error", mbt_compat::MbtJson::String("无法发送消息：当前网络连接不稳定，请检查网络状态后重新尝试发送"))
-    sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: now.error, version: now.version + 1 }
+    let m = match now.value { Some(codec::Json::Object(v)) => v.copy(); _ => collections::ordered_map_new() }
+    m.set("error", codec::Json::String("无法发送消息：当前网络连接不稳定，请检查网络状态后重新尝试发送"))
+    sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: now.error, version: now.version + 1 }
   }, topic_key: __mbt_su_b_50.topic_key, topic_keyed: __mbt_su_b_50.topic_keyed, topic_scope: __mbt_su_b_50.topic_scope, topic_alive: __mbt_su_b_50.topic_alive, topic_lease_own: __mbt_su_b_50.topic_lease_own, waits: __mbt_su_b_50.waits, generation: __mbt_su_b_50.generation, call: __mbt_su_b_50.call, call_bytes: __mbt_su_b_50.call_bytes, read_bytes: __mbt_su_b_50.read_bytes, read_going: __mbt_su_b_50.read_going, stream: __mbt_su_b_50.stream, cancel: __mbt_su_b_50.cancel, sign_in: __mbt_su_b_50.sign_in, signing_in: __mbt_su_b_50.signing_in, sign_in_step: __mbt_su_b_50.sign_in_step, picture: __mbt_su_b_50.picture, picture_waits: __mbt_su_b_50.picture_waits, fatal: __mbt_su_b_50.fatal, file: __mbt_su_b_50.file, poster: __mbt_su_b_50.poster, draft_picture: __mbt_su_b_50.draft_picture, images: __mbt_su_b_50.images, now: __mbt_su_b_50.now, leave: __mbt_su_b_50.leave, release: __mbt_su_b_50.release, refresh: __mbt_su_b_50.refresh, read_only: __mbt_su_b_50.read_only, reads_ahead: __mbt_su_b_50.reads_ahead, asks_devices: __mbt_su_b_50.asks_devices, asks_outline: __mbt_su_b_50.asks_outline, switches_ahead: __mbt_su_b_50.switches_ahead, asks_station_updates: __mbt_su_b_50.asks_station_updates, asks_station_move: __mbt_su_b_50.asks_station_move, asks_station_workspaces: __mbt_su_b_50.asks_station_workspaces, asks_terminals: __mbt_su_b_50.asks_terminals, asks_agent_rates: __mbt_su_b_50.asks_agent_rates, swr_views: __mbt_su_b_50.swr_views, gates_opens: __mbt_su_b_50.gates_opens } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
@@ -373,19 +373,19 @@ test "made as nodes, updating chat: pasting an image into composer stages it as 
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_95 = base; let __mbt_su_f_96 : (String, mbt_compat::MbtJson, Bytes, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, bytes, done) {
+  let src : sfbase::Source = { let __mbt_su_b_95 = base; let __mbt_su_f_96 : (String, codec::Json, Bytes, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, bytes, done) {
     calls.push(Made::{ name: name, params: params, bytes: Some(bytes), done: done })
     // Hold `composer.add` unanswered to verify the optimistic `waits: true` state before core replies.
     if name != "composer.add" {
       (base.call_bytes)(name, params, bytes, done)
     }
-  }; let __mbt_su_f_97 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_97 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let o = m.copy()
-    o.set("offline", mbt_compat::MbtJson::True)
-    o.set("updating", mbt_compat::MbtJson::True)
-    { let __mbt_su_b_98 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_98.error, version: __mbt_su_b_98.version } }
+    o.set("offline", codec::Json::True)
+    o.set("updating", codec::Json::True)
+    { let __mbt_su_b_98 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_98.error, version: __mbt_su_b_98.version } }
   }; sfbase::Source::{ ..__mbt_su_b_95, call_bytes: __mbt_su_f_96, topic_read: __mbt_su_f_97 } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
@@ -414,7 +414,7 @@ test "made as nodes: composer.take failing with auth_stale restores draft, shows
   let src : sfbase::Source = { let __mbt_su_b_109 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_109.topic_read, topic_key: __mbt_su_b_109.topic_key, topic_keyed: __mbt_su_b_109.topic_keyed, topic_scope: __mbt_su_b_109.topic_scope, topic_alive: __mbt_su_b_109.topic_alive, topic_lease_own: __mbt_su_b_109.topic_lease_own, waits: __mbt_su_b_109.waits, generation: __mbt_su_b_109.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "composer.take" && fail_take.v {
-      done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("auth_stale")), ("message", codec::Json::String("授权或锁定状态已变化，请重试"))]))))
       return
     }
     if name == "chat.send" {
@@ -456,12 +456,12 @@ test "made as nodes: chat.send failing with auth_stale restores draft (even when
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "chat.send" {
       if fail_send.v {
-        done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("auth_stale")), ("message", codec::Json::String("授权或锁定状态已变化，请重试"))]))))
       }
       return
     }
     if name == "composer.restore" && fail_restore.v {
-      done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("auth_stale")), ("message", codec::Json::String("授权或锁定状态已变化，请重试"))]))))
       return
     }
     (base.call)(name, params, done)

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -178,15 +178,15 @@ pub fn file_key(a : Attachment) -> String {
 /// `composer.take`), as their row draws them until the core's has them (views.ts goingUp): an image or a video among
 /// the message's files, named by its upload (what its picture flies to: a video as a card here, its still had nowhere
 /// to land until the core's row came); any other a card saying how far (name, size, sent).
-fn going_up(going : Array[mbt_compat::MbtJson]) -> (Array[mbt_compat::MbtJson], Array[(String, Int, Int)]) {
-  let images : Array[mbt_compat::MbtJson] = []
+fn going_up(going : Array[codec::Json]) -> (Array[codec::Json], Array[(String, Int, Int)]) {
+  let images : Array[codec::Json] = []
   let cards : Array[(String, Int, Int)] = []
   for u in going {
     let s = Some(u)
     if (match preview_kind(settings::text(s, "name")).0 { Option::Some(.KImage) | Option::Some(.KVideo) => true, _ => false }) {
       let id = settings::text(s, "id")
       let name = settings::text(s, "name")
-      let a : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(upload_path(id))), ("size", mbt_compat::MbtJson::Number(settings::number(s, "size"), Option::None)), ("upload", mbt_compat::MbtJson::String(id))])
+      let a : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String(upload_path(id))), ("size", codec::Json::Number(settings::number(s, "size"), Option::None)), ("upload", codec::Json::String(id))])
       let mut w = settings::number(s, "width")
       let mut h = settings::number(s, "height")
       if !(w > 0.0 && h > 0.0) && id != "" {
@@ -199,10 +199,10 @@ fn going_up(going : Array[mbt_compat::MbtJson]) -> (Array[mbt_compat::MbtJson], 
         }
       }
       if w > 0.0 && h > 0.0 {
-        a.set("width", mbt_compat::MbtJson::Number(w, Option::None))
-        a.set("height", mbt_compat::MbtJson::Number(h, Option::None))
+        a.set("width", codec::Json::Number(w, Option::None))
+        a.set("height", codec::Json::Number(h, Option::None))
       }
-      images.push(mbt_compat::MbtJson::Object(a))
+      images.push(codec::Json::Object(a))
     } else {
       cards.push((settings::text(s, "name"), settings::number(s, "size").to_int(), settings::number(s, "sent").to_int()))
     }
@@ -238,7 +238,7 @@ pub struct SentFrom {
 /// (SentFrom), kept by its key before the row is in the list: whatever makes its row, at whatever moment, finds it there
 /// (2026-11-17: said after, by Enter as the composer's old view was built and nothing batched, the row's bubble was made
 /// first and came in at its place).
-pub fn sent_local(rk : String, v : Option[ChatView], words : String, files : Array[mbt_compat::MbtJson], going? : Array[mbt_compat::MbtJson], quotes? : Array[mbt_compat::MbtJson], runs? : Option[mbt_compat::MbtJson], from? : Option[SentFrom], now~ : Double) -> String {
+pub fn sent_local(rk : String, v : Option[ChatView], words : String, files : Array[codec::Json], going? : Array[codec::Json], quotes? : Array[codec::Json], runs? : Option[codec::Json], from? : Option[SentFrom], now~ : Double) -> String {
   let going = match going { Some(__mbt_v) => __mbt_v, None => [] }
   let quotes = match quotes { Some(__mbt_v) => __mbt_v, None => [] }
   let runs = match runs { Some(__mbt_v) => __mbt_v, None => Option::None }

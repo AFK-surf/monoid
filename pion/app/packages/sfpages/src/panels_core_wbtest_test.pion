@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -18,12 +18,12 @@ fn core_run_src(name : String) -> sfbase::Source {
     let got = (base.topic_read)(topic, params)
     match (topic, got.value) {
       ("stations", Some(Array(rows))) =>
-      { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(collections::arr_map(rows, fn(r) {
+      { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Array(collections::arr_map(rows, fn(r) {
         match r {
           .Object(m) if settings::text(Some(r), "station") == "ws1/st1" => {
             let o = m.copy()
-            o.set("name", mbt_compat::MbtJson::String(name))
-            mbt_compat::MbtJson::Object(o)
+            o.set("name", codec::Json::String(name))
+            codec::Json::Object(o)
           }
           _ => r
         }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -203,7 +203,7 @@ test "a child popup followed in the window of its own: the tab it left let go of
   nav_rested(r.t)
   let wid = r.t.windows_beside()[0].0
   { let __mbt_aa_55 = r.cancelled; if !(__mbt_aa_55 == []) { panic("assert_eq failed at screen_window_wbtest.mbt:196") } }
-  r.state("live", more=({ let __mbt_pairs_199_10 : Array[(String, mbt_compat::MbtJson)] = [("childOpened", mbt_compat::MbtJson::Number(1.0, Option::None)), ("childScreen", mbt_compat::MbtJson::String("browser:oauth-1")), ("childTitle", mbt_compat::MbtJson::String("Sign in with Google"))]; collections::ordered_map_from_array(__mbt_pairs_199_10) }))
+  r.state("live", more=({ let __mbt_pairs_199_10 : Array[(String, codec::Json)] = [("childOpened", codec::Json::Number(1.0, Option::None)), ("childScreen", codec::Json::String("browser:oauth-1")), ("childTitle", codec::Json::String("Sign in with Google"))]; collections::ordered_map_from_array(__mbt_pairs_199_10) }))
   nav_rested(r.t)
   // the window shows the popup now: the tab it left no window's, its view let go of
   let shown = signals::ref_new(None)
@@ -313,8 +313,8 @@ test "departing non-lone stage keeps its own fitted rect and never mutates stand
       return Option::None
     }
     let num = fn(s : String) -> Double {
-      match (match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_158) => Some(__mbt_ok_158), Err(_) => None }) {
-        Some(mbt_compat::MbtJson::Number(d, _)) => d
+      match (match codec::parse_json(s) { Ok(__mbt_ok_158) => Some(__mbt_ok_158), Err(_) => None }) {
+        Some(codec::Json::Number(d, _)) => d
         _ => -1.0
       }
     }
@@ -363,25 +363,25 @@ test "remote_workbench_node popping out its only screen via 控制中心 release
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   sf::set_dark(Some(false))
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
-  let views : Array[((mbt_compat::MbtJson, Option[Bytes]) -> Unit, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
+  let calls : Array[(String, codec::Json)] = []
+  let views : Array[((codec::Json, Option[Bytes]) -> Unit, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let cancelled : Array[Int] = []
-  let screens_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("browser", mbt_compat::MbtJson::False), ("control", mbt_compat::MbtJson::True), ("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("display:0")), ("kind", mbt_compat::MbtJson::String("desktop")), ("title", mbt_compat::MbtJson::String("桌面")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
-  let stations_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws-1/st-1")), ("name", mbt_compat::MbtJson::String("Studio")), ("online", mbt_compat::MbtJson::True)]))])
+  let screens_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::False), ("control", codec::Json::True), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("display:0")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("桌面")), ("width", codec::Json::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
+  let stations_val : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws-1/st-1")), ("name", codec::Json::String("Studio")), ("online", codec::Json::True)]))])
   let base = sfbase::made_source(topic=fn(name, _) {
     match name {
-      "prefs" => Some(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+      "prefs" => Some(codec::Json::Object(collections::ordered_map_new()))
       "screens" => Some(screens_val)
-      "terminals" => Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::False), ("terminals", mbt_compat::MbtJson::Array([]))])))
+      "terminals" => Some(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::False), ("terminals", codec::Json::Array([]))])))
       "stations" => Some(stations_val)
-      "stationNet" => Some(mbt_compat::MbtJson::Null)
+      "stationNet" => Some(codec::Json::Null)
       _ => Option::None
     }
   }, call=fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   })
-  let terms_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::False), ("terminals", mbt_compat::MbtJson::Array([]))]))
+  let terms_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::False), ("terminals", codec::Json::Array([]))]))
   let src : sfbase::Source = { let __mbt_su_b_98 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
       "screens" => sfbase::Topic::{ value: Some(screens_val), error: Option::None, version: 1 }
@@ -456,12 +456,12 @@ test "remote_workbench_node popping out its only screen via 控制中心 release
   t.run_for(sf::later_ms)
   { let __mbt_aa_99 = views.length(); let __mbt_aa_100 = 1; let __mbt_aa_101 : String = "workbench opened screen.view once"; if !(__mbt_aa_99 == __mbt_aa_100) { panic("assert_eq failed at screen_window_wbtest.mbt:490" + ": " + __mbt_aa_101) } }
   (views[0].0)(
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("phase", mbt_compat::MbtJson::String("live")), ("title", mbt_compat::MbtJson::String("桌面")), ("kind", mbt_compat::MbtJson::String("desktop")), ("may", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::True), ("controlling", mbt_compat::MbtJson::True), ("line", mbt_compat::MbtJson::String("控制")), ("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None))])))])),
+    codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("live")), ("title", codec::Json::String("桌面")), ("kind", codec::Json::String("desktop")), ("may", codec::Json::True), ("control", codec::Json::True), ("controlling", codec::Json::True), ("line", codec::Json::String("控制")), ("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None))])))])),
     Option::None,
   )
   t.draw()
-  (views[0].0)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None))])))])), Option::None)
-  (views[0].0)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("\xFF\xD8\xFF\xE0jpeg".to_bytes()))
+  (views[0].0)(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x40A4000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None))])))])), Option::None)
+  (views[0].0)(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("\xFF\xD8\xFF\xE0jpeg".to_bytes()))
   t.draw()
   let sid = t.stream_ids()[0]
   t.stream_shows(sid, 1000.0, 2560, 1600)

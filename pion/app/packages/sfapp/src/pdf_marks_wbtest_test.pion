@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "pdftext"
 import "settings"
 import "sf"
@@ -101,7 +101,7 @@ test "a drag off the words frames an area of the page" {
 
 ///|
 /// What the chat's draft quotes of the PDF: its notes' quotes.
-fn pdf_draft_quotes() -> Array[mbt_compat::MbtJson] {
+fn pdf_draft_quotes() -> Array[codec::Json] {
   collections::arr_filter(sfbase::writing(collections::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get(), fn(q) { settings::text(Some(q), "role") == "pdf" })
 }
 
@@ -164,7 +164,7 @@ test "清除标注 takes this file's notes out of the draft, other quotes left i
   let (t, v, x, y, w, h) = pdf_marks_tester(w=1280.0)
   let src = collections::opt_unwrap(preview_src.v)
   let draft = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_quote(src, draft, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Willow")), ("text", mbt_compat::MbtJson::String("别的引用")), ("role", mbt_compat::MbtJson::String("agent"))])))
+  sfbase::writing_quote(src, draft, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Willow")), ("text", codec::Json::String("别的引用")), ("role", codec::Json::String("agent"))])))
   pdf_note_made(t, x, y, w, h, said="改短一点")
   { let __mbt_aa_57 = pdf_draft_quotes().length(); let __mbt_aa_58 = 1; if !(__mbt_aa_57 == __mbt_aa_58) { panic("assert_eq failed at pdf_marks_wbtest.mbt:154") } }
   t.tap_text("清除标注")
@@ -300,7 +300,7 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
     let (t, _, x, y, w, h) = pdf_marks_tester(w=1280.0)
     // Switch theme via prefs.set + Tester host dark mode so full-app view(c, src) applies it on draw
     let src = collections::opt_unwrap(preview_src.v)
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("appearance", mbt_compat::MbtJson::String(if dark { "dark" } else { "light" }))])), sfbase::answer_unread)
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String(if dark { "dark" } else { "light" }))])), sfbase::answer_unread)
     t.set_dark(dark)
     ui::set_glass_solid(Option::None)
     t.draw()
@@ -337,7 +337,7 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
   // Short window + long notes + 1.3x font scale + keyboard focus on top ("删除批注") & bottom ("回到输入框发送") buttons
   let (t, _, x, y, w, h) = pdf_marks_tester(w=1280.0)
   let src = collections::opt_unwrap(preview_src.v)
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("appearance", mbt_compat::MbtJson::String("light"))])), sfbase::answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("light"))])), sfbase::answer_unread)
   t.set_dark(false)
   ui::set_glass_solid(Option::None)
   t.draw()

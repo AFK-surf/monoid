@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -9,7 +9,7 @@ import "sffixture"
 ///|
 test "the menu bar: the system's menus, the pages' actions with their keys here, 检查更新 the app's own, in the app's words" {
   // the core's keymap (the fixture's: keymap_fixture.mbt), keys changed here or none
-  let prefs = fn(changed : collections::OrderedMap[String, Array[String]]) -> Option[mbt_compat::MbtJson] { Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("keymap", sffixture::fixture_keymap(changed))]))) }
+  let prefs = fn(changed : collections::OrderedMap[String, Array[String]]) -> Option[codec::Json] { Some(codec::Json::Object(collections::ordered_map_from_array([("keymap", sffixture::fixture_keymap(changed))]))) }
   // (the app's words, as it says them as it starts)
   sf::set_words(sfbase::fill)
   let zh = sfbase::menu_bar_json(prefs(collections::ordered_map_new()), false)

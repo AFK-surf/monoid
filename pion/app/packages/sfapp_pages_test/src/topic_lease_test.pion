@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sfapp"
 import "sfbase"
@@ -12,18 +12,18 @@ import "view"
 ///|
 fn lease_test_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = sfbase::wire_topic_key; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, collections::OrderedMap[String, codec::Json]) -> String = sfbase::wire_topic_key; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json], String, Array[String]) -> Option[signals::KeyedList[String, codec::Json]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let sub = client.follow_topic(name, params=params)
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) { client.follow_topic(name, params=params).waiting }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
+  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, codec::Json]) -> Bool = fn(name, params) { client.follow_topic(name, params=params).waiting }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, codec::Json], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
-    client.leave_topic(name, params=params) }; let __mbt_su_f_7 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { client.release_topic(name, params=params) }; sfbase::Source::{ ..__mbt_su_b_1, topic_key: __mbt_su_f_2, topic_keyed: __mbt_su_f_3, topic_read: __mbt_su_f_4, waits: __mbt_su_f_5, leave: __mbt_su_f_6, release: __mbt_su_f_7 } }
+    client.leave_topic(name, params=params) }; let __mbt_su_f_7 : (String, collections::OrderedMap[String, codec::Json]) -> Unit = fn(name, params) { client.release_topic(name, params=params) }; sfbase::Source::{ ..__mbt_su_b_1, topic_key: __mbt_su_f_2, topic_keyed: __mbt_su_f_3, topic_read: __mbt_su_f_4, waits: __mbt_su_f_5, leave: __mbt_su_f_6, release: __mbt_su_f_7 } }
 }
 
 ///|
 fn lease_ended(sent : Array[String], id : Int) -> Int {
   collections::arr_filter(sent, fn(s) {
-    let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_5) => Some(__mbt_ok_5), Err(_) => None }
+    let message = match codec::parse_json(s) { Ok(__mbt_ok_5) => Some(__mbt_ok_5), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == id.to_double()
   }).length()
 }
@@ -47,7 +47,7 @@ test "moving a lease keeps the same watch and makes the old handle harmless" {
   row.dispose()
   { let __mbt_aa_9 = client.peek_topic("chat") is Some(sub) && physical_equal(sub, original); if !(__mbt_aa_9) { panic("assertion failed at topic_lease_test.mbt:47: expected true") } }
   { let __mbt_aa_10 = lease_ended(sent, original.id); let __mbt_aa_11 = 0; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at topic_lease_test.mbt:48") } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("after row"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("after row"))])))])))
   { let __mbt_aa_12 = settings::text(collections::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_13 = "after row"; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at topic_lease_test.mbt:50") } }
   root.dispose()
   { let __mbt_aa_14 = moved.read() is Option::None; if !(__mbt_aa_14) { panic("assertion failed at topic_lease_test.mbt:52: expected true") } }
@@ -66,7 +66,7 @@ test "an independent lease follows a wrapper outside its view source through han
   let client = core::Client::new(fn(s) { sent.push(s) })
   let underlying = lease_test_source(client)
   let base : sfbase::Source = { let __mbt_su_b_20 : sfbase::Source = underlying; sfbase::Source::{ topic_read: __mbt_su_b_20.topic_read, topic_key: __mbt_su_b_20.topic_key, topic_keyed: __mbt_su_b_20.topic_keyed, topic_scope: __mbt_su_b_20.topic_scope, topic_alive: __mbt_su_b_20.topic_alive, topic_lease_own: __mbt_su_b_20.topic_lease_own, waits: __mbt_su_b_20.waits, generation: __mbt_su_b_20.generation, call: __mbt_su_b_20.call, call_bytes: __mbt_su_b_20.call_bytes, read_bytes: __mbt_su_b_20.read_bytes, read_going: __mbt_su_b_20.read_going, stream: __mbt_su_b_20.stream, cancel: __mbt_su_b_20.cancel, sign_in: __mbt_su_b_20.sign_in, signing_in: __mbt_su_b_20.signing_in, sign_in_step: __mbt_su_b_20.sign_in_step, picture: __mbt_su_b_20.picture, picture_waits: __mbt_su_b_20.picture_waits, fatal: __mbt_su_b_20.fatal, file: __mbt_su_b_20.file, poster: __mbt_su_b_20.poster, draft_picture: __mbt_su_b_20.draft_picture, images: __mbt_su_b_20.images, now: __mbt_su_b_20.now, leave: fn(name, params, why) {
-    inner_leaves.push((name, mbt_compat::MbtJson::Object(params).stringify()))
+    inner_leaves.push((name, codec::Json::Object(params).stringify()))
     (underlying.leave)(name, params, why)
   }, release: __mbt_su_b_20.release, refresh: __mbt_su_b_20.refresh, read_only: __mbt_su_b_20.read_only, reads_ahead: __mbt_su_b_20.reads_ahead, asks_devices: __mbt_su_b_20.asks_devices, asks_outline: __mbt_su_b_20.asks_outline, switches_ahead: __mbt_su_b_20.switches_ahead, asks_station_updates: __mbt_su_b_20.asks_station_updates, asks_station_move: __mbt_su_b_20.asks_station_move, asks_station_workspaces: __mbt_su_b_20.asks_station_workspaces, asks_terminals: __mbt_su_b_20.asks_terminals, asks_agent_rates: __mbt_su_b_20.asks_agent_rates, swr_views: __mbt_su_b_20.swr_views, gates_opens: __mbt_su_b_20.gates_opens } }
   let owner : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
@@ -74,21 +74,21 @@ test "an independent lease follows a wrapper outside its view source through han
   let row = view::Tree::new(fn(v) { owner.v = Some(base.owned_by(v)) })
   let root = view::Tree::new(fn(v) { target.v = Some(v) })
   let inner = collections::opt_unwrap(owner.v)
-  let raw : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("session", mbt_compat::MbtJson::String("s"))])
-  let rewrite = fn(p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
+  let raw : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("session", codec::Json::String("s"))])
+  let rewrite = fn(p : collections::OrderedMap[String, codec::Json]) {
     let params = p.copy()
-    params.set("scope", mbt_compat::MbtJson::String("rewritten"))
+    params.set("scope", codec::Json::String("rewritten"))
     params
   }
   let wire = rewrite(raw)
-  let wrapped : sfbase::Source = { let __mbt_su_b_21 = inner; let __mbt_su_f_22 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (inner.topic_key)("wire-chat", rewrite(p)) }; let __mbt_su_f_23 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_24 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
+  let wrapped : sfbase::Source = { let __mbt_su_b_21 = inner; let __mbt_su_f_22 : (String, collections::OrderedMap[String, codec::Json]) -> String = fn(_, p) { (inner.topic_key)("wire-chat", rewrite(p)) }; let __mbt_su_f_23 : (String, collections::OrderedMap[String, codec::Json], String, Array[String]) -> Option[signals::KeyedList[String, codec::Json]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_24 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(_, p) {
     let value = (inner.topic_read)("wire-chat", rewrite(p))
-    { let __mbt_su_b_25 : sfbase::Topic = value; sfbase::Topic::{ value: collections::opt_map(value.value, fn(v) { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("mapped:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_25.error, version: __mbt_su_b_25.version } }
-  }; let __mbt_su_f_26 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (inner.waits)("wire-chat", rewrite(p)) }; let __mbt_su_f_27 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, why) {
+    { let __mbt_su_b_25 : sfbase::Topic = value; sfbase::Topic::{ value: collections::opt_map(value.value, fn(v) { codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("mapped:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_25.error, version: __mbt_su_b_25.version } }
+  }; let __mbt_su_f_26 : (String, collections::OrderedMap[String, codec::Json]) -> Bool = fn(_, p) { (inner.waits)("wire-chat", rewrite(p)) }; let __mbt_su_f_27 : (String, collections::OrderedMap[String, codec::Json], sfbase::TopicLeave) -> Unit = fn(name, p, why) {
     calls.push("leave")
-    outer_leaves.push((name, mbt_compat::MbtJson::Object(p).stringify()))
+    outer_leaves.push((name, codec::Json::Object(p).stringify()))
     (inner.leave)("wire-chat", rewrite(p), why)
-  }; let __mbt_su_f_28 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { calls.push("release"); (inner.release)("wire-chat", rewrite(p)) }; sfbase::Source::{ ..__mbt_su_b_21, topic_key: __mbt_su_f_22, topic_keyed: __mbt_su_f_23, topic_read: __mbt_su_f_24, waits: __mbt_su_f_26, leave: __mbt_su_f_27, release: __mbt_su_f_28 } }
+  }; let __mbt_su_f_28 : (String, collections::OrderedMap[String, codec::Json]) -> Unit = fn(_, p) { calls.push("release"); (inner.release)("wire-chat", rewrite(p)) }; sfbase::Source::{ ..__mbt_su_b_21, topic_key: __mbt_su_f_22, topic_keyed: __mbt_su_f_23, topic_read: __mbt_su_f_24, waits: __mbt_su_f_26, leave: __mbt_su_f_27, release: __mbt_su_f_28 } }
   let legacy = signals::untracked(fn() { client.follow_topic("wire-chat", params=wire) })
   let topic = wrapped.topic("chat", raw)
   let graph = signals::watch(fn() { })
@@ -100,18 +100,18 @@ test "an independent lease follows a wrapper outside its view source through han
   { let __mbt_aa_29 = graph.read(fn() { topic.get() }).value is None; let __mbt_aa_30 : String = "the ordinary graph still follows the old view's lifetime"; if !(__mbt_aa_29) { panic("assertion failed at topic_lease_test.mbt:110: " + __mbt_aa_30) } }
   graph.stop()
   { let __mbt_aa_31 = client.peek_topic("wire-chat", params=wire) is Some(sub) && physical_equal(sub, legacy); if !(__mbt_aa_31) { panic("assertion failed at topic_lease_test.mbt:112: expected true") } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(legacy.id.to_double(), Option::None)), ("waiting", mbt_compat::MbtJson::True)])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(legacy.id.to_double(), Option::None)), ("waiting", codec::Json::True)])))
   { let __mbt_aa_32 = collections::opt_unwrap(moved.read()).waiting; let __mbt_aa_33 : String = "the lease forwards the wrapped waiting state"; if !(__mbt_aa_32) { panic("assertion failed at topic_lease_test.mbt:114: " + __mbt_aa_33) } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(legacy.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("next"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(legacy.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("next"))])))])))
   { let __mbt_aa_34 = settings::text(collections::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_35 = "mapped:next"; if !(__mbt_aa_34 == __mbt_aa_35) { panic("assert_eq failed at topic_lease_test.mbt:116") } }
   moved.cancel()
   { let __mbt_aa_36 = collections::arr_filter(calls, fn(s) { s == "leave" }).length(); let __mbt_aa_37 = 1; if !(__mbt_aa_36 == __mbt_aa_37) { panic("assert_eq failed at topic_lease_test.mbt:118") } }
-  { let __mbt_aa_38 = outer_leaves; let __mbt_aa_39 = [("chat", mbt_compat::MbtJson::Object(raw).stringify())]; if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at topic_lease_test.mbt:119") } }
-  { let __mbt_aa_40 = inner_leaves; let __mbt_aa_41 = [("wire-chat", mbt_compat::MbtJson::Object(wire).stringify())]; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at topic_lease_test.mbt:120") } }
+  { let __mbt_aa_38 = outer_leaves; let __mbt_aa_39 = [("chat", codec::Json::Object(raw).stringify())]; if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at topic_lease_test.mbt:119") } }
+  { let __mbt_aa_40 = inner_leaves; let __mbt_aa_41 = [("wire-chat", codec::Json::Object(wire).stringify())]; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at topic_lease_test.mbt:120") } }
   { let __mbt_aa_42 = collections::arr_filter(calls, fn(s) { s == "release" }).length(); let __mbt_aa_43 = 2; let __mbt_aa_44 : String = "the graph and lease each release through the wrapper once"; if !(__mbt_aa_42 == __mbt_aa_43) { panic("assert_eq failed at topic_lease_test.mbt:121" + ": " + __mbt_aa_44) } }
   { let __mbt_aa_45 = client.peek_topic("wire-chat", params=wire) is Some(sub) && physical_equal(sub, legacy); let __mbt_aa_46 : String = "the legacy reader outlives the moved lease's cancel"; if !(__mbt_aa_45) { panic("assertion failed at topic_lease_test.mbt:122: " + __mbt_aa_46) } }
   { let __mbt_aa_47 = lease_ended(sent, legacy.id); let __mbt_aa_48 = 0; if !(__mbt_aa_47 == __mbt_aa_48) { panic("assert_eq failed at topic_lease_test.mbt:123") } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(legacy.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("legacy update"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(legacy.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("legacy update"))])))])))
   { let __mbt_aa_49 = settings::text(legacy.value, "text"); let __mbt_aa_50 = "legacy update"; if !(__mbt_aa_49 == __mbt_aa_50) { panic("assert_eq failed at topic_lease_test.mbt:125") } }
   client.leave_topic("wire-chat", params=wire)
   { let __mbt_aa_51 = client.peek_topic("wire-chat", params=wire) is Option::None; if !(__mbt_aa_51) { panic("assertion failed at topic_lease_test.mbt:127: expected true") } }
@@ -126,10 +126,10 @@ test "a lease keeps the projection and remapping of a wrapper inside its view so
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = lease_test_source(client)
-  let wrapped : sfbase::Source = { let __mbt_su_b_56 = base; let __mbt_su_f_57 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (base.topic_key)("renamed", p) }; let __mbt_su_f_58 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_59 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
+  let wrapped : sfbase::Source = { let __mbt_su_b_56 = base; let __mbt_su_f_57 : (String, collections::OrderedMap[String, codec::Json]) -> String = fn(_, p) { (base.topic_key)("renamed", p) }; let __mbt_su_f_58 : (String, collections::OrderedMap[String, codec::Json], String, Array[String]) -> Option[signals::KeyedList[String, codec::Json]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_59 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(_, p) {
     let value = (base.topic_read)("renamed", p)
-    { let __mbt_su_b_60 : sfbase::Topic = value; sfbase::Topic::{ value: collections::opt_map(value.value, fn(v) { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("inner:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_60.error, version: __mbt_su_b_60.version } }
-  }; let __mbt_su_f_61 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (base.waits)("renamed", p) }; let __mbt_su_f_62 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(_, p, why) { (base.leave)("renamed", p, why) }; let __mbt_su_f_63 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { (base.release)("renamed", p) }; sfbase::Source::{ ..__mbt_su_b_56, topic_key: __mbt_su_f_57, topic_keyed: __mbt_su_f_58, topic_read: __mbt_su_f_59, waits: __mbt_su_f_61, leave: __mbt_su_f_62, release: __mbt_su_f_63 } }
+    { let __mbt_su_b_60 : sfbase::Topic = value; sfbase::Topic::{ value: collections::opt_map(value.value, fn(v) { codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("inner:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_60.error, version: __mbt_su_b_60.version } }
+  }; let __mbt_su_f_61 : (String, collections::OrderedMap[String, codec::Json]) -> Bool = fn(_, p) { (base.waits)("renamed", p) }; let __mbt_su_f_62 : (String, collections::OrderedMap[String, codec::Json], sfbase::TopicLeave) -> Unit = fn(_, p, why) { (base.leave)("renamed", p, why) }; let __mbt_su_f_63 : (String, collections::OrderedMap[String, codec::Json]) -> Unit = fn(_, p) { (base.release)("renamed", p) }; sfbase::Source::{ ..__mbt_su_b_56, topic_key: __mbt_su_f_57, topic_keyed: __mbt_su_f_58, topic_read: __mbt_su_f_59, waits: __mbt_su_f_61, leave: __mbt_su_f_62, release: __mbt_su_f_63 } }
   let source : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let target : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let row = view::Tree::new(fn(v) { source.v = Some(wrapped.owned_by(v)) })
@@ -138,7 +138,7 @@ test "a lease keeps the projection and remapping of a wrapper inside its view so
   let sub = collections::opt_unwrap(client.peek_topic("renamed"))
   let moved = collections::opt_unwrap(early.detach_to(collections::opt_unwrap(target.v)))
   row.dispose()
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("next"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("next"))])))])))
   { let __mbt_aa_64 = settings::text(collections::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_65 = "inner:next"; if !(__mbt_aa_64 == __mbt_aa_65) { panic("assert_eq failed at topic_lease_test.mbt:160") } }
   { let __mbt_aa_66 = client.peek_topic("renamed") is Some(current) && physical_equal(current, sub); if !(__mbt_aa_66) { panic("assertion failed at topic_lease_test.mbt:161: expected true") } }
   root.dispose()
@@ -206,7 +206,7 @@ test "a moved lease survives both nested source views and ends with its new view
   second.dispose()
   old.cancel()
   { let __mbt_aa_80 = client.peek_topic("chat") is Some(current) && physical_equal(current, sub); if !(__mbt_aa_80) { panic("assertion failed at topic_lease_test.mbt:229: expected true") } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("nested"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("nested"))])))])))
   { let __mbt_aa_81 = settings::text(collections::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_82 = "nested"; if !(__mbt_aa_81 == __mbt_aa_82) { panic("assert_eq failed at topic_lease_test.mbt:231") } }
   root.dispose()
   { let __mbt_aa_83 = moved.read() is Option::None; if !(__mbt_aa_83) { panic("assertion failed at topic_lease_test.mbt:233: expected true") } }
@@ -264,7 +264,7 @@ test "two temporary topic readers release independently of a legacy hold" {
   { let __mbt_aa_99 = physical_equal(old, collections::opt_unwrap(client.peek_topic("chat"))); if !(__mbt_aa_99) { panic("assertion failed at topic_lease_test.mbt:285: expected true") } }
   client.leave_topic("chat")
   { let __mbt_aa_100 = physical_equal(old, collections::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_101 : String = "the second temporary reader outlives the legacy reader"; if !(__mbt_aa_100) { panic("assertion failed at topic_lease_test.mbt:287: " + __mbt_aa_101) } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(old.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("still followed"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(old.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("still followed"))])))])))
   { let __mbt_aa_102 = settings::text(collections::opt_unwrap(second.read()).value, "text"); let __mbt_aa_103 = "still followed"; if !(__mbt_aa_102 == __mbt_aa_103) { panic("assert_eq failed at topic_lease_test.mbt:289") } }
   second.release()
   { let __mbt_aa_104 = client.peek_topic("chat") is Option::None; if !(__mbt_aa_104) { panic("assertion failed at topic_lease_test.mbt:291: expected true") } }
@@ -287,7 +287,7 @@ test "a temporary reader leaves the separate page reader and its updates intact"
   { let __mbt_aa_109 = physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat"))); if !(__mbt_aa_109) { panic("assertion failed at topic_lease_test.mbt:308: expected true") } }
   early.release()
   { let __mbt_aa_110 = physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat"))); if !(__mbt_aa_110) { panic("assertion failed at topic_lease_test.mbt:310: expected true") } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("next"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("next"))])))])))
   { let __mbt_aa_111 = settings::text(collections::opt_unwrap(page.v).topic("chat", collections::ordered_map_new()).get().value, "text"); let __mbt_aa_112 = "next"; if !(__mbt_aa_111 == __mbt_aa_112) { panic("assert_eq failed at topic_lease_test.mbt:312") } }
   tree.dispose()
   { let __mbt_aa_113 = client.peek_topic("chat") is Option::None; if !(__mbt_aa_113) { panic("assertion failed at topic_lease_test.mbt:314: expected true") } }
@@ -379,7 +379,7 @@ test "a temporary reader currently reports graph release rather than legacy leav
   sfapp::fresh_app()
   let releases = signals::ref_new(0)
   let leaves = signals::ref_new(0)
-  let base = sfbase::made_source(topic=fn(_, _) { Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("value", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))) })
+  let base = sfbase::made_source(topic=fn(_, _) { Some(codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))) })
   let source : sfbase::Source = { let __mbt_su_b_148 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_148.topic_read, topic_key: __mbt_su_b_148.topic_key, topic_keyed: __mbt_su_b_148.topic_keyed, topic_scope: __mbt_su_b_148.topic_scope, topic_alive: __mbt_su_b_148.topic_alive, topic_lease_own: __mbt_su_b_148.topic_lease_own, waits: __mbt_su_b_148.waits, generation: __mbt_su_b_148.generation, call: __mbt_su_b_148.call, call_bytes: __mbt_su_b_148.call_bytes, read_bytes: __mbt_su_b_148.read_bytes, read_going: __mbt_su_b_148.read_going, stream: __mbt_su_b_148.stream, cancel: __mbt_su_b_148.cancel, sign_in: __mbt_su_b_148.sign_in, signing_in: __mbt_su_b_148.signing_in, sign_in_step: __mbt_su_b_148.sign_in_step, picture: __mbt_su_b_148.picture, picture_waits: __mbt_su_b_148.picture_waits, fatal: __mbt_su_b_148.fatal, file: __mbt_su_b_148.file, poster: __mbt_su_b_148.poster, draft_picture: __mbt_su_b_148.draft_picture, images: __mbt_su_b_148.images, now: __mbt_su_b_148.now, leave: fn(_, _, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
     leaves.v += 1 }, release: fn(_, _) { releases.v += 1 }, refresh: __mbt_su_b_148.refresh, read_only: __mbt_su_b_148.read_only, reads_ahead: __mbt_su_b_148.reads_ahead, asks_devices: __mbt_su_b_148.asks_devices, asks_outline: __mbt_su_b_148.asks_outline, switches_ahead: __mbt_su_b_148.switches_ahead, asks_station_updates: __mbt_su_b_148.asks_station_updates, asks_station_move: __mbt_su_b_148.asks_station_move, asks_station_workspaces: __mbt_su_b_148.asks_station_workspaces, asks_terminals: __mbt_su_b_148.asks_terminals, asks_agent_rates: __mbt_su_b_148.asks_agent_rates, swr_views: __mbt_su_b_148.swr_views, gates_opens: __mbt_su_b_148.gates_opens } }
@@ -412,7 +412,7 @@ test "an early reader can hand its subscription to a different view before the o
   { let __mbt_aa_154 = early.read() is Option::None; if !(__mbt_aa_154) { panic("assertion failed at topic_lease_test.mbt:437: expected true") } }
   row_tree.dispose()
   { let __mbt_aa_155 = physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_156 : String = "the replacement was acquired before the row ended"; if !(__mbt_aa_155) { panic("assertion failed at topic_lease_test.mbt:439: " + __mbt_aa_156) } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("page value"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("page value"))])))])))
   { let __mbt_aa_157 = settings::text(collections::opt_unwrap(page_reader.read()).value, "text"); let __mbt_aa_158 = "page value"; if !(__mbt_aa_157 == __mbt_aa_158) { panic("assert_eq failed at topic_lease_test.mbt:441") } }
   page_tree.dispose()
   { let __mbt_aa_159 = page_reader.read() is Option::None; if !(__mbt_aa_159) { panic("assertion failed at topic_lease_test.mbt:443: expected true") } }
@@ -454,7 +454,7 @@ test "a transferred reader uses the destination source projection" {
   let source = lease_test_source(client)
   let projected : sfbase::Source = { let __mbt_su_b_174 : sfbase::Source = source; sfbase::Source::{ topic_read: fn(name, params) {
     let value = (source.topic_read)(name, params)
-    if value.value is Some(_) { { let __mbt_su_b_175 : sfbase::Topic = value; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("page projection"))]))), error: __mbt_su_b_175.error, version: __mbt_su_b_175.version } } } else { value }
+    if value.value is Some(_) { { let __mbt_su_b_175 : sfbase::Topic = value; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("page projection"))]))), error: __mbt_su_b_175.error, version: __mbt_su_b_175.version } } } else { value }
   }, topic_key: __mbt_su_b_174.topic_key, topic_keyed: __mbt_su_b_174.topic_keyed, topic_scope: __mbt_su_b_174.topic_scope, topic_alive: __mbt_su_b_174.topic_alive, topic_lease_own: __mbt_su_b_174.topic_lease_own, waits: __mbt_su_b_174.waits, generation: __mbt_su_b_174.generation, call: __mbt_su_b_174.call, call_bytes: __mbt_su_b_174.call_bytes, read_bytes: __mbt_su_b_174.read_bytes, read_going: __mbt_su_b_174.read_going, stream: __mbt_su_b_174.stream, cancel: __mbt_su_b_174.cancel, sign_in: __mbt_su_b_174.sign_in, signing_in: __mbt_su_b_174.signing_in, sign_in_step: __mbt_su_b_174.sign_in_step, picture: __mbt_su_b_174.picture, picture_waits: __mbt_su_b_174.picture_waits, fatal: __mbt_su_b_174.fatal, file: __mbt_su_b_174.file, poster: __mbt_su_b_174.poster, draft_picture: __mbt_su_b_174.draft_picture, images: __mbt_su_b_174.images, now: __mbt_su_b_174.now, leave: __mbt_su_b_174.leave, release: __mbt_su_b_174.release, refresh: __mbt_su_b_174.refresh, read_only: __mbt_su_b_174.read_only, reads_ahead: __mbt_su_b_174.reads_ahead, asks_devices: __mbt_su_b_174.asks_devices, asks_outline: __mbt_su_b_174.asks_outline, switches_ahead: __mbt_su_b_174.switches_ahead, asks_station_updates: __mbt_su_b_174.asks_station_updates, asks_station_move: __mbt_su_b_174.asks_station_move, asks_station_workspaces: __mbt_su_b_174.asks_station_workspaces, asks_terminals: __mbt_su_b_174.asks_terminals, asks_agent_rates: __mbt_su_b_174.asks_agent_rates, swr_views: __mbt_su_b_174.swr_views, gates_opens: __mbt_su_b_174.gates_opens } }
   let row : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let page : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -463,7 +463,7 @@ test "a transferred reader uses the destination source projection" {
   let early = source.lease_topic("chat", collections::ordered_map_new())
   early.bind_to(collections::opt_unwrap(row.v))
   let sub = collections::opt_unwrap(client.peek_topic("chat"))
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("wire value"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("wire value"))])))])))
   { let __mbt_aa_176 = settings::text(collections::opt_unwrap(early.read()).value, "text"); let __mbt_aa_177 = "wire value"; if !(__mbt_aa_176 == __mbt_aa_177) { panic("assert_eq failed at topic_lease_test.mbt:495") } }
   let page_reader = collections::opt_unwrap(early.transfer_to(projected, collections::opt_unwrap(page.v)))
   { let __mbt_aa_178 = settings::text(collections::opt_unwrap(page_reader.read()).value, "text"); let __mbt_aa_179 = "page projection"; if !(__mbt_aa_178 == __mbt_aa_179) { panic("assert_eq failed at topic_lease_test.mbt:497") } }
@@ -591,7 +591,7 @@ test "a reader released synchronously while being read returns no live value" {
   let reader = source.lease_topic("chat", collections::ordered_map_new())
   early.v = Some(reader)
   let original = collections::opt_unwrap(client.peek_topic("chat"))
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("new"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("new"))])))])))
   let value = reader.read()
   let still_present = client.peek_topic("chat") is Some(_)
   { let __mbt_aa_212 = triggered.v && value is Option::None && !still_present; let __mbt_aa_213 : String = "triggered=\{triggered.v}, returned=\{value is Some(_)}, orphan=\{still_present}"; if !(__mbt_aa_212) { panic("assertion failed at topic_lease_test.mbt:637: " + __mbt_aa_213) } }
@@ -627,7 +627,7 @@ test "a temporary reader released in a callback retires exactly once" {
   early.v = Some(reader)
   let original = collections::opt_unwrap(client.peek_topic("chat"))
   phase.v = "receive"
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("new"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("new"))])))])))
   let during_receive = triggered.v
   let after_receive = match client.peek_topic("chat") { Some(s) => physical_equal(s, original); Option::None => false }
   phase.v = "read"
@@ -663,7 +663,7 @@ test "a reader released in its explicit read returns no value and leaves no subs
   let reader = source.lease_topic("chat", collections::ordered_map_new())
   let original = collections::opt_unwrap(client.peek_topic("chat"))
   signals::start_batch()
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("new"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("new"))])))])))
   early.v = Some(reader)
   let was_triggered = triggered.v
   let value = reader.read()

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -17,18 +17,18 @@ import "ui"
 fn chat_with_service_link(base : sfbase::Source) -> sfbase::Source {
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
-    if name == "chat" && got.value is Some(mbt_compat::MbtJson::Object(o)) {
-      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+    if name == "chat" && got.value is Some(codec::Json::Object(o)) {
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       { let __mbt_mit_15 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_15.next)() { Some((k, v)) => {
         m.set(k, v)
       }, None => break } } }
-      let msgs : Array[mbt_compat::MbtJson] = match collections::ordered_map_get_mapkey(o, "messages") {
-        Some(mbt_compat::MbtJson::Array(a)) => a.copy()
+      let msgs : Array[codec::Json] = match collections::ordered_map_get_mapkey(o, "messages") {
+        Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      msgs.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x408F380000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("t999")), ("authorKind", mbt_compat::MbtJson::String("person")), ("text", mbt_compat::MbtJson::String("预览服务")), ("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("预览服务")), ("link", mbt_compat::MbtJson::String("https://app.still.fail/s/ws1/st1/service/j-web")), ("to", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("card", mbt_compat::MbtJson::String("service")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("job", mbt_compat::MbtJson::String("j-web"))])))]))])), ("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Ada"))])))])))
-      m.set("messages", mbt_compat::MbtJson::Array(msgs))
-      { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+      msgs.push(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x408F380000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t999")), ("authorKind", codec::Json::String("person")), ("text", codec::Json::String("预览服务")), ("words", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("预览服务")), ("link", codec::Json::String("https://app.still.fail/s/ws1/st1/service/j-web")), ("to", codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::String("service")), ("station", codec::Json::String("ws1/st1")), ("job", codec::Json::String("j-web"))])))]))])), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Ada"))])))])))
+      m.set("messages", codec::Json::Array(msgs))
+      { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
     } else {
       got
     }

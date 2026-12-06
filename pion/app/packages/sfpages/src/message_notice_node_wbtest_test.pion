@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -22,7 +22,7 @@ import "view"
 /// said (`detail`); about `profile` (`link` where its link starts, or `profile_action`, what to do of it at its end); a runtime the station lacks (`install`); reportable;
 /// its agent waiting to retry (`retry`), or its failed turn to try again (`again`); a chat's run changed (`short`, `lines`,
 /// `sides`); failures said alike folded into it (`count` of them, the last at `last`).
-fn nt_msg(words? : String, md? : Option[mbt_compat::MbtJson], failed? : Bool, detail? : String, link? : Int, profile_action? : String, profile? : String, software? : Option[mbt_compat::MbtJson], install? : Bool, reportable? : Bool, retry? : Bool, again? : Bool, cont? : Bool, reassign? : Bool, short? : String, lines? : Array[String], sides? : Option[mbt_compat::MbtJson], count? : Int, last? : Int) -> sfbase::Message {
+fn nt_msg(words? : String, md? : Option[codec::Json], failed? : Bool, detail? : String, link? : Int, profile_action? : String, profile? : String, software? : Option[codec::Json], install? : Bool, reportable? : Bool, retry? : Bool, again? : Bool, cont? : Bool, reassign? : Bool, short? : String, lines? : Array[String], sides? : Option[codec::Json], count? : Int, last? : Int) -> sfbase::Message {
   let words = match words { Some(__mbt_v) => __mbt_v, None => "Willow 的 codex 这一轮超时了，已经停下" }
   let md = match md { Some(__mbt_v) => __mbt_v, None => Option::None }
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => false }
@@ -43,51 +43,51 @@ fn nt_msg(words? : String, md? : Option[mbt_compat::MbtJson], failed? : Bool, de
   let count = match count { Some(__mbt_v) => __mbt_v, None => 1 }
   let last = match last { Some(__mbt_v) => __mbt_v, None => 9 }
 
-  let n : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("failed", (if failed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("words", mbt_compat::MbtJson::String(words))])
+  let n : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", (if failed { codec::Json::True } else { codec::Json::False })), ("words", codec::Json::String(words))])
   if count > 1 {
-    n.set("count", mbt_compat::MbtJson::Number(count.to_double(), Option::None))
-    n.set("lastSeq", mbt_compat::MbtJson::Number(last.to_double(), Option::None))
+    n.set("count", codec::Json::Number(count.to_double(), Option::None))
+    n.set("lastSeq", codec::Json::Number(last.to_double(), Option::None))
   }
   // (as the core reads its words: one paragraph, where it says no other)
-  n.set("md", md.unwrap_or(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number((utf16::len(words)).to_double(), Option::None)])])])])))
+  n.set("md", md.unwrap_or(codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number((utf16::len(words)).to_double(), Option::None)])])])])))
   if detail != "" {
-    n.set("detail", mbt_compat::MbtJson::String(detail))
+    n.set("detail", codec::Json::String(detail))
   }
   if link >= 0 {
-    n.set("linkAt", mbt_compat::MbtJson::Number(link.to_double(), Option::None))
+    n.set("linkAt", codec::Json::Number(link.to_double(), Option::None))
   }
   if profile_action != "" {
-    n.set("profileAction", mbt_compat::MbtJson::String(profile_action))
+    n.set("profileAction", codec::Json::String(profile_action))
   }
   if software is Some(sw) {
     n.set("software", sw)
   }
   if retry {
-    n.set("retrySession", mbt_compat::MbtJson::String("s-c1"))
+    n.set("retrySession", codec::Json::String("s-c1"))
   }
   if again {
-    n.set("againSession", mbt_compat::MbtJson::String("s-c1"))
+    n.set("againSession", codec::Json::String("s-c1"))
   }
   if cont {
-    n.set("continueSession", mbt_compat::MbtJson::String("s-c1"))
+    n.set("continueSession", codec::Json::String("s-c1"))
   }
   if reassign {
-    n.set("reassignSession", mbt_compat::MbtJson::String("s-c1"))
+    n.set("reassignSession", codec::Json::String("s-c1"))
   }
   if short != "" {
-    n.set("short", mbt_compat::MbtJson::String(short))
+    n.set("short", codec::Json::String(short))
   }
   if lines.length() > 0 {
-    n.set("lines", mbt_compat::MbtJson::Array(collections::arr_map(lines, fn(l) { mbt_compat::MbtJson::String(l) })))
+    n.set("lines", codec::Json::Array(collections::arr_map(lines, fn(l) { codec::Json::String(l) })))
   }
   if sides is Some(d) {
     n.set("sides", d)
   }
-  sfbase::message_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("ts9")), ("authorKind", mbt_compat::MbtJson::String("ember")), ("system", mbt_compat::MbtJson::True), ("author", mbt_compat::MbtJson::String("still.fail")), ("text", mbt_compat::MbtJson::String(words)), ("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("still.fail"))]))), ("profile", if link >= 0 || profile_action != "" { mbt_compat::MbtJson::String(profile) } else { mbt_compat::MbtJson::String("") }), ("install", if install {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("state", mbt_compat::MbtJson::String("missing")), ("title", mbt_compat::MbtJson::String("Willow 上没有 codex")), ("action", mbt_compat::MbtJson::String("安装"))]))
+  sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("ts9")), ("authorKind", codec::Json::String("ember")), ("system", codec::Json::True), ("author", codec::Json::String("still.fail")), ("text", codec::Json::String(words)), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))), ("profile", if link >= 0 || profile_action != "" { codec::Json::String(profile) } else { codec::Json::String("") }), ("install", if install {
+    codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String("missing")), ("title", codec::Json::String("Willow 上没有 codex")), ("action", codec::Json::String("安装"))]))
   } else {
-    mbt_compat::MbtJson::Null
-  }), ("reportable", (if reportable { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("notice", mbt_compat::MbtJson::Object(n)), ("chats", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("href", mbt_compat::MbtJson::String("https://app.still.fail/o/ws1/st1/s-c2")), ("title", mbt_compat::MbtJson::String("共享调试：配对后连不上"))]))])), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07"))])))
+    codec::Json::Null
+  }), ("reportable", (if reportable { codec::Json::True } else { codec::Json::False })), ("notice", codec::Json::Object(n)), ("chats", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("https://app.still.fail/o/ws1/st1/s-c2")), ("title", codec::Json::String("共享调试：配对后连不上"))]))])), ("createdAt", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07"))])))
 }
 
 ///|
@@ -95,37 +95,37 @@ fn nt_msg(words? : String, md? : Option[mbt_compat::MbtJson], failed? : Bool, de
 fn nt_opened() -> sfbase::Message {
   let link = "https://app.still.fail/o/ws1/st1/s-c2"
   let words = "已创建对话：[共享调试：配对后连不上](\{link})"
-  nt_msg(words=words, md=Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("a"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)])]), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("href", mbt_compat::MbtJson::String(link)), ("to", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chat", mbt_compat::MbtJson::True)])))]))])])])])))
+  nt_msg(words=words, md=Some(codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]), codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])])])])))
 }
 
 ///|
 /// The core's doing with `call` (session.cancelRetry, chat.report, software.update) on the fixture's notice.
-fn nt_doing(call : String, seq? : String) -> mbt_compat::MbtJson {
+fn nt_doing(call : String, seq? : String) -> codec::Json {
   let seq = match seq { Some(__mbt_v) => __mbt_v, None => "9" }
 
-  let params : mbt_compat::MbtJson = match call {
-    "session.cancelRetry" | "session.retry" | "session.reassign" => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s-c1"))]))
-    "software.update" => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String("codex"))]))
-    _ => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::String("7")), ("seq", mbt_compat::MbtJson::String(seq))]))
+  let params : codec::Json = match call {
+    "session.cancelRetry" | "session.retry" | "session.reassign" => codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1"))]))
+    "software.update" => codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("codex"))]))
+    _ => codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7")), ("seq", codec::Json::String(seq))]))
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String(call)), ("stage", mbt_compat::MbtJson::String("running")), ("params", params)]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(call)), ("stage", codec::Json::String("running")), ("params", params)]))]))]))
 }
 
 ///|
 /// The fixture's source, its `doing` as `doing` says, its calls kept in `calls` (answered `answer`), read only where
 /// `read_only`.
-fn nt_src(doing : Option[mbt_compat::MbtJson], calls : Array[(String, mbt_compat::MbtJson)], answer? : mbt_compat::MbtJson, read_only? : Bool) -> sfbase::Source {
-  let answer = match answer { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Object(collections::ordered_map_new()) }
+fn nt_src(doing : Option[codec::Json], calls : Array[(String, codec::Json)], answer? : codec::Json, read_only? : Bool) -> sfbase::Source {
+  let answer = match answer { Some(__mbt_v) => __mbt_v, None => codec::Json::Object(collections::ordered_map_new()) }
   let read_only = match read_only { Some(__mbt_v) => __mbt_v, None => false }
 
   let base = sffixture::fixture("history")
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : Bool = read_only; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : Bool = read_only; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     if name == "doing" {
-      sfbase::Topic::{ value: Some(doing.unwrap_or(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([]))])))), error: Option::None, version: 1 }
+      sfbase::Topic::{ value: Some(doing.unwrap_or(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([]))])))), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
-  }; let __mbt_su_f_4 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_4 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push((name, params))
     done(Ok(answer))
   }; sfbase::Source::{ ..__mbt_su_b_1, read_only: __mbt_su_f_2, topic_read: __mbt_su_f_3, call: __mbt_su_f_4 } }
@@ -136,7 +136,7 @@ fn nt_src(doing : Option[mbt_compat::MbtJson], calls : Array[(String, mbt_compat
 fn nt_view(offline? : Bool) -> sfbase::ChatView {
   let offline = match offline { Some(__mbt_v) => __mbt_v, None => false }
 
-  sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("发布")), ("messages", mbt_compat::MbtJson::Array([])), ("offline", (if offline { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1"))])))]))]))])))
+  sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("offline", (if offline { codec::Json::True } else { codec::Json::False })), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1"))])))]))]))])))
 }
 
 ///|
@@ -179,16 +179,16 @@ fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? :
 
 ///|
 /// The fixture's states by name: the notice, what the core's doing says, whether it is opened, the chat read only.
-fn nt_cases() -> Array[(String, sfbase::Message, Option[mbt_compat::MbtJson], Bool)] {
+fn nt_cases() -> Array[(String, sfbase::Message, Option[codec::Json], Bool)] {
   let detail = "Error: request timed out after 600s\n  at Session.run (session.ts:412)"
   let run = nt_msg(words="Claude Code · Sonnet 5.5 · 中 · 标准 → Codex · GPT-6 Astra · 高 · Fast", short="换成 Codex · GPT-6 Astra · 高 · Fast", lines=["之前：Claude Code · Sonnet 5.5 · 中 · 标准 · 自动 · lin@example.com", "现在：Codex · GPT-6 Astra · 高 · Fast · 自动 · lin@example.com"])
-  let sided = nt_msg(words="Claude Code · Opus 5.5 → Codex · GPT-6", short="换成 Codex · GPT-6", lines=["之前：Claude Code · Opus 5.5 · 高 · 自动 · lin@example.com", "现在：Codex · GPT-6 · 高 · 自动 · lin@example.com"], sides=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("was", mbt_compat::MbtJson::String("Claude Code · Opus 5.5")), ("now", mbt_compat::MbtJson::String("Codex · GPT-6")), ("to", mbt_compat::MbtJson::String("换成")), ("wasMaker", mbt_compat::MbtJson::String("anthropic")), ("wasRuntime", mbt_compat::MbtJson::String("claude")), ("nowMaker", mbt_compat::MbtJson::String("openai")), ("nowRuntime", mbt_compat::MbtJson::String("codex"))]))))
+  let sided = nt_msg(words="Claude Code · Opus 5.5 → Codex · GPT-6", short="换成 Codex · GPT-6", lines=["之前：Claude Code · Opus 5.5 · 高 · 自动 · lin@example.com", "现在：Codex · GPT-6 · 高 · 自动 · lin@example.com"], sides=Some(codec::Json::Object(collections::ordered_map_from_array([("was", codec::Json::String("Claude Code · Opus 5.5")), ("now", codec::Json::String("Codex · GPT-6")), ("to", codec::Json::String("换成")), ("wasMaker", codec::Json::String("anthropic")), ("wasRuntime", codec::Json::String("claude")), ("nowMaker", codec::Json::String("openai")), ("nowRuntime", codec::Json::String("codex"))]))))
   let lost = "与模型服务的连接中断，回复即可重试"
   let report_long = "本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意"
   [("closed", nt_msg(), Option::None, false), ("open", nt_msg(), Option::None, true), ("failed", nt_msg(failed=true, detail=detail), Option::None, false), ("failed open", nt_msg(failed=true, detail=detail), Option::None, true), ("install", nt_msg(install=true), Option::None, false), ("installing", nt_msg(install=true), Some(nt_doing("software.update")), false), ("report", nt_msg(failed=true, reportable=true), Option::None, false), ("report long", nt_msg(words=report_long, failed=true, reportable=true), Option::None, false), ("reporting", nt_msg(failed=true, reportable=true), Some(nt_doing("chat.report")), false), ("retry", nt_msg(words="模型满载，自动重试，与额度无关", failed=true, retry=true), Option::None, false), ("cancelling", nt_msg(words="模型满载，自动重试，与额度无关", failed=true, retry=true), Some(nt_doing("session.cancelRetry")), false), // (the model's failure's words: the connection's, longer, are cut otherwise by the nodes than by the old view at
     // 390 and 1.3, as 取消's are with words as long, with or without either)
     ("again", nt_msg(words="模型服务出错，回复即可重试", failed=true, again=true), Option::None, false), ("trying again", nt_msg(words="模型服务出错，回复即可重试", failed=true, again=true), Some(nt_doing("session.retry")), false), ("continue", nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=true), Option::None, false), ("continuing", nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=true), Some(nt_doing("session.retry")), false), ("reassign", nt_msg(words="Fable 额度已用完", failed=true, reassign=true), Option::None, false), ("reassigning", nt_msg(words="Fable 额度已用完", failed=true, reassign=true), Some(nt_doing("session.reassign")), false), ("run changed", run, Option::None, false), ("run changed open", run, Option::None, true), ("run changed sides", sided, Option::None, false), ("run changed sides open", sided, Option::None, true), ("profile", nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22), Option::None, false), ("profile open", nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22), Option::None, true), // (one the station says what to do of: that at its end, · 重新登录, · 设置代理, before · 上报 would be)
-    ("profile action", nt_msg(words="「Gemini-Pro」认证失败", failed=true, detail="401 UNAUTHENTICATED", profile_action="重新登录"), Option::None, false), ("profile action open", nt_msg(words="「Gemini-Pro」认证失败", failed=true, detail="401 UNAUTHENTICATED", profile_action="重新登录"), Option::None, true), ("profile action reportable", nt_msg(words="「Gemini-Pro」认证失败", failed=true, reportable=true, profile_action="重新登录"), Option::None, false), ("profile proxy", nt_msg(words="模型服务不支持此 station 所在地区", failed=true, profile_action="设置代理"), Option::None, false), ("software repair", nt_msg(words="无法启动 agent：Codex 缺少执行组件，无法使用工具", failed=true, reportable=true, software=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("repair")), ("action", mbt_compat::MbtJson::String("用 npm 修复"))])))), Option::None, false), ("software updating", nt_msg(words="无法启动 agent：Codex 缺少执行组件，无法使用工具", failed=true, software=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("updating")), ("action", mbt_compat::MbtJson::String("正在修复…"))])))), Option::None, false), ("software settings", nt_msg(words="无法启动 agent：Codex 缺少执行组件，无法使用工具", failed=true, software=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("settings")), ("action", mbt_compat::MbtJson::String("软件设置"))])))), Option::None, false), ("chat opened", nt_opened(), Option::None, false), // (eleven failures said alike, folded: ×11 after its words, before what it ends in; its words cut short, never ×11
+    ("profile action", nt_msg(words="「Gemini-Pro」认证失败", failed=true, detail="401 UNAUTHENTICATED", profile_action="重新登录"), Option::None, false), ("profile action open", nt_msg(words="「Gemini-Pro」认证失败", failed=true, detail="401 UNAUTHENTICATED", profile_action="重新登录"), Option::None, true), ("profile action reportable", nt_msg(words="「Gemini-Pro」认证失败", failed=true, reportable=true, profile_action="重新登录"), Option::None, false), ("profile proxy", nt_msg(words="模型服务不支持此 station 所在地区", failed=true, profile_action="设置代理"), Option::None, false), ("software repair", nt_msg(words="无法启动 agent：Codex 缺少执行组件，无法使用工具", failed=true, reportable=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("repair")), ("action", codec::Json::String("用 npm 修复"))])))), Option::None, false), ("software updating", nt_msg(words="无法启动 agent：Codex 缺少执行组件，无法使用工具", failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("updating")), ("action", codec::Json::String("正在修复…"))])))), Option::None, false), ("software settings", nt_msg(words="无法启动 agent：Codex 缺少执行组件，无法使用工具", failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("settings")), ("action", codec::Json::String("软件设置"))])))), Option::None, false), ("chat opened", nt_opened(), Option::None, false), // (eleven failures said alike, folded: ×11 after its words, before what it ends in; its words cut short, never ×11
     // nor 重试 or 上报)
     ("folded", nt_msg(words=lost, failed=true, count=11, last=19), Option::None, false), ("folded again", nt_msg(words=lost, failed=true, again=true, count=11, last=19), Option::None, false), ("folded again open", nt_msg(words=lost, failed=true, detail=detail, again=true, count=11, last=19), Option::None, true), ("folded trying again", nt_msg(words=lost, failed=true, again=true, count=11, last=19), Some(nt_doing("session.retry")), false), ("folded report", nt_msg(words=lost, failed=true, reportable=true, count=11, last=19), Option::None, false), ("folded report long", nt_msg(words=report_long, failed=true, reportable=true, count=11, last=19), Option::None, false), ("folded report long open", nt_msg(words=report_long, failed=true, reportable=true, count=11, last=19), Option::None, true)]
 }
@@ -240,7 +240,7 @@ fn nt_audit(t : ui::Tester, time : Int, copy : Int, act : Int, dot : Int) -> Arr
 ///|
 /// How many times each of nt_audit's is said of case `c` drawn (open or not) at the system's size of words `scale`:
 /// time, copy, act, dot. At 1.3 复制 is 25 high and the pill 40.6: those in it have their room.
-fn nt_known(c : (String, sfbase::Message, Option[mbt_compat::MbtJson], Bool), scale : Double) -> (Int, Int, Int, Int) {
+fn nt_known(c : (String, sfbase::Message, Option[codec::Json], Bool), scale : Double) -> (Int, Int, Int, Int) {
   let (_, m, doing, open) = c
   let small = scale == 1.0
   let sw_active = match m.notice_software {
@@ -320,7 +320,7 @@ test "what failed said, copied: 已复制 till copied_ms from the press, then �
 
 ///|
 test "· 安装 installs the runtime (software.update), not offered while it installs; the pill not opened" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let t = nt_new(760.0, nt_src(Option::None, calls), fn() { nt_msg(install=true) }, opened=opened)
   t.run_for(ui::move_most_ms)
@@ -328,7 +328,7 @@ test "· 安装 installs the runtime (software.update), not offered while it ins
   t.frame()
   { let __mbt_aa_33 = collections::arr_filter(calls, fn(c) { c.0 == "software.update" }).length(); let __mbt_aa_34 = 1; if !(__mbt_aa_33 == __mbt_aa_34) { panic("assert_eq failed at message_notice_node_wbtest.mbt:442") } }
   { let __mbt_aa_35 = opened.get("ts9"); let __mbt_aa_36 : String = "the pill not opened"; if !(__mbt_aa_35 == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:443" + ": " + __mbt_aa_36) } }
-  let busy : Array[(String, mbt_compat::MbtJson)] = []
+  let busy : Array[(String, codec::Json)] = []
   let t = nt_new(760.0, nt_src(Some(nt_doing("software.update")), busy), fn() { nt_msg(install=true) })
   t.run_for(ui::move_most_ms)
   t.tap_run("安装")
@@ -344,8 +344,8 @@ test "· 安装 installs the runtime (software.update), not offered while it ins
 ///|
 test "· 上报 asks first, then reports the failure (chat.report) and says what it was filed as" {
   sf::presenters_reset()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
-  let t = nt_new(760.0, nt_src(Option::None, calls, answer=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("number", mbt_compat::MbtJson::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", mbt_compat::MbtJson::False)]))), fn() {
+  let calls : Array[(String, codec::Json)] = []
+  let t = nt_new(760.0, nt_src(Option::None, calls, answer=codec::Json::Object(collections::ordered_map_from_array([("number", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", codec::Json::False)]))), fn() {
     nt_msg(failed=true, reportable=true)
   })
   t.run_for(ui::move_most_ms)
@@ -373,7 +373,7 @@ test "· 上报 asks first, then reports the failure (chat.report) and says what
 
 ///|
 test "取消 while its agent waits to retry cancels it (session.cancelRetry); not offered read only or offline; gone once the retry is over" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let retry = signals::signal(true)
   let m = fn() { nt_msg(words="模型满载，自动重试，与额度无关", failed=true, retry=retry.get()) }
   let t = nt_new(760.0, nt_src(Option::None, calls), m)
@@ -388,7 +388,7 @@ test "取消 while its agent waits to retry cancels it (session.cancelRetry); no
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_68 = t.find("取消") is Option::None; let __mbt_aa_69 : String = "gone once the retry is over"; if !(__mbt_aa_68) { panic("assertion failed at message_notice_node_wbtest.mbt:502: " + __mbt_aa_69) } }
   for __mbt_for_76 in [(true, false), (false, true)] { let (ro, off) = __mbt_for_76;
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = nt_new(760.0, nt_src(Option::None, calls, read_only=ro), fn() {
       nt_msg(words="模型满载，自动重试，与额度无关", failed=true, retry=true)
     }, view=nt_view(offline=off))
@@ -404,7 +404,7 @@ test "取消 while its agent waits to retry cancels it (session.cancelRetry); no
 
 ///|
 test "重试 on a failed turn's notice tries it again (session.retry); gone once its agent goes on" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let again = signals::signal(true)
   let m = fn() { nt_msg(words="与模型服务的连接中断，回复即可重试", failed=true, again=again.get()) }
   let t = nt_new(760.0, nt_src(Option::None, calls), m)
@@ -427,7 +427,7 @@ test "重试 on a failed turn's notice tries it again (session.retry); gone once
 
 ///|
 test "继续 on an external-limit notice takes precedence over 上报 and resumes via session.retry" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let cont = signals::signal(true)
   let rep = signals::signal(true)
   let m = fn() { nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=cont.get(), reportable=rep.get()) }
@@ -511,7 +511,7 @@ test "the row's node, with the row's key as it is made, across the list round it
 
 ///|
 test "取消 comes at the end of the pill's line as a retry begins and goes as it ends, as · 安装 does" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let retry = signals::signal(false)
   let words = "模型满载，自动重试，与额度无关"
   let m = fn() { nt_msg(words=words, failed=true, retry=retry.get()) }
@@ -532,7 +532,7 @@ test "取消 comes at the end of the pill's line as a retry begins and goes as i
 
 ///|
 test "重新分配账号 on a notice whose allowance showed a limit moves it (session.reassign); gone once it goes on" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let offered = signals::signal(true)
   let m = fn() { nt_msg(words="查了额度：Fable 在这个账号上已用完", failed=true, reassign=offered.get()) }
   let t = nt_new(760.0, nt_src(Option::None, calls), m)
@@ -674,7 +674,7 @@ test "one failure, then two, then eleven said alike: the same pill, ×2 then ×1
 test "重试 and · 上报 on a folded notice act on the last failure it folds (its lastSeq)" {
   let lost = "与模型服务的连接中断，回复即可重试"
   // (the nodes)
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = nt_new(760.0, nt_src(Option::None, calls), fn() { nt_msg(words=lost, failed=true, again=true, count=11, last=19) })
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="重试")
@@ -684,8 +684,8 @@ test "重试 and · 上报 on a folded notice act on the last failure it folds (
   { let __mbt_aa_194 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_195 = 19.0; if !(__mbt_aa_194 == __mbt_aa_195) { panic("assert_eq failed at message_notice_node_wbtest.mbt:804") } }
   // · 上报, asked first, the last's seq; under way by it
   sf::presenters_reset()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
-  let t = nt_new(760.0, nt_src(Option::None, calls, answer=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("number", mbt_compat::MbtJson::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", mbt_compat::MbtJson::False)]))), fn() {
+  let calls : Array[(String, codec::Json)] = []
+  let t = nt_new(760.0, nt_src(Option::None, calls, answer=codec::Json::Object(collections::ordered_map_from_array([("number", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", codec::Json::False)]))), fn() {
     nt_msg(words=lost, failed=true, reportable=true, count=11, last=19)
   })
   t.run_for(ui::move_most_ms)
@@ -698,7 +698,7 @@ test "重试 and · 上报 on a folded notice act on the last failure it folds (
   { let __mbt_aa_196 = sent.length(); let __mbt_aa_197 = 1; if !(__mbt_aa_196 == __mbt_aa_197) { panic("assert_eq failed at message_notice_node_wbtest.mbt:818") } }
   { let __mbt_aa_198 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_199 = 19.0; if !(__mbt_aa_198 == __mbt_aa_199) { panic("assert_eq failed at message_notice_node_wbtest.mbt:819") } }
   t.run_for(ui::move_most_ms)
-  let busy : Array[(String, mbt_compat::MbtJson)] = []
+  let busy : Array[(String, codec::Json)] = []
   let t = nt_new(760.0, nt_src(Some(nt_doing("chat.report", seq="19")), busy), fn() {
     nt_msg(words=lost, failed=true, reportable=true, count=11, last=19)
   })
@@ -709,11 +709,11 @@ test "重试 and · 上报 on a folded notice act on the last failure it folds (
 ///|
 test "a harness failure notice's software shortcut repairs, updates, disables while running, or opens station settings" {
   // repair: sends software.update with repair=true, wins over 上报, and does not open the pill.
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let words = "无法启动 agent：Codex 缺少执行组件，无法使用工具"
   let t = nt_new(760.0, nt_src(Option::None, calls), fn() {
-    nt_msg(words=words, failed=true, reportable=true, software=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("repair")), ("action", mbt_compat::MbtJson::String("用 npm 修复"))]))))
+    nt_msg(words=words, failed=true, reportable=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("repair")), ("action", codec::Json::String("用 npm 修复"))]))))
   }, opened=opened)
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_202 = t.query(.Button, label="上报") is Option::None; if !(__mbt_aa_202) { panic("assertion failed at message_notice_node_wbtest.mbt:839: expected true") } }
@@ -727,9 +727,9 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
   { let __mbt_aa_210 = opened.get("ts9"); if !(__mbt_aa_210 == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:847") } }
 
   // update: sends software.update without repair.
-  let up_calls : Array[(String, mbt_compat::MbtJson)] = []
+  let up_calls : Array[(String, codec::Json)] = []
   let t = nt_new(760.0, nt_src(Option::None, up_calls), fn() {
-    nt_msg(words="Codex 更新后仍不支持此模型", failed=true, software=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("update")), ("action", mbt_compat::MbtJson::String("更新"))]))))
+    nt_msg(words="Codex 更新后仍不支持此模型", failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("update")), ("action", codec::Json::String("更新"))]))))
   })
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="更新")
@@ -740,18 +740,18 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
   { let __mbt_aa_215 = settings::flag(Some(up_sent[0].1), "repair"); if __mbt_aa_215 { panic("assertion failed at message_notice_node_wbtest.mbt:860: expected false") } }
 
   // updating: disabled and sends nothing.
-  let prog_calls : Array[(String, mbt_compat::MbtJson)] = []
+  let prog_calls : Array[(String, codec::Json)] = []
   let t = nt_new(760.0, nt_src(Option::None, prog_calls), fn() {
-    nt_msg(words=words, failed=true, software=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("updating")), ("action", mbt_compat::MbtJson::String("正在修复…"))]))))
+    nt_msg(words=words, failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("updating")), ("action", codec::Json::String("正在修复…"))]))))
   })
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_216 = t.get(.Button, label="正在修复…").disabled; if !(__mbt_aa_216) { panic("assertion failed at message_notice_node_wbtest.mbt:868: expected true") } }
   { let __mbt_aa_217 = prog_calls.length(); let __mbt_aa_218 = 0; if !(__mbt_aa_217 == __mbt_aa_218) { panic("assert_eq failed at message_notice_node_wbtest.mbt:869") } }
 
   // settings: opens the station's page without calling software.update.
-  let set_calls : Array[(String, mbt_compat::MbtJson)] = []
+  let set_calls : Array[(String, codec::Json)] = []
   let t = nt_new(760.0, nt_src(Option::None, set_calls), fn() {
-    nt_msg(words=words, failed=true, software=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("settings")), ("action", mbt_compat::MbtJson::String("软件设置"))]))))
+    nt_msg(words=words, failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("settings")), ("action", codec::Json::String("软件设置"))]))))
   })
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="软件设置")
@@ -760,9 +760,9 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
   { let __mbt_aa_220 = set_calls.length(); let __mbt_aa_221 = 0; if !(__mbt_aa_220 == __mbt_aa_221) { panic("assert_eq failed at message_notice_node_wbtest.mbt:880") } }
 
   // offline disables repair/update, while settings stays openable.
-  let off_calls : Array[(String, mbt_compat::MbtJson)] = []
+  let off_calls : Array[(String, codec::Json)] = []
   let t = nt_new(760.0, nt_src(Option::None, off_calls), fn() {
-    nt_msg(words=words, failed=true, software=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("repair")), ("action", mbt_compat::MbtJson::String("用 npm 修复"))]))))
+    nt_msg(words=words, failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("repair")), ("action", codec::Json::String("用 npm 修复"))]))))
   }, view=nt_view(offline=true))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_222 = t.get(.Button, label="用 npm 修复").disabled; if !(__mbt_aa_222) { panic("assertion failed at message_notice_node_wbtest.mbt:888: expected true") } }
@@ -776,7 +776,7 @@ test "account cap queued notice shows full pill on wide, short pill on narrow an
   let m = nt_msg(words=words, short=short, lines=[full], again=true)
 
   // Wide (desktop): keeps account name in one line with 重试, no ellipsis.
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let t = nt_new(760.0, nt_src(Option::None, calls), fn() { m }, opened=opened)
   t.run_for(ui::move_most_ms)
@@ -863,7 +863,7 @@ test "account cap queued notice too narrow for its short words and 重试: the p
 
 ///|
 test "wide Sides notice pill wraps tightly around both sides with no trailing dead space from the dropped lead" {
-  let sided = nt_msg(words="Claude Code · Opus 5.5 → Codex · GPT-6", short="换成 Codex · GPT-6", lines=["之前：Claude Code · Opus 5.5 · 高 · 自动 · lin@example.com", "现在：Codex · GPT-6 · 高 · 自动 · lin@example.com"], sides=Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("was", mbt_compat::MbtJson::String("Claude Code · Opus 5.5")), ("now", mbt_compat::MbtJson::String("Codex · GPT-6")), ("to", mbt_compat::MbtJson::String("换成")), ("wasMaker", mbt_compat::MbtJson::String("anthropic")), ("wasRuntime", mbt_compat::MbtJson::String("claude")), ("nowMaker", mbt_compat::MbtJson::String("openai")), ("nowRuntime", mbt_compat::MbtJson::String("codex"))]))))
+  let sided = nt_msg(words="Claude Code · Opus 5.5 → Codex · GPT-6", short="换成 Codex · GPT-6", lines=["之前：Claude Code · Opus 5.5 · 高 · 自动 · lin@example.com", "现在：Codex · GPT-6 · 高 · 自动 · lin@example.com"], sides=Some(codec::Json::Object(collections::ordered_map_from_array([("was", codec::Json::String("Claude Code · Opus 5.5")), ("now", codec::Json::String("Codex · GPT-6")), ("to", codec::Json::String("换成")), ("wasMaker", codec::Json::String("anthropic")), ("wasRuntime", codec::Json::String("claude")), ("nowMaker", codec::Json::String("openai")), ("nowRuntime", codec::Json::String("codex"))]))))
   let t = nt_new(760.0, nt_src(Option::None, []), fn() { sided })
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_276 = t.find("换成") is Option::None; let __mbt_aa_277 : String = "wide Sides hides the dropped lead"; if !(__mbt_aa_276) { panic("assertion failed at message_notice_node_wbtest.mbt:1012: " + __mbt_aa_277) } }

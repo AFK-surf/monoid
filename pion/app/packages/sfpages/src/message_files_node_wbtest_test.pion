@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -16,32 +16,32 @@ fn files_one(name : String, size? : Double, width? : Double, height? : Double) -
   let width = match width { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let height = match height { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
-  sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("/w/uploads/" + name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("owner", mbt_compat::MbtJson::String("ag")), ("width", mbt_compat::MbtJson::Number(width, Option::None)), ("height", mbt_compat::MbtJson::Number(height, Option::None))])))
+  sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String("/w/uploads/" + name)), ("size", codec::Json::Number(size, Option::None)), ("owner", codec::Json::String("ag")), ("width", codec::Json::Number(width, Option::None)), ("height", codec::Json::Number(height, Option::None))])))
 }
 
 ///|
 /// A core that says the downloads in `list` and what it brings once let go in `keeping`, of the agent `ag` on `st`.
-fn files_src(list? : Array[mbt_compat::MbtJson], keeping? : Array[mbt_compat::MbtJson], calls? : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
+fn files_src(list? : Array[codec::Json], keeping? : Array[codec::Json], calls? : Array[(String, codec::Json)]) -> sfbase::Source {
   let list = match list { Some(__mbt_v) => __mbt_v, None => [] }
   let keeping = match keeping { Some(__mbt_v) => __mbt_v, None => [] }
   let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
 
   sfbase::made_source(topic=fn(name, _) {
     if name == "downloads" {
-      Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("downloads", mbt_compat::MbtJson::Array(list)), ("keeping", mbt_compat::MbtJson::Array(keeping))])))
+      Some(codec::Json::Object(collections::ordered_map_from_array([("downloads", codec::Json::Array(list)), ("keeping", codec::Json::Array(keeping))])))
     } else {
       Option::None
     }
   }, call=fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   })
 }
 
 ///|
 /// The core's download of the file named `name`: `state`, active or not, how far, what it says.
-fn files_download(name : String, state : String, active : Bool, progress : Double, words : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("d-" + name)), ("station", mbt_compat::MbtJson::String("st")), ("key", mbt_compat::MbtJson::String("ag")), ("name", mbt_compat::MbtJson::String(name)), ("state", mbt_compat::MbtJson::String(state)), ("active", (if active { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("progress", mbt_compat::MbtJson::Number(progress, Option::None)), ("statusText", mbt_compat::MbtJson::String(words))]))
+fn files_download(name : String, state : String, active : Bool, progress : Double, words : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("d-" + name)), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String(name)), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("progress", codec::Json::Number(progress, Option::None)), ("statusText", codec::Json::String(words))]))
 }
 
 ///|
@@ -50,7 +50,7 @@ fn files_here() -> MessageHere {
   MessageHere::{
     station: "st",
     session: "s1",
-    view: sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("")), ("messages", mbt_compat::MbtJson::Array([]))]))),
+    view: sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("")), ("messages", codec::Json::Array([]))]))),
     go: Option::None,
     inline: false,
     gutter: 0.0,
@@ -160,7 +160,7 @@ test "a message's files in rows by the width given: as wide as two cards and the
 
 ///|
 test "a file the core downloads: how far in its size's place, ✕ calls it off; failed, why, ↻ asks it again; brought once let go, ✕ stops that" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let coming = files_new(390.0, files_src(list=[files_download("report.pdf", "going", true, 0.4, "40% · 4.9 KB")], calls=calls), [files_one("report.pdf")], false)
   { let __mbt_aa_38 = coming.find("40% · 4.9 KB") is Some(_); if !(__mbt_aa_38) { panic("assertion failed at message_files_node_wbtest.mbt:178: expected true") } }
   { let __mbt_aa_39 = coming.find(sf::file_size(12345.0)) is Option::None; if !(__mbt_aa_39) { panic("assertion failed at message_files_node_wbtest.mbt:179: expected true") } }
@@ -321,10 +321,10 @@ fn audit_but_card_marks(t : ui::Tester) -> Array[String] {
 test "a file's menu where this device shows files in their folders: 在访达中显示 where the core says it was downloaded to here, showing it there; none where it was not, nor asked where the device shows none" {
   for case in [("/Users/me/Downloads/report.pdf", true), ("", true), ("/Users/me/Downloads/report.pdf", false)] {
     let (at, reveals) = case
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
-    let src = sfbase::made_source(topic=fn(name, _) { if name == "downloads" { Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("downloads", mbt_compat::MbtJson::Array([])), ("keeping", mbt_compat::MbtJson::Array([]))]))) } else { Option::None } }, call=fn(name, params, done) {
+    let calls : Array[(String, codec::Json)] = []
+    let src = sfbase::made_source(topic=fn(name, _) { if name == "downloads" { Some(codec::Json::Object(collections::ordered_map_from_array([("downloads", codec::Json::Array([])), ("keeping", codec::Json::Array([]))]))) } else { Option::None } }, call=fn(name, params, done) {
       calls.push((name, params))
-      done(Ok(if name == "download.saved" { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::String(at))])) } else { mbt_compat::MbtJson::Null }))
+      done(Ok(if name == "download.saved" { codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::String(at))])) } else { codec::Json::Null }))
     })
     sf::presenters_reset()
     let t = ui::Tester::new(fn(c) {

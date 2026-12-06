@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -391,29 +391,29 @@ fn ndrag_send(src : sfbase::Source, item : sfbase::Dragged, into : sfbase::Drive
     _ => []
   }
   let what = sf::t(if moves { "web-pages.drive.moveWhat" } else { "web-pages.files.copyWhat" })
-  let into_json : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(into.station)), ("root", mbt_compat::MbtJson::String(into_root)), ("path", mbt_compat::MbtJson::String(into.path))]))
+  let into_json : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(into.station)), ("root", codec::Json::String(into_root)), ("path", codec::Json::String(into.path))]))
   // the stations' copy (or move), the answer about a name there said
   let transfer = fn(answer : Option[String]) {
-    let conflicts : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+    let conflicts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
     match answer {
-      Some(a) => conflicts.set(item.name, mbt_compat::MbtJson::String(a))
+      Some(a) => conflicts.set(item.name, codec::Json::String(a))
       Option::None => ()
     }
     (src.call)(
       "drive.transfer",
-      mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("from", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(item.station)), ("root", mbt_compat::MbtJson::String(item.root)), ("path", mbt_compat::MbtJson::String(sfbase::dv_parent(item.path))), ("names", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(item.name)]))]))), ("to", into_json), ("move", (if moves { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("conflicts", mbt_compat::MbtJson::Object(conflicts))])),
+      codec::Json::Object(collections::ordered_map_from_array([("from", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("root", codec::Json::String(item.root)), ("path", codec::Json::String(sfbase::dv_parent(item.path))), ("names", codec::Json::Array([codec::Json::String(item.name)]))]))), ("to", into_json), ("move", (if moves { codec::Json::True } else { codec::Json::False })), ("conflicts", codec::Json::Object(conflicts))])),
       act_said(what),
     )
   }
   // renamed within its station: the one there to the trash first, or this one kept beside it under a name of its own
-  let rename = fn(m : Option[mbt_compat::MbtJson], answer : Option[String]) {
+  let rename = fn(m : Option[codec::Json], answer : Option[String]) {
     let root = settings::text(m, "root")
     let from = settings::text(m, "from")
     let to = settings::text(m, "to")
     let named = fn(to : String) {
       (src.call)(
         "drive.rename",
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(into.station)), ("root", mbt_compat::MbtJson::String(root)), ("from", mbt_compat::MbtJson::String(from)), ("to", mbt_compat::MbtJson::String(to))])),
+        codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(into.station)), ("root", codec::Json::String(root)), ("from", codec::Json::String(from)), ("to", codec::Json::String(to))])),
         act_said(what),
       )
     }
@@ -421,13 +421,13 @@ fn ndrag_send(src : sfbase::Source, item : sfbase::Dragged, into : sfbase::Drive
       Some("replace") =>
       (src.call)(
         "drive.remove",
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(into.station)), ("root", mbt_compat::MbtJson::String(into_root)), ("path", mbt_compat::MbtJson::String(sfbase::dv_join(into.path, item.name)))])),
+        codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(into.station)), ("root", codec::Json::String(into_root)), ("path", codec::Json::String(sfbase::dv_join(into.path, item.name)))])),
         fn(_) { named(to) },
       )
       Some("keep") =>
       (src.call)(
         "drive.name",
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(item.name)), ("taken", mbt_compat::MbtJson::Array(collections::arr_map(entries, fn(e) { mbt_compat::MbtJson::String(e.name) }))), ("beside", mbt_compat::MbtJson::True), ("dir", (if item.dir { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])),
+        codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(item.name)), ("taken", codec::Json::Array(collections::arr_map(entries, fn(e) { codec::Json::String(e.name) }))), ("beside", codec::Json::True), ("dir", (if item.dir { codec::Json::True } else { codec::Json::False }))])),
         fn(r) {
           match r {
             Ok(v) => named(sfbase::dv_join(sfbase::dv_parent(to), settings::text(Some(v), "name")))
@@ -446,7 +446,7 @@ fn ndrag_send(src : sfbase::Source, item : sfbase::Dragged, into : sfbase::Drive
     if moves && item.station == into.station {
       (src.call)(
         "drive.moves",
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(item.station)), ("root", mbt_compat::MbtJson::String(item.root)), ("abs", mbt_compat::MbtJson::String(item.abs)), ("name", mbt_compat::MbtJson::String(item.name))]))])), ("into", into_json), ("anywhere", (if anywhere { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])),
+        codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("root", codec::Json::String(item.root)), ("abs", codec::Json::String(item.abs)), ("name", codec::Json::String(item.name))]))])), ("into", into_json), ("anywhere", (if anywhere { codec::Json::True } else { codec::Json::False }))])),
         fn(r) {
           match r {
             Ok(v) =>
@@ -790,7 +790,7 @@ fn __mbt_local_ndrag_put_up_make_1(__mbt_cap_1_folders : Array[String], __mbt_ca
   }
   (__mbt_cap_1_src.call)(
     "drive.mkdir",
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_1_into.station)), ("root", mbt_compat::MbtJson::String(__mbt_cap_1_root)), ("path", mbt_compat::MbtJson::String(sfbase::dv_join(__mbt_cap_1_into.path, __mbt_cap_1_folders[i])))])),
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(__mbt_cap_1_into.station)), ("root", codec::Json::String(__mbt_cap_1_root)), ("path", codec::Json::String(sfbase::dv_join(__mbt_cap_1_into.path, __mbt_cap_1_folders[i])))])),
     fn(_) { __mbt_local_ndrag_put_up_make_1(__mbt_cap_1_folders, __mbt_cap_1_into, __mbt_cap_1_root, __mbt_cap_1_send, __mbt_cap_1_src, i + 1) },
   )
 }

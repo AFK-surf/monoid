@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -27,20 +27,20 @@ fn head_said(failed? : Bool, received? : Bool, surface? : String, url? : String,
   let url = match url { Some(__mbt_v) => __mbt_v, None => "https://acme.slack.com/archives/C1/p1" }
   let maker = match maker { Some(__mbt_v) => __mbt_v, None => true }
 
-  let by : mbt_compat::MbtJson = if received {
+  let by : codec::Json = if received {
     sffixture::by_person("Ana")
   } else if maker {
     sffixture::by_agent("anthropic", "claude", "s-c1")
   } else {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("still.fail"))]))
+    codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))
   }
-  sfbase::elsewhere_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("e9")), ("text", mbt_compat::MbtJson::String("安装包签名已经核对完了")), ("place", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("星火#发布")), ("surface", mbt_compat::MbtJson::String(surface)), ("url", mbt_compat::MbtJson::String(url))]))), ("failed", (if failed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("received", (if received { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("by", by), ("time", sffixture::ago("3 分钟前", "2026-11-11 21:04"))])))
+  sfbase::elsewhere_of(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e9")), ("text", codec::Json::String("安装包签名已经核对完了")), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("星火#发布")), ("surface", codec::Json::String(surface)), ("url", codec::Json::String(url))]))), ("failed", (if failed { codec::Json::True } else { codec::Json::False })), ("received", (if received { codec::Json::True } else { codec::Json::False })), ("by", by), ("time", sffixture::ago("3 分钟前", "2026-11-11 21:04"))])))
 }
 
 ///|
 /// The fixture's chat's view: its agent s-c1.
 fn head_view() -> sfbase::ChatView {
-  sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("发布")), ("messages", mbt_compat::MbtJson::Array([])), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1"))])))]))]))])))
+  sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1"))])))]))]))])))
 }
 
 ///|

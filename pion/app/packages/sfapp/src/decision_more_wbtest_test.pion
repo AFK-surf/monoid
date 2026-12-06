@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "ui"
@@ -14,8 +14,8 @@ test "a post that asks with no card or options has 忽略 alone under it; presse
   let calls : Array[Made] = []
   let last = "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。"
   let t = changed_chat(calls, fn(w) {
-    if settings::text(Some(mbt_compat::MbtJson::Object(w)), "text") == last {
-      w.set("asked", mbt_compat::MbtJson::True)
+    if settings::text(Some(codec::Json::Object(w)), "text") == last {
+      w.set("asked", codec::Json::True)
     }
   })
   t.run_for(ui::move_most_ms)
@@ -36,7 +36,7 @@ test "an option on its way (the core's doing: decision.answer): no option presse
   let calls : Array[Made] = []
   let t = fake_core(calls, over=fn(name, tp) {
     guard name == "doing" else { return tp }
-    { let __mbt_su_b_8 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("decision.answer")), ("stage", mbt_compat::MbtJson::String("sent")), ("params", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::String("7")), ("seq", mbt_compat::MbtJson::String("8")), ("option", mbt_compat::MbtJson::String("一起换"))])))]))]))]))), error: __mbt_su_b_8.error, version: __mbt_su_b_8.version } }
+    { let __mbt_su_b_8 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("decision.answer")), ("stage", codec::Json::String("sent")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7")), ("seq", codec::Json::String("8")), ("option", codec::Json::String("一起换"))])))]))]))]))), error: __mbt_su_b_8.error, version: __mbt_su_b_8.version } }
   })
   t.run_for(ui::move_most_ms)
   t.tap_text("先不换")
@@ -51,10 +51,10 @@ test "a login card says whom it waits on over it while it is asked" {
   let calls : Array[Made] = []
   let t = changed_chat(calls, fn(w) {
     match collections::ordered_map_get_mapkey(w, "card") {
-      Some(mbt_compat::MbtJson::Object(card)) if settings::text(Some(mbt_compat::MbtJson::Object(card)), "type") == "login" => {
+      Some(codec::Json::Object(card)) if settings::text(Some(codec::Json::Object(card)), "type") == "login" => {
         let o = card.copy()
-        o.set("assigneeText", mbt_compat::MbtJson::String("等 林 登录"))
-        w.set("card", mbt_compat::MbtJson::Object(o))
+        o.set("assigneeText", codec::Json::String("等 林 登录"))
+        w.set("card", codec::Json::Object(o))
       }
       _ => ()
     }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -94,7 +94,7 @@ test "a letterboxed video's light picture has no black rim where it meets its ro
     let tips = sf::TipLayer::new(fn() { Some(root) })
     root.box(fn(col) {
       col.width(.Is(Some(300.0)), loc="src/sfapp/preview_flight_wbtest.mbt:89:9-89:35@stillfail") |> ignore
-      sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() { [a] }, false)
+      sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
     }, loc="src/sfapp/preview_flight_wbtest.mbt:88:7-91:9@stillfail")
     |> ignore
   }, w=390.0, h=844.0, images=[("wide-still", 360, 95)], loc="src/sfapp/preview_flight_wbtest.mbt:83:11-97:4@stillfail")

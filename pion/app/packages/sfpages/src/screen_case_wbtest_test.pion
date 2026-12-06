@@ -1,31 +1,30 @@
 import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 
 // A simulator's case (screen_case.mbt): where it stands, what it leaves to its buttons, and what is told as they are pressed.
 
 ///|
 /// A phone's case as a station tells it, upright: 720×1280, the rig's picture being that on its side.
-fn case_panel() -> mbt_compat::MbtJson {
+fn case_panel() -> codec::Json {
   let rect = fn(x : Double, y : Double, w : Double, h : Double) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_7_18 : Array[(String, mbt_compat::MbtJson)] = [("x", mbt_compat::MbtJson::Number(x, Option::None)), ("y", mbt_compat::MbtJson::Number(y, Option::None)), ("width", mbt_compat::MbtJson::Number(w, Option::None)), ("height", mbt_compat::MbtJson::Number(h, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_7_18) }))
+    codec::Json::Object(({ let __mbt_pairs_7_18 : Array[(String, codec::Json)] = [("x", codec::Json::Number(x, Option::None)), ("y", codec::Json::Number(y, Option::None)), ("width", codec::Json::Number(w, Option::None)), ("height", codec::Json::Number(h, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_7_18) }))
   }
   let button = fn(name : String, x : Double, y : Double, w : Double, h : Double, usage : Double) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_15_18 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String(name)), ("x", mbt_compat::MbtJson::Number(x, Option::None)), ("y", mbt_compat::MbtJson::Number(y, Option::None)), ("width", mbt_compat::MbtJson::Number(w, Option::None)), ("height", mbt_compat::MbtJson::Number(h, Option::None)), ("dx", mbt_compat::MbtJson::Number(5.0, Option::None)), ("dy", mbt_compat::MbtJson::Number(0.0, Option::None)), ("page", mbt_compat::MbtJson::Number(12.0, Option::None)), ("usage", mbt_compat::MbtJson::Number(usage, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_15_18) }))
+    codec::Json::Object(({ let __mbt_pairs_15_18 : Array[(String, codec::Json)] = [("name", codec::Json::String(name)), ("x", codec::Json::Number(x, Option::None)), ("y", codec::Json::Number(y, Option::None)), ("width", codec::Json::Number(w, Option::None)), ("height", codec::Json::Number(h, Option::None)), ("dx", codec::Json::Number(5.0, Option::None)), ("dy", codec::Json::Number(0.0, Option::None)), ("page", codec::Json::Number(12.0, Option::None)), ("usage", codec::Json::Number(usage, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_15_18) }))
   }
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_27_16 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("k")), ("width", mbt_compat::MbtJson::Number(720.0, Option::None)), ("height", mbt_compat::MbtJson::Number(1280.0, Option::None)), ("frame", mbt_compat::MbtJson::Object(({ let __mbt_pairs_31_27 : Array[(String, mbt_compat::MbtJson)] = [("width", mbt_compat::MbtJson::Number(400.0, Option::None)), ("height", mbt_compat::MbtJson::Number(680.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_31_27) }))), ("screen", rect(20.0, 20.0, 360.0, 640.0)), ("corners", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(0.1, Option::None), mbt_compat::MbtJson::Number(0.1, Option::None), mbt_compat::MbtJson::Number(0.1, Option::None), mbt_compat::MbtJson::Number(0.1, Option::None)])), ("buttons", mbt_compat::MbtJson::Array([button("volume-up", 0.0, 100.0, 16.0, 60.0, 233.0), button("power", 384.0, 120.0, 16.0, 100.0, 48.0)]))]; collections::ordered_map_from_array(__mbt_pairs_27_16) }))
+  codec::Json::Object(({ let __mbt_pairs_27_16 : Array[(String, codec::Json)] = [("key", codec::Json::String("k")), ("width", codec::Json::Number(720.0, Option::None)), ("height", codec::Json::Number(1280.0, Option::None)), ("frame", codec::Json::Object(({ let __mbt_pairs_31_27 : Array[(String, codec::Json)] = [("width", codec::Json::Number(400.0, Option::None)), ("height", codec::Json::Number(680.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_31_27) }))), ("screen", rect(20.0, 20.0, 360.0, 640.0)), ("corners", codec::Json::Array([codec::Json::Number(0.1, Option::None), codec::Json::Number(0.1, Option::None), codec::Json::Number(0.1, Option::None), codec::Json::Number(0.1, Option::None)])), ("buttons", codec::Json::Array([button("volume-up", 0.0, 100.0, 16.0, 60.0, 233.0), button("power", 384.0, 120.0, 16.0, 100.0, 48.0)]))]; collections::ordered_map_from_array(__mbt_pairs_27_16) }))
 }
 
 ///|
 /// A screen's page on a device whose case is told (`turn` as the station says it stands), its pictures as they answer.
 fn case_rig(turn : Int) -> ScreenRig {
   let r = screen_rig(w=1280.0, h=900.0)
-  let pictures = mbt_compat::MbtJson::Object(({ let __mbt_pairs_45_31 : Array[(String, mbt_compat::MbtJson)] = [("body", mbt_compat::MbtJson::String(body_png)), ("buttons", mbt_compat::MbtJson::Object(({ let __mbt_pairs_47_29 : Array[(String, mbt_compat::MbtJson)] = [("volume-up", mbt_compat::MbtJson::Object(({ let __mbt_pairs_48_33 : Array[(String, mbt_compat::MbtJson)] = [("up", mbt_compat::MbtJson::String(tiny_png)), ("down", mbt_compat::MbtJson::String(tiny_png))]; collections::ordered_map_from_array(__mbt_pairs_48_33) }))), ("power", mbt_compat::MbtJson::Object(({ let __mbt_pairs_49_29 : Array[(String, mbt_compat::MbtJson)] = [("up", mbt_compat::MbtJson::String(tiny_png))]; collections::ordered_map_from_array(__mbt_pairs_49_29) })))]; collections::ordered_map_from_array(__mbt_pairs_47_29) })))]; collections::ordered_map_from_array(__mbt_pairs_45_31) }))
+  let pictures = codec::Json::Object(({ let __mbt_pairs_45_31 : Array[(String, codec::Json)] = [("body", codec::Json::String(body_png)), ("buttons", codec::Json::Object(({ let __mbt_pairs_47_29 : Array[(String, codec::Json)] = [("volume-up", codec::Json::Object(({ let __mbt_pairs_48_33 : Array[(String, codec::Json)] = [("up", codec::Json::String(tiny_png)), ("down", codec::Json::String(tiny_png))]; collections::ordered_map_from_array(__mbt_pairs_48_33) }))), ("power", codec::Json::Object(({ let __mbt_pairs_49_29 : Array[(String, codec::Json)] = [("up", codec::Json::String(tiny_png))]; collections::ordered_map_from_array(__mbt_pairs_49_29) })))]; collections::ordered_map_from_array(__mbt_pairs_47_29) })))]; collections::ordered_map_from_array(__mbt_pairs_45_31) }))
   r.answer.v = fn(name, _) { if name == "screen.chrome" { Some(Ok(pictures)) } else { Option::None } }
   case_came.clear()
   case_asked.clear()
-  r.state("live", more=({ let __mbt_pairs_55_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator")), ("debug", mbt_compat::MbtJson::True), ("chrome", mbt_compat::MbtJson::Array([case_panel()])), ("turn", mbt_compat::MbtJson::Number(turn.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_55_24) }))
+  r.state("live", more=({ let __mbt_pairs_55_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("chrome", codec::Json::Array([case_panel()])), ("turn", codec::Json::Number(turn.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_55_24) }))
   r.config()
   r.frame(1.0)
   r.t.draw()
@@ -95,8 +94,8 @@ test "a device's case: round the picture once its pictures have come, its button
   let sent = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "button" })
   { let __mbt_aa_38 = sent.length(); let __mbt_aa_39 = 2; if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at screen_case_wbtest.mbt:128") } }
   { let __mbt_aa_40 = settings::number(Some(sent[0]), "usage"); let __mbt_aa_41 = 233.0; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at screen_case_wbtest.mbt:129") } }
-  { let __mbt_aa_42 = settings::field(Some(sent[0]), "down"); let __mbt_aa_43 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_42 == __mbt_aa_43) { panic("assert_eq failed at screen_case_wbtest.mbt:130") } }
-  { let __mbt_aa_44 = settings::field(Some(sent[1]), "down"); let __mbt_aa_45 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at screen_case_wbtest.mbt:131") } }
+  { let __mbt_aa_42 = settings::field(Some(sent[0]), "down"); let __mbt_aa_43 = Some(codec::Json::True); if !(__mbt_aa_42 == __mbt_aa_43) { panic("assert_eq failed at screen_case_wbtest.mbt:130") } }
+  { let __mbt_aa_44 = settings::field(Some(sent[1]), "down"); let __mbt_aa_45 = Some(codec::Json::False); if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at screen_case_wbtest.mbt:131") } }
   { let __mbt_aa_46 = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "pointer" }).length(); let __mbt_aa_47 = 0; if !(__mbt_aa_46 == __mbt_aa_47) { panic("assert_eq failed at screen_case_wbtest.mbt:132") } }
   // regression: the case body must decode at full retina size, never clamped to 256px by max_px=0
   let body_tag = "bytes:\{collections::opt_unwrap(codec::from_base64_exact(body_png)).length()}"
@@ -126,10 +125,10 @@ test "turned as the station says, or as the picture stands while that has not co
 test "a picture of another size told: the one showing keeps its shape until that one shows" {
   let r = case_rig(1)
   { let __mbt_aa_58 = r.sess().frame_size(); if !(__mbt_aa_58 == Some((1280, 720))) { panic("assert_eq failed at screen_case_wbtest.mbt:160") } }
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.t.draw()
   { let __mbt_aa_59 = r.sess().frame_size(); if !(__mbt_aa_59 == Some((1280, 720))) { panic("assert_eq failed at screen_case_wbtest.mbt:163") } }
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
   r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 2.0, 720, 1280)
   r.t.draw()
   { let __mbt_aa_60 = r.sess().frame_size(); if !(__mbt_aa_60 == Some((720, 1280))) { panic("assert_eq failed at screen_case_wbtest.mbt:167") } }

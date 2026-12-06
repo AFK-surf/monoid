@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "glass"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -50,20 +50,20 @@ fn said_msg(mine? : Bool, long? : Bool, followed? : Bool, from? : String, waitin
 
   let parts = said_parts(long)
   let runs = collections::arr_map(parts, fn(p) {
-    let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(p.0))])
+    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("text", codec::Json::String(p.0))])
     if p.1 != "" {
-      o.set("link", mbt_compat::MbtJson::String(p.1))
+      o.set("link", codec::Json::String(p.1))
     }
     if p.2 {
-      o.set("ref", mbt_compat::MbtJson::True)
+      o.set("ref", codec::Json::True)
     }
-    mbt_compat::MbtJson::Object(o)
+    codec::Json::Object(o)
   })
-  sfbase::message_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("ts5")), ("authorKind", mbt_compat::MbtJson::String("person")), ("author", mbt_compat::MbtJson::String("ana@example.com")), ("mine", (if mine { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("text", mbt_compat::MbtJson::String(collections::arr_map(parts, fn(p) { p.0 }).join(""))), ("words", mbt_compat::MbtJson::Array(runs)), ("chats", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("href", mbt_compat::MbtJson::String(said_chat)), ("title", mbt_compat::MbtJson::String("发布"))]))])), ("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Ana")), ("from", mbt_compat::MbtJson::String(from))]))), ("followed", (if followed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("waiting", (if waiting { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("blocked", if blocked == "" {
-    mbt_compat::MbtJson::Null
+  sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("ts5")), ("authorKind", codec::Json::String("person")), ("author", codec::Json::String("ana@example.com")), ("mine", (if mine { codec::Json::True } else { codec::Json::False })), ("text", codec::Json::String(collections::arr_map(parts, fn(p) { p.0 }).join(""))), ("words", codec::Json::Array(runs)), ("chats", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(said_chat)), ("title", codec::Json::String("发布"))]))])), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Ana")), ("from", codec::Json::String(from))]))), ("followed", (if followed { codec::Json::True } else { codec::Json::False })), ("waiting", (if waiting { codec::Json::True } else { codec::Json::False })), ("blocked", if blocked == "" {
+    codec::Json::Null
   } else {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("state", mbt_compat::MbtJson::String(blocked)), ("title", mbt_compat::MbtJson::String("Willow 上没有 codex")), ("action", mbt_compat::MbtJson::String("安装")), ("percent", if blocked == "installing" { mbt_compat::MbtJson::Number(40.0, Option::None) } else { mbt_compat::MbtJson::Null })]))
-  }), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("time", sffixture::ago("2 分钟前", "2026-11-11 21:06"))])))
+    codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String(blocked)), ("title", codec::Json::String("Willow 上没有 codex")), ("action", codec::Json::String("安装")), ("percent", if blocked == "installing" { codec::Json::Number(40.0, Option::None) } else { codec::Json::Null })]))
+  }), ("createdAt", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("time", sffixture::ago("2 分钟前", "2026-11-11 21:06"))])))
 }
 
 ///|
@@ -78,7 +78,7 @@ fn said_piece(t : ui::Tester, s : String) -> (Double, Double) {
 ///|
 /// The fixture's chat's view.
 fn said_view() -> sfbase::ChatView {
-  sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("发布")), ("messages", mbt_compat::MbtJson::Array([])), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1"))])))]))]))])))
+  sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1"))])))]))]))])))
 }
 
 ///|
@@ -511,7 +511,7 @@ test "a name pressed shorter than a press's room stands compactly with its time 
 /// One of the fixture's messages (said_msg's: the viewer's where `mine`) with files `names` (none a picture: their cards).
 fn said_with_files(mine : Bool, names : Array[String]) -> sfbase::Message {
   { let __mbt_su_b_87 : sfbase::Message = said_msg(mine=mine); sfbase::Message::{ seq: __mbt_su_b_87.seq, thread: __mbt_su_b_87.thread, ts: __mbt_su_b_87.ts, author_kind: __mbt_su_b_87.author_kind, author: __mbt_su_b_87.author, text: __mbt_su_b_87.text, md: __mbt_su_b_87.md, words: __mbt_su_b_87.words, attachments: collections::arr_map(names, fn(n) {
-    sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(n)), ("path", mbt_compat::MbtJson::String("/w/uploads/" + n)), ("size", mbt_compat::MbtJson::Number(12345.0, Option::None))])))
+    sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(n)), ("path", codec::Json::String("/w/uploads/" + n)), ("size", codec::Json::Number(12345.0, Option::None))])))
   }), quotes: __mbt_su_b_87.quotes, created_at: __mbt_su_b_87.created_at, mine: __mbt_su_b_87.mine, system: __mbt_su_b_87.system, profile: __mbt_su_b_87.profile, install: __mbt_su_b_87.install, blocked: __mbt_su_b_87.blocked, by: __mbt_su_b_87.by, waiting: __mbt_su_b_87.waiting, followed: __mbt_su_b_87.followed, joined: __mbt_su_b_87.joined, time: __mbt_su_b_87.time, options: __mbt_su_b_87.options, card: __mbt_su_b_87.card, decision: __mbt_su_b_87.decision, asked: __mbt_su_b_87.asked, ending: __mbt_su_b_87.ending, elsewhere: __mbt_su_b_87.elsewhere, placed: __mbt_su_b_87.placed, said: __mbt_su_b_87.said, outgoing: __mbt_su_b_87.outgoing, reportable: __mbt_su_b_87.reportable, notice_failed: __mbt_su_b_87.notice_failed, notice_words: __mbt_su_b_87.notice_words, notice_link: __mbt_su_b_87.notice_link, notice_profile_action: __mbt_su_b_87.notice_profile_action, notice_software: __mbt_su_b_87.notice_software, notice_md: __mbt_su_b_87.notice_md, notice_retry_session: __mbt_su_b_87.notice_retry_session, notice_again_session: __mbt_su_b_87.notice_again_session, notice_continue_session: __mbt_su_b_87.notice_continue_session, notice_reassign_session: __mbt_su_b_87.notice_reassign_session, notice_detail: __mbt_su_b_87.notice_detail, notice_count: __mbt_su_b_87.notice_count, notice_last_seq: __mbt_su_b_87.notice_last_seq, notice_short: __mbt_su_b_87.notice_short, notice_lines: __mbt_su_b_87.notice_lines, notice_sides: __mbt_su_b_87.notice_sides, chats: __mbt_su_b_87.chats, proposal: __mbt_su_b_87.proposal } }
 }
 

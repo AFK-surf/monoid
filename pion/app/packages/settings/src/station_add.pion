@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -24,7 +24,7 @@ struct Adding {
   own_step : signals::Signal[Bool]
   here_error : signals::Signal[String]
   known : signals::Signal[Array[String]]
-  took : sf::LiveArray[mbt_compat::MbtJson]
+  took : sf::LiveArray[codec::Json]
   order : sf::LiveMap[String, Int]
   picked : signals::Signal[String]
   serial : signals::Signal[Int]
@@ -55,7 +55,7 @@ fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool) -> Unit {
 /// The ids of the workspace's stations as the core has them now (None while not read).
 fn station_ids(core : Core, here : Here) -> Option[Array[String]] {
   match stations_of(core, here).value {
-    Some(mbt_compat::MbtJson::Array(a)) => Some(collections::arr_map(a, fn(s) { text(Some(s), "id") }))
+    Some(codec::Json::Array(a)) => Some(collections::arr_map(a, fn(s) { text(Some(s), "id") }))
     _ => Option::None
   }
 }
@@ -117,14 +117,14 @@ fn open_add_station(core : Core, here : Here, known : Array[String], existing? :
 /// What the adding offers now: the joinable stations to show (joinable_rows), whether another workspace's are offered,
 /// whether that side is the one chosen, and whether a command is made.
 struct AddingNow {
-  rows : () -> Array[mbt_compat::MbtJson]
+  rows : () -> Array[codec::Json]
   offered : () -> Bool
   joining : () -> Bool
 }
 
 ///|
 fn adding_now(core : Core, here : Here) -> AddingNow {
-  let joinable = fn() { (core.topic)("joinable", ({ let __mbt_pairs_149_50 : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_149_50) })).get().value }
+  let joinable = fn() { (core.topic)("joinable", ({ let __mbt_pairs_149_50 : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_149_50) })).get().value }
   let rows = fn() { joinable_rows(joinable()) }
   let offered = fn() { flag(joinable(), "offered") && rows().length() > 0 }
   AddingNow::{ rows: rows, offered: offered, joining: fn() { offered() && adding.existing.get() && adding.made.get() is Option::None } }
@@ -132,7 +132,7 @@ fn adding_now(core : Core, here : Here) -> AddingNow {
 
 ///|
 /// Whether a joinable station item supports joining in full mode (not a rig and `canFull` not false).
-fn joinable_can_full(s : mbt_compat::MbtJson) -> Bool {
+fn joinable_can_full(s : codec::Json) -> Bool {
   !flag(Some(s), "rig") && (field(Some(s), "canFull") is Option::None || flag(Some(s), "canFull"))
 }
 
@@ -143,7 +143,7 @@ fn joinable_can_full(s : mbt_compat::MbtJson) -> Bool {
 fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, here_addable : Bool, close : () -> Unit) -> Unit {
   let now = adding_now(core, here)
   // (the order the joinable ones came in, kept as the core lists another: those joined from here stay where they were)
-  v.reacts(fn() { collections::arr_map(items((core.topic)("joinable", ({ let __mbt_pairs_176_43 : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_176_43) })).get().value, "items"), fn(s) { text(Some(s), "station") }) }, fn(ids) {
+  v.reacts(fn() { collections::arr_map(items((core.topic)("joinable", ({ let __mbt_pairs_176_43 : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_176_43) })).get().value, "items"), fn(s) { text(Some(s), "station") }) }, fn(ids) {
     for id in ids {
       if !adding.order.contains(id) {
         adding.order.put(id, adding.order.length())
@@ -309,7 +309,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
 ///|
 /// The joinable stations to show (the core's `joinable`, with those joined from here kept where they were, in the order
 /// they came in: adding.order).
-fn joinable_rows(joinable : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn joinable_rows(joinable : Option[codec::Json]) -> Array[codec::Json] {
   let items_now = items(joinable, "items")
   let rows = collections::arr_filter(items_now, fn(s) { !took_it(s) })
   { let __mbt_cit_313 = (adding.took).iter(); while true { match (__mbt_cit_313.next)() { Some(t) => {
@@ -323,7 +323,7 @@ fn joinable_rows(joinable : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::Mb
 
 ///|
 /// Whether a station of another workspace was joined from here.
-fn took_it(s : mbt_compat::MbtJson) -> Bool {
+fn took_it(s : codec::Json) -> Bool {
   let station = text(Some(s), "station")
   for i in 0..<adding.took.length() {
     if text(Some(adding.took.at(i)), "station") == station {
@@ -338,7 +338,7 @@ fn took_it(s : mbt_compat::MbtJson) -> Bool {
 /// node `v`: what that shares of the machine said under the list, why it was refused in red; joined, it stays in its
 /// place, said so, and the next one open is picked. In the sheet's column, its rows reaching out across its sides
 /// (@sf.sheet_column_node).
-fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, rows : () -> Array[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, rows : () -> Array[codec::Json], close : () -> Unit) -> Unit {
   let chosen_can_full = fn() {
     match join_chosen(core, here, rows()).0 {
       Some(s) => joinable_can_full(s)
@@ -446,13 +446,13 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
 
 ///|
 /// A station's mark in node `m` (station_mark's), `size` across, in the words' ink, as `s` says it now.
-fn station_mark_node_of(m : view::View, s : () -> Option[mbt_compat::MbtJson], size : Double) -> Unit {
+fn station_mark_node_of(m : view::View, s : () -> Option[codec::Json], size : Double) -> Unit {
   sf::station_mark_node(m, fn() { text(s(), "emoji") }, fn() { text(s(), "icon") }, size, fn() { sf::theme().p.text }, fn() { 1 }, loc="src/sfapp/settings/station_add.mbt:549:3-549:131@stillfail")
 }
 
 ///|
 /// The one picked joined (`station.join`): kept where it was, as the station calls it; why not, said under the list.
-fn join_station(core : Core, here : Here, manager : Bool, chosen : Option[mbt_compat::MbtJson]) -> Unit {
+fn join_station(core : Core, here : Here, manager : Bool, chosen : Option[codec::Json]) -> Unit {
   guard chosen is Some(s) else { return }
   adding.error.set("")
   adding.own_step.set(false)
@@ -468,10 +468,10 @@ fn join_station(core : Core, here : Here, manager : Bool, chosen : Option[mbt_co
           n => n
         }
         let kept = match s {
-          mbt_compat::MbtJson::Object(m) => {
+          codec::Json::Object(m) => {
             let m2 = m.copy()
             m2.set("name", str(name))
-            mbt_compat::MbtJson::Object(m2)
+            codec::Json::Object(m2)
           }
           other => other
         }
@@ -488,7 +488,7 @@ fn join_station(core : Core, here : Here, manager : Bool, chosen : Option[mbt_co
 ///|
 /// Which joinable station is picked (the one picked, else the first open: one whose home's security mode keeps it
 /// out is shown, not picked) and whether it is being joined.
-fn join_chosen(core : Core, here : Here, rows : Array[mbt_compat::MbtJson]) -> (Option[mbt_compat::MbtJson], Bool) {
+fn join_chosen(core : Core, here : Here, rows : Array[codec::Json]) -> (Option[codec::Json], Bool) {
   let open = collections::arr_filter(rows, fn(s) { !flag(Some(s), "needsLock") && !took_it(s) })
   let mut chosen = collections::arr_get(open, 0)
   for i in 0..<open.length() {
@@ -732,13 +732,13 @@ fn station_name_key() -> String {
 
 ///|
 /// The station joined since 添加 station opened (one not among those there when it opened), once its command is made.
-fn station_joined(core : Core, here : Here) -> Option[mbt_compat::MbtJson] {
+fn station_joined(core : Core, here : Here) -> Option[codec::Json] {
   match adding.made.get() {
     // (one that only runs tasks joins the workspace's rigs, not its stations)
     // (one that only runs tasks joins the workspace's rigs, not its stations)
     Some(_) if adding.tasks.get() => {
       let known = adding.known.get()
-      let mut found : Option[mbt_compat::MbtJson] = Option::None
+      let mut found : Option[codec::Json] = Option::None
       for r in rigs_listed(core, here) {
         if !known.contains(text(Some(r), "id")) {
           found = Some(r)
@@ -749,7 +749,7 @@ fn station_joined(core : Core, here : Here) -> Option[mbt_compat::MbtJson] {
     }
     Some(_) =>
     match stations_of(core, here).value {
-      Some(mbt_compat::MbtJson::Array(a)) => {
+      Some(codec::Json::Array(a)) => {
         let mut fresh = None
         for i in 0..<a.length() {
           if !adding.known.get().contains(text(Some(a[i]), "id")) {
