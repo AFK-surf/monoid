@@ -84,13 +84,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_w3_chat_export_test.pion",
         "test": "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chats"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
+        "test": "parity(replica-export-bounded): wiring CopiesHandle::tell adds zero extra SQLite write statements on store"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "main-thread write statement count comparing store writes with vs without Copies subscription wired (replica-export-bounded.test.ts:67)"
+      "station/test/replica-export-bounded.test.ts:67-95: pre-write subscription via real Copies write-notification path (copies_told.pion:26) verifying zero extra SQLite write statements on store"
     ],
-    "notes": "EXPLAIN QUERY PLAN index/rowid/key verification on every export read statement and <=12 rows read on incremental 1-message pass over 200 chats x 20 messages (+ reopen <= small*2+10) are covered; main-thread store write statement count comparison with vs without Copies subscription remains partial."
+    "notes": "EXPLAIN QUERY PLAN index/rowid/key verification, <=12 rows read on incremental 1-message pass over 200 chats x 20 messages (+ reopen <= small*2+10), and CopiesHandle::tell non-SQLite write-count check are verified; live pre-write Copies notification subscription measurement remains partial."
   },
   {
     "ts_file": "station/test/replica-export.test.ts",
@@ -123,14 +127,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_w3_chat_export_test.pion",
         "test": "w3 replica-export: export, delete fold, incremental batch, head failure recovery, and take_back resume/refusal"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
+        "test": "parity(replica-export): full-table row-by-row deepEqual incl. archived chat and unfolded vs folded restore equivalence"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full-table row-by-row deepEqual including archived chat (replica-export.test.ts:54)",
-      "unfolded batches-vs-whole-fold restore table-by-table equivalence (replica-export.test.ts:238)"
+      "station/test/replica-export.test.ts:65,238-280: full all-column deepEqual across every replicated table, duplicate last-batch replay idempotency, and full unfolded vs folded restore equivalence"
     ],
-    "notes": "Export across workspaces + attachment, delete fold into 1 batch, incremental batch + no-op pass, head-write failure recovery, blocked-uploads take_back pending -> resume, and non-empty station notEmpty refusal are covered; full-table row-by-row deepEqual with archived chat and unfolded batches-vs-fold equivalence remain partial."
+    "notes": "Export/restore round-trip incl. archived chat & attachment, other-workspace exclusion, delete fold, incremental batch, head-write failure recovery, blocked-uploads take_back resume, notEmpty refusal, and selected-column unfolded vs folded restore are verified; full all-column deepEqual and duplicate last-batch replay remain partial."
   },
   {
     "ts_file": "station/test/replica-handoff.test.ts",
@@ -159,13 +166,19 @@
       {
         "file": "pion/station-host/host_sessions/src/builders_reader_w3_parity_test.pion",
         "test": "w3 replica-handoff: handoff_prompt & messages_of edit folding, cut short, attachments, and active/left sessions"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/replica_handoff_keepers_parity_test.pion",
+        "test": "parity(replica-handoff): multi-station keeper ordering selects newest copy over stale higher-ranked keeper"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "multi-station handoff selecting newest keeper copy over lower-ranked stale keeper across multiple keepers"
+    "bugs_fixed": [
+      "Extracted and verified production host_sessions/src/member_handoff.pion::order_handoff_keepers multi-station keeper ordering by (made, to) descending with here-first tie-break"
     ],
-    "notes": "Phase 3 parity tests cover newest_kept selecting newest whole generation over stale/incomplete copies, flagging newer unknown format v:2, and ChatReads LRU 4-entry eviction, cache hit, and busy queue cap; multi-station multi-keeper selection remains."
+    "missing_assertions": [
+      "station/test/replica-handoff.test.ts:293-314: live POST /copies/handoff RPC execution verifying stale higher-ranked keeper receives zero read requests and newly opened chat contains newest messages"
+    ],
+    "notes": "newest_kept selection, newer unknown format v:2 flag, ChatReads LRU 4-entry eviction/cache hit/busy cap, handoff_prompt & messages_of edit folding, and order_handoff_keepers multi-station ordering are verified; end-to-end POST /copies/handoff RPC execution remains partial."
   },
   {
     "ts_file": "station/test/replica-heap-bounded.test.ts",
@@ -201,15 +214,19 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_w3_lowdisk_manifest_test.pion",
         "test": "w3 replica-low-disk: startup probe_disk and live serve_replica refusal preserving copies"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
+        "test": "parity(replica-low-disk): direct DISK_LOW_REFUSAL marks peer non-accepting and fails over immediately without prior hello"
       }
     ],
     "bugs_fixed": [
       "Fixed Copies::run in host_upkeep/src/copies.pion to call Copies::probe_disk on startup before places_changed/hello so low-disk pause and disk_at timer are armed immediately before any periodic tick"
     ],
     "missing_assertions": [
-      "live sender Copies::level receiving direct DISK_LOW_REFUSAL and immediately failing over without prior replica.hello (replica-low-disk.test.ts:226)"
+      "station/test/replica-low-disk.test.ts:226-260: real Copies sender failover loop (copies_keep.pion:180) automatically switching to next rendezvous keeper on DISK_LOW_REFUSAL without prior replica.hello"
     ],
-    "notes": "Hysteresis, fail-closed disk_low_now, startup probe_disk before places_changed/hello, and live serve_replica refusal with DISK_LOW_REFUSAL and acceptCopies=false while keeping existing copies intact are covered; live sender Copies::level direct refusal failover remains partial."
+    "notes": "Hysteresis, fail-closed disk_low_now, startup probe_disk, live serve_replica DISK_LOW_REFUSAL refusal preserving copies, and rendezvous failover selection are verified; live Copies sender failover loop on direct DISK_LOW_REFUSAL remains partial."
   },
   {
     "ts_file": "station/test/replica-manifest.test.ts",
@@ -488,12 +505,16 @@
       {
         "file": "pion/station-host/host_upkeep/src/copies_s3_test.pion",
         "test": "S3 publishes a head with unavailable attachments but requires transcript chunks"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
+        "test": "parity(replica-transcript): exponential backoff under concurrent told() arrival and stop cancellation"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "Copies.close() force-kill grace window and exponential backoff under concurrent told() arrival"
+      "station/test/replica-transcript.test.ts:834,859,1078: production Copies transcript sweep retry backoff scheduler and in-flight pass cancellation on stop"
     ],
-    "notes": "Transcript chunk dedup, tr_del throttling, chunk_fate GC safety, carriedTo path remapping, and S3 transcript chunk gating covered; Copies shutdown/backoff actor concurrency remains partial."
+    "notes": "Transcript chunk dedup, tr_del throttling, chunk_fate GC safety, carriedTo path remapping, and S3 transcript chunk gating are verified; production Copies transcript retry backoff scheduler and in-flight pass cancellation on stop remain partial."
   }
 ]

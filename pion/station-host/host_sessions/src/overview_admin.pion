@@ -333,6 +333,13 @@ fn publish_overview(
   let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
   match member_events {
     Some(me) => {
+      match station_sys::read_file_strict(data + "/config.json") {
+        Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+          Ok(cfg) => { let _ = me.config_changed(cfg) }
+          Err(_) => ()
+        }
+        Err(_) => ()
+      }
       me.tell_overview(payload)
       me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
         match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation) {

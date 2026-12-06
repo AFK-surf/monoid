@@ -1,0 +1,218 @@
+// Parity tests for station/test/store-compat.test.ts: schema shape, writer/reader parity,
+// materialized state tables (thread_state, thread_people, card_outcomes, session_turns, session_work, session_first),
+// write cycle (insertMessage dedup, deliver dedup, has_pending, mark_delivered, turn lifecycle),
+// manual hide/unhide entry preservation, and PRAGMA integrity_check.
+import "base_codec"
+import "readops_core"
+import "sql_db"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+fn sc_shape(db : sql_db::Db) -> String {
+  let sb = StringBuilder()
+  let rows = match db.all("SELECT type, name, COALESCE(sql, '') AS sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name", []) {
+    Ok(r) => r
+    Err(e) => panic("sc_shape sqlite_master: " + e.message)
+  }
+  for r in rows {
+    let typ = text_column(r, "type")
+    let name = text_column(r, "name")
+    let sql = text_column(r, "sql")
+    sb.write_string(typ + " " + name + ": " + sql + "\n")
+  }
+  let uv = match db.first("PRAGMA user_version", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "user_version") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+  sb.write_string("user_version " + uv.to_string() + "\n")
+  sb.to_string()
+}
+
+fn sc_rows_json(db : sql_db::Db, sql : String) -> String {
+  let rows = match db.all(sql, []) {
+    Ok(r) => r
+    Err(e) => panic("sc_rows_json failed (" + sql + "): " + e.message)
+  }
+  let arr : Array[base_codec::Json] = []
+  for r in rows {
+    let keys = r.keys()
+    let fields : Array[(String, base_codec::Json)] = []
+    for k in keys { fields.push((k, r[k])) }
+    arr.push(base_codec::json_obj(fields))
+  }
+  base_codec::json_stringify(base_codec::json_arr(arr))
+}
+
+fn sc_new_msg(thread : Int64, ts : String, author_kind : String, author : String, text : String, at : Int64) -> station_store::NewMessage {
+  station_store::NewMessage::{
+    thread,
+    ts: Some(ts),
+    author_kind,
+    author,
+    agent_identity: None,
+    text: Some(text),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    at,
+    client: None,
+    options: None,
+    card: None,
+    proposal: None,
+  }
+}
+
+test "parity(store-compat): schema shape, materialized state tables, write cycle, hide/unhide, and integrity_check" {
+  let dir = station_sys::tmpdir() + "/sf-store-compat-" + station_common::ascii_lower(station_sys::random_hex(6).unwrap_or("000000"))
+  let _ = station_sys::mkdir_p(dir)
+  let db_path = dir + "/stillfail.db"
+  let now = 1700000000000L
+
+  let store = match station_store::Store::open(db_path, now_ms=now) {
+    Ok(s) => s
+    Err(e) => panic("Store::open failed: " + e.message)
+  }
+  let db = store.db
+  let opened_shape = sc_shape(db)
+  debug_assert(opened_shape.contains("user_version " + store.schema_version.to_string()), "schema user_version matches opened schema_version")
+
+  // Seed session + thread + initial person message.
+  let session_key = "c-compat-1"
+  debug_assert(
+    store.insert_session(station_store::NewSession::{
+      key: session_key,
+      connect: "stillfail",
+      sess_scope: "chat",
+      title: Some("Compat Session"),
+      created_by: Some("local"),
+      created_by_sub: None,
+      runtime: "claude",
+      profile: "default",
+      model: None,
+      effort: None,
+      workspace: dir,
+      cwd: Some(dir),
+      token: "tok-compat",
+      created_at: now,
+      last_active_at: now,
+      ws: Some("ws-1"),
+      told_notes: 0L,
+    }).is_ok(),
+    "insert session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(surface, channel, thread_ts, title, home, created_at) VALUES('ember', 'CHAT', '1700000000.000100', 'Compat Chat', ?1, ?2)",
+      [base_codec::json_str(session_key), sql_db::int64_to_json(now)],
+    ).is_ok(),
+    "insert thread",
+  )
+  let thread_id = match db.first("SELECT id FROM threads WHERE channel='CHAT' AND thread_ts='1700000000.000100'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => panic("bad id") }
+    _ => panic("missing thread")
+  }
+  debug_assert(store.join_thread(thread_id, session_key, "", now).is_ok(), "join_thread")
+
+  let (n1, fresh1) = match store.insert_message(sc_new_msg(thread_id, "1700000000.000100", "person", "local", "hello compat", now)) {
+    Ok(v) => v
+    Err(e) => panic("insert n1: " + e.message)
+  }
+  debug_assert(n1 == 1L && fresh1, "first message inserted at n=1")
+
+  // Verify materialized state tables match their SQL definitions over entries/turns/deliveries.
+  debug_assert(
+    sc_rows_json(db, "SELECT thread, last_n, said_n, person_n, letters FROM thread_state ORDER BY thread") ==
+    sc_rows_json(db, "SELECT thread, MAX(n) AS last_n, MAX(CASE WHEN kind = 'message' AND letter IS NULL THEN n END) AS said_n, MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END) AS person_n, COUNT(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 END) AS letters FROM entries GROUP BY thread ORDER BY thread"),
+    "thread_state matches entries",
+  )
+  debug_assert(
+    sc_rows_json(db, "SELECT thread, author, first_n FROM thread_people ORDER BY thread, author") ==
+    sc_rows_json(db, "SELECT thread, author, MIN(n) AS first_n FROM entries WHERE kind = 'message' AND author_kind = 'person' GROUP BY thread, author ORDER BY thread, author"),
+    "thread_people matches entries",
+  )
+
+  // Write cycle: insert_message + dedup, delivery + has_pending + mark_delivered, turn start/end.
+  let (n2, fresh2) = match store.insert_message(sc_new_msg(thread_id, "compat.1", "person", "local", "compat test", now + 10L)) {
+    Ok(v) => v
+    Err(e) => panic("insert compat.1: " + e.message)
+  }
+  debug_assert(n2 == 2L && fresh2, "compat.1 inserted at n=2")
+  let (n2_dup, fresh2_dup) = match store.insert_message(sc_new_msg(thread_id, "compat.1", "person", "local", "again", now + 20L)) {
+    Ok(v) => v
+    Err(e) => panic("insert dup: " + e.message)
+  }
+  debug_assert(n2_dup == n2 && !fresh2_dup, "duplicate ts returns existing n with fresh=false")
+
+  debug_assert(
+    db.run(
+      "INSERT OR IGNORE INTO deliveries(session, thread, n) VALUES(?1, ?2, ?3)",
+      [base_codec::json_str(session_key), sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n2)],
+    ).is_ok(),
+    "deliver n2",
+  )
+  debug_assert(store.has_pending(session_key) is Ok(true), "has_pending true before mark_delivered")
+  debug_assert(store.mark_delivered(thread_id, n2, session_key, now + 30L).is_ok(), "mark_delivered")
+  debug_assert(store.has_pending(session_key) is Ok(false), "has_pending false after mark_delivered")
+
+  debug_assert(
+    db.run(
+      "INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('compat-turn', ?1, 'input', ?2, ?3, 'completed', 'all_done')",
+      [base_codec::json_str(session_key), sql_db::int64_to_json(now + 40L), sql_db::int64_to_json(now + 90L)],
+    ).is_ok(),
+    "record completed turn",
+  )
+
+  // Re-verify session_turns, session_work, and session_first triggers/materialized views.
+  debug_assert(
+    sc_rows_json(db, "SELECT session, n FROM session_turns ORDER BY session") ==
+    sc_rows_json(db, "SELECT session_key AS session, COUNT(*) AS n FROM turns GROUP BY session_key ORDER BY session_key"),
+    "session_turns matches turns",
+  )
+  debug_assert(
+    sc_rows_json(db, "SELECT session, ms FROM session_work ORDER BY session") ==
+    sc_rows_json(db, "SELECT session_key AS session, SUM(ended_at - started_at) AS ms FROM turns WHERE ended_at > (SELECT at FROM session_work_from) AND ended_at > started_at GROUP BY session_key ORDER BY session_key"),
+    "session_work matches turns",
+  )
+  debug_assert(
+    sc_rows_json(db, "SELECT session, thread, n FROM session_first ORDER BY session") ==
+    sc_rows_json(db, "SELECT d.session, d.thread, d.n FROM deliveries d WHERE d.rowid = (SELECT MIN(rowid) FROM deliveries x WHERE x.session = d.session) ORDER BY d.session"),
+    "session_first matches deliveries",
+  )
+
+  // Reader parity on the same DB via readops_core::messages_before.
+  let tid_j = sql_db::int64_to_json(thread_id)
+  let msgs = match readops_core::messages_before(db, tid_j, base_codec::json_int(1000), Some(base_codec::json_int(50))) {
+    Ok(Arr(xs)) => xs.length()
+    _ => panic("readops_core::messages_before failed")
+  }
+  debug_assert(msgs == 2, "readops_core::messages_before sees both messages")
+
+  // Hide by hand and show again: entries remain intact.
+  debug_assert(store.set_chat_hidden("local", thread_id, true).is_ok(), "hide thread")
+  let during_hide = match readops_core::messages_before(db, tid_j, base_codec::json_int(1000), Some(base_codec::json_int(50))) {
+    Ok(Arr(xs)) => xs.length()
+    _ => panic("messages_before hidden failed")
+  }
+  debug_assert(during_hide == 2, "entries preserved while hidden")
+  debug_assert(store.set_chat_hidden("local", thread_id, false).is_ok(), "unhide thread")
+  let after_unhide = match readops_core::messages_before(db, tid_j, base_codec::json_int(1000), Some(base_codec::json_int(50))) {
+    Ok(Arr(xs)) => xs.length()
+    _ => panic("messages_before unhidden failed")
+  }
+  debug_assert(after_unhide == 2, "entries preserved after unhide")
+
+  // Schema shape unchanged and PRAGMA integrity_check == ok.
+  debug_assert(sc_shape(db) == opened_shape, "schema shape unchanged after write cycle")
+  let ic = match db.first("PRAGMA integrity_check", []) {
+    Ok(Some(r)) => text_column(r, "integrity_check")
+    _ => ""
+  }
+  debug_assert(ic == "ok", "PRAGMA integrity_check is ok")
+  store.close()
+
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+  let _ = station_sys::rmdir(dir)
+}

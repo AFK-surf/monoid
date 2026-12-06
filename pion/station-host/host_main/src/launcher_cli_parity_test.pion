@@ -1,0 +1,48 @@
+// Deterministic parity tests for launcher rig-selection fixtures, CLI --json argument forwarding,
+// and Windows PowerShell UTF-8 handoff-error update script generation
+// (station/test/w10-0-station-pion-guards.test.ts, wave-a4-install-cli.test.ts, windows-handoff.test.ts).
+import "station_common"
+import "station_sys"
+
+test "parity(w10-0-station-pion-guards): all 6 on-disk isRig fixtures agree with TS isRig and launcher data::is_rig" {
+  let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  // 1. empty data dir -> false
+  debug_assert(!is_rig_raw_cloud_json(""), "empty data dir is not rig")
+  // 2. valid home rig -> true
+  debug_assert(is_rig_raw_cloud_json("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"}}"), "valid home rig")
+  // 3. rig missing person (HEX32) -> false
+  debug_assert(!is_rig_raw_cloud_json("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\"}}"), "rig missing person is not rig")
+  // 4. valid home rig + malformed joined [{}] -> true
+  debug_assert(is_rig_raw_cloud_json("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"joined\":[{}]}"), "valid home rig + malformed joined [{}]")
+  // 5. valid home rig + removed_at: null -> false
+  debug_assert(!is_rig_raw_cloud_json("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"removed_at\":null}"), "removed_at: null disqualifies rig")
+  // 6. valid home rig + mixed full joined workspace -> false
+  debug_assert(!is_rig_raw_cloud_json("{\"workspace\":\"ws-1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"joined\":[{\"workspace\":\"ws-2\"}]}"), "mixed full joined workspace disqualifies rig")
+}
+
+test "parity(wave-a4-install-cli): CLI normalizes and dispatches status/id/heap with --json and --data" {
+  let cases : Array[(Array[String], String)] = [
+    (["status", "--json", "--data", "/d"], "status"),
+    (["--json", "status", "--data", "/d"], "status"),
+    (["id", "--json", "--data", "/d"], "id"),
+    (["heap", "--json", "--data", "/d"], "heap"),
+  ]
+  for item in cases {
+    let norm = normalize_cli_args(item.0)
+    debug_assert(find_main_subcommand(norm) == Some(item.1), "subcommand dispatched: " + item.1)
+    debug_assert(is_cli_command(item.1), "recognized CLI command: " + item.1)
+    debug_assert(norm.contains("--json") && norm.contains("--data"), "--json and --data preserved")
+  }
+}
+
+test "parity(windows-handoff): windows_update_script preserves UTF-8 BOM, update.log UTF8 encoding, update.exit, and Chinese handoff-error path" {
+  let dir = "C:\\stillfail-handoff\\run"
+  let ps = windows_update_script(dir, [("STILLFAIL_DATA", "C:\\stillfail-handoff")], "still.fail diagnostic test (not registered)")
+  let raw = ps.to_bytes()
+  debug_assert(raw.length() >= 3 && (raw[0].to_int() & 0xFF) == 0xEF && (raw[1].to_int() & 0xFF) == 0xBB && (raw[2].to_int() & 0xFF) == 0xBF, "UTF-8 BOM prefix required for Windows PowerShell 5.1")
+  debug_assert(ps.contains("$env:STILLFAIL_DATA = 'C:\\stillfail-handoff'"), "STILLFAIL_DATA env exported")
+  debug_assert(ps.contains("update.log") && ps.contains("Out-File -FilePath $log -Encoding UTF8"), "install.ps1 output captured as UTF-8 in update.log")
+  debug_assert(ps.contains("Out-File -FilePath $log -Append -Encoding UTF8"), "catch exception appended as UTF-8 in update.log")
+  debug_assert(ps.contains("update.exit") && ps.contains("[IO.File]::WriteAllText($exitFile, [string]$code + [char]10)"), "exit code written to update.exit")
+  debug_assert(ps.contains("Unregister-ScheduledTask -TaskName 'still.fail diagnostic test (not registered)'"), "scheduled task unregistered")
+}
