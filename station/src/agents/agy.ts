@@ -7,10 +7,10 @@
 // - it runs without approvals (`--dangerously-skip-permissions`), with no telemetry and no updating itself;
 // - a message for the running turn steers it (`promptTakeover`); its model is session/set_model;
 // - the station keeps the transcript (acp.ts KeptTranscript), with each turn's usage: the prompt's answer says it.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { watch, type FSWatcher, type Stats } from "node:fs";
 import { access, copyFile, cp, link as hardLink, lstat, mkdir, mkdtemp, open as openFile, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -47,6 +47,7 @@ import {
 } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
 import { applyGitIdentityEnv } from "../ops/git-identity.ts";
+import { withShellCommand } from "../ops/shell-path.ts";
 
 type Json = any;
 
@@ -990,6 +991,91 @@ export class AgyNoCatalog extends Error {
   }
 }
 
+/// How long `probeAgyNoCatalog` waits for `agy -p /usage` to report an immediate auth or verification refusal before
+/// letting `AgyDriver.begin` treat an empty model catalog as a transient connection failure and retry.
+const AGY_NO_CATALOG_PROBE_MS = 5_000;
+
+/// When `agy acp` returns an empty model catalog for a subscription profile, `loadCodeAssist` may have failed due to
+/// a revoked OAuth token (`oauth2: "invalid_grant"`, `401 UNAUTHENTICATED`) or Google account verification rather than
+/// a network outage. Ask `agy -p /usage --output-format json`, which surfaces that refusal immediately, and return the
+/// refusal text when it is an auth or verification error; otherwise return null so the caller retries as a network issue.
+async function probeAgyNoCatalog(command: string, options: OpenOptions, signal?: AbortSignal): Promise<string | null> {
+  if (signal?.aborted) return null;
+  if (!(await access(agyToken(options.profile.home)).then(() => true, () => false))) return null;
+  const baseEnv: Record<string, string> = keepLocal({
+    ...cleanEnv([...SCRUBBED, "SSH_CONNECTION"]),
+    ...expandRoute(profileEnv(options.profile, "agy"), options.route),
+  });
+  baseEnv.HOME = agyHome(options.profile.home);
+  baseEnv.ANTIGRAVITY_GEMINI_DIR = geminiDir(options.profile.home);
+  Object.assign(baseEnv, AGY_FILE_TOKENS);
+  baseEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+  const runEnv = await withShellCommand(command, baseEnv, baseEnv);
+  if (signal?.aborted) return null;
+  const r = await platform.runnableSoon(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], runEnv as NodeJS.ProcessEnv);
+  if (signal?.aborted) return null;
+  return await new Promise<string | null>((resolve) => {
+    const child = spawn(r.file, r.args, {
+      cwd: options.profile.home,
+      env: runEnv as NodeJS.ProcessEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsVerbatimArguments: r.windowsVerbatimArguments,
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    let authPrompted = false;
+    let settled = false;
+    const timeout = AbortSignal.timeout(AGY_NO_CATALOG_PROBE_MS);
+    const done = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      timeout.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onAbort);
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      resolve(value);
+    };
+    const onAbort = () => done(null);
+    timeout.addEventListener("abort", onAbort, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.once("error", () => done(null));
+    const checkPrompt = (chunk: string) => {
+      if (!authPrompted && (chunk.includes("Authentication required.") || chunk.includes("Waiting for authentication"))) {
+        authPrompted = true;
+        done("Authentication required");
+      }
+    };
+    child.stdout?.on("data", (d: Buffer) => {
+      stdout += d.toString("utf8");
+      checkPrompt(stdout);
+    });
+    child.stderr?.on("data", (d: Buffer) => {
+      stderr = (stderr + d.toString("utf8")).slice(-4000);
+      checkPrompt(stderr);
+    });
+    child.once("close", () => {
+      if (settled) return;
+      let parsed: Json = null;
+      for (const line of stdout.trim().split(/\r?\n/).reverse()) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("{")) continue;
+        try {
+          parsed = JSON.parse(trimmed);
+          break;
+        } catch {}
+      }
+      if (parsed?.status === "SUCCESS") return done(null);
+      const said = typeof parsed?.error === "string" && parsed.error.trim() !== "" ? parsed.error.trim() : stderr.trim() || stdout.trim();
+      if (said !== "" && (classifyFailure(said) === "auth" || /verify your account|validation_required/i.test(said))) {
+        return done(said);
+      }
+      done(null);
+    });
+  });
+}
+
 /// A borrowed sign-in is asked of its host again as a process opens on it once it has less than this left. A running
 /// `agy` never reads its sign-in's file again (1.5.9, measured 2026-11-15: a file renewed under it, its next call still
 /// "oauth2: token expired and refresh token is not set"), so one that runs out under a process fails its turn as a
@@ -1103,6 +1189,11 @@ export class AgyDriver extends AcpDriver<AgySession> {
         return await this.beginOnce(options, events, probe);
       } catch (error) {
         if (signal?.aborted) throw error;
+        if (attempt === 0 && error instanceof AgyNoCatalog && accessKind(options.profile) === "subscription") {
+          const refused = await probeAgyNoCatalog(this.command, options, signal).catch(() => null);
+          if (signal?.aborted) throw new Error("open aborted");
+          if (refused !== null) throw new Error(refused);
+        }
         const wait = AGY_CATALOG_RETRY_MS[attempt];
         if (!(error instanceof AgyNoCatalog) || wait === undefined) throw error;
         log.warn("agents::agy", "its process offered no models (its network not up?); opened again after a wait", { key: options.key, attempt: attempt + 1, waitMs: wait });

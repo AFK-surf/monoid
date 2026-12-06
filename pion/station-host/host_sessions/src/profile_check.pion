@@ -476,6 +476,13 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
         }
         let plan_str = field(j, "tier")
         let plan = if plan_str != "" { Some(plan_str) } else { None }
+        let probed = agy_quota_probe(w, stop, home, false, words, clock_now_ms(w))
+        if prop(probed, "signedOut") is Bool(true) {
+          return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
+        }
+        if field(probed, "state") == "blocked" {
+          return check_result(w, "failed", field(probed, "detail"), None, plan)
+        }
         let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
         return check_result(w, "ok", detail, None, plan)
       }
