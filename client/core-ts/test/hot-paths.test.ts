@@ -13,9 +13,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { merge } from "../src/entries.ts";
+import { KEPT } from "../src/db/kept.ts";
 import { holdLanguage, t as words } from "../src/i18n.ts";
+import { spent, spentClock } from "../src/spent.ts";
 import { work } from "../src/work.ts";
-import { link, rows, setup, ui, workspace } from "./views-rig.ts";
+import { link, overview, rows, setup, ui, workspace } from "./views-rig.ts";
 
 holdLanguage();
 // deno-lint-ignore no-explicit-any
@@ -207,4 +209,112 @@ test("a_chats_outline_reads_its_peoples_messages_and_their_edits_alone_and_is_wh
   for (const [n, e] of t.data.logRange("entry", st, "7", 1, 505) as Map<number, J>) if (e.kind === "edit") editsAll.set(e.target, [...(editsAll.get(e.target) ?? []), n]);
   assert.deepStrictEqual(peopleNow.edits, editsAll);
   if (print) console.log(`a chat of 505 entries, ${people.length + 1} of its people: its outline first made in ${took.toFixed(1)} ms, ${read} entries and ${bytes} characters read`);
+});
+
+test("volatile_overview_updates_do_not_rebuild_chat_list_rows_while_move_and_slack_users_still_do", async () => {
+  const ids = ["a", "b", "c", "d"];
+  const { t, u, now } = await listed(ids, 20);
+  const ov = (extra: Record<string, unknown> = {}) => ({
+    counts: { running: 0, total: 20 },
+    interrupted: [],
+    features: [],
+    connects: [],
+    slackUsers: ["U1"],
+    move: null,
+    ...extra,
+  });
+  for (const id of ids) t.set(overview(`ws/${id}`), ov());
+  await t.read(u, 1);
+
+  const was = value(t, LIST);
+  const listedWas = work.listed;
+  let found = 0;
+  const chatFound = t.data.chatFound.bind(t.data);
+  t.data.chatFound = ((read: J, p: J, wants?: J) => {
+    found++;
+    return chatFound(read, p, wants);
+  }) as typeof t.data.chatFound;
+  const runs = statements(t, ids.map((id) => `ws/${id}`));
+
+  // Volatile overviewPart fields (`counts.running`, `interrupted`, `features`, `connects`) must only wake `#chatsOf`,
+  // never `#chatsMadeKept` / SQLite reads / row rebuilding.
+  for (let k = 1; k <= 5; k++) {
+    t.set(overview("ws/a"), ov({
+      counts: { running: k, total: 20 },
+      interrupted: k % 2 === 1 ? [{ key: "a-0", title: "被打断的会话" }] : [],
+      features: k >= 3 ? ["projects"] : [],
+      connects: [{ id: "slack-1", kind: "slack", connection: { state: "connected", workspace: "T1" } }],
+    }));
+    await t.read(u, 1);
+  }
+  const afterVolatile = value(t, LIST);
+  assert.equal(work.listed - listedWas, 0, "no row made again on volatile overview updates");
+  assert.equal(found, 0, "the window not read again on volatile overview updates");
+  assert.deepEqual([...runs], [], "no chat SQL statement run on volatile overview updates");
+  assert.equal(afterVolatile.days, was.days, "days array stays the exact same reference");
+  assert.equal(afterVolatile.projects, true, "chatsOf still reflects volatile overview fields (projects)");
+
+  // Changing `move` or `slackUsers` in overview MUST still reach `#chatsMade`.
+  t.set(overview("ws/a"), ov({
+    counts: { running: 5, total: 20 },
+    features: ["projects"],
+    move: { failed: [{ chat: "a-0", target: "ws/b", error: "disk full" }] },
+  }));
+  await t.read(u, 1);
+  const foundAfterMove = found;
+  assert.ok(foundAfterMove > 0, "overview.move change must wake #chatsMade");
+
+  t.set(overview("ws/a"), ov({
+    counts: { running: 5, total: 20 },
+    features: ["projects"],
+    move: { failed: [{ chat: "a-0", target: "ws/b", error: "disk full" }] },
+    slackUsers: ["U1", "U2"],
+  }));
+  await t.read(u, 1);
+  assert.ok(found > foundAfterMove, "overview.slackUsers change must wake #chatsMade");
+
+  // Updating a chat row records `chats.rows` in `spent` so Pending-path recomputations are visible in core.flush spans.
+  let fakeNow = 1000;
+  spentClock(() => (fakeNow += 5));
+  const beforeRowsMs = spent["chats.rows"] ?? 0;
+  try {
+    t.set(rows("ws/a"), Array.from({ length: 20 }, (_, i) => ({
+      ...row("ws/a", i, now - (i * ids.length) * 60_000, i === 0),
+      ...(i === 0 ? { title: "更新后的标题", lastActiveAt: Math.trunc(now + 60_000) } : {}),
+    })));
+    await t.read(u, 1);
+    assert.ok((spent["chats.rows"] ?? 0) > beforeRowsMs, "chats.rows spent bucket must record #chatsMade time");
+  } finally {
+    spentClock(() => 0);
+  }
+});
+
+test("untracked_list_row_key_reuses_same_overviewPart_without_rescanning_slackUsers", () => {
+  const t = setup();
+  const st = "ws/a";
+  const wPrefs = t.store.watch({ topic: "prefs" }, () => {});
+  t.set(workspace(), { id: "ws", stations: [{ id: "a", name: "a", last_seen: t.nowS(), version: "0.4.0" }] });
+  t.set(overview(st), { slackUsers: ["U1", "U2"] });
+  const orig = t.data.overviewPart(st) as Record<string, unknown>;
+  let filters = 0;
+  const users = Object.assign([...(orig.slackUsers as string[])], {
+    filter(...args: Parameters<string[]["filter"]>) {
+      filters++;
+      return Array.prototype.filter.apply(this, args);
+    },
+  });
+  const part = { ...orig, slackUsers: users };
+  const origRead = t.data.overviewPart.bind(t.data);
+  t.data.overviewPart = ((station: string) => (station === st ? part : origRead(station))) as typeof t.data.overviewPart;
+  const maker = t.data.of(st)?.kept.maker(KEPT.listRow);
+  assert.ok(maker, "listRow maker must exist");
+  const firstKey = maker.key([st, "0"]);
+  assert.ok(firstKey, "listRow key must be produced");
+  assert.equal(filters, 1, "initial overviewPart read scans slackUsers once");
+  filters = 0;
+  for (let i = 0; i < 100; i++) {
+    assert.equal(maker.key([st, String(i)]), firstKey, "unchanged overviewPart keeps exact same listRow key");
+  }
+  assert.equal(filters, 0, "repeated untracked maker.key on same overviewPart must not re-filter slackUsers");
+  wPrefs.drop();
 });
