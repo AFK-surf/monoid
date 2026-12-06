@@ -318,9 +318,16 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
 
 test("real-size output decoration is repeatable for every ASKED variant", async () => {
   const { asked, first, values } = loadCorpus();
-  const exactNames = fs.readFileSync(new URL("../../../client/core-ts/test/real-size-asked.ts", import.meta.url), "utf8")
-    .split("export const ASKED:")[1].split("\n};")[0];
+  const root = new URL("../../../", import.meta.url);
+  const source = "client/core-ts/test/real-size-asked.ts";
+  const file = new URL(source, root);
+  // The core CI checkout leaves the TypeScript tests in Git's tree, outside its sparse worktree.
+  const reference = fs.existsSync(file)
+    ? fs.readFileSync(file, "utf8")
+    : execFileSync("git", ["show", "HEAD:" + source], { cwd: root, encoding: "utf8" });
+  const exactNames = reference.split("export const ASKED:")[1].split("\n};")[0];
   assert.deepEqual(Object.keys(asked), [...exactNames.matchAll(/^  "([^"]+)": \{ topic:/gm)].map(m => m[1]));
+  assert.deepEqual(new Set(Object.keys(first)), new Set(Object.keys(asked)));
   const decorate = (op, value) => rpc(op, { value, now, lang: "zh", offsetMin: 0 });
 
   // Wire values are synthetic, with some words replaced. Re-run the common time decoration at a fixed clock.
