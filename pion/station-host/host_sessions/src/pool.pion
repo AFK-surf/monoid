@@ -152,6 +152,7 @@ enum Job {
   OpsAsked(OpsJob)
   OpsSweep(OpsSweepJob)
   MemberSearch(MemberSearchJob)
+  MemberSaidRead(MemberSaidReadJob)
   MemberPace(MemberPaceJob)
   MemberHost(MemberHostJob)
   ProfileCreate(ProfileCreateJob)
@@ -398,6 +399,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(OpsAsked(job)) => job.run(w)
           Some(OpsSweep(job)) => job.run(w)
           Some(MemberSearch(job)) => job.run(w)
+          Some(MemberSaidRead(job)) => job.run(w)
           Some(MemberPace(job)) => job.run(w)
           Some(MemberHost(job)) => job.run(w)
           Some(ProfileCreate(job)) => job.run(w)
@@ -489,6 +491,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     }
     OpsSweep(j) => { let _ = j.sweep.finish() }
     MemberSearch(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    MemberSaidRead(j) => j.ask.answer(503, "application/json", "{\"error\":\"station stopping\"}")
     MemberPace(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     MemberHost(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     ProfileCreate(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
