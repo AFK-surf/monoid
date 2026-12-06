@@ -1,0 +1,133 @@
+import "base_codec"
+import "builders_vault"
+import "js_json"
+import "sql_db"
+
+// Track Phase3-Partial-MB-Part2 parity test (host_vault):
+// - station/test/mb-vault-uses.test.ts
+
+// 33. station/test/mb-vault-uses.test.ts
+test "mb2-vault-uses: 17 exceptional field shapes x 2 workspaces x 120 rows, mid-build insert, pending/uses/rebox backfills, and 7 reads incl. surrogates & NUL" {
+  let db = up_db()
+  let fields = [
+    "\"vault\":\"v\",\"at\":20",
+    "\"vault\":\"wrong\",\"vault\":\"v\",\"at\":21",
+    "\"vault\":\"v\",\"at\":99,\"at\":19",
+    "\"vault\":\"v\",\"vault\":\"wrong\",\"at\":100",
+    "\"vault\":\"v\",\"save\":{\"typed\":true},\"save\":null,\"at\":18",
+    "\"vault\":\"v\",\"save\":null,\"save\":{\"typed\":true},\"at\":101",
+    "\"vault\":\"\\ud800\",\"at\":3",
+    "\"vault\":\"plain\",\"owner\":\"\\udc00@x\",\"at\":4",
+    "\"vault\":\"plain\",\"owner\":\"a@x\\u0000y\",\"at\":5",
+    "\"vault\":\"v\",\"k\\u0000\":1,\"at\":6",
+    "\"vault\":\"v\",\"at\":{\"b\":1.5,\"2\":[true,null,1e21],\"a\":\"x\\ud800\"},\"at\":{\"z\":0.1,\"10\":-0}",
+    "\"vault\":\"v\",\"at\":true,\"vault\":\"v\"",
+    "\"vault\":\"v\",\"at\":\"t\\udfff\",\"at\":\"later\"",
+    "\"vault\":\"plain\",\"owner\":\"o@x\",\"at\":7",
+    "\"vault\":\"v\",\"save\":0,\"at\":8",
+    "\"vault\":\"v\",\"save\":\"\",\"at\":9",
+    "\"vault\":\"plain\",\"owner\":\"o@x\",\"save\":\"s\",\"at\":10",
+  ]
+  let statuses = ["granted", "denied", "pending"]
+  match db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for ws in ["w", "x"] {
+      for i in 0..<120 {
+        let pad = if i < 10 { "00" + i.to_string() } else if i < 100 { "0" + i.to_string() } else { i.to_string() }
+        let st = statuses[i % 3]
+        let body = "{\"item\":\"" + ws + i.to_string() + "\",\"session\":\"s\",\"status\":\"" + st + "\"," + fields[i % fields.length()] + "}"
+        match tx.run("INSERT OR REPLACE INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,'s',?3,?4)", [text(ws), text("r" + pad), text(st), text(body)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+    }
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("seed tx failed: " + e.message)
+  }
+  // Reset backfill progress so all rows are prepared step-by-step
+  match db.exec("DELETE FROM vault_use_lookup; DELETE FROM vault_use_backfill; DELETE FROM vault_use_ambiguous_v2; DELETE FROM vault_pending_lookup; DELETE FROM vault_pending_backfill; DELETE FROM vault_rebox_lookup; UPDATE vault_rebox_backfill SET after_ws=NULL, after_id=NULL, done=0 WHERE id=1;") {
+    Ok(_) => ()
+    Err(e) => panic("reset backfill exec failed: " + e.message)
+  }
+
+  // 1. backfill_use_preparation for "w" with mid-build r999 insert at step 2
+  let mut w_steps = 0
+  let mut w_done = false
+  for n in 0..<40 {
+    if n == 2 {
+      up_put_req(db, "w", "r999", "granted", "{\"item\":\"late\",\"vault\":\"v\",\"vault\":\"v\",\"at\":1}")
+    }
+    w_steps = w_steps + 1
+    match builders_vault::backfill_use_preparation(db, text("w")) {
+      Ok(true) => { w_done = true; break }
+      Ok(false) => ()
+      Err(_) => panic("backfill_use_preparation w failed")
+    }
+  }
+  debug_assert(w_done && w_steps >= 2, "w uses prepared in >=2 steps: " + w_steps.to_string())
+
+  // 2. backfill_pending_preparation for "x" (members=true, audit=true)
+  let mut p_steps = 0
+  let mut p_done = false
+  for _ in 0..<40 {
+    p_steps = p_steps + 1
+    match builders_vault::backfill_pending_preparation(db, text("x"), true, true) {
+      Ok(true) => { p_done = true; break }
+      Ok(false) => ()
+      Err(_) => panic("backfill_pending_preparation x failed")
+    }
+  }
+  debug_assert(p_done && p_steps >= 2, "x pending prepared in >=2 steps: " + p_steps.to_string())
+
+  // 3. backfill_next_workspace (prepares remaining "x")
+  let mut u_steps = 0
+  let mut u_done = false
+  for _ in 0..<40 {
+    u_steps = u_steps + 1
+    match builders_vault::backfill_next_workspace(db) {
+      Ok(true) => { u_done = true; break }
+      Ok(false) => ()
+      Err(_) => panic("backfill_next_workspace failed")
+    }
+  }
+  debug_assert(u_done && u_steps >= 2, "next_workspace prepared in >=2 steps")
+
+  // 4. backfill_rebox_index
+  let mut r_steps = 0
+  let mut r_done = false
+  for _ in 0..<40 {
+    r_steps = r_steps + 1
+    match builders_vault::backfill_rebox(db) {
+      Ok(true) => { r_done = true; break }
+      Ok(false) => ()
+      Err(_) => panic("backfill_rebox_index failed")
+    }
+  }
+  debug_assert(r_done && r_steps >= 2, "rebox prepared in >=2 steps")
+
+  // 5. All 7 reads including lone surrogates (0xD800, 0xDC00) and embedded NUL
+  let read_q = fn(ws : String, vault_units : Array[Int], owner_units : Option[Array[Int]], lim : Int) -> Array[(String, String)] {
+    let q = builders_vault::UseRead::{ ws: text(ws), vault: vault_units, owner: owner_units, limit: base_codec::json_int(lim) }
+    match builders_vault::try_read_uses_with_status(db, q) {
+      Ok(Some(rows)) => rows
+      _ => panic("try_read_uses_with_status failed")
+    }
+  }
+  let r1 = read_q("w", js_json::utf16_units("v"), None, 10)
+  let r2 = read_q("w", js_json::utf16_units("wrong"), None, 5)
+  let r3 = read_q("w", [0xD800], None, 10)
+  let r4 = read_q("w", js_json::utf16_units("plain"), Some([0xDC00, 0x40, 0x78]), 10)
+  let r5 = read_q("w", js_json::utf16_units("plain"), Some(js_json::utf16_units("a@x\u{0000}y")), 10)
+  let r6 = read_q("x", js_json::utf16_units("plain"), Some(js_json::utf16_units("o@x")), 3)
+  let r7 = read_q("x", js_json::utf16_units("v"), None, 50)
+  debug_assert(r1.length() == 10, "r1 limit 10")
+  debug_assert(r2.length() > 0 && r2.length() <= 5, "r2 wrong vault")
+  debug_assert(r3.length() > 0, "r3 lone high surrogate \\ud800 matched")
+  debug_assert(r4.length() > 0, "r4 lone low surrogate \\udc00@x matched")
+  debug_assert(r5.length() > 0, "r5 embedded NUL a@x\\0y matched")
+  debug_assert(r6.length() == 3, "r6 plain o@x limit 3")
+  debug_assert(r7.length() > 20, "r7 x vault v")
+  db.close()
+}
