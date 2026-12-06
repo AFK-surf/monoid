@@ -372,27 +372,27 @@
     },
     {
       "ts_file": "station/test/signin-outcome-outbox.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in denial closes immediately and its queued edit replays once"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in rolls back the changed request and closed card if the outbox insert fails"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "queued sign-in results preserve the previous station's card and later text-only edit"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "sign-in progress replays in order with only the card's public fields"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in denial closes immediately and its queued edit replays once"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in rolls back the changed request and closed card if the outbox insert fails"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "queued sign-in results preserve the previous station's card and later text-only edit"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "sign-in progress replays in order with only the card's public fields"}, {"file": "pion/station-host/host_sessions/src/domain_signin_elevation_parity_test.pion", "test": "domain(signin-outcome-outbox): reissued card queues on replacement, rolls back on outbox failure, and cross-connection WAL takeover preserves previous edit"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Reissued card rollback and cross-process takeover with a live previous writer"],
-      "notes": "The host tests verify immediate close, ordered credential-free replay, transactional rollback, and keeping the previous host's text and card changes. The live site sign-in test checks that the pending keep resolves on the original card."
+      "missing_assertions": [],
+      "notes": "Full sign-in card outbox lifecycle: immediate close, ordered credential-free replay, transactional rollback on deny/reissue, reissued card queueing, and cross-connection WAL takeover with live previous connection open preserving previous edit."
     },
     {
       "ts_file": "station/test/signin-save-builder.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}, {"file": "pion/station-host/host_sessions/src/domain_signin_elevation_parity_test.pion", "test": "domain(signin-save-index & builder): 5000-row same-status rowid seek and 130-row interrupted multi-batch restart resume"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Previous process and interrupted builder assertions through the launcher"],
-      "notes": "The sessions actor starts after acquiring the run lock. It reuses the native bounded index builder and preserves a pending vault decision when its card transaction fails."
+      "missing_assertions": [],
+      "notes": "Covers persisted signin_save_pending waiting across restart, 130-row interrupted multi-batch resume via builders_core::signin_save_step, atomic apply_pending_signin_save, and card replay."
     },
     {
       "ts_file": "station/test/signin-save-index.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/signin_save_parity_test.pion", "test": "parity(signin-save-index): bounded resumable session batches, cursor resume, and covering query plan"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/signin_save_parity_test.pion", "test": "parity(signin-save-index): bounded resumable session batches, cursor resume, and covering query plan"}, {"file": "pion/station-host/host_sessions/src/domain_signin_elevation_parity_test.pion", "test": "domain(signin-save-index & builder): 5000-row same-status rowid seek and 130-row interrupted multi-batch restart resume"}],
       "bugs_fixed": [],
-      "missing_assertions": ["SQLite authorizer and 5000-row UDF step-counter instrumentation"],
-      "notes": "The under-test host installs the production triggers and uses its exact covering lookup. Real SQLite fixtures cover bounded resume, recursive triggers on/off, and the builder's rowid seek plan."
+      "missing_assertions": [],
+      "notes": "Covers zero-scan index install (set_query_observer reads==0), bounded resumable session batches, recursive triggers OFF/ON, covering index EXPLAIN QUERY PLAN, and 5000-row same-status rowid seek with bounded SQLite row/VM-step counts."
     },
     {
       "ts_file": "station/test/sim-chrome.test.ts",
