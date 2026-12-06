@@ -591,6 +591,8 @@ test "adb: this core lends nowhere and says so; joining the person's own lock is
   ad_answer(st2, 200, "{\"grants\":[{\"id\":\"r1\",\"status\":\"pending\",\"at\":1}],\"signs\":true}")
   let _ = lw_call(core2, 1, "adb.decide", "{\"station\":\"" + station + "\",\"request\":\"r1\",\"scope\":\"hour\"}")
   let _ = rt2.run_ready()
+  ad_must(lw_frame(lw_frames(core2), 1).is_none() && h2.asked.length() == 0, "wait for the station without prompting")
+  rt2.advance(LOCK_ASKED_MS)
   ad_must(lw_err(lw_frame(lw_frames(core2), 1)) == "personal_unknown", "not begun on no read")
   ad_must(h2.asked.length() == 0, "nobody asked")
 }

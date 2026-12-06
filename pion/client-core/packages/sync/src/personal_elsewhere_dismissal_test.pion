@@ -95,6 +95,23 @@ test "personal elsewhere: the notice dials only the current remote devices and s
   pr_must(dials.length() == 1, "the stale request does not start a dial to its own lock")
 }
 
+test "personal elsewhere: the join deadline uses the latest completed station read" {
+  let world = pe_world("elsewhere-join-slow-stations")
+  let remote = pp_genesis(lw_seed(631), lw_seed(632), lw_seed(633))
+  pe_read(world, [[remote]])
+  pr_must(world.core.personal_standing() == "member" && world.core.personal_elsewhere_roots() == [lw_hash(remote)], "the completed read offers the other root")
+  let dials = pe_dials(world)
+  world.s1.routes.remove("GET /lock/person")
+  world.s2.routes.remove("GET /lock/person")
+  let _ = lw_call(world.core, 648, "adb.personalJoin", "{\"sub\":\"u-alice\",\"elsewhere\":true}")
+  let _ = world.rt.run_ready()
+  pr_must(dials.length() == 0, "the call first waits for the new read")
+  world.rt.advance(LOCK_ASKED_MS)
+  let _ = world.rt.run_ready()
+  pr_must(dials == [lw_pub_hex(lw_seed(632))], "the timed-out read leaves the previous remote candidate usable")
+  pr_must(world.core.personal_standing() == "member", "the old pin and standing are unchanged")
+}
+
 test "personal elsewhere: a dismissed root can prove replacement without offering its devices" {
   let world = pe_world("elsewhere-dismissed-root-replaces")
   let remote = pp_genesis(lw_seed(617), lw_seed(618), lw_seed(619))
