@@ -516,18 +516,47 @@ export function agyRunnerIsProxied(info: Pick<RunnerInfo, "program" | "args">): 
   return false;
 }
 
+export interface AgyVersionProbeStream {
+  on(event: "data", listener: (chunk: Buffer) => void): unknown;
+  destroy(): unknown;
+}
+
+export interface AgyVersionProbeChild {
+  pid?: number | undefined;
+  stdout: AgyVersionProbeStream | null;
+  stderr: AgyVersionProbeStream | null;
+  on(event: "error", listener: (err: Error) => void): unknown;
+  on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  on(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  kill(signal?: NodeJS.Signals | number): boolean;
+}
+
+export interface AgyVersionProbeDeps {
+  spawn?: (
+    command: string,
+    args: readonly string[],
+    options: { env: Record<string, string>; stdio: ["ignore", "pipe", "pipe"]; windowsHide: boolean; detached: boolean },
+  ) => AgyVersionProbeChild;
+  kill?: (pid: number, signal: NodeJS.Signals) => void;
+  after?: (ms: number, f: () => void) => () => void;
+}
+
 export function probeAgyProxyVersion(
   command: string,
   env: Record<string, string>,
   timeoutMs = 2000,
   hardKillMs = 200,
+  deps?: AgyVersionProbeDeps,
 ): Promise<boolean> {
+  const spawnProc = deps?.spawn ?? spawn;
+  const killPid = deps?.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
+  const afterMs = deps?.after ?? wall.after;
   return new Promise((resolveProbe) => {
     let settled = false;
     let timedOut = false;
     let stopSoft: (() => void) | null = null;
     let stopHard: (() => void) | null = null;
-    let child: ReturnType<typeof spawn> | null = null;
+    let child: AgyVersionProbeChild | null = null;
     let childPid: number | undefined;
     const finish = (ok: boolean, cancelHard = true) => {
       if (settled) return;
@@ -547,7 +576,7 @@ export function probeAgyProxyVersion(
       if (typeof pid !== "number" || pid <= 1) return;
       if (platform.os !== "windows") {
         try {
-          process.kill(-pid, signal);
+          killPid(-pid, signal);
           return;
         } catch {}
       }
@@ -556,7 +585,7 @@ export function probeAgyProxyVersion(
       } catch {}
     };
     try {
-      child = spawn(command, ["--version"], {
+      child = spawnProc(command, ["--version"], {
         env,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
@@ -576,12 +605,12 @@ export function probeAgyProxyVersion(
       if (err.length < MAX_BYTES) err += chunk.toString("utf8").slice(0, MAX_BYTES - err.length);
     });
     // timer: soft timeout sends SIGTERM, then hard SIGKILL deadline guarantees neither shim nor grandchildren hold launch
-    stopSoft = wall.after(timeoutMs, () => {
+    stopSoft = afterMs(timeoutMs, () => {
       if (settled) return;
       timedOut = true;
       killTree("SIGTERM");
       // timer: hard SIGKILL escalation stays armed for the grace interval even if the leader exits on SIGTERM
-      stopHard = wall.after(hardKillMs, () => {
+      stopHard = afterMs(hardKillMs, () => {
         stopHard = null;
         killTree("SIGKILL");
         finish(false, false);

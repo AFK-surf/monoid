@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, dirname, join } from "node:path";
@@ -7,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
@@ -3954,85 +3955,248 @@ exec "$@"
   }
 });
 
-test("probeAgyProxyVersion enforces hard SIGKILL deadline on SIGTERM-ignoring shims and agyRunnerIsProxied classifies runners", async () => {
+test("agyRunnerIsProxied classifies proxied and direct runners", () => {
   assert.equal(agyRunnerIsProxied({ program: "/opt/stillfail-station-pion", args: ["agy-upstream-proxy", "--verified", "--", "agy"] }), true);
   assert.equal(agyRunnerIsProxied({ program: "node", args: ["/app/assets/agents/agy-upstream-proxy.mjs", "--", "agy"] }), true);
+  assert.equal(agyRunnerIsProxied({ program: "node", args: ["C:\\stillfail\\agy-upstream-proxy.mjs", "--", "agy"] }), true);
+  assert.equal(agyRunnerIsProxied({ program: "agy", args: ["acp", "--", "agy-upstream-proxy.mjs"] }), false);
   assert.equal(agyRunnerIsProxied({ program: "agy", args: ["acp"] }), false);
-  if (process.platform === "win32") return;
+});
 
-  const shimDir = join(data, `sigterm-ignore-${++n}`);
-  mkdirSync(shimDir, { recursive: true });
-  const pidFile = join(shimDir, "shim.pid");
-  const termFile = join(shimDir, "shim.term");
-  const shimJs = join(shimDir, "shim.mjs");
-  writeFileSync(
-    shimJs,
-    `import { writeFileSync } from "node:fs";
-if (process.argv.includes("--noop")) process.exit(0);
-process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(termFile)}, "TERM\\n"); });
-writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-process.stdout.write("1.5.20\\n");
-setInterval(() => {}, 10000);
-`,
-  );
-  const shim = join(shimDir, "agy");
-  writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shimJs)} "$@"\n`);
-  chmodSync(shim, 0o755);
-  // Warm up first-exec OS verification (e.g. macOS EndpointSecurity on fresh /tmp scripts) so the soft timeout
-  // fires only after the shim has installed its SIGTERM handler.
-  assert.equal(spawnSync(shim, ["--noop"]).status, 0);
-  const t0 = Date.now();
-  const ok = await probeAgyProxyVersion(shim, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 500, 200);
-  const elapsed = Date.now() - t0;
-  assert.equal(ok, false, "SIGTERM-ignoring shim must time out and return false");
-  assert.ok(elapsed >= 650 && elapsed < 5000, `hard SIGKILL deadline must run after SIGTERM is ignored, elapsed=${elapsed}ms`);
-  assert.match(readFileSync(termFile, "utf8"), /TERM/, "shim must have received and trapped SIGTERM");
-  const shimPid = Number(readFileSync(pidFile, "utf8").trim());
-  let gone = false;
-  for (let i = 0; i < 40; i++) {
-    try { process.kill(shimPid, 0); } catch { gone = true; break; }
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  assert.equal(gone, true, "SIGTERM-ignoring shim must be SIGKILLed");
+test("probeAgyProxyVersion validates version output and enforces soft SIGTERM and hard SIGKILL deadlines deterministically", async () => {
+  type TimerEntry = { at: number; fn: () => void; cancelled: boolean };
+  const makeClock = () => {
+    let now = 0;
+    const entries: TimerEntry[] = [];
+    return {
+      after(ms: number, fn: () => void) {
+        const entry: TimerEntry = { at: now + ms, fn, cancelled: false };
+        entries.push(entry);
+        return () => {
+          entry.cancelled = true;
+        };
+      },
+      advance(ms: number) {
+        now += ms;
+        while (true) {
+          let nextIdx = -1;
+          for (let i = 0; i < entries.length; i++) {
+            const e = entries[i]!;
+            if (e.cancelled || e.at > now) continue;
+            if (nextIdx < 0 || e.at < entries[nextIdx]!.at) nextIdx = i;
+          }
+          if (nextIdx < 0) break;
+          const [fired] = entries.splice(nextIdx, 1);
+          fired!.fn();
+        }
+      },
+      pending() {
+        return entries.filter((e) => !e.cancelled).length;
+      },
+    };
+  };
 
-  // Leader exits on SIGTERM while a grandchild in the same process group traps SIGTERM:
-  // group SIGKILL must stay armed for hardKillMs and still terminate the grandchild.
-  const gcDir = join(data, `sigterm-gc-${++n}`);
-  mkdirSync(gcDir, { recursive: true });
-  const gcPidFile = join(gcDir, "gc.pid");
-  const gcTermFile = join(gcDir, "gc.term");
-  const gcJs = join(gcDir, "gc.mjs");
-  writeFileSync(
-    gcJs,
-    `import { writeFileSync } from "node:fs";
-if (process.argv.includes("--noop")) process.exit(0);
-process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(gcTermFile)}, "TERM\\n"); });
-writeFileSync(${JSON.stringify(gcPidFile)}, String(process.pid));
-setInterval(() => {}, 10000);
-`,
-  );
-  const gcLeaderJs = join(gcDir, "leader.mjs");
-  writeFileSync(
-    gcLeaderJs,
-    `import { spawn } from "node:child_process";
-if (process.argv.includes("--noop")) process.exit(0);
-spawn(${JSON.stringify(process.execPath)}, [${JSON.stringify(gcJs)}], { stdio: "ignore", detached: false });
-setInterval(() => {}, 10000);
-`,
-  );
-  const gcLeader = join(gcDir, "agy");
-  writeFileSync(gcLeader, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(gcLeaderJs)} "$@"\n`);
-  chmodSync(gcLeader, 0o755);
-  assert.equal(spawnSync(gcLeader, ["--noop"]).status, 0);
-  const okGc = await probeAgyProxyVersion(gcLeader, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 500, 200);
-  assert.equal(okGc, false, "leader+grandchild timeout returns false");
-  const gcPid = Number(readFileSync(gcPidFile, "utf8").trim());
-  assert.ok(gcPid > 1);
-  let gcGone = false;
-  for (let i = 0; i < 40; i++) {
-    try { process.kill(gcPid, 0); } catch { gcGone = true; break; }
-    await new Promise((r) => setTimeout(r, 25));
+  const makeChild = (pid: number) => {
+    const emitter = new EventEmitter();
+    const stdoutEmitter = new EventEmitter();
+    const stderrEmitter = new EventEmitter();
+    let stdoutDestroyed = false;
+    let stderrDestroyed = false;
+    const childKills: Array<NodeJS.Signals | number | undefined> = [];
+    const child: AgyVersionProbeChild = {
+      pid,
+      stdout: {
+        on: (ev, fn) => stdoutEmitter.on(ev, fn),
+        destroy: () => {
+          stdoutDestroyed = true;
+        },
+      },
+      stderr: {
+        on: (ev, fn) => stderrEmitter.on(ev, fn),
+        destroy: () => {
+          stderrDestroyed = true;
+        },
+      },
+      on: (ev, fn) => emitter.on(ev, fn as (...args: unknown[]) => void),
+      kill: (sig) => {
+        childKills.push(sig);
+        return true;
+      },
+    };
+    return {
+      child,
+      emitter,
+      stdoutEmitter,
+      stderrEmitter,
+      childKills,
+      destroyed: () => stdoutDestroyed && stderrDestroyed,
+    };
+  };
+
+  // (a) Verified version exiting 0 resolves true, cancels timers, sends no signals, and destroys stdio.
+  {
+    const clock = makeClock();
+    const fake = makeChild(1001);
+    const kills: Array<[number, NodeJS.Signals]> = [];
+    const probe = probeAgyProxyVersion("/usr/bin/agy", { PATH: "/usr/bin" }, 500, 200, {
+      spawn: () => fake.child,
+      kill: (pid, sig) => kills.push([pid, sig]),
+      after: clock.after,
+    });
+    assert.equal(clock.pending(), 1, "soft timeout timer armed");
+    fake.stdoutEmitter.emit("data", Buffer.from("1.5.20\n"));
+    fake.emitter.emit("exit", 0, null);
+    fake.emitter.emit("close", 0, null);
+    assert.equal(await probe, true);
+    assert.equal(clock.pending(), 0, "soft timer cancelled on normal close");
+    assert.deepEqual(kills, []);
+    assert.deepEqual(fake.childKills, []);
+    assert.equal(fake.destroyed(), true);
   }
-  assert.equal(gcGone, true, "SIGTERM-trapping grandchild must still be SIGKILLed after leader exits on SIGTERM");
-  assert.match(readFileSync(gcTermFile, "utf8"), /TERM/, "grandchild must have received SIGTERM before SIGKILL");
+
+  // (b) Unverified version or non-zero exit resolves false without signals.
+  {
+    const clock = makeClock();
+    const fake = makeChild(1002);
+    const kills: Array<[number, NodeJS.Signals]> = [];
+    const probe = probeAgyProxyVersion("/usr/bin/agy", {}, 500, 200, {
+      spawn: () => fake.child,
+      kill: (pid, sig) => kills.push([pid, sig]),
+      after: clock.after,
+    });
+    fake.stdoutEmitter.emit("data", Buffer.from("1.5.20-rc.1\n"));
+    fake.emitter.emit("exit", 0, null);
+    fake.emitter.emit("close", 0, null);
+    assert.equal(await probe, false);
+    assert.equal(clock.pending(), 0);
+    assert.deepEqual(kills, []);
+
+    const fakeErr = makeChild(1003);
+    const killsErr: Array<[number, NodeJS.Signals]> = [];
+    const probeErr = probeAgyProxyVersion("/usr/bin/agy", {}, 500, 200, {
+      spawn: () => fakeErr.child,
+      kill: (pid, sig) => {
+        killsErr.push([pid, sig]);
+      },
+      after: clock.after,
+    });
+    fakeErr.stdoutEmitter.emit("data", Buffer.from("1.5.20\n"));
+    fakeErr.emitter.emit("exit", 1, null);
+    assert.equal(await probeErr, false);
+    assert.equal(clock.pending(), 0);
+    assert.deepEqual(killsErr, []);
+  }
+
+  // (c) SIGTERM-ignoring shim: sends SIGTERM at timeoutMs, waits hardKillMs, then sends SIGKILL and settles false.
+  {
+    const clock = makeClock();
+    const fake = makeChild(2042);
+    const kills: Array<[number, NodeJS.Signals]> = [];
+    let settled = false;
+    const probe = probeAgyProxyVersion("/usr/bin/agy", {}, 500, 200, {
+      spawn: () => fake.child,
+      kill: (pid, sig) => kills.push([pid, sig]),
+      after: clock.after,
+    }).then((v) => {
+      settled = true;
+      return v;
+    });
+    fake.stdoutEmitter.emit("data", Buffer.from("1.5.20\n"));
+    clock.advance(499);
+    await Promise.resolve();
+    assert.equal(settled, false);
+    assert.deepEqual(kills, []);
+    assert.deepEqual(fake.childKills, []);
+
+    clock.advance(1);
+    await Promise.resolve();
+    if (platform.os !== "windows") {
+      assert.deepEqual(kills, [[-2042, "SIGTERM"]]);
+    } else {
+      assert.deepEqual(fake.childKills, ["SIGTERM"]);
+    }
+    assert.equal(settled, false, "probe stays pending until hardKillMs or child exit");
+    assert.equal(clock.pending(), 1, "hard SIGKILL timer armed");
+
+    clock.advance(199);
+    await Promise.resolve();
+    assert.equal(settled, false);
+
+    clock.advance(1);
+    assert.equal(await probe, false, "hard SIGKILL deadline settles false");
+    if (platform.os !== "windows") {
+      assert.deepEqual(kills, [[-2042, "SIGTERM"], [-2042, "SIGKILL"]]);
+    } else {
+      assert.deepEqual(fake.childKills, ["SIGTERM", "SIGKILL"]);
+    }
+    assert.equal(clock.pending(), 0);
+    assert.equal(fake.destroyed(), true);
+  }
+
+  // (d) Leader exits immediately on SIGTERM (grandchild may still trap SIGTERM in same process group):
+  //     probe settles false right away while hard SIGKILL stays armed and still fires at +hardKillMs.
+  {
+    const clock = makeClock();
+    const fake = makeChild(3099);
+    const kills: Array<[number, NodeJS.Signals]> = [];
+    const probe = probeAgyProxyVersion("/usr/bin/agy", {}, 500, 200, {
+      spawn: () => fake.child,
+      kill: (pid, sig) => {
+        kills.push([pid, sig]);
+        if (sig === "SIGTERM") {
+          fake.emitter.emit("exit", null, "SIGTERM");
+          fake.emitter.emit("close", null, "SIGTERM");
+        }
+      },
+      after: clock.after,
+    });
+    if (platform.os === "windows") {
+      const origKill = fake.child.kill;
+      fake.child.kill = (sig) => {
+        const res = origKill(sig);
+        if (sig === "SIGTERM") {
+          fake.emitter.emit("exit", null, "SIGTERM");
+          fake.emitter.emit("close", null, "SIGTERM");
+        }
+        return res;
+      };
+    }
+
+    clock.advance(500);
+    assert.equal(await probe, false, "leader exit on SIGTERM settles probe false immediately");
+    assert.equal(clock.pending(), 1, "hard SIGKILL timer remains armed for grandchildren in process group");
+    clock.advance(200);
+    if (platform.os !== "windows") {
+      assert.deepEqual(kills, [[-3099, "SIGTERM"], [-3099, "SIGKILL"]]);
+    } else {
+      assert.deepEqual(fake.childKills, ["SIGTERM", "SIGKILL"]);
+    }
+    assert.equal(clock.pending(), 0);
+  }
+
+  // (e) POSIX fallback to child.kill when process-group kill(-pid) throws, and synchronous spawn error returns false.
+  {
+    const clock = makeClock();
+    const fake = makeChild(4123);
+    const probe = probeAgyProxyVersion("/usr/bin/agy", {}, 100, 50, {
+      spawn: () => fake.child,
+      kill: () => {
+        throw new Error("ESRCH");
+      },
+      after: clock.after,
+    });
+    clock.advance(100);
+    clock.advance(50);
+    assert.equal(await probe, false);
+    assert.deepEqual(fake.childKills, ["SIGTERM", "SIGKILL"]);
+
+    const probeThrow = await probeAgyProxyVersion("/missing/agy", {}, 100, 50, {
+      spawn: () => {
+        throw new Error("ENOENT");
+      },
+      after: clock.after,
+    });
+    assert.equal(probeThrow, false);
+    assert.equal(clock.pending(), 0);
+  }
 });
