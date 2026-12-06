@@ -6,16 +6,20 @@ struct TestHelperCurtain {
   asked : Array[String]
   mut lost : Bool
   mut between : Option[() -> Unit]
+  /// A set refused (another's taking away under way: `.locking`), its answer an error.
+  mut refusing : Bool
 }
 
 fn test_curtain(helper : TestHelperCurtain, holder : AtomicInt, serial : AtomicInt) -> ScreenCurtain {
-  ScreenCurtain::{holder,serial,mine:0,ask:fn(want : Option[Bool], lock : Bool, owner : Int) -> Option[Bool] {
+  ScreenCurtain::{holder,serial,mine:0,ask:fn(want : Option[Bool], lock : Bool, owner : Int) -> Option[(Bool,String)] {
+    let said = fn() -> Option[(Bool,String)] { Some((helper.on,if helper.owner == 0 { "" } else { screen_curtain_owner(helper.owner) })) }
     match want {
       Some(v) => {
         if let Some(f) = helper.between {
           helper.between = None
           f()
         }
+        if helper.refusing { return None }
         helper.asked.push(v.to_string()+(if lock { " locked" } else { "" }))
         if v {
           helper.on = true
@@ -24,14 +28,14 @@ fn test_curtain(helper : TestHelperCurtain, holder : AtomicInt, serial : AtomicI
           helper.on = false
           helper.owner = 0
         }
-        if helper.lost { None } else { Some(helper.on) }
+        if helper.lost { None } else { said() }
       }
-      None => Some(helper.on)
+      None => said()
     }
   }}
 }
 
-fn test_helper() -> TestHelperCurtain { TestHelperCurtain::{on:false,owner:0,asked:[],lost:false,between:None} }
+fn test_helper() -> TestHelperCurtain { TestHelperCurtain::{on:false,owner:0,asked:[],lost:false,between:None,refusing:false} }
 
 test "parity(screen-curtain): {t: curtain, on} is read as Node's parseCurtain reads it" {
   debug_assert(screen_curtain_request("{\"t\":\"curtain\",\"on\":true}") == Some(true), "on")
@@ -149,4 +153,21 @@ test "parity(screen-curtain): kept up where the screen did not lock: still held"
   h.between = Some(fn() { h.owner = -1 })
   c.down()
   debug_assert(c.mine != 0 && holder.load() == c.mine, "held on to")
+}
+
+test "parity(screen-curtain): B asks it up while A's is going once the screen locks: refused, B holds nothing, is told nothing up" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let h = test_helper()
+  let a = test_curtain(h,holder,serial)
+  let b = test_curtain(h,holder,serial)
+  let _ = a.set(true)
+  // (A's going: still on the displays, still A's, every set refused meanwhile)
+  h.refusing = true
+  debug_assert(b.set(true) == "", "nothing told")
+  debug_assert(b.mine == 0 && holder.load() == a.mine, "B holds nothing")
+  // An answer lost of B's own ask, read back as B's: B's.
+  h.refusing = false
+  h.lost = true
+  debug_assert(b.set(true) == screen_curtain_state(Some(true)) && b.mine != 0 && holder.load() == b.mine, "B's own, read back")
 }

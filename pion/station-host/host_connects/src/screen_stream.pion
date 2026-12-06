@@ -170,8 +170,9 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
       if screen_control(view) { link.send_volume(w,value)? }
     }
     if let Some(c) = curtain {
-      let now = (c.ask)(None,false,0)
-      if now is Some(_) && screen_control(view) { link.write(w,screen_curtain_state(now))? }
+      if let Some((now,_)) = (c.ask)(None,false,0) {
+        if screen_control(view) { link.write(w,screen_curtain_state(Some(now)))? }
+      }
     }
     if let Some(r) = resolution {
       let said = r.read()

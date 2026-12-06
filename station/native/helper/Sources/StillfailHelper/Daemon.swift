@@ -191,7 +191,8 @@ final class Daemon {
       }
       let said: [String: Any] = DispatchQueue.main.sync {
         let curtain = Curtain.shared
-        guard let on = request["on"] as? Bool else { return ["ok": true, "on": curtain.on] }
+        // (read: with who holds it, so one whose answer was lost knows whether it is theirs)
+        guard let on = request["on"] as? Bool else { return ["ok": true, "on": curtain.on, "owner": curtain.owner ?? NSNull()] }
         let owner = request["owner"] as? String
         if !on {
           // (`owner`: only theirs)

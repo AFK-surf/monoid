@@ -31,7 +31,7 @@
 //                       `hz` 60 or 120 for a display of the helper's own, VirtualDisplay.swift)
 //   curtain             {on?, words?, owner?, lock?}: the privacy curtain (Curtain.swift) set (`owner`: who holds it, and
 //                       only theirs taken away; `lock`: the screen locked before it goes, kept up where it does not
-//                       lock), or read → {ok, on} or {error, on}; its
+//                       lock), or read → {ok, on, owner} (`owner`: who holds it, null none) or {error, on}; its
 //                       going by itself (the Mac's Esc twice, the last view's end) told on `watch` as
 //                       {event: "curtain", on: false, reason: "escape" | "ended"}
 //   restart             → {ok}, then this app starts again (a grant to take effect)

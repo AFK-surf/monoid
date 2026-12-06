@@ -11,8 +11,9 @@ import "station_common"
 /// another view put up meanwhile.
 struct ScreenCurtain {
   /// The helper asked: None reads it, Some sets it (`lock`: the screen locked before it goes; `owner`: a view's serial,
-  /// 0 none); what it says it is, None where it said nothing.
-  ask : (Option[Bool], Bool, Int) -> Option[Bool]
+  /// 0 none); what it says it is and, read, who holds it (`screen_curtain_owner`; "" none or not said), None where it
+  /// said nothing.
+  ask : (Option[Bool], Bool, Int) -> Option[(Bool,String)]
   holder : AtomicInt
   serial : AtomicInt
   /// This view's serial while it holds it (0: it does not).
@@ -35,20 +36,26 @@ fn helper_screen_curtain(w : World, stop : host_runtime::CancelToken, helper : D
   // (its going by itself comes on the helper's watch: woken as a view that may drive it opens)
   views.wake_watch()
   let said = words.tr("station.helper.curtain",[])
-  Some(ScreenCurtain::{holder:views.curtain_holder,serial:views.curtain_serial,mine:0,ask:fn(on : Option[Bool], lock : Bool, owner : Int) -> Option[Bool] {
+  Some(ScreenCurtain::{holder:views.curtain_holder,serial:views.curtain_serial,mine:0,ask:fn(on : Option[Bool], lock : Bool, owner : Int) -> Option[(Bool,String)] {
     let fields = [("op",base_codec::json_str("curtain"))]
     if let Some(on) = on {
       fields.push(("on",base_codec::json_bool(on)))
       if on { fields.push(("words",base_codec::json_str(said))) }
       if !on && lock { fields.push(("lock",base_codec::json_bool(true))) }
-      if owner != 0 { fields.push(("owner",base_codec::json_str("pion-"+owner.to_string()))) }
+      if owner != 0 { fields.push(("owner",base_codec::json_str(screen_curtain_owner(owner)))) }
     }
     match helper.request(w,stop,fields) {
-      Ok(told) => station_common::json_bool_field(told,"on")
+      Ok(told) => match station_common::json_bool_field(told,"on") {
+        Some(on) => Some((on,station_common::json_str_field(told,"owner").unwrap_or("")))
+        None => None
+      }
       Err(_) => None
     }
   }})
 }
+
+/// The name the helper keeps a view's serial by (`owner`).
+fn screen_curtain_owner(serial : Int) -> String { "pion-"+serial.to_string() }
 
 /// What a client's input frame asks of the curtain (`{t: "curtain", on}`): up or not, None when it is not that.
 fn screen_curtain_request(raw : String) -> Option[Bool] {
@@ -83,14 +90,19 @@ fn ScreenCurtain::set(self : ScreenCurtain, on : Bool) -> String {
   // (one this view does not hold: only read, never taken away)
   if !on && self.mine == 0 {
     return match (self.ask)(None,false,0) {
-      Some(now) => screen_curtain_state(Some(now))
+      Some((now,_)) => screen_curtain_state(Some(now))
       None => ""
     }
   }
   let serial = if on { self.serial.fetch_add(1)+1 } else { self.mine }
   let now = match (self.ask)(Some(on),false,serial) {
-    Some(now) => Some(now)
-    None => (self.ask)(None,false,0)
+    Some((now,_)) => Some(now)
+    // (no answer, or refused: read back, up only as this very ask's, never as another's held or going)
+    None => match (self.ask)(None,false,0) {
+      Some((true,owner)) if on && owner != screen_curtain_owner(serial) => return ""
+      Some((now,_)) => Some(now)
+      None => None
+    }
   }
   match now {
     Some(true) if on => {
@@ -115,8 +127,8 @@ fn ScreenCurtain::down(self : ScreenCurtain) -> Unit {
     return
   }
   match (self.ask)(Some(false),true,self.mine) {
-    Some(false) => self.let_go()
-    Some(true) => if self.holder.load() != self.mine { self.mine = 0 }
+    Some((false,_)) => self.let_go()
+    Some((true,_)) => if self.holder.load() != self.mine { self.mine = 0 }
     None => ()
   }
 }
