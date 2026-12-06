@@ -515,19 +515,22 @@ fn parse_wasm(v : V, j : Json) -> WasmRef {
     v.add("wasm.sha256", "invalid", "must be 64 lowercase hex digits")
   }
   let profile = opt_str(v, j, "profile", path, "core1+bulk+signext")
+  if profile.length() > 64 {
+    v.add("wasm.profile", "invalid", "at most 64 bytes")
+    return WasmRef::{ file, sha256: sha, profile }
+  }
   let feats = profile.split("+")
   if feats.length() == 0 || feats[0] != "core1" {
     v.add("wasm.profile", "invalid", "must start with `core1`")
   }
-  for i, f in feats {
+  let seen : Map[String, Bool] = Map([])
+  for f in feats {
     if !contains_str(WASM_FEATURES, f) {
       v.add("wasm.profile", "invalid", "unknown feature `" + f + "`")
+    } else if seen.get(f).is_some() {
+      v.add("wasm.profile", "invalid", "duplicate feature `" + f + "`")
     }
-    for k in 0..<i {
-      if feats[k] == f {
-        v.add("wasm.profile", "invalid", "duplicate feature `" + f + "`")
-      }
-    }
+    seen.set(f, true)
   }
   WasmRef::{ file, sha256: sha, profile }
 }

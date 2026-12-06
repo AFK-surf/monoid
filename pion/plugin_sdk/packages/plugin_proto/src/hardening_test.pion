@@ -267,3 +267,28 @@ test "hardening: long or repetitive manifests stay linear and report a bounded n
     Ok(_) => ck(false, "refused")
   }
 }
+
+test "hardening: a long wasm.profile is refused without splitting it" {
+  let sb = StringBuilder::new()
+  sb.write_string("core1")
+  for _ in 0..<5000 {
+    sb.write_string("+bulk")
+  }
+  match parse_manifest(mut_full("core1+bulk+signext", sb.to_string())) {
+    Err(xs) => {
+      ck(xs.length() == 1 && xs[0].path == "wasm.profile", "one issue: " + xs.length().to_string())
+    }
+    Ok(_) => ck(false, "refused")
+  }
+  refused(mut_full("core1+bulk+signext", "core1+bulk+bulk"), "wasm.profile#invalid")
+}
+
+test "hardening: secrets holding JSON escapes are found unescaped and redacted" {
+  let s = "ab\"cd\\ef12"
+  let j = obj([("note", js("x" + s + "y"))])
+  ck(!echoes_secret([s], json_text(j)), "the escaped text alone misses it")
+  ck(json_echoes_secret([s], j), "the structured walk finds it")
+  ck(json_echoes_secret([s], obj([(s, ji(1L))])), "in a key too")
+  ck(result_echoes_secret([s], AsyncResult::RpcReply(1L, j)), "in an RPC reply")
+  ck(redact_secrets([s], "token " + s + " seen") == "token <secret> seen", "redacted")
+}

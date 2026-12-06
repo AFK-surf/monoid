@@ -271,7 +271,8 @@ pub fn Harness::pending_timers(self : Harness) -> Int {
 }
 
 fn Harness::violate(self : Harness, code : String, message : String) -> Unit {
-  self.violations.push(code + ": " + message)
+  // Diagnostics never keep a secret either.
+  self.violations.push(proto::redact_secrets(self.secret_values(), code + ": " + message))
 }
 
 pub fn Harness::has_violation(self : Harness, code : String) -> Bool {
@@ -312,8 +313,8 @@ fn with_fields(req : proto::Json, extra : Array[(String, proto::Json)]) -> proto
 fn Harness::invoke_raw(self : Harness, op : Int, req : proto::Json) -> String {
   let text = proto::json_text(req)
   // The last gate before the plugin: nothing holding a secret is handed to it, whatever path it
-  // came by.
-  if proto::echoes_secret(self.secret_values(), text) {
+  // came by (read unescaped and as sent).
+  if proto::json_echoes_secret(self.secret_values(), req) || proto::echoes_secret(self.secret_values(), text) {
     self.violate("secret_echo_blocked", "a request carrying a secret was not delivered")
     return proto::result_text(proto::InvokeResult::Err("secret_echo_blocked", "request withheld"))
   }
@@ -734,8 +735,12 @@ pub fn Harness::host_import(self : Harness, name : String, args : Array[String])
     return Ok(self.now.to_string())
   }
   if name == "random_bytes" {
+    let n = arg(0).to_int().unwrap_or(-1)
+    if n < 0 || n > 1024 {
+      return Err(proto::policy_err("random_len", "random_bytes takes 0..1024"))
+    }
     let sb = StringBuilder::new()
-    for i in 0..<(arg(0).to_int().unwrap_or(0)) {
+    for i in 0..<n {
       sb.write_string(((i * 37 + 11) & 0xFF).to_string(radix=16))
     }
     return Ok(sb.to_string())
@@ -762,8 +767,11 @@ pub fn Harness::host_import(self : Harness, name : String, args : Array[String])
 pub fn Harness::assert_no_secret_leak(self : Harness) -> Result[Unit, String] {
   for k in self.secrets.keys() {
     let v = self.secrets.get(k).unwrap_or("")
+    // As sent, and as JSON escapes it (a secret holding `"` or `\\`).
+    let q = proto::json_quote(v)
+    let escaped = q.slice(1, q.length() - 1)
     for i, s in self.crossed {
-      if s.contains(v) {
+      if s.contains(v) || s.contains(escaped) {
         return Err("secret `" + k + "` crossed the plugin boundary (message " + i.to_string() + ")")
       }
     }

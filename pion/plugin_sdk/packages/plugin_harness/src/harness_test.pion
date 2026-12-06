@@ -345,3 +345,56 @@ test "harness: synchronous imports follow the op being served, schedule hooks st
   ck(h.kv.get("k") == Some("secret-state"), "the tool's state is untouched by the hook")
   ck(h.host_import("now_ms", []).is_err(), "no import outside an op")
 }
+
+test "harness: a secret holding JSON escapes never reaches the plugin or the diagnostics" {
+  let quoted = "q\"uo\\te-secret"
+  let seen : Array[String] = []
+  let h = Harness::of_text(manifest_text(), fn(op : Int, t : String) -> String {
+    seen.push(t)
+    if op == proto::OP_UI_EVENT {
+      return pending([proto::Effect::UiStationRpc(1L, "lookup", proto::Json::Null)], "s")
+    }
+    done(proto::Json::Null)
+  })
+  ck(h.set_secret("tok", quoted).is_ok(), "stored")
+  h.reply_rpc_with(proto::obj([("token", proto::js(quoted))]))
+  let _ = h.call(proto::OP_UI_EVENT, proto::obj([]))
+  // A request whose own fields hold it is not delivered either.
+  let o = h.call(proto::OP_TOOL_CALL, proto::obj([("args", proto::obj([("x", proto::js(quoted))]))]))
+  ck(o.error_code() == "secret_echo_blocked", "request withheld")
+  for t in seen {
+    match proto::parse_json(t) {
+      Ok(j) => ck(!proto::json_echoes_secret([quoted], j), "decoded input holds no secret: " + t)
+      Err(e) => ck(false, e)
+    }
+  }
+  ck(h.has_violation("secret_echo_blocked"), "recorded")
+  for v in h.violations {
+    ck(!v.contains(quoted), "diagnostics hold no secret")
+  }
+  ck(h.assert_no_secret_leak().is_ok(), "nothing crossed, escaped or not")
+}
+
+test "harness: random_bytes is bounded" {
+  let h = Harness::of_text(manifest_text(), fn(op : Int, t : String) -> String {
+    ignore(op)
+    ignore(t)
+    done(proto::Json::Null)
+  })
+  let res : Array[String] = []
+  let hh = h
+  h.set_driver(fn(op : Int, t : String) -> String {
+    ignore(op)
+    ignore(t)
+    for n in ["-1", "1025", "x", "4", "1024"] {
+      res.push(match hh.host_import("random_bytes", [n]) {
+        Ok(v) => "ok" + v.length().to_string()
+        Err(e) => e.code
+      })
+    }
+    done(proto::Json::Null)
+  })
+  let _ = h.call(proto::OP_TOOL_CALL, proto::obj([]))
+  ck(res[0] == "random_len" && res[1] == "random_len" && res[2] == "random_len", "out of range refused")
+  ck(res[3].starts_with("ok") && res[4].starts_with("ok"), "0..1024 served")
+}

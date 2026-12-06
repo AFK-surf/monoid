@@ -236,6 +236,43 @@ pub fn echoes_secret(secrets : Array[String], s : String) -> Bool {
   false
 }
 
+/// Whether any string or object key inside `j` holds a secret, read unescaped (a secret holding
+/// `"` or `\\` is escaped in JSON text, so a scan of the text alone would miss it).
+pub fn json_echoes_secret(secrets : Array[String], j : Json) -> Bool {
+  match j {
+    Json::Str(s) => echoes_secret(secrets, s)
+    Json::Num(t) => echoes_secret(secrets, t)
+    Json::Arr(xs) => {
+      for x in xs {
+        if json_echoes_secret(secrets, x) {
+          return true
+        }
+      }
+      false
+    }
+    Json::Obj(fs) => {
+      for f in fs {
+        if echoes_secret(secrets, f.0) || json_echoes_secret(secrets, f.1) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+/// `s` with every secret's plaintext replaced, for diagnostics a host keeps.
+pub fn redact_secrets(secrets : Array[String], s : String) -> String {
+  let mut out = s
+  for v in secrets {
+    if v.length() > 0 {
+      out = out.replace(v, "<secret>")
+    }
+  }
+  out
+}
+
 /// Whether any text of result `r` (status line, headers, body, payload, error) holds a secret.
 pub fn result_echoes_secret(secrets : Array[String], r : AsyncResult) -> Bool {
   match r {
@@ -251,7 +288,7 @@ pub fn result_echoes_secret(secrets : Array[String], r : AsyncResult) -> Bool {
       false
     }
     AsyncResult::KvValue(_, v) => echoes_secret(secrets, v.unwrap_or(""))
-    AsyncResult::RpcReply(_, p) => echoes_secret(secrets, json_text(p))
+    AsyncResult::RpcReply(_, p) => json_echoes_secret(secrets, p)
     AsyncResult::Failed(_, code, msg) => echoes_secret(secrets, code) || echoes_secret(secrets, msg)
     _ => false
   }
