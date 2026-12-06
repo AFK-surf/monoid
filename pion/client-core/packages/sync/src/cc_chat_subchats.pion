@@ -171,7 +171,8 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       return value([], words_json, false)
     }
   }
-  let entries = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0)
+  let named_ids : Array[(String, String)] = []
+  let entries = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0, found_ids=Some(named_ids))
   let canon_pst = self.membership.canonicalize(pst, fallback_ws=self.workspace)
   let pst_ws = self.membership.station_workspace(pst, fallback_ws=self.workspace)
   let pth : Option[Int] = match th {
@@ -193,9 +194,25 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   }
   let children : Array[(String, String)] = []
   for e in entries {
+    let cur_ost = self.membership.canonicalize(e.1, fallback_ws=self.workspace)
     let osk = j_str(e.0, "session")
     if osk.length() > 0 {
-      children.push((self.membership.canonicalize(e.1, fallback_ws=self.workspace), osk))
+      children.push((cur_ost, osk))
+    }
+    match e.2 {
+      Some(r) => {
+        let rid = j_str(r, "id")
+        if rid.length() > 0 && rid != osk && !children.contains((cur_ost, rid)) {
+          children.push((cur_ost, rid))
+        }
+      }
+      None => ()
+    }
+  }
+  for nid in named_ids {
+    let pair = (self.membership.canonicalize(nid.0, fallback_ws=self.workspace), nid.1)
+    if !children.contains(pair) {
+      children.push(pair)
     }
   }
   for item in present::cj_arr(parent, "opened") {
