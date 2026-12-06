@@ -11,6 +11,7 @@
 import "collections"
 import "dmath"
 import "mbt_compat"
+import "motion"
 import "settings"
 import "sf"
 import "sfbase"
@@ -296,34 +297,43 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
   stage.reacts(fn() {
     let sz = size()
     let cased = device_case_now(stage, s, sz)
-    (room.width(), room.height().unwrap_or(0.0), sz, over(), mbt_compat::opt_map(cased, fn(k) { k.around() }), debug_room(u, sz, cased))
+    (room.width(), room.height().unwrap_or(0.0), sz, over(), mbt_compat::opt_map(cased, fn(k) { k.around() }), debug_room(u, sz, cased), keyboard_under(stage, s))
   }, fn(now) {
     // Once handed off to a standalone window, a departing stage must not overwrite the standalone window's zoom/box.
     guard !pg.handed_to_window() else { return }
-    let (bw, bh, sz, over, around, __mbt_tup_1) = now; let (room_w, room_h) = __mbt_tup_1
+    let (bw, bh, sz, over, around, __mbt_tup_1, kb) = now; let (room_w, room_h) = __mbt_tup_1
     // A tab can have no room for one layout as it is switched. Keep its last view until it has room again.
     guard bw > 0.0 && bh > 0.0 && bw > room_w && bh > room_h else { return }
     let at = stage.cause_at()
+    // (fitted again: to the stage as it is with the keyboard down, whether it is up or not)
+    let mut refit = false
     if over && !u.over_seen {
-      u.zoom.fit_now(at=at)
+      refit = true
     }
     u.over_seen = over
     if sz != u.fit_for {
-      u.zoom.fit_now(at=at)
+      refit = true
     }
-    let (was_w, was_h) = (u.box_w.untracked(), u.box_h.untracked())
-    if (bw != was_w || bh != was_h) && was_w > 0.0 && was_h > 0.0 && sz == u.fit_for && sz is Some(_) {
+    let (was_w, was_h, was_kb) = (u.box_w.untracked(), u.box_h.untracked(), u.kb_was)
+    let boxed_anew = bw != was_w || bh != was_h
+    if (boxed_anew || kb != was_kb) && was_w > 0.0 && was_h > 0.0 && sz == u.fit_for && sz is Some(_) {
       // Turned, or a fitted view given a new width by the system column: fit again. Height alone (the keyboard)
-      // keeps the picture and pointer as before. (a device's page gives the stage's height to what comes as its state
-      // does, its poses: its picture fitted to what is left, or it would be taken for zoomed in, its body gone)
-      if (was_w > was_h) != (bw > bh) || (u.zoom.fitted && (bw != was_w || s.simulator())) {
-        u.zoom.fit_now(at=at)
-      } else {
+      // keeps the picture and pointer as before. Turned is told by the stage as it is with the keyboard down: one
+      // up so tall it leaves the stage wider than high is no turn (the picture would be fitted to what is left over
+      // it, a sliver). (a device's page gives the stage's height to what comes as its state does, its poses: its
+      // picture fitted to what is left, or it would be taken for zoomed in, its body gone)
+      // (its height alone changed, by the keyboard or anything else, is never a turn: a host that lays the window out
+      // over the keyboard a frame before it says how high the keyboard is keeps the picture as it was too)
+      let turned = bw != was_w && (was_w > was_h + was_kb) != (bw > bh + kb)
+      if turned || (boxed_anew && u.zoom.fitted && (bw != was_w || s.simulator())) {
+        refit = true
+      } else if boxed_anew {
         u.zoom.resize_keeping(bw, bh, signals::untracked(fn() { pointer_now(s, u) }), screen_keep_margin, when=at)
       }
     }
     u.box_w.set(bw)
     u.box_h.set(bh)
+    u.kb_was = kb
     u.fit_for = sz
     let (case_x, case_y) = around.unwrap_or((0.0, 0.0))
     u.case_x = case_x
@@ -332,7 +342,33 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
       Some((w, h)) => u.zoom.natural(w.to_double() * (1.0 + 2.0 * case_x), h.to_double() * (1.0 + 2.0 * case_y), at=at)
       None => u.zoom.natural(0.0, 0.0, at=at)
     }
-    u.zoom.boxed(sf::dmax(0.0, bw - room_w), sf::dmax(0.0, bh - room_h), at=at)
+    let (zw, zh) = (sf::dmax(0.0, bw - room_w), sf::dmax(0.0, bh - room_h))
+    u.zoom_box = (zw, zh)
+    if refit {
+      fit_keyboard_down(u.zoom, zw, zh, kb, at)
+    } else {
+      u.zoom.boxed(zw, zh, at=at)
+    }
+  })
+  // the keys row floating over the stage's foot (sideways, 全屏, the system's bars') and the screen's map in its corner:
+  // the picture's foot may be panned up clear of both, what the keyboard came over brought into sight over them, its
+  // fit left as it was
+  stage.reacts(fn() {
+    let keys = if u.keys_over.get() { keys_over_clear } else { 0.0 }
+    // (the map's only while the picture, as it comes to rest, is taller than the stage over the row: one that fits in it
+    // is never panned under what the map leaves, nor kept there by it)
+    u.zoom.told()
+    let tall = u.shown_at(minimap_at_rest).h > u.box_h.get() - keys + 0.5
+    // (told the zoom only at rest: told while it glides or flings, it would stop there)
+    // det-ok(layout-drawn-while): whether the zoom still goes as this frame is drawn
+    let going = u.zoom.goes_at(stage.drawn_while(fn(t) { u.zoom.goes_at(t) }))
+    if going { Option::None } else { Some(sf::dmax(keys, if tall { u.map_reach.get().1 } else { 0.0 })) }
+  }, fn(foot) {
+    guard !pg.handed_to_window() else { return }
+    match foot {
+      Some(f) => u.zoom.pan_under_bars(0.0, f, at=stage.cause_at())
+      Option::None => ()
+    }
   })
   // zoomed in, the part of the screen in sight told the core, as the zoom comes to rest there (a glide's end)
   stage.reacts(fn() {
@@ -351,6 +387,54 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
     }
     s.look(s.src, part, w, h)
   })
+}
+
+///|
+/// How far the soft keyboard is up over the stage `stage` is on, as far as fitting the picture goes: none where there
+/// is no soft keyboard (with keyboard and mouse a window's height alone is the stage's) or on a device's page (its
+/// poses and its keyboard of its own give its stage its height). Followed.
+fn keyboard_under(stage : view::View, s : ScreenSess) -> Double {
+  if sf::soft_keyboard() && !signals::untracked(fn() { s.simulator() }) {
+    sf::dmax(0.0, stage.keyboard_inset())
+  } else {
+    0.0
+  }
+}
+
+///|
+/// `zoom` fitted at `at` to a stage `w` × `h` whose foot the keyboard covers `kb` of: as it is fitted with the keyboard
+/// down (as large, its top where it is then), the keyboard's height then taken off it as it is when the keyboard comes
+/// up (Zoom::resize_keeping): what was under the keyboard panned up into sight, never the whole made smaller.
+fn fit_keyboard_down(zoom : motion::Zoom, w : Double, h : Double, kb : Double, at : Double) -> Unit {
+  if kb <= 0.0 {
+    zoom.boxed(w, h, at=at)
+    zoom.fit_now(at=at)
+    return
+  }
+  zoom.boxed(w, h + kb, at=at)
+  zoom.fit_now(at=at)
+  zoom.resize_keeping(w, h, Some((0.5, 0.0)), 0.0, when=at)
+}
+
+///|
+/// Only looking, tapped twice at (`ax`, `ay`) at `at`: zoomed in there, or back to fitted (Zoom::double_tap); the
+/// keyboard up `kb` over the stage, its fit the one with the keyboard down (fit_keyboard_down's), never the sliver left
+/// over the keyboard: zoomed past it, back to it (gliding, the tap's point kept where it is as far as the stage lets it);
+/// at it, in from it.
+fn screen_double_tap(u : ScreenUi, kb : Double, ax : Double, ay : Double, at : Double) -> Unit {
+  let (zw, zh) = u.zoom_box
+  let scale = u.zoom.scale_at(at)
+  match u.zoom.rect_at(at) {
+    Some((_, _, w, h)) if kb > 0.0 && zw > 0.0 && zh > 0.0 && scale > 0.0 => {
+      let fit = sf::dmin(zw / (w / scale), (zh + kb) / (h / scale))
+      if scale > fit * 1.01 {
+        u.zoom.zoom_to(fit, ax, ay, true, at=at)
+      } else {
+        u.zoom.zoom_to(sf::dmax(fit * 2.5, 1.0), ax, ay, true, at=at)
+      }
+    }
+    _ => u.zoom.double_tap(ax, ay, at=at)
+  }
 }
 
 ///|
@@ -400,6 +484,8 @@ fn screen_stage_picture(stage : view::View, pg : ScreenPage, size : () -> Option
       // (on its way back, as it was, faded)
       .alpha(.By(fn() { if s.phase_now() != "live" && s.shown_seen() && !over() { 0.4 } else { 1.0 } }), loc="src/sfpages/screen_stage.mbt:392:7-401:104@stillfail")
       |> ignore
+      // (an offscreen film's frame of its own, where a device's video layer shows it)
+      screen_fix_stand_in(pic)
       pic.pick(at_once=true, fn() { s.streams_told.get() }, fn(w, _) {
         w.over(.Is(true), loc="src/sfpages/screen_stage.mbt:404:9-404:25@stillfail") |> ignore
         match s.stream {
@@ -774,6 +860,8 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
           notes(before)
         }, loc="src/sfpages/screen_stage.mbt:769:9-773:11@stillfail")
         |> ignore
+        // (the screen's map beside them, at the foot's end, while the keys row is not over it)
+        screen_minimap_node(row, pg, row=true, under=ui::Space::S3.px(), shown=fn() { !u.keys_over.get() })
         mouse_float_node(row, pg)
       }, loc="src/sfpages/screen_stage.mbt:766:7-776:9@stillfail")
       |> ignore
@@ -782,6 +870,8 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
         sf::style_node(c, fn() { stage_foot }, loc="src/sfpages/screen_stage.mbt:780:9-780:47@stillfail")
         c|> ignore
         notes(c)
+        // (the screen's map at the foot's end, under what is said there, while the keys row is not over it)
+        screen_minimap_node(c, pg, row=false, under=ui::Space::S4.px(), shown=fn() { !u.keys_over.get() })
       }, loc="src/sfpages/screen_stage.mbt:779:7-783:9@stillfail")
       |> ignore
     }
@@ -1383,7 +1473,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
           // only looking: tapped twice near the same place, zoomed in there (or back to fitted)
           let near = ((g.sx - g.tx) * (g.sx - g.tx) + (g.sy - g.ty) * (g.sy - g.ty)).sqrt() < screen_slop * 4.0
           if g.tap_open && near {
-            u.zoom.double_tap(g.sx, g.sy, at=at)
+            screen_double_tap(u, signals::untracked(fn() { keyboard_under(stage, s) }), g.sx, g.sy, at)
             (g.tap_off)()
             g.tap_open = false
           } else {

@@ -26,6 +26,7 @@ pub fn reset() -> Unit {
   screen_fix_mode.v = ""
   screen_fix_by_screen.v = false
   screen_fix_heard.v = Option::None
+  screen_fix_given.v = Option::None
   screens_open.clear()
   screen_uis.clear()
   screen_leases_reset()

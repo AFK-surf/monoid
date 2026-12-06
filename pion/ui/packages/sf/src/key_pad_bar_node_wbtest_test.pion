@@ -65,7 +65,7 @@ test "a row short of room: its least used keys leave it for ⋯, which turns the
   let turned : signals::Signal[Array[String]] = signals::signal([])
   let shift = signals::signal(false)
   let key = fn(cap : String, drop : Int) -> KeyPadKey {
-    KeyPadKey::{ cap: cap, name: cap, icon: "", drop: drop, held: Option::None, felt: Option::None, press: fn() { } }
+    KeyPadKey::{ cap: cap, name: cap, icon: "", drop: drop, held: Option::None, felt: Option::None, press: fn() { }, hold: Option::None }
   }
   let tt = u5_case(fn(root) {
     root.box(fn(narrow) {
@@ -78,6 +78,7 @@ test "a row short of room: its least used keys leave it for ⋯, which turns the
         held: Some(fn() { shift.get() }),
         felt: Option::None,
         press: fn() { shift.set(!shift.get()) },
+        hold: Option::None,
       }, key("Alt", 2), key("Home", 4), key("End", 4)], turned, loc="src/controls/key_pad_bar_node_wbtest.mbt:59:7-78:8@ui")
       |> ignore
     }, loc="src/controls/key_pad_bar_node_wbtest.mbt:57:5-80:7@ui")
@@ -98,4 +99,55 @@ test "a row short of room: its least used keys leave it for ⋯, which turns the
   tt.run_for(ui::move_most_ms)
   { let __mbt_aa_23 = shown("Shift"); if !(__mbt_aa_23) { panic("assertion failed at key_pad_bar_node_wbtest.mbt:96: expected true") } }
   { let __mbt_aa_24 = shown("Esc"); if !(__mbt_aa_24) { panic("assertion failed at key_pad_bar_node_wbtest.mbt:97: expected true") } }
+}
+
+///|
+test "a key that acts while held: told as a finger's press goes down and as it is let go, slid off or called off; such a press never its press as it is let go" {
+  let turned : signals::Signal[Array[String]] = signals::signal([])
+  let told : Array[Bool] = []
+  let pressed = signals::ref_new(0)
+  let tt = u5_case(fn(root) {
+    key_pad_row_node(root, [KeyPadKey::{
+      cap: "Hold",
+      name: "Hold",
+      icon: "",
+      drop: 0,
+      held: Option::None,
+      felt: Option::None,
+      press: fn() { pressed.v = pressed.v + 1 },
+      hold: Some(fn(down) { told.push(down) }),
+    }], turned, loc="src/controls/key_pad_bar_node_wbtest.pion:hold")
+    |> ignore
+  })
+  let at = fn() {
+    let mut out = (0.0, 0.0)
+    for s in tt.semantics() {
+      if s.label == "Hold" {
+        let (x, y, w, h) = s.rect
+        out = (x + w / 2.0, y + h / 2.0)
+      }
+    }
+    out
+  }
+  let (x, y) = at()
+  // held: told down at once, nothing more while held, up as it is let go; no press
+  tt.press_at(x, y)
+  { if !(told == [true]) { panic("told down as it goes down") } }
+  tt.run_for(600.0)
+  { if !(told == [true]) { panic("nothing more while held") } }
+  tt.release(x, y)
+  { if !(told == [true, false] && pressed.v == 0) { panic("told up as it is let go, no press: \{pressed.v}") } }
+  // slid off it: told up there, not again as it is let go
+  tt.press_at(x, y)
+  tt.touch(1, x, y + 40.0)
+  tt.touch(1, x, y + 160.0)
+  tt.draw()
+  { if !(told == [true, false, true, false]) { panic("told up as it is slid off") } }
+  tt.touch(2, x, y + 160.0)
+  tt.draw()
+  { if !(told == [true, false, true, false] && pressed.v == 0) { panic("nothing as it is let go away") } }
+  // tapped: down and up, still no press
+  tt.tap(x, y)
+  tt.draw()
+  { if !(told == [true, false, true, false, true, false] && pressed.v == 0) { panic("a tap: down and up alone") } }
 }
