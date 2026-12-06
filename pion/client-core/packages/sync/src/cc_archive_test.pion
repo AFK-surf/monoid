@@ -1,4 +1,6 @@
+import "base_codec"
 import "effect"
+import "present"
 
 let ARCHIVE_TEST_NOW : Int64 = 1790000000000L
 let ARCHIVE_TEST_DAY : Int64 = 86400000L
@@ -117,4 +119,134 @@ test "archive paging: fleet stops at the eight-day floor, a subchats viewer upgr
   archive_test_sub(core, 4, "archive")
   let _ = rt.run_ready()
   archive_test_assert(st.seen.length() == 5, "archive shares completed whole sweep")
+}
+
+fn archive_test_value(core : ClientCore, id : Int, ws : String = "") -> String {
+  let scoped = if ws == "" { "" } else { ",\"scope\":\"" + ws + "\"" }
+  let request = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"archive\"" + scoped + "}}"
+  match core.handle_wire(request) {
+    Some((value, _)) => value
+    None => panic("archive: missing first frame")
+  }
+}
+
+test "archive review: first two subscribers see reading before the request is answered" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  dt_put_workspace(core)
+  core.attach_station_transport(OPS_WS + "/st1", archive_test_wire(st, [], [false]))
+  let first = archive_test_value(core, 1, ws=OPS_WS)
+  let second = archive_test_value(core, 2, ws=OPS_WS)
+  archive_test_assert(first.contains("\"reading\":true") && second.contains("\"reading\":true"), "both first archive frames say reading")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 1, "both viewers share a single request")
+}
+
+fn archive_test_rows() -> String {
+  "{\"rows\":[{\"id\":\"archived\",\"session\":\"archived\",\"title\":\"Kept archive row\",\"lastActiveAt\":" + ARCHIVE_TEST_NOW.to_string() + ",\"archived\":{\"at\":" + ARCHIVE_TEST_NOW.to_string() + ",\"by\":\"auto\"}}],\"next\":null}"
+}
+
+test "archive review: language and device offset invalidate the retained first read" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  dt_put_workspace(core)
+  core.set_choose_host(fn(_st) { false }, fn() { ARCHIVE_TEST_NOW })
+  let addr = OPS_WS + "/st1"
+  core.attach_station_transport(addr, archive_test_wire(st, [], [false]))
+  archive_test_sub(core, 9, "archive")
+  let _ = rt.run_ready()
+  st.answer(200, archive_test_rows())
+  let _ = rt.run_ready()
+  core.detach_station_transport(addr)
+  ss_unsub(core, 9)
+  let before = archive_test_value(core, 1, ws=OPS_WS)
+  core.set_row_language("en")
+  let next = archive_test_value(core, 2, ws=OPS_WS)
+  archive_test_assert(!before.contains("Auto-archived when idle") && next.contains("Auto-archived when idle"), "new subscriber sees the changed language before the flush: " + before + " -> " + next)
+  rt.advance(50)
+  let _ = rt.run_ready()
+  let frames = ops_frames(core)
+  let updated = frame_of(frames, 1)
+  archive_test_assert(match updated { Some(frame) => present::cj_get(frame, "delta").is_some(); None => false }, "existing subscriber sees the changed language")
+  db.ran.clear()
+  core.set_utc_offset(60)
+  let _ = archive_test_value(core, 3, ws=OPS_WS)
+  archive_test_assert(db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "offset change discards the active projection before the flush")
+}
+
+test "archive review: authorization confirmation survives station detach and avoids a second clear" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  let addr = OPS_WS + "/st1"
+  dt_put_workspace(core)
+  core.attach_station_transport(addr, archive_test_wire(st, [], [false]))
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64() + 1L
+  let epoch = core.membership.bump_cred_epoch(OPS_WS)
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, epoch)
+  let _ = core.auth.bump_workspace(OPS_WS)
+  archive_test_sub(core, 1, "archive")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 0, "archive waits for station authorization")
+  let _ = core.confirm_cloud_auth_key(OPS_WS, "workspace:" + OPS_WS, gen, captured_cred_epoch=epoch)
+  archive_test_assert(core.confirm_station_auth_key(OPS_WS, "chats:" + addr, gen, epoch), "station authorization confirms")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 1, "confirmed station answers its archive")
+  db.ran.clear()
+  st.answer(200, archive_test_rows())
+  let _ = rt.run_ready()
+  archive_test_assert(db.ran.contains("DELETE FROM chat WHERE station = ? AND archived = 1"), "the first confirmed page clears the old archive")
+  archive_test_assert(db.lists.contains(addr + "/archived"), "archive page committed")
+  core.detach_station_transport(addr)
+  ss_unsub(core, 1)
+  db.ran.clear()
+  let offline = archive_test_value(core, 2, ws=OPS_WS)
+  archive_test_assert(offline.contains("\"reading\":false") && offline.contains("Kept archive row"), "detaching keeps the committed archive readable offline")
+  core.attach_station_transport(addr, archive_test_wire(st, [], [false]))
+  ss_unsub(core, 2)
+  archive_test_sub(core, 3, "archive")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2, "reattaching requests a new sweep")
+  db.ran.clear()
+  st.answer(200, archive_test_page(None))
+  let _ = rt.run_ready()
+  archive_test_assert(!db.ran.contains("DELETE FROM chat WHERE station = ? AND archived = 1"), "reattaching does not clear confirmed rows")
+}
+
+test "archive review: successful session writes restart a complete sweep" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  let addr = OPS_WS + "/st1"
+  dt_put_workspace(core)
+  core.attach_station_transport(addr, st.transport())
+  core.set_online(true)
+  archive_test_sub(core, 1, "archive")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 1, "opening starts the sweep")
+  st.answer(200, archive_test_page(None))
+  let _ = rt.run_ready()
+
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + addr + "\",\"session\":\"archived\",\"title\":\"Renamed\"}}")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2 && st.seen[1] == "POST /sessions/archived/title", "archive is still current while the rename is pending")
+  st.answer(200, "{}")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 3 && st.seen[2] == "GET /chats?archived=1&page=", "successful queued rename rereads the archive")
+  st.answer(200, archive_test_page(None))
+  let _ = rt.run_ready()
+
+  let choice = base_codec::json_obj([("station", base_codec::json_str(addr)), ("key", base_codec::json_str("archived")), ("model", base_codec::json_str("claude-opus-5-5"))])
+  core.choose_perform_k("session.settings", choice, fn(_answer) {})
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 4 && st.seen[3] == "POST /sessions/archived/settings", "settings use the direct chooser route")
+  st.answer(200, "{}")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 5 && st.seen[4] == "GET /chats?archived=1&page=", "successful direct settings reread the archive")
 }

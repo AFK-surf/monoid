@@ -850,6 +850,30 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
+  } else if stmt.starts_with("SELECT id, thread, archived_at, session, title, ") {
+    for key in self.chat_order {
+      match self.chats.get(key) {
+        Some(c) if c.archived == 1 && c.station == p_str(p, 0) => {
+          let doc = match base_codec::json_parse(c.json) {
+            base_codec::JsonParseResult::Ok(v) => v
+            base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+          }
+          let archived = present::cj_at(doc, "archived")
+          if present::cj_get(archived, "at").is_some() {
+            rows.push(base_codec::json_arr([
+              base_codec::json_str(c.id),
+              match c.thread { Some(th) => base_codec::json_int(th); None => base_codec::Json::Null },
+              present::cj_at(archived, "at"),
+              present::cj_at(doc, "session"),
+              present::cj_at(doc, "title"),
+              base_codec::Json::Null,
+              present::cj_at(archived, "by"),
+            ]))
+          }
+        }
+        _ => ()
+      }
+    }
   } else if stmt.starts_with("SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1") {
     // The wire cancellation tests feed the empty archive to the simulated store.
     ()

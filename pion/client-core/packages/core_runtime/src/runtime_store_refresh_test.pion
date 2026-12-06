@@ -1,4 +1,5 @@
 import "base_codec"
+import "protocol"
 import "sync"
 
 fn refresh_test_sub(h : Harness, sess : RuntimeSession, id : Int, topic : String) -> Unit {
@@ -182,9 +183,12 @@ test "runtime store: joinable follows the owner it reads across discovery, reass
 
   pion_rt_test_emitted_clear()
   b_docs.set("me", me_json("u-b", [IT_WS1, IT_WS2]))
-  refresh_test_cloud_me(h, sess, me)
+  sess.core.set_device_choice(base_codec::json_obj([
+    ("workspaceOwners", base_codec::json_obj([(IT_WS1, base_codec::json_str("u-b")), (IT_WS2, base_codec::json_str("u-a"))])),
+  ]))
+  sess.core.keep_workspace_owners([(IT_WS1, "u-b"), (IT_WS2, "u-b")])
   send(h, sess, "{\"id\":233,\"call\":\"prefs.get\"}")
-  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 1 && emitted("rig-b") >= 1, "the earlier owner supplies its rig")
+  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 1 && emitted("rig-b") >= 1, "joinable refreshes when chooser state and the owner both change in one drain")
 
   pion_rt_test_emitted_clear()
   b_docs.set("me", me_json("u-b", [IT_WS1]))
@@ -287,4 +291,55 @@ test "runtime store: first replies precede background flushes, and slow flushes 
   let later = flushes()
   let hold = (compute_calls[0] * 60 + 12).to_string()
   runtime_integration_must(later.length() == 1 && later[0].contains("\"stillfail.rounds\":2") && later[0].contains("\"stillfail.held_ms\":" + hold), "the next report contains the two rounds and the longest hold")
+}
+
+test "runtime store: default workspace change refreshes the archive and its next subscriber" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  sess.core.detach_station_transport(IT_WS1 + "/" + IT_ST1)
+  sess.core.detach_station_transport(IT_WS2 + "/" + IT_ST2)
+  sess.core.switch_workspace(IT_WS1)
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt.starts_with("SELECT id, thread, archived_at, session, title, ") {
+      let st = param_text(p, 0)
+      let name = if st == IT_WS1 + "/" + IT_ST1 {
+        "First archive"
+      } else if st == IT_WS2 + "/" + IT_ST2 {
+        "Second archive"
+      } else {
+        return Some([])
+      }
+      return Some([
+        base_codec::json_arr([
+          base_codec::json_str(name), base_codec::Json::Null, base_codec::json_int64(1790000000000L),
+          base_codec::json_str("s"), base_codec::json_str(name), base_codec::Json::Null, base_codec::Json::Null,
+        ]),
+      ])
+    }
+    None
+  })
+  let topic = protocol::Topic::{ name: "archive", params: [] }
+  let open_default = fn(id : Int64) -> Unit {
+    dispatch_to_core(sess, protocol::CoreRequest::Subscribe(id, topic, false, None, None, protocol::SubGen::none()))
+  }
+  pion_rt_test_emitted_clear()
+  open_default(250L)
+  runtime_integration_must(emitted("\"title\":\"First archive\"") == 1, "first subscriber uses the current workspace: " + emitted_text())
+
+  sess.core.switch_workspace(IT_WS2)
+  pion_rt_test_emitted_clear()
+  open_default(251L)
+  runtime_integration_must(emitted("\"title\":\"Second archive\"") == 1 && emitted("\"title\":\"First archive\"") == 0, "first reply bypasses the old default workspace projection: " + sess.core.workspace + " " + emitted_text())
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(emitted("\"id\":250,\"delta\"") == 1, "the existing observer follows the changed default workspace")
+
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":252,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  open_default(253L)
+  runtime_integration_must(emitted("\"id\":252,\"ok\"") == 1 && emitted("\"title\":\"First archive\"") == 1, "prefs.set moves the default workspace before the next archive first frame: " + emitted_text())
 }

@@ -144,6 +144,14 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
   ]), None))
 }
 
+/// Update the host's offset used to project days and usage windows.
+pub fn ClientCore::set_utc_offset(self : ClientCore, offset : Int) -> Unit {
+  if self.utc_offset_min == offset { return }
+  self.utc_offset_min = offset
+  self.queue_view_refresh(fn(_t) { true })
+  self.archive_topics_moved(protocol::Topic::{ name: "fleet", params: [] })
+}
+
 /// `client.device`.
 fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   // 1:1 with `client/core-ts/src/prefs.ts:518-560` (`device`)

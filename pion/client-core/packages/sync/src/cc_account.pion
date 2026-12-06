@@ -28,6 +28,8 @@ pub fn ClientCore::switch_workspace(self : ClientCore, ws : String) -> Unit {
     })
   }
   self.workspace = ws
+  self.queue_view_refresh(fn(t) { protocol::topic_workspace(t).is_none() })
+  self.archive_topics_moved(protocol::Topic::{ name: "archive", params: [] })
   match self.membership.role_of(ws) {
     Some(r) => { self.viewer_role = r }
     None => if self.db_account_sub.is_some() { self.viewer_role = "member" }

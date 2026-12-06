@@ -522,6 +522,11 @@ test "b6e3 R2 station_usage hardening: 2-Core isolation, on_drop inflight recove
   let _ = core_b.drain_pending_wire_events()
   st_b.answer(bp_usage_requests(st_b)[1], 200, ok_body)
   let _ = rt.run_ready()
+  for ev in core_b.drain_pending_wire_events() {
+    b6e3_up_must(!ev.0.contains("\"id\":10,"), "fleet usage changes wait for the coalescing window")
+  }
+  rt.advance(VIEW_COALESCE_MS)
+  let _ = rt.run_ready()
   let fleet_evs = core_b.drain_pending_wire_events()
   let mut fleet_pushed = false
   for ev in fleet_evs {
@@ -633,22 +638,31 @@ test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_w
   st.answer(bp_usage_requests(st)[5], 200, valid_usage)
   let _ = rt.run_ready()
 
-  // 3. [P1-5] `overview` quota update alone (`20 -> 70`) pushes `usage` subscription (`id: 1`) with updated `accounts[0].quota`!
+  // 3. [P1-5] An overview quota change alone refreshes the usage subscription in the coalesced turn.
   let ov_q20 = "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"connects\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude Max\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"enabled\":true,\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":20}],\"checkedAt\":1}}]}"
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("ov-q20"), name: "overview", data: ov_q20 }])
+  let _ = rt.run_ready()
+  rt.advance(VIEW_COALESCE_MS)
   let _ = rt.run_ready()
   let _ = core.drain_pending_wire_events()
   let ov_q70 = "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"connects\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude Max\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"enabled\":true,\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":70}],\"checkedAt\":2}}]}"
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("ov-q70"), name: "overview", data: ov_q70 }])
   let _ = rt.run_ready()
+  for ev in core.drain_pending_wire_events() {
+    b6e3_up_must(!ev.0.contains("\"id\":1,"), "overview quota changes wait for the coalescing window")
+  }
+  rt.advance(VIEW_COALESCE_MS)
+  let _ = rt.run_ready()
   let q_evs = core.drain_pending_wire_events()
   let mut pushed_q70 = false
+  let q_frames : Array[String] = []
   for ev in q_evs {
-    if ev.0.contains("\"id\":1,") && ev.0.contains("70") {
+    q_frames.push(ev.0)
+    if ev.0.contains("\"id\":1,") && ev.0.contains("\"left\"],\"set\":30") {
       pushed_q70 = true
     }
   }
-  b6e3_up_must(pushed_q70, "overview quota 20 -> 70 immediately pushed usage subscription id 1")
+  b6e3_up_must(pushed_q70, "overview quota 20 -> 70 reached usage subscription id 1 in the flush: " + q_frames.join(" | "))
 
   // 4. [P1-3] `shown_again_on_confirm`: subscribing `usage` / `fleet` during `PendingAuthConfirm`, then confirming `chats:<st>` (with NO manual `fetch_station_usage` and NO SSE `usage`), automatically issues `GET /usage`!
   let st_conf = CarryStation::new()

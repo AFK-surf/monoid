@@ -18,7 +18,6 @@ struct ArchiveSlot {
   mut current : Bool
   mut floor : Option[Int64]
   mut failure : Option[String]
-  mut confirmed : Bool
   mut request : Option[RequestHandle]
 }
 
@@ -63,8 +62,15 @@ fn ClientCore::archive_names_station(self : ClientCore, topic : protocol::Topic,
   }
 }
 
-fn ClientCore::archive_demand(self : ClientCore, st : String) -> ArchiveDemand {
+fn ClientCore::archive_demand(self : ClientCore, st : String, opening : Option[protocol::Topic] = None) -> ArchiveDemand {
   let mut fleet = false
+  match opening {
+    Some(t) if self.archive_names_station(t, st) => {
+      if t.name != "fleet" { return ArchiveDemand::Whole }
+      fleet = true
+    }
+    _ => ()
+  }
   for t in self.all_active_topics() {
     if self.archive_names_station(t, st) {
       if t.name != "fleet" { return ArchiveDemand::Whole }
@@ -104,23 +110,27 @@ fn ClientCore::archive_forget_where(self : ClientCore, take : (String) -> Bool) 
   }
 }
 
-fn ClientCore::archive_tune(self : ClientCore, st : String) -> Unit {
-  let want = self.archive_demand(st)
+fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[protocol::Topic] = None) -> Unit {
+  let want = self.archive_demand(st, opening=opening)
   match want {
     ArchiveDemand::Hidden => {
       match self.archives.get(st) {
-        Some(slot) if slot.reading => slot.cancel()
+        Some(slot) if slot.reading => {
+          slot.cancel()
+          self.archive_refresh(st, false)
+        }
         _ => ()
       }
       return
     }
     _ => ()
   }
-  if !self.station_read_open(st) || self.station_transport_of(st).is_none() { return }
+  if !self.station_read_open(st) { return }
+  if !self.local_outbox.station_transports.contains(st) && !self.station_streams.contains(st) { return }
   let slot = match self.archives.get(st) {
     Some(found) => found
     None => {
-      let fresh = ArchiveSlot::{ sweep: 0, reading: false, current: false, floor: None, failure: None, confirmed: false, request: None }
+      let fresh = ArchiveSlot::{ sweep: 0, reading: false, current: false, floor: None, failure: None, request: None }
       self.archives.set(st, fresh)
       fresh
     }
@@ -133,19 +143,20 @@ fn ClientCore::archive_tune(self : ClientCore, st : String) -> Unit {
   slot.sweep += 1
   slot.reading = true
   slot.failure = None
+  self.archive_refresh(st, false)
   let read = ArchiveRead::{
     station: st, sweep: slot.sweep, gen: self.station_gen(st), slot, seen: Map::new(), cursors: Map::new(), ord: None, upper: None,
   }
   self.archive_next(read, "", 0)
 }
 
-fn ClientCore::archive_topics_moved(self : ClientCore, t : protocol::Topic) -> Unit {
+fn ClientCore::archive_topics_moved(self : ClientCore, t : protocol::Topic, opening : Bool = false) -> Unit {
   // The mounted stations include the primary station before its workspace view arrives.
   let stations = self.extra_sync.keys()
   if !stations.contains(self.station) { stations.push(self.station) }
   for st in stations {
     if self.archives.get(st).is_some() || self.archive_names_station(t, st) {
-      self.archive_tune(st)
+      self.archive_tune(st, opening=if opening { Some(t) } else { None })
     }
   }
 }
@@ -167,22 +178,15 @@ fn ClientCore::archive_stands(self : ClientCore, r : ArchiveRead) -> Bool {
 }
 
 fn ClientCore::archive_rows_confirmed(self : ClientCore, st : String) -> Bool {
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if !self.archives_unconfirmed.contains(ws) { return true }
-  match self.archives.get(st) {
-    Some(slot) => slot.confirmed
-    None => false
-  }
+  !self.archives_unconfirmed.contains(st)
 }
 
 fn ClientCore::archive_refresh(self : ClientCore, st : String, rows_changed : Bool) -> Unit {
-  let changes = self.router.refresh_topics_matching(fn(t : protocol::Topic) -> Bool {
-    (t.name == "archive" || (rows_changed && archive_topic(t.name))) && self.archive_names_station(t, st)
+  self.queue_view_refresh(fn(t) {
+    (t.name == "archive" || (rows_changed && t.name == "fleet")) && self.archive_names_station(t, st)
   })
-  for entry in changes {
-    let (topic, event) = entry
-    let (json, bytes) = self.encode_sub_event(topic, event)
-    self.emit_wire_out(json, bytes=bytes)
+  if rows_changed {
+    self.push_subs_where(fn(t) { t.name == "chatSubchats" && self.archive_names_station(t, st) })
   }
 }
 
@@ -215,7 +219,6 @@ fn ClientCore::archive_next(self : ClientCore, r : ArchiveRead, cursor : String,
   let priority = if cursor == "" { effect::priority_shown() } else { effect::priority_background() }
   let _ = self.rt.fork_quiet_named(key, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sy.lane.run_k(key, priority, fn(_preempt : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      if cursor == "" && attempt == 0 && self.archive_stands(r) { self.archive_refresh(r.station, false) }
       let sent = self.archive_stands(r) && self.station_get_k(
         r.station, "/chats?archived=1&page=" + encode_uri_component(cursor), "archived",
         fn(got : StationGot) -> Unit {
@@ -309,7 +312,7 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
   let changed = match result {
     sql::SqlResult::Err(e) => { self.archive_retry(r, cursor, attempt, e.to_string()); return }
     sql::SqlResult::Ok((ord, by, changed)) => {
-      r.slot.confirmed = true
+      if page.clear { self.archives_unconfirmed.remove(r.station) }
       r.ord = ord
       r.upper = end
       for row in rows {
@@ -330,7 +333,7 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     r.slot.current = next.is_none()
     r.slot.floor = floor
   }
-  if changed || !r.slot.reading { self.archive_refresh(r.station, changed) }
+  if changed || page.clear || !r.slot.reading { self.archive_refresh(r.station, changed || page.clear) }
   match next {
     Some(n) if self.archive_stands(r) => {
       r.cursors.set(n, true)

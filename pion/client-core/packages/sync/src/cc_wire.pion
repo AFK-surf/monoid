@@ -281,7 +281,9 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
     AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {
       self.archive_forget_where(fn(st : String) -> Bool { self.membership.station_workspace(st, fallback_ws=self.workspace) == ws })
       if self.membership.has_pending_auth_confirm(ws) {
-        self.archives_unconfirmed.set(ws, true)
+        for st in self.collect_stations_to_purge(ws) {
+          self.archives_unconfirmed.set(st, ws)
+        }
       }
       // (its permissions to be confirmed again: nothing heard or shown of its chats kept, nothing noticed meanwhile)
       if self.membership.has_pending_auth_confirm(ws) {

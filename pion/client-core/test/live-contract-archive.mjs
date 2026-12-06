@@ -82,7 +82,7 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
     const tie = row("tie-on-page-2", tieAt);
     pages[1].unshift(tie);
     let requested = respondPages(station, pages);
-    const sweep = async (id, total, pageCount = pages.length) => {
+    const beginSweep = async (id) => {
       station.seen.length = 0;
       await start(station.origin);
       const build = await core.call(5, "client.device", { app: "desktop", build: BUILD });
@@ -92,6 +92,9 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
       // Subscribe after the initial non-resumed stream is open, so it cannot restart our sweep.
       await station.heard(e => e.path === "/chats" || e.path === "/changed/shared");
       core.send({ id, subscribe: { topic: "archive", scope: WS, limit: PAGE } });
+    };
+    const sweep = async (id, total, pageCount = pages.length) => {
+      await beginSweep(id);
       await core.waitFor(m => {
         if (m.id !== id) return false;
         let seenTotal, reading, started = false;
@@ -165,6 +168,46 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
       assert.deepEqual(readIds(db).map(x => x.id), longer.flat().map(x => x.id));
       assert.equal(db.prepare("SELECT count(*) AS n FROM archive_audit").get().n, more.length,
         "twice as many pages write only the newly added rows");
+    } finally { db.close(); }
+
+    // Place the middle page's existing final row one representable step past the
+    // previous page. Its new leading row needs integer spacing.
+    const top = row("precision-top", AT);
+    const inserted = row("precision-inserted", AT - 1_000);
+    const anchor = row("precision-anchor", AT - 2_000);
+    const tail = row("precision-tail", AT - 3_000);
+    db = openDb();
+    try {
+      db.prepare("DELETE FROM chat WHERE station = ? AND archived = 1").run(address);
+      const put = db.prepare(`
+        INSERT INTO chat(station, archived, id, ord, session, title, last_active, archived_at, archived_mark, json)
+        VALUES (?, 1, ?, ?, ?, ?, ?, ?, 1, ?)
+      `);
+      for (const [r, ord] of [[top, 1], [anchor, 1 + Number.EPSILON], [tail, 2]]) {
+        put.run(address, r.id, ord, r.session, r.title, r.lastActiveAt, r.archived.at, JSON.stringify(r));
+      }
+    } finally { db.close(); }
+    const nextPage = Promise.withResolvers();
+    const hold = Promise.withResolvers();
+    t.after(() => hold.resolve());
+    requested = respondPages(station, [[top], [inserted, anchor], [tail]], async page => {
+      if (page !== 2) return;
+      nextPage.resolve();
+      await hold.promise;
+    });
+    await beginSweep(14);
+    const first = await core.waitFor(m => m.id === 14 && m.value, "precision sweep begins");
+    assert.equal(first.value.wait.reading, true);
+    await nextPage.promise;
+    await pause();
+    hold.resolve();
+    assert.equal(requested(), 3);
+    db = openDb();
+    try {
+      const stored = readIds(db);
+      assert.deepEqual(stored.map(x => x.id), [top.id, inserted.id, anchor.id, tail.id],
+        "precision fallback keeps the next page strictly after the current page");
+      assert.ok(stored[2].ord < stored[3].ord, "precision fallback shifts the untouched tail before reading it");
     } finally { db.close(); }
   });
 }

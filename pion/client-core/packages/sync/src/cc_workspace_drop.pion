@@ -45,6 +45,10 @@ fn ClientCore::collect_stations_to_purge(self : ClientCore, ws : String) -> Arra
 /// Pure in-memory purge of all caches, transports, outbox, composers, locks, marks, and notices
 /// belonging to `ws` / `stations` (zero SQLite or host I/O).
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
+  self.archive_forget_where(fn(st) { stations.contains(st) || choose_scope_of(st) == ws })
+  for st in self.archives_unconfirmed.keys() {
+    if self.archives_unconfirmed.get(st) == Some(ws) { self.archives_unconfirmed.remove(st) }
+  }
   self.profiles_overview.forget_workspace(ws)
   self.search_stamps.clear()
   for t in self.all_active_topics() {

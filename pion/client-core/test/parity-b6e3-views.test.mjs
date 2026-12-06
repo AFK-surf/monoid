@@ -173,7 +173,7 @@ before(() => {
   }
   tmpDir = mkdtempSync(join(tmpdir(), "b6e3-parity-"));
   parityBin = join(tmpDir, "parity_cli");
-  execFileSync(resolvePionc(), ["build", "-o", parityBin, "pion/client-core/packages/parity_cli"], {
+  execFileSync(resolvePionc(), ["build", "--release", "-o", parityBin, "pion/client-core/packages/parity_cli"], {
     cwd: ROOT,
     stdio: "inherit",
   });

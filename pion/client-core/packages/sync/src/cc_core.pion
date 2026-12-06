@@ -93,7 +93,7 @@ pub struct ClientCore {
   mut cloud_me_changes : CloudMeChanges
   archives : Map[String, ArchiveSlot]
   view_refresh : ViewRefresh
-  archives_unconfirmed : Map[String, Bool]
+  archives_unconfirmed : Map[String, String]
   // what each station said of the transfers into its drive (`driveTransfers`, cc_drive_transfers.pion)
   drive_transfers : DriveTransfersStore
   // what each station said of its screens and terminals (`screens`, `terminals`, cc_station_screens.pion)

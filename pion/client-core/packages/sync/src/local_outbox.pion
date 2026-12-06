@@ -79,6 +79,7 @@ pub struct ChangingOverlay {
   pub body_json : Option[base_codec::Json]
   pub fallback_method : Option[String]
   pub fallback_path : Option[String]
+  changes_archive : Bool
   pub previous_chat_json : Option[String]
   pub mut done : Bool
   mut row_changed : Bool
@@ -575,6 +576,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               body_json: body_opt,
               fallback_method: j_opt_str(cj, "fallbackMethod"),
               fallback_path: j_opt_str(cj, "fallbackPath"),
+              changes_archive: changing_changes_archive(cj, cr.station, kind_s, path_s, cid),
               previous_chat_json: None,
               done: false,
               row_changed: false,

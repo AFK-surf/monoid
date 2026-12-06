@@ -172,6 +172,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
           }
           _ => ()
         }
+        if req.method != "GET" && req.effect.changes_archive() { self.archive_changed(canon) }
         k(Ok(parsed))
       } else {
         k(Err(station_http_error(lang, reply.status, reply.body)))
