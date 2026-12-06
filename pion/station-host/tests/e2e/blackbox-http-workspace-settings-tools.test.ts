@@ -148,6 +148,7 @@ test("blackbox HTTP: /workspace-settings, /tools/access, /search/settings, /auto
     assert.equal(ov.json?.archiving?.days, 21, ov.text);
     assert.equal(ov.json?.archiving?.slackDays, 10, ov.text);
     assert.equal(ov.json?.archiving?.reviewed, true, ov.text);
+    assert.equal(ov.json?.search?.personal, true, ov.text);
     const cfg = readJson(join(a.data, "config.json"));
     assert.equal(cfg?.search?.personal, true);
   } finally {

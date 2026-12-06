@@ -81,7 +81,8 @@ test("blackbox HTTP: GET /usage, /usage/calls/:session, /usage/workload enforce 
     const t1Id = typeof s1.thread === "number" ? s1.thread : (s1.thread?.id ?? null);
     const t2Id = typeof s2.thread === "number" ? s2.thread : (s2.thread?.id ?? null);
 
-    // Seed usage rows and a 15m host_15m workload bucket directly in stillfail.db.
+    // Seed usage rows and a 15m host_15m workload bucket directly in stillfail.db so the test stays
+    // deterministic without invoking a live LLM API or waiting 15 minutes for a host_15m roll-up beat.
     const QUARTER = 900_000;
     const baseQuarter = Math.floor((Date.now() - 3600_000) / QUARTER) * QUARTER;
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
@@ -134,9 +135,10 @@ test("blackbox HTTP: GET /usage, /usage/calls/:session, /usage/workload enforce 
     const cBadCursor = await ask(homeOwner, "GET", `/usage/calls/${encodeURIComponent(s1.key)}?beforeAt=notanint`);
     assert.equal(cBadCursor.status, 400, cBadCursor.text);
 
-    // Joined workspace querying home session's calls must not see home calls (404 or empty).
+    // Joined workspace querying home session's calls must return 200 with empty rows (strict workspace scoping).
     const cCross = await ask(joinedOwner, "GET", `/usage/calls/${encodeURIComponent(s1.key)}?from=${baseQuarter}&to=${baseQuarter + QUARTER}`);
-    assert.ok(cCross.status === 404 || (cCross.status === 200 && (cCross.json?.rows?.length ?? 0) === 0), cCross.text);
+    assert.equal(cCross.status, 200, cCross.text);
+    assert.deepEqual(cCross.json, { rows: [], next: null }, cCross.text);
 
     // 5. GET /usage/workload positive + 400 validation errors.
     const wlMissing = await ask(homeOwner, "GET", "/usage/workload");

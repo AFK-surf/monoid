@@ -69,11 +69,15 @@ test("blackbox HTTP: PUT /xshare/hosts & PUT /sessions/:key/xshare enforce RBAC,
       return { status: r.status, text, json };
     };
 
-    // Create a session owned by owner@example.com.
+    // Create a session owned by owner@example.com and discover its thread id.
     const sess = await ask(owner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "XShare Target" });
     assert.equal(sess.status, 200, sess.text);
     const key = sess.json.key as string;
     const encKey = encodeURIComponent(key);
+    const threadsBefore = await ask(owner, "GET", "/threads");
+    assert.equal(threadsBefore.status, 200, threadsBefore.text);
+    const threadId = threadsBefore.json?.[0]?.id as number;
+    assert.ok(typeof threadId === "number" && threadId > 0, threadsBefore.text);
 
     // 1. Viewer is refused 403 on both /xshare/hosts and /sessions/:key/xshare.
     assert.equal((await ask(viewer, "PUT", "/xshare/hosts", { workspace: "w-ext", name: "Ext", station: GUEST_STATION_A, stationName: "ext-1" })).status, 403);
@@ -124,7 +128,8 @@ test("blackbox HTTP: PUT /xshare/hosts & PUT /sessions/:key/xshare enforce RBAC,
     const stateOnDisk = readJson(join(a.data, "xshare", "state.json"));
     assert.ok(stateOnDisk && stateOnDisk.hosted?.[key], `expected hosted[${key}] in xshare/state.json`);
 
-    // 6. Restart station, verify state survives, then revoke share with `to: []`.
+    // 6. Restart station, verify restored xshare state through real HTTP GET /threads/:id
+    //    before revoking, then revoke with `to: []` and verify both HTTP and state.json are cleared.
     await Promise.all(eps.map((e) => e.close()));
     eps = [];
     await station.stop();
@@ -136,12 +141,24 @@ test("blackbox HTTP: PUT /xshare/hosts & PUT /sessions/:key/xshare enforce RBAC,
     const owner2 = await openAdminConn(eps[0]!, a.id, `127.0.0.1:${port2}`, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "u-own", email: "owner@example.com" }));
     assert.ok(owner2.helloReply.ok);
 
-    const stateAfterRestart = readJson(join(a.data, "xshare", "state.json"));
-    assert.ok(stateAfterRestart?.hosted?.[key], "xshare hosted entry must survive restart");
+    const threadAfterRestart = await ask(owner2, "GET", `/threads/${threadId}`);
+    assert.equal(threadAfterRestart.status, 200, threadAfterRestart.text);
+    assert.ok(threadAfterRestart.json?.xshare, `expected restored xshare on GET /threads/${threadId}: ${threadAfterRestart.text}`);
+    assert.equal(threadAfterRestart.json.xshare.write, true, threadAfterRestart.text);
+    assert.ok(
+      threadAfterRestart.text.includes("w-ext-1") && threadAfterRestart.text.includes("w-ext-2"),
+      `restored xshare must include w-ext-1 and w-ext-2: ${threadAfterRestart.text}`,
+    );
 
     const revoked = await ask(owner2, "PUT", `/sessions/${encKey}/xshare`, { to: [] });
     assert.equal(revoked.status, 200, revoked.text);
     assert.equal(revoked.json?.xshare, null, revoked.text);
+
+    const threadAfterRevoke = await ask(owner2, "GET", `/threads/${threadId}`);
+    assert.equal(threadAfterRevoke.status, 200, threadAfterRevoke.text);
+    assert.equal(threadAfterRevoke.json?.xshare, null, threadAfterRevoke.text);
+    const stateAfterRevoke = readJson(join(a.data, "xshare", "state.json"));
+    assert.equal(stateAfterRevoke?.hosted?.[key]?.guests, undefined, "revoked xshare must clear guests from xshare/state.json");
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

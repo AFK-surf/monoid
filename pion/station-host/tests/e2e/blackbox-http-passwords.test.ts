@@ -1,7 +1,8 @@
-// Black-box HTTP member-door parity tests (Batch 8B): /passwords/* routes
-// (GET /passwords/requests initial empty shape for member & viewer, viewer 403 on
-// POST /passwords/grants & POST /passwords/denials, unlocked station 409 password_needs_lock
-// on grants & denials, and unknown /passwords/other 404) against `stillfail-station-pion`.
+// Black-box HTTP member-door parity tests (Batch 8B): /passwords/* fail-closed gate & RBAC routes
+// (unlocked-station coverage: GET /passwords/requests initial empty shape for member & viewer,
+// viewer 403 on POST /passwords/grants & POST /passwords/denials, unlocked station fail-closed
+// 409 `password_needs_lock` on grants & denials, and unknown /passwords/nonexistent 404)
+// against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";

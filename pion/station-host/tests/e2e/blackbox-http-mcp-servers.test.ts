@@ -1,8 +1,9 @@
 // Black-box HTTP member-door parity tests (Batch 8A): managed MCP server routes
 // (GET/PUT /mcp-servers, POST /mcp-servers/reload, POST /mcp-servers/:name/reload:
-// initial empty state, viewer/member 403 RBAC, invalid JSON / reserved name / legacy SSE 400 refusal,
-// secret env/headers masking & preservation across patches, deletion via null, unknown server 404,
-// and persistence across station restart) against `stillfail-station-pion`.
+// initial empty state, viewer/member 403 RBAC, invalid JSON / malformed & reserved name /
+// unsupported transport 400 refusal, secret env/headers masking & preservation across patches,
+// deletion via null, unknown server 404, and persistence across station restart)
+// against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -85,13 +86,21 @@ test("blackbox HTTP: /mcp-servers CRUD, masking, validation, RBAC, single reload
       assert.equal(relOne.status, 403, `${label} POST /mcp-servers/alpha/reload: ${relOne.text}`);
     }
 
-    // 3. Validation errors -> 400 (bad JSON, missing servers map, malformed/reserved name, invalid type).
+    // 3. Validation errors -> 400 (bad JSON, missing servers map, malformed/reserved name, unsupported transport).
     assert.equal((await ask(owner, "PUT", "/mcp-servers", "{not-json")).status, 400);
     assert.equal((await ask(owner, "PUT", "/mcp-servers", { other: 1 })).status, 400);
     const badName = await ask(owner, "PUT", "/mcp-servers", {
       servers: { "bad name!": { command: "/bin/echo" } },
     });
     assert.equal(badName.status, 400, badName.text);
+    const reservedName = await ask(owner, "PUT", "/mcp-servers", {
+      servers: { stillfail: { command: "/bin/echo" } },
+    });
+    assert.equal(reservedName.status, 400, reservedName.text);
+    const badType = await ask(owner, "PUT", "/mcp-servers", {
+      servers: { bad_proto: { type: "ws", url: "ws://127.0.0.1:1/mcp" } },
+    });
+    assert.equal(badType.status, 400, badType.text);
 
     const unknownReload = await ask(owner, "POST", "/mcp-servers/nonexistent/reload");
     assert.equal(unknownReload.status, 404, unknownReload.text);

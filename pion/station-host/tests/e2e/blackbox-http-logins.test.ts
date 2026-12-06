@@ -1,9 +1,9 @@
 // Black-box HTTP member-door parity tests (Batch 8C): /logins routes
 // (POST /logins, POST /logins/:id/code, DELETE /logins/:id, and GET /overview logins projection:
 // viewer 403 RBAC, invalid JSON / unknown runtime 400 validation, unknown login 404,
-// starting a fresh login with a fake runtime CLI, cross-workspace isolation preventing w2 from
-// reading/submitting/cancelling w1's login, and clean DELETE /logins/:id cancellation)
-// against `stillfail-station-pion`.
+// starting a fresh login with a fake runtime CLI, positive w1 overview visibility + non-waiting
+// POST /logins/:id/code 400 vs cross-workspace isolation returning 404 & hiding from w2 overview,
+// and clean DELETE /logins/:id cancellation) against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -98,7 +98,15 @@ test("blackbox HTTP: /logins start, code, delete, RBAC, validation & cross-works
     const loginId = (started.json?.id ?? started.json?.job?.id) as string;
     assert.ok(typeof loginId === "string" && loginId.startsWith("login-"), started.text);
 
-    // 4. Cross-workspace isolation: w2 cannot see w1's login in overview, nor submit code or delete it (404).
+    // 4. Positive anchor in w1 overview + own-workspace code submission check, then cross-workspace
+    //    isolation: w2 cannot see w1's login in overview, nor submit code or delete it (404).
+    const w1Ov = await ask(homeOwner, "GET", "/overview");
+    assert.equal(w1Ov.status, 200, w1Ov.text);
+    assert.ok(w1Ov.text.includes(loginId), `w1 overview must expose own login ${loginId}: ${w1Ov.text}`);
+
+    const w1Code = await ask(homeOwner, "POST", `/logins/${encodeURIComponent(loginId)}/code`, { code: "abcd" });
+    assert.equal(w1Code.status, 400, `own login not awaiting code must return 400: ${w1Code.text}`);
+
     const w2Del = await ask(joinedOwner, "DELETE", `/logins/${encodeURIComponent(loginId)}`);
     assert.equal(w2Del.status, 404, `w2 must not delete w1 login: ${w2Del.text}`);
     const w2Code = await ask(joinedOwner, "POST", `/logins/${encodeURIComponent(loginId)}/code`, { code: "abcd" });

@@ -1,8 +1,8 @@
 // Black-box HTTP member-door parity tests (Batch 8B): /changed/* delta routes
 // (POST /changed/chats, /changed/threads, /changed/sessions, /changed/shared:
 // read-only viewer allowed via reads_posted exemption, missing/invalid held 400,
-// empty held returns all rows with digests, passing current digests omits unchanged rows,
-// stale/deleted held ids appear in removed, and joined-workspace isolation)
+// `{ order, rows }` wire shape returning all rows for empty held, omitting unchanged rows
+// when matching digests are supplied, re-sending stale digests, and joined-workspace isolation)
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -121,18 +121,17 @@ test("blackbox HTTP: POST /changed/{chats,threads,sessions,shared} enforces vali
     assert.equal(threads1.status, 200, threads1.text);
     assert.ok(Array.isArray(threads1.json?.rows) && threads1.json.rows.length === 1, threads1.text);
 
-    // 4. POST /changed/shared succeeds 200 and supports digest deduplication without leaking w2.
+    // 4. POST /changed/shared succeeds 200, returns w1's row without leaking w2, and deduplicates by digest.
     const shared1 = await ask(homeViewer, "POST", "/changed/shared", { held: {} });
     assert.equal(shared1.status, 200, shared1.text);
     assert.ok(Array.isArray(shared1.json?.order), shared1.text);
     assert.ok(!shared1.text.includes(s2.json.key), `w1 /changed/shared leaked w2: ${shared1.text}`);
-    if (shared1.json.rows.length > 0) {
-      const shRow = shared1.json.rows[0];
-      const shKey = String(shRow.id ?? shRow.key);
-      const shared2 = await ask(homeViewer, "POST", "/changed/shared", { held: { [shKey]: digest(shRow) } });
-      assert.equal(shared2.status, 200, shared2.text);
-      assert.deepEqual(shared2.json?.rows, []);
-    }
+    assert.equal(shared1.json?.rows?.length, 1, shared1.text);
+    const shRow = shared1.json.rows[0];
+    const shKey = String(shRow.id ?? shRow.key);
+    const shared2 = await ask(homeViewer, "POST", "/changed/shared", { held: { [shKey]: digest(shRow) } });
+    assert.equal(shared2.status, 200, shared2.text);
+    assert.deepEqual(shared2.json?.rows, []);
 
     // 5. Joined workspace sees only its own session in /changed/sessions.
     const jSess = await ask(joinedOwner, "POST", "/changed/sessions", { held: {} });

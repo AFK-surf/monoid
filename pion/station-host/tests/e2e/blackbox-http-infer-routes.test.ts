@@ -25,10 +25,9 @@ test("blackbox HTTP: /threads/:id/regenerate-title & /selection-intent enforce R
       let body: any = null;
       try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch {}
       receivedCalls.push({ path: req.url ?? "", body });
-      const sysPrompt = String(body?.messages?.[0]?.content ?? "");
-      const isIntent = sysPrompt.toLowerCase().includes("intent") || String(body?.messages?.[1]?.content ?? "").includes("Selection:");
+      const isIntent = receivedCalls.length === 2;
       const content = isIntent
-        ? JSON.stringify({ label: "Explain rate limit", prompt: "Explain why the API returned 429" })
+        ? JSON.stringify({ intent: "Explain rate limit", reply: "Explain why the API returned 429" })
         : "API Rate Limit Triage";
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
@@ -124,6 +123,8 @@ test("blackbox HTTP: /threads/:id/regenerate-title & /selection-intent enforce R
     const emptyRegen = await ask(owner, "POST", `/threads/${threadId}/regenerate-title`, {});
     assert.equal(emptyRegen.status, 400, emptyRegen.text);
 
+    // Seed a deterministic person message entry directly in stillfail.db so regenerate-title has
+    // conversation text without spawning a live agent turn.
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
       db.prepare(`
@@ -149,8 +150,12 @@ test("blackbox HTTP: /threads/:id/regenerate-title & /selection-intent enforce R
       author: "owner@example.com",
     });
     assert.equal(intent.status, 200, intent.text);
-    assert.ok(receivedCalls.length >= 2, `expected >=2 calls to mock LLM, got ${receivedCalls.length}`);
-    assert.ok(typeof (intent.json?.prompt ?? intent.json?.intent ?? intent.json?.label) === "string", intent.text);
+    assert.equal(receivedCalls.length, 2, `expected exactly 2 calls to mock LLM, got ${receivedCalls.length}`);
+    assert.equal(receivedCalls[0]!.path, "/v1/chat/completions");
+    assert.equal(receivedCalls[1]!.path, "/v1/chat/completions");
+    assert.equal(intent.json?.intent, "Explain rate limit", intent.text);
+    assert.equal(intent.json?.reply, "Explain why the API returned 429", intent.text);
+    assert.equal(intent.json?.model, "gpt-mini-fixture", intent.text);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
