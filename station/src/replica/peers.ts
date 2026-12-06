@@ -6,7 +6,7 @@ import { stat } from "node:fs/promises";
 import { openVerifiedFile } from "./verified-file.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { fileBytes, oneBytes, readBytes, stopBytes } from "../mesh/files.ts";
-import { BATCH, GEN, HASH, STATION, WORKSPACE, asHead } from "./format.ts";
+import { BATCH, GEN, HASH, STATION, WORKSPACE, asHead, isHex64 } from "./format.ts";
 import { type FolderPlace, type Held, type Place, nothingHeld } from "./places.ts";
 import { CHAT_MOST, type ChatReading, asChatCopy } from "./chat.ts";
 
@@ -55,7 +55,7 @@ export class PeerPlace implements Place {
       const head = rawHead !== null && rawHead.workspace === ws && rawHead.origin === origin && rawHead.gen === g.gen ? rawHead : null;
       gens.push({ gen: g.gen, batches, head });
     }
-    const files = Array.isArray(held?.files) ? held.files.filter((f): f is string => typeof f === "string" && HASH.test(f)) : [];
+    const files = Array.isArray(held?.files) ? held.files.filter((f): f is string => typeof f === "string" && isHex64(f)) : [];
     return {
       gens,
       files,
