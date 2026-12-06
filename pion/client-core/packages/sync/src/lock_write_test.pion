@@ -454,6 +454,47 @@ test "lock write: a conflict on another subject is held and the entry signed aga
   lw_must(lw_seq(core2) == 1, "what the cloud keeps is held")
 }
 
+test "lock write: an observed web removal can win Cloud CAS without losing a concurrent removal" {
+  for unrelated_boundary in [false, true] {
+    let rt = effect::Runtime::new()
+    let k = lw_keys()
+    let core = lw_core(rt, "lw-cas-removals", k, Some(k.a1_sign), LwStation::new(rt))
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+    let genesis = core.lock_kept_entries()[0]
+    let root = lw_hash(genesis)
+    let other_web = lw_pub_hex(lw_seed(72))
+    let add = lw_entry(k.a2_sign, LW_WS, 1, Some(root), 0.0, "device", form::Json::Obj([
+      ("id", lw_s(other_web)), ("sub", lw_s("u-alice")), ("kind", lw_s("web")), ("label", lw_s("Second web page")),
+      ("exp", form::Json::Num(100.0)), ("own", form::Json::Bool(true)),
+    ]))
+    lw_must(core.apply_lock_chain([genesis, add], root) is Ok(_), "both web pages are on the chain")
+    let fence = core.lock_fence(LW_WS, "u-alice")
+    let result : Array[Bool] = []
+    core.lock_append_k(fence, "device.remove", fn(_ : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+      Ok(form::Json::Obj([("id", lw_s(k.web_id))]))
+    }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { result.push(r is Ok(_)) })
+    lw_must(cloud.asked.length() == 1, "the first removal has been sent")
+    let won = lw_entry(k.a2_sign, LW_WS, 2, Some(lw_hash(add)), 0.0, "device.remove", form::Json::Obj([("id", lw_s(other_web))]))
+    lw_must(core.apply_lock_chain([genesis, add, won], root) is Ok(_), "the winner is observed before the Cloud reply")
+    if unrelated_boundary {
+      let _ = core.auth.bump_workspace(LW_WS)
+    }
+    cloud.reply(409, lw_conflict("lock_does_not_follow", [genesis, add, won]))
+    if unrelated_boundary {
+      lw_must(result == [false] && cloud.asked.length() == 1, "an unrelated authorization boundary still ends the write")
+    } else {
+      lw_must(cloud.asked.length() == 2, "the losing removal is signed again")
+      let retried = lw_posted_entries(cloud.asked[1].3)
+      lw_must(retried.length() == 1 && lock_entry_prev(retried[0]) == Some(lw_hash(won)), "the retry follows the verified winner")
+      cloud.reply(200, base_codec::json_obj([]))
+      rt.advance(LOCK_ASKED_MS)
+      lw_must(result == [true] && lw_seq(core) == 3, "the chain keeps both removals")
+    }
+    core.stop()
+  }
+}
+
 test "lock write: a forged, foreign or rolled-back chain in a conflict is never held, and the write fails closed" {
   let rt = effect::Runtime::new()
   let k = lw_keys()

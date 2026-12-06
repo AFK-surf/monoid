@@ -257,6 +257,61 @@ fn ClientCore::hold_cloud_chain(self : ClientCore, ws : String, entries : Array[
   }
 }
 
+/// A push can install the winner before the Cloud conflict reply arrives. Follow that single authorization
+/// change only for two different web removals on the same parent. Any other change still ends the write.
+fn ClientCore::take_observed_web_removal_conflict(
+  self : ClientCore,
+  fence : LockFence,
+  before : Option[lock::LockState],
+  sent : form::Json,
+  reply : base_codec::Json,
+) -> Unit {
+  let gen = self.auth.workspace_auth_gen(fence.ws)
+  let changes = match self.lock_writes.last_gen_move.get(fence.ws) {
+    Some((from, to, false, hashes, _)) if from == fence.gen && to == gen && hashes.length() == 1 => hashes
+    _ => return
+  }
+  let (_, head, kept, _) = match self.held_lock_of(fence.ws) {
+    Some(h) if h.2.length() > 0 => h
+    _ => return
+  }
+  let won = kept[kept.length() - 1]
+  if changes[0] != head || lock_entry_seq(sent) != lock_entry_seq(won) || lock_entry_prev(sent) != lock_entry_prev(won) {
+    return
+  }
+  let restored = match before {
+    Some(s) => s
+    None => return
+  }
+  let removed_web = fn(entry : form::Json) -> Option[String] {
+    if form_str(entry, "kind") != Some("device.remove") {
+      return None
+    }
+    match form::json_field(Some(entry), "body") {
+      Some(body) =>
+      match form_str(body, "id") {
+        Some(id) =>
+        match restored.devices.get(id) {
+          Some(d) if d.kind == "web" => Some(id)
+          _ => None
+        }
+        None => None
+      }
+      None => None
+    }
+  }
+  match (removed_web(sent), removed_web(won)) {
+    (Some(a), Some(b)) if a != b => ()
+    _ => return
+  }
+  match cloud_lock_entries_of(reply) {
+    Some(entries) if lock_same_hash_seq(entries, kept, native_lock_crypto()) =>
+      // The current chain was already checked by the local reader. The retry checks its signer and rules again.
+      fence.gen = gen
+    _ => ()
+  }
+}
+
 /// Commit `adding` (the entries after the held chain, in `chain`, `chain` ending with them) of `ws` to the cloud's
 /// CAS first, as account `sub`, within one `CLOUD_WRITE_MS` (`Lock.#commitToCloud`, `seq > 0`):
 /// - refused for a conflict, the chain the cloud answers (else read) is checked; where the cloud is behind on this
@@ -453,7 +508,17 @@ fn ClientCore::commit_workspace_lock_k(
       None => read_cloud(ck)
     }
   }
+  let state_before = if adding.length() == 1 && form_str(adding[0], "kind") == Some("device.remove") {
+    self.held_lock_state(ws)
+  } else {
+    None
+  }
   post(adding, fn(first : CloudLockStep) -> Unit {
+    match first {
+      CloudLockStep::Refused(err, 409, data) if state_before.is_some() && is_workspace_lock_conflict(err.code) =>
+        self.take_observed_web_removal_conflict(fence, state_before, adding[0], data)
+      _ => ()
+    }
     match stale() {
       Some(e) => {
         k(LockCommit::Failed(e))
