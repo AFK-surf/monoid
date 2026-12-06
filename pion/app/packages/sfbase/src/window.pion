@@ -276,13 +276,12 @@ pub fn window_page(s : String) -> Option[Page] {
             Some(.PreviewFile(station, key, path, name))
           }
           _ =>
-          // (a page of the open web: its session's id and its account, a run of its own's made anew)
+          // (a page of the open web: its session's id and its account, both said, or none: its account is never guessed)
           match mbt_compat::ordered_map_get_mapkey(m, "webPage") {
             Some(.Object(at)) =>
             match (mbt_compat::ordered_map_get_mapkey(at, "url"), mbt_compat::ordered_map_get_mapkey(at, "id"), mbt_compat::ordered_map_get_mapkey(at, "owner")) {
               (Some(.String(url)), Some(.String(id)), Some(.String(owner))) if ui::browser_url_allowed(url) && id != "" =>
               Some(.WebPage(WebPageAt::{ id: id, url: url, owner: owner, epoch: web_owner_epoch(owner) }))
-              (Some(.String(url)), _, _) if ui::browser_url_allowed(url) => Some(.WebPage(web_page_new_at(url, web_owner_now().unwrap_or(account_principal_now()))))
               _ => Option::None
             }
             _ => chat_window_page(m)
