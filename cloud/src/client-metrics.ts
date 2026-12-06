@@ -11,7 +11,7 @@ export const COUNTS = [
   "hang_windows", "stalls", "hangs", "moved_over_8", "gpu_dropped",
   "bar_slow", "bar_failed", "bar_cut", "client_errors",
   "send_live", "send_failed", "send_timeout", "send_superseded",
-  "connect_attempts", "connect_failures", "hedged", "rebound", "route_samples", "station_samples",
+  "connect_attempts", "connect_failures", "hedged", "rebound", "route_samples", "station_samples", "station_reconnects",
   "direct_samples", "direct_bytes", "direct_ms", "relay_samples", "relay_bytes", "relay_ms",
 ] as const;
 type Counter = (typeof COUNTS)[number];
@@ -100,7 +100,7 @@ const PLATFORMS = new Map([
 ]);
 const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed"]);
 const KINDS = new Set(["app.first_page", "ui.chat_open", "ui.hang_summary", "bar.switch", "chat.send.e2e",
-  "client.error", "mesh.connect", "mesh.route", "mesh.speed", "station.connect"]);
+  "client.error", "mesh.connect", "mesh.route", "mesh.speed", "station.connect", "station.reconnect"]);
 
 /** The network label comes from the Worker's metadata. The sender's OTLP resource is untrusted. */
 function networkOf(cf: unknown): string {
@@ -188,6 +188,9 @@ export function extractClientMetrics(resources: unknown[], cf: unknown): ClientM
             break;
           case "station.connect":
             count("station_samples");
+            break;
+          case "station.reconnect":
+            count("station_reconnects");
             break;
           case "mesh.speed": {
             const bytes = n("bytes"), ms = n("ms");

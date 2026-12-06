@@ -21,7 +21,7 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
   const window = get(value, shown), series = get(window, "series"), counts = get(window, "counts");
   const histograms = get(window, "histograms"), dims = get(window, "dims");
   const total = (key: string) => number(get(counts, key)) ?? 0;
-  const p95 = (key: string) => number(get(get(histograms, key), "p95"));
+  const percentile = (key: string, p: "p50" | "p95") => number(get(get(histograms, key), p));
   const attempts = total("connect_attempts"), failures = total("connect_failures");
   const success = attempts > 0 ? `${format.fixed1((attempts - failures) * 100 / attempts)}%` : missing;
   const selected = RANGES.map((id) => ({ id, label: t(`core-views.admin.relay.range.${id}`) }));
@@ -56,12 +56,12 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
   const breakdown = (kind: string): Table => {
     const speed = kind === "via" || kind === "network";
     return {
-      id: kind, title: word(kind), columns: [word(kind), word("samples"), ...(speed ? ["p95"] : [])],
+      id: kind, title: word(kind), columns: [word(kind), word("samples"), ...(speed ? ["p50"] : [])],
       rows: (arr(get(dims, kind)) ?? []).map((row) => {
         const key = String(get(row, "name") ?? "unknown");
         const label = kind === "platform" || kind === "error_source" || key === "other" || key === "unknown" || (kind === "via" && key === "direct")
           ? word(key) : key;
-        return { label, cells: [count(number(get(row, "samples")) ?? 0), ...(speed ? [throughput(number(get(row, "p95")))] : [])] };
+        return { label, cells: [count(number(get(row, "samples")) ?? 0), ...(speed ? [throughput(number(get(row, "p50")))] : [])] };
       }),
     };
   };
@@ -69,10 +69,10 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
   return {
     range: shown, ranges: selected, empty,
     numbers: [
-      { label: word("firstPageP95"), value: latency(p95("first_page")) },
+      { label: word("firstPageP95"), value: latency(percentile("first_page", "p95")) },
       { label: word("hang_windows"), value: count(total("hang_windows")) },
       { label: word("connectSuccess"), value: success },
-      { label: word("meshSpeedP95"), value: throughput(p95("mesh_speed")) },
+      { label: word("meshSpeedP50"), value: throughput(percentile("mesh_speed", "p50")) },
     ],
     ticks: ticks(number(get(window, "start")) ?? 0, number(get(window, "step")) ?? 0, values(series, "first_page").length, shown, offsetMin),
     local: {
@@ -93,13 +93,13 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
     network: {
       charts: [
         chart("connectP95", ["mesh_connect"], latency),
-        chart("meshSpeedP95", ["mesh_speed"], throughput),
+        chart("meshSpeedP50", ["mesh_speed"], throughput),
         chart("connectSamples", ["connect_attempts"], count),
       ],
       tables: [
         distribution("connectDistribution", ["mesh_connect"], latency),
         distribution("speedDistribution", ["mesh_speed"], throughput),
-        stats("connectSamples", ["connect_attempts", "connect_failures", "hedged", "rebound", "route_samples", "station_samples"]),
+        stats("connectSamples", ["connect_attempts", "connect_failures", "hedged", "rebound", "route_samples", "station_samples", "station_reconnects"]),
         {
           id: "transport", title: word("transport"), columns: [word("transport"), word("samples"), word("bytes"), word("time")],
           rows: ["direct", "relay"].map((key) => ({

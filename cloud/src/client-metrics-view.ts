@@ -60,7 +60,7 @@ function aggregateDims(rows: DimSample[], start: number) {
     if (other.samples > 0) shown.push(["other", other]);
     return [kind, shown.map(([name, row]) => ({
       name, samples: row.samples,
-      ...(kind === "via" || kind === "network" ? { bytes: row.bytes, ms: row.ms, p95: percentile("mesh_speed", row.speed, 0.95) } : {}),
+      ...(kind === "via" || kind === "network" ? { bytes: row.bytes, ms: row.ms, p50: percentile("mesh_speed", row.speed, 0.5) } : {}),
     }))];
   }));
 }
@@ -81,7 +81,7 @@ function rangeView(now: number, range: Range, samples: Sample[], dims: DimSample
     counts: total.counts,
     histograms: Object.fromEntries(HIST_KEYS.map((kind) => [kind, percentiles(kind, total.histograms[kind])])),
     series: {
-      ...Object.fromEntries(HIST_KEYS.map((kind) => [kind, buckets.map((m) => percentile(kind, m?.histograms[kind], 0.95))])),
+      ...Object.fromEntries(HIST_KEYS.map((kind) => [kind, buckets.map((m) => percentile(kind, m?.histograms[kind], kind === "mesh_speed" ? 0.5 : 0.95))])),
       ...Object.fromEntries((["hang_windows", "bar_slow", "connect_attempts"] as const)
         .map((key) => [key, buckets.map((m) => m ? m.counts[key] ?? 0 : null)])),
     },

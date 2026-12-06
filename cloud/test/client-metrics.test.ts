@@ -39,11 +39,13 @@ test("extraction counts reported events and takes latency only from successful s
     span("mesh.connect", { rebound: true }, 2, 800),
     span("mesh.route"),
     span("station.connect"),
+    span("station.reconnect"),
+    span("station.reconnect"),
   ]), undefined)!;
   assert.deepEqual(delta.metrics.counts, {
     hang_windows: 2, stalls: 3, hangs: 11, moved_over_8: 4, gpu_dropped: 3, max_ms: 58, gpu_max_ms: 110,
     bar_slow: 1, bar_failed: 1, bar_cut: 1, send_live: 1, send_failed: 1, send_timeout: 1, send_superseded: 1,
-    connect_attempts: 2, connect_failures: 1, hedged: 1, rebound: 1, route_samples: 1, station_samples: 1,
+    connect_attempts: 2, connect_failures: 1, hedged: 1, rebound: 1, route_samples: 1, station_samples: 1, station_reconnects: 2,
   });
   assert.deepEqual(delta.metrics.histograms, {
     first_page: [0, 0, 0, 1], chat_open: [0, 0, 0, 0, 1],
@@ -128,7 +130,10 @@ test("SQLite merges histograms, caps dimensions on read, and prunes idle data af
   assert.equal(view.week.counts.max_ms, 420);
   assert.equal(view.week.counts.hangs, 12);
   assert.equal(view.day.series.first_page?.at(-1), 20_001);
-  assert.deepEqual(view.week.dims.via?.[0], { name: "relay-14.example.com", samples: 7, bytes: 0, ms: 0, p95: 5_000_000 });
+  assert.deepEqual(view.week.histograms.mesh_speed, { samples: 21, p50: 250_000, p95: 5_000_000 });
+  assert.equal(view.day.series.mesh_speed?.at(-1), 5_000_000);
+  assert.equal(view.week.series.mesh_speed?.at(-1), 250_000);
+  assert.deepEqual(view.week.dims.via?.[0], { name: "relay-14.example.com", samples: 7, bytes: 0, ms: 0, p50: 5_000_000 });
   assert.equal(view.week.dims.via?.at(-1)?.samples, 3);
   await later(h, now + CLIENT_KEEP + CLIENT_SLOT - next);
   await db.runHubAlarm();
@@ -161,24 +166,28 @@ test("the shared alarm sends client and Hub updates only at their own deadlines"
     hub_id: "hub-test", time: start, nats_connected: true,
   } as HubLoad;
   const delta = extractClientMetrics(resources([span("app.first_page")]), null)!;
-  await db.recordClientMetrics(delta);
   await db.recordHubLoad(hub);
-  const hubDue = hubSlot(start) + 60, clientDue = slotOf(start, CLIENT_SLOT) + CLIENT_SLOT;
+  const hubDue = hubSlot(start) + 60;
+  const written = await later(h, hubDue - start + 1);
+  await db.recordClientMetrics(delta);
+  await db.recordClientMetrics(delta);
+  const clientDue = hubDue + 60;
   assert.deepEqual(await db.relayLoadDue(), [{ kind: "hub/load", due: hubDue }, { kind: "client-metrics", due: clientDue }]);
   assert.equal(await db.hubAlarmAt(), hubDue * 1000);
-  await later(h, hubDue - start);
   await db.runHubAlarm();
   await h.heard(ws);
   assert.deepEqual(notifications, [["hub/load"]]);
-  assert.equal(await db.hubAlarmAt(), (start + 301) * 1000);
-  await later(h, start + 301 - hubDue);
-  await db.runHubAlarm();
-  await h.heard(ws);
-  assert.deepEqual(notifications, [["hub/load"], ["hub/load"]]);
   assert.equal(await db.hubAlarmAt(), clientDue * 1000);
-  await later(h, clientDue - (start + 301));
+
+  await later(h, clientDue - written);
   await db.runHubAlarm();
   await h.heard(ws);
-  assert.deepEqual(notifications, [["hub/load"], ["hub/load"], ["client-metrics"]]);
-  assert.ok((await db.relayLoadDue()).some(({ kind, due }) => kind === "hub/load" && due > clientDue));
+  assert.deepEqual(notifications, [["hub/load"], ["client-metrics"]]);
+  const stale = start + 301;
+  assert.equal(await db.hubAlarmAt(), stale * 1000);
+
+  await later(h, stale - clientDue);
+  await db.runHubAlarm();
+  await h.heard(ws);
+  assert.deepEqual(notifications, [["hub/load"], ["client-metrics"], ["hub/load"]]);
 });

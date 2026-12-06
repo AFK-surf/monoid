@@ -895,8 +895,8 @@ test("every topic of the core is measured or says why not", () => {
 test("a full client metrics week fits in the topic budget", () => {
   const max = Number.MAX_SAFE_INTEGER;
   const bins = (value: number) => Array<number>(168).fill(value);
-  const rows = (size: number, label: string, p95?: number) => Array.from({ length: size }, (_, i) => ({
-    name: i === 0 ? "other" : `${i}${label}`, samples: max, p95,
+  const rows = (size: number, label: string, p50?: number) => Array.from({ length: size }, (_, i) => ({
+    name: i === 0 ? "other" : `${i}${label}`, samples: max, p50,
   }));
   const week = {
     start: 1_790_000_000, step: 3600, empty: false,

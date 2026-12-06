@@ -8,7 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 import { bearerToken, digest, nowSeconds, reply } from "./auth";
 import type { ClientMetricsDelta } from "./client-metrics";
 import { initClientMetrics, nextClientMetricsRefresh, pruneClientMetrics, putClientMetrics, readClientMetrics } from "./client-metrics-store";
-import { CLIENT_SLOT, slotOf, type ClientMetricsView } from "./client-metrics-view";
+import { slotOf, type ClientMetricsView } from "./client-metrics-view";
 import type { AdminList } from "./types";
 import type { Directory, DirectoryLoad } from "./directory";
 import type { Env } from "./env";
@@ -26,6 +26,7 @@ import type { RelayHealthSnapshot } from "./relay-registry";
 
 /** How long samples are kept: the week the console shows, and a day more. */
 const KEEP = 8 * 86_400;
+const CLIENT_REFRESH = 60;
 
 /** Every relay's samples, in one object ("primary"). */
 export class RelayLoad extends DurableObject<Env> {
@@ -72,7 +73,7 @@ export class RelayLoad extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     this.ctx.storage.transactionSync(() => {
       putClientMetrics(sql, delta, now);
-      this.#keepDue("client-metrics", slotOf(now, CLIENT_SLOT) + CLIENT_SLOT);
+      this.#keepDue("client-metrics", slotOf(now, CLIENT_REFRESH) + CLIENT_REFRESH);
     });
     await this.#scheduleAlarm();
   }
