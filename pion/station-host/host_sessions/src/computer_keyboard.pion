@@ -58,7 +58,7 @@ fn physical_key(pipe : host_connects::DesktopFrames, code : String, down : Bool,
   let mac_flags = flags | (if code.starts_with("Arrow") { 10485760 } else if code.starts_with("F") || ["Home","End","PageUp","PageDown","Insert","Delete"].contains(code) { 8388608 } else { 0 })
   let mac = base_codec::json_obj([text_pair("op","key"),int_pair("keycode",mac),bool_pair("down",down),int_pair("flags",mac_flags)])
   let linux_op = base_codec::json_obj([text_pair("op","key"),int_pair("evdev",linux),bool_pair("down",down)])
-  let portal = base_codec::json_obj([text_pair("t","key"),int_pair("keycode",linux),text_pair("kind",if down { "down" } else { "up" })])
+  let portal = base_codec::json_obj([text_pair("t","key"),text_pair("code",code),int_pair("keycode",linux),text_pair("kind",if down { "down" } else { "up" })])
   pipe.input(mac,linux_op,portal)
 }
 

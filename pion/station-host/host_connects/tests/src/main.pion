@@ -713,6 +713,12 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--win-cancel" {
+    match test_win_frames_cancel_blocked_write(w) {
+      Ok(_) => { io_println(w, "PASS: win_frames_cancel_blocked_write"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -782,6 +788,10 @@ pub fn main(w : World) -> Int {
   }
   match test_screen_stream_release_parity(w) {
     Ok(_) => io_println(w, "PASS: screen_stream_release_parity")
+    Err(e) => return fail(w, e)
+  }
+  match test_win_frames_cancel_blocked_write(w) {
+    Ok(_) => io_println(w, "PASS: win_frames_cancel_blocked_write")
     Err(e) => return fail(w, e)
   }
   match test_feishu_api_files_e2e(w, base) {

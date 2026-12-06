@@ -41,6 +41,22 @@ fn pulse_number(value : base_codec::Json) -> String {
   match value { Str(s) => s; Num(_,raw) => raw; _ => "" }
 }
 
+fn pulse_sort_ids(ids : Array[String]) -> Unit {
+  let n = ids.length()
+  for i in 1..<n {
+    let cur = ids[i]
+    let cur_n = base_codec::parse_int64_str(cur).unwrap_or(0L)
+    let mut j = i
+    while j > 0 {
+      let prev_n = base_codec::parse_int64_str(ids[j - 1]).unwrap_or(0L)
+      if prev_n <= cur_n { break }
+      ids[j] = ids[j - 1]
+      j -= 1
+    }
+    ids[j] = cur
+  }
+}
+
 fn pulse_recorders_json(raw : String, names : Map[String,String], own : String, remap : String) -> Result[Array[String],String] {
   let outputs = match base_codec::json_parse(raw) { Ok(Arr(rows)) => rows; _ => return Err("pactl did not return a recording list") }
   let ids : Array[String] = []
@@ -55,7 +71,7 @@ fn pulse_recorders_json(raw : String, names : Map[String,String], own : String, 
     let corked = base_codec::json_get(row,"corked")
     if pulse_named_source(names,source) && pid != own && !(corked is Some(Bool(true)) || corked is Some(Str("yes"))) { ids.push(id) }
   }
-  ids.sort()
+  pulse_sort_ids(ids)
   Ok(ids)
 }
 
@@ -85,7 +101,7 @@ fn pulse_recorders_text(raw : String, names : Map[String,String], own : String, 
     }
   }
   if id != "" && recording && !corked && pid != own && module_id != remap { ids.push(id) }
-  ids.sort()
+  pulse_sort_ids(ids)
   ids
 }
 
