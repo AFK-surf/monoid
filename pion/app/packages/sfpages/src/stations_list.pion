@@ -183,7 +183,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }
         let piece = sl_piece_of(group_keys, address)
         let prev_key = sl_prev_of(group_keys, address)
-        sl_station_row_node(b, core, station, piece, fn() { (core.push)(.Station(address)) }, shown, menu_address=address, lit=station_lit, key=address, prev_key=prev_key)
+        sl_station_row_node(b, core, station, piece, fn() { (core.push)(.Station(address)) }, shown, menu_address=address, lit=station_lit, key=address, prev_key=prev_key, show_p2p=fn() { sf::width_is_wide(width) })
       }
       k if k.starts_with("rig/") => {
         let id = mbt_compat::str_exact_view(k, start=4)
@@ -331,11 +331,12 @@ fn copy_item(label : String, words : String) -> Option[sf::MenuItem] {
 ///   right; offline rows show their summary full-width on line 2.
 /// - Optional extra lines: cross-workspace origin (`joined`), offline block reason (`blocked`), and `加入安全模式`
 ///   action row (`protect`).
-fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[mbt_compat::MbtJson], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String]) -> Unit {
+fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[mbt_compat::MbtJson], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], show_p2p? : () -> Bool) -> Unit {
   let menu_address = match menu_address { Some(__mbt_v) => __mbt_v, None => "" }
   let sample = match sample { Some(__mbt_v) => __mbt_v, None => false }
   let key = match key { Some(__mbt_v) => __mbt_v, None => "" }
   let prev_key = match prev_key { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let show_p2p = match show_p2p { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
   let online = fn() { settings::flag(s(), "online") }
   let unreadable = fn() { mbt_compat::arr_iter(settings::items(s(), "problems")).any(fn(p) { settings::text(Some(p), "key") == "incompatible" }) }
@@ -452,7 +453,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[m
           1 => sf::styled_words(sub, fn() { settings::text(s(), "summary") }, fn() { sl_meta_amber_cut }) |> ignore
           2 => {
             sub.alpha(.By(fn() { if settings::flag(s(), "reconnecting") { 0.45 } else { 1.0 } }), loc="src/sfpages/stations_list.mbt:545:15-545:89@stillfail") |> ignore
-            sl_signals_line_node(sub, fn() { meters.get() }, net)
+            sl_signals_line_node(sub, fn() { meters.get() }, net, show_p2p=show_p2p)
           }
           3 => {
             sub.alpha(.By(fn() { if settings::flag(s(), "reconnecting") { 0.45 } else { 1.0 } }), loc="src/sfpages/stations_list.mbt:549:15-549:89@stillfail") |> ignore
@@ -462,7 +463,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[m
             .shrink(.Is(1.0), loc="src/sfpages/stations_list.mbt:551:15-553:31@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.mbt:551:15-554:40@stillfail")
             |> ignore
-            sl_net_tail_node(sub, net)
+            sl_net_tail_node(sub, net, show_p2p=show_p2p)
           }
           4 =>
           sf::waiting_node(sub, fn(w) {
@@ -545,8 +546,9 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[m
 /// an icon and as few words as say it (what is left of the memory or disk, how slow the network is or how much it
 /// loses; the CPU's icon alone, held full, its figure saying nothing a person acts on), grey while all is well, in its
 /// level's ink once it is not.
-fn sl_signals_line_node(r : view::View, meters : () -> Array[mbt_compat::MbtJson], net : () -> Option[mbt_compat::MbtJson]) -> Unit {
-  station_signals_row_node(r, meters, net, row_gap=ui::Space::S2.px(), under_mark_w=ui::Space::S5.px(), cpu_extra_right=0.0, icon_side=sl_signal_icon, col_min_w=fn() { sl_signal_least[1] }, net_min_w=Some(sl_signal_net_least), fits_narrow=false)
+fn sl_signals_line_node(r : view::View, meters : () -> Array[mbt_compat::MbtJson], net : () -> Option[mbt_compat::MbtJson], show_p2p? : () -> Bool) -> Unit {
+  let show_p2p = match show_p2p { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  station_signals_row_node(r, meters, net, row_gap=ui::Space::S2.px(), under_mark_w=ui::Space::S5.px(), cpu_extra_right=0.0, icon_side=sl_signal_icon, col_min_w=fn() { sl_signal_least[1] }, net_min_w=Some(sl_signal_net_least), fits_narrow=false, show_p2p=show_p2p)
 }
 
 ///|
@@ -556,7 +558,8 @@ fn sl_signals_line_node(r : view::View, meters : () -> Array[mbt_compat::MbtJson
 /// latency/loss + signal icon flush right (`net_min_w`: fixed minimum width on full page, `None` with `grow(1.0)` in
 /// the narrowable sidebar). When `fits_narrow` is true, healthy lower-priority columns step off via
 /// `View::fits`/`drops` at extreme narrow sidebar widths (`side_min = 180pt`) or 1.3x font scale instead of clipping.
-fn station_signals_row_node(r : view::View, meters : () -> Array[mbt_compat::MbtJson], net : () -> Option[mbt_compat::MbtJson], row_gap~ : Double, under_mark_w~ : Double, cpu_extra_right~ : Double, icon_side~ : Double, col_min_w~ : () -> Double, net_min_w~ : Option[Double], fits_narrow~ : Bool) -> Unit {
+fn station_signals_row_node(r : view::View, meters : () -> Array[mbt_compat::MbtJson], net : () -> Option[mbt_compat::MbtJson], row_gap~ : Double, under_mark_w~ : Double, cpu_extra_right~ : Double, icon_side~ : Double, col_min_w~ : () -> Double, net_min_w~ : Option[Double], fits_narrow~ : Bool, show_p2p? : () -> Bool) -> Unit {
+  let show_p2p = match show_p2p { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   r.row(.Is(true), loc="src/sfpages/stations_list.mbt:689:3-689:18@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_list.mbt:689:3-689:39@stillfail").gap(.Is(row_gap), loc="src/sfpages/stations_list.mbt:689:3-689:56@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_list.mbt:689:3-689:83@stillfail") |> ignore
   if fits_narrow {
     r.fits(.Is(true), loc="src/sfpages/stations_list.mbt:691:5-691:21@stillfail") |> ignore
@@ -633,9 +636,6 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[mbt_compat::Mbt
     }, loc="src/sfpages/stations_list.mbt:711:5-762:7@stillfail")
     |> ignore
   }
-  if !fits_narrow {
-    r.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfpages/stations_list.mbt:766:20-766:36@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_list.mbt:766:20-766:52@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.mbt:766:20-766:77@stillfail") |> ignore }, loc="src/sfpages/stations_list.mbt:766:5-766:90@stillfail") |> ignore
-  }
   // (its network at the right end: how much it loses, else how slow it is, its words before its icon, flush right)
   let loss = fn() { settings::field(net(), "loss") }
   let rtt = fn() { settings::field(net(), "rtt") }
@@ -659,7 +659,12 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[mbt_compat::Mbt
       |> ignore
       Some(mw) => {
         sf::style_node(x, fn() { sl_signal_end }, loc="src/sfpages/stations_list.mbt:790:9-790:50@stillfail")
-        x.min_width(view::Live::Is(Some(mw)), loc="src/sfpages/stations_list.mbt:791:9-791:34@stillfail").shrink(view::Live::Is(0.0), loc="src/sfpages/stations_list.mbt:791:9-791:50@stillfail") |> ignore
+        x
+        .grow(view::Live::Is(1.0))
+        .shrink(view::Live::Is(1.0))
+        .min_width(view::Live::Is(Some(mw)), loc="src/sfpages/stations_list.mbt:791:9-791:34@stillfail")
+        .fits(view::Live::Is(true))
+        |> ignore
       }
     }
     // (read out whole, its way too: 香港中继 459 ms; plus P2P when present)
@@ -680,6 +685,7 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[mbt_compat::Mbt
     |> ignore
     // (not sampled yet: its words' bones in their place)
     x.pick(fn() { net() is Some(mbt_compat::MbtJson::Object(_)) }, at_once=true, fn(w, known) {
+      w.shrink(.Is(0.0)) |> ignore
       if known {
         sf::words_node(w, fn() {
           match loss() {
@@ -687,24 +693,35 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[mbt_compat::Mbt
             _ => settings::text(rtt(), "text")
           }
         }, fn() { if (match net_level() { "amber" | "red" => true, _ => false }) { settings::level_figure_style(net_level(), sl_meta_fig) } else { sl_meta_muted } }, loc="src/sfpages/stations_list.mbt:806:9-811:139@stillfail")
+        .shrink(.Is(0.0))
         |> ignore
       } else {
-        sf::waiting_node(w, fn(b) { sf::words_node(b, fn() { sf::sample_words(3) }, fn() { sl_meta_muted }, loc="src/sfpages/stations_list.mbt:814:37-814:108@stillfail") |> ignore }, loc="src/sfpages/stations_list.mbt:814:9-814:121@stillfail")
+        sf::waiting_node(w, fn(b) { sf::words_node(b, fn() { sf::sample_words(3) }, fn() { sl_meta_muted }, loc="src/sfpages/stations_list.mbt:814:37-814:108@stillfail").shrink(.Is(0.0)) |> ignore }, loc="src/sfpages/stations_list.mbt:814:9-814:121@stillfail")
       }
     }, loc="src/sfpages/stations_list.mbt:804:5-816:7@stillfail")
-    x.show(fn() {
-      let p2p = settings::field(net(), "p2p")
-      settings::field(p2p, "rtt") is Some(mbt_compat::MbtJson::Object(_))
-    }, at_once=true, fn(p) {
-      sf::style_node(p, fn() { sl_signal_end })
-      let p2p_rtt = fn() { settings::field(settings::field(net(), "p2p"), "rtt") }
-      let p2p_level = fn() { settings::text(p2p_rtt(), "level") }
-      sf::words_node(p, fn() { "· P2P" }, fn() { sl_meta_muted }) |> ignore
-      sf::words_node(p, fn() { settings::text(p2p_rtt(), "text") }, fn() {
-        if (match p2p_level() { "amber" | "red" => true, _ => false }) { settings::level_figure_style(p2p_level(), sl_meta_fig) } else { sl_meta_muted }
-      }) |> ignore
-    })
-    sf::icon_node(x, "signal", icon_side, .By(fn() { ink(net_level()) }), loc="src/sfpages/stations_list.mbt:817:5-817:73@stillfail") |> ignore
+    // Inline P2P latency only appears on wide full-page rows (`show_p2p`), never in the narrow phone list or sidebar
+    // where sibling rows would inconsistently drop or force Disk/Memory off; `x.fits` still drops it on tight wide
+    // widths or large font scales before any figure can truncate.
+    if !fits_narrow {
+      x.show(fn() {
+        if !show_p2p() {
+          return false
+        }
+        let p2p = settings::field(net(), "p2p")
+        settings::field(p2p, "rtt") is Some(mbt_compat::MbtJson::Object(_))
+      }, at_once=true, fn(p) {
+        sf::style_node(p, fn() { sl_signal_end })
+        p.shrink(.Is(0.0)).drops(.Is(1)) |> ignore
+        let p2p_rtt = fn() { settings::field(settings::field(net(), "p2p"), "rtt") }
+        let p2p_level = fn() { settings::text(p2p_rtt(), "level") }
+        sf::words_node(p, fn() { "· P2P" }, fn() { sl_meta_muted }).shrink(.Is(0.0)) |> ignore
+        sf::words_node(p, fn() { settings::text(p2p_rtt(), "text") }, fn() {
+          if (match p2p_level() { "amber" | "red" => true, _ => false }) { settings::level_figure_style(p2p_level(), sl_meta_fig) } else { sl_meta_muted }
+        }).shrink(.Is(0.0))
+        |> ignore
+      })
+    }
+    sf::icon_node(x, "signal", icon_side, .By(fn() { ink(net_level()) }), loc="src/sfpages/stations_list.mbt:817:5-817:73@stillfail").shrink(.Is(0.0)) |> ignore
   }, loc="src/sfpages/stations_list.mbt:777:3-818:5@stillfail")
   |> ignore
 }
@@ -757,8 +774,9 @@ fn sl_issue_figure(m : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// Right-aligned compact network status (`path`, optional packet `loss`, and `rtt`) when `net()` is known,
 /// or a compact skeleton placeholder while `stationNet` is still being sampled for an online station.
-fn sl_net_tail_node(r : view::View, net : () -> Option[mbt_compat::MbtJson], waiting? : Bool) -> Unit {
+fn sl_net_tail_node(r : view::View, net : () -> Option[mbt_compat::MbtJson], waiting? : Bool, show_p2p? : () -> Bool) -> Unit {
   let waiting = match waiting { Some(__mbt_v) => __mbt_v, None => false }
+  let show_p2p = match show_p2p { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
   r.pick(fn() {
     match net() {
@@ -768,7 +786,7 @@ fn sl_net_tail_node(r : view::View, net : () -> Option[mbt_compat::MbtJson], wai
   }, at_once=true, fn(nb, kind) {
     match kind {
       1 => {
-        nb.shrink(.Is(1.0), loc="src/sfpages/stations_list.mbt:882:11-882:29@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.mbt:882:11-882:54@stillfail").fit_whole(.Is(true), loc="src/sfpages/stations_list.mbt:882:11-882:74@stillfail") |> ignore
+        nb.shrink(.Is(1.0), loc="src/sfpages/stations_list.mbt:882:11-882:29@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.mbt:882:11-882:54@stillfail").fit_whole(.Is(true), loc="src/sfpages/stations_list.mbt:882:11-882:74@stillfail").fits(.Is(true)) |> ignore
         sf::style_node(nb, fn() { sl_net_tail }, loc="src/sfpages/stations_list.mbt:883:11-883:51@stillfail")
         nb.box(fn(pw) {
           let long_path = fn() { mbt_compat::utf16_len(settings::text(net(), "path")) > 6 }
@@ -783,26 +801,33 @@ fn sl_net_tail_node(r : view::View, net : () -> Option[mbt_compat::MbtJson], wai
         }, loc="src/sfpages/stations_list.mbt:884:11-894:13@stillfail")
         |> ignore
         nb.show(fn() { settings::field(net(), "loss") is Some(mbt_compat::MbtJson::Object(_)) }, at_once=true, fn(x) {
+          x.shrink(.Is(0.0)) |> ignore
           sf::styled_words(x, fn() { settings::text(settings::field(net(), "loss"), "text") }, fn() {
             settings::level_figure_style(settings::text(settings::field(net(), "loss"), "level"), sl_meta_fig)
           })
           |> ignore
         }, loc="src/sfpages/stations_list.mbt:896:11-901:13@stillfail")
         nb.show(fn() { settings::field(net(), "rtt") is Some(mbt_compat::MbtJson::Object(_)) }, at_once=true, fn(x) {
+          x.shrink(.Is(0.0)) |> ignore
           sf::styled_words(x, fn() { settings::text(settings::field(net(), "rtt"), "text") }, fn() {
             settings::level_figure_style(settings::text(settings::field(net(), "rtt"), "level"), sl_meta_fig)
           })
           |> ignore
         }, loc="src/sfpages/stations_list.mbt:902:11-907:13@stillfail")
         nb.show(fn() {
+          if !show_p2p() {
+            return false
+          }
           let p2p = settings::field(net(), "p2p")
           settings::field(p2p, "rtt") is Some(mbt_compat::MbtJson::Object(_))
         }, at_once=true, fn(x) {
+          sf::style_node(x, fn() { sl_net_tail })
+          x.shrink(.Is(0.0)).drops(.Is(1)) |> ignore
           let p2p = fn() { settings::field(net(), "p2p") }
-          sf::styled_words(x, fn() { "P2P" }, fn() { sl_meta_muted }) |> ignore
-          sf::styled_words(x, fn() { settings::text(settings::field(p2p(), "rtt"), "text") }, fn() {
+          sf::words_node(x, fn() { "P2P" }, fn() { sl_meta_muted }).shrink(.Is(0.0)) |> ignore
+          sf::words_node(x, fn() { settings::text(settings::field(p2p(), "rtt"), "text") }, fn() {
             settings::level_figure_style(settings::text(settings::field(p2p(), "rtt"), "level"), sl_meta_fig)
-          })
+          }).shrink(.Is(0.0))
           |> ignore
         })
       }

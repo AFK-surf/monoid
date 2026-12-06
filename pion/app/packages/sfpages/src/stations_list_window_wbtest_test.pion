@@ -469,3 +469,241 @@ test "stations_list: hairline dividers fade smoothly on mouse hover, finger pres
   { let __mbt_aa_175 = sl_sep_alpha_at(tf, fy_ab); let __mbt_aa_176 = rest_alpha; let __mbt_aa_177 : String = "touch release: A|B restored"; if !(__mbt_aa_175 == __mbt_aa_176) { panic("assert_eq failed at stations_list_window_wbtest.mbt:602" + ": " + __mbt_aa_177) } }
   { let __mbt_aa_178 = sl_sep_alpha_at(tf, fy_bc); let __mbt_aa_179 = rest_alpha; let __mbt_aa_180 : String = "touch release: B|C restored"; if !(__mbt_aa_178 == __mbt_aa_179) { panic("assert_eq failed at stations_list_window_wbtest.mbt:603" + ": " + __mbt_aa_180) } }
 }
+
+///|
+test "stations_list: Hub+P2P rows never truncate network figures across 320/360/390/1200 widths and 1.0x/1.3x font scales" {
+  let mk_st = fn(i : Int, name : String, mem : String, disk : String) -> mbt_compat::MbtJson {
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("station", mbt_compat::MbtJson::String("ws1/s\{i}")),
+      ("id", mbt_compat::MbtJson::String("s\{i}")),
+      ("name", mbt_compat::MbtJson::String(name)),
+      ("online", mbt_compat::MbtJson::True),
+      ("summary", mbt_compat::MbtJson::String("Linux")),
+      ("overview", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+        ("counts", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("running", mbt_compat::MbtJson::Number(5.0, Option::None))]))),
+      ]))),
+      ("host", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+        ("meters", mbt_compat::MbtJson::Array([
+          mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("short", mbt_compat::MbtJson::String("CPU")), ("big", mbt_compat::MbtJson::String("72")), ("unit", mbt_compat::MbtJson::String("%")), ("left", mbt_compat::MbtJson::Number(72.0, Option::None)), ("level", mbt_compat::MbtJson::String("ok")), ("remaining", mbt_compat::MbtJson::String("空闲 72%"))])),
+          mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("short", mbt_compat::MbtJson::String("内存")), ("big", mbt_compat::MbtJson::String(mem)), ("unit", mbt_compat::MbtJson::String("GB")), ("left", mbt_compat::MbtJson::Number(40.0, Option::None)), ("level", mbt_compat::MbtJson::String("ok")), ("remaining", mbt_compat::MbtJson::String("剩 \{mem} G"))])),
+          mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("short", mbt_compat::MbtJson::String("磁盘")), ("big", mbt_compat::MbtJson::String(disk)), ("unit", mbt_compat::MbtJson::String("GB")), ("left", mbt_compat::MbtJson::Number(50.0, Option::None)), ("level", mbt_compat::MbtJson::String("ok")), ("remaining", mbt_compat::MbtJson::String("剩 \{disk} G"))])),
+        ])),
+      ]))),
+    ]))
+  }
+  let mk_hub_p2p = fn(p2p_path : String, p2p_rtt : String, p2p_lvl : String) -> mbt_compat::MbtJson {
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("path", mbt_compat::MbtJson::String("Hub hub.example.com")),
+      ("via", mbt_compat::MbtJson::String("hub")),
+      ("hub", mbt_compat::MbtJson::True),
+      ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("699 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
+      ("p2p", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+        ("path", mbt_compat::MbtJson::String(p2p_path)),
+        ("via", mbt_compat::MbtJson::String("relay")),
+        ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String(p2p_rtt)), ("level", mbt_compat::MbtJson::String(p2p_lvl))]))),
+      ]))),
+    ]))
+  }
+  let stations : Array[mbt_compat::MbtJson] = [
+    mk_st(0, "Willow", "6.8", "35.4"),
+    mk_st(1, "Cedar", "46.4", "304"),
+    mk_st(2, "Birch", "21.0", "130"),
+  ]
+  for each in [(320.0, 2), (360.0, 2), (390.0, 2), (1200.0, 0)] {
+    let (w, plat) = each
+    for scale in [1.0, 1.3] {
+      sfbase::reset()
+      reset()
+      settings::reset()
+      sffixture::fixture_reset()
+      sf::presenters_reset()
+      sf::set_words(sfbase::fill)
+      let src = sfbase::made_source(topic=fn(name, params) {
+        match name {
+          "stations" => Some(mbt_compat::MbtJson::Array(stations))
+          "stationNet" =>
+          match mbt_compat::ordered_map_get_mapkey(params, "station") {
+            Some(mbt_compat::MbtJson::String("ws1/s0")) => Some(mk_hub_p2p("直连", "23 ms", "ok"))
+            Some(mbt_compat::MbtJson::String("ws1/s1")) => Some(mk_hub_p2p("东京中继", "145 ms", "ok"))
+            _ => Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::String("直连")), ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("38 ms")), ("level", mbt_compat::MbtJson::String("ok"))])))])))
+          }
+          "workspace" => Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("role", mbt_compat::MbtJson::String("owner"))])))
+          "rigs" => Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("rigs", mbt_compat::MbtJson::Array([]))])))
+          "devices" => Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("devices", mbt_compat::MbtJson::Array([]))])))
+          _ => Option::None
+        }
+      })
+      let core = sfbase::settings_core(src, rig_workspace)
+      let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+      let t = station_part_tester(fn(p) {
+        if w >= 1200.0 {
+          stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { w })
+        } else {
+          stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+        }
+      }, w=w, h=844.0, platform=plat)
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+        t.draw()
+      }
+      let tag = "w=\{mbt_compat::double_to_string(w)} scale=\{mbt_compat::double_to_string(scale)}"
+      let cut = mbt_compat::arr_filter(t.words(), fn(x) { x.0.contains("…") })
+      if !cut.is_empty() {
+        panic("\{tag}: unexpected ellipsis truncation: \{cut[0].0}")
+      }
+      if t.find("699 ms") is Option::None || t.find("38 ms") is Option::None {
+        panic("\{tag}: primary latency missing")
+      }
+      if !sl_said(t, "Hub hub.example.com 699 ms P2P 直连 23 ms") {
+        panic("\{tag}: accessibility label must keep Hub + P2P reading")
+      }
+      if w >= 1200.0 {
+        if t.find("· P2P") is Option::None || t.find("23 ms") is Option::None || t.find("145 ms") is Option::None {
+          panic("\{tag}: wide stations list must display P2P latency")
+        }
+      } else {
+        if t.find("· P2P") is Some(_) {
+          panic("\{tag}: narrow phone rows must stay uniform without inline P2P flicker")
+        }
+      }
+      let faults = t.audit()
+      if !faults.is_empty() {
+        panic("\{tag}: audit faults: " + faults.join("; "))
+      }
+      if scale != 1.0 {
+        t.set_font_scale(1.0)
+      }
+    }
+  }
+}
+
+///|
+test "stations_list: wide sidebar station_side_line_node preserves Memory and Disk with Hub+P2P net" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let st = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("station", mbt_compat::MbtJson::String("ws1/s1")),
+    ("id", mbt_compat::MbtJson::String("s1")),
+    ("name", mbt_compat::MbtJson::String("Cedar")),
+    ("online", mbt_compat::MbtJson::True),
+    ("summary", mbt_compat::MbtJson::String("Linux")),
+    ("host", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("meters", mbt_compat::MbtJson::Array([
+        mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("short", mbt_compat::MbtJson::String("CPU")), ("big", mbt_compat::MbtJson::String("64")), ("unit", mbt_compat::MbtJson::String("%")), ("left", mbt_compat::MbtJson::Number(64.0, Option::None)), ("level", mbt_compat::MbtJson::String("ok")), ("remaining", mbt_compat::MbtJson::String("空闲 64%"))])),
+        mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("short", mbt_compat::MbtJson::String("内存")), ("big", mbt_compat::MbtJson::String("46.4")), ("unit", mbt_compat::MbtJson::String("GB")), ("left", mbt_compat::MbtJson::Number(72.0, Option::None)), ("level", mbt_compat::MbtJson::String("ok")), ("remaining", mbt_compat::MbtJson::String("剩 46.4 G"))])),
+        mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("short", mbt_compat::MbtJson::String("磁盘")), ("big", mbt_compat::MbtJson::String("304")), ("unit", mbt_compat::MbtJson::String("GB")), ("left", mbt_compat::MbtJson::Number(55.0, Option::None)), ("level", mbt_compat::MbtJson::String("ok")), ("remaining", mbt_compat::MbtJson::String("剩 304 G"))])),
+      ])),
+    ]))),
+  ]))
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "stationNet" =>
+      Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+        ("path", mbt_compat::MbtJson::String("Hub hub.example.com")),
+        ("via", mbt_compat::MbtJson::String("hub")),
+        ("hub", mbt_compat::MbtJson::True),
+        ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("699 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
+        ("p2p", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+          ("path", mbt_compat::MbtJson::String("东京中继")),
+          ("via", mbt_compat::MbtJson::String("relay")),
+          ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("145 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))),
+        ]))),
+      ])))
+      _ => Option::None
+    }
+  })
+  let t = station_part_tester(fn(p) {
+    p.box(fn(row) {
+      row.width(.Is(Some(248.0))) |> ignore
+      station_side_line_node(row, src, fn() { Some(st) })
+    })
+    |> ignore
+  }, w=280.0, h=120.0, platform=0)
+  if t.find("46.4G") is Option::None || t.find("304G") is Option::None || t.find("699 ms") is Option::None {
+    panic("sidebar row must keep Memory, Disk, and Hub latency intact")
+  }
+  if mbt_compat::arr_any(t.words(), fn(x) { x.0.contains("…") }) {
+    panic("sidebar row must not truncate figures")
+  }
+  if !sl_said(t, "Hub hub.example.com 699 ms P2P 东京中继 145 ms") {
+    panic("sidebar accessibility label must keep P2P reading")
+  }
+  let faults = t.audit()
+  if !faults.is_empty() {
+    panic("sidebar audit faults: " + faults.join("; "))
+  }
+}
+
+///|
+test "stations_list: sl_net_tail_node renders P2P label and RTT together on wide rows and drops cleanly on narrow rows" {
+  let st = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("station", mbt_compat::MbtJson::String("ws1/s0")),
+    ("id", mbt_compat::MbtJson::String("s0")),
+    ("name", mbt_compat::MbtJson::String("Willow")),
+    ("online", mbt_compat::MbtJson::True),
+    ("summary", mbt_compat::MbtJson::String("macOS 27 · Apple M4")),
+  ]))
+  let net_json = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("path", mbt_compat::MbtJson::String("Hub hub.example.com")),
+    ("via", mbt_compat::MbtJson::String("hub")),
+    ("hub", mbt_compat::MbtJson::True),
+    ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("699 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
+    ("p2p", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("path", mbt_compat::MbtJson::String("直连")),
+      ("via", mbt_compat::MbtJson::String("direct")),
+      ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("23 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))),
+    ]))),
+  ]))
+  for each in [(1200.0, 0), (360.0, 2)] {
+    let (w, plat) = each
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let src = sfbase::made_source(topic=fn(name, _) {
+      match name {
+        "stations" => Some(mbt_compat::MbtJson::Array([st]))
+        "stationNet" => Some(net_json)
+        "workspace" => Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("role", mbt_compat::MbtJson::String("owner"))])))
+        "rigs" => Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("rigs", mbt_compat::MbtJson::Array([]))])))
+        "devices" => Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("devices", mbt_compat::MbtJson::Array([]))])))
+        _ => Option::None
+      }
+    })
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+    let t = station_part_tester(fn(p) {
+      if w >= 1200.0 {
+        stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { w })
+      } else {
+        stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+      }
+    }, w=w, h=600.0, platform=plat)
+    if t.find("699 ms") is Option::None {
+      panic("w=\{mbt_compat::double_to_string(w)}: primary Hub RTT missing in sl_net_tail_node")
+    }
+    if w >= 1200.0 {
+      if t.find("P2P") is Option::None || t.find("23 ms") is Option::None {
+        panic("wide sl_net_tail_node must render both P2P label and 23 ms")
+      }
+      if mbt_compat::arr_any(t.words(), fn(x) { x.0.contains("…") }) {
+        panic("wide sl_net_tail_node must not truncate")
+      }
+    } else {
+      let bad = mbt_compat::arr_filter(t.words(), fn(x) { x.0.contains("699…") || x.0.contains("23…") || x.0 == "…" })
+      if !bad.is_empty() {
+        panic("narrow sl_net_tail_node truncated network figure: " + bad[0].0)
+      }
+    }
+    let faults = t.audit()
+    if !faults.is_empty() {
+      panic("sl_net_tail_node audit faults at w=\{mbt_compat::double_to_string(w)}: " + faults.join("; "))
+    }
+  }
+}
