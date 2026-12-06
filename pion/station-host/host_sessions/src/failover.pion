@@ -97,3 +97,98 @@ fn switch_unsupported(w : World, group : Scope, engine : SessionEngine, db : sql
     Err(err) => { let _=turn_notice(w,db,key,run.turn,err); false }
   }
 }
+
+fn config_profile_for_refill(cfg : base_codec::Json, entry : base_codec::Json, fallback_rt : String) -> station_drivers::Profile {
+  let id = field(entry, "id")
+  let rt_name = match field(entry, "runtime") { "" => fallback_rt; r => r }
+  match parse_profile_config(cfg, ".", id, rt_name) {
+    Ok(p) => p
+    Err(_) => {
+      let base = station_drivers::Profile::default(id, station_drivers::runtime_kind_from_str(rt_name), field(entry, "home"))
+      let cap = match prop(entry, "maxConcurrentSessions") { Num(n, _) if n > 0.0 => Some(n.to_int()); _ => None }
+      station_drivers::Profile::{ ..base, models: string_items(prop(entry, "models")), model: optional(field(entry, "model")), max_concurrent_sessions: cap }
+    }
+  }
+}
+
+// Eligibility-aware `refillsAt` for a session (`hub.ts` `refillsAt` -> `accounts.ts:1148`):
+// evaluates same-runtime and cross-runtime candidates through `station_drivers::refills_at_for_candidates`,
+// skipping session-capped, disabled-runtime, and `tools_out` profiles so rate-limit retries never spin at 0ms.
+fn session_refills_at_with_config(
+  db : sql_db::Db,
+  cfg : base_codec::Json,
+  active : Map[String, Int],
+  own_profile : String,
+  own_runtime : String,
+  model : Option[String],
+  now_ms : Int64,
+  since_ms : Int64,
+  tools_out : (String, String) -> Bool,
+) -> Int64 {
+  let disabled = string_items(prop(cfg, "disabledRuntimes"))
+  let raw_profs = match prop(cfg, "profiles") { Arr(v) => v; _ => [] }
+  let same : Array[station_drivers::Profile] = []
+  let across : Array[station_drivers::Profile] = []
+  let caps : Map[String, Int] = Map::new()
+  let rts_map : Map[String, Array[String]] = Map::new()
+  for entry in raw_profs {
+    let id = field(entry, "id")
+    if id == "" || id == own_profile { continue }
+    let prof = config_profile_for_refill(cfg, entry, own_runtime)
+    if !station_drivers::profile_serves_model(prof, model) { continue }
+    match prof.max_concurrent_sessions { Some(c) => caps.set(id, c); None => () }
+    let mut rts = string_items(prop(entry, "runtimes"))
+    if rts.length() == 0 {
+      let rt_s = field(entry, "runtime")
+      if rt_s != "" { rts = [rt_s] } else { rts = [own_runtime] }
+    }
+    rts_map.set(id, rts)
+    if has_name(rts, own_runtime) {
+      same.push(prof)
+    } else {
+      across.push(prof)
+    }
+  }
+  let signals = station_drivers::PoolSignals::{
+    now_ms: now_ms,
+    health_fn: fn(id : String) -> station_drivers::ProfileHealth { candidate_health(db, id) },
+    load_fn: fn(id : String) -> Int { active.get(id).unwrap_or(0) },
+    local_active_fn: fn(id : String) -> Int { active.get(id).unwrap_or(0) },
+    remote_active_fn: fn(_ : String) -> Int { 0 },
+    last_picked_fn: fn(_ : String) -> Int64 { 0L },
+    max_sessions_fn: fn(id : String) -> Option[Int] { caps.get(id) },
+  }
+  station_drivers::refills_at_for_candidates(
+    candidate_health(db, own_profile),
+    own_runtime,
+    model,
+    now_ms,
+    since_ms,
+    same,
+    across,
+    signals,
+    disabled,
+    tools_out,
+    fn(p : station_drivers::Profile) -> Array[String] { rts_map.get(p.id).unwrap_or([own_runtime]) },
+  )
+}
+
+fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], now_ms : Int64) -> Int64 {
+  let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let active : Map[String, Int] = Map::new()
+  for key in owner.active.keys() {
+    let id = owner.active[key].profile
+    active.set(id, active.get(id).unwrap_or(0) + 1)
+  }
+  session_refills_at_with_config(
+    db,
+    cfg,
+    active,
+    text_column(srow, "profile"),
+    text_column(srow, "runtime"),
+    optional(text_column(srow, "model")),
+    now_ms,
+    now_ms,
+    fn(_id : String, _rt : String) -> Bool { false },
+  )
+}
