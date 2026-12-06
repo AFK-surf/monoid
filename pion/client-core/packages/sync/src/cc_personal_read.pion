@@ -561,18 +561,23 @@ fn ClientCore::personal_refresh_k(
         Some(cs) => {
           // (whether this read of them all answered whole, as it ended: never what a later read says by its turn)
           let replace_now = at.is_none() && rd.fresh_answered
+          let storage_error : Array[Option[protocol::CoreError]] = [None]
           self.personal_heard_k(fence, [], [], PersonalHeardFrom::{ chains: Some(cs), n: n, no: no }, fn() -> Unit {
             if self.personal_fence_broken(fence).is_some() {
               k(Err(signed_out_error(self.lang)))
               return
             }
             self.personal_carry(self.personal_pinned())
+            match storage_error[0] {
+              Some(e) => { k(Err(e)); return }
+              None => ()
+            }
             let made = match no {
               Some(x) => Some(self.personal_heard_of(x, cs, rd.fresh_answered, rd.reached_answered, self.personal_others_in(cs)))
               None => None
             }
             k(Ok(made))
-          }, record=Some((cs, replace_now)))
+          }, record=Some((cs, replace_now)), pin_failed=fn(e) { storage_error[0] = Some(e) })
         }
         None => if cloud { self.personal_read_cloud_k(fence, n, no, k) } else { k(Ok(None)) }
       }
@@ -580,8 +585,8 @@ fn ClientCore::personal_refresh_k(
   })
 }
 
-/// A signing call with an existing pin waits one foreground budget. The read keeps running under its account.
-fn ClientCore::personal_refresh_for_signing_k(
+/// A call with an existing pin waits one foreground budget. The read keeps running under its account.
+fn ClientCore::personal_refresh_with_pin_k(
   self : ClientCore,
   fence : PersonalFence,
   at : Option[String],
@@ -595,7 +600,7 @@ fn ClientCore::personal_refresh_for_signing_k(
     }
   }
   if self.person_lock_entries.length() > 0 {
-    self.pair_after(LOCK_ASKED_MS, "personal signing read deadline", fn() -> Unit { once(Ok(None)) })
+    self.pair_after(LOCK_ASKED_MS, "personal read deadline", fn() -> Unit { once(Ok(None)) })
   }
   self.personal_refresh_k(fence, at, once)
 }
@@ -645,6 +650,7 @@ fn ClientCore::personal_read_cloud_k(
   let may = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
   let rd = self.lock_writes.personal.read
   let heard = fn(entries : Array[form::Json]) -> Unit {
+    let storage_error : Array[Option[protocol::CoreError]] = [None]
     self.personal_heard_k(fence, entries, [], PersonalHeardFrom::{ chains: None, n: n, no: no }, fn() -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
@@ -653,13 +659,17 @@ fn ClientCore::personal_read_cloud_k(
         }
         None => ()
       }
+      match storage_error[0] {
+        Some(e) => { k(Err(e)); return }
+        None => ()
+      }
       // (the cloud tells of no lock elsewhere; fresh only where no station that may keep it was not asked)
       let made = match no {
         Some(x) => Some(self.personal_heard_of(x, [entries], self.personal_unasked().length() == 0, if self.personal_stations().length() == 0 { true } else { rd.reached_answered }, []))
         None => None
       }
       k(Ok(made))
-    }, record=if entries.length() > 0 { Some(([entries], false)) } else { None })
+    }, record=if entries.length() > 0 { Some(([entries], false)) } else { None }, pin_failed=fn(e) { storage_error[0] = Some(e) })
   }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, may, fn(step : CloudLockStep) -> Unit {
     match self.personal_fence_broken(fence) {

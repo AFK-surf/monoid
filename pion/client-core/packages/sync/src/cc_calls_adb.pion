@@ -878,12 +878,7 @@ fn ClientCore::adb_personal_join_k(
     k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
     return
   }
-  let answered = [false]
   let start = fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
-    if answered[0] {
-      return
-    }
-    answered[0] = true
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))
@@ -920,9 +915,5 @@ fn ClientCore::adb_personal_join_k(
     }
     self.personal_begin_k(None, k, begin_seq=Some(seq))
   }
-  // Give a notice join one foreground wait. A later read can still update the verified candidates.
-  if self.personal_standing() == "member" && self.personal_elsewhere(None).is_some() {
-    self.pair_after(LOCK_ASKED_MS, "personal join read deadline", fn() -> Unit { start(Ok(None)) })
-  }
-  self.personal_refresh_k(fence, None, start)
+  self.personal_refresh_with_pin_k(fence, None, start)
 }

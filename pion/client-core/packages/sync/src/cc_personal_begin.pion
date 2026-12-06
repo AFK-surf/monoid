@@ -454,6 +454,7 @@ fn ClientCore::personal_begin_here_k(
   replace : Option[String],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
   decided_on : Option[Int] = None,
+  replace_from : String = "outside",
   still : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
@@ -531,7 +532,7 @@ fn ClientCore::personal_begin_here_k(
       }
       None => ()
     }
-    if self.personal_standing() != "outside" {
+    if self.personal_standing() != replace_from {
       done()
       k(Err(self.personal_begun_err()))
       return
@@ -545,7 +546,7 @@ fn ClientCore::personal_begin_here_k(
 /// `#beginWith` with `over` the root pinned, as the person asked: never decided on a read). The person asked once (the
 /// key's ask where it is made, else its unsealing); the roots it leaves kept as left (`#leave`), the one it was shown
 /// replaced at the cloud.
-fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit, allow_member : Bool = false) -> Unit {
   // (forgotten meanwhile, this begin goes no further: nothing kept, sent, pinned or left)
   let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
   let st = self.lock_writes.personal
@@ -560,6 +561,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
   let over = self.personal_root()
   let seen = if st.seen.length() > 0 { Some(lock_entry_hash(codec_to_form(st.seen[0]), native_lock_crypto())) } else { None }
   // (the root the person sees, taken before they are asked: one that comes while they are asked is never replaced)
+  let replace_from = if allow_member && self.personal_standing() == "member" { "member" } else { "outside" }
   let confirmed = match seen {
     Some(s) => Some(s)
     None => over
@@ -583,7 +585,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
                 if self.device_id.length() == 0 {
                   self.device_id = id
                 }
-                self.personal_restart_k(fence, reason, k)
+                self.personal_restart_k(fence, reason, k, allow_member=allow_member)
               } else {
                 k(Err(self.personal_no_key_err()))
               }
@@ -608,8 +610,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       finish(Err(self.personal_fence_err(fence)))
       return
     }
-    // (as the person was asked, the lock may have moved: begun anew only where this device still stands outside the
-    // very root it was shown, nothing kept here holding it back)
+    // As the person answers, the pin and the device’s standing must still match what was confirmed.
     match self.personal_blocked_err() {
       Some(e) => {
         finish(Err(e))
@@ -617,7 +618,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       }
       None => ()
     }
-    if self.personal_standing() != "outside" || self.personal_root() != over {
+    if self.personal_standing() != replace_from || self.personal_root() != over {
       finish(Err(self.personal_begun_err()))
       return
     }
@@ -687,7 +688,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
             })
           }
         }
-      })
+      }, replace_from=replace_from)
     }
     // (its signer said in the genesis, made now where it has none; its base key's word on it where it has one)
     let with_signer = fn(sk : Option[String]) -> Unit {
@@ -1263,7 +1264,7 @@ fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, 
           answer(Err(personal_err("invalid_params", "this device is on its person's own lock, or knows none")))
           return
         }
-        self.personal_restart_k(fence, i18n::tr(self.lang, "core-misc.personal.reason.restart"), answer)
+        self.personal_restart_k(fence, i18n::tr(self.lang, "core-misc.personal.reason.restart"), answer, allow_member=!checked)
       }
       "lock.forgetOwn" => {
         if checked {

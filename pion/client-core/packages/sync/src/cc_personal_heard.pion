@@ -9,6 +9,7 @@
 import "base_codec"
 import "form"
 import "lock"
+import "protocol"
 
 /// Where a chain `#heard` takes came from (`Heard`): what a read of the stations kept or a refusal told (None: the
 /// cloud's), the read's number as it began, and of a read of them all its number.
@@ -225,12 +226,13 @@ fn ClientCore::personal_heard_k(
   from : PersonalHeardFrom,
   k : () -> Unit,
   record : Option[(Array[Array[form::Json]], Bool)] = None,
+  pin_failed : (protocol::CoreError) -> Unit = fn(_) { () },
 ) -> Unit {
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
     self.personal_heard_in_turn_k(fence, heard, more, from, fn() -> Unit {
       done()
       k()
-    }, record=record)
+    }, record=record, pin_failed=pin_failed)
   })
 }
 
@@ -244,6 +246,7 @@ fn ClientCore::personal_heard_in_turn_k(
   from : PersonalHeardFrom,
   k : () -> Unit,
   record : Option[(Array[Array[form::Json]], Bool)] = None,
+  pin_failed : (protocol::CoreError) -> Unit = fn(_) { () },
 ) -> Unit {
   if self.personal_fence_broken(fence).is_some() {
     k()
@@ -259,10 +262,10 @@ fn ClientCore::personal_heard_in_turn_k(
   }
   let rd = self.lock_writes.personal.read
   if from.chains.is_some() && !rd.keepers_read {
-    self.personal_keepers_kept_k(fence, fn() -> Unit { self.personal_heard_now_k(fence, heard, more, from, k) })
+    self.personal_keepers_kept_k(fence, fn() -> Unit { self.personal_heard_now_k(fence, heard, more, from, k, pin_failed) })
     return
   }
-  self.personal_heard_now_k(fence, heard, more, from, k)
+  self.personal_heard_now_k(fence, heard, more, from, k, pin_failed)
 }
 
 fn ClientCore::personal_heard_now_k(
@@ -272,6 +275,7 @@ fn ClientCore::personal_heard_now_k(
   more : Array[form::Json],
   from : PersonalHeardFrom,
   k : () -> Unit,
+  pin_failed : (protocol::CoreError) -> Unit,
 ) -> Unit {
   let st = self.lock_writes.personal
   if self.personal_fence_broken(fence).is_some() || st.beginning.is_some() {
@@ -337,7 +341,10 @@ fn ClientCore::personal_heard_now_k(
       Some((es, aside, moved)) => {
         // A new losing branch can matter to the next read or replay even when the pinned head did not move.
         if moved || !lock_same_hash_seq(aside, self.personal_aside(), native_lock_crypto()) {
-          self.personal_pin_k(fence, es, Some(aside), fn(_ : Result[Unit, protocol::CoreError]) -> Unit { after() })
+          self.personal_pin_k(fence, es, Some(aside), fn(result : Result[Unit, protocol::CoreError]) -> Unit {
+            match result { Err(e) => pin_failed(e); Ok(_) => () }
+            after()
+          })
         } else {
           after()
         }
@@ -350,7 +357,10 @@ fn ClientCore::personal_heard_now_k(
       end()
     }
     if entries.length() > pinned.length() {
-      self.personal_pin_k(fence, entries, None, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { after() })
+      self.personal_pin_k(fence, entries, None, fn(result : Result[Unit, protocol::CoreError]) -> Unit {
+        match result { Err(e) => pin_failed(e); Ok(_) => () }
+        after()
+      })
     } else {
       after()
     }
@@ -379,7 +389,7 @@ fn ClientCore::personal_heard_now_k(
             self.personal_put_seen([], None)
             rd_clear_candidates(self)
           }
-          Err(_) => ()
+          Err(e) => pin_failed(e)
         }
         end()
       })
@@ -395,7 +405,7 @@ fn ClientCore::personal_heard_now_k(
             self.personal_put_seen([], None)
             rd_clear_candidates(self)
           }
-          Err(_) => ()
+          Err(e) => pin_failed(e)
         }
         end()
       })
