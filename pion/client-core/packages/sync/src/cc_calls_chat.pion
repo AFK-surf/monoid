@@ -46,9 +46,9 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   if base_codec::json_get(params, "session").is_some() && no_thread {
     return self.call_chat_send_to(id, params)
   }
-  let raw_st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
-    None => self.station
+  let raw_st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   let src_st = match self.canonical_write_station(raw_st) {
     Ok(s) => s
@@ -167,9 +167,9 @@ fn card_quote(asked : base_codec::Json) -> Option[base_codec::Json] {
 
 /// `decision.answer`.
 fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let raw_st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
-    None => self.station
+  let raw_st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   let src_st = match self.canonical_write_station(raw_st) {
     Ok(s) => s
@@ -292,9 +292,9 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
 
 /// `chat.read`.
 fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let raw_st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
-    None => self.station
+  let raw_st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   let src_st = match self.canonical_write_station(raw_st) {
     Ok(s) => s

@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.slack.fileWhileArchived" => Some(LangEntries::{ zh: CatalogEntry::Plain("对话已归档，没有下载"), zh_tw: CatalogEntry::Plain("對話已封存，未下載"), en: CatalogEntry::Plain("the chat was archived, so it was not downloaded"), ja: CatalogEntry::Plain("チャットがアーカイブ済みのため、ダウンロードされませんでした"), ko: CatalogEntry::Plain("대화가 보관된 상태여서 다운로드하지 않았습니다") })
+    "station.slack.loginCode" => Some(LangEntries::{ zh: CatalogEntry::Plain("登录页给的码"), zh_tw: CatalogEntry::Plain("登入頁提供的代碼"), en: CatalogEntry::Plain("The code the login page gives"), ja: CatalogEntry::Plain("サインインページに表示されたコード"), ko: CatalogEntry::Plain("로그인 페이지에 표시된 코드") })
     "station.slack.loginCodeHint" => Some(LangEntries::{ zh: CatalogEntry::Plain("粘贴到这里，不要发到线程里"), zh_tw: CatalogEntry::Plain("貼上到這裡，不要傳送到討論串中"), en: CatalogEntry::Plain("Paste it here, not in the thread"), ja: CatalogEntry::Plain("スレッドには投稿せず、ここに貼り付けてください"), ko: CatalogEntry::Plain("스레드가 아닌 여기에 붙여넣으세요") })
     "station.slack.loginDeviceCode" => Some(LangEntries::{ zh: CatalogEntry::Plain("在登录页输入这个码："), zh_tw: CatalogEntry::Plain("在登入頁輸入這組代碼："), en: CatalogEntry::Plain("Enter this code on the sign-in page:"), ja: CatalogEntry::Plain("サインインページでこのコードを入力してください："), ko: CatalogEntry::Plain("로그인 페이지에서 다음 코드를 입력하세요:") })
     "station.slack.loginEntered" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 已填码，正在校验"), zh_tw: CatalogEntry::Plain("{name} 已填入代碼，正在驗證"), en: CatalogEntry::Plain("{name} entered the code; it is being checked"), ja: CatalogEntry::Plain("{name} がコードを入力しました。確認中です"), ko: CatalogEntry::Plain("{name} 님이 코드를 입력하여 확인 중입니다") })

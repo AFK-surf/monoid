@@ -346,13 +346,17 @@
         {
           "file": "pion/station-main/packages/station_cloud/src/control_plane_presence_test.pion",
           "test": "station_cloud: comma provider refuses control-plane frames when locked and admits when unlocked"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-control-plane.test.ts",
+          "test": "blackbox HTTP: still.fail control plane admits owner/viewer, enforces own-mark vs 403 mutations, and exposes online state"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "CLI enroll --provider control-plane handshake and HTTP admin API control-plane state exposure"
+        "CLI enroll --provider control-plane handshake, Comma provider presence/gateway routing, and multi-address presence error aggregation"
       ],
-      "notes": "Provider gating and lock enforcement for control-plane presence frames verified in station_cloud."
+      "notes": "Provider gating, lock enforcement for control-plane presence frames, and real-binary HTTP member-door control-plane online state & read-only viewer own-marks vs 403 mutation enforcement verified; CLI enroll --provider handshake remains partial."
     },
     {
       "ts_file": "station/test/copilot-door.test.ts",

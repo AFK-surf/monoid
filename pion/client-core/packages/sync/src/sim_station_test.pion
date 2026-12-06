@@ -3609,20 +3609,19 @@ test "E2E 10: accounts, vault, said search, settings, and chats/chat keyed delta
     Some((txt, _)) => sim_station_must(txt.contains("\"value\"") && txt.contains("c-alpha"), "initial chats value")
     None => sim_station_must(false, "expected chats subscribe")
   }
-  // Push a second chat over SSE (`chat-shared`) -> refresh_topic("chats") emits keyed `put` delta containing ONLY c-beta
+  // A second chat over SSE sends a keyed `put` delta containing only c-beta.
   station.push_sse(
     "id: c-2\nevent: chat-shared\ndata: {\"id\":\"c-beta\",\"title\":\"Beta Review\",\"thread\":11,\"lastActive\":2000}\n\n",
   )
-  let deltas = core.refresh_topic("chats")
-  sim_station_must(deltas.length() == 1, "one chats delta emitted")
-  let (delta_json, _) = protocol::encode_core_event(deltas[0])
+  let delta_json = base_codec::json_stringify(ch_later(core, 50))
   sim_station_must(delta_json.contains("\"delta\"") && delta_json.contains("\"put\"") && delta_json.contains("c-beta") && !delta_json.contains("Alpha Launch") && delta_json.length() <= 4096, "incremental keyed delta only carries c-beta")
   // Identical chat-shared replay must not emit a redundant chats delta
   station.push_sse(
     "id: c-3\nevent: chat-shared\ndata: {\"id\":\"c-beta\",\"title\":\"Beta Review\",\"thread\":11,\"lastActive\":2000}\n\n",
   )
-  let dup_deltas = core.refresh_topic("chats")
-  sim_station_must(dup_deltas.length() == 0, "identical chat-shared emits zero chats deltas")
+  for frame in core.drain_pending_wire_events() {
+    sim_station_must(!frame.0.contains("\"id\":50,"), "identical chat-shared emits zero chats deltas")
+  }
 
   // Unsubscribe with keep: true -> get `v` token -> re-subscribe with `have: v` -> `same: true`
   let v_tok = match core.handle_wire("{\"id\":50,\"unsubscribe\":true,\"keep\":true}") {
@@ -3767,9 +3766,7 @@ test "E2E 12: ClientCore wired to packages/views projects chats, chat, workspace
   station.push_sse(
     "id: c-v2\nevent: chat-shared\ndata: {\"id\":\"c-v2\",\"title\":\"Views Chat 2\",\"thread\":8,\"lastActive\":2000}\n\n",
   )
-  let chats_deltas = core.refresh_topic("chats")
-  sim_station_must(chats_deltas.length() == 1, "chats delta emitted")
-  let (cd_json, _) = protocol::encode_core_event(chats_deltas[0])
+  let cd_json = base_codec::json_stringify(ch_later(core, 107))
   sim_station_must(cd_json.length() <= 4096 && cd_json.contains("c-v2") && !cd_json.contains("Views Chat 1"), "chats delta <= 4KB and only carries c-v2")
   sim_station_must(core.rows_memo.rows_reused > reused_before, "RowsMemo reused unchanged c-v1")
 

@@ -568,12 +568,18 @@ fn system_said(json : String) -> Unit {
 // moved to 00_init_order.pion: __mbt_init_app_frame_mbt_1
 
 ///|
+/// The desktop app's own link schemes (app_link's; what a page of the open web never opens: web_page.pion's
+/// web_own_scheme).
+let app_link_schemes : Array[String] = ["stillfail", "stillfail-beta", "monoid", "monoid-beta"]
+
+///|
 /// A link the system opened the app with, as the core reads it (`link.parse`): one of still.fail's desktop app's own
 /// (stillfail://, stillfail-beta://: …//o/<workspace>/<station>/<chat>, as the web's /o/ page hands an item
 /// to that app, which this one takes as it is built in its place: scripts/mac-app.sh) as the same page's on the
 /// cloud; any other as it is.
 pub fn app_link(url : String) -> String {
-  for scheme in ["stillfail://", "stillfail-beta://", "monoid://", "monoid-beta://"] {
+  for name in app_link_schemes {
+    let scheme = name + "://"
     if url.starts_with(scheme) {
       return "\{cloud_origin()}/\{mbt_compat::str_exact_view(url, start=mbt_compat::utf16_len(scheme))}"
     }

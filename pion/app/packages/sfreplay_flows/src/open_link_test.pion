@@ -13,7 +13,9 @@ import "sfbase"
 import "sfreplay"
 import "ui"
 
-// 75-open-link (e2e/traces/open-link.trace): a link in a message tapped: handed to the system's browser.
+// 75-open-link (e2e/traces/open-link.trace): a link in a message tapped: handed to the system's browser, as the run was
+// recorded before the app had a browser of its own (sfbase's web_browser_held_off; that browser's own flows are
+// sfapp_pages_test's web_page_test).
 
 ///|
 test "75-open-link" {
@@ -30,6 +32,7 @@ test "75-open-link" {
     f.see("example.com/e2e", loc="src/sfreplay/flows/open_link_test.mbt:15:5-15:29@stillfail")
     // (the answer's room open to it, its link wholly shown: Ctx::row_size)
     f.run_for(ui::move_most_ms)
+    sfbase::web_browser_held_off.v = true
     f.tap("example.com/e2e", loc="src/sfreplay/flows/open_link_test.mbt:18:5-18:29@stillfail")
     // (what the link opens asked of the core first, as Android's AppState.openLink: not one of still.fail's, the system's)
     f.answered("link.parse", 1, loc="src/sfreplay/flows/open_link_test.mbt:20:5-20:32@stillfail")

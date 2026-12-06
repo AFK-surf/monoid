@@ -32,6 +32,7 @@ fn choose_shape(name : String) -> Array[(String, ShapeTy, Bool, Bool)] {
       ("runtime", ShapeTy::Opt(ShapeTy::Str), false, false),
       ("waiting", ShapeTy::Bool, false, false),
       ("blocked", ShapeTy::Opt(ShapeTy::Str), false, false),
+      ("profileScopeMissing", ShapeTy::Opt(ShapeTy::Bool), false, true),
       ("problem", ShapeTy::Opt(ShapeTy::Str), false, false),
       ("spent", ShapeTy::Opt(ShapeTy::Str), false, false),
       ("pick", ShapeTy::Opt(ShapeTy::Of("NewChatPick")), false, false),

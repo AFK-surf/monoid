@@ -122,10 +122,11 @@ pub fn ClientCore::perform_op(
   params : base_codec::Json,
   chat_id : String = "",
 ) -> Result[Int, String] {
-  let enriched = match base_codec::json_get(params, "station") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { params } else { j_set_field(params, "station", base_codec::json_str(self.station)) }
-    _ => j_set_field(params, "station", base_codec::json_str(self.station))
+  let st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Err(e.message)
   }
+  let enriched = j_set_field(params, "station", base_codec::json_str(st))
   match ops_request(name, enriched) {
     OpResult::Unknown => Err("unknown op: " + name)
     OpResult::Invalid(msg) => Err(msg)

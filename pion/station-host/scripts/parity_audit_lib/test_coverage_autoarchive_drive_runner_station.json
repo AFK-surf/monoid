@@ -230,14 +230,18 @@
       {
         "file": "pion/station-host/host_connects/src/drive_http_test.pion",
         "test": "a transfer cancelled is never taken up to run, and one cancelled as it runs keeps nothing its run says after"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-drive-transfers.test.ts",
+        "test": "blackbox HTTP: drive grants, within-station transfers (keep-both/skip/replace), per-member isolation, and restart reload"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "source file mutated mid-chunk restarting transfer from scratch with exact final bytes and size",
-      "full transfer state reload after station restart across all 17 drive-transfers.test.ts cases"
+      "in-flight transfer resume after restart, cross-station disconnect/resume, and replacement-containing-later-source refusal across remaining drive-transfers.test.ts cases"
     ],
-    "notes": "Cross-station transfer E2E runs in pion/station-host/tests/e2e/drive-transfers-stations.test.ts and cancellation in drive_http_test.pion; mid-chunk source mutation restart and restart state reload remain partial."
+    "notes": "Cross-station transfer E2E (drive-transfers-stations.test.ts), cancellation (drive_http_test.pion), and real-binary HTTP drive grants, within-station keep/skip/replace transfers, per-member isolation, and completed-transfer reload across restart verified; mid-chunk source mutation restart and in-flight transfer resume after restart remain partial."
   },
   {
     "ts_file": "station/test/drive-trash.test.ts",
