@@ -1717,3 +1717,135 @@ test("station writes keep the rowid, derive state and watch, and alternate the c
     }
   } finally { sql.close(); }
 });
+
+test("project and tag search find an item beyond the first page through the wire", async () => {
+  const { sql, call, row } = await listFixture("project-search", ["maple"], 0, 30);
+  try {
+    const chats = Array.from({ length: 1000 }, (_, i) => {
+      const name = i === 995 ? "needle-page2" : "item-" + String(i).padStart(4, "0");
+      return { ...row(i), project: name + "-project", tags: [name + "-tag-abcdefghijklmnopqrstuvwxyz"] };
+    });
+    assert.equal((await call("budget.snapshot", { chats })).ok, chats.length);
+    let id = 900;
+    for (const [topic, name] of [
+      ["projects", "needle-page2-project"],
+      ["tags", "needle-page2-tag-abcdefghijklmnopqrstuvwxyz"],
+    ]) {
+      const read = async (query = {}) => (await call("core.wire", { msg: { id: id++, subscribe: { topic, scope: workspace, ...query } } })).ok.value;
+      const first = await read();
+      assert.equal(first.total, chats.length);
+      assert.ok(first.nextCursor);
+      assert.ok(!first.items.some(item => item.name === name));
+      const match = await read({ q: "NEEDLE-PAGE2" });
+      assert.equal(match.total, 1);
+      assert.deepEqual(match.items.map(item => item.name), [name]);
+    }
+  } finally {
+    sql.close();
+  }
+});
+
+test("a failed chat by a colleague counts in projects, tag groups and through a pending pin", async () => {
+  const { sql, call, row } = await listFixture("project-failed", ["maple"], 0, 30);
+  try {
+    const project = "monoid";
+    const tags = ["ops"];
+    const failed = { ...row(0), project, tags, agents: [{ key: "failed", runtime: "claude", process: "cold", lastTurn: { endedAt: now, outcome: "failed" } }] };
+    const running = { ...row(1), project, tags, mine: true, agents: [{ key: "running", runtime: "claude", process: "running" }] };
+    const unread = { ...row(2), project, tags, mine: true, unread: true, agents: [] };
+    assert.equal((await call("budget.snapshot", { chats: [failed, running, unread] })).ok, 3);
+    let id = 910;
+    const subscribe = async sub => (await call("core.wire", { msg: { id: id++, subscribe: { scope: workspace, ...sub } } })).ok.value;
+    const group = async (extra = {}) => {
+      const view = await subscribe({ topic: "chats", filter: "all", groupBy: "project", ...extra });
+      return view.groups.find(item => item.key === "project:monoid");
+    };
+    const counts = ({ runningCount, alertCount, unreadCount }) => [runningCount, alertCount, unreadCount];
+    assert.deepEqual(counts(await group()), [1, 1, 1]);
+    assert.deepEqual(counts(await group({ tag: "ops" })), [1, 1, 1]);
+    const projects = await subscribe({ topic: "projects" });
+    assert.deepEqual(counts(projects.items.find(item => item.name === project)), [1, 1, 1]);
+    await call("core.wire", { msg: { id: id++, call: "chat.pin", params: { station, session: failed.session, pinned: true } } });
+    const overlaid = await group();
+    assert.equal(overlaid.items.find(item => item.id === failed.id).pinned, true);
+    assert.deepEqual(counts(overlaid), [1, 1, 1]);
+  } finally {
+    sql.close();
+  }
+});
+
+test("a project note shrinks and expands under 4 KiB with all 24 refs reachable", async () => {
+  const { sql, call } = await listFixture("project-note-frames", ["maple"], 0, 30);
+  try {
+    const name = "deployment-notes";
+    const refs = Array.from({ length: 24 }, (_, i) => `https://example.com/issues/${1000 + i}?ref=project-detail-budget-test-${i}`);
+    const long = "测".repeat(2000);
+    const storeNote = (note, updatedAt) => sql.run(
+      "INSERT OR REPLACE INTO workspace_pref(workspace, key, json) VALUES (?, 'choice:projectsInfo', ?)",
+      [workspace, JSON.stringify({ [name]: { note, refs, updatedAt } })],
+    );
+    const detail = { topic: "project", scope: workspace, name };
+    const subscribe = async (id, cursor) => (await call("core.wire", { msg: { id, subscribe: { ...detail, ...(cursor ? { cursor } : {}) } } })).ok;
+    const reconstruct = async (first, id) => {
+      let note = "";
+      const links = [];
+      let frame = first;
+      while (frame) {
+        bar("project detail page", frame, 4096);
+        note += frame.value.note ?? "";
+        links.push(...frame.value.refs);
+        const cursor = frame.value.nextCursor;
+        if (!cursor) break;
+        assert.ok(id < 960, "note pagination terminates");
+        frame = await subscribe(id++, cursor);
+      }
+      return [note, links];
+    };
+    const changed = async () => {
+      const frames = (await call("core.refreshTopic", { topic: "project" })).ok;
+      const frame = frames.find(item => item.id === 930);
+      assert.ok(frame);
+      bar("project detail update", frame, 4096);
+    };
+    storeNote(long, 100);
+    const initial = await subscribe(930);
+    assert.ok(initial.value.nextCursor.startsWith("n:"));
+    storeNote("短", 200);
+    await changed();
+    assert.deepEqual(await reconstruct(await subscribe(931), 932), ["短", refs]);
+    storeNote(long, 300);
+    await changed();
+    assert.deepEqual(await reconstruct(await subscribe(941), 942), [long, refs]);
+  } finally {
+    sql.close();
+  }
+});
+
+test("legacy long project and tag names paginate and an off-window ask updates its group", async () => {
+  const { sql, call, row } = await listFixture("legacy-project-names", ["maple"], 0, 30);
+  try {
+    const chats = Array.from({ length: 60 }, (_, i) => ({ ...row(i), project: "docs", mine: true }));
+    for (const [index, letter] of ["A", "B"].entries()) {
+      const name = letter.repeat(20000);
+      chats[index] = { ...chats[index], project: name, tags: [name] };
+    }
+    assert.equal((await call("budget.snapshot", { chats })).ok, chats.length);
+    let id = 990;
+    const subscribe = async sub => (await call("core.wire", { msg: { id: id++, subscribe: { scope: workspace, ...sub } } })).ok;
+    for (const topic of ["projects", "tags"]) {
+      const first = await subscribe({ topic });
+      bar(topic + " with legacy names", first, 32768);
+      assert.ok(first.value.nextCursor);
+    }
+    const grouped = { topic: "chats", filter: "all", groupBy: "project" };
+    const docs = frame => frame.value.groups.find(group => group.key === "project:docs");
+    const before = docs(await subscribe(grouped));
+    assert.equal(before.askingCount, 0);
+    assert.ok(!before.items.some(item => item.id === chats[55].id));
+    const changed = { ...chats[55], need: { seq: 1, message: { text: "Please confirm" } } };
+    await call("budget.snapshot", { chats: [changed] });
+    assert.equal(docs(await subscribe(grouped)).askingCount, 1);
+  } finally {
+    sql.close();
+  }
+});

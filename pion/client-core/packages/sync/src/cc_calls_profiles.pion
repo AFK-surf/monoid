@@ -453,11 +453,14 @@ fn ClientCore::pp_take_back(self : ClientCore, ws : String, bring : Array[(Strin
 /// `carryPresetProjects`: the station's own read and the newer of each kept, then brought what it lacks.
 fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Unit {
   let ws = choose_scope_of(address)
-  if !self.stars_reached(address) || self.projects_enabled(address) != Some(true) {
+  if !self.stars_reached(address) || !self.projects_eligible(ws, address) {
     return
   }
+  let epoch = self.account_epoch
   let sid = present::choose_station_id(address)
-  let owed = fn(on : Bool) -> Unit { self.stars_mark(ws, sid, "owedPresetProjects", on) }
+  let owed = fn(on : Bool) -> Unit {
+    if self.account_epoch == epoch { self.stars_mark(ws, sid, "owedPresetProjects", on) }
+  }
   let asked = self.station_get_k(address, "/preset-projects", "preset-projects", on_drop=fn() -> Unit { owed(true) }, fn(got : StationGot) -> Unit {
     match got {
       StationGot::NotAnswered(_) => owed(true)
@@ -493,11 +496,13 @@ fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Uni
           owed(false)
           return
         }
-        if !self.projects_reached(address) || self.projects_enabled(address) != Some(true) {
+        if !self.projects_eligible(ws, address) {
           owed(true)
           return
         }
-        let sent = self.station_send_k(address, "PUT", "/preset-projects", base_codec::json_obj([("presetProjects", base_codec::json_obj(bring))]), "preset-projects-put", fn(put : StationGot) -> Unit {
+        let sent = self.station_send_k(address, "PUT", "/preset-projects", base_codec::json_obj([("presetProjects", base_codec::json_obj(bring))]), "preset-projects-put", on_drop=fn() -> Unit { owed(true) }, may=fn() -> Bool {
+          self.projects_eligible(ws, address) && self.pp_role(ws) != "viewer" && self.write_refused(address).is_none()
+        }, fn(put : StationGot) -> Unit {
           match put {
             StationGot::Answered(s2, back) =>
             if s2 >= 200 && s2 < 300 {

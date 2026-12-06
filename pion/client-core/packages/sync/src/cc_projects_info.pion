@@ -202,6 +202,17 @@ fn ClientCore::projects_reached(self : ClientCore, st : String) -> Bool {
   !offline && self.station_transport_of(st).is_some() && self.station_read_open(st)
 }
 
+/// A reached full station that still manages this workspace's projects.
+fn ClientCore::projects_eligible(self : ClientCore, ws : String, st : String) -> Bool {
+  if !self.projects_reached(st) || self.projects_enabled(st) != Some(true) {
+    return false
+  }
+  for row in self.projects_stations(ws) {
+    if row.0 == st { return !row.1 }
+  }
+  false
+}
+
 /// `persistWorkspaceInfo`: stations no longer listed let go of, what was kept before kept by station let go of once every
 /// station listed was read (or is from before, or offers no projects); each kept where it changed; the pages told.
 fn ClientCore::projects_info_persist(self : ClientCore, ws : String, st : ProjectsInfoWs) -> Unit {

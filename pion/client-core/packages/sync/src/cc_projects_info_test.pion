@@ -3,6 +3,7 @@
 // from before it not asked again.
 
 import "base_codec"
+import "present"
 import "store"
 
 fn pj_pref(core : ClientCore, name : String) -> String {
@@ -146,6 +147,50 @@ test "projects info: merge two station snapshots, ignore an older read, and pres
   elm.answer("GET", "/projects/info", 200, "{\"projects\":{}}")
   let _ = rt.run_ready()
   ch_must(ch_s(pj_detail(core, 27, "keep"), "note") == "Maple only", "an empty snapshot preserves projects from another station")
+  core.station_memory_told(a, "projects", base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  maple.answer("GET", "/projects/info", 200, "{\"projects\":{\"destination\":{\"note\":\"Destination\",\"updatedAt\":5}}}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(pj_detail(core, 28, "keep"), "note") == "absent", "project disappears when the last station drops it")
+  ch_must(ch_s(pj_detail(core, 29, "destination"), "note") == "Destination", "the other projects remain visible")
+}
+
+test "projects info drops the legacy union after the only capable station answers and reads a station that upgrades" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let elm = ChStation::new()
+  let core = ch_core(rt, maple)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let roster = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(roster), base_codec::json_int64(1001L)])
+  core.attach_station_transport(b, elm.transport(), workspace=CH_WS)
+  ch_overview(core, "st1", pj_ov())
+  ch_overview(core, "st2", "{\"features\":[]}")
+  let _ = store::put_workspace_pref(core.db, CH_WS, "choice:projectsInfo", "{\"old\":{\"note\":\"Kept offline\"}}")
+  ch_must(ch_s(pj_detail(core, 10, "old"), "note") == "Kept offline", "legacy note before refresh")
+  core.station_stream_opened(a)
+  core.station_stream_opened(b)
+  let _ = rt.run_ready()
+  ch_must(maple.count("GET", "/projects/info") == 1 && elm.count("GET", "/projects/info") == 0, "disabled station is never asked")
+  maple.answer("GET", "/projects/info", 200, "{\"projects\":{}}")
+  let _ = rt.run_ready()
+  ch_must(pj_pref(core, "choice:projectsInfo") == "{}" && !pj_pref(core, "choice:projectsInfoByStation").contains("__legacy__"), "the old union expires when the capable station answers")
+  ch_overview(core, "st2", "{\"profiles\":[]}")
+  core.station_stream_opened(b)
+  let _ = rt.run_ready()
+  elm.answer("GET", "/projects/info", 404, "{\"error\":\"no route GET /projects/info\"}")
+  let _ = rt.run_ready()
+  core.station_stream_opened(b)
+  let _ = rt.run_ready()
+  ch_must(elm.count("GET", "/projects/info") == 1, "old station does not read again on resume")
+  ch_overview(core, "st2", pj_ov())
+  core.station_stream_opened(b)
+  let _ = rt.run_ready()
+  ch_must(elm.count("GET", "/projects/info") == 2, "new capability unblocks the read")
+  elm.answer("GET", "/projects/info", 200, "{\"projects\":{\"new\":{\"note\":\"Upgraded\"}}}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(pj_detail(core, 11, "new"), "note") == "Upgraded", "upgraded station contributes its projects")
 }
 
 test "projects info: cross-workspace station is refused and authorization changes fence queued writes and replies" {
@@ -197,6 +242,54 @@ test "projects info: an unnamed write skips offline stations and handles dismiss
   elm.answer("POST", "/threads/7/proposals/3/resolve", 200, "{\"resolved\":true}")
   let _ = rt.run_ready()
   ch_must(ch_text(ch_later(core, 43), ["ok", "resolved"]) == "true" && elm.count("GET", "/projects/info") == prior, "dismiss leaves the project list alone")
+}
+
+test "projects recheck rig mode on retries and a refused preset write restores the station's preference" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let elm = ChStation::new()
+  let core = ch_core(rt, maple)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let roster = fn(role : String, mode : String) -> Unit {
+    let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + role + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\",\"mode\":\"" + mode + "\"}]}"
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1001L)])
+  }
+  roster("member", "full")
+  core.attach_station_transport(b, elm.transport(), workspace=CH_WS)
+  ch_overview(core, "st1", "{\"profiles\":[]}")
+  ch_overview(core, "st2", pj_ov())
+  let args = "{\"scope\":\"" + CH_WS + "\",\"name\":\"Docs\",\"note\":\"Updated\""
+  let _ = ch_call(core, 61, "project.updateInfo", args + ",\"station\":\"" + a + "\"}")
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 61), ["error", "code"]) == "offline" && maple.count("PUT", "/projects/info") == 0, "explicit target with unknown capability is refused")
+  ch_overview(core, "st1", pj_ov())
+  let _ = ch_call(core, 62, "project.updateInfo", args + "}")
+  let _ = rt.run_ready()
+  roster("member", "rig")
+  maple.answer("PUT", "/projects/info", 404, "{\"error\":\"no route PUT /projects/info\"}")
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_get(ch_later(core, 62), "error").is_some() && elm.count("PUT", "/projects/info") == 0, "a station that became a rig is excluded at retry")
+  let preset_args = "{\"scope\":\"" + CH_WS + "\",\"presetId\":\"p\",\"project\":\"Local\"}"
+  let key = "choice:presetProjects"
+  let _ = ch_ok(core, 63, "preset.setProject", preset_args)
+  let _ = rt.run_ready()
+  roster("viewer", "rig")
+  let said = "{\"presetProjects\":{\"p\":{\"project\":\"Server\",\"rev\":1,\"at\":10}}}"
+  maple.answer("GET", "/preset-projects", 200, said)
+  let _ = rt.run_ready()
+  ch_must(maple.count("PUT", "/preset-projects") == 0 && pj_pref(core, key).contains("\"Server\""), "demotion before applying GET restores the station's choice without a write")
+  roster("member", "rig")
+  let _ = ch_ok(core, 64, "preset.setProject", preset_args)
+  let _ = rt.run_ready()
+  maple.answer("GET", "/preset-projects", 200, said)
+  let _ = rt.run_ready()
+  maple.answer("PUT", "/preset-projects", 403, "{\"error\":\"read only\"}")
+  let _ = rt.run_ready()
+  ch_must(pj_pref(core, key).contains("\"Server\""), "403 restores the station's preference")
+  core.note_station_link(a, ConnectionState::Disconnected("offline"))
+  let (code, _) = ch_refused(core, 65, "preset.setProject", preset_args)
+  ch_must(code == "offline" && elm.count("GET", "/preset-projects") == 0, "neither the offline station nor the rig can store the preference")
 }
 
 test "project subscription keeps one escaped 512-character ref whole within the wire budget" {
@@ -267,11 +360,7 @@ test "two classification writes show independently and a refusal rolls back only
   let station = ChStation::new()
   let core = ch_core(rt, station)
   let raw = #|[{"id":"c1","thread":11,"title":"First chat","lastActive":1000,"project":"old-a","agents":[]},{"id":"c2","thread":12,"title":"Second chat","lastActive":900,"project":"old-b","agents":[]}]
-  let fixture = match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(_) => panic("invalid classification fixture")
-  }
-  let _ = core.events.apply_snapshot(fixture)
+  pj_chats_snapshot(core, raw)
   let prefix = "{\"station\":\"" + ch_st("st1") + "\""
   let _ = ch_call(core, 51, "chat.classify", prefix + ",\"thread\":11,\"project\":\"new-a\",\"tags\":[\"one\"]}")
   let _ = ch_call(core, 52, "chat.classify", prefix + ",\"thread\":12,\"project\":\"new-b\",\"tags\":[\"two\"]}")
@@ -291,4 +380,49 @@ test "two classification writes show independently and a refusal rolls back only
   ch_must(ch_text(ch_later(core, 52), ["ok", "ok"]) == "true", "second request accepted")
   let kept = base_codec::json_stringify(ch_topic(core, 55, list))
   ch_must(kept.contains("\"project\":\"new-b\"") && kept.contains("\"projectLocked\":true"), "the accepted edit stays visible while waiting for station rows")
+}
+
+fn pj_chats_snapshot(core : ClientCore, raw : String) -> Unit {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => match core.events.apply_snapshot(v) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+    base_codec::JsonParseResult::Err(_) => panic("invalid project chats fixture")
+  }
+}
+
+fn pj_list_topic(topic : String, filters : String) -> String {
+  "{\"topic\":\"" + topic + "\",\"scope\":\"" + CH_WS + "\"" + filters + "}"
+}
+
+fn pj_list_item(core : ClientCore, id : Int, topic : String, filters : String, list : String, key : String, value : String) -> base_codec::Json {
+  let page = ch_topic(core, id, pj_list_topic(topic, filters))
+  for item in present::cj_arr(page, list) {
+    if ch_s(item, key) == value { return item }
+  }
+  panic("missing " + value + ": " + base_codec::json_stringify(page))
+}
+
+test "a pending assigned card keeps its project asking count through pin and rollback for both viewers" {
+  for viewer in ["lin@example.com", "han@example.com"] {
+    let rt = effect::Runtime::new()
+    let station = ChStation::new()
+    let core = ch_core(rt, station)
+    core.set_viewer(viewer, sub="u-alice", role="owner")
+    let mine = if viewer == "lin@example.com" { "true" } else { "false" }
+    pj_chats_snapshot(core, "[{\"id\":\"card\",\"thread\":201,\"session\":\"card\",\"lastActive\":5000,\"mine\":" + mine + ",\"unread\":false,\"project\":\"monoid\",\"tags\":[\"ops\"],\"agents\":[],\"card\":{\"seq\":5,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"}]},\"message\":{\"text\":\"Approve?\"}}}]")
+    let check = fn(id : Int) -> Unit {
+      let group = pj_list_item(core, id, "chats", ",\"filter\":\"all\",\"groupBy\":\"project\"", "groups", "key", "project:monoid")
+      ch_must(ch_s(group, "askingCount") == "1", viewer + ": " + base_codec::json_stringify(group))
+    }
+    check(120)
+    let _ = ch_call(core, 121, "chat.pin", "{\"station\":\"" + ch_st("st1") + "\",\"session\":\"card\",\"pinned\":true}")
+    let _ = rt.run_ready()
+    ch_must(station.count("PUT", "/sessions/card/pin") == 1, "pin is in flight")
+    check(122)
+    station.answer("PUT", "/sessions/card/pin", 403, "{\"error\":\"read only\"}")
+    let _ = rt.run_ready()
+    check(123)
+  }
 }
