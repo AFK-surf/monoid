@@ -9,7 +9,7 @@ import { ScopeSync } from "./scope-sync.ts";
 import { RelayEnrollment } from "./enrollment.ts";
 import { EnrollmentDoor, ENROLLMENT_ALPN, workspaceScope } from "./enrollment-door.ts";
 import { closePeerRelays } from "./peer-relays.ts";
-import { Cause, Clock, Effect, Exit, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
+import { Cause, Clock, Effect, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
 import { log } from "../ops/log.ts";
 import { stationLog } from "../ops/log-export.ts";
 import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
@@ -98,15 +98,8 @@ export const MeshLive = Layer.effectDiscard(
       const acquire = Effect.acquireRelease(
         bind,
         // iroh closes gracefully, waiting on every connection (the keepers' too): up to ~12 s. A station stopping or
-        // handing over doesn't wait that long: a second, then it is gone (clients reconnect, as they do anyway). When
-        // an attempt fails inside a live station (not interrupted), wait for close up to 15 s so keptRunning does not
-        // re-bind a fixed UDP port while the abandoned endpoint still holds it.
-        (endpoint, exit) => Effect.ignore(
-          Effect.timeoutOption(
-            Effect.promise(() => endpoint.close()),
-            Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) ? "1 second" : "15 seconds",
-          ),
-        ),
+        // handing over doesn't wait that long: a second, then it is gone (clients reconnect, as they do anyway).
+        (endpoint) => Effect.ignore(Effect.timeoutOption(Effect.promise(() => endpoint.close()), "1 second")),
       );
       let endpoint = yield* acquire.pipe(Effect.catch((error) => {
         // A front introduced during this handover has no endpoint yet: the old Node may still hold its fixed port.
