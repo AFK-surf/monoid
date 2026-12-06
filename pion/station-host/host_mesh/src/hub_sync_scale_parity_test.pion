@@ -232,7 +232,7 @@ test "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per 
   hub.pump(stations, now, secs)
   debug_assert(hub.in_total + hub.out_total == 0, "0 frames once level")
 
-  // 3) Station 41 mark change propagated via state.put + 99 state.event -> 0 write-backs.
+  // 3) Station 41 mark change propagated via state.put + 99 state.event -> visible across all 100 stations, 0 write-backs.
   hub.reset_counts()
   let mark_val = base_codec::json_obj([
     ("name", base_codec::json_str("forty-two")),
@@ -243,6 +243,32 @@ test "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per 
   stations[41].hub_state_put(ws, "marks", ids[41], mark_val)
   hub.pump(stations, now, secs)
   debug_assert(hub.in_puts == 1 && hub.out_events == n - 1, "mark change O(N)")
+  let mark_key = ws + "\nmarks\n" + ids[41]
+  for i in 0..<n {
+    debug_assert(stations[i].hub.state.contains(mark_key), "station " + i.to_string() + " mirrored mark 41")
+  }
+
+  // 3b) Memory and lock state changes each cost 1 state.put + (N-1) state.event -> 2*(N-1) events total, 0 write-backs.
+  hub.reset_counts()
+  let mem_val = base_codec::json_obj([("head", base_codec::json_str("abc123")), ("updatedAt", base_codec::json_int(1000))])
+  let lock_val = base_codec::json_obj([("holder", base_codec::json_str(ids[7])), ("expiresAt", base_codec::json_int(99999))])
+  stations[7].hub_state_put(ws, "memory", "shared", mem_val)
+  stations[7].hub_state_put(ws, "lock", "shared", lock_val)
+  hub.pump(stations, now, secs)
+  debug_assert(hub.in_puts == 2, "expected 2 state.put for memory+lock, got " + hub.in_puts.to_string())
+  debug_assert(hub.out_events == 2 * (n - 1), "expected 2*(N-1) state.event for memory+lock, got " + hub.out_events.to_string())
+  let mem_key = ws + "\nmemory\nshared"
+  let lock_key = ws + "\nlock\nshared"
+  let mem_seq = stations[7].hub.state.get(mem_key).unwrap_or(0L)
+  let lock_seq = stations[7].hub.state.get(lock_key).unwrap_or(0L)
+  debug_assert(mem_seq > 0L && lock_seq > mem_seq, "memory and lock seqs advanced monotonically")
+  for i in 0..<n {
+    debug_assert(stations[i].hub.state.get(mem_key) == Some(mem_seq), "station " + i.to_string() + " mirrored memory seq")
+    debug_assert(stations[i].hub.state.get(lock_key) == Some(lock_seq), "station " + i.to_string() + " mirrored lock seq")
+  }
+  hub.reset_counts()
+  hub.pump(stations, now, secs)
+  debug_assert(hub.in_total + hub.out_total == 0, "0 write-backs after memory+lock")
 
   // 4) Local mirror read via `hub_dir_exchange` (give=[]) and `hub_route(HUB_PEER, ...)` costs 0 wire frames.
   hub.reset_counts()
