@@ -166,9 +166,9 @@ test "PR-B3c Appearance: zoom picker closes on park and hot-return wake writes 0
     sf::presented_nodes(root, loc="src/sfpages/keeps_left_settings_wbtest.mbt:220:7-220:32@stillfail")
   }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/keeps_left_settings_wbtest.mbt:211:11-225:4@stillfail")
   t.draw()
-  // Open zoom picker popup (100% button on macOS).
-  { let __mbt_aa_27 = t.query(.Button, label="100%") is Some(_); let __mbt_aa_28 : String = "zoom button should be present on macOS"; if !(__mbt_aa_27) { panic("assertion failed at keeps_left_settings_wbtest.mbt:228: " + __mbt_aa_28) } }
-  t.click(.Button, label="100%")
+  // Open zoom picker popup (缩放's row on macOS).
+  { let __mbt_aa_27 = t.query(.Link, label="缩放") is Some(_); let __mbt_aa_28 : String = "zoom row should be present on macOS"; if !(__mbt_aa_27) { panic("assertion failed at keeps_left_settings_wbtest.mbt:228: " + __mbt_aa_28) } }
+  t.click(.Link, label="缩放")
   t.draw()
   { let __mbt_aa_29 = sf::presenting(); let __mbt_aa_30 : String = "zoom picker must be open after clicking zoom button"; if !(__mbt_aa_29) { panic("assertion failed at keeps_left_settings_wbtest.mbt:231: " + __mbt_aa_30) } }
   // Park Appearance: zoom picker must close synchronously and write 0 prefs.

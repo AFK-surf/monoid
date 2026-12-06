@@ -120,3 +120,82 @@ pub fn settings_block(b : view::View, key : String, keys : () -> Array[String], 
     item(b, key)
   }
 }
+
+///|
+/// One setting as a row of a group's card (group_node) at every width: wide, setting_node's row (its control at its
+/// end); narrow, a row of the card, its title, what it is for right under it (as a switch row's note is), then its
+/// `control` under them, as far in as the card's other rows' words, so a choice, a colour's dots, a switch and a row
+/// that goes somewhere on one card share one edge and one hierarchy (no note left floating under its control).
+pub fn card_setting_node(parent : view::View, title : () -> String, control : (view::View) -> Unit, note? : () -> String, loc~ : String = "") -> Unit {
+  let note = match note { Some(f) => f, None => fn() { "" } }
+  match look_node(parent) {
+    Look::Wide => setting_node(loc=loc, parent, title, control, note=note)
+    .Narrow =>
+    parent.box(made_for=loc, fn(r) {
+      r.padding(.Is((text_in, card_setting_over, text_in, card_setting_under))).gap(.Is(card_setting_control_gap)).min_height(.By(fn() { Some(theme().items.least) })) |> ignore
+      // (its words together, its note 2 under its title as a switch row's is; its control apart from them)
+      r.box(fn(words) {
+        words_node(words, title, fn() { pg_switch_title }) |> ignore
+        words.show(fn() { note() != "" }, fn(n) {
+          n.margin(.Is((0.0, 2.0, 0.0, 0.0))) |> ignore
+          styled_words(n, note, fn() { switch_row_note }) |> ignore
+        })
+      })
+      |> ignore
+      r.box(fn(k) { control(k) }) |> ignore
+    })
+    |> ignore
+  }
+}
+
+///|
+/// card_setting_node's room over a narrow row's title, under its control, and between its words and its control.
+// moved to 00_init_order.pion: card_setting_over, card_setting_under, card_setting_control_gap
+
+///|
+/// A setting of a few choices as a row of a group's card (card_setting_node's): wide, the options at the row's end as
+/// wide as they are (seg_node); narrow, as wide as the row's words (seg_fill_node), under its title and note.
+pub fn card_choice_node(parent : view::View, title : () -> String, labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit, note? : () -> String, loc~ : String = "") -> Unit {
+  let narrow = look_node(parent) is .Narrow
+  card_setting_node(loc=loc, parent, title, fn(r) {
+    if narrow {
+      seg_fill_node(r, labels, chosen, choose) |> ignore
+    } else {
+      seg_node(r, labels, chosen, choose) |> ignore
+    }
+  }, note?=note)
+}
+
+///|
+/// A setting turned on or off as a row of a group's card: wide, setting_switch_node's row; narrow, a switch row of the
+/// card (switch_row_node: its switch on its title's line, its note under the title).
+pub fn card_switch_node(parent : view::View, title : () -> String, on : () -> Bool, turn : (Bool) -> Unit, note? : () -> String, loc~ : String = "") -> Unit {
+  match look_node(parent) {
+    Look::Wide => setting_switch_node(loc=loc, parent, title, on, turn, note?=note)
+    .Narrow => switch_row_node(loc=loc, parent, title, on, turn, note?=note)
+  }
+}
+
+///|
+/// A setting that opens a page of its own as a row of a group's card: its title, what it is now at its end (cut short
+/// where the row has not the room), a chevron, what it is for under its title; wide, a setting's title (setting_link_node's).
+pub fn card_link_node(parent : view::View, title : () -> String, value : () -> String, press : () -> Unit, note? : () -> String, loc~ : String = "") -> Unit {
+  link_row_node(loc=loc, parent, title, press, value=value, note?=note, wide_title=fn() { setting_title() }, value_cut=true)
+}
+
+///|
+/// A setting picked from a menu as a row of a group's card: its title, the one chosen (`value`) and a chevron at its
+/// end; `opener` given the row as it is made (to hold a menu's drag: menu_drag_button), giving what pressing it does
+/// (row_box_node's opener); wide, a setting's title.
+pub fn card_pick_node(parent : view::View, title : () -> String, value : () -> String, opener : (view::View) -> () -> Unit, loc~ : String = "") -> Unit {
+  link_row_made(loc=loc, parent, title, opener, value=value, wide_title=fn() { setting_title() }, value_cut=true)
+}
+
+///|
+/// A hairline between two rows of a narrow group's card (rule_w, rule_color), as far in as the rows' words.
+pub fn card_rule_node(parent : view::View, loc~ : String = "") -> Unit {
+  parent.box(made_for=loc, fn(l) {
+    l.margin(.Is((text_in, 0.0, text_in, 0.0))).height(.Is(Some(rule_w))).ground(.By(fn() { rule_color() })) |> ignore
+  })
+  |> ignore
+}

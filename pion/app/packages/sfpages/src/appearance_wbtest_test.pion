@@ -316,3 +316,113 @@ test "下方栏, at each width on either screen: removing Station takes it off t
     { let __mbt_aa_146 = t.query(.Button, label="从此栏移除Station") is Option::None; let __mbt_aa_147 : String = at; if !(__mbt_aa_146) { panic("assertion failed at appearance_wbtest.mbt:291: " + __mbt_aa_147) } }
   }
 }
+
+///|
+/// 外观's settings with faces of long names chosen (字体's row then says them, cut short where it has not the room).
+fn appearance_long_faces(s : sfbase::Source) -> sfbase::Source {
+  let fonts : Array[(String, mbt_compat::MbtJson)] = [("ui", mbt_compat::MbtJson::String("local:霞鹜文楷")), ("code", mbt_compat::MbtJson::String("local:JetBrains Mono"))]
+  (s.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(fonts)))])), fn(_) { })
+  s
+}
+
+///|
+/// The card (a rounded box with a ground of its own) the title `title` is drawn on in `t`: the smallest such box round
+/// its words, taller than a line.
+fn appearance_card_of(t : ui::Tester, title : String) -> Option[(Double, Double, Double, Double)] {
+  let found = mbt_compat::arr_filter(t.boxes_held(), fn(b) { b.text == title })
+  guard found.length() == 1 else { return Option::None }
+  let w = found[0]
+  let mut best : Option[(Double, Double, Double, Double)] = Option::None
+  for b in t.boxes_held() {
+    if b.bg != 0L &&
+    b.radius >= 10.0 &&
+    b.h > w.h * 2.0 &&
+    b.x <= w.x + 0.5 &&
+    b.y <= w.y + 0.5 &&
+    b.x + b.w >= w.x + w.w - 0.5 &&
+    b.y + b.h >= w.y + w.h - 0.5 {
+      match best {
+        Some((_, _, bw, bh)) if bw * bh <= b.w * b.h => ()
+        _ => best = Some((b.x, b.y, b.w, b.h))
+      }
+    }
+  }
+  best
+}
+
+///|
+test "外观, at every width, light and dark, 1.3x words and in English: four cards, every rule held" {
+  for case in [(320.0, 2), (390.0, 2), (390.0, 0), (720.0, 0), (1100.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    for dark in [false, true] {
+      for look in [("zh", 1.0), ("en", 1.3)] {
+        let (lang, scale) = look
+        let at = "\{mbt_compat::double_to_string(w)} platform \{platform} dark \{dark} \{lang} \{mbt_compat::double_to_string(scale)}x"
+        let t = setting_tester(.Appearance, w, platform=platform, h=2400.0, over=appearance_long_faces, ready=fn() {
+          if lang != "zh" {
+            sf::set_language(Some(lang))
+          }
+        })
+        sf::set_dark(Some(dark))
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
+        let faults = t.audit()
+        if !faults.is_empty() {
+          panic("\{at}: \{faults.join("\n")}")
+        }
+        if lang == "zh" {
+          // (what is on one card: colour; what is shown; how it feels; its language alone)
+          let cards = [["主题", "主题色", "背景着色"], ["字体", "界面材质"], ["动画", "震动"], ["语言"]]
+          let seen : Array[(Double, Double, Double, Double)] = []
+          for titles in cards {
+            let first = match appearance_card_of(t, titles[0]) {
+              Some(c) => c
+              Option::None => panic("\{at}: \{titles[0]} on no card")
+            }
+            for title in titles {
+              if !(appearance_card_of(t, title) == Some(first)) {
+                panic("\{at}: \{title} not on \{titles[0]}'s card")
+              }
+            }
+            if seen.contains(first) {
+              panic("\{at}: \{titles[0]} on a card of another's")
+            }
+            seen.push(first)
+          }
+          // (the faces chosen said on 字体's row)
+          if !(t.find("霞鹜文楷 + JetBrains Mono") is Some(_)) {
+            panic("\{at}: the faces chosen not said")
+          }
+        }
+        sf::set_language(Option::None)
+        sf::set_dark(Option::None)
+      }
+    }
+  }
+}
+
+///|
+test "外观's 语言 row opens its menu and sets the language chosen (prefs language)" {
+  for case in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
+    let sets : Array[String] = []
+    let t = setting_tester(.Appearance, w, platform=platform, h=2400.0, over=fn(s) {
+      { ..s, call: fn(name, params, done) { if name == "prefs.set" { sets.push(params.stringify()) }; (s.call)(name, params, done) } }
+    })
+    if !(t.query(.Link, label="语言") is Some(_)) {
+      panic("\{at}: no 语言 row")
+    }
+    t.click(.Link, label="语言")
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting() {
+      panic("\{at}: 语言's menu not open")
+    }
+    t.click(.MenuItemRadio, label="English")
+    t.run_for(ui::move_most_ms)
+    if !(sets == ["{\"language\":\"en\"}"]) {
+      panic("\{at}: \{sets.join(", ")}")
+    }
+    sf::set_language(Option::None)
+  }
+}
