@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 
 extern "C" fn hc_path_mkdir(path : Ptr, mode : Int) -> Int
 extern "C" fn hc_path_private_dir(path : Ptr) -> Int
@@ -239,9 +240,18 @@ fn zips_private(zips : String) -> Bool {
   hc_path_private_dir(zips.as_cstr()) == 1
 }
 
-pub fn drive_op_zip(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+pub fn drive_op_zip(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool, helper_files : Option[HelperFiles] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
   let tmp = if hc_is_windows() == 1 { terminal_temp_dir() } else { match env_get(w, "TMPDIR") { Some(t) if t.trim() != "" => { let t2 = t.trim(); if t2.ends_with("/") { t2.slice(0, t2.length() - 1) } else { t2 } }; _ => "/tmp" } }
-  drive_op_zip_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, tmp, clock_now_ms(w))
+  let prot = protected_dirs(w, data)
+  let now = clock_now_ms(w)
+  if let Some(hf) = helper_files {
+    let backend = hf.live_backend(w, stop)
+    let words = drive_words(w, data, viewer)
+    if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
+      return helper_drive_zip(backend, prot, anywhere, place, tmp, now, hf, words)
+    }
+  }
+  drive_op_zip_with_prot(data, prot, viewer, root, rel, anywhere, tmp, now)
 }
 
 fn drive_op_stage_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, zip : Bool, anywhere : Bool, into : (String) -> Result[(String, String), String]) -> Result[base_codec::Json, DriveErr] {
@@ -294,6 +304,14 @@ fn drive_op_stage_with_prot(data : String, prot : Array[String], viewer : DriveV
 // A file of the drive, or a folder zipped, to send in a chat (drive.ts `stage`): put where the chat's own uploads wait
 // for their message, by `into` (the uploads' name and place, host_sessions `upload_place`), as an upload is, so the
 // message takes it as it takes one. Answered with the name shown, its path and size.
-pub fn drive_op_stage(w : World, data : String, viewer : DriveViewer, root : String, rel : String, zip : Bool, anywhere : Bool, into : (String) -> Result[(String, String), String]) -> Result[base_codec::Json, DriveErr] {
-  drive_op_stage_with_prot(data, protected_dirs(w, data), viewer, root, rel, zip, anywhere, into)
+pub fn drive_op_stage(w : World, data : String, viewer : DriveViewer, root : String, rel : String, zip : Bool, anywhere : Bool, into : (String) -> Result[(String, String), String], helper_files : Option[HelperFiles] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
+  let prot = protected_dirs(w, data)
+  if let Some(hf) = helper_files {
+    let backend = hf.live_backend(w, stop)
+    let words = drive_words(w, data, viewer)
+    if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
+      return helper_drive_stage(backend, prot, zip, place, into, hf, words)
+    }
+  }
+  drive_op_stage_with_prot(data, prot, viewer, root, rel, zip, anywhere, into)
 }
