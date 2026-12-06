@@ -232,7 +232,7 @@ test "decision.answer refuses an option the card does not have, a `need`'s text 
   lang_card_i18n_must(lc_err(core, 3L, "decision.answer", lc_answer(51, 2, "Yes")).code == "no_option", "a text card has no options")
   lang_card_i18n_must(lc_err(core, 4L, "decision.answer", lc_answer(52, 6, "Yes")).code == "no_option", "a need asks in words")
   lang_card_i18n_must(lc_err(core, 5L, "decision.answer", lc_answer(53, 7, "Ship it")).code == "no_option", "a reply needs a message")
-  lang_card_i18n_must(lc_err(core, 6L, "decision.answer", lc_answer(50, 3, "  ")).code == "empty_option", "an empty option")
+  lang_card_i18n_must(lc_err(core, 6L, "decision.answer", lc_answer(50, 3, "  ")).code == "invalid_params", "an empty option")
   // (closing needs no message)
   let v = lc_call(core, 7L, "decision.answer", lc_answer(53, 7, "Stop"))
   lang_card_i18n_must(lc_str(v, "action") == "close", "a closing option of a card with no message closes")
@@ -320,4 +320,29 @@ fn lang_card_i18n_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)
   }
+}
+
+test "B6c-2e the explicit language overrides the device locale until it is cleared" {
+  let rt = effect::Runtime::new()
+  let db = lc_open(SimAccountDb::new(rt), "lang-chosen")
+  let core = ClientCore::new("ws-l", "st1", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let set_device = fn(locale : String) -> Unit {
+    let _ = lc_call(core, 3L, "client.device", base_codec::json_obj([
+      ("app", base_codec::json_str("web")),
+      ("locale", base_codec::json_str(locale)),
+      ("userAgent", base_codec::json_str("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36")),
+    ]))
+  }
+  let read_lang = fn() -> String { lc_str(lc_call(core, 4L, "prefs.get", base_codec::json_obj([])), "lang") }
+  set_device("en-US")
+  lang_card_i18n_must(read_lang() == "en" && core.prefs_device_name() == Some("still.fail Web · Chrome · macOS"), "the device locale and name are used")
+  let _ = lc_call(core, 5L, "prefs.set", base_codec::json_obj([("language", base_codec::json_str("zh"))]))
+  lang_card_i18n_must(read_lang() == "zh", "an explicit locale takes precedence")
+  let _ = lc_call(core, 6L, "prefs.set", base_codec::json_obj([("language", base_codec::Json::Null)]))
+  lang_card_i18n_must(read_lang() == "en", "clearing the choice returns to the device locale")
+  let invalid = cw_call(core, 1, "prefs.set", "{\"language\":\"fr\"}")
+  lang_card_i18n_must(invalid.unwrap_or("").contains("invalid_params") && read_lang() == "en", "unsupported language changes nothing")
+  set_device("zh-CN")
+  let _ = lc_call(core, 7L, "prefs.set", base_codec::json_obj([("language", base_codec::json_str("en"))]))
+  lang_card_i18n_must(read_lang() == "en", "the explicit setting wins over a newly announced locale")
 }

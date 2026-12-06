@@ -21,6 +21,7 @@ struct RuntimeSub {
   mut walks : protocol::DiffWork
   // the refusal last said of it (its code and words), so one that did not change is not said again
   mut last_err : Option[String]
+  mut unseen_change : Bool
   mut kept_token : Option[String]
   // the `authGen` / `vaultGen` its `last_val` went under (`store.ts` `Entry.authGen` / `vaultGen`), so a `from` of
   // it held under others is not taken (`#firstFrom`)

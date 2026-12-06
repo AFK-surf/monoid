@@ -67,7 +67,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         self.history_focus_moved()
       }
       self.device_touch("prefs")
-      self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "prefs" })
+      self.push_topic_changes("prefs")
       if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() ||
       base_codec::json_get(params, "failsGone").is_some() {
         self.push_topic_changes("workspaceMarks")
@@ -133,7 +133,7 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
     }
   }
   self.device_touch("prefs")
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "prefs" })
+  self.push_topic_changes("prefs")
   let moved_j : Array[base_codec::Json] = []
   for m in moved {
     moved_j.push(base_codec::json_str(m))

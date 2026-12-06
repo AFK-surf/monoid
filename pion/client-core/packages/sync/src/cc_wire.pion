@@ -4,6 +4,14 @@ import "base_codec"
 import "outbox"
 import "protocol"
 
+fn ClientCore::set_output_in_view(self : ClientCore, in_view : Bool) -> Unit {
+  for change in self.router.set_in_view(in_view) {
+    let (topic, event) = change
+    let (json, bytes) = self.encode_sub_event(topic, event)
+    self.emit_wire_out(json, bytes=bytes)
+  }
+}
+
 /// Refresh an active subscription and emit incremental keyed `CoreEvent::Delta` if changed.
 pub fn ClientCore::refresh_subscription(self : ClientCore, id : Int64) -> Option[protocol::CoreEvent] {
   self.router.refresh_sub(id)
