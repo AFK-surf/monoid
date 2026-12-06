@@ -483,6 +483,9 @@ fn ClientCore::apply_lock_chain_for_workspace(
         self.moved_by_self_soon(target_ws)
       }
       self.reconcile_lock_pending_on_hold(target_ws, v.chain.entries, v.chain.hashes, v.state.disabled, v.state.stations.length())
+      if !v.state.disabled && v.state.moved.is_none() {
+        self.replay_displaced_lock_acts(target_ws, v.state.genesis, final_aside)
+      }
       Ok(v)
     }
   }

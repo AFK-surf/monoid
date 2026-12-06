@@ -1,0 +1,202 @@
+import "base_codec"
+import "form"
+import "effect"
+
+fn b6b1b2_replay_roster_call(w : B6b1b2CloudWorld, ops : LrOps, id : Int, previous : String, remove : Bool) -> form::Json {
+  let params = [("account", base_codec::json_str("u-alice")), ("member", base_codec::json_str("u-bob"))]
+  if !remove {
+    params.push(("role", base_codec::json_str("admin")))
+  }
+  let request_i = w.cloud.asked.length()
+  let _ = b6b1b2_cloud_call(w, id, if remove { "workspace.removeMember" } else { "workspace.setRole" }, params=params)
+  let _ = b6b1b2_expect_cas(w, request_i, if remove { "member.remove" } else { "member" }, previous)
+  let entry = lw_posted_entries(w.cloud.asked[request_i].3)[0]
+  w.rt.advance(LOCK_ASKED_MS)
+  b6b1b2_cloud_must(ops.asked.length() == id, "the roster call must continue after CAS")
+  ops.reply(Ok(base_codec::json_obj([])))
+  b6b1b2_cloud_must(lw_ok(b6b1b2_cloud_result(w, id)), "the original roster call failed")
+  entry
+}
+
+fn b6b1b2_replay_winner(w : B6b1b2CloudWorld) -> form::Json {
+  lw_entry(w.keys.a2_sign, LW_WS, 1, Some(lw_hash(w.chain[0])), 0.0, "device.remove", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(lw_seed(29)))),
+  ]))
+}
+
+fn b6b1b2_replay_fork(w : B6b1b2CloudWorld, chain : Array[form::Json]) -> Unit {
+  let tip = chain[chain.length() - 1]
+  let h = lock_head_json(chain.length() - 1, lw_hash(tip), lw_hash(chain[0]))
+  w.core.on_cloud_event("u-alice", CloudEvent::WorkspaceChanged(LW_WS, base_codec::json_obj([
+    ("lock", base_codec::json_obj([("head", h)])),
+  ])))
+  let _ = w.rt.run_ready()
+  b6b1b2_cloud_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.asked.length() - 1].1 == "GET", "expected one Cloud read of the new head")
+  w.cloud.reply(200, lw_chain_json(chain))
+  b6b1b2_cloud_must(w.core.current_lock() is Some(s) && s.head == lw_hash(tip), "the verified fork did not win")
+}
+
+test "b6b1b2 lock-signs-again: a role change and removal replay in their original order" {
+  let w = b6b1b2_cloud_world("b6b1b2-replay-order", 0)
+  let ops = b6b1b2_roster_ops(w)
+  let role = b6b1b2_replay_roster_call(w, ops, 1, lw_hash(w.chain[0]), false)
+  let removed = b6b1b2_replay_roster_call(w, ops, 2, lw_hash(role), true)
+  let fork = b6b1b2_replay_winner(w)
+  b6b1b2_replay_fork(w, [w.chain[0], fork])
+  let replay_role = b6b1b2_expect_cas(w, 3, "member", lw_hash(fork))
+  w.rt.advance(LOCK_ASKED_MS)
+  let replay_removal = b6b1b2_expect_cas(w, 4, "member.remove", replay_role)
+  w.rt.advance(LOCK_ASKED_MS)
+  b6b1b2_cloud_must(replay_removal != lw_hash(removed) && w.core.current_lock() is Some(s) && s.head == replay_removal && !s.members.contains("u-bob"),
+    "the newest re-signed act must take the member out")
+  b6b1b2_cloud_must(ops.asked.length() == 2 && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0,
+    "replay must not repeat roster calls or leave a pending row")
+  w.core.stop()
+}
+
+test "b6b1b2 lock-signs-again: a later roster decision stands and only a peer decision leaves a failed row" {
+  for peer in [false, true] {
+    let w = b6b1b2_cloud_world("b6b1b2-replay-peer-" + peer.to_string(), 0)
+    let ops = b6b1b2_roster_ops(w)
+    let root = w.chain[0]
+    let old_base = lw_pub_hex(lw_seed(33))
+    let old = lw_entry(w.keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 0.0, "device", form::Json::Obj([
+      ("id", lw_s(old_base)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Old tablet")),
+      ("sign_key", lw_s(ed25519_key_id(lw_seed(34)))),
+    ]))
+    match w.core.apply_lock_chain([root, old], lw_hash(root)) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    let role = b6b1b2_replay_roster_call(w, ops, 1, lw_hash(old), false)
+    let removed = b6b1b2_replay_roster_call(w, ops, 2, lw_hash(role), true)
+    let fork = lw_entry(w.keys.a2_sign, LW_WS, 2, Some(lw_hash(old)), 0.0, "device.remove", form::Json::Obj([
+      ("id", lw_s(old_base)),
+    ]))
+    let by = if peer { w.keys.a2_sign } else { w.keys.a1_sign }
+    let later_role = lw_entry(by, LW_WS, 3, Some(lw_hash(fork)), 1.0, "member",
+      form::json_field(Some(role), "body").unwrap_or(form::Json::Null))
+    b6b1b2_replay_fork(w, [root, old, fork, later_role])
+    b6b1b2_cloud_must(w.cloud.asked.length() == 3, "the later role decision must stand")
+    b6b1b2_cloud_must(w.core.current_lock() is Some(s) && s.members.get("u-bob") is Some(m) && m.role == "admin",
+      "the member's later role must stand")
+    let rows = w.core.safe_mode_view_for(LW_WS).pending_rows
+    if peer {
+      let id = lw_hash(removed)
+      b6b1b2_cloud_must(rows.length() == 1 && cj_string(rows[0], "id") == Some(id) &&
+        cj_string(rows[0], "state") == Some("failed") && cj_string(rows[0], "dismissText").unwrap_or("").length() > 0,
+        "the displaced removal did not get a dismissible failed row")
+      let answer = b6b1b2_cloud_call(w, 3, "lock.pendingDismiss", params=[("id", base_codec::json_str(id))])
+      b6b1b2_cloud_must(lw_ok(answer) && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0, "the failed row stays only until dismissed")
+    } else {
+      b6b1b2_cloud_must(rows.length() == 0, "this device's later choice does not require a failed row")
+    }
+    w.core.stop()
+  }
+}
+
+test "b6b1b2 lock-signs-again: three Cloud CAS conflicts leave the original act failed" {
+  let w = b6b1b2_cloud_world("b6b1b2-replay-limit", 0)
+  let ops = b6b1b2_roster_ops(w)
+  let root = w.chain[0]
+  let role = b6b1b2_replay_roster_call(w, ops, 1, lw_hash(root), false)
+  let fork = b6b1b2_replay_winner(w)
+  let winning = [root, fork]
+  b6b1b2_replay_fork(w, winning)
+  for i in 0..<3 {
+    let seq = winning.length()
+    let tip = winning[seq - 1]
+    b6b1b2_cloud_must(w.cloud.waiting() == 1 && w.cloud.asked.length() == 3 + i, "replay must attempt another CAS after an unrelated winning edit")
+    let entries = lw_posted_entries(w.cloud.asked[2 + i].3)
+    b6b1b2_cloud_must(entries.length() == 1 && form_str(entries[0], "prev") == Some(lw_hash(tip)), "retry must follow the latest verified Cloud head")
+    let id = lw_pub_hex(lw_seed(90 + i))
+    let unrelated = lw_entry(w.keys.a1_sign, LW_WS, seq, Some(lw_hash(tip)), 1.0, "station",
+      form::Json::Obj([("key", lw_s(id)), ("name", lw_s("Fixture station"))]))
+    winning.push(unrelated)
+    w.cloud.reply(409, lw_conflict("lock_does_not_follow", winning))
+  }
+  b6b1b2_cloud_must(w.cloud.asked.length() == 5 && w.cloud.waiting() == 0, "no fourth re-signing attempt")
+  let rows = w.core.safe_mode_view_for(LW_WS).pending_rows
+  b6b1b2_cloud_must(rows.length() == 1 && cj_string(rows[0], "id") == Some(lw_hash(role)) && cj_string(rows[0], "state") == Some("failed"),
+    "exhaustion did not fail the original row")
+  w.core.stop()
+}
+
+test "b6b1b2 lock-signs-again: opposite station decisions remain ordered when a fork displaces them" {
+  for start_in in [true, false] {
+    let most = if start_in { 3 } else { 2 }
+    for count in 2..<(most + 1) {
+      let w = b6b1b2_cloud_world("b6b1b2-replay-station-" + start_in.to_string() + "-" + count.to_string(), 0)
+      let ops = b6b1b2_roster_ops(w)
+      let target = LwStation::new(w.rt).transport()
+      w.core.attach_station_transport(LW_WS + "/" + LW_ST2, StationTransport::{
+        stream_k: target.stream_k,
+        request_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, reply : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+          if method == "POST" && path == "/lock" {
+            let entries = lw_posted_entries(body.to_string())
+            let tip = entries[entries.length() - 1]
+            let answer = lw_chain_json(entries)
+            let head = lock_head_json(lock_entry_seq(tip), lw_hash(tip), "")
+            reply(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(with_field(answer, "head", Some(head))).to_bytes() }))
+          } else {
+            (target.request_k)(method, path, headers, body, reply)
+          }
+        },
+      }, workspace=LW_WS)
+      let shared = w.chain.copy()
+      if start_in {
+        shared.push(lw_entry(w.keys.a2_sign, LW_WS, 1, Some(lw_hash(shared[0])), 0.0, "station", form::Json::Obj([
+          ("key", lw_s(LW_ST2)), ("name", lw_s("Fixture station")),
+        ])))
+        match w.core.apply_lock_chain(shared, lw_hash(shared[0])) {
+          Ok(_) => ()
+          Err(e) => panic(e)
+        }
+      }
+      let start = shared[shared.length() - 1]
+      let mut previous = lw_hash(start)
+      let mut in_lock = start_in
+      let mut removed_count = 0
+      for i in 0..<count {
+        let params = [("station", base_codec::json_str(LW_ST2))]
+        if in_lock {
+          params.push(("account", base_codec::json_str("u-alice")))
+        } else {
+          params.push(("code", base_codec::json_str(lock_short_code(LW_ST2))))
+        }
+        let call = if in_lock { "workspace.removeStation" } else { "lock.addStation" }
+        let kind = if in_lock { "station.remove" } else { "station" }
+        let id = i + 1
+        let _ = b6b1b2_cloud_call(w, id, call, params=params)
+        previous = b6b1b2_expect_cas(w, i, kind, previous)
+        w.rt.advance(LOCK_ASKED_MS)
+        if in_lock {
+          removed_count += 1
+          b6b1b2_cloud_must(ops.asked.length() == removed_count, "the removal must reach the Cloud roster")
+          ops.reply(Ok(base_codec::json_obj([])))
+        }
+        let answer = b6b1b2_cloud_result(w, id)
+        b6b1b2_cloud_must(lw_ok(answer), "expected successful " + call + ": " + base_codec::json_stringify(answer.unwrap_or(base_codec::json_null())))
+        in_lock = !in_lock
+      }
+      let fork = lw_entry(w.keys.a2_sign, LW_WS, shared.length(), Some(lw_hash(start)), 0.0, "device.remove", form::Json::Obj([
+        ("id", lw_s(lw_pub_hex(lw_seed(29)))),
+      ]))
+      shared.push(fork)
+      b6b1b2_replay_fork(w, shared)
+      previous = lw_hash(fork)
+      in_lock = start_in
+      for i in 0..<count {
+        let kind = if in_lock { "station.remove" } else { "station" }
+        previous = b6b1b2_expect_cas(w, count + 1 + i, kind, previous)
+        w.rt.advance(LOCK_ASKED_MS)
+        in_lock = !in_lock
+      }
+      b6b1b2_cloud_must(w.core.current_lock() is Some(s) && s.head == previous && s.stations.contains(LW_ST2) == in_lock,
+        "the final station choice must match the original sequence")
+      b6b1b2_cloud_must(ops.asked.length() == removed_count && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0,
+        "replaying station decisions must not repeat the Cloud roster operations")
+      w.core.stop()
+    }
+  }
+}

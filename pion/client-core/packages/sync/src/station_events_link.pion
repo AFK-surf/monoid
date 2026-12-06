@@ -75,10 +75,18 @@ pub fn StreamLink::opened(self : StreamLink) -> Unit {
   self.put("online", LinkWhy::Nothing, false)
 }
 
+/// A local description of the station's refusal using the workspace and this device's approval code.
+let LINK_UNCONFIRMED : String = "lock_unconfirmed_local:"
+
+fn lock_link_unconfirmed(name : String, code : String) -> effect::EffectError {
+  let context = base_codec::json_obj([("name", base_codec::json_str(name)), ("code", base_codec::json_str(code))])
+  effect::EffectError::Custom(LINK_UNCONFIRMED + base_codec::json_stringify(context))
+}
+
 /// Whether a stream's failure is a station's refusal for its lock (`link.ts` `lockRefusal`).
 pub fn link_lock_refusal(e : effect::EffectError) -> Bool {
   match e {
-    effect::EffectError::Custom(m) => m.starts_with("lock_unconfirmed:") || m.starts_with("lock_station:")
+    effect::EffectError::Custom(m) => m.starts_with("lock_unconfirmed:") || m.starts_with(LINK_UNCONFIRMED) || m.starts_with("lock_station:")
     effect::EffectError::BothFailed(a, _) => link_lock_refusal(a)
     _ => false
   }
@@ -188,6 +196,20 @@ pub fn link_failure_words(e : effect::EffectError, lang : String) -> String {
   }
   if text.starts_with("events stream status 426: ") {
     return after("events stream status 426: ")
+  }
+  if text.starts_with(LINK_UNCONFIRMED) {
+    match base_codec::json_parse(after(LINK_UNCONFIRMED)) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let name = proto_str(j, "name").unwrap_or("")
+        let code = proto_str(j, "code").unwrap_or("")
+        return if code.length() > 0 {
+          i18n::tr(lang, "core-misc.lock.unconfirmed", [("name", name), ("code", code)])
+        } else {
+          i18n::tr(lang, "core-misc.lock.unconfirmedNoCode", [("name", name)])
+        }
+      }
+      _ => ()
+    }
   }
   if text.starts_with("lock_unconfirmed:") {
     return i18n::tr(lang, "core-logic.mesh.lock_unconfirmed", [("reason", after("lock_unconfirmed:"))])

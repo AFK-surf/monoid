@@ -904,6 +904,17 @@ fn StationEvents::process_sse_chunk_with_cap(
         Ok(_) => ()
         Err(e) => return Err(e)
       }
+      // A lock control frame queues its own read. Keep the in-run cursor, with its durable checkpoint left to a
+      // normal batch, and never move past a data segment the old capability could not commit.
+      if !need_reconnect && !is_stale() {
+        match ev.id {
+          Some(id) if id.length() > 0 => {
+            self.cursor.heard(id)
+            self.last_event_id = Some(id)
+          }
+          _ => ()
+        }
+      }
       self.dispatch_lock_sse_event(ev)
     } else if need_reconnect {
       if ev.data.length() > 0 || ev.id.is_some() {

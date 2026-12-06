@@ -1,0 +1,61 @@
+import "lock"
+import "sync"
+
+test "b6b1b2 lock-prompts: the lock subscription restores the iOS signing key from the previous store" {
+  let h = Harness::new()
+  let sess = signed_in_session(h, db_name="b6b1b2-signing-key")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  send(h, sess, "{\"id\":80,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+
+  let disk = FakeKeep::new()
+  let earlier = seed_of_hex(RFC_SEED)
+  let current = seed_of_hex(OTHER_SEED)
+  let unrelated = Bytes::new(32)
+  unrelated[0] = 7 as Byte
+  disk.plain.set(DEVICE_BASE_KEY, copy_bytes(earlier))
+  disk.sealed.set(SIGNER_KEY, copy_bytes(current))
+  let identity = DeviceIdentity::new(disk.keep())
+  sess.identity = Some(identity)
+  identity.read_base_k(fn(_ : Result[String, String]) -> Unit {})
+  identity.load_k(fn(_ : SignerRead) -> Unit { tell_device_identity(sess, identity) })
+  sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { identity.sign(bytes) }))
+  let past_calls = [0]
+  let replies : Array[(Result[Array[Bytes], String]) -> Unit] = []
+  wire_lock_signer_recovery(sess.core, identity,
+    fn(key : String, reply : (Result[Array[Bytes], String]) -> Unit) -> Unit {
+      lr_must(key == SIGNER_KEY, "only the workspace signer is read from the previous store")
+      past_calls[0] += 1
+      replies.push(reply)
+    },
+    fn() -> Unit { tell_device_identity(sess, identity) })
+
+  let expected = signer_id_of(earlier).unwrap_or("")
+  let genesis = lr_genesis(IT_WS1, earlier, expected)
+  let root = match lock::entry_hash(genesis, sync::native_lock_crypto()) {
+    Ok(hash) => hash
+    Err(_) => panic("hash fixture genesis")
+  }
+  match sess.core.apply_lock_chain([genesis], root, workspace=IT_WS1) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+
+  let sub = "{\"id\":81,\"subscribe\":{\"topic\":\"lock\",\"workspace\":\"" + IT_WS1 + "\"}}"
+  send(h, sess, sub)
+  lr_must(emitted("\"id\":81,") > 0 && emitted("\"unsigned\":true") > 0, "the current stored key does not sign")
+  send(h, sess, sub)
+  lr_must(past_calls[0] == 1, "the lock subscription did not request the previous signing keys once")
+  let ignored = copy_bytes(unrelated)
+  replies[0](Ok([ignored, copy_bytes(earlier)]))
+  let _ = drain_and_emit(sess)
+  lr_must(emitted("\"signs\":true") > 0, "the subscribed view did not show the restored signer")
+  lr_must(disk.sealed_sets == 1 && identity.signer_id() == Some(expected), "stored and published the expected key once")
+  match disk.sealed.get(SIGNER_KEY) {
+    Some(seed) => lr_must(same_bytes(seed, earlier), "the previous key was kept byte for byte")
+    None => panic("signing key absent from secure storage")
+  }
+  lr_must(same_bytes(ignored, Bytes::new(32)), "the unused previous key was wiped")
+  identity.forget()
+}
