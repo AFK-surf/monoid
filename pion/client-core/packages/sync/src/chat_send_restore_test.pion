@@ -1,0 +1,172 @@
+// Core-flows: the outbox waits for the station's archive decision before posting.
+import "base_codec"
+import "effect"
+import "sql"
+import "shell"
+import "present"
+
+fn restore_thread(core : ClientCore) -> Unit {
+  let thread = base_codec::json_obj([
+    ("id", base_codec::json_int(7)),
+    ("last", base_codec::json_int(0)),
+    ("hiddenAt", base_codec::json_int(42)),
+    ("sessions", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("s1"))])])),
+  ])
+  let burst = sql::Burst::new(core.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    put_thread_in_burst(b, ch_st("st1"), thread, Some(1))
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+}
+
+fn restore_send(core : ClientCore, id : Int, key : String) -> Unit {
+  let _ = ch_ok(core, id, "chat.send", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"text\":\"" + key + "\",\"clientKey\":\"" + key + "\"}")
+}
+
+test "core-flows: a refused archive restore holds the first message for retry and lets the next restore and send" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  restore_thread(core)
+  restore_send(core, 1, "first")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 1 && station.count("POST", "/threads/7/messages") == 0, "restore before the first send")
+  restore_send(core, 2, "second")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 1, "one restore in flight for the thread")
+  station.answer("DELETE", "/threads/7/archive", 400, #|{"error":"Restore refused"}
+  )
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 2 && station.count("POST", "/threads/7/messages") == 0, "the second message gets its own restore")
+  station.answer("DELETE", "/threads/7/archive", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.body_of("POST", "/threads/7/messages").contains("\"text\":\"second\""), "second message sent")
+  station.answer("POST", "/threads/7/messages", 200, #|{"n":1}
+  )
+  let _ = rt.run_ready()
+  let _ = ch_ok(core, 3, "chat.retry", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"id\":\"first\"}")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 2, "successful restore clears the first message's restore intent")
+  ch_must(station.body_of("POST", "/threads/7/messages").contains("\"text\":\"first\""), "the first message can be retried")
+  station.answer("POST", "/threads/7/messages", 200, #|{"n":2}
+  )
+  let _ = rt.run_ready()
+}
+
+test "core-flows: archive restore uses the session route when the station has no thread route" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  restore_thread(core)
+  restore_send(core, 1, "test-message")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 1, "try the thread route first")
+  station.answer("DELETE", "/threads/7/archive", 404, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/sessions/s1/archive") == 1 && station.count("POST", "/threads/7/messages") == 0, "wait for the older station's session route")
+  station.answer("DELETE", "/sessions/s1/archive", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.body_of("POST", "/threads/7/messages").contains("\"text\":\"test-message\""), "send after session restore")
+  station.answer("POST", "/threads/7/messages", 200, #|{"n":1}
+  )
+  let _ = rt.run_ready()
+}
+
+fn restore_first_db(rt : effect::Runtime) -> SimAccountDb {
+  let backing = SimAccountDb::new(rt)
+  let stored : Map[String, base_codec::Json] = Map::new()
+  let mock = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _name : String, _body : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let statement = j_str(args, "sql")
+      let params = present::cj_arr(args, "params")
+      match statement {
+        "INSERT OR REPLACE INTO first (station, session, json) VALUES (?, ?, ?)" =>
+        stored.set(p_str(params, 0) + "/" + p_str(params, 1), base_codec::json_arr(params))
+        "DELETE FROM first WHERE station = ? AND session = ?" =>
+        stored.remove(p_str(params, 0) + "/" + p_str(params, 1))
+        "SELECT station, session, json FROM first ORDER BY station, session" => {
+          let rows : Array[base_codec::Json] = []
+          for key in stored.keys() {
+            rows.push(stored.get(key).unwrap_or(base_codec::json_null()))
+          }
+          return shell::AskResult::Ok(base_codec::json_arr(rows))
+        }
+        _ => return backing.answer(op, args)
+      }
+      shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  SimAccountDb::{ ..backing, sh: mock }
+}
+
+test "core-flows: sending to an archived session creates its thread before restoring and delivering" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station, backing=Some(restore_first_db(rt)))
+  let row = match base_codec::json_parse(#|{"id":"s1","session":"s1","archived":{"at":42,"by":"anon","alone":true}}
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("invalid fixture")
+  }
+  let burst = sql::Burst::new(core.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[String] {
+    upsert_chat_in_burst(b, ch_st("st1"), row)
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let request = "{\"station\":\"" + ch_st("st1") + "\",\"session\":\"s1\",\"text\":\"queued\"}"
+  ch_must(ch_s(ch_ok(core, 1, "chat.send", request), "id") != "absent", "the archived session accepts the message before its thread exists")
+  let _ = rt.run_ready()
+  ch_must(station.body_of("POST", "/threads") == "{\"session\":\"s1\"}", "make its thread first")
+  ch_must(station.count("DELETE", "/threads/7/archive") == 0, "do not restore before making the thread")
+  station.answer("POST", "/threads", 200, #|{"id":7,"sessions":[{"session":"s1"}]}
+  )
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 1 && station.count("POST", "/threads/7/messages") == 0, "restore the new thread before posting")
+  station.answer("DELETE", "/threads/7/archive", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.body_of("POST", "/threads/7/messages").contains("\"text\":\"queued\""), "the first message goes after the restore")
+  station.answer("POST", "/threads/7/messages", 200, #|{"n":1}
+  )
+  let _ = rt.run_ready()
+}
+
+test "core-flows: retry restores a chat archived after its first send failed" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  restore_send(core, 1, "retry-me")
+  let _ = rt.run_ready()
+  station.answer("POST", "/threads/7/messages", 503, "{}")
+  let _ = rt.run_ready()
+  restore_thread(core)
+  let _ = ch_ok(core, 2, "chat.retry", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"id\":\"retry-me\"}")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/threads/7/archive") == 1 && station.count("POST", "/threads/7/messages") == 1, "retry restores a newly archived chat before another POST")
+  station.answer("DELETE", "/threads/7/archive", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == 2, "retry sends the original message after restore")
+}
+
+test "core-flows: the queued chat subscription carries rich runs with its reference" {
+  let rt = effect::Runtime::new()
+  let (core, _, station, address) = b6e1a_cc_rig(rt, "outbox-runs")
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + address + "\",\"session\":\"k1\"}"
+  let _ = ch_topic(core, 1, topic)
+  let _ = ch_ok(core, 2, "chat.send", "{\"station\":\"" + address + "\",\"thread\":7,\"text\":\"See [example](https://app.still.fail/w/ws/s/st/chats/s-demo) here\"}")
+  let _ = rt.run_ready()
+  station.answer("POST", "/threads/7/messages", 500, "{}")
+  let _ = rt.run_ready()
+  let outbox = present::cj_arr(ch_topic(core, 3, topic), "outbox")
+  ch_must(outbox.length() == 1, "the failed post leaves its message in the displayed outbox")
+  let runs = present::cj_arr(outbox[0], "words")
+  ch_must(runs.length() == 3 && ch_s(runs[0], "text") == "See " &&
+    ch_s(runs[1], "text") == "example" && present::cj_true(runs[1], "ref") &&
+    ch_s(runs[2], "text") == " here", "outbox words draw the same rich chat reference as a delivered message")
+}

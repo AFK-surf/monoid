@@ -57,6 +57,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   // - When signed out (`accounts` empty), NEVER open or touch `default.db`: open `:memory:`.
   // - When signed in, open `account-<sanitized_sub>.db` and resolve workspace/station strictly from it.
   let is_unauth = accounts.length() == 0
+  let boot_reads = start_boot_reads(sh, if is_unauth { "" } else { accounts[0].sub })
   let db = match if is_unauth {
     open_and_migrate_account_db(sh, ":memory:")
   } else {
@@ -71,7 +72,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     }
   }
   let history = if is_unauth { None } else { import_former_account(sh,dir,db,accounts,accounts[0].sub) }
-  let prefs_map = read_device_prefs_map(sh)
+  let _ = shell_native::drain_until(sh, fn() -> Bool { boot_reads.pending == 0 }, timeout_ms=2000L)
+  let prefs_map = device_prefs_map(boot_reads.prefs)
   // P1-5: Resolve default workspace strictly from this account DB's own workspace list!
   let default_ws = resolve_account_default_workspace(db, prefs_map)
   let default_st = resolve_default_station_for_ws(db, default_ws)
@@ -135,11 +137,12 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   if is_unauth {
     core.membership.set_unauthenticated(true)
   } else {
-    mount_startup_account(core, sh, db, prefs_map, accounts)
+    mount_startup_account(core, sh, db, prefs_map, accounts, boot_reads.personal)
     // (what the account asked and had not saved when the core last stopped goes on)
     core.start_md_upgrade()
     core.downloads_resume()
   }
+  wire_boot_notify(core, sh, tables, boot_reads)
   let sess = new_runtime_session(
     dir,
     owner_lock,
@@ -158,6 +161,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   )
   match history { Some(job) => sess.pool.histories.set(accounts[0].sub,job); None => () }
   wire_core_session_hooks(sess)
+  wire_adb_lending(sess)
   sess.comma = match comma {
     Some(options) => Some(CommaProvider::new(options))
     None => None
@@ -202,9 +206,9 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
 }
 
 /// Device-level preferences (`device/prefs`, its `device` object when present) read at startup.
-fn read_device_prefs_map(sh : shell::Shell) -> Map[String, base_codec::Json] {
+fn device_prefs_map(doc : Option[base_codec::Json]) -> Map[String, base_codec::Json] {
   let prefs_map : Map[String, base_codec::Json] = Map::new()
-  match read_storage_json(sh, "device/prefs") {
+  match doc {
     Some(j) => {
       let dev_obj = match base_codec::json_get(j, "device") {
         Some(d) => d
@@ -457,6 +461,7 @@ fn mount_startup_account(
   db : sql::Sql,
   prefs_map : Map[String, base_codec::Json],
   accounts : Array[AccountInfo],
+  personal : Option[base_codec::Json],
 ) -> Unit {
   let a0 = accounts[0]
   let sub_host_key = sync::host_pending_purges_key_for_sub(a0.sub)
@@ -490,12 +495,7 @@ fn mount_startup_account(
   }
   let verified_role = verified_viewer_role(core)
   core.set_viewer(a0.email, sub=a0.sub, role=verified_role)
-  match read_storage_json(sh, sync::person_lock_storage_key(a0.sub)) {
-    Some(pjson) => {
-      let _ = core.load_person_lock_json(pjson, a0.sub)
-    }
-    None => ()
-  }
+  mount_boot_personal(core, a0.sub, personal)
   for i in 0..<accounts.length() {
     let ai = accounts[i]
     if ai.session.length() > 0 {

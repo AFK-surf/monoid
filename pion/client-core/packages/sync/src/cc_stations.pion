@@ -716,6 +716,7 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
+  self.adb_end_offers()
   self.live = false
   self.run_epoch += 1L
   self.restore_check_seqs.clear()

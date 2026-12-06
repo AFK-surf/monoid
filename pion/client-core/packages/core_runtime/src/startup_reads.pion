@@ -1,0 +1,45 @@
+// Independent device documents are read while the account database is opened.
+import "base_codec"
+import "shell"
+import "sync"
+
+struct BootReads {
+  mut pending : Int
+  mut prefs : Option[base_codec::Json]
+  mut notice : Option[Result[Option[base_codec::Json], String]]
+  mut personal : Option[base_codec::Json]
+}
+
+fn start_boot_reads(sh : shell::Shell, sub : String) -> BootReads {
+  let reads = BootReads::{ pending: if sub == "" { 2 } else { 3 }, prefs: None, notice: None, personal: None }
+  storage_get_json_k(sh, "device/prefs", fn(got : Result[Option[base_codec::Json], String]) -> Unit {
+    match got { Ok(doc) => reads.prefs = doc; Err(_) => () }
+    reads.pending -= 1
+  })
+  storage_get_json_k(sh, "notify", fn(got : Result[Option[base_codec::Json], String]) -> Unit {
+    reads.notice = Some(got)
+    reads.pending -= 1
+  })
+  if sub != "" {
+    storage_get_json_k(sh, sync::person_lock_storage_key(sub), fn(got : Result[Option[base_codec::Json], String]) -> Unit {
+      match got { Ok(doc) => reads.personal = doc; Err(_) => () }
+      reads.pending -= 1
+    })
+  }
+  let _ = sh.rt.run_ready()
+  reads
+}
+
+fn wire_boot_notify(core : sync::ClientCore, sh : shell::Shell, tables : DeviceWrites, reads : BootReads) -> Unit {
+  match reads.notice {
+    Some(Ok(doc)) => core.set_device_notify(doc, fn(kept : base_codec::Json) -> Unit { tables.queue(sh, "notify", kept) })
+    _ => ()
+  }
+}
+
+fn mount_boot_personal(core : sync::ClientCore, sub : String, doc : Option[base_codec::Json]) -> Unit {
+  match doc {
+    Some(j) => { let _ = core.load_person_lock_json(j, sub) }
+    None => ()
+  }
+}

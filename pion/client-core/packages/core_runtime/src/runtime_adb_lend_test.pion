@@ -1,0 +1,84 @@
+import "base_codec"
+import "effect"
+import "sync"
+
+fn phone_shell_reply(h : Harness, call : HeldCall, json : base_codec::Json, bytes : Option[Bytes] = None) -> Unit {
+  h.sh.answer(call.id, json, bytes=bytes)
+  let _ = h.rt.run_ready()
+}
+
+fn phone_shell_handle(h : Harness, call : HeldCall, id : Int) -> Unit {
+  phone_shell_reply(h, call, base_codec::json_obj([("id", base_codec::json_int(id))]))
+}
+
+fn phone_shell_take(h : Harness, op : String, id : Int) -> HeldCall {
+  for c in h.held {
+    if !c.taken && c.op == op && base_codec::json_stringify(c.args).contains("\"id\":" + id.to_string()) {
+      c.taken = true
+      return c
+    }
+  }
+  panic(op + " did not reach shell for handle " + id.to_string())
+}
+
+fn phone_shell_bytes(c : HeldCall) -> String {
+  match c.bytes { Some(b) => bytes_to_str(b); None => "" }
+}
+
+test "core-flows: phone lending uses the station mesh offer and carries reverse daemon bytes through the native shell" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st = IT_WS1 + "/" + IT_ST1
+  // Use a single simulated admission reply on the production mesh transport.
+  let config = sync::MeshStationConfig::new(IT_WS1, IT_ST1, ["https://relay.example"], fn(_ws : String, _again : Bool, _proof : sync::EndpointClaim, ready : (effect::Exit[String]) -> Unit) -> Unit {
+    ready(effect::Exit::Succeeded("credential-for-example"))
+  }, link_scope=IT_WS1)
+  let (transport, _) = sync::shell_mesh_transport(h.sh, config)
+  sess.mesh_transports.set(st, transport)
+  wire_adb_lending(sess)
+  send(h, sess, #|{"id":401,"call":"client.device","params":{"app":"android","build":"1"}}
+  )
+  send(h, sess, "{\"id\":402,\"call\":\"adb.share\",\"params\":{\"station\":\"" + st + "\",\"connect\":41234}}")
+  pr_answer_store_and_binds(h)
+  let connection = adb_pair_host_request(h, "iroh.connect")
+  phone_shell_handle(h, connection, 7001)
+  phone_shell_handle(h, phone_shell_take(h, "conn.openBi", 7001), 7101)
+  phone_shell_reply(h, phone_shell_take(h, "istream.write", 7101), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7101), base_codec::json_obj([]), bytes=Some("{\"ok\":true}\n".to_bytes()))
+
+  phone_shell_handle(h, phone_shell_take(h, "conn.openBi", 7001), 7102)
+  let offer = phone_shell_take(h, "istream.write", 7102)
+  let head = phone_shell_bytes(offer)
+  runtime_integration_must(head.contains("\"path\":\"/admin/api/adb\"") && head.contains("\"adb\":{\"op\":\"share\"") && head.contains("\"connect\":41234"), "phone offer follows the station's admitted mesh protocol")
+  phone_shell_reply(h, offer, base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.finish", 7102), base_codec::json_obj([]))
+  let replied = "{\"status\":200,\"headers\":{}}\n{\"serial\":\"test-device\",\"adb\":\"connected\"}\n"
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7102), base_codec::json_obj([]), bytes=Some(replied.to_bytes()))
+  send(h, sess, #|{"id":403,"subscribe":{"topic":"adbShare"}}
+  )
+  runtime_integration_must(emitted("\"serial\":\"test-device\"") >= 1, "the first public offer gets the station's real stream state")
+
+  phone_shell_handle(h, phone_shell_take(h, "conn.acceptBi", 7001), 7103)
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7103), base_codec::json_obj([]), bytes=Some("{\"tunnel\":\"connect\"}\ndaemon-request".to_bytes()))
+  let hold = adb_pair_host_request(h, "adb.hold")
+  runtime_integration_must(base_codec::json_stringify(hold.args) == "{\"port\":41234}", "the reverse stream can reach only the offered daemon port")
+  phone_shell_reply(h, hold, base_codec::json_obj([]))
+  phone_shell_handle(h, adb_pair_host_request(h, "adb.open"), 7201)
+  let accept = phone_shell_take(h, "istream.write", 7103)
+  runtime_integration_must(phone_shell_bytes(accept) == "{\"ok\":true}\n", "daemon is ready before acknowledging the stream")
+  phone_shell_reply(h, accept, base_codec::json_obj([]))
+  let ask = phone_shell_take(h, "tcp.write", 7201)
+  runtime_integration_must(phone_shell_bytes(ask) == "daemon-request", "bytes read beside the station's head reach the daemon")
+  phone_shell_reply(h, ask, base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "tcp.read", 7201), base_codec::json_obj([]), bytes=Some("daemon-reply".to_bytes()))
+  let answer = phone_shell_take(h, "istream.write", 7103)
+  runtime_integration_must(phone_shell_bytes(answer) == "daemon-reply", "daemon bytes go back to that station")
+  phone_shell_reply(h, answer, base_codec::json_obj([]))
+  send(h, sess, #|{"id":404,"call":"adb.stop","params":{}}
+  )
+  let _ = phone_shell_take(h, "tcp.close", 7201)
+  let _ = phone_shell_take(h, "istream.reset", 7102)
+}

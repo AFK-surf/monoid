@@ -1033,6 +1033,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
       client=base_codec::json_get(m, "client"),
       cc=base_codec::json_get(m, "cc"),
       extra=inline_upload_fields(m),
+      restore=proto_str(m, "restore"),
     ) {
       // (kept with the pending chat: tried again as its station is next reached)
       sql::SqlResult::Err(_) => {
@@ -1078,7 +1079,14 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
     None => ()
   }
   // (written first; what it was put back where the write fails)
-  let (was_state, was_unreached, was_error) = (m.state, m.unreached, m.error)
+  let (was_state, was_unreached, was_error, was_raw) = (m.state, m.unreached, m.error, m.raw_json)
+  m.raw_json = j_without_keys(m.raw_json, ["restoreFailed"])
+  if proto_str(m.raw_json, "restore").is_none() {
+    match self.restore_target(station, Some(thread), None) {
+      Some(session) => m.raw_json = j_set_field(m.raw_json, "restore", base_codec::json_str(session))
+      None => ()
+    }
+  }
   m.state = "sending"
   m.unreached = false
   m.error = None
@@ -1090,6 +1098,7 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
       m.state = was_state
       m.unreached = was_unreached
       m.error = was_error
+      m.raw_json = was_raw
       return Err(OUTBOX_STORAGE + e.message)
     }
     sql::SqlResult::Ok(_) => ()
@@ -1235,4 +1244,21 @@ fn is_legacy_credential_change(kind : String, path : String, body : Option[base_
     return false
   }
   is_credential_changing_op(kind) || is_credential_changing_path(path)
+}
+
+fn LocalOutbox::give_up_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  let burst = sql::Burst::new(self.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run(sql_pending_delete(), params=[base_codec::json_str(op.client_key), base_codec::json_str(op.station)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let _ = self.remove_queued_pending(op.station, op.client_key)
+  for m in op.queue { (self.on_uploads_sent)(upload_ids_of(m)) }
+  self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", "pending_gone", ""))
+  sql::SqlResult::Ok(())
 }

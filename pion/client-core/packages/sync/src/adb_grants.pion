@@ -58,6 +58,10 @@ struct AdbTold {
 /// This phone's adb as this core holds it (`Adb`): the account's alone, cleared with it.
 struct AdbState {
   mut host : Option[KeptHost]
+  mut pair_host : Option[AdbPairHost]
+  mut lend_host : Option[AdbLendHost]
+  mut manual_offer : Option[AdbOffer]
+  grant_offers : Map[String, AdbOffer]
   mut on : Bool
   mut switched : Bool
   /// Whether the grants kept on the device were read (`known`).
@@ -97,6 +101,10 @@ struct AdbState {
 fn AdbState::new() -> AdbState {
   AdbState::{
     host: None,
+    pair_host: None,
+    lend_host: None,
+    manual_offer: None,
+    grant_offers: Map::new(),
     on: false,
     switched: false,
     known: false,

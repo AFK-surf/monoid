@@ -302,6 +302,8 @@ pub struct ClientCore {
   /// Which account signed in here a workspace is (`workspaces.owner`), as the host knows every account's `/v1/me`
   /// (`set_workspace_owner_reader`); none set, the mounted account's alone (`cc_call_auth.pion`).
   mut workspace_owner_reader : Option[(String) -> Option[String]]
+  mut device_notify : Option[base_codec::Json]
+  mut save_device_notify : Option[(base_codec::Json) -> Unit]
   pub mut notify_on : Bool
   pub mut notify_asked : Bool
   pub mut notify_push : Bool
@@ -330,6 +332,7 @@ pub struct ClientCore {
   pub mut account_epoch : Int64
   pub mut run_epoch : Int64
   restore_check_seqs : Map[String, Int64]
+  mut restore_check_next : Int64
   chat_windows : Map[String, Int]
   /// The `chat` topics `core_runtime`'s own subscriptions hold, by id (`runtime_chat_held`): a chat window they name is
   /// still in use (`chat_window_in_use`).
@@ -586,6 +589,8 @@ pub fn ClientCore::new(
     call_auth: None,
     call_auth_enforced: false,
     workspace_owner_reader: None,
+    device_notify: None,
+    save_device_notify: None,
     notify_on: true,
     notify_asked: false,
     notify_push: true,
@@ -610,6 +615,7 @@ pub fn ClientCore::new(
     account_epoch: 1L,
     run_epoch: 1L,
     restore_check_seqs: Map::new(),
+    restore_check_next: 0L,
     chat_windows: Map::new(),
     runtime_chats: Map::new(),
     chat_pages: Map::new(),

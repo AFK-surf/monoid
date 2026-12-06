@@ -203,29 +203,28 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
   }
   let no_chat = Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.no_chat"))))
+  let restore = self.local_outbox.restore_target(station, None, Some(session))
+  let queued = fn() -> base_codec::Json {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("text", base_codec::json_str(text)),
+      ("attachments", attachments),
+      ("quotes", quotes),
+      ("queued", base_codec::json_bool(true)),
+      ("idem", base_codec::json_str(idem)),
+      ("clientKey", base_codec::json_str(idem)),
+      ("author", base_codec::json_str(author)),
+    ]
+    match client { Some(c) => fields.push(("client", c)); None => () }
+    match restore { Some(s) => fields.push(("restore", base_codec::json_str(s))); None => () }
+    let extra = with_uploads(self.agy_as_file(text, None, self.agy_target(station, None, Some(session))), uploads)
+    for field in extra { fields.push(field) }
+    base_codec::json_obj(fields)
+  }
   let thread = match self.local_outbox.pending_thread(station, session) {
     Some(Some(th)) => th
     Some(None) => {
-      let fields : Array[(String, base_codec::Json)] = [
-        ("text", base_codec::json_str(text)),
-        ("attachments", attachments),
-        ("quotes", quotes),
-        ("queued", base_codec::json_bool(true)),
-        ("idem", base_codec::json_str(idem)),
-        ("clientKey", base_codec::json_str(idem)),
-        ("author", base_codec::json_str(author)),
-      ]
-      match client {
-        Some(c) => fields.push(("client", c))
-        None => ()
-      }
-      // (to a chat asked for here as an Antigravity one its words go as a file, `#asFile`)
-      let as_file = with_uploads(self.agy_as_file(text, None, self.agy_target(station, None, Some(session))), uploads)
-      for i in 0..<as_file.length() {
-        fields.push(as_file[i])
-      }
       // (a chat whose asking failed asked for again with it, in the one write that keeps it)
-      match self.local_outbox.pending_queue(session, base_codec::json_obj(fields), self.rt.now(), again=Some(self.rt)) {
+      match self.local_outbox.pending_queue(session, queued(), self.rt.now(), again=Some(self.rt)) {
         Ok(Some(qid)) => {
           self.start_send_trace(station, idem, None, Some(session))
           let failed = match self.local_outbox.pending_of(session) { Some(op) => op.failed.is_some(); None => false }
@@ -243,8 +242,17 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
         return no_chat
       }
       match self.lookup_thread_for_session(station, session) {
-        Some(th) => th
-        None => return no_chat
+        Some(th) if self.local_outbox.first_sends.get(first_sends_key(station, session)).is_none() => th
+        _ => {
+          let known = store::session_summary(self.db, station, session).is_some() ||
+          store::session_detail(self.db, station, session).is_some() ||
+          views::chat_record_for_session_any(self.db, station, session).is_some()
+          if !known { return no_chat }
+          match self.local_outbox.queue_first_send(self.rt, station, session, idem, queued()) {
+            sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(idem))]), None))
+            sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+        }
       }
     }
   }
@@ -264,6 +272,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     client=client,
     cc=cc,
     extra=as_file,
+    restore=match restore { Some(s) => Some(s); None => self.local_outbox.restore_target(station, Some(thread), Some(session)) },
     on_kept=fn() -> Unit { self.start_send_trace(station, idem, Some(thread), Some(session)) },
   ) {
     sql::SqlResult::Ok(_) => {
@@ -317,6 +326,12 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     let session = match proto_str(params, "session") {
       Some(s) => s
       None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
+    }
+    if self.local_outbox.first_sends.get(first_sends_key(station, session)).is_some() {
+      return match self.local_outbox.edit_first_send(self.rt, station, session, entry, retry) {
+        sql::SqlResult::Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
     }
     match self.local_outbox.pending_thread(station, session) {
       Some(Some(th)) => th
@@ -457,6 +472,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     quotes=Some(base_codec::json_arr(all_quotes)),
     cc=cc,
     extra=as_file,
+    restore=self.local_outbox.restore_target(station, Some(th), None),
     on_kept=fn() -> Unit { self.start_send_trace(station, ck, Some(th), None) },
   ) {
     sql::SqlResult::Ok(_) =>
@@ -469,4 +485,49 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     ]), None))
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
+}
+
+/// Archive a chat created locally before its station has given it a session.
+fn ClientCore::archive_local_chat(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let key = proto_str(params, "session").unwrap_or("")
+  if !key.starts_with(PENDING_PREFIX) { return None }
+  let st = match self.call_station_param(params) {
+    Ok(station) => station
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  match self.write_refused(st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
+  let archived = j_bool(params, "archived")
+  let pending = self.local_outbox.pending_of(key)
+  match pending {
+    Some(op) if op.station == st => {
+      match op.made {
+        Some((session, thread)) => {
+          let target = j_set_field(j_set_field(params, "session", base_codec::json_str(session)), "thread", base_codec::json_int(thread))
+          return match self.perform_op("chat.archive", target, chat_id=session) {
+            Ok(op_id) => Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("opId", base_codec::json_int(op_id))]), None))
+            Err(msg) => Some(protocol::CoreEvent::Err(id, invalid_params(msg)))
+          }
+        }
+        None => ()
+      }
+      if op.making {
+        return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.pending_making"))))
+      }
+      if archived {
+        match self.local_outbox.give_up_pending(op) {
+          sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
+    _ => {
+      if !archived {
+        return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.pending_gone"))))
+      }
+    }
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
 }

@@ -1,0 +1,106 @@
+import "base_codec"
+import "effect"
+import "present"
+
+struct HeldPhoneOffer {
+  station : String
+  ports : base_codec::Json
+  may : () -> Bool
+  ended : effect::Deferred[Bool]
+}
+
+fn phone_lend_host(all : Array[HeldPhoneOffer]) -> AdbLendHost {
+  AdbLendHost::{ keep_k: fn(st : String, _lang : String, ports : base_codec::Json, may : () -> Bool, show : (base_codec::Json) -> Unit, done : (effect::Exit[Bool]) -> Unit) -> Unit {
+    let ended : effect::Deferred[Bool] = effect::Deferred::new()
+    all.push(HeldPhoneOffer::{ station: st, ports: ports, may: may, ended: ended })
+    show(ad_json("{\"offered\":true,\"adb\":\"connected\",\"serial\":\"example-daemon\"}"))
+    ended.wait_k(done)
+  } }
+}
+
+fn phone_topic(core : ClientCore, id : Int) -> base_codec::Json {
+  ch_topic(core, id, "{\"topic\":\"adbShare\"}")
+}
+
+fn phone_device(core : ClientCore, id : Int) -> Unit {
+  let _ = ch_ok(core, id, "client.device", "{\"app\":\"android\",\"build\":\"1\"}")
+}
+
+test "core-flows: an Android share starts a scoped native offer and stop closes it" {
+  let rt = effect::Runtime::new()
+  let st = ad_station()
+  let (core, _) = ad_core(rt, "phone-legacy", lw_seed(227), LwStation::new(rt), AdKept::new())
+  let offers : Array[HeldPhoneOffer] = []
+  core.set_adb_lend_host(phone_lend_host(offers))
+  let card = "{\"topic\":\"adbCard\",\"station\":\"" + st + "\"}"
+  ad_must(!ad_bool(ch_topic(core, 10, card), "lendable"), "desktop's own ADB cannot be lent")
+  phone_device(core, 11)
+  ad_must(ad_bool(ch_topic(core, 12, card), "lendable"), "Android can lend its ADB")
+  let _ = ch_ok(core, 13, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234,\"device\":\"Example phone\"}")
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 1 && offers[0].station == st, "starting share reaches the authenticated host offer")
+  let shared = phone_topic(core, 14)
+  ad_must(ad_bool(shared, "sharing") && proto_int(shared, "connectPort") == Some(41234) && (base_codec::json_get(shared, "until") is Some(base_codec::Json::Num(_, _))), "the topic shows the active timed offer")
+  ad_must(adb_str(shared, "serial") == Some("example-daemon"), "station's actual state reaches the topic")
+  let _ = ch_ok(core, 15, "adb.stop", "{}")
+  let _ = rt.run_ready()
+  ad_must(!(offers[0].may)() && offers[0].ended.poll().is_none(), "stopping removes the offer's authority without a reply from the station")
+  let off = phone_topic(core, 16)
+  ad_must(adb_str(off, "phase") == Some("off") && base_codec::json_get(off, "station").is_none(), "stopping clears the offer from the topic")
+}
+
+test "core-flows: the phone lends its kept signed grants after device identification and persists the switch" {
+  let rt = effect::Runtime::new()
+  let st = ad_station()
+  let seed = lw_seed(228)
+  let kept = AdKept::new()
+  let offers : Array[HeldPhoneOffer] = []
+  let (core, _) = ad_core(rt, "phone-grants", seed, LwStation::new(rt), kept)
+  core.set_adb_lend_host(phone_lend_host(offers))
+  let exp = rt.now() / 1000L + 3600L
+  let fields = [("scope", base_codec::json_str("chat")), ("exp", base_codec::json_int64(exp))]
+  let bare = ad_grant("g1", "chat-a", "granted", 1, fields)
+  let signed = ad_sign_grant(seed, st, bare, "chat", exp)
+  fields.push(("signed", signed))
+  core.station_memory_told(st, "adb-grant", ad_grant("g1", "chat-a", "granted", 1, fields))
+  let _ = ch_ok(core, 20, "adb.ports", "{\"connect\":41234,\"device\":\"Example phone\"}")
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 0, "ports sent before client.device are kept without opening an offer")
+  phone_device(core, 21)
+  let off = phone_topic(core, 22)
+  ad_must(!ad_bool(off, "on") && present::cj_arr(off, "wanted").length() == 1 && present::cj_arr(off, "lends").length() == 0, "a signed grant waits for the switch")
+  let _ = ch_ok(core, 23, "adb.on", "{\"on\":true}")
+  let _ = rt.run_ready()
+  let on = phone_topic(core, 24)
+  ad_must(offers.length() == 1 && proto_int(offers[0].ports, "connect") == Some(41234), "enabling lends ports received before client.device")
+  ad_must(present::cj_arr(on, "lends").length() == 1 && base_codec::json_get(on, "until").is_none(), "a grant offer has no manual deadline in the topic")
+  core.stop()
+  let _ = rt.run_ready()
+  let (again, _) = ad_core(rt, "phone-grants-restarted", seed, LwStation::new(rt), kept)
+  again.set_adb_lend_host(phone_lend_host(offers))
+  let startup = phone_topic(again, 25)
+  ad_must(ad_bool(startup, "on") && ad_bool(startup, "known") && ad_rows(startup).length() == 1, "a new core reads the switch and signed grant from device storage")
+  let _ = ch_ok(again, 26, "adb.ports", "{\"connect\":41234}")
+  phone_device(again, 27)
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 2 && present::cj_arr(phone_topic(again, 28), "lends").length() == 1, "restored grant lends before a fresh station event")
+  let _ = ch_ok(again, 29, "adb.on", "{\"on\":false}")
+  let _ = rt.run_ready()
+  ad_must(!(offers[1].may)() && present::cj_arr(phone_topic(again, 30), "lends").length() == 0, "switching off closes every grant offer")
+}
+
+test "core-flows: ADB rows show each chat once in last-used order and unsigned rows grant nothing" {
+  let rt = effect::Runtime::new()
+  let st = ad_station()
+  let (core, _) = ad_core(rt, "phone-rows", lw_seed(229), LwStation::new(rt), AdKept::new())
+  for item in [("old", "chat-a", 60), ("other", "chat-b", 90), ("new", "chat-a", 120), ("unknown", "chat-c", 0)] {
+    let (id, chat, used) = item
+    let fields = [("exp", base_codec::json_int64(rt.now() / 1000L + 3600L))]
+    if used > 0 { fields.push(("lastUsedAt", base_codec::json_int(used))) }
+    core.station_memory_told(st, "adb-grant", ad_grant(id, chat, "granted", 1, fields))
+  }
+  let value = phone_topic(core, 31)
+  let rows = ad_rows(value)
+  ad_must(rows.length() == 3 && adb_str(rows[0], "id") == Some("new") && adb_str(rows[1], "id") == Some("other") && adb_str(rows[2], "id") == Some("unknown"), "sort by actual use and keep the latest grant per chat")
+  ad_must(present::cj_arr(value, "wanted").length() == 0, "unsigned grants never authorize lending")
+}

@@ -1,0 +1,160 @@
+// Exercise the public picker calls and the station write for account presence and context.
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+
+fn flow_pick_params(of_name : String, fields : String = "") -> String {
+  "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"" + of_name + "\"" + fields + "}"
+}
+
+test "core-flows: repick limits the station pool to the draft and keeps its unsaved effort" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  ch_session(core)
+  let overview = ch_ov1()
+  let extra = #|,{"id":"p4","name":"Studio","runtimes":["claude"],"models":["claude-opus-5-5"],"access":{"kind":"subscription"},"check":{"state":"ok"}}]}
+  ch_overview(core, "st1", overview.slice(0, overview.length() - 2) + extra)
+  let session = "session:s-1"
+  let _ = ch_ok(core, 1, "pick.set", flow_pick_params(session, ",\"profiles\":[\"p1\",\"p3\"],\"effort\":\"high\""))
+  let draft = ch_pick(core, 2, ch_st("st1"), session)
+  ch_must(ch_text(draft, ["draft", "profiles"]) == "[\"p1\",\"p3\"]", "retain two of three runnable accounts")
+  let _ = ch_call(core, 3, "pick.repick", flow_pick_params(session))
+  let _ = rt.run_ready()
+  let body = station.body_of("POST", "/sessions/s-1/settings")
+  ch_must(body == "{\"profiles\":[\"p1\",\"p3\"],\"repick\":true}", "repick within the draft subset: " + body)
+  station.answer("POST", "/sessions/s-1/settings", 200, #|{"profile":"p3"}
+  )
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 3), ["ok", "profile"]) == "p3", "reply names the active account")
+  let after = ch_pick(core, 4, ch_st("st1"), session)
+  ch_must(ch_text(after, ["draft", "effort"]) == "high", "repick leaves the draft's effort")
+  let _ = ch_ok(core, 5, "pick.set", flow_pick_params(session, ",\"profiles\":[\"p1\",\"p3\",\"p4\"]"))
+  let all = ch_pick(core, 6, ch_st("st1"), session)
+  ch_must(ch_s(all, "who") == i18n::tr("zh", "core-logic.choose.account.all"), "selecting every account returns to the unrestricted pool")
+}
+
+test "core-flows: a profile's default context is labeled and an explicit whole window reaches the station" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  ch_overview(core, "st1", #|{"profiles":[{"id":"g1","name":"Example","runtimes":["agy"],"models":["gemini-4-neon"],"contextDefault":400000,"access":{"kind":"subscription"},"check":{"state":"ok"}}],"contextCaps":{"runtimes":["agy"],"least":100000,"windows":{"gemini-4-neon":1000000}}}
+  )
+  let station_params = "{\"station\":\"" + ch_st("st1") + "\"}"
+  let _ = ch_ok(core, 1, "pick.save", flow_pick_params("new", ",\"model\":\"gemini-4-neon\",\"runtime\":\"agy\""))
+  let pick = ch_pick(core, 2, ch_st("st1"), "new")
+  let contexts = present::cj_arr(pick, "contexts")
+  ch_must(contexts.length() > 1, "picker offers default, full window and smaller steps")
+  ch_must(ch_s(contexts[0], "id") == "" && ch_s(contexts[0], "text") == i18n::tr("zh", "core-logic.choose.context.default_of", args=[("window", "400K")]), "default context is 400K")
+  ch_must(ch_s(contexts[1], "id") == "1000000", "the full window is an explicit choice")
+  let _ = ch_ok(core, 3, "newChat.create", station_params)
+  let _ = rt.run_ready()
+  let default_body = station.body_of("POST", "/sessions")
+  ch_must(!default_body.contains("\"context\""), "omitting a cap leaves the account default to the station")
+  station.answer("POST", "/sessions", 200, #|{"key":"session-default","thread":{"id":7}}
+  )
+  let _ = rt.run_ready()
+  let _ = ch_ok(core, 4, "pick.save", flow_pick_params("new", ",\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"context\":1000000"))
+  let _ = ch_ok(core, 5, "newChat.create", station_params)
+  let _ = rt.run_ready()
+  ch_must(station.body_of("POST", "/sessions").contains("\"context\":1000000"), "the caller's cap wins over the profile default")
+  station.answer("POST", "/sessions", 200, #|{"key":"session-whole","thread":{"id":8}}
+  )
+  let _ = rt.run_ready()
+}
+
+fn flow_pick_create(core : ClientCore, station : ChStation, id : Int) -> String {
+  let _ = ch_ok(core, id, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"}")
+  let _ = core.rt.run_ready()
+  let body = station.body_of("POST", "/sessions")
+  station.answer("POST", "/sessions", 200, "{\"key\":\"made-" + id.to_string() + "\",\"thread\":{\"id\":" + id.to_string() + "}}")
+  let _ = core.rt.run_ready()
+  body
+}
+
+test "core-flows: Ultrafast survives new-chat and preset selection and is refused on a station without model speeds" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let selected = ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"speed\":\"ultrafast\""
+  let _ = ch_ok(core, 1, "pick.save", flow_pick_params("new", selected))
+  ch_must(flow_pick_create(core, station, 21).contains("\"speed\":\"ultrafast\""), "the explicit speed reaches creation")
+  let frequent = ch_text(ch_new_chat(core, 2), ["frequent"])
+  ch_must(ch_pref(core, "choice:frequent").contains("\"speed\":\"ultrafast\""), "persisted frequent configuration preserves Ultrafast: " + frequent)
+  let _ = ch_ok(core, 3, "pick.save", flow_pick_params("connect-new:preset", selected))
+  ch_must(ch_text(ch_pick(core, 4, ch_st("st1"), "connect-new:preset"), ["value", "speed"]) == "ultrafast", "preset picker preserves Ultrafast")
+  ch_overview(core, "st1", ch_ov1().replace("\"modelSpeeds\":true", "\"modelSpeeds\":false"))
+  sc_put_chat(core, ch_st("st1"), "s-1", 1.0, "s-1", #|{"id":"s-1","session":"s-1","thread":7,"agents":[{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"p2"}]}
+  )
+  let (_, message) = ch_refused(core, 5, "pick.save", flow_pick_params("session:s-1", ",\"speed\":\"ultrafast\""))
+  ch_must(message.contains("Ultrafast"), "an older station refuses the unavailable speed")
+}
+
+test "core-flows: the Claudes default TUI returns after a one-chat override" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let claude = ",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\""
+  let _ = ch_ok(core, 1, "pick.save", flow_pick_params("new", claude + ",\"tui\":true"))
+  ch_must(flow_pick_create(core, station, 21).contains("\"tui\":true"), "explicit TUI reaches the station")
+  ch_must(!flow_pick_create(core, station, 22).contains("\"tui\""), "one-shot TUI override ends after creation")
+  let _ = ch_ok(core, 2, "pick.defaultTui", "{\"tui\":true}")
+  let _ = ch_ok(core, 3, "pick.save", flow_pick_params("new", claude + ",\"tui\":false"))
+  ch_must(!flow_pick_create(core, station, 23).contains("\"tui\""), "one chat explicitly uses Print")
+  ch_must(flow_pick_create(core, station, 24).contains("\"tui\":true"), "the following chat uses the saved default again")
+}
+
+test "core-flows: account subsets intersect across models and an old station refuses a multi-account write" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  ch_session(core)
+  let overview = ch_ov1()
+  let more = #|,{"id":"p4","name":"Studio","runtimes":["claude"],"models":["claude-opus-5-5"],"access":{"kind":"subscription"},"check":{"state":"ok"}}]}
+  ch_overview(core, "st1", overview.slice(0, overview.length() - 2) + more)
+  let session = "session:s-1"
+  let sonnet = ",\"model\":\"claude-sonnet-5-5\""
+  let _ = ch_ok(core, 1, "pick.set", flow_pick_params(session, sonnet + ",\"profiles\":[\"p1\",\"p3\"]"))
+  let narrowed = ch_pick(core, 2, ch_st("st1"), session)
+  ch_must(ch_text(narrowed, ["draft", "profile"]) == "p1", "the intersection retains the one account that runs both models")
+  let _ = ch_ok(core, 3, "pick.set", flow_pick_params(session, sonnet + ",\"profiles\":[\"p3\",\"p4\"]"))
+  let empty = ch_pick(core, 4, ch_st("st1"), session)
+  ch_must(ch_s(empty, "whoLevel") == "amber" && ch_s(empty, "dropped").contains("Sonnet"), "empty intersection shows the reason for using all runnable accounts")
+  ch_overview(core, "st1", (overview.slice(0, overview.length() - 2) + more).replace("\"accountSubsets\":true", "\"accountSubsets\":false"))
+  let _ = ch_refused(core, 5, "pick.save", flow_pick_params(session, ",\"model\":\"claude-opus-5-5\",\"profiles\":[\"p1\",\"p3\"]"))
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/sessions/s-1/settings") == 0, "an older station never receives an unsupported subset")
+  let _ = ch_call(core, 6, "pick.save", flow_pick_params(session, ",\"model\":\"claude-opus-5-5\",\"profiles\":[\"p3\"]"))
+  let _ = rt.run_ready()
+  let single = station.body_of("POST", "/sessions/s-1/settings")
+  ch_must(single.contains("\"profile\":\"p3\"") && !single.contains("\"profiles\""), "one selected account reaches the old station as a pin")
+}
+
+test "core-flows: a chat's fast setting sends true and false while new chats omit the default" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  ch_overview(core, "st1", ch_ov1().replace("\"fast\":true", "\"fast\":false"))
+  let addr = ch_st("st1")
+  sc_put_chat(core, addr, "s-1", 1.0, "s-1", #|{"id":"s-1","session":"s-1","thread":7,"agents":[{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"p2"}]}
+  )
+  let session = "session:s-1"
+  let speeds = ["true", "false"]
+  for i in 0..<speeds.length() {
+    let speed = ",\"fast\":" + speeds[i]
+    let _ = ch_ok(core, 10 + i * 3, "pick.set", flow_pick_params(session, speed))
+    let reply = ch_call(core, 11 + i * 3, "pick.save", flow_pick_params(session))
+    ch_must(reply.is_none(), "changing the saved fast value to " + speeds[i] + " sends a station request")
+    let _ = rt.run_ready()
+    let body = station.body_of("POST", "/sessions/s-1/settings")
+    ch_must(body.contains("\"fast\":" + speeds[i]), "the station receives the chosen fast value: " + body)
+    station.answer("POST", "/sessions/s-1/settings", 200, "{}")
+    let _ = rt.run_ready()
+  }
+  let new_params = "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\",\"model\":\"gpt-6-astra\",\"fast\":"
+  let _ = ch_ok(core, 31, "newChat.pick", new_params + "false}")
+  ch_must(flow_pick_create(core, station, 32).contains("\"fast\":false"), "new chat sends an explicit Standard selection")
+  let _ = ch_ok(core, 33, "newChat.pick", new_params + "null}")
+  ch_must(!flow_pick_create(core, station, 34).contains("\"fast\""), "new chat omits account default speed")
+}
