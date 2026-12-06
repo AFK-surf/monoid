@@ -174,6 +174,9 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) if dest == st && requested.starts_with("new:") =>
     match self.local_outbox.pending_of(requested) {
       Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == st => {
+        if op.ask.is_some() && op.made.is_none() && op.queue.length() == 0 {
+          return empty(true, false, preview)
+        }
         let title = if op.ask.is_none() && op.title.length() > 0 { op.title } else { i18n::tr(self.lang, "core-views.new_chat") }
         (base_codec::json_obj([("title", base_codec::json_str(title))]), base_codec::Json::Null)
       }

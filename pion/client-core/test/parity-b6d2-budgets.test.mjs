@@ -3756,3 +3756,30 @@ test("a failed agent gives its reason on the compact chat list", async () => {
     assert.deepEqual([item.state, item.tone, item.stateText], ["failed", "alert", "出错：账号认证失败"]);
   } finally { sql.close(); }
 });
+
+test("an open chatWatch follows additions and removals of its station's Slack viewer IDs", async () => {
+  const { sql, row, call } = await listFixture("watch-slack-viewer", ["maple"], 1, 10);
+  try {
+    sql.run("INSERT INTO list(station,list) VALUES (?,'chats')", [station]);
+    await call("budget.link", { station, state: "online" });
+    const publish = slackUsers => call("budget.stationEvent", {
+      event: "overview", body: { online: true, counts: { running: 0 }, slackUsers },
+    });
+    await publish([]);
+    const record = row(0, "maple");
+    record.last = { authorKind: "person", author: "U123", seq: 2, text: "hello", createdAt: now };
+    sql.run("UPDATE chat SET json=? WHERE station=? AND id=?", [JSON.stringify(record), station, record.id]);
+    const watch = { topic: "chatWatch", station, session: record.session };
+    let held = (await call("core.wire", { msg: { id: 157, subscribe: watch } })).ok.value;
+    assert.equal(held.lastMine, false);
+    for (const [slackUsers, mine] of [[["U123"], true], [[], false]]) {
+      const { ok: frames } = await publish(slackUsers);
+      frames.push(...(await call("budget.advance", { ms: 1000 })).ok);
+      const updates = frames.filter(frame => frame.id === 157);
+      assert.equal(updates.length, 1, "the open watch receives one update after the station's Slack IDs change");
+      const update = updates[0];
+      held = update.value ?? await rpc("collections.applyKeyed", { value: held, ops: update.delta });
+      assert.equal(held.lastMine, mine);
+    }
+  } finally { sql.close(); }
+});

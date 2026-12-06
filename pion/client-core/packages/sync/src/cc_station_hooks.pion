@@ -415,7 +415,7 @@ fn ClientCore::wire_station_hooks(
       if t.name == "overview" || t.name == "stationPart" || t.name == "station" {
         let tst = topic_text(t, "station")
         (if tst.length() > 0 { tst } else { self.station }) == st
-      } else if t.name == "chatRow" && changed.contains("part") {
+      } else if (t.name == "chatRow" || t.name == "chatWatch") && changed.contains("part") {
         let address = topic_text(t, "station")
         let source = self.membership.canonicalize(if address.length() > 0 { address } else { self.station }, fallback_ws=self.workspace)
         if source == st { return true }

@@ -254,6 +254,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
             pending_watches.push((at, target))
           }
         } else if kind == "pending_queue" || kind == "upload" {
+          if kind == "pending_queue" { pending_watches.push((at, target)) }
           // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message
           // went, `uploadChanged`)
           refresh_chat = true
@@ -264,8 +265,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat = true
           refresh_chat_all = true
         }
-        sync::CoreEvent::OverlayRolledBack(_, _, kind, _, _) =>
+        sync::CoreEvent::OverlayRolledBack(at, target, kind, code, _) =>
         if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" {
+          if kind == "session.new" && code == "pending_gone" { pending_watches.push((at, target)) }
           refresh_chats = true
           all_chats_dirty = true
           refresh_chat = true
