@@ -250,7 +250,15 @@ fn elsewhere_route_node(v : view::View, s : () -> sfbase::Elsewhere) -> Unit {
       url != "" || app != ""
     }, loc="src/sfpages/message_head_node.mbt:245:5-269:6@stillfail")
     |> ignore
-    r.show(fn() { s().failed }, fn(f) {
+    let failed_shown = signals::signal(signals::untracked(fn() { s().failed }))
+    r.reacts(fn() { s().failed }, at_start=false, fn(on) {
+      if view::answering_now() || !signals::untracked(ui::app_visible) {
+        failed_shown.set(on)
+      } else {
+        view::transition(within=r.transitions_root(), fn() { failed_shown.set(on) })
+      }
+    }) |> ignore
+    r.show(fn() { failed_shown.get() }, along_row=true, fn(f) {
       sf::style_node(f, fn() { route_failed }, loc="src/sfpages/message_head_node.mbt:272:7-272:47@stillfail")
       sf::words_node(f, fn() { sf::t("web-main.history.sendFailed") }, fn() { route_failed_words }, loc="src/sfpages/message_head_node.mbt:273:7-273:100@stillfail") |> ignore
     }, loc="src/sfpages/message_head_node.mbt:271:5-274:7@stillfail")

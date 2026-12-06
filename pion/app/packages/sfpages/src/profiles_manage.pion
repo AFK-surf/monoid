@@ -11,6 +11,7 @@
 import "collections"
 import "mbt_compat"
 import "settings"
+import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -957,8 +958,12 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     b.box(fn(bar) {
       sf::style_node(bar, fn() { if narrow { pm_narrow_controls_bar } else { pm_controls_bar } }, loc="src/sfpages/profiles_manage.mbt:993:7-993:98@stillfail")
       bar.wraps(.Is(Some(8.0)), loc="src/sfpages/profiles_manage.mbt:994:7-994:31@stillfail") |> ignore
+      let bar_moves = motion::moves_for(bar, fn() {
+        (station_filter.get(), group_filter.get(), status_filter.get(), share_filter.get())
+      })
       if only == "" {
         bar.box(fn(st_wrap) {
+          bar_moves.moves_with(st_wrap)
           st_wrap.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.mbt:997:11-997:34@stillfail") |> ignore
           let st_lbl = fn() {
             let sf = station_filter.get()
@@ -991,6 +996,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         |> ignore
       }
       bar.box(fn(grp_wrap) {
+        bar_moves.moves_with(grp_wrap)
         grp_wrap.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.mbt:1046:9-1046:33@stillfail") |> ignore
         let grp_lbl = fn() {
           let gf = group_filter.get()
@@ -1022,6 +1028,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       }, loc="src/sfpages/profiles_manage.mbt:1045:7-1087:9@stillfail")
       |> ignore
       bar.box(fn(flt_wrap) {
+        bar_moves.moves_with(flt_wrap)
         flt_wrap.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.mbt:1090:9-1090:33@stillfail") |> ignore
         let flt_lbl = fn() {
           match status_filter.get() {
@@ -1043,6 +1050,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       }, loc="src/sfpages/profiles_manage.mbt:1089:7-1138:9@stillfail")
       |> ignore
       bar.box(fn(sh_wrap) {
+        bar_moves.moves_with(sh_wrap)
         sh_wrap.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.mbt:1141:9-1141:32@stillfail") |> ignore
         let sh_lbl = fn() {
           match share_filter.get() {
@@ -1065,7 +1073,9 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       }, loc="src/sfpages/profiles_manage.mbt:1140:7-1197:9@stillfail")
       |> ignore
       let label = fn() { sf::t("web-pages.profiles.manage.groupByProvider") }
-      sf::check_chip_node(bar, label, group_by_provider, fn(on) { settings::set_pref(core, "profileProviderGroups", if on { "" } else { "off" }) }, fn(chip) { sf::words_node(chip, label, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1202:20-1202:74@stillfail") |> ignore }, loc="src/sfpages/profiles_manage.mbt:1200:7-1203:8@stillfail").min_height(.By(fn() { Some(sf::button_height()) }), loc="src/sfpages/profiles_manage.mbt:1200:7-1203:59@stillfail") |> ignore
+      let group_chip = sf::check_chip_node(bar, label, group_by_provider, fn(on) { settings::set_pref(core, "profileProviderGroups", if on { "" } else { "off" }) }, fn(chip) { sf::words_node(chip, label, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1202:20-1202:74@stillfail") |> ignore }, loc="src/sfpages/profiles_manage.mbt:1200:7-1203:8@stillfail")
+      group_chip.min_height(.By(fn() { Some(sf::button_height()) }), loc="src/sfpages/profiles_manage.mbt:1200:7-1203:59@stillfail") |> ignore
+      bar_moves.moves_with(group_chip)
     }, loc="src/sfpages/profiles_manage.mbt:992:5-1204:7@stillfail")
     |> ignore
   }
