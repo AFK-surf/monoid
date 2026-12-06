@@ -359,7 +359,7 @@ fn AuthGenTracker::notify(self : AuthGenTracker, ev : AuthBoundaryEvent) -> Unit
 }
 
 /// The source of an authorization change. Other workspaces only invalidate their aggregate vault page.
-fn AuthBoundaryEvent::source(self : AuthBoundaryEvent) -> AuthBoundaryEvent {
+pub fn AuthBoundaryEvent::source(self : AuthBoundaryEvent) -> AuthBoundaryEvent {
   match self {
     AuthBoundaryEvent::WithVaultDependents(source, _) => source
     _ => self
