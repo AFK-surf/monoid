@@ -799,9 +799,14 @@ test "b6b1b1 r2 P2-3 & P2-4: shared 6-station cap + more formatter (6 vs 7 stati
       tries: 0,
     })
   }
+  let w1_entry = lw_entry(w.a_sign, LW_WS, 1, Some(lw_hash(w.chain[0])), 9999.0, "member", form::Json::Obj([
+    ("sub", lw_s("pending:wait@example.com")),
+    ("email", lw_s("wait@example.com")),
+    ("role", lw_s("member")),
+  ]))
   items_in.push(LockPendingItem::{
     id: "w1",
-    entry: w.chain[0],
+    entry: w1_entry,
     act: Some("addMember"),
     name: "wait@example.com",
     role: "member",

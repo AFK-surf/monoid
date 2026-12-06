@@ -174,6 +174,11 @@ fn ClientCore::personal_stations_keep(self : ClientCore) -> Array[Array[form::Js
   out
 }
 
+/// Whether a genesis publish attempt was blocked before any request went out on the wire.
+fn personal_genesis_never_sent(err : protocol::CoreError, status : Int, ever_allowed : Bool, blocked_before_wire : Bool) -> Bool {
+  !ever_allowed && status == 0 && (blocked_before_wire || err.code == "cloud_request_dropped" || err.code == "cloud_aborted" || err.code == "cloud_transport_required")
+}
+
 /// In the person's turn: a genesis (`body`) signed with the seed under `handle`, kept, committed to the cloud first,
 /// brought to the stations and pinned, all before the turn is given up (`#signHere` for a genesis, `#landed`).
 /// `restart`: the person's own begin anew, in place of `replace` (the root they were shown; None, as yet none known).
@@ -212,6 +217,7 @@ fn ClientCore::personal_sign_genesis_k(
     }
     None => None
   }
+  let reused = saved.is_some()
   let e = match saved {
     Some(fe) => fe
     None =>
@@ -227,19 +233,33 @@ fn ClientCore::personal_sign_genesis_k(
     k(Err(personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
     return
   }
+  if !still() {
+    k(Err(self.personal_begun_err()))
+    return
+  }
   let deadline : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
   let remaining = fn() -> Int {
     let left = deadline - self.rt.now()
     if left <= 0L { 0 } else if left > CLOUD_WRITE_MS.to_int64() { CLOUD_WRITE_MS } else { left.to_int() }
   }
-  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() }
+  let ever_allowed = [false]
+  let blocked_before_wire = [false]
+  let may = fn() -> Bool {
+    let ok = self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() && still()
+    if ok {
+      ever_allowed[0] = true
+    } else if !ever_allowed[0] {
+      blocked_before_wire[0] = true
+    }
+    ok
+  }
   // (refused for good: nothing is begun here any more; what the cloud keeps decided on at once)
   let reject = fn() -> Unit {
     self.personal_clear_genesis(fence)
     st.beginning = None
     self.personal_surface_k(fence, restart, fn(err : protocol::CoreError) -> Unit { k(Err(err)) })
   }
-  let post = PersonalGenesisPost::{ sub, e, fence, remaining, may }
+  let post = PersonalGenesisPost::{ sub, e, fence, remaining, may, still }
   let landed = fn() -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
@@ -300,21 +320,7 @@ fn ClientCore::personal_sign_genesis_k(
       landed()
     })
   }
-  // Persist before publish: the exact genesis kept before the cloud is asked, so a lost answer or a restart of the app
-  // sends the same one again.
-  self.personal_put_genesis_k(fence, target, e, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-    match r {
-      Err(err) => {
-        k(Err(err))
-        return
-      }
-      Ok(_) => ()
-    }
-    if !still() {
-      self.personal_clear_genesis(fence)
-      k(Err(self.personal_begun_err()))
-      return
-    }
+  let publish = fn() -> Unit {
     self.personal_genesis_post(post, target, 0, fn(step : CloudLockStep) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
@@ -325,9 +331,13 @@ fn ClientCore::personal_sign_genesis_k(
       }
       match step {
         CloudLockStep::Done(_) => after_cloud()
-        CloudLockStep::Refused(err, _, _) =>
+        CloudLockStep::Refused(err, status, _) =>
         if err.code != "lock_exists" {
-          k(Err(err))
+          let never_sent = personal_genesis_never_sent(err, status, ever_allowed[0], blocked_before_wire[0])
+          if !reused && never_sent {
+            self.personal_clear_genesis(fence)
+          }
+          k(Err(if !still() && never_sent { self.personal_begun_err() } else { err }))
         } else if !restart || target.is_some() {
           // (refused for good, or the root the person was shown changed meanwhile: the newer said, nothing replaced)
           reject()
@@ -374,6 +384,27 @@ fn ClientCore::personal_sign_genesis_k(
         }
       }
     })
+  }
+  if reused {
+    publish()
+    return
+  }
+  // Persist before publish: the exact genesis kept before the cloud is asked, so a lost answer or a restart of the app
+  // sends the same one again.
+  self.personal_put_genesis_k(fence, target, e, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match r {
+      Err(err) => {
+        k(Err(err))
+        return
+      }
+      Ok(_) => ()
+    }
+    if !still() {
+      self.personal_clear_genesis(fence)
+      k(Err(self.personal_begun_err()))
+      return
+    }
+    publish()
   })
 }
 
@@ -385,6 +416,7 @@ struct PersonalGenesisPost {
   /// How long is left of the genesis's deadline.
   remaining : () -> Int
   may : () -> Bool
+  still : () -> Bool
 }
 
 /// The genesis posted to the cloud's CAS (`replace`: `rep`), sent again every ten seconds while the cloud asks to wait
@@ -402,9 +434,16 @@ fn ClientCore::personal_genesis_post(self : ClientCore, p : PersonalGenesisPost,
   }
   self.cloud_lock_req_k(p.sub, "POST", PERSONAL_LOCK_PATH, Some(base_codec::json_obj(fields)), rem, p.may, fn(step : CloudLockStep) -> Unit {
     match step {
-      CloudLockStep::Refused(err, _, _) => if err.code == "rate_limited" && tries < PERSONAL_LIMITED_TRIES && (p.remaining)() > 10000 && self.personal_fence_broken(p.fence).is_none() {
+      CloudLockStep::Refused(err, status, body) =>
+      if err.code == "rate_limited" && tries < PERSONAL_LIMITED_TRIES && (p.remaining)() > 10000 && self.personal_fence_broken(p.fence).is_none() && (p.still)() {
         // timer: a retry after a failure (429), every ten seconds within the genesis's deadline
-        self.rt.after_with(10000, fn() -> Unit { self.personal_genesis_post(p, rep, tries + 1, pk) }, true, "personal-lock:limited")
+        self.rt.after_with(10000, fn() -> Unit {
+          if self.personal_fence_broken(p.fence).is_some() || !(p.still)() {
+            pk(CloudLockStep::Refused(err, status, body))
+            return
+          }
+          self.personal_genesis_post(p, rep, tries + 1, pk)
+        }, true, "personal-lock:limited")
       } else {
         pk(step)
       }

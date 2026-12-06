@@ -518,3 +518,331 @@ test "b6b1b1 r4 P2-1: lock_pending_read_pair_checked fails closed on malformed i
     Err(e) => panic("P2-1 fold: " + lock::error_msg(e))
   }
 }
+
+fn r5_moved_bob_world(tag : String) -> (effect::Runtime, ClientCore, PlHost, String) {
+  let rt = effect::Runtime::new()
+  let pk = pt_keys()
+  let owner_pseed = lw_seed(7501)
+  let owner_dev = lw_pub_hex(lw_seed(7502))
+  let bob_dev = lw_pub_hex(lw_seed(7503))
+  let bob_sign = lw_seed(7504)
+  let bob_pseed = lw_seed(7505)
+
+  let owner_pg = lw_entry(owner_pseed, "person:u-alice", 0, None, 100.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(owner_pseed))),
+      ("id", lw_s(owner_dev)),
+      ("label", lw_s("Alice Mac")),
+      ("sign_key", lw_s(ed25519_key_id(pk.a1_sign))),
+    ])),
+  ]))
+  let g_mv = lw_entry(pk.a1_sign, LW_WS, 0, None, 100.0, "genesis", form::Json::Obj([
+    ("owner", lw_s("u-alice")),
+    ("origins", form::Json::Arr([lw_s("https://stillfail.test")])),
+    ("rp_id", lw_s("stillfail.test")),
+    ("cloud_keys", pt_cloud_keys(pk)),
+    ("members", form::Json::Arr([
+      form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))]),
+      form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("member"))]),
+    ])),
+    ("devices", form::Json::Arr([
+      form::Json::Obj([("id", lw_s(owner_dev)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(pk.a1_sign)))]),
+    ])),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("A"))])])),
+    ("gateways", form::Json::Arr([])),
+  ]))
+  let mv_e = lw_entry(pk.a1_sign, LW_WS, 1, Some(lw_hash(g_mv)), 101.0, "moved", form::Json::Obj([("root", lw_s(lw_hash(owner_pg)))]))
+
+  let st_mh = MhStation::new(rt)
+  st_mh.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  let db = mv_db(rt, tag)
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, db, st_mh.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-bob")
+  core.set_viewer("bob@example.com", sub="u-bob", role="member")
+  core.membership.set_role(LW_WS, "member")
+  let _ = core.set_device_identity(bob_dev, Some(ed25519_key_id(bob_sign)))
+  core.set_lock_signer(Some(b6b1_signer(bob_sign)))
+  core.set_pair_random(pt_random(7506))
+
+  let ws_doc = "{\"id\":\"" + LW_WS + "\",\"name\":\"Team\",\"role\":\"member\",\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"A\",\"online\":true}],\"members\":[]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_doc), base_codec::json_int64(1000L)])
+  let me_doc = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"Team\",\"role\":\"member\",\"stations\":1}]}"
+  let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me_doc), base_codec::json_int64(1000L)])
+  let _ = core.apply_lock_chain_for_workspace(LW_WS, [g_mv, mv_e], lw_hash(g_mv))
+  let _ = core.lock_refused_told(LW_WS, mv_st(), b6b1_first_device([base_codec::json_str(owner_dev)], false))
+
+  let ph = PlHost::new(bob_pseed)
+  core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+  (rt, core, ph, owner_dev)
+}
+
+test "b6b1b1 r5 P1-1: personal_sign_genesis_k threads still() into transport may_send (token-wait cancel -> 0 POSTs/pins) and 429 retry timer" {
+  // Part A: Cancel while waiting on auth token before wire send -> `may()` is false, 0 wire POSTs, 0 pins, and unsent new `cloud_genesis` + fresh key are cleaned up!
+  let (rt, core, ph, _owner_dev) = r5_moved_bob_world("r5-p1-1-token-cancel")
+  let base_ph = ph.host()
+  let forgotten : Array[String] = []
+  core.set_personal_host(PersonalHost::{
+    ..base_ph,
+    forget_fresh: fn(id : String, k_f : (Bool) -> Unit) -> Unit {
+      forgotten.push(id)
+      (base_ph.forget_fresh)(id, k_f)
+    },
+  })
+  core.personal_loaded_k(core.personal_fence(), fn() -> Unit { () })
+  let _ = rt.run_ready()
+
+  let deferred_token : Array[(() -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit)] = []
+  let wire_posts = [0]
+  core.set_cloud_lock_exec(fn(_sub : String, method : String, _path : String, _body : Option[base_codec::Json], may : () -> Bool, k_c : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if method == "POST" {
+      deferred_token.push((may, k_c))
+    } else {
+      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+    }
+  })
+  core.set_pair_host(PairHost::new(
+    fn(ws : String, k_cred : (Result[String, PairCredError]) -> Unit) -> Unit { k_cred(Ok("cred-" + ws)) },
+    fn(_id : String, _wss : Array[String], k_d : (Result[PairDuplex, String]) -> Unit) -> Unit { k_d(Err("unreachable")) },
+  ))
+
+  let out1 = hf_call_done(rt, core, 1, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  rt.advance(100)
+  let _ = rt.run_ready()
+  ho_must(lw_ok(Some(out1)) && deferred_token.length() == 1, "R5 P1-1a: genesis POST parked waiting for auth token")
+
+  pt_call(core, 2, "lock.pairCancel", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  ho_must(pt_ok(pt_answer(core, 2)), "R5 P1-1a: pairCancel answered")
+  let (may_fn, k_tok) = deferred_token[0]
+  ho_must(!may_fn(), "R5 P1-1a: may_send returned false after lock.pairCancel")
+  k_tok(Err(protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" }))
+  let _ = rt.run_ready()
+  rt.advance(100)
+  let _ = rt.run_ready()
+  ho_must(wire_posts[0] == 0 && core.personal_pinned().length() == 0, "R5 P1-1a: 0 wire POSTs and 0 pins")
+  ho_must(core.lock_writes.personal.cloud_genesis.is_none() && forgotten.length() == 1 && ph.id.is_none(), "R5 P1-1a: unsent new genesis and fresh key cleaned up")
+
+  // Part B: First POST goes on the wire and receives 429 `rate_limited`; cancelling during the 10s backoff prevents resend (wire_posts stays 1)!
+  let (rt2, core2, ph2, _owner_dev2) = r5_moved_bob_world("r5-p1-1-429-cancel")
+  core2.set_personal_host(ph2.host())
+  core2.personal_loaded_k(core2.personal_fence(), fn() -> Unit { () })
+  let _ = rt2.run_ready()
+  let exec_calls_429 = [0]
+  let posts_429 = [0]
+  core2.set_cloud_lock_exec(fn(_sub : String, method : String, _path : String, _body : Option[base_codec::Json], may : () -> Bool, k_c : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if method == "POST" {
+      exec_calls_429[0] += 1
+      if !may() {
+        k_c(Err(protocol::CoreError::{ code: "cloud_request_dropped", message: "dropped" }))
+        return
+      }
+      posts_429[0] += 1
+      k_c(Ok(CloudReply::{ status: 429, body: base_codec::json_obj([("error", base_codec::json_str("rate_limited")), ("message", base_codec::json_str("slow down"))]) }))
+    } else {
+      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+    }
+  })
+  core2.set_pair_host(PairHost::new(
+    fn(ws : String, k_cred : (Result[String, PairCredError]) -> Unit) -> Unit { k_cred(Ok("cred-" + ws)) },
+    fn(_id : String, _wss : Array[String], k_d : (Result[PairDuplex, String]) -> Unit) -> Unit { k_d(Err("unreachable")) },
+  ))
+  let _ = hf_call_done(rt2, core2, 10, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt2.run_ready()
+  rt2.advance(100)
+  let _ = rt2.run_ready()
+  ho_must(exec_calls_429[0] == 1 && posts_429[0] == 1, "R5 P1-1b: initial genesis POST sent and got 429")
+  pt_call(core2, 11, "lock.pairCancel", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt2.run_ready()
+  ho_must(pt_ok(pt_answer(core2, 11)), "R5 P1-1b: pairCancel answered")
+  rt2.advance(12000)
+  let _ = rt2.run_ready()
+  ho_must(exec_calls_429[0] == 1 && posts_429[0] == 1 && core2.personal_pinned().length() == 0, "R5 P1-1b: 429 backoff timer did NOT invoke cloud_lock_req_k or resend after cancel, got exec=" + exec_calls_429[0].to_string() + " posts=" + posts_429[0].to_string())
+}
+
+test "b6b1b1 r5 P1-2: cancelling while reusing an existing unconfirmed cloud_genesis preserves cloud_genesis and fresh key for subsequent recovery" {
+  let (rt, core, ph, owner_dev) = r5_moved_bob_world("r5-p1-2-reused-preserve")
+  let base_ph = ph.host()
+  let forgotten : Array[String] = []
+  let genesis_puts = [0]
+  let genesis_key = "personal-lock-genesis-" + base_codec::hex_encode("u-bob".to_bytes())
+  core.set_personal_host(PersonalHost::{
+    ..base_ph,
+    write: fn(k_name : String, v : Option[base_codec::Json], k_p : (Result[Unit, String]) -> Unit) -> Unit {
+      if k_name == genesis_key && v.is_some() {
+        genesis_puts[0] += 1
+      }
+      (base_ph.write)(k_name, v, k_p)
+    },
+    forget_fresh: fn(id : String, k_f : (Bool) -> Unit) -> Unit {
+      forgotten.push(id)
+      (base_ph.forget_fresh)(id, k_f)
+    },
+  })
+  core.personal_loaded_k(core.personal_fence(), fn() -> Unit { () })
+  let _ = rt.run_ready()
+
+  // Mode 0: network error after wire send (unknown fate); Mode 1: park in token wait so we cancel reused attempt; Mode 2: succeed 200 OK!
+  let mode = [0]
+  let parked_reused : Array[(() -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit)] = []
+  let posted_bodies : Array[String] = []
+  core.set_cloud_lock_exec(fn(_sub : String, method : String, _path : String, body : Option[base_codec::Json], may : () -> Bool, k_c : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if method == "POST" {
+      if mode[0] == 1 {
+        parked_reused.push((may, k_c))
+        return
+      }
+      if !may() {
+        k_c(Err(protocol::CoreError::{ code: "cloud_request_dropped", message: "dropped" }))
+        return
+      }
+      posted_bodies.push(match body { Some(j) => base_codec::json_stringify(j); None => "" })
+      if mode[0] == 0 {
+        k_c(Err(protocol::CoreError::{ code: "network", message: "connection reset after send" }))
+      } else {
+        k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+      }
+    } else {
+      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+    }
+  })
+  let dialled : Array[String] = []
+  core.set_pair_host(PairHost::new(
+    fn(ws : String, k_cred : (Result[String, PairCredError]) -> Unit) -> Unit { k_cred(Ok("cred-" + ws)) },
+    fn(id : String, _wss : Array[String], k_d : (Result[PairDuplex, String]) -> Unit) -> Unit {
+      dialled.push(id)
+      k_d(Err("unreachable"))
+    },
+  ))
+
+  // Attempt #1: sends genesis #1, network drops -> `cloud_genesis` and `first_key` preserved!
+  let _ = hf_call_done(rt, core, 1, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  rt.advance(100)
+  let _ = rt.run_ready()
+  let first_key = ph.id.unwrap_or("")
+  ho_must(first_key.length() > 0 && posted_bodies.length() == 1 && genesis_puts[0] == 1, "R5 P1-2: Attempt #1 persisted and sent genesis once")
+  ho_must(core.lock_writes.personal.cloud_genesis.is_some() && forgotten.length() == 0, "R5 P1-2: unknown-fate genesis and fresh key kept after Attempt #1")
+
+  // Attempt #2 (`reused == true`): parks in token wait, then `lock.pairCancel` cancels it!
+  // Must NOT rewrite `genesisAs` (`genesis_puts` stays 1), must NOT clear `cloud_genesis`, and must NOT call `forget_fresh`!
+  mode[0] = 1
+  let _ = hf_call_done(rt, core, 2, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  rt.advance(100)
+  let _ = rt.run_ready()
+  ho_must(parked_reused.length() == 1 && genesis_puts[0] == 1, "R5 P1-2: Attempt #2 reused genesis without rewriting disk")
+  pt_call(core, 3, "lock.pairCancel", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  ho_must(pt_ok(pt_answer(core, 3)), "R5 P1-2: pairCancel answered")
+  let (may2, k2) = parked_reused[0]
+  ho_must(!may2(), "R5 P1-2: cancelled Attempt #2 may_send is false")
+  k2(Err(protocol::CoreError::{ code: "cloud_request_dropped", message: "dropped" }))
+  let _ = rt.run_ready()
+  rt.advance(100)
+  let _ = rt.run_ready()
+  ho_must(core.lock_writes.personal.cloud_genesis.is_some(), "R5 P1-2: reused cloud_genesis preserved across cancel")
+  ho_must(forgotten.length() == 0 && ph.id == Some(first_key), "R5 P1-2: fresh key preserved across reused cancel")
+
+  // Attempt #3: succeeds 200 OK -> recovers with the EXACT SAME genesis payload and `first_key`, pins it, and dials `owner_dev`!
+  mode[0] = 2
+  let _ = hf_call_done(rt, core, 4, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  rt.advance(200)
+  let _ = rt.run_ready()
+  ho_must(posted_bodies.length() == 2 && posted_bodies[1] == posted_bodies[0], "R5 P1-2: Attempt #3 recovered with byte-for-byte identical genesis")
+  ho_must(core.personal_pinned().length() == 1 && core.personal_key() == Some(first_key) && dialled.contains(owner_dev), "R5 P1-2: Attempt #3 pinned recovered genesis and dialled approver")
+}
+
+test "b6b1b1 r5 P2-1: personal_begin_with_extra_k checks still() after personal_make_k before unseal (0 unseal prompts on cancel)" {
+  let (rt, core, ph, _owner_dev) = r5_moved_bob_world("r5-p2-1-make-unseal-cancel")
+  // Pre-populate `ph.id` so `make_quiet` returns `Ok((id, None))`, causing `pair_prepare_admission_k` to fall through to `personal_begin_with_k`!
+  let pre_id = ed25519_key_id(ph.seed)
+  ph.id = Some(pre_id)
+  let base_ph = ph.host()
+  let parked_make : Array[(Result[(String, Option[Int]), String]) -> Unit] = []
+  let unseal_calls = [0]
+  core.set_personal_host(PersonalHost::{
+    ..base_ph,
+    make: fn(_reason : Option[String], k_m : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
+      parked_make.push(k_m)
+    },
+    unseal: fn(reason : String, k_u : (Result[Int, String]) -> Unit) -> Unit {
+      unseal_calls[0] += 1
+      (base_ph.unseal)(reason, k_u)
+    },
+  })
+  core.personal_loaded_k(core.personal_fence(), fn() -> Unit { () })
+  let _ = rt.run_ready()
+  core.set_cloud_lock_exec(fn(_sub : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, k_c : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+  })
+  core.set_pair_host(PairHost::new(
+    fn(ws : String, k_cred : (Result[String, PairCredError]) -> Unit) -> Unit { k_cred(Ok("cred-" + ws)) },
+    fn(_id : String, _wss : Array[String], k_d : (Result[PairDuplex, String]) -> Unit) -> Unit { k_d(Err("unreachable")) },
+  ))
+
+  let _ = hf_call_done(rt, core, 1, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  rt.advance(100)
+  let _ = rt.run_ready()
+  ho_must(parked_make.length() == 1 && unseal_calls[0] == 0, "R5 P2-1: parked in personal_make_k before unseal")
+
+  pt_call(core, 2, "lock.pairCancel", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  ho_must(pt_ok(pt_answer(core, 2)), "R5 P2-1: pairCancel answered")
+  let resume_make = parked_make[0]
+  resume_make(Ok((pre_id, None)))
+  let _ = rt.run_ready()
+  rt.advance(100)
+  let _ = rt.run_ready()
+  ho_must(unseal_calls[0] == 0 && ph.asked.length() == 0 && core.personal_pinned().length() == 0, "R5 P2-1: 0 unseal prompts after cancel, got " + unseal_calls[0].to_string())
+}
+
+test "b6b1b1 r5 P2-2: lock_pending_read_pair_checked and public lock.pairCode reject act addMember paired with non-member entry.kind (0 Cloud POSTs)" {
+  let k = pt_keys()
+  let g = pt_genesis(k, PT_WS, [])
+  let w = pt_world("r5-p2-2-addmember-kind", "u-dave", "dave@example.com", "member", [g], k)
+  let non_member_entry = lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(g)), 4.0, "station", form::Json::Obj([
+    ("key", lw_s(LW_ST2)),
+    ("name", lw_s("Two")),
+  ]))
+  let valid_invite = lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(g)), 5.0, "member", form::Json::Obj([
+    ("sub", lw_s("pending:dave@example.com")),
+    ("email", lw_s("dave@example.com")),
+    ("role", lw_s("admin")),
+  ]))
+  let mismatched_lp = base_codec::json_stringify(base_codec::json_obj([
+    ("items", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("bad-act-kind")),
+        ("act", base_codec::json_str("addMember")),
+        ("state", base_codec::json_str("waiting")),
+        ("entry", form_to_codec(non_member_entry)),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("inv-dave-admin")),
+        ("act", base_codec::json_str("addMember")),
+        ("state", base_codec::json_str("waiting")),
+        ("entry", form_to_codec(valid_invite)),
+      ]),
+    ])),
+  ]))
+  let _ = store::put_workspace_pref(w.trusted.db, PT_WS, "lockPending", mismatched_lp)
+  match w.trusted.find_waiting_added_pending(PT_WS, "pending:dave@example.com") {
+    Ok(_) => panic("R5 P2-2: expected Err on act=addMember with entry.kind=station")
+    Err(_) => ()
+  }
+
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  ho_must(pt_ok(pt_answer(w.fresh, 1)), "R5 P2-2: lock.pair started")
+  let code = pt_code(w.trusted)
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+  pt_settle(w.rt)
+  pt_new_reads(w)
+  ho_must(pt_err(pt_answer(w.fresh, 2)) == "pair_ended" && w.t_cloud.asked.length() == 0, "R5 P2-2: public lock.pairCode rejected mismatched addMember item with 0 Cloud POSTs")
+  ho_must(w.trusted.lock_kept_entries().length() == 1, "R5 P2-2: u-dave was NOT admitted")
+}

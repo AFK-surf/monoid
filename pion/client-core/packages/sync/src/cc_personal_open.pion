@@ -170,6 +170,14 @@ fn ClientCore::personal_begin_with_extra_k(
       k(Err(self.personal_fence_err(fence)))
       return
     }
+    if !still() {
+      match made {
+        Ok((_, Some(h))) => (host.release)(h)
+        _ => ()
+      }
+      k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+      return
+    }
     match made {
       Err(e) => k(Err(self.personal_key_refused(e)))
       Ok((key, Some(h))) => if extra.length() == 0 {

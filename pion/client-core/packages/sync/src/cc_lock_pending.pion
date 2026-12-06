@@ -64,11 +64,17 @@ fn lp_parse_item(raw : base_codec::Json) -> Option[LockPendingItem] {
   if id.length() == 0 || (state != "waiting" && state != "failed") {
     return None
   }
+  let mut entry_kind = ""
   let entry = match base_codec::json_get(raw, "entry") {
     Some(base_codec::Json::Obj(fs)) => {
       let fe = codec_to_form(base_codec::Json::Obj(fs))
       match form_str(fe, "kind") {
-        Some(k) => if k.length() == 0 { return None }
+        Some(k) =>
+        if k.length() == 0 {
+          return None
+        } else {
+          entry_kind = k
+        }
         None => return None
       }
       fe
@@ -77,7 +83,11 @@ fn lp_parse_item(raw : base_codec::Json) -> Option[LockPendingItem] {
   }
   let act = match base_codec::json_get(raw, "act") {
     Some(base_codec::Json::Str(a)) => if a.length() > 0 { Some(a) } else { None }
-    _ => None
+    None | Some(base_codec::Json::Null) => None
+    _ => return None
+  }
+  if act == Some("addMember") && entry_kind != "member" {
+    return None
   }
   let sent = match base_codec::json_get(raw, "sent") {
     Some(base_codec::Json::Bool(b)) => b
@@ -363,6 +373,9 @@ fn ClientCore::find_waiting_added_pending(
   }
   for i in 0..<items.length() {
     let x = items[i]
+    if x.act == Some("addMember") && form_str(x.entry, "kind") != Some("member") {
+      return Err("corrupt lockPending: addMember entry kind mismatch")
+    }
     if x.state == "waiting" && form_str(x.entry, "kind") == Some("member") {
       let body = match form::json_field(Some(x.entry), "body") {
         Some(form::Json::Obj(fs)) => Some(form::Json::Obj(fs))

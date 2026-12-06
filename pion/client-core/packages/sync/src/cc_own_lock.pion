@@ -716,7 +716,7 @@ fn ClientCore::personal_begin_quietly_k(
   // one given out, unsealed or forgotten meanwhile is none there, never brought back)
   // (`local`: the seed this begin made and holds alone, which approves first (`seed ?? #freshSeed`); the kept one only
   // for a retry, which holds none)
-  let landed = fn(key : String, local : Option[Int], r : Result[Unit, protocol::CoreError]) -> Unit {
+  let landed = fn(key : String, local : Option[Int], reused : Bool, r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
       Ok(_) => {
         let kept = (host.keep_fresh)(key)
@@ -753,12 +753,13 @@ fn ClientCore::personal_begin_quietly_k(
             k(Err(e))
           }
         }
-        // (a genesis signed by it kept, which may land yet: the key and its seed stay; else the key forgotten)
+        // (a genesis signed by it kept, or an existing unconfirmed genesis reused here, which may land yet: the key and
+        // its seed stay; else the key forgotten)
         let pending = match st.cloud_genesis {
           Some((_, g)) => personal_entry_sig_key(g) == Some(key)
           None => false
         }
-        if pending {
+        if pending || (reused && e.code != "lock_exists" && st.cloud_genesis.is_some()) {
           end()
           return
         }
@@ -772,7 +773,7 @@ fn ClientCore::personal_begin_quietly_k(
         Some(b) => codec_to_form(b)
         None => form::Json::Null
       }
-      self.personal_begin_here_k(fence, -1, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(m, None, r) }, decided_on=Some(decided), still=still)
+      self.personal_begin_here_k(fence, -1, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(m, None, true, r) }, decided_on=Some(decided), still=still)
       return
     }
     _ => ()
@@ -812,7 +813,7 @@ fn ClientCore::personal_begin_quietly_k(
         None => ()
       }
       let body = form::Json::Obj([("sub", form::Json::Str(fence.sub)), ("device", form::Json::Obj(device))])
-      self.personal_begin_here_k(fence, handle, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(key, Some(handle), r) }, decided_on=Some(decided), still=still)
+      self.personal_begin_here_k(fence, handle, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(key, Some(handle), false, r) }, decided_on=Some(decided), still=still)
     }
     match self.personal_sign_key() {
       Some(_) => with_signer()
