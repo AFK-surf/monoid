@@ -755,10 +755,10 @@ jobs:
           T0="$(date +%s)"
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
           if [ -x /usr/bin/time ]; then
-            /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
+            STILLFAIL_NO_PDF_WASM=1 /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
             grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/web-time.log"
           else
-            sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
+            STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
           fi
           T1="$(date +%s)"
           node pion/app/scripts/test-stillfail-web.mjs "$RUNNER_TEMP/web"
