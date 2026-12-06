@@ -1006,6 +1006,7 @@ pub fn project_safe_mode(
   station_left : Bool = false,
   station_needs_app : Bool = false,
   now_secs : Double = 0.0,
+  station_too_old : (String) -> Bool = fn(_ : String) -> Bool { false },
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1166,10 +1167,12 @@ pub fn project_safe_mode(
         // (where the workspace binds no person's own lock, a device not let in here waits as any does: `lock.ts`
         // `replaced` is a bound lock's (`own`) or a device trusted here)
         if inp.personal_standing == "replaced" && !inp.personal_unbound {
+          waiting = inp.device_id.length() > 0
           replaced_title_text = Some(i18n::tr(lang, "android-misc.personal.replaced"))
           replaced_note_text = Some(i18n::tr(lang, "android-misc.personal.replaced.note"))
           forget_text = Some(i18n::tr(lang, "android-misc.personal.forget"))
         } else if inp.personal_standing == "rebound" {
+          waiting = inp.device_id.length() > 0
           rebound_text = Some(if is_owner {
             i18n::tr_branded(lang, "core-misc.lock.reboundOwner", cloud_origin)
           } else {
@@ -1255,6 +1258,20 @@ pub fn project_safe_mode(
           ("online", base_codec::json_bool(is_online)),
           ("protected", base_codec::json_bool(true)),
         ]))
+      }
+      for sk in inp.station_names.keys() {
+        if st.stations.get(sk).is_none() {
+          let row : Array[(String, base_codec::Json)] = [
+            ("id", base_codec::json_str(sk)),
+            ("name", base_codec::json_str(inp.station_names.get(sk).unwrap_or(sk))),
+            ("online", base_codec::json_bool(inp.online_stations.get(sk).is_some())),
+            ("protected", base_codec::json_bool(false)),
+          ]
+          if station_too_old(sk) {
+            row.push(("tooOld", base_codec::json_bool(true)))
+          }
+          stations_json.push(base_codec::json_obj(row))
+        }
       }
 
       let pending_rows : Array[base_codec::Json] = []

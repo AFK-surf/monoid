@@ -1067,7 +1067,6 @@ test "runtime: a 401 refreshes the account's token once and the cloud reads with
   runtime_integration_must(pion_rt_test_accounts_writes() == writes_before + 1, "rotated tokens written to <dir>/accounts")
   runtime_integration_must(sess.bearer_gen == bearer_before + 1L, "the live cloud client given the new token")
   runtime_integration_must(emitted("acc-a2") == 0 && emitted("ref-a2") == 0, "no token in any frame")
-  read_me(h, sess)
   match h.take_fetch(IT_ORIGIN + "/v1/me") {
     Some(c) => {
       runtime_integration_must(call_header(c, "authorization") == "Bearer acc-a2", "read again with the rotated token")

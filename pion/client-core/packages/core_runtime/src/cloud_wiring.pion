@@ -92,6 +92,17 @@ fn wire_live_cloud_sync(
         runtime_refresh_account_token(sess, active_sub, fn(_ : Result[String, String]) -> Unit {})
       }
     }),
+    on_me_unauthorized=Some(fn(retry : () -> Unit) -> Unit {
+      let active_sub = sess.core.membership.effective_sub()
+      if active_sub.length() > 0 {
+        runtime_refresh_account_token(sess, active_sub, fn(r : Result[String, String]) -> Unit {
+          match r {
+            Ok(_) => retry()
+            Err(_) => ()
+          }
+        })
+      }
+    }),
     on_workspace_unauthorized=Some(fn(wid : String, b_id : Int64, b_gen : Int64, r_seq : Int64, _herr : sync::CloudHttpError) -> Unit {
       handle_workspace_confirm_401(sess, wid, b_id, b_gen, sess.session_gen, r_seq)
     }),

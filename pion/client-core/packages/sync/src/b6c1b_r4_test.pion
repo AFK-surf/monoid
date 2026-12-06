@@ -5,6 +5,158 @@ import "shell"
 import "sql"
 import "store"
 
+test "a destination session list removes the cached row of an offline origin" {
+  let rt = effect::Runtime::new()
+  let source = ChStation::new()
+  let dest = ChStation::new()
+  let core = ch_core(rt, source)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  core.attach_station_transport(b, dest.transport())
+  b6b_event(core, "chat-shared", "{\"id\":\"chat\",\"session\":\"chat\",\"thread\":7,\"title\":\"from A\",\"at\":100}")
+  let events = match core.extra_events.get(b) {
+    Some(e) => e
+    None => panic("destination events not attached")
+  }
+  match events.apply_sse_batch([
+    wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"chat\",\"session\":\"chat\",\"thread\":42,\"title\":\"on B\",\"at\":200}" },
+  ]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  let _ = rt.run_ready()
+  ch_must(b6b_moved_to(core, a, "chat").is_none(), "matching chat IDs alone do not imply a move")
+  core.sessions_read(b)
+  let _ = rt.run_ready()
+  dest.answer("GET", "/sessions", 200, "[{\"key\":\"chat\",\"from\":\"st1\"}]")
+  let _ = rt.run_ready()
+  match b6b_moved_to(core, a, "chat") {
+    Some(route) => ch_must(route.station == b && route.thread == Some(7) && route.there == Some(42), "both stations' thread numbers are kept")
+    None => panic("the destination summary must establish the incoming move")
+  }
+  ch_must(store::get_chat_by_session(core.db, a, "chat") is sql::SqlResult::Ok(None), "the original cached row is removed")
+  ch_must(store::get_chat_by_session(core.db, b, "chat") is sql::SqlResult::Ok(Some(_)), "the destination row is kept")
+  core.stop()
+}
+
+fn r3_incoming_archived_chat(fail_read : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let core = ch_core(rt, ChStation::new(), backing=Some(sim))
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let dest = ChStation::new()
+  core.attach_station_transport(b, dest.transport())
+  let nil = base_codec::json_null()
+  let zero = base_codec::json_int(0)
+  let archived = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(a), base_codec::json_str("chat"), base_codec::json_int(1), zero,
+    base_codec::json_int(7), base_codec::json_str("chat"), nil, zero, nil, zero, zero, zero, nil, zero, nil,
+    base_codec::json_str("{\"id\":\"chat\",\"session\":\"chat\",\"thread\":7}"), nil, zero,
+  ])
+  ch_must(archived is sql::SqlResult::Ok(_), "the source has an archived row")
+  let events = b6b_required(core.station_events(b))
+  ch_must(events.apply_sse_batch([
+    wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"chat\",\"session\":\"chat\",\"thread\":42,\"title\":\"Destination\"}" },
+  ]) is sql::SqlResult::Ok(_), "the destination has an active row")
+  if fail_read {
+    sim.fail_sql_contains = "SELECT thread FROM chat WHERE station = ? AND session = ?"
+  }
+  let saved : Array[Bool] = []
+  core.sessions_read(b, done=Some(fn(ok : Bool) -> Unit { saved.push(ok) }))
+  let _ = rt.run_ready()
+  dest.answer("GET", "/sessions", 200, "[{\"key\":\"chat\",\"from\":\"st1\"}]")
+  let _ = rt.run_ready()
+  ch_must(saved == [!fail_read], "the list read reports its transaction outcome")
+  if fail_read {
+    ch_must(b6b_moved_to(core, a, "chat").is_none(), "a failed source read must leave routing unchanged")
+    ch_must(store::get_chat_by_session_any(core.db, a, "chat") is sql::SqlResult::Ok(Some(_)), "the archived source row survives the failed read")
+  } else {
+    ch_must(store::get_chat_by_session_any(core.db, a, "chat") is sql::SqlResult::Ok(None), "the archived source row is removed")
+    match core.resolve_consistent_chat_target(a, Some(7), None) {
+      Ok((station, thread, session)) =>
+      ch_must(station == b && thread == Some(42) && session == Some("chat"), "opening the old thread resolves to the destination")
+      Err(e) => panic(e)
+    }
+  }
+  core.stop()
+}
+
+test "R3 parity: opening an archived source thread follows its incoming chat move" {
+  r3_incoming_archived_chat(false)
+}
+
+test "R3 parity: a failure to read the source thread aborts the incoming chat move" {
+  r3_incoming_archived_chat(true)
+}
+
+fn r2_destination_batch(fail_write : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let core = ch_core(rt, ChStation::new(), backing=Some(sim))
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let dest = ChStation::new()
+  core.attach_station_transport(b, dest.transport())
+  let events = b6b_required(core.station_events(b))
+  for n in 1..<3 {
+    let key = "moved-" + n.to_string()
+    let row = "{\"id\":\"" + key + "\",\"session\":\"" + key + "\",\"thread\":"
+    b6b_event(core, "chat-shared", row + n.to_string() + ",\"title\":\"source\"}")
+    let _ = store::put_draft(core.db, a, key, "{\"text\":\"draft\"}")
+    let placed = row + (n + 10).to_string() + ",\"title\":\"destination\"}"
+    match events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: placed }]) {
+      sql::SqlResult::Err(e) => panic(e.to_string())
+      _ => ()
+    }
+  }
+  let _ = rt.run_ready()
+  let _ = core.outbox.take(most=Some(1000))
+  if fail_write {
+    sim.fail_sql_contains = "INSERT INTO session"
+  }
+  let done : Array[Bool] = []
+  core.sessions_read(b, done=Some(fn(ok : Bool) -> Unit { done.push(ok) }))
+  let _ = rt.run_ready()
+  dest.answer("GET", "/sessions", 200, "[{\"key\":\"moved-1\",\"from\":\"st1\"},{\"key\":\"moved-2\",\"from\":\"st1\"}]")
+  let _ = rt.run_ready()
+  for key in ["moved-1", "moved-2"] {
+    if fail_write {
+      ch_must(b6b_moved_to(core, a, key).is_none(), "a failed summary write must leave routing unchanged")
+      ch_must(store::get_chat_by_session(core.db, a, key) is sql::SqlResult::Ok(Some(_)), "a failed summary write must keep the source row")
+      ch_must(store::get_draft(core.db, a, key) is sql::SqlResult::Ok(Some(_)), "a failed summary write must keep the source draft")
+    } else {
+      ch_must(b6b_moved_to(core, a, key).is_some(), "both routes are committed")
+      ch_must(store::get_chat_by_session(core.db, a, key) is sql::SqlResult::Ok(None), "both source rows are removed")
+      ch_must(store::get_draft(core.db, b, key) is sql::SqlResult::Ok(Some(_)), "both drafts follow the move")
+    }
+  }
+  ch_must(done == [!fail_write], "the list read reports its transaction outcome")
+  let mut source_changes = 0
+  let mut destination_changes = 0
+  let mut draft_changes = 0
+  for event in core.outbox.take(most=Some(1000)) {
+    match event {
+      CoreEvent::ChatsChanged(st, _) if st == a => source_changes += 1
+      CoreEvent::ChatsChanged(st, _) if st == b => destination_changes += 1
+      CoreEvent::OverlayApplied(st, _, "draft") if st == a => draft_changes += 1
+      _ => ()
+    }
+  }
+  let expected = if fail_write { 0 } else { 1 }
+  ch_must(source_changes == expected && destination_changes == expected, "the batch refreshes each station once after commit")
+  ch_must(draft_changes == expected, "the batch refreshes drafts once per source station")
+  core.stop()
+}
+
+test "R2 parity: failed destination summaries leave moves and drafts untouched" {
+  r2_destination_batch(true)
+}
+
+test "R2 parity: incoming summaries refresh each affected station once" {
+  r2_destination_batch(false)
+}
+
 test "r3recheck first unknown destination thread must not use source number" {
   let rt = effect::Runtime::new()
   let source = ChStation::new()
