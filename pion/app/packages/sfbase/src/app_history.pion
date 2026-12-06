@@ -49,9 +49,22 @@ struct Spot {
 // moved to 00_init_order.pion: history_forward_said
 
 ///|
+/// What history_said and history_forward_said are made of (an entry told as another, the same entry as itself): each
+/// shell's own (window_shell.pion).
+fn spot_said_new() -> signals::Signal[Option[Spot]] {
+  signals::signal_by(Option::None, same=fn(a, b) {
+    match (a, b) {
+      (Some(x), Some(y)) => physical_equal(x, y)
+      (None, None) => true
+      _ => false
+    }
+  })
+}
+
+///|
 fn history_changed() -> Unit {
-  history_said.set(mbt_compat::arr_last(history_back))
-  history_forward_said.set(mbt_compat::arr_last(history_forward))
+  history_said.v.set(mbt_compat::arr_last(history_back))
+  history_forward_said.v.set(mbt_compat::arr_last(history_forward))
 }
 
 ///|
@@ -218,7 +231,7 @@ pub fn history_note(ws : String, passing : Bool) -> Unit {
 /// it gives is done (history_go; later, as a gesture goes through, the same entry, whatever was pushed meanwhile: those
 /// after it, and the one now, forward's, as traverseTo leaves them); the entry forgotten by then, nothing.
 pub fn history_back_step(src : Source) -> Option[() -> Unit] {
-  guard history_said.get() is Some(spot) else { return Option::None }
+  guard history_said.v.get() is Some(spot) else { return Option::None }
   Some(fn() {
     let mut at = history_back.length() - 1
     while at >= 0 && !physical_equal(history_back[at], spot) {
@@ -252,7 +265,7 @@ pub fn history_tops() -> (Array[Page], Option[Page]) {
 /// is done (history_go; later, as a gesture goes through, the same entry, whatever changed meanwhile; the entry
 /// forgotten by then, nothing).
 pub fn history_forward_step(src : Source) -> Option[() -> Unit] {
-  guard history_forward_said.get() is Some(spot) else { return Option::None }
+  guard history_forward_said.v.get() is Some(spot) else { return Option::None }
   Some(fn() {
     let mut at = history_forward.length() - 1
     while at >= 0 && !physical_equal(history_forward[at], spot) {
@@ -291,8 +304,7 @@ fn history_go(src : Source, spot : Spot) -> Unit {
     Option::None => ""
   }
   if spot.ws != ws {
-    app.picked.set(spot.ws)
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(spot.ws))])), answer_unread)
+    window_workspace_to(spot.ws, fn(ws) { workspace_pref_set(src, ws) })
   }
   history_now.v = Some(spot)
   app.menu = false

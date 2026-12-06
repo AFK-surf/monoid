@@ -29,7 +29,7 @@ pub fn open_station_peek(address : String, from~ : sf::Anchor, offline_note? : (
   sf::panel_nodes("", fn(v, close) {
     // (with the frame's core as it is said: made with it as one comes (put up before it was said: coming in then, as
     // anything coming down a column does), made again with another workspace's as that one is said; none, nothing)
-    v.pick(fn() { mbt_compat::opt_map(panels_core.get(), fn(p) { p.0 }) }, fn(b, workspace) {
+    v.pick(fn() { mbt_compat::opt_map(panels_core.v.get(), fn(p) { p.0 }) }, fn(b, workspace) {
       match (workspace, panels_core_as_is()) {
         (Some(_), Some(core)) => station_peek_node(b, core, address, close, offline_note)
         _ => ()

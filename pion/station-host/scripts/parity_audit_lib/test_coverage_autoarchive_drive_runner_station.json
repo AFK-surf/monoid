@@ -260,13 +260,18 @@
   },
   {
     "ts_file": "station/test/drive-watch.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-drive-watch.test.ts",
+        "test": "blackbox HTTP: GET /drive/watch refuses unpinned roots, streams live SSE bursts, and answers legacy ?id= polls"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "DriveWatches 250ms burst coalescing, kept change between polls, and gone/error notification on real OS watcher"
+      "Deterministic TestClock 250ms burst coalescing count/timing check and folder-deleted/error gone notification on DriveWatches"
     ],
-    "notes": "host_connects/src/drive_watches.pion implements DriveWatches reactor; deterministic burst/coalescing unit tests remain partial."
+    "notes": "Live GET /drive/watch unpinned-root 404 refusal, SSE event: changed delivery, and legacy ?id= poll kept-change delivery verified in blackbox-http-drive-watch.test.ts; deterministic TestClock burst coalescing count/timing and gone/error notification remain partial."
   },
   {
     "ts_file": "station/test/handover-bounded.test.ts",

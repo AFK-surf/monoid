@@ -240,7 +240,7 @@ test("blackbox HTTP: cold-routes async archive restore never blocks sessions act
     assert.equal(sent.status, 200, sent.text);
     assert.equal(readFileSync(join(workspace, "uploads/held.txt"), "utf8"), "restored after unlock");
     await given("archived-attachment message wakes agent and starts a turn", () => {
-      const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const row = db.prepare("SELECT COUNT(*) AS n FROM turns WHERE session_key = ?").get(key) as any;
         return (row?.n ?? 0) > 0;

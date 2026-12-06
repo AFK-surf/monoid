@@ -106,6 +106,7 @@ fn mb_leg_install_agent(db : sql_db::Db) -> Unit {
 fn mb_leg_install_login_cards(db : sql_db::Db) -> Unit {
   debug_assert(
     db.exec(
+      "DROP TRIGGER IF EXISTS login_card_keys_insert; DROP TRIGGER IF EXISTS login_card_keys_update_same; DROP TRIGGER IF EXISTS login_card_keys_update_moved; DROP TRIGGER IF EXISTS login_card_keys_delete; DROP TABLE IF EXISTS login_card_keys; DROP TABLE IF EXISTS login_card_meta;" +
       "CREATE TABLE login_card_keys(login TEXT NOT NULL,thread INTEGER NOT NULL,n INTEGER NOT NULL,entry_rowid INTEGER NOT NULL,ts TEXT,PRIMARY KEY(login,thread,n)) WITHOUT ROWID;" +
       "CREATE INDEX login_card_keys_by_entry ON login_card_keys(thread,n,login);" +
       "CREATE INDEX login_card_keys_by_rowid ON login_card_keys(entry_rowid,login);" +

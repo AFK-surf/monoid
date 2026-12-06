@@ -1,0 +1,379 @@
+import "collections"
+import "mbt_compat"
+import "settings"
+import "signals"
+import "ui"
+
+// A window's shell (WindowShell): what a window that is the app whole keeps of its own, apart from every other such
+// window of the run: the stack and the workspace in view (app's), the frame's shell, a workspace switch waiting, the
+// history, what the frame opens ahead (here), the wide frame, the archive's list and the right click's menu (sfdesk's).
+// The first window is shell 0; a window of its own (a page alone: window.pion) is the shell of the window it was opened
+// from, acting on that one's stack as it always did; a window opened as the app whole for a workspace (a workspace's own
+// window, window_shell_begin) is a shell of its own, its id the window's.
+//
+// What a shell keeps is said once by each package (shell_kept), as ui::window_kept says what a window keeps; the shell
+// in place follows the window in place (ui's window_kept, below) and, for a binding of a shell's tree that runs while
+// another window is in place (a core's answer comes with the first window in place, a press in one window tells what
+// another's tree reads), the shell its computation was made in (signals' reactive context): what it reads of the app
+// (app.nav, app.picked, sfdesk's wide) is its own shell's, never the one in place's. With one shell (every run but one
+// that opened a workspace's own window) nothing is ever swapped: the reactive context's enter is a comparison.
+//
+// The workspace a shell shows (workspace_in_view: app.picked, else the prefs' `workspace`) is pinned in a workspace's
+// own window (pin_window_workspace): it never follows the prefs another window writes, and only an unpinned shell (the
+// first window's) writes them (window_workspace_to, note_workspace_pref): another window never moves where the app
+// opens next. Process-wide loops (the prefs' language and switches, the station updates' restart, what the core is told
+// the app shows) run in one shell only, the process host (process_host_is), the first window's, handed to another shell
+// as the host's window closes.
+
+///|
+/// What a shell keeps apart: `take` takes what the shell in place holds out of its globals and gives back its putting
+/// back; `fresh` puts in them what a shell made anew starts with.
+struct ShellKept {
+  take : () -> (() -> Unit)
+  fresh : () -> Unit
+}
+
+///|
+/// What a package keeps of each shell apart (shell_kept_ref for a ref): said once, as the package starts, before any
+/// shell but the first is made; a shell made already starts with `fresh`.
+pub fn shell_kept(take : () -> (() -> Unit), fresh : () -> Unit) -> Unit {
+  shells_kept.push(ShellKept::{ take: take, fresh: fresh })
+  { let it = collections::ordered_map_iter_lazy(shell_slots); while true { match (it.next)() { Some((_, slot)) => slot.push(fresh), None => break } } }
+}
+
+///|
+/// What `r` holds kept apart for each shell, a shell made anew starting with `fresh()`.
+pub fn shell_kept_ref[T](r : signals::Ref[T], fresh : () -> T) -> Unit {
+  shell_kept(fn() {
+    let v = r.v
+    fn() { r.v = v }
+  }, fn() { r.v = fresh() })
+}
+
+///|
+/// The shell whose state the globals hold now (0, the first window's, but in a workspace's own window or a binding of
+/// its tree).
+pub fn current_shell() -> Int {
+  shell_in.v
+}
+
+///|
+/// The shell window `wid` is of: its own for a workspace's own window, the one it was opened from for a page alone, 0
+/// for the first window.
+pub fn window_shell_of(wid : Int) -> Int {
+  if wid == 0 {
+    0
+  } else {
+    mbt_compat::ordered_map_get_mapkey(window_shells, wid).unwrap_or(0)
+  }
+}
+
+///|
+/// Whether shell `sid` is open (the first window's always).
+fn shell_live(sid : Int) -> Bool {
+  sid == 0 || shells_open.contains(sid)
+}
+
+///|
+/// The globals made to hold shell `sid`'s state: the one in place taken out (its slot, while it is open), `sid`'s put
+/// back, or, a shell not met before, a fresh one's.
+fn shell_use(sid : Int) -> Unit {
+  let from = shell_in.v
+  if from == sid {
+    return
+  }
+  let saved = collections::arr_map(shells_kept, fn(k) { (k.take)() })
+  if shell_live(from) {
+    shell_slots.set(from, saved)
+  }
+  shell_in.v = sid
+  match mbt_compat::ordered_map_get_mapkey(shell_slots, sid) {
+    Some(put) => {
+      shell_slots.remove(sid)
+      for p in put {
+        p()
+      }
+    }
+    Option::None => {
+      for k in shells_kept {
+        (k.fresh)()
+      }
+    }
+  }
+}
+
+///|
+/// The shell in place as the window in place comes (ui's window_kept: a window's frame, its input, a Tester's
+/// in_window): that window's shell.
+fn shell_follow_window() -> Unit {
+  shell_use(window_shell_of(ui::current_window_id()))
+}
+
+///|
+/// What a window left keeps of the shells (ui's window_kept's `take`): the shell in place as it was left, put back as
+/// it comes again. Not its own shell blindly: a window left while another shell is in place for an act of that one's
+/// (an answer that shell asked, a binding of its tree: in_shell, shell_enter) comes back inside that act, which goes on
+/// in that shell; one let go of meanwhile, the window's own.
+fn shell_take() -> () -> Unit {
+  let sid = shell_in.v
+  fn() {
+    if shell_live(sid) {
+      shell_use(sid)
+    } else {
+      shell_follow_window()
+    }
+  }
+}
+
+///|
+/// A reactive computation's enter (signals' register_reactive_context) for one made in shell `sid`: that shell put in
+/// place for its run where another is, the one before put back after.
+fn shell_enter(sid : Int) -> () -> Unit {
+  let now = shell_in.v
+  if now == sid || !shell_live(sid) {
+    return signals::reactive_context_noop_leave
+  }
+  shell_use(sid)
+  match mbt_compat::ordered_map_get_mapkey(shell_leaves, now) {
+    Some(leave) => leave
+    Option::None => {
+      let leave = fn() {
+        if shell_live(now) {
+          shell_use(now)
+        } else {
+          shell_follow_window()
+        }
+      }
+      shell_leaves.set(now, leave)
+      leave
+    }
+  }
+}
+
+///|
+/// What a reactive computation made now runs in: the shell in place (one enter for each shell, made once).
+fn shell_capture() -> () -> (() -> Unit) {
+  let sid = shell_in.v
+  if sid == 0 {
+    return shell_enter_first
+  }
+  match mbt_compat::ordered_map_get_mapkey(shell_enters, sid) {
+    Some(e) => e
+    Option::None => {
+      let e = fn() { shell_enter(sid) }
+      shell_enters.set(sid, e)
+      e
+    }
+  }
+}
+
+///|
+/// Window `wid` (beside the first, in place) made the app whole as a shell of its own, its state made anew: what its tree
+/// builds and reads its own from now on, till it closes (window_shell_gone).
+pub fn window_shell_begin(wid : Int) -> Unit {
+  guard wid > 0 else { return }
+  window_shells.set(wid, wid)
+  shells_open.set(wid, true)
+  shell_use(wid)
+}
+
+///|
+/// Window `wid`, opened now from the shell in place for a page alone (open_window), of that shell: what it does to the
+/// app (移回主窗口, a link opened) done to that shell's stack.
+fn window_shell_inherit(wid : Int) -> Unit {
+  if wid > 0 && shell_in.v != 0 {
+    window_shells.set(wid, shell_in.v)
+  }
+}
+
+///|
+/// Window `wid` closed (@ui.when_window_closed): its shell let go of where it was its own (the windows of a page alone
+/// opened from it the first window's from then on), the process host handed to another shell where it was the host.
+fn window_shell_gone(wid : Int) -> Unit {
+  match mbt_compat::ordered_map_get_mapkey(window_shells, wid) {
+    Some(sid) if sid == wid => {
+      if shell_in.v == sid {
+        shell_use(0)
+      }
+      shells_open.remove(sid)
+      shell_slots.remove(sid)
+      shell_enters.remove(sid)
+      shell_leaves.remove(sid)
+      // (what it told the core of its attention let go of: app_frame.pion)
+      focus_window_closed(wid)
+      // (a page alone opened from it acts on the first window's stack from now on, never on a shell let go of)
+      let orphans : Array[Int] = []
+      { let it = collections::ordered_map_iter_lazy(window_shells); while true { match (it.next)() { Some((w, s)) => { if s == sid && w != wid { orphans.push(w) } }, None => break } } }
+      for w in orphans {
+        window_shells.remove(w)
+      }
+      if process_host.untracked() == sid {
+        process_host_hand_on(sid)
+      }
+    }
+    _ => ()
+  }
+  window_shells.remove(wid)
+}
+
+///|
+/// The process's host handed on from shell `from` (its window closing): to the first window's while it is there, else
+/// to the oldest shell open. Each host_reacts of the new host's tree runs once with what it reads then (the prefs'
+/// language, the station updates' restart guarded by its own queue, what the core is told the app shows: what it is now).
+fn process_host_hand_on(from : Int) -> Unit {
+  let mut next = if from != 0 && !first_shell_gone.v { 0 } else { -1 }
+  if next < 0 {
+    { let it = collections::ordered_map_iter_lazy(shells_open); while true { match (it.next)() { Some((s, _)) => { if next < 0 && s != from { next = s } }, None => break } } }
+  }
+  process_host.set(if next < 0 { 0 } else { next })
+}
+
+///|
+/// The first window closed while another window is the app whole (a desktop that keeps running with a workspace's own
+/// window: Phase 3B's): the process's host handed to that one, its loops going on there.
+pub fn window_shell_first_closed() -> Unit {
+  first_shell_gone.v = true
+  if process_host.untracked() == 0 {
+    process_host_hand_on(0)
+  }
+}
+
+///|
+/// `f` done in shell `sid` (one open; else in the shell in place): what a window's own act left to be done later (an
+/// answer of the core's) done in the window that asked it, whichever window is in place as it comes.
+pub fn in_shell(sid : Int, f : () -> Unit) -> Unit {
+  if shell_in.v == sid {
+    f()
+    return
+  }
+  let leave = shell_enter(sid)
+  f()
+  leave()
+}
+
+///|
+/// `f` to be called later (an answer of the core's, a stream's value) done in the shell in place now, the one that asks.
+/// An answer nobody reads stays as it is (unread_answer).
+pub fn shell_answer[T](f : (T) -> Unit) -> (T) -> Unit {
+  let sid = shell_in.v
+  fn(x) {
+    if shell_in.v == sid {
+      f(x)
+    } else {
+      in_shell(sid, fn() { f(x) })
+    }
+  }
+}
+
+///|
+/// `src` whose answers (its calls', its reads', its streams' values) each come in the shell that asked them
+/// (shell_answer): an answer that opens a page opens it in the window it was asked from.
+pub fn shell_answers(src : Source) -> Source {
+  Source::{
+    ..src,
+    call: fn(name, params, done) {
+      (src.call)(name, params, if unread_answer(done) { done } else { shell_answer(done) })
+    },
+    call_bytes: fn(name, params, bytes, done) {
+      (src.call_bytes)(name, params, bytes, if unread_answer(done) { done } else { shell_answer(done) })
+    },
+    read_bytes: fn(name, params, done) { (src.read_bytes)(name, params, shell_answer(done)) },
+    read_going: fn(name, params, on_value, done) { (src.read_going)(name, params, shell_answer(on_value), shell_answer(done)) },
+    stream: fn(name, params, bytes, on_value, done) {
+      let told = shell_answer(fn(a : (mbt_compat::MbtJson, Option[Bytes])) { on_value(a.0, a.1) })
+      (src.stream)(name, params, bytes, fn(v, b) { told((v, b)) }, shell_answer(done))
+    },
+  }
+}
+
+///|
+/// The shells forgotten as a run begins (pages.mbt's reset): the first in place, none other open, the first the host.
+pub fn window_shells_reset() -> Unit {
+  shell_use(0)
+  window_shells.clear()
+  shells_open.clear()
+  shell_slots.clear()
+  shell_enters.clear()
+  shell_leaves.clear()
+  window_ws_pin.v = ""
+  first_shell_gone.v = false
+  process_host.set(0)
+}
+
+///|
+/// Whether the shell of window `wid` runs the process's own loops now (the prefs' language and switches, the station
+/// updates' restart, what the core is told the app shows, the menu bar): one shell at a time, the first window's till
+/// it closes. Followed.
+pub fn process_host_is(wid : Int) -> Bool {
+  process_host.get() == window_shell_of(wid)
+}
+
+///|
+/// The workspace this shell's window is pinned to ("" none: the first window's, following the prefs).
+pub fn window_workspace_pin() -> String {
+  window_ws_pin.v
+}
+
+///|
+/// This shell's window pinned to workspace `ws` (a workspace's own window, a browser's tab opened on one): the workspace
+/// in view its own from now on, never the prefs' another window writes, and its own switches written to none of the
+/// prefs (window_workspace_to). Said as its tree is made, before anything reads the workspace in view.
+pub fn pin_window_workspace(ws : String) -> Unit {
+  guard ws != "" else { return }
+  window_ws_pin.v = ws
+  app.picked.set(ws)
+}
+
+///|
+/// Whether this shell writes the workspace in view to the prefs and the host's cold start (the first window's, and any
+/// shell not pinned to one).
+pub fn window_writes_workspace() -> Bool {
+  window_ws_pin.v == ""
+}
+
+///|
+/// Workspace `ws` the one in view in this shell's window: its own (app.picked, the pin of a pinned window moving with
+/// it), and, where this shell writes the workspace (window_writes_workspace), the prefs' `workspace` through `write`
+/// (the core's `prefs.set`): where the app opens next. A pinned window's switch never moves where the first opens.
+pub fn window_workspace_to(ws : String, write : (String) -> Unit) -> Unit {
+  app.picked.set(ws)
+  if window_writes_workspace() {
+    write(ws)
+  } else if ws != "" {
+    window_ws_pin.v = ws
+  }
+}
+
+///|
+/// The prefs' `workspace` set to `ws` (where the app opens next), as window_workspace_to's `write` is for a source.
+pub fn workspace_pref_set(src : Source, ws : String) -> Unit {
+  (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(ws))])), answer_unread)
+}
+
+///|
+/// What a workspace's own window is opened for (ui::window_open_spec's `what`, read back by window_shell_workspace).
+pub fn window_shell_what(ws : String) -> String {
+  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspaceWindow", mbt_compat::MbtJson::String(ws))])).stringify()
+}
+
+///|
+/// The workspace a window was opened as the app whole for (window_shell_what), None for any other window.
+pub fn window_shell_workspace(what : String) -> Option[String] {
+  guard what.starts_with("{\"workspaceWindow\"") else { return Option::None }
+  match mbt_compat::mbt_json_parse(what) {
+    Ok(v) =>
+    match settings::text(Some(v), "workspaceWindow") {
+      "" => Option::None
+      ws => Some(ws)
+    }
+    Err(_) => Option::None
+  }
+}
+
+///|
+/// A window of this run opened as the app whole for workspace `ws` (its tree sfapp's shell_window_tree): its id, 0 where
+/// none opened (a host that opens none of its own).
+pub fn open_workspace_window(ws : String) -> Int {
+  guard ws != "" else { return 0 }
+  ui::window_open_spec(ui::WindowSpec::new(what=window_shell_what(ws), role="workspace", w=1280.0, h=820.0, min_w=480.0, min_h=420.0))
+}

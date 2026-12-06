@@ -487,6 +487,10 @@
         {
           "file": "pion/station-host/tests/e2e/overview-workspaces.test.ts",
           "test": "each member's overview, asked and told on a stream coming back, is of their workspace alone and goes through the core whole"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-features.test.ts",
+          "test": "blackbox HTTP: GET /overview exposes graduated features on every channel and respects updateChannel over CHANNEL"
         }
       ],
       "bugs_fixed": [
@@ -495,7 +499,7 @@
       "missing_assertions": [
         "Dynamic beta-stage stationFeature() gating by config.json updateChannel vs installer CHANNEL file"
       ],
-      "notes": "Fixed missing \"projects\" in overview.features and added regression test; dynamic beta-channel feature registry gating is not yet in Pion."
+      "notes": "Fixed missing \"projects\" in overview.features and verified graduated features plus CHANNEL vs config.json updateChannel precedence in blackbox-http-features.test.ts; dynamic beta-channel feature registry gating is not yet in Pion."
     },
     {
       "ts_file": "station/test/file-waits.test.ts",

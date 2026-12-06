@@ -234,9 +234,11 @@ fn pt_core(rt : effect::Runtime, name : String, sub : String, email : String, ro
   let _ = core.set_db_account_sub(sub)
   core.set_viewer(email, sub=sub, role=role)
   core.membership.set_role(PT_WS, role)
-  match core.apply_lock_chain(chain, lw_hash(chain[0])) {
-    Ok(_) => ()
-    Err(e) => panic("chain: " + e)
+  if chain.length() > 0 {
+    match core.apply_lock_chain(chain, lw_hash(chain[0])) {
+      Ok(_) => ()
+      Err(e) => panic("chain: " + e)
+    }
   }
   let key = match sign {
     Some(s) => Some(ed25519_key_id(s))
@@ -482,6 +484,13 @@ test "pair: the whole of it, lock.pair → lockPrompts' code → lock.pairCode �
   pt_must(code.length() == 6, "six digits: " + code)
   let prompt = pt_pairing(w.trusted)[0]
   pt_must(pt_js(prompt, "device") == "\"" + lw_pub_hex(w.k.n_base) + "\"", "the prompt names the new device")
+  let own_code = pt_pair_field(w.fresh, PT_WS, "thisDeviceCode")
+  pt_must(own_code == vj_text(prompt, "deviceCode"), "both pages show the new device's verification code")
+  let shown_code = vj_text(prompt, "deviceCode")
+  pt_must(shown_code.length() == 7 && shown_code.slice(3, 4) == "-", "verification code groups")
+  for i in [0, 1, 2, 4, 5, 6] {
+    pt_must("23456789ABCDEFGHJKLMNPQRSTUVWXYZ".contains(shown_code.slice(i, i + 1)), "verification code letter")
+  }
   pt_must(pt_js(prompt, "willSign") == "true", "an app that will sign")
   pt_must(pt_pair_state(w.fresh, PT_WS) == "code", "me.pair code: " + pt_pair_state(w.fresh, PT_WS))
   pt_must(pt_pair_field(w.fresh, PT_WS, "devices") == "1", "one device shows a code")

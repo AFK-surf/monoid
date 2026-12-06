@@ -429,10 +429,10 @@
     {
       "ts_file": "station/test/skills-list.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_composer_skills_frontmatter_discovery_and_invocations"}, {"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_r1_skills_unicode_ws_frontmatter_and_runtime_homes"}],
+      "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_composer_skills_frontmatter_discovery_and_invocations"}, {"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_r1_skills_unicode_ws_frontmatter_and_runtime_homes"}, {"file": "pion/station-host/tests/e2e/blackbox-http-skills-list.test.ts", "test": "blackbox HTTP: GET /skills and GET /sessions/:key/skills list runtime, plugin, workspace, and session-local skills"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Full 6-runtime switching integration (claude/codex/copilot/cursor/pi/agy) and built-in station skill YAML frontmatter audit across repo"],
-      "notes": "Frontmatter parsing, Unicode slash invocation extraction, format_skill_invocations, to_listed_skills, and agy/copilot runtime homes are covered in station_sessions_test."
+      "missing_assertions": ["Remaining 4-runtime switching integration (codex/copilot/cursor/pi) and built-in station skill YAML frontmatter audit across repo"],
+      "notes": "Frontmatter parsing, Unicode slash invocation extraction, format_skill_invocations, to_listed_skills, agy/copilot runtime homes, and live GET /skills + GET /sessions/:key/skills (agy builtins/plugins/frontmatter flags, claude switch, workspace/project/session priority, 404) are covered; remaining 4 runtimes and repo-wide YAML audit remain partial."
     },
     {
       "ts_file": "station/test/spawn-emfile.test.ts",

@@ -194,6 +194,12 @@ export class ScreenHub implements Screens {
     this.#lookOnly(id, this.#viewOf(id, view));
   }
 
+  /// A view of `id` that gives up driving by itself (the Mac's person ended its curtain): it goes on only looking, its
+  /// device held from driving again by itself as one made to only look is.
+  letGo(id: string, w: Watcher): void {
+    this.#lookOnly(id, w);
+  }
+
   /// `w` goes on only looking, its device held from driving again by itself for WATCH_HELD_MS (unless `hold` is false:
   /// an agent stepping in while a view watched passively); `by`: who took it.
   #lookOnly(id: string, w: Watcher, by?: string, hold = true): void {

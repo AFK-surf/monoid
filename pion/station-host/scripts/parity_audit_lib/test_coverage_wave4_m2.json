@@ -509,13 +509,17 @@
         {
           "file": "pion/station-host/host_mesh/src/member_builds_test.pion",
           "test": "parity(device-builds): saw deduplicates same-day, keeps highest build, writes on rise or new day, and persists across restart"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-device-builds.test.ts",
+          "test": "blackbox HTTP: pinned-lock GET /lock advertises builds, tracks monotonic stillfail-build per device, and persists across restart"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "GET /lock and GET /lock/person HTTP route responses with lock-signed device filtering and movedTooOld/movedFloor 426 enforcement on a cryptographically moved workspace chain"
+        "movedTooOld/movedFloor 426 enforcement on a cryptographically moved workspace chain and GET /lock/person per-person personal-lock builds filtering"
       ],
-      "notes": "host_mesh/src/member_builds.pion build parsing, same-day dedup, monotonic max, next-day write, -1 missing build, SQLite persistence with since, and allowed-set filtering verified."
+      "notes": "host_mesh/src/member_builds.pion unit parity plus live pinned-lock GET /lock builds advertisement, monotonic stillfail-build tracking, -1 absent header, and restart persistence in blackbox-http-device-builds.test.ts verified; movedTooOld 426 and personal-lock builds filtering remain partial."
     }
   ]
 }

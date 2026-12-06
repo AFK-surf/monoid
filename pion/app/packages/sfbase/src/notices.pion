@@ -172,10 +172,11 @@ fn notify_params(workspace : String) -> collections::OrderedMap[String, mbt_comp
 /// onStart), the system asked once (the first time signed in with notifications on: App.kt
 /// rememberNotificationAsk(once)) and this device's push registration (once at the start: MainActivity Push.sync).
 /// Read with a workspace in view only, as notices_frame was: `notify` is held by then (sfbase's shell_opens).
-pub fn notices_said_node(v : view::View, src : Source) -> Unit {
+pub fn notices_said_node(v : view::View, src : Source, host? : () -> Bool) -> Unit {
+  let host = host.unwrap_or(fn() { true })
   v.reacts(fn() {
     match workspace_in_view(src).0 {
-      Some(_) if !src.read_only && src.topic("notify", mbt_compat::ordered_map_new()).get().value is Some(_) && ui::app_visible() =>
+      Some(_) if host() && !src.read_only && src.topic("notify", mbt_compat::ordered_map_new()).get().value is Some(_) && ui::app_visible() =>
       Some((notice_host.v.permission_state)())
       _ => None
     }
