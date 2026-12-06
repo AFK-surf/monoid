@@ -272,3 +272,32 @@ test "init_schema installs usage_span, triggers maintain first_at across insert/
   debug_assert(match base_codec::json_get(parsed, "since") { Some(Num(d, _)) => d.to_int64() == 55L; _ => false }, "comma_read_usage self-heals missing usage_span: " + raw)
   db.close()
 }
+
+test "RevIndex::write handles >256 keys across scan=true and scan=false batches with NUL keys and duplicates" {
+  let db = ix_db()
+  let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let rows : Array[(String, String, String)] = []
+  for i in 0..<300 {
+    let key = "stillfail\u{0}task\u{0}" + i.to_string()
+    rows.push((key, "task", "{\"thread\":" + i.to_string() + "}"))
+  }
+  debug_assert(index.write(rows, fn(_r : base_codec::Json) -> Bool { true }) == Ok(300) && index.rev() == 300L, "initial 300 rows")
+  debug_assert(index.write(rows, fn(_r : base_codec::Json) -> Bool { true }) == Ok(0) && index.rev() == 300L, "unchanged scan=true skips all 300")
+  debug_assert(index.write(rows, fn(_r : base_codec::Json) -> Bool { true }, scan=false) == Ok(0) && index.rev() == 300L, "unchanged scan=false batched IN(256)+tail(44) skips all 300")
+  // Duplicate keys in given: first updates, second matches the updated value -> only 1 change.
+  let dup_key = "stillfail\u{0}task\u{0}5"
+  let dup_rows = [
+    (dup_key, "task", "{\"thread\":5,\"title\":\"v2\"}"),
+    (dup_key, "task", "{\"thread\":5,\"title\":\"v2\"}"),
+  ]
+  debug_assert(index.write(dup_rows, fn(_r : base_codec::Json) -> Bool { false }, scan=false) == Ok(1) && index.rev() == 301L, "duplicate key in given writes once")
+  // Updating one row and dropping another under scan=true.
+  let next_rows : Array[(String, String, String)] = []
+  for i in 1..<300 {
+    let key = "stillfail\u{0}task\u{0}" + i.to_string()
+    let body = if i == 5 { "{\"thread\":5,\"title\":\"v2\"}" } else if i == 299 { "{\"thread\":299,\"title\":\"v2\"}" } else { "{\"thread\":" + i.to_string() + "}" }
+    next_rows.push((key, "task", body))
+  }
+  debug_assert(index.write(next_rows, fn(_r : base_codec::Json) -> Bool { true }) == Ok(2) && index.rev() == 303L, "1 updated + 1 tombstoned")
+  db.close()
+}
