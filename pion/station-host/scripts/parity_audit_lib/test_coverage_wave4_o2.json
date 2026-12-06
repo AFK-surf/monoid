@@ -4,7 +4,7 @@
   "files": [
     {
       "ts_file": "station/test/multi-workspace-agents.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/member-workspaces.test.ts",
@@ -13,17 +13,27 @@
         {
           "file": "pion/station-host/tests/e2e/xshare-workspaces.test.ts",
           "test": "a chat shared with other workspaces is reached by their stations alone, for what is shared with each, until it lapses or is no more"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_workspace_agents_parity_test.pion",
+          "test": "parity(multi-workspace-agents): chat_list, chat_read, session_send cross-workspace isolation and single-chat share boundaries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_workspace_agents_parity_test.pion",
+          "test": "parity(multi-workspace-agents): withheld profile isolation (joined & home) and workspace_agent_home_path traversal guard"
+        },
+        {
+          "file": "pion/station-main/packages/station_mesh/src/peer_parity_test.pion",
+          "test": "peer parity: member admission, home preference, unprotected refusal, workspace_for outsiders, and heard_waiting"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/multi-workspace-agents.test.ts:1-358 (unit-level cross-workspace agent tool isolation matrix: chat_list/chat_read/session_send/station_list/jobs)"
-      ],
-      "notes": "Cross-workspace agent door routing and xshare read/write/lapse/stop boundary enforcement verified on real stillfail-station-pion binary in member-workspaces.test.ts and xshare-workspaces.test.ts."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: cross-workspace chat_list/chat_read/session_send isolation, single-chat share read/write boundaries & pinned share_thread invariance, withheld profile isolation (home & joined), workspace_agent_home_path traversal refusal, safe-mode unprotected peer refusal, and live xshare/member-workspaces E2E all verified."
     },
     {
       "ts_file": "station/test/multi-workspace.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/member-workspaces.test.ts",
@@ -36,13 +46,19 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-host-resources.test.ts",
           "test": "blackbox HTTP: GET /host live sample, GET /workspaces & POST /workspaces/join RBAC, and POST /resources/processes/:pid/end"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/multi_workspace_parity_test.pion",
+          "test": "parity(multi-workspace): enroll, --stay join/enroll routing, stays_in, idempotent rejoin, and state-frame removal"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/multi_workspace_parity_test.pion",
+          "test": "parity(multi-workspace): per-workspace revocation isolation in verify_member and GET/POST /workspaces RBAC"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/multi-workspace.test.ts:53-143 (CLI enroll/join into multiple workspaces and workspace removal isolation)"
-      ],
-      "notes": "Multi-workspace member route isolation and overview workspace scoping verified in member-workspaces.test.ts and profiles_test.pion."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: CLI enroll/--stay/stays_in/idempotent rejoin/state-frame removal/404 pre-multi-workspace refusal, per-workspace revocation isolation in verify_member, GET/POST /workspaces RBAC, and live member-workspaces & overview scoping all verified."
     },
     {
       "ts_file": "station/test/native-extras.test.ts",
@@ -91,13 +107,27 @@
         {
           "file": "pion/station-host/host_upkeep/src/share_slots_parity_test.pion",
           "test": "parity(new-account-cap): host slot claim enforces per-account cap, idempotent renew, force bypass, release wakeup, and expiry"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/new_account_cap_deep_parity_test.pion",
+          "test": "parity(new-account-cap): pool pace cap 1.0, warm idle != active, overflow to legacy, and never spilling to billed-per-use"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/new_account_cap_deep_parity_test.pion",
+          "test": "parity(new-account-cap): ProfileDoor PUT /profiles/:id cap lifecycle, validation, machine profile edit, and check_config"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/new_account_cap_deep_parity_test.pion",
+          "test": "parity(new-account-cap): stop_waiting_session aborts session_cap turn and TOCTOU slot cap falls back to uncapped local profile"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/new-account-cap.test.ts:33-974 (multi-station Hub queued turn wakeup E2E and full new-account protection lifecycle)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/profiles_crud.pion: added maxConcurrentSessions & newAccountProtection validation and lifecycle rules in ProfileDoor::edit_profile_with (400 on invalid values, 0/null clears cap & protection, positive integer exits newAccountProtection unless explicitly set)."
       ],
-      "notes": "Host per-account maxConcurrentSessions cap enforcement, idempotent renew, force bypass, release/expiry wake_slot_freed latch, and SlotBook::apply_borrowed_snapshot verified on host_upkeep::share_slots."
+      "missing_assertions": [
+        "station/test/new-account-cap.test.ts:135-461,718-832 (single-station FIFO overflow queueing notices, automatic slot-release drainCapQueue wakeup, and manual jump-the-queue retryFailed/direct-reply E2E)"
+      ],
+      "notes": "Pool pace=1.0 cap, warm idle != active, overflow/no-billed-spill, ProfileDoor PUT /profiles/:id cap & newAccountProtection lifecycle + validation, check_config, stop_waiting_session session_cap abort, TOCTOU fallback, and host_upkeep share_slots are verified; live Hub FIFO overflow queue drain notices remain partial."
     },
     {
       "ts_file": "station/test/normal-login-cards-bounded.test.ts",

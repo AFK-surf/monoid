@@ -271,13 +271,25 @@
         {
           "file": "pion/station-host/host_sessions/src/logins_parity_test.pion",
           "test": "core_schema_ddl SQLite DB supports login.told session lookup and phone_use reask card persistence"
+        },
+        {
+          "file": "pion/station-main/packages/station_devices/src/logins_deep_parity_test.pion",
+          "test": "parity(logins): wrapped URLs at 80 cols reassemble cleanly via LoginRun VT100 without swallowing codes or second links"
+        },
+        {
+          "file": "pion/station-main/packages/station_devices/src/logins_deep_parity_test.pion",
+          "test": "parity(logins): chunked output settles only once screen shows page and code, and paste-on stays paste despite later code"
+        },
+        {
+          "file": "pion/station-main/packages/station_devices/src/logins_deep_parity_test.pion",
+          "test": "parity(logins): LoginsManager paste/secret guards, LoginPages single-tab reuse & ws isolation, and last_lines tail preservation"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/logins.test.ts:30-1314 (full 36-case interactive CLI login PTY/VT100 E2E flows across Claude/Codex/Copilot/Kiro/Devin/gh/gcloud and update-gated login prompts)"
+        "station/test/logins.test.ts:346-641,683-1274 (live OS PTY subprocess flows with $BROWSER callback scripts, lsof listener probing, update-gated login deferral, and Slack login card rendering)"
       ],
-      "notes": "Callback validation, workspace isolation, CRLF guards, and login.told persistence are verified in logins_parity_test.pion and vt100_logins_test.pion."
+      "notes": "Callback validation, workspace isolation, CRLF guards, login.told persistence, 80-col wrapped URL reassembly, chunked settling, Wrangler mixed-case code & agent screen masking, paste-on preservation, secret/paste LoginsManager guards, LoginPages single-tab reuse & workspace isolation, and last_lines tail preservation are verified; live OS PTY subprocess flows remain partial."
     },
     {
       "ts_file": "station/test/long-chat.test.ts",
@@ -721,7 +733,7 @@
     },
     {
       "ts_file": "station/test/multi-account.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/multi_account_parity_test.pion",
@@ -734,16 +746,23 @@
         {
           "file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion",
           "test": "parity(multi-account): handle_connect_inbound local connect.bind.profiles honors normalized runtime and enabled intersection (hub.ts:3044-3057,3076)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion",
+          "test": "parity(multi-account): subset spend rotation, non-leakage to cc3, and subset/pinned/withheld session_refills_at isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion",
+          "test": "parity(multi-account): cross-runtime failover on spend and pre-turn exhaustion, subset/non-matching guard, and cross-runtime refillsAt"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/configure.pion: aligned repick with TS accounts.ts:1366-1368 & lifecycle.ts:407,436 so repick alone preserves unpinned multi-profile subsets and explicit single-profile + repick pins that profile cleanly.",
-        "pion/station-host/host_sessions/src/connects_live.pion + model_tiers.pion: local connect inbound now reads connect.bind.profiles from config.json (local_connect_bind + tier_pick/inbound_run) even when hub_description is omitted."
+        "pion/station-host/host_sessions/src/connects_live.pion + model_tiers.pion: local connect inbound now reads connect.bind.profiles from config.json (local_connect_bind + tier_pick/inbound_run) even when hub_description is omitted.",
+        "pion/station-host/host_sessions/src/failover.pion + session_actions.pion + waiting_timers.pion + pending_turns.pion: enforced subset/pinned/withheld isolation in session_refills_at_with_config, added cross-runtime failover (select_profile_across) in reassign_session and pre-turn exhaustion failover (maybe_failover_before_turn) in deliver_pending."
       ],
-      "missing_assertions": [
-        "station/test/multi-account.test.ts:29-43,97-221 (Accounts.spend/goesOnWith/refillsAt runtime rotation and cross-runtime model fallback)"
-      ],
-      "notes": "pick_profile subset selection, configure.pion subset/repick/single+repick/pin/null persistence, and local config.json connect.bind.profiles session creation verified on real SQLite; Accounts.spend/goesOnWith/refillsAt and cross-runtime model fallback remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & pre-turn exhaustion failover (with subset & non-matching-model guards), and subset/pinned/withheld/cross-runtime session_refills_at verified on real SQLite."
     }
   ]
 }

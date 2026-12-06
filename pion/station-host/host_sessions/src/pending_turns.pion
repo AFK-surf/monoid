@@ -695,11 +695,12 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     },
     fn(key : String) -> Bool { cmft_ready(w, db, owner, key, clock_monotonic_us() / 1000L) },
     fn(row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
-    fn(row : Map[String, base_codec::Json], key : String, rt : String, prof_in : String, pinned : Bool) -> Bool {
-      let mut prof_id = prof_in
+    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool {
+      let (rt, prof_next) = maybe_failover_before_turn(w, db, owner, row, key, rt_in, prof_in, pinned)
+      let mut prof_id = prof_next
       // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.
       if !pinned && owner.borrow.is_slot_capped(w, key, prof_id) {
-        let listed = match sql_db::row_val(row, "profiles") { Str(sv) => match base_codec::json_parse(sv) { Ok(Arr(items)) => string_items(base_codec::json_arr(items)); _ => [] }; _ => [] }
+        let listed = parse_session_profiles(row)
         match select_profile(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false) {
           Ok(next_p) if next_p.id != prof_id => {
             let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL", [base_codec::json_str(next_p.id), base_codec::json_str(key), base_codec::json_str(prof_id)])

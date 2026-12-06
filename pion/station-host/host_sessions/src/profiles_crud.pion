@@ -185,7 +185,7 @@ fn ProfileDoor::edit_profile_with(
       Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
   }
-  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "access", "contextDefault", "agyFastReset"]
+  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "agyFastReset"]
   let patch : Map[String, base_codec::Json] = Map::new()
   for kv in body {
     if allowed.contains(kv.0) { patch.set(kv.0, kv.1) }
@@ -193,6 +193,17 @@ fn ProfileDoor::edit_profile_with(
   match patch.get("agyFastReset") {
     None | Some(Bool(_)) => ()
     Some(_) => return Some(said_json(400, "agyFastReset must be a boolean"))
+  }
+  match patch.get("newAccountProtection") {
+    None | Some(Bool(_)) | Some(Null) => ()
+    Some(_) => return Some(said_json(400, "newAccountProtection must be a boolean"))
+  }
+  // Concurrency cap (`accounts/index.ts` `putProfile`): null or 0 clears the cap and exits new-account protection;
+  // a positive integer sets the custom cap and exits new-account protection unless explicitly enabled.
+  match patch.get("maxConcurrentSessions") {
+    None | Some(Null) => ()
+    Some(Num(n, _)) if n >= 0.0 && n <= 2147483647.0 && n.to_int().to_double() == n => ()
+    Some(_) => return Some(said_json(400, "maxConcurrentSessions must be a positive integer or null"))
   }
   // The most context its chats that chose none run with (context-cap.ts): whole tokens within configure.pion's
   // bounds, null clearing it.
@@ -213,10 +224,12 @@ fn ProfileDoor::edit_profile_with(
         for p in ps {
           if field(p, "id") == id {
             found = true
+            let clear_protection = patch.contains("maxConcurrentSessions") && !(patch.get("newAccountProtection") is Some(Bool(true)))
             let merged : Array[(String, base_codec::Json)] = []
             match p {
               Obj(pfs) => {
                 for pkv in pfs {
+                  if pkv.0 == "newAccountProtection" && clear_protection { continue }
                   if !patch.contains(pkv.0) { merged.push(pkv) }
                 }
               }
@@ -225,6 +238,14 @@ fn ProfileDoor::edit_profile_with(
             for pk in patch.keys() {
               let v = patch[pk]
               if (pk == "workspaces" || pk == "withheld" || pk == "contextDefault") && v is Null { continue }
+              if pk == "maxConcurrentSessions" {
+                match v {
+                  Null => continue
+                  Num(n, _) if n <= 0.0 => continue
+                  _ => ()
+                }
+              }
+              if pk == "newAccountProtection" && !(v is Bool(true)) { continue }
               if pk == "agyFastReset" && v is Bool(false) { continue }
               merged.push((pk, v))
             }

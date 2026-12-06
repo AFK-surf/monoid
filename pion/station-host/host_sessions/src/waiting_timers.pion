@@ -280,6 +280,8 @@ fn resolve_due_refill(
     let id = owner.active[k].profile
     active.set(id, active.get(id).unwrap_or(0) + 1)
   }
+  let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  let listed = parse_session_profiles(srow)
   let refill_at = session_refills_at_with_config(
     db,
     cfg,
@@ -290,6 +292,9 @@ fn resolve_due_refill(
     now_ms,
     since_ms,
     fn(_id : String, _rt : String) -> Bool { false },
+    listed=listed,
+    pinned=pinned,
+    ws=optional(text_column(srow, "ws")),
   )
   if refill_at > now_ms {
     let wait_ms = refill_at - now_ms
