@@ -301,7 +301,6 @@ test "personal elsewhere: a root from a station off the roster is no longer offe
   pr_must(world.core.personal_standing() == "member", "the original lock remains usable")
 }
 
-
 test "personal elsewhere: dismiss and undo affect exactly the roots on the notice, including the devices dialled" {
   let world = pe_world("elsewhere-undo-dials")
   let pin = world.core.personal_root()
@@ -334,7 +333,6 @@ test "personal elsewhere: dismiss and undo affect exactly the roots on the notic
   let _ = lw_call(outside.core, 668, "adb.personalNotMine", params)
   pr_must(lw_err(lw_frame(lw_frames(outside.core), 668)) == "invalid_params" && outside.h.kv.get(personal_not_mine_key("u-alice")).is_none(), "a device outside the lock cannot dismiss it")
 }
-
 
 test "personal elsewhere: a chain naming this device cannot undo a pin without approval by its own device" {
   let world = pe_world("elsewhere-unasked-chain")
