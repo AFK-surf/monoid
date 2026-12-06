@@ -192,9 +192,9 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "POST /threads/:id/messages cc copy/relay forwarding to Slack/Feishu with author mention formatting and station.cc.failed error notice"
+      "station/test/cc.test.ts:60-154,185-191 (POST /threads/:id/messages async cc copy via connect_pool with real email->user mention lookup, Slack file upload, and station.cc.failed notice)"
     ],
-    "notes": "CC thread index installation, Cc::step execution, and real-binary HTTP GET /threads/:id & GET /threads cc destination projection (omitted when unlinked, ordered most-recently-active first) verified; outbound Slack/Feishu cc message forwarding remains partial."
+    "notes": "CC thread index installation, Cc::step execution, and real-binary HTTP GET /threads/:id & GET /threads cc destination projection verified; async connect_pool cc forwarding with mention lookup and file upload remains partial."
   },
   {
     "ts_file": "station/test/cc-index-builder.test.ts",
@@ -207,13 +207,17 @@
       {
         "file": "pion/station/packages/builders_requested/src/builders_requested_test.pion",
         "test": "cc_index cancel clears per-session turn state and bool flag parsing"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
+        "test": "parity(cc-index-builder): round-robin short finishes before 257-thread long, lane cancel isolation, and deleted session cleanup"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "multi-session round-robin cancellation and busy-retry protocol over stdio builder loop"
+      "station/test/cc-index-builder.test.ts:65-77,115-127 (stopped child worker respawn & handover previousGone barrier over Node stdio CcIndexBuilder)"
     ],
-    "notes": "Cc::step SQLite indexing and cancel state are tested; stdio builder-loop busy-retry protocol remains partial."
+    "notes": "Cc::step/names_step/cc_latest_step round-robin (short ahead of 257-thread long), cancel state, and deleted-session cleanup verified on real SQLite; Node child-process worker respawn remains partial."
   },
   {
     "ts_file": "station/test/cc-thread-index.test.ts",
@@ -430,34 +434,54 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full 39-case FakeFeishu WebSocket protobuf frame, card streaming, mention resolution, and group-chat mention gating E2E suite"
+      "station/test/feishu.test.ts:442-929,1145-1240 (full FakeFeishu WebSocket protobuf frame E2E for status-card 1s streaming updates, chat_post to new oc_/ou_ targets, and contact batch_get_id email cache)"
     ],
     "notes": "Status card gating (#9052), FeishuThreadsState persistence, inbound thread routing, and registration persistence are covered; full FakeFeishu WS E2E remains partial."
   },
   {
     "ts_file": "station/test/feishu-api-files.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "feishu_api binary image/PDF/HTML download to session uploads, Content-Disposition traversal sanitization, and 99991663/429 retry"
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_connects/src/feishu_api_files_test.pion",
+        "test": "parity(feishu-api-files): Content-Disposition filename sanitization and MIME extension fallback"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/feishu_api_files_test.pion",
+        "test": "parity(feishu-api-files): JSON content-type detection and rate-limit Retry-After parsing"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/feishu_api_files_test.pion",
+        "test": "parity(feishu-api-files): rejects managing endpoints, traversal paths, and non-GET message writes"
+      }
     ],
-    "notes": "feishu_api binary file download, filename sanitization, and token/rate-limit retry require FakeFeishu HTTP harness."
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full feishu_api binary download (JPEG/PDF/HTML lossless to <workspace>/uploads with O_CREAT|O_EXCL non-overwrite), Content-Disposition UTF-8 traversal sanitization, Feishu JSON/HTTP error handling, and 99991663/99991400/HTTP 429 Retry-After retry verified via production host_connects::feishu_api_call_or_save against a loopback mock HTTP server."
   },
   {
     "ts_file": "station/test/feishu-checkpoint.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
         "test": "feishu parity: FeishuThreadsState checkpoint, delivery holds, JSON persistence, and feishu_should_open_status_card"
+      },
+      {
+        "file": "pion/station-main/packages/station_connects/src/feishu_checkpoint_parity_test.pion",
+        "test": "parity(feishu-checkpoint): failed message stays recoverable across newer success, restart, and concurrent holds"
+      },
+      {
+        "file": "pion/station-main/packages/station_connects/src/feishu_checkpoint_parity_test.pion",
+        "test": "parity(feishu-checkpoint): 10-page catch-up limit, boundary checkpoint, multi-chat pre-hold, and failure retries"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "bounded 10-page reconnect catch-up loop against FakeFeishu with concurrent delivery hold and out-of-order frame dedupe"
+    "bugs_fixed": [
+      "FeishuThreadsState::load_json_string now restores seen_order via set_seen so conversations() is non-empty after restart",
+      "FeishuConnector::catch_up_async preserves read.token in catch_ups on delivery failure instead of clearing it and looping on the first 10 pages"
     ],
-    "notes": "FeishuThreadsState checkpoint storage and JSON roundtrip are tested; live 10-page catch-up against FakeFeishu remains partial."
+    "missing_assertions": [],
+    "notes": "All 10 Feishu checkpoint/catch-up invariants verified against production FeishuConnector::catch_up_async and FeishuThreadsState (failed holds across restart JSON reload, concurrent duplicate/equal-timestamp/first-timed cursors, 10-page boundary checkpoint + opaque page_token continuation, multi-chat pre-hold, 501-message bounded traversal past deleted failure, and expired-token reset vs delivery-failure same-page retry)."
   },
   {
     "ts_file": "station/test/feishu-quoted.test.ts",
@@ -468,11 +492,13 @@
         "test": "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThreads, /new fresh, bot open_id mentions, code==0 cache, and corrupt feishu-threads.json"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "quoted parent message fetch (blockquote text, deferred image attachment, recalled-message fallback, and once-per-conversation dedupe)"
+    "bugs_fixed": [
+      "group_live.pion apply_quoted_context_in_tx deduplicates quoted parent messages per conversation via entries.quotes"
     ],
-    "notes": "Feishu inbound thread_ts routing is covered; quoted parent message fetch and deferred attachment download remain partial."
+    "missing_assertions": [
+      "station/test/feishu-quoted.test.ts:76-174 (quoted parent message fetch wired through ConnectInboundEvent -> handle_connect_inbound_in_db without blocking the Feishu WS worker)"
+    ],
+    "notes": "Feishu inbound thread_ts routing and SQLite entries.quotes once-per-conversation dedupe in group_live.pion are covered; async quoted parent fetch through handle_connect_inbound_in_db remains partial."
   },
   {
     "ts_file": "station/test/weixin.test.ts",
@@ -493,12 +519,16 @@
       {
         "file": "pion/station-host/host_sessions/src/weixin_routes_test.pion",
         "test": "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refresh, bind scrub, cancel"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/weixin-worker.test.ts",
+        "test": "WeChat iLink full E2E on compiled Pion host_main (unjoined gate, QR+PIN bind, inbound/outbound AES media, rebind worker switch, restart recovery)"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full mock-HTTP WeixinClient getUpdates/sendMessage/uploadMedia retry and session-expired matrix against a live Pion station binary"
+      "station/test/weixin.test.ts:420-690 (WeixinClient errcode=-14 session-expired pause/rebind retry matrix and transient 5xx/timeout backoff on virtual clock)"
     ],
-    "notes": "Core Weixin protocol, AES-128-ECB crypto, bound-user admission, media URL pinning, and QR registration flows are unit-tested in Pion; full HTTP mock client retry E2E remains partial."
+    "notes": "Core Weixin protocol, AES-128-ECB crypto, bound-user admission, media URL pinning, QR+PIN registration, and compiled Pion host_main E2E (inbound/outbound AES media, rebind, restart recovery) are verified; session-expired/transient retry matrix remains partial."
   }
 ]

@@ -2496,7 +2496,12 @@ pub fn FeishuThreadsState::load_json_string(self : FeishuThreadsState, raw : Str
           base_codec::Json::Num(n, _) => {
             let ms = n.to_int64()
             if ms > 0L {
-              self.seen.set(k, ms)
+              let sep = k.index_of("\u{0}")
+              if sep > 0 {
+                self.set_seen(k.slice(0, sep), k.slice(sep + 1, k.length()), ms)
+              } else {
+                self.seen.set(k, ms)
+              }
             }
           }
           _ => ()
@@ -2991,8 +2996,7 @@ pub fn FeishuConnector::catch_up_async(
           (step_fn[0])()
         } else {
           step_fn[0] = fn() -> Unit {}
-          read.token = ""
-          self.catch_ups.remove(chat)
+          self.catch_ups.set(chat, read)
           self.threads.finish_catching_up(cu_tok, read.through, false)
           any_failed[0] = true
           on_progress()

@@ -186,13 +186,17 @@
         {
           "file": "pion/station-host/host_sessions/src/notify_parity_test.pion",
           "test": "parity(notify): turn_notices and said_notices filter muted users without COUNT() or first-message queries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notify_parity_test.pion",
+          "test": "parity(notify): blockedAsk need_help and block fresh dedup across turns and person replies on real SQLite"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "blockedAsk need_help/block fresh dedup, 1s Notifier batching on TestClock, login card deadline suffix, and 4h billed-fallback cooldown"
+        "station/test/notify.test.ts:129-311 (1s Notifier batching wired to signed_cloud_post, login card deadline suffix, and 4h billed-fallback cooldown wired to signed_cloud_post + live events)"
       ],
-      "notes": "turn_notice classification, went_wrong warning prefix stripping, and real-SQLite turn_notices/said_notices mute filtering with 0 COUNT()/first-message queries verified on readops_chats."
+      "notes": "turn_notice/went_wrong classification, real-SQLite turn_notices/said_notices mute filtering with 0 COUNT()/first-message queries, and blockedAsk need_help/block fresh dedup verified on readops_chats; 1s Notifier batching, login card deadline suffix, and 4h billed-fallback push wiring remain partial."
     },
     {
       "ts_file": "station/test/old-first-delivery-startup.test.ts",
