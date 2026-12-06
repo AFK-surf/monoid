@@ -1,8 +1,8 @@
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // A page of the open web in the app's own browser (sfbase's web_page.pion: one view an address, whichever window
@@ -142,7 +142,7 @@ fn web_move_back_key(row : view::View, s : sfbase::WebSession, tips : sf::TipLay
 /// later. The host says only whether it loads.
 fn web_progress(v : view::View, view : ui::NativeView) -> signals::Signal[Double] {
   let part : signals::Signal[Double] = signals::signal(-1.0)
-  let run = mbt_compat::ref_new(0)
+  let run = signals::ref_new(0)
   let glide = fn(to : Double) { view::transition(within=v, fn() { part.set(to) }) }
   v.reacts(fn() { view.page_at().3 }, fn(loading) {
     run.v = run.v + 1
@@ -175,7 +175,7 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
   parent.show(at_once=true, fn() { view.page_at().1 }, fn(b) {
     b.width(.Is(Some(0.0))).height(.Is(Some(0.0))).takes_back(fn() { view.go_back() }) |> ignore
   })
-  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   parent.owns(fn() { tips_at.v = Option::None }) |> ignore
   parent.box(fn(col) {
@@ -254,7 +254,7 @@ fn web_address_node(parent : view::View, s : sfbase::WebSession, part : signals:
       }
     }, fn() { sf::t("web-pages.webPage.address") }, placeholder=fn() { sf::t("web-pages.webPage.addressHint") }, lead=fn(b) {
       // (its safety as its address says it: a shield over https, the web's mark over plain http)
-      let secure = fn() { mbt_compat::str_to_lower(view.page_at().0).starts_with("https://") }
+      let secure = fn() { utf16::to_lower(view.page_at().0).starts_with("https://") }
       sf::icon_node(b, "shield-check", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted }), name_now=fn() { if secure() { "shield-check" } else { "web" } }) |> ignore
       b.show(at_once=true, fn() { view.page_at().4.trim() != "" }, fn(t) {
         t.shrink(.Is(1.0)).min_width(.Is(Some(0.0))).max_width(.Is(Some(web_title_most))) |> ignore

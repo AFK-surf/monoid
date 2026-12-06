@@ -1,7 +1,9 @@
+import "collections"
 import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 ///|
@@ -22,7 +24,7 @@ pub fn bitwarden_save_kind_supported(kind : String) -> Bool {
 /// Normalize a vault item's host entry into a Bitwarden URI prefill (trimming whitespace and
 /// adding `https://` when no scheme is present).
 pub fn bitwarden_initial_uri(host : String) -> String {
-  let trimmed = mbt_compat::str_trim(host, chars=" \n\t\r")
+  let trimmed = utf16::trim(host, chars=" \n\t\r")
   if trimmed == "" {
     ""
   } else if trimmed.contains("://") {
@@ -35,7 +37,7 @@ pub fn bitwarden_initial_uri(host : String) -> String {
 ///|
 /// Whether the Bitwarden plugin is enabled and connected in workspace `ws` on this device.
 pub fn bitwarden_save_available(core : Core, ws : String) -> Bool {
-  let pv = (core.topic)("passwords", mbt_compat::ordered_map_from_array([("workspace", str(ws))])).get().value
+  let pv = (core.topic)("passwords", collections::ordered_map_from_array([("workspace", str(ws))])).get().value
   flag(pv, "enabled") && flag(pv, "connected")
 }
 
@@ -56,7 +58,7 @@ pub fn bitwarden_save_dialog(
   let initial_notes = match initial_notes { Some(v) => v, None => "" }
   let on_gone = match on_gone { Some(v) => v, None => fn() { () } }
   let pw = fn() {
-    (core.topic)("passwords", mbt_compat::ordered_map_from_array([("workspace", str(ws))])).get().value
+    (core.topic)("passwords", collections::ordered_map_from_array([("workspace", str(ws))])).get().value
   }
   let unlocked = fn() { flag(pw(), "unlocked") }
   let initial_folder = signals::untracked(fn() { text(pw(), "folderName") })
@@ -165,24 +167,24 @@ pub fn bitwarden_save_dialog(
           error.set(core.read_only)
           return
         }
-        let name = mbt_compat::str_trim(name_field.text(), chars=" \n\t\r")
+        let name = utf16::trim(name_field.text(), chars=" \n\t\r")
         if name == "" {
           error.set(tr("web-pages.plugins.bitwarden.saveNameRequired"))
           return
         }
         let picked_folder = folder_choice.untracked()
         let folder = if picked_folder == new_folder_token {
-          let f = mbt_compat::str_trim(new_folder_field.text(), chars=" \n\t\r")
+          let f = utf16::trim(new_folder_field.text(), chars=" \n\t\r")
           if f == "" {
             error.set(tr("web-pages.plugins.bitwarden.saveFolderNewPlaceholder"))
             return
           }
           f
         } else {
-          mbt_compat::str_trim(picked_folder, chars=" \n\t\r")
+          utf16::trim(picked_folder, chars=" \n\t\r")
         }
-        let uri = if is_ssh { "" } else { mbt_compat::str_trim(uri_field.text(), chars=" \n\t\r") }
-        let notes = mbt_compat::str_trim(notes_field.text(), chars=" \n\t\r")
+        let uri = if is_ssh { "" } else { utf16::trim(uri_field.text(), chars=" \n\t\r") }
+        let notes = utf16::trim(notes_field.text(), chars=" \n\t\r")
         let pairs : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws)), ("name", str(name))]
         match source {
           VaultItem(vault, item) => {
@@ -194,7 +196,7 @@ pub fn bitwarden_save_dialog(
             match typed {
               Some((secret, username)) => {
                 let tp : Array[(String, mbt_compat::MbtJson)] = [("secret", str(secret))]
-                let u = mbt_compat::str_trim(username, chars=" \n\t\r")
+                let u = utf16::trim(username, chars=" \n\t\r")
                 if u != "" {
                   tp.push(("username", str(u)))
                 }
@@ -231,8 +233,8 @@ pub fn bitwarden_save_dialog(
       }
       sf::button_node(p, fn() { tr("web-pages.plugins.bitwarden.saveConfirm") }, submit, tone=.Primary, busy=fn() { saving.get() }, disabled=fn() {
         saving.get() ||
-        mbt_compat::str_trim(name_text.get(), chars=" \n\t\r") == "" ||
-        (folder_choice.get() == new_folder_token && mbt_compat::str_trim(new_folder_text.get(), chars=" \n\t\r") == "")
+        utf16::trim(name_text.get(), chars=" \n\t\r") == "" ||
+        (folder_choice.get() == new_folder_token && utf16::trim(new_folder_text.get(), chars=" \n\t\r") == "")
       })
       |> ignore
     })

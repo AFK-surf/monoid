@@ -1,5 +1,5 @@
+import "collections"
 import "hostapi"
-import "mbt_compat"
 import "sfbase"
 import "ui"
 import "view"
@@ -19,14 +19,14 @@ fn workspace_windows_said(root : view::View, src : sfbase::Source, wid : Int) ->
   // (kept for the next start, by the process's host alone)
   host_reacts(root, wid, sfbase::workspace_windows_now, fn(now) { sfbase::workspace_windows_said(src, now) })
   guard wid == 0 else { return }
-  root.reacts(fn() { mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }).unwrap_or("") }, sfbase::main_workspace_note)
+  root.reacts(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }).unwrap_or("") }, sfbase::main_workspace_note)
   // (the workspace in view gone to a window of its own: the first window goes on with the next one no window shows of
   // its own, as the person ordered them; none left, its window_held card: workspace_held_now)
   root.reacts(fn() {
     let (now, all, _, _) = sfbase::workspace_in_view(src)
     match now {
       Some(w) if sfbase::workspace_window_of(w.id) is Some(_) =>
-      match mbt_compat::arr_iter(all).find_first(fn(o) { sfbase::workspace_window_of(o.id) is None }) {
+      match collections::arr_iter(all).find_first(fn(o) { sfbase::workspace_window_of(o.id) is None }) {
         Some(next) => Some(next.id)
         None => None
       }
@@ -77,7 +77,7 @@ fn workspace_held_now(src : sfbase::Source, wid : Int) -> Option[sfbase::Workspa
   guard wid == 0 else { return None }
   let (now, all, _, _) = sfbase::workspace_in_view(src)
   match now {
-    Some(w) if sfbase::workspace_window_of(w.id) is Some(_) && mbt_compat::arr_iter(all).all(fn(o) { sfbase::workspace_window_of(o.id) is Some(_) }) => Some(w)
+    Some(w) if sfbase::workspace_window_of(w.id) is Some(_) && collections::arr_iter(all).all(fn(o) { sfbase::workspace_window_of(o.id) is Some(_) }) => Some(w)
     _ => None
   }
 }

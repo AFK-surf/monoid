@@ -5,6 +5,8 @@
 // they cost past a cache read), why prefixes were lost (another account, the cache's time, evicted within it) and the
 // hit rate's trend over the span. Stations from before the statistic say no rows: the card is not shown.
 
+import "collections"
+import "dmath"
 import "mbt_compat"
 import "paint"
 import "settings"
@@ -54,13 +56,13 @@ fn ov_cache_trend(s : String) -> Array[Double] {
 ///|
 fn ov_cache_row_of(j : mbt_compat::MbtJson) -> OvCacheRow {
   let v = Some(j)
-  let n = mbt_compat::arr_map(settings::items(v, "n"), fn(x) {
+  let n = collections::arr_map(settings::items(v, "n"), fn(x) {
     match x {
       mbt_compat::MbtJson::Number(d, _) => d
       _ => -1.0
     }
   })
-  let at = fn(i : Int) -> Double { mbt_compat::arr_get(n, i).unwrap_or(-1.0) }
+  let at = fn(i : Int) -> Double { collections::arr_get(n, i).unwrap_or(-1.0) }
   OvCacheRow::{
     key: settings::text(v, "key"),
     model: settings::text(v, "model"),
@@ -92,7 +94,7 @@ fn ov_cache_pct(pm : Double) -> String {
   if pm < 0.0 {
     return "—"
   }
-  let t = mbt_compat::double_round(pm).to_int()
+  let t = dmath::round_half_up(pm).to_int()
   (t / 10).to_string() + "." + (t % 10).to_string() + "%"
 }
 
@@ -100,13 +102,13 @@ fn ov_cache_pct(pm : Double) -> String {
 /// Tokens counted in thousands, short: `850K`, `1.2M`, `3.4B`.
 fn ov_cache_tokens(k : Double) -> String {
   let tenth = fn(v : Double) -> String {
-    let t = mbt_compat::double_round(v * 10.0).to_int()
+    let t = dmath::round_half_up(v * 10.0).to_int()
     if t % 10 == 0 || t >= 1000 { (t / 10).to_string() } else { (t / 10).to_string() + "." + (t % 10).to_string() }
   }
   if k < 0.0 {
     "—"
   } else if k < 1000.0 {
-    mbt_compat::double_round(k).to_int().to_string() + "K"
+    dmath::round_half_up(k).to_int().to_string() + "K"
   } else if k < 1000000.0 {
     tenth(k / 1000.0) + "M"
   } else {
@@ -120,7 +122,7 @@ fn ov_cache_money(d : Double) -> String {
   if d < 0.0 {
     return "—"
   }
-  let cents = mbt_compat::double_round(d * 100.0).to_int()
+  let cents = dmath::round_half_up(d * 100.0).to_int()
   let c = cents % 100
   "$" + (cents / 100).to_string() + "." + (if c < 10 { "0" } else { "" }) + c.to_string()
 }
@@ -151,8 +153,8 @@ fn ov_cache_plot(points : Array[Double], w : Double, h : Double) -> (Array[paint
       low = p
     }
   }
-  let floor = mbt_compat::cmp_maximum(0.0, ((low - 5.0) / 10.0).floor() * 10.0)
-  let y_of = fn(v : Double) -> Double { pad + (1.0 - (mbt_compat::cmp_minimum(100.0, v) - floor) / (100.0 - floor)) * (h - pad * 2.0) }
+  let floor = collections::cmp_maximum(0.0, ((low - 5.0) / 10.0).floor() * 10.0)
+  let y_of = fn(v : Double) -> Double { pad + (1.0 - (collections::cmp_minimum(100.0, v) - floor) / (100.0 - floor)) * (h - pad * 2.0) }
   let shapes : Array[paint::Shape] = []
   let lines : Array[paint::Line] = [paint::line([(0.0, h - pad), (w, h - pad)], width=1.0, color=t.p.line)]
   let ink = t.p.accent
@@ -268,7 +270,7 @@ pub fn ov_cache_span_node(b : view::View) -> Unit {
 /// (card_piece_node: a row made only as it comes into view, as the page's other lists' are), its place among the rows
 /// telling which piece it is.
 pub fn ov_cache_piece_node(b : view::View, rows : () -> Array[OvCacheRow], key : () -> String) -> Unit {
-  let last : signals::Ref[Option[(OvCacheRow, sf::CardPiece)]] = mbt_compat::ref_new(Option::None)
+  let last : signals::Ref[Option[(OvCacheRow, sf::CardPiece)]] = signals::ref_new(Option::None)
   let now = signals::computed(fn(_) {
     let rs = rows()
     let k = key()
@@ -280,7 +282,7 @@ pub fn ov_cache_piece_node(b : view::View, rows : () -> Array[OvCacheRow], key :
     last.v
   }, same=fn(a, b) { a == b })
   b.grow(.Is(1.0)) |> ignore
-  sf::card_piece_node(b, fn() { mbt_compat::opt_map(now.get(), fn(n) { n.1 }).unwrap_or(sf::CardPiece::CardWhole) }, wide_card=true, wide_gap=16.0, fn(card) {
+  sf::card_piece_node(b, fn() { collections::opt_map(now.get(), fn(n) { n.1 }).unwrap_or(sf::CardPiece::CardWhole) }, wide_card=true, wide_gap=16.0, fn(card) {
     card.by_room(fn(inner, room) {
       // (narrow, a piece's rows as far in as the pools' card has its own; wide, the wide card's pad is in already)
       inner.padding(.By(fn() { if sf::look_node(inner) is .Narrow { (12.0, 12.0, 12.0, 12.0) } else { (0.0, 0.0, 0.0, 10.0) } })) |> ignore
@@ -289,7 +291,7 @@ pub fn ov_cache_piece_node(b : view::View, rows : () -> Array[OvCacheRow], key :
           Some((r, _)) => r
           None => ov_cache_row_of(mbt_compat::MbtJson::Null)
         }
-      }, fn() { mbt_compat::cmp_maximum(0.0, room.width() - (if sf::look_node(inner) is .Narrow { 24.0 } else { 0.0 })) })
+      }, fn() { collections::cmp_maximum(0.0, room.width() - (if sf::look_node(inner) is .Narrow { 24.0 } else { 0.0 })) })
     })
   })
 }
@@ -320,7 +322,7 @@ pub fn ov_cache_more_node(b : view::View, hidden : () -> Int) -> Unit {
 /// How many more models `modelCache` had of `workspace` over `span` than its rows show.
 pub fn ov_cache_hidden(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Int {
   let topic = fn() {
-    (core.topic)("modelCache", mbt_compat::ordered_map_from_array([
+    (core.topic)("modelCache", collections::ordered_map_from_array([
       ("scope", mbt_compat::MbtJson::String(workspace())),
       ("span", mbt_compat::MbtJson::String(span())),
     ])).get()
@@ -333,11 +335,11 @@ pub fn ov_cache_hidden(core : settings::Core, workspace : () -> String, span : (
 /// The rows `modelCache` says of `workspace` over `span`, made again only where a row's JSON changed.
 pub fn ov_cache_rows(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Array[OvCacheRow] {
   let topic = fn() {
-    (core.topic)("modelCache", mbt_compat::ordered_map_from_array([
+    (core.topic)("modelCache", collections::ordered_map_from_array([
       ("scope", mbt_compat::MbtJson::String(workspace())),
       ("span", mbt_compat::MbtJson::String(span())),
     ])).get()
   }
-  let made = signals::computed(fn(_) { mbt_compat::arr_map(settings::items(topic().value, "rows"), ov_cache_row_of) }, same=fn(a, b) { a == b })
+  let made = signals::computed(fn(_) { collections::arr_map(settings::items(topic().value, "rows"), ov_cache_row_of) }, same=fn(a, b) { a == b })
   fn() { made.get() }
 }

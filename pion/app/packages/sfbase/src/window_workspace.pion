@@ -1,3 +1,4 @@
+import "collections"
 import "mbt_compat"
 import "hostapi"
 import "settings"
@@ -18,7 +19,7 @@ import "ui"
 /// The window of this run that shows workspace `ws` as a window of its own, by its id, followed: None where none does.
 pub fn workspace_window_of(ws : String) -> Option[Int] {
   ws_windows_told.get() |> ignore
-  mbt_compat::ordered_map_get_mapkey(ws_windows, ws)
+  collections::ordered_map_get_mapkey(ws_windows, ws)
 }
 
 ///|
@@ -26,7 +27,7 @@ pub fn workspace_window_of(ws : String) -> Option[Int] {
 pub fn workspace_windows_now() -> Array[String] {
   ws_windows_told.get() |> ignore
   let out : Array[String] = []
-  { let it = mbt_compat::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((ws, _)) => out.push(ws), None => break } } }
+  { let it = collections::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((ws, _)) => out.push(ws), None => break } } }
   out
 }
 
@@ -74,7 +75,7 @@ pub fn workspace_window_open(ws : String) -> Bool {
   }
   // (what this window shows of it, its stack, handed over as it is: history_apply_pages)
   // (asked of another window's rail where the first window shows it: the first's handed)
-  let handed : signals::Ref[Array[Page]] = mbt_compat::ref_new([])
+  let handed : signals::Ref[Array[Page]] = signals::ref_new([])
   if shell_workspace_now() == ws {
     handed.v = app.nav.pages()
   } else if shell_in.v != 0 && main_workspace.untracked() == ws {
@@ -113,7 +114,7 @@ fn workspace_window_waits(wid : Int, f : () -> Unit) -> Unit {
     in_shell(wid, f)
     return
   }
-  match mbt_compat::ordered_map_get_mapkey(ws_window_waiting, wid) {
+  match collections::ordered_map_get_mapkey(ws_window_waiting, wid) {
     Some(fs) => fs.push(f)
     Option::None => ws_window_waiting.set(wid, [f])
   }
@@ -123,7 +124,7 @@ fn workspace_window_waits(wid : Int, f : () -> Unit) -> Unit {
 /// Workspace window `wid`'s tree made (sfapp's shell_window_tree, in its shell): what waited for it done, in the order
 /// it was asked.
 pub fn workspace_window_ready(wid : Int) -> Unit {
-  guard mbt_compat::ordered_map_get_mapkey(ws_window_waiting, wid) is Some(fs) else { return }
+  guard collections::ordered_map_get_mapkey(ws_window_waiting, wid) is Some(fs) else { return }
   ws_window_waiting.remove(wid)
   for f in fs {
     in_shell(wid, f)
@@ -142,7 +143,7 @@ pub fn workspace_move_on(src : Source, ws : String) -> Unit {
 fn workspace_window_said(ws : String, wid : Int) -> Unit {
   // (one workspace a window: another it showed before let go of)
   let was : Array[String] = []
-  { let it = mbt_compat::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((w, id)) => { if id == wid && w != ws { was.push(w) } }, None => break } } }
+  { let it = collections::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((w, id)) => { if id == wid && w != ws { was.push(w) } }, None => break } } }
   for w in was {
     ws_windows.remove(w)
   }
@@ -162,7 +163,7 @@ fn workspace_window_moved(wid : Int, ws : String) -> Unit {
 /// Whether window `wid` shows a workspace as a window of its own now.
 fn workspace_window_wid_shows(wid : Int) -> Bool {
   let mut found = false
-  { let it = mbt_compat::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((_, id)) => { if id == wid { found = true } }, None => break } } }
+  { let it = collections::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((_, id)) => { if id == wid { found = true } }, None => break } } }
   found
 }
 
@@ -173,7 +174,7 @@ fn workspace_window_gone(wid : Int) -> Unit {
   ws_window_waiting.remove(wid)
   guard workspace_window_wid_shows(wid) else { return }
   let gone : Array[String] = []
-  { let it = mbt_compat::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((w, id)) => { if id == wid { gone.push(w) } }, None => break } } }
+  { let it = collections::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((w, id)) => { if id == wid { gone.push(w) } }, None => break } } }
   for w in gone {
     ws_windows.remove(w)
   }
@@ -223,7 +224,7 @@ pub fn in_workspace_window(ws : String, f : () -> Unit) -> Bool {
 pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
   guard signals::untracked(fn() { workspace_window_of(ws) }) is Some(wid) else { return false }
   // (what that window shows of it over its Home, handed back: the first window shows it as that one did)
-  let handed : signals::Ref[Array[Page]] = mbt_compat::ref_new([])
+  let handed : signals::Ref[Array[Page]] = signals::ref_new([])
   if shells_open.contains(wid) {
     in_shell(wid, fn() { handed.v = app.nav.pages() })
   }
@@ -281,11 +282,11 @@ pub fn workspace_window_drawn_now() -> Bool {
 /// first window shows alone. Whether it was done (false: not yet, the prefs or the workspaces not read whole).
 pub fn workspace_windows_restore(src : Source) -> Bool {
   guard !ws_windows_restored.v else { return true }
-  let prefs = src.topic("prefs", mbt_compat::ordered_map_new()).get().value
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   // (only once every account's workspaces are read whole: one that failed for now leaves out nothing kept)
-  guard prefs is Some(_) && workspaces_settled(src.topic("workspaces", mbt_compat::ordered_map_new()).get().value) is Some(all) else { return false }
+  guard prefs is Some(_) && workspaces_settled(src.topic("workspaces", collections::ordered_map_new()).get().value) is Some(all) else { return false }
   ws_windows_restored.v = true
-  let kept = mbt_compat::arr_map(settings::items(prefs, "workspaceWindows"), fn(v) {
+  let kept = collections::arr_map(settings::items(prefs, "workspaceWindows"), fn(v) {
     match v {
       mbt_compat::MbtJson::String(s) => s
       _ => ""
@@ -295,7 +296,7 @@ pub fn workspace_windows_restore(src : Source) -> Bool {
   ws_windows_kept.v = kept
   guard ui::window_opens() && ui::windows_here() else { return true }
   for ws in kept {
-    if ws != "" && mbt_compat::arr_iter(all).any(fn(w) { w.id == ws }) {
+    if ws != "" && collections::arr_iter(all).any(fn(w) { w.id == ws }) {
       workspace_window_open(ws) |> ignore
     }
   }
@@ -309,8 +310,8 @@ pub fn workspace_windows_said(src : Source, now : Array[String]) -> Unit {
   guard ws_windows_restored.v && !src.read_only else { return }
   guard ws_windows_kept.v != now else { return }
   ws_windows_kept.v = now
-  let ids = mbt_compat::arr_map(now, fn(s) { mbt_compat::MbtJson::String(s) })
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspaceWindows", mbt_compat::MbtJson::Array(ids))])), answer_unread)
+  let ids = collections::arr_map(now, fn(s) { mbt_compat::MbtJson::String(s) })
+  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceWindows", mbt_compat::MbtJson::Array(ids))])), answer_unread)
 }
 
 ///|

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "sf"
 import "sfapp"
 import "sfbase"
@@ -23,7 +23,7 @@ let wpt_url : String = "https://example.com/docs"
 
 ///|
 /// The page of the open web the test opened last (wpt_took), whichever address its page went to since.
-let wpt_last : signals::Ref[Option[sfbase::WebPageAt]] = mbt_compat::ref_new(Option::None)
+let wpt_last : signals::Ref[Option[sfbase::WebPageAt]] = signals::ref_new(Option::None)
 
 ///|
 fn wpt_at() -> sfbase::WebPageAt {
@@ -70,7 +70,7 @@ fn wpt_owned(t : ui::Tester) -> Unit {
 }
 
 ///|
-let wpt_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+let wpt_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
 
 ///|
 fn wpt_settle(t : ui::Tester) -> Unit {
@@ -91,13 +91,13 @@ fn wpt_view_id() -> Int {
 ///|
 /// How many browser's views (kind 5) the host was asked to open.
 fn wpt_opened(t : ui::Tester) -> Int {
-  mbt_compat::arr_filter(t.views(), fn(v) { v.starts_with("open ") && mbt_compat::arr_get(v.split(" "), 2) == Some("5") }).length()
+  collections::arr_filter(t.views(), fn(v) { v.starts_with("open ") && collections::arr_get(v.split(" "), 2) == Some("5") }).length()
 }
 
 ///|
 /// Button `label` in window `wid` of the run pressed, where it is drawn there: whether it was.
 fn wpt_tap_in(t : ui::Tester, wid : Int, label : String) -> Bool {
-  let pressed = mbt_compat::ref_new(false)
+  let pressed = signals::ref_new(false)
   t.in_window(wid, fn() {
     match t.query(.Button, label=label) {
       Some(b) => {
@@ -112,7 +112,7 @@ fn wpt_tap_in(t : ui::Tester, wid : Int, label : String) -> Bool {
 
 ///|
 fn wpt_holes_in(t : ui::Tester, wid : Int) -> Int {
-  let n = mbt_compat::ref_new(0)
+  let n = signals::ref_new(0)
   t.in_window(wid, fn() { n.v = t.holes().length() })
   n.v
 }
@@ -158,7 +158,7 @@ test "web page: an http(s) link opens in the app's browser, still.fail's in the 
       wpt_check(sfbase::toast_words() == sf::t("web-pages.webPage.refused"), at + ": said refused: " + href)
     }
     wpt_check(wpt_opened(t) == 1, at + ": never a browser's view for those")
-    wpt_check(mbt_compat::arr_filter(t.views(), fn(v) { v.contains("javascript:") || v.contains("file:") }).is_empty(), at + ": the host never told them")
+    wpt_check(collections::arr_filter(t.views(), fn(v) { v.contains("javascript:") || v.contains("file:") }).is_empty(), at + ": the host never told them")
   }
 }
 
@@ -205,7 +205,7 @@ test "web page: its address goes as typed (a bare site over https), refuses othe
     t.enter()
     wpt_settle(t)
     wpt_check(sfbase::toast_words() == sf::t("web-pages.webPage.badAddress"), at + ": said refused")
-    wpt_check(mbt_compat::arr_filter(t.views(), fn(v) { v.contains("javascript:") }).is_empty(), at + ": nothing loaded")
+    wpt_check(collections::arr_filter(t.views(), fn(v) { v.contains("javascript:") }).is_empty(), at + ": nothing loaded")
     // one of the clouds' own sites typed: the system's browser's, never loaded here
     t.click(.TextField, label=sf::t("web-pages.webPage.address"))
     t.frame()
@@ -213,7 +213,7 @@ test "web page: its address goes as typed (a bare site over https), refuses othe
     t.enter()
     wpt_settle(t)
     wpt_check(t.opened().contains("https://app.still.fail/w/ws1"), at + ": the system's: " + t.opened().join(","))
-    wpt_check(mbt_compat::arr_filter(t.views(), fn(v) { v.starts_with("site load") && v.contains("still.fail") }).is_empty(), at + ": never loaded here: " + mbt_compat::arr_filter(t.views(), fn(v) { v.contains("still.fail") }).join(" | "))
+    wpt_check(collections::arr_filter(t.views(), fn(v) { v.starts_with("site load") && v.contains("still.fail") }).is_empty(), at + ": never loaded here: " + collections::arr_filter(t.views(), fn(v) { v.contains("still.fail") }).join(" | "))
     // its title, as its page says it: the window of its own's
     t.click(.Button, label=sf::t("web-pages.screen.window"))
     wpt_settle(t)
@@ -248,7 +248,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     wpt_check(t.holes().length() == 0, at + ": none drawn in the first window")
     wpt_check(wpt_holes_in(t, wid) > 0, at + ": drawn in its window")
     wpt_check(t.query(.Button, label=sf::t("web-pages.window.takeBack")) is Some(_), at + ": its place says where it is")
-    let audit_in = mbt_compat::ref_new([])
+    let audit_in = signals::ref_new([])
     t.in_window(wid, fn() { audit_in.v = t.audit() })
     wpt_check(audit_in.v == [], at + ": its window's audit " + audit_in.v.join("; "))
     t.move_to(720.0, 450.0)
@@ -334,7 +334,7 @@ test "web page: moved back from its window while other pages cover it, it comes 
     wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": on top")
     // (what was over it gone back from or kept as the frame lays its pages out: on top, once)
     wpt_check(sfbase::app.nav.top() != other, at + ": what covered it no longer on top")
-    wpt_check(mbt_compat::arr_filter(pages, fn(p) { p is .WebPage(_) }).length() == 1, at + ": once on the stack")
+    wpt_check(collections::arr_filter(pages, fn(p) { p is .WebPage(_) }).length() == 1, at + ": once on the stack")
     wpt_check(t.windows_beside().length() == 0 && t.holes().length() > 0, at + ": drawn here, its window closed")
     wpt_check(wpt_view_id() == id && wpt_opened(t) == 1 && !t.views().contains("close \{id}"), at + ": the same view")
   }
@@ -503,7 +503,7 @@ test "web page: its window's page asks to leave in that window; not taken, it as
     let wid = t.windows_beside()[0].0
     t.browser_follows(id, "mailto:a@example.com")
     wpt_settle(t)
-    let there = mbt_compat::ref_new(false)
+    let there = signals::ref_new(false)
     t.in_window(wid, fn() { there.v = t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_) })
     wpt_check(there.v, at + ": asked in its window")
     wpt_check(t.find(sf::t("web-pages.webPage.leaveTitle")) is Option::None, at + ": not in the app's window")
@@ -513,7 +513,7 @@ test "web page: its window's page asks to leave in that window; not taken, it as
     for n in 0..<5 {
       t.browser_follows(id, "mailto:x\{n}@example.com")
       wpt_settle(t)
-      let asked = mbt_compat::ref_new(false)
+      let asked = signals::ref_new(false)
       t.in_window(wid, fn() { asked.v = t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_) })
       wpt_check(!asked.v, at + ": asked no more (\{n})")
     }
@@ -523,7 +523,7 @@ test "web page: its window's page asks to leave in that window; not taken, it as
     wpt_settle(t)
     t.browser_follows(id, "mailto:b@example.com")
     wpt_settle(t)
-    let still = mbt_compat::ref_new(false)
+    let still = signals::ref_new(false)
     t.in_window(wid, fn() { still.v = t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_) })
     wpt_check(!still.v, at + ": asked no more as its page goes on by itself")
     // loaded again by the person (its ⟳): asked again; its account gone before it is taken: nothing opens
@@ -531,7 +531,7 @@ test "web page: its window's page asks to leave in that window; not taken, it as
     wpt_settle(t)
     t.browser_follows(id, "mailto:c@example.com")
     wpt_settle(t)
-    let again = mbt_compat::ref_new(false)
+    let again = signals::ref_new(false)
     t.in_window(wid, fn() { again.v = t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_) })
     wpt_check(again.v, at + ": asked again once loaded again")
     sfbase::web_sessions_owner_left(wpt_at().owner)
@@ -731,7 +731,7 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     let wid = t.windows_beside()[0].0
     t.set_window_inset_of(wid, true)
     t.run_for(ui::move_most_ms)
-    let seen = mbt_compat::ref_new(([], 0, -1.0))
+    let seen = signals::ref_new(([], 0, -1.0))
     t.in_window(wid, fn() {
       let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
       let before_min = match t.query(.Button, label=sf::t("desktop.menu.minimize")) {

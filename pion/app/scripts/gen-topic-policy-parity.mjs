@@ -31,6 +31,7 @@ const pion = `// The TypeScript core's answers to the same topics (\`client/core
 // \`isKnownTopic\`, \`DEVICE_GLOBAL_TOPICS\`): every topic of \`protocol.ts\` \`TOPICS\` and one it does not name, each with
 // the params they read. Written by \`node pion/app/scripts/gen-topic-policy-parity.mjs\`; never edit it.
 
+import "collections"
 import "mbt_compat"
 
 fn tpp_must(ok : Bool, what : String) -> Unit {
@@ -49,7 +50,7 @@ fn tpp_parse(s : String) -> mbt_compat::MbtJson {
 fn tpp_field(j : mbt_compat::MbtJson, key : String) -> mbt_compat::MbtJson {
   match j {
     mbt_compat::MbtJson::Object(o) =>
-    match mbt_compat::ordered_map_get_mapkey(o, key) {
+    match collections::ordered_map_get_mapkey(o, key) {
       Some(v) => v
       None => panic("no " + key)
     }

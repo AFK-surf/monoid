@@ -1,3 +1,4 @@
+import "collections"
 import "mbt_compat"
 
 fn cms_cat(parts : Array[Bytes]) -> Bytes {
@@ -116,7 +117,7 @@ test "writing_add sets optimistic width and height and preserves them across cor
   }
   let num_of = fn(j : mbt_compat::MbtJson, k : String) -> Double {
     match j {
-      .Object(m) => match mbt_compat::ordered_map_get_mapkey(m, k) {
+      .Object(m) => match collections::ordered_map_get_mapkey(m, k) {
         Some(.Number(n, _)) => n
         _ => 0.0
       }
@@ -125,7 +126,7 @@ test "writing_add sets optimistic width and height and preserves them across cor
   }
   let str_of = fn(j : mbt_compat::MbtJson, k : String) -> String {
     match j {
-      .Object(m) => match mbt_compat::ordered_map_get_mapkey(m, k) {
+      .Object(m) => match collections::ordered_map_get_mapkey(m, k) {
         Some(.String(s)) => s
         _ => ""
       }
@@ -140,11 +141,11 @@ test "writing_add sets optimistic width and height and preserves them across cor
   }
   // Core snapshot without width/height (e.g. before core probes or for AVIF on Hermes) must keep local dims.
   let vid_id = str_of(files[0], "id")
-  let core_file = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+  let core_file = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
     ("id", mbt_compat::MbtJson::String(vid_id)),
     ("name", mbt_compat::MbtJson::String("Record.mp4")),
     ("size", mbt_compat::MbtJson::Number(mp4.length().to_double(), Option::None)),
-    ("done", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("done", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
       ("name", mbt_compat::MbtJson::String("Record.mp4")),
       ("path", mbt_compat::MbtJson::String("/u/Record.mp4")),
     ]))),
@@ -154,7 +155,7 @@ test "writing_add sets optimistic width and height and preserves them across cor
     panic("expected with_kept_size to preserve top-level width=720 height=1652")
   }
   let done_j = match kept {
-    .Object(m) => mbt_compat::ordered_map_get_mapkey(m, "done").unwrap_or(mbt_compat::MbtJson::Null)
+    .Object(m) => collections::ordered_map_get_mapkey(m, "done").unwrap_or(mbt_compat::MbtJson::Null)
     _ => mbt_compat::MbtJson::Null
   }
   if num_of(done_j, "width") != 720.0 || num_of(done_j, "height") != 1652.0 {

@@ -4,19 +4,20 @@
 import "film"
 import "host"
 import "hostapi"
-import "mbt_compat"
 import "sf_assets_native"
 import "sfapp"
 import "sfbase"
 import "sfapp_assets_native"
+import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 extern "C" fn c_exit(code : Int) -> Unit = "exit"
 
 fn read_text(path : String) -> String {
   match film::read_file_bytes(path) {
-    Some(bs) => mbt_compat::utf8_decode_lossy(bs)
+    Some(bs) => utf16::decode_utf8_lossy(bs)
     None => ""
   }
 }
@@ -145,7 +146,7 @@ fn main() -> Unit {
       h.window_opens = fn() { true }
       h.windows_in_process = fn() { true }
       // (each window opened its own id, from 1)
-      let opened = mbt_compat::ref_new(0)
+      let opened = signals::ref_new(0)
       h.window_open_id = fn(_) {
         opened.v += 1
         opened.v

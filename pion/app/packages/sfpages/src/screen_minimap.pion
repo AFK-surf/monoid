@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "dmath"
 import "motion"
 import "paint"
 import "sf"
@@ -169,7 +169,7 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
     // (read out with how much of the picture is in sight, across and down)
     m.says(.By(fn() {
       let p = minimap_part(u)
-      let pct = fn(v : Double) { mbt_compat::double_round(v * 100.0).to_int().to_string() + "%" }
+      let pct = fn(v : Double) { dmath::round_half_up(v * 100.0).to_int().to_string() + "%" }
       Some(view::said(view::Role::Image, label=sf::t("android-misc.screen.minimap"), value=pct(p.w) + " × " + pct(p.h)))
     }), loc="src/sfpages/screen_minimap.pion:says")
     |> ignore
