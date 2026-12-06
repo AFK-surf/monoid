@@ -59,6 +59,7 @@ fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : B
     key: viewer_key(viewer),
     zstd: zstd,
     deadline: 0L,
+    cancel: host_runtime::CancelToken::new(),
   })
 }
 
@@ -215,4 +216,22 @@ test "parity(compress): streaming batch-lines+json flushes line-by-line, finishe
 
   host_native::release_shell()
   let _ = station_sys::unlink(shell_dir)
+}
+
+test "member_close and members_tick cancel pending MemberAsk CancelToken" {
+  let root = station_sys::tmpdir() + "/sf-mzs-cancel-" + station_sys::random_hex(6).unwrap_or("1")
+  let p = stream_test_plane(root, "", false)
+  mzs_setup_asked(p, 2001L, 20L, 201L, false)
+  let tok_close = p.members.asked[2001L].cancel
+  debug_assert(!host_runtime::cancelled(tok_close), "initially not cancelled")
+  let door = match p.members.doors.get(20L) { Some(d) => d; None => panic("door 20 missing") }
+  p.member_close(door, 0, "disconnect")
+  debug_assert(host_runtime::cancelled(tok_close), "member_close cancels pending MemberAsk token")
+  debug_assert(!p.members.asked.contains(2001L), "member_close removes pending ask")
+
+  mzs_setup_asked(p, 2002L, 21L, 202L, false)
+  let tok_timeout = p.members.asked[2002L].cancel
+  debug_assert(!host_runtime::cancelled(tok_timeout), "timeout ask initially not cancelled")
+  p.members_tick(1000L, 1L)
+  debug_assert(host_runtime::cancelled(tok_timeout), "members_tick deadline cancels pending MemberAsk token")
 }

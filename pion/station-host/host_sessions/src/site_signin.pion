@@ -463,35 +463,50 @@ fn site_signin_mcp(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPoo
 }
 
 fn site_signin_found(w : World, db : sql_db::Db, owner : TurnOwner, value : SiteSigninReady, stop : host_runtime::CancelToken, pool : WaitPool, plane : Option[host_mesh::PlaneInbox]) -> Unit {
-  let run = fn() -> Result[Option[String],String] {
-    let viewer = db.first("SELECT ws FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(value.session)])
-    let current = match viewer { Ok(Some(current)) => current; _ => return Err("This chat is archived or gone.") }
-    let ws = match sql_db::row_val(current,"ws") { Str(ws) => ws; _ => home_workspace(w,owner.data).unwrap_or("") }
-    if ws != value.workspace || session_member_email(db,value.session) != Some(value.starter) { return Err("The chat's owner or workspace changed.") }
-    match active_site_signin(db,value.session,value.site) {
-      Ok(Some(row)) => return Ok(Some(signin_waiting(row)))
-      Err(e) => return Err(e.message)
-      Ok(None) => ()
-    }
-    let id = match station_sys::random_hex(12) { Ok(s) => "g_"+s; Err(_) => return Err("Cannot create a sign-in request.") }
-    let row = base_codec::json_obj([
-      ("id",base_codec::json_str(id)),("session",base_codec::json_str(value.session)),("owner",base_codec::json_str(value.starter)),
-      ("site",base_codec::json_str(value.site)),("tab",base_codec::json_str(value.page.target)),("reason",base_codec::json_str(value.reason)),
-      ("origin",base_codec::json_str(value.page.origin)),("farview",base_codec::json_bool(value.page.farview)),
-      ("at",base_codec::json_int64(clock_now_ms(w)/1000L)),("status",base_codec::json_str("pending")),
-    ])
-    let success = "Asked "+value.starter+" to sign in to "+value.site+" (sign-in "+id+") on tab "+value.page.target+". "+UNDECIDED
-    let target = signin_thread(db,value.session)?
-    if text_column(target,"surface") != "chat" {
-      signin_post_external(w,db,owner,value,row,target,success,stop,pool,plane)?
-      return Ok(None)
-    }
-    site_signin_post(w,db,owner,row,target,false)?
-    Ok(Some(success))
-  }
-  match run() {
-    Ok(Some(text)) => answer(value.rid,Ok(text),value.done)
+  let home = home_workspace(w, owner.data).unwrap_or("")
+  let now = clock_now_ms(w)
+  let words = host_upkeep::config_lang(w, owner.data)
+  let res = site_signin_found_with(db, owner, value, home, now, words, fn(row : base_codec::Json, target : Map[String, base_codec::Json], success : String) -> Result[Unit, String] {
+    signin_post_external(w, db, owner, value, row, target, success, stop, pool, plane)
+  })
+  match res {
+    Ok(Some(text)) => answer(value.rid, Ok(text), value.done)
     Ok(None) => ()
-    Err(e) => answer(value.rid,Err(e),value.done)
+    Err(e) => answer(value.rid, Err(e), value.done)
   }
+}
+
+fn site_signin_found_with(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  value : SiteSigninReady,
+  home : String,
+  now : Int64,
+  words : host_upkeep::Words,
+  post_external : (base_codec::Json, Map[String, base_codec::Json], String) -> Result[Unit, String],
+) -> Result[Option[String], String] {
+  let viewer = db.first("SELECT ws FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1", [base_codec::json_str(value.session)])
+  let current = match viewer { Ok(Some(current)) => current; _ => return Err("This chat is archived or gone.") }
+  let ws = match sql_db::row_val(current, "ws") { Str(ws) => ws; _ => home }
+  if ws != value.workspace || session_member_email(db, value.session) != Some(value.starter) { return Err("The chat's owner or workspace changed.") }
+  match active_site_signin(db, value.session, value.site) {
+    Ok(Some(row)) => return Ok(Some(signin_waiting(row)))
+    Err(e) => return Err(e.message)
+    Ok(None) => ()
+  }
+  let id = match station_sys::random_hex(12) { Ok(s) => "g_" + s; Err(_) => return Err("Cannot create a sign-in request.") }
+  let row = base_codec::json_obj([
+    ("id", base_codec::json_str(id)), ("session", base_codec::json_str(value.session)), ("owner", base_codec::json_str(value.starter)),
+    ("site", base_codec::json_str(value.site)), ("tab", base_codec::json_str(value.page.target)), ("reason", base_codec::json_str(value.reason)),
+    ("origin", base_codec::json_str(value.page.origin)), ("farview", base_codec::json_bool(value.page.farview)),
+    ("at", base_codec::json_int64(now / 1000L)), ("status", base_codec::json_str("pending")),
+  ])
+  let success = "Asked " + value.starter + " to sign in to " + value.site + " (sign-in " + id + ") on tab " + value.page.target + ". " + UNDECIDED
+  let target = signin_thread(db, value.session)?
+  if text_column(target, "surface") != "chat" {
+    post_external(row, target, success)?
+    return Ok(None)
+  }
+  site_signin_post_with(db, owner, row, target, false, now, words)?
+  Ok(Some(success))
 }
