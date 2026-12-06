@@ -134,7 +134,7 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
       let told = fn(t : host_vault::VaultTold) -> Unit {
         if box.try_send(Request::Told(t.name,base_codec::json_stringify(t.data),base_codec::json_stringify(t.to),t.key)) { wake() }
       }
-      let (status,body) = self.door.member(w,m,ask.method,rest,query,ask.body,told=Some(told))
+      let (status,body) = self.door.member(w,m,ask.method,rest,query,ask.body,told=Some(told),cancel=Some(ask.cancel))
       if status >= 200 && status < 300 && ask.method != "GET" {
         if let Some(browser) = browser { browser.grants_changed() }
       }

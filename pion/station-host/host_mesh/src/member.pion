@@ -62,11 +62,13 @@ pub struct MemberAsk {
   inbox : PlaneInbox
   // A keyed write's slot in the part's book, settled as it is answered (`OnceBook::take`).
   once : Option[(String, OnceBook)]
+  // Cancelled when the member's connection/stream closes or times out before the answer is sent.
+  pub cancel : host_runtime::CancelToken
 }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
 pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox) -> MemberAsk {
-  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None }
+  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None, cancel: host_runtime::CancelToken::new() }
 }
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
@@ -283,6 +285,7 @@ struct MemberAsked {
   key : String
   // Whether the client asked for zstd compression (`accept-encoding: zstd`) and the path permits it.
   zstd : Bool
+  cancel : host_runtime::CancelToken
 }
 
 // Who a member is to what is told them: their person, workspace and role (a renewal or a check that changes any of
@@ -622,6 +625,7 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   }
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {
+      host_runtime::cancel(self.members.asked[token].cancel)
       let _ = self.members.asked.remove(token)
       self.stream_gone(token)
     }
@@ -972,12 +976,14 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   if queue.full() { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
-  self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer),zstd:want_zstd})
-  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox,once:None}
+  let cancel = host_runtime::CancelToken::new()
+  self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer),zstd:want_zstd,cancel:cancel})
+  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox,once:None,cancel:cancel}
   let note = MemberNote::Asked(ask)
   if queue.put(note) {
     if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
   } else {
+    host_runtime::cancel(cancel)
     let _ = self.members.asked.remove(token)
     self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is stopping\"}")
   }
