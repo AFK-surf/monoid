@@ -19,6 +19,7 @@ on:
       - "station/src/api/oldest.ts"
       - "pion/base/**"
       - "pion/rules/**"
+      - "pion/sched/**"
       - "client/hermes-host/**"
       - "bin/stillfail.ps1"
       - "client/core-ts/src/**"
@@ -3215,6 +3216,7 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
             pion/app/scripts
             client/core-ts/src
             client/i18n
@@ -3283,7 +3285,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
@@ -3355,6 +3357,15 @@ jobs:
             # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
             # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
             "$PIONC" test --release pion/rules
+            # (the scheduler core on the rules' `form`: format, type check, release tests with the golden vectors
+            # embedded, then its CLI run over the vectors file itself and the embedded copy held to it)
+            "$PIONC" fmt --check pion/sched
+            "$PIONC" check --json pion/sched
+            "$PIONC" test --release pion/sched
+            "$PIONC" build --release -p sched_cli -o "$RUNNER_TEMP/stillfail-sched" pion/sched
+            "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
+            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
+              --check pion/sched/packages/sched_core/conformance_vectors_test.pion
           ) > "$RUNNER_TEMP/rules.log" 2>&1 &
           PID_RULES=$!
           (
@@ -3375,10 +3386,10 @@ jobs:
           RC_NATIVE=0
           wait "$PID_NATIVE" || RC_NATIVE=$?
           T3="$(date +%s)"
-          echo "::group::pion/rules (fmt, release tests)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
+          echo "::group::pion/rules and pion/sched (fmt, check, release tests, conformance)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
           echo "::group::structure gate, secure natives, chat_tag"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
           echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, rules tail: $((T2 - T1))s, native C + chat_tag tail: $((T3 - T2))s"
-          [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules fmt or tests failed ($RC_RULES)"
+          [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules or pion/sched fmt, check, tests or conformance failed ($RC_RULES)"
           [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, secure natives or chat_tag failed ($RC_NATIVE)"
           [ "$RC" -eq 0 ] || echo "::error::pion/client-core fmt or release tests failed ($RC)"
           [ "$RC" -eq 0 ] && [ "$RC_RULES" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
@@ -3404,7 +3415,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**') }}
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -3519,7 +3530,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-

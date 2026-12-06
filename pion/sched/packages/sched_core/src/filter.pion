@@ -1,0 +1,421 @@
+///| Hard filters: what may never run where. Each refusal is recorded once in the trace's `filteredOut` with a stable
+///| code; a target or (target, account) pair that passes every filter is a candidate for scoring.
+
+import "form"
+
+///| What one decision works with, and the trace it writes as it goes.
+pub struct Ctx {
+  policy : Policy
+  req : Request
+  now : Double
+  seed : String
+  targets : Array[Target]
+  accounts : Array[Account]
+  swarm : form::Json
+  hooks : PluginHooks
+  filtered : Array[form::Json]
+  tiers_trace : Array[form::Json]
+}
+
+pub fn Ctx::refuse(self : Ctx, target_id : String, account_id : String, tier : String, code : String, detail : String) -> Unit {
+  // An account refused for itself ("*") is said once a tier, however many of its pools are tried.
+  if target_id == "*" {
+    let mut i = 0
+    while i < self.filtered.length() {
+      let f = self.filtered[i]
+      if jstr(f, "targetId", "") == "*" && jstr(f, "accountId", "") == account_id && jstr(f, "tier", "") == tier &&
+      jstr(f, "code", "") == code {
+        return
+      }
+      i = i + 1
+    }
+  }
+  self.filtered.push(form::Json::Obj([
+    ("targetId", form::Json::Str(target_id)),
+    ("accountId", if account_id == "" { form::Json::Null } else { form::Json::Str(account_id) }),
+    ("tier", form::Json::Str(tier)),
+    ("code", form::Json::Str(code)),
+    ("detail", form::Json::Str(detail)),
+  ]))
+}
+
+///| Whether a target is in a pool: "" is every target; a pool's `members` (when listed), `labels` (all equal) and
+///| `expr` (true over `target`) must all hold.
+pub fn Ctx::in_pool(self : Ctx, name : String, t : Target) -> Bool {
+  if name == "" {
+    return true
+  }
+  let mut i = 0
+  while i < self.policy.pools.length() {
+    let p = self.policy.pools[i]
+    if p.name == name {
+      if p.members.length() > 0 && !has_str(p.members, t.id) {
+        return false
+      }
+      match p.labels {
+        form::Json::Obj(e) => {
+          let mut j = 0
+          while j < e.length() {
+            match (e[j].1, target_label(t, e[j].0)) {
+              (form::Json::Str(want), Some(have)) => if want != have { return false }
+              _ => return false
+            }
+            j = j + 1
+          }
+        }
+        _ => ()
+      }
+      if p.expr != "" {
+        return match cel_holds(p.expr, [("target", t.raw), ("nowMs", form::Json::Num(self.now))]) {
+          Ok(b) => b
+          Err(_) => false
+        }
+      }
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+///| The first live `NoSchedule` taint the tolerations do not cover.
+pub fn untolerated(taints : Array[Taint], tols : Array[Toleration], now : Double) -> Option[Taint] {
+  let mut i = 0
+  while i < taints.length() {
+    let t = taints[i]
+    if t.effect == effect_no_schedule && taint_live(t, now) && !tolerates(tols, t) {
+      return Some(t)
+    }
+    i = i + 1
+  }
+  None
+}
+
+///| Live `PreferNoSchedule` taints the tolerations do not cover (each costs a fixed score penalty).
+pub fn soft_untolerated(taints : Array[Taint], tols : Array[Toleration], now : Double) -> Int {
+  let mut n = 0
+  let mut i = 0
+  while i < taints.length() {
+    let t = taints[i]
+    if t.effect == effect_prefer_no_schedule && taint_live(t, now) && !tolerates(tols, t) {
+      n = n + 1
+    }
+    i = i + 1
+  }
+  n
+}
+
+pub fn wake_text(t : Target) -> String {
+  t.id + " is " + t.wake
+}
+
+fn num_text(d : Double) -> String {
+  form::json_stringify(form::Json::Num(d))
+}
+
+///| Target filters of a chat placement (the account is judged apart): a station, awake (or sleeping where the tier
+///| wakes), every `NoSchedule` taint tolerated, the runtime installed, a free session slot.
+pub fn Ctx::chat_target_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Toleration]) -> Bool {
+  if t.kind != "station" {
+    self.refuse(t.id, "", tier.name, "TARGET_KIND", t.id + " is a " + t.kind + ", not a station")
+    return false
+  }
+  if t.wake == "offline" || (t.wake == "sleeping" && !tier.allow_sleeping) {
+    self.refuse(t.id, "", tier.name, if t.wake == "offline" { "TARGET_OFFLINE" } else { "TARGET_SLEEPING" }, wake_text(t))
+    return false
+  }
+  match untolerated(t.taints, tols, self.now) {
+    Some(x) => {
+      self.refuse(t.id, "", tier.name, "TAINT_NOT_TOLERATED", taint_label(x))
+      return false
+    }
+    None => ()
+  }
+  if self.req.runtime != "" && t.runtimes.length() > 0 && !has_str(t.runtimes, self.req.runtime) {
+    self.refuse(t.id, "", tier.name, "RUNTIME_MISSING", self.req.runtime + " is not installed on " + t.id)
+    return false
+  }
+  if t.max_sessions > 0.0 && t.active_sessions >= t.max_sessions {
+    self.refuse(t.id, "", tier.name, "CAPACITY_FULL", num_text(t.active_sessions) + "/" + num_text(t.max_sessions) +
+      " sessions")
+    return false
+  }
+  self.hook_filter(t, None, tier)
+}
+
+///| Account filters that do not depend on where it runs: its runtime and model, its circuit, quota and global
+///| session cap, and whether the tier takes metered accounts.
+pub fn Ctx::account_ok(self : Ctx, a : Account, tier : Tier) -> Bool {
+  if self.req.runtime != "" && a.runtime != self.req.runtime {
+    return false
+  }
+  if has_str(self.req.excluded, a.profile_id) || has_str(self.req.excluded, a.id) {
+    self.refuse("*", a.id, tier.name, "EXCLUDED_PROFILE", a.profile_id + " is excluded by the request")
+    return false
+  }
+  if self.req.model != "" && a.models.length() > 0 && !has_str(a.models, self.req.model) {
+    self.refuse("*", a.id, tier.name, "MODEL_UNSUPPORTED", a.id + " does not serve " + self.req.model)
+    return false
+  }
+  if a.circuit == "open" {
+    self.refuse("*", a.id, tier.name, "CIRCUIT_OPEN", a.id + "'s circuit is open")
+    return false
+  }
+  if a.quota_exhausted {
+    self.refuse("*", a.id, tier.name, "QUOTA_EXHAUSTED", a.id + "'s quota is spent")
+    return false
+  }
+  if a.max_concurrent > 0.0 && a.global_active >= a.max_concurrent {
+    self.refuse("*", a.id, tier.name, "GLOBAL_CAP_REACHED", num_text(a.global_active) + "/" + num_text(a.max_concurrent) +
+      " sessions across stations")
+    return false
+  }
+  if !tier.allow_metered && a.billing == "metered" {
+    self.refuse("*", a.id, tier.name, "METERED_DISALLOWED", "tier " + tier.name + " takes no metered account")
+    return false
+  }
+  true
+}
+
+///| Whether an account may serve a target: its own host always; another only while its host is reachable (or within
+///| the disconnect grace), its share scope reaches the target, it carries no live `NoBorrow` taint, and its egress
+///| group (when it has one) is the target's.
+pub fn Ctx::pair_ok(self : Ctx, t : Target, a : Account, tier : Tier, constraints : Array[(String, Program)]) -> Bool {
+  if a.host != t.id {
+    if account_no_borrow(a, self.now) {
+      self.refuse(t.id, a.id, tier.name, "NO_BORROW", a.id + " is protected from borrowing (NoBorrow)")
+      return false
+    }
+    let grace = a.host_last_seen_ms >= 0.0 && self.now - a.host_last_seen_ms <= self.policy.resilience.host_grace_ms
+    if !a.host_reachable && !grace {
+      self.refuse(t.id, a.id, tier.name, "HOST_UNREACHABLE", a.host + " (host of " + a.id + ") is unreachable")
+      return false
+    }
+    let auto_ok = a.share_auto && (!self.has_pool("auto") || self.in_pool("auto", t))
+    if !(a.share_all || has_str(a.share_stations, t.id) || auto_ok) {
+      self.refuse(t.id, a.id, tier.name, "SHARE_SCOPE_DENIED", a.id + " is not shared with " + t.id)
+      return false
+    }
+  }
+  if a.egress != "" && a.egress != t.egress {
+    self.refuse(t.id, a.id, tier.name, "EGRESS_MISMATCH", a.id + " egresses via " + a.egress + ", " + t.id + " via " +
+      (if t.egress == "" { "(none)" } else { t.egress }))
+    return false
+  }
+  if !self.constraints_hold(t, Some(a), tier, constraints) {
+    return false
+  }
+  self.hook_filter(t, Some(a), tier)
+}
+
+pub fn Ctx::has_pool(self : Ctx, name : String) -> Bool {
+  let mut i = 0
+  while i < self.policy.pools.length() {
+    if self.policy.pools[i].name == name {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+///| Compiles a tier's constraints once (validation already proved they compile).
+pub fn compile_constraints(tier : Tier) -> Array[(String, Program)] {
+  let out : Array[(String, Program)] = []
+  let mut i = 0
+  while i < tier.constraints.length() {
+    match cel_compile(tier.constraints[i]) {
+      Ok(p) => out.push((tier.constraints[i], p))
+      Err(_) => ()
+    }
+    i = i + 1
+  }
+  out
+}
+
+pub fn Ctx::cel_env(self : Ctx, t : Target, a : Option[Account]) -> Array[(String, form::Json)] {
+  [
+    ("target", t.raw),
+    (
+      "account",
+      match a {
+        Some(x) => x.raw
+        None => form::Json::Null
+      },
+    ),
+    ("req", self.req.raw),
+    ("nowMs", form::Json::Num(self.now)),
+  ]
+}
+
+pub fn Ctx::constraints_hold(self : Ctx, t : Target, a : Option[Account], tier : Tier, cs : Array[(String, Program)]) -> Bool {
+  if cs.length() == 0 {
+    return true
+  }
+  let env = self.cel_env(t, a)
+  let aid = match a {
+    Some(x) => x.id
+    None => ""
+  }
+  let mut i = 0
+  while i < cs.length() {
+    match cel_eval(cs[i].1, env) {
+      Ok(form::Json::Bool(true)) => ()
+      Ok(form::Json::Bool(false)) => {
+        self.refuse(t.id, aid, tier.name, "CONSTRAINT_FALSE", cs[i].0)
+        return false
+      }
+      Ok(_) => {
+        self.refuse(t.id, aid, tier.name, "CONSTRAINT_ERROR", cs[i].0 + ": not a bool")
+        return false
+      }
+      Err(e) => {
+        self.refuse(t.id, aid, tier.name, "CONSTRAINT_ERROR", cs[i].0 + ": " + e)
+        return false
+      }
+    }
+    i = i + 1
+  }
+  true
+}
+
+pub fn Ctx::hook_context(self : Ctx, t : Target, a : Option[Account], tier : Tier) -> form::Json {
+  form::Json::Obj([
+    ("workload", form::Json::Str(self.req.kind)),
+    ("tier", form::Json::Str(tier.name)),
+    ("target", t.raw),
+    (
+      "account",
+      match a {
+        Some(x) => x.raw
+        None => form::Json::Null
+      },
+    ),
+    ("req", self.req.raw),
+    ("nowMs", form::Json::Num(self.now)),
+  ])
+}
+
+fn Ctx::hook_filter(self : Ctx, t : Target, a : Option[Account], tier : Tier) -> Bool {
+  match self.hooks.custom_filter {
+    None => true
+    Some(f) => match f(self.hook_context(t, a, tier)) {
+      None => true
+      Some(why) => {
+        self.refuse(
+          t.id,
+          match a {
+            Some(x) => x.id
+            None => ""
+          },
+          tier.name,
+          "PLUGIN_FILTER",
+          why,
+        )
+        false
+      }
+    }
+  }
+}
+
+///| Hardware and placement filters of a compute task: a station or rig, awake (or sleeping where the tier wakes),
+///| taints tolerated, and what `require` asks of its OS, architecture, GPU, memory, disk, cores, screen and labels.
+pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Toleration], cs : Array[(String, Program)]) -> Bool {
+  if t.kind != "station" && t.kind != "rig" {
+    self.refuse(t.id, "", tier.name, "TARGET_KIND", t.id + " is a " + t.kind)
+    return false
+  }
+  if t.wake == "offline" || (t.wake == "sleeping" && !tier.allow_sleeping) {
+    self.refuse(t.id, "", tier.name, if t.wake == "offline" { "TARGET_OFFLINE" } else { "TARGET_SLEEPING" }, wake_text(t))
+    return false
+  }
+  match untolerated(t.taints, tols, self.now) {
+    Some(x) => {
+      self.refuse(t.id, "", tier.name, "TAINT_NOT_TOLERATED", taint_label(x))
+      return false
+    }
+    None => ()
+  }
+  let r = self.req.require
+  let os = jstr(r, "os", "")
+  if os != "" && t.os != os {
+    self.refuse(t.id, "", tier.name, "REQUIRE_OS", "needs " + os + ", " + t.id + " runs " + t.os)
+    return false
+  }
+  let arch = jstr(r, "arch", "")
+  if arch != "" && t.arch != arch {
+    self.refuse(t.id, "", tier.name, "REQUIRE_ARCH", "needs " + arch + ", " + t.id + " is " + t.arch)
+    return false
+  }
+  if jbool(r, "gpu", false) && !t.gpu {
+    self.refuse(t.id, "", tier.name, "REQUIRE_GPU", t.id + " has no GPU")
+    return false
+  }
+  let mem = jnum(r, "minMemGiB", 0.0)
+  if mem > 0.0 && t.mem_gib < mem {
+    self.refuse(t.id, "", tier.name, "REQUIRE_MEMORY", "needs " + num_text(mem) + " GiB, " + t.id + " has " +
+      num_text(t.mem_gib))
+    return false
+  }
+  let disk = jnum(r, "minDiskGiB", 0.0)
+  if disk > 0.0 && t.disk_gib < disk {
+    self.refuse(t.id, "", tier.name, "REQUIRE_DISK", "needs " + num_text(disk) + " GiB disk, " + t.id + " has " +
+      num_text(t.disk_gib))
+    return false
+  }
+  if t.cpus > 0.0 && t.cpus < self.req.cpus {
+    self.refuse(t.id, "", tier.name, "REQUIRE_CPUS", "needs " + num_text(self.req.cpus) + " cores, " + t.id + " has " +
+      num_text(t.cpus))
+    return false
+  }
+  if jbool(r, "screen", false) && !t.screen {
+    self.refuse(t.id, "", tier.name, "REQUIRE_SCREEN", t.id + " has no screen")
+    return false
+  }
+  match jget(r, "labels") {
+    Some(form::Json::Obj(e)) => {
+      let mut i = 0
+      while i < e.length() {
+        let ok = match (e[i].1, target_label(t, e[i].0)) {
+          (form::Json::Str(want), Some(have)) => want == have
+          _ => false
+        }
+        if !ok {
+          self.refuse(t.id, "", tier.name, "REQUIRE_LABEL", "needs label " + e[i].0)
+          return false
+        }
+        i = i + 1
+      }
+    }
+    _ => ()
+  }
+  if !self.constraints_hold(t, None, tier, cs) {
+    return false
+  }
+  self.hook_filter(t, None, tier)
+}
+
+///| Why a task that fits a target's hardware cannot start there now: "person" or "screen" (its screen is held),
+///| "memory" (critical pressure), "cpu_slots" (too few free slots), or "" (it can start now).
+pub fn Ctx::task_blocker(self : Ctx, t : Target) -> String {
+  if jbool(self.req.require, "screen", false) && t.screen_held_by != "" {
+    return if t.screen_held_by == "person" { "person" } else { "screen" }
+  }
+  if t.mem_pressure == "critical" {
+    return "memory"
+  }
+  if t.wake != "sleeping" && t.free_cpu_slots < self.req.cpus {
+    return "cpu_slots"
+  }
+  ""
+}
+
+pub fn blocker_code(why : String) -> String {
+  if why == "person" || why == "screen" {
+    "SCREEN_HELD"
+  } else if why == "memory" {
+    "MEMORY_CRITICAL"
+  } else {
+    "CPU_SLOTS_FULL"
+  }
+}

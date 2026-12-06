@@ -1,0 +1,138 @@
+///| `turn_account_route`: which account the next turn of a session on a fixed station runs on.
+///|
+///| A session keeps its account (`keptCurrent: true`) on an ordinary turn (`reason` "normal") while that account can
+///| run at all: its circuit not open, its quota not spent, its global session cap not exceeded, its model served.
+///| A quota that could not be read (`quotaUnavailable`) or a crowded short window (>= 80% used) moves it only when
+///| `accountResilience` says so (`neverMoveOnQuotaUnavailable` / `neverMoveOnCrowdedShortWindow` false), because
+///| moving a running session costs its cache and has kicked sessions on a passing blip. Any other reason
+///| (`auth_fail`, `rate_limit`, `cap_full`, `repick`) or an unusable current account picks again: never an excluded
+///| profile, an account paid for already before a metered one, and the rest by score (the top `topK`, 3 by default).
+
+import "form"
+
+fn Ctx::station_target(self : Ctx) -> Target {
+  let mut i = 0
+  while i < self.targets.length() {
+    if self.targets[i].id == self.req.station_id {
+      return self.targets[i]
+    }
+    i = i + 1
+  }
+  target_of(form::Json::Obj([("id", form::Json::Str(self.req.station_id))]))
+}
+
+///| Why the current account must not keep the session, or "" when it may.
+fn Ctx::keep_blocker(self : Ctx, a : Account) -> (String, String) {
+  if self.req.runtime != "" && a.runtime != self.req.runtime {
+    return ("RUNTIME_MISMATCH", a.id + " runs " + a.runtime)
+  }
+  if a.circuit == "open" {
+    return ("CIRCUIT_OPEN", a.id + "'s circuit is open")
+  }
+  if a.quota_exhausted {
+    return ("QUOTA_EXHAUSTED", a.id + "'s quota is spent")
+  }
+  // The session itself is one of the account's active sessions: only more than the cap is over it.
+  if a.max_concurrent > 0.0 && a.global_active > a.max_concurrent {
+    return ("GLOBAL_CAP_REACHED", a.id + " is over its session cap")
+  }
+  if self.req.model != "" && a.models.length() > 0 && !has_str(a.models, self.req.model) {
+    return ("MODEL_UNSUPPORTED", a.id + " does not serve " + self.req.model)
+  }
+  let r = self.policy.resilience
+  if a.quota_unavailable && !r.never_move_quota_unavailable {
+    return ("QUOTA_UNAVAILABLE", a.id + "'s quota could not be read")
+  }
+  if a.short_pct >= crowded_percent && !r.never_move_crowded {
+    return ("SHORT_WINDOW_CROWDED", a.id + "'s short window is crowded")
+  }
+  ("", "")
+}
+
+fn Ctx::route(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
+  let station = self.station_target()
+  let tier = if rule.tiers.length() > 0 { rule.tiers[0] } else { builtin_rule(self.req.kind).tiers[0] }
+  let scorers = rule_scorers(rule, self.req.kind)
+  let tols = self.tolerations_for(rule)
+  let mut current : Option[Account] = None
+  let mut i = 0
+  while i < self.accounts.length() {
+    if self.accounts[i].id == self.req.current_account {
+      current = Some(self.accounts[i])
+    }
+    i = i + 1
+  }
+  match current {
+    Some(a) => if self.req.reason == "normal" {
+      let (code, detail) = self.keep_blocker(a)
+      if code == "" {
+        let c = self.score(station, Some(a), tier, scorers, tols, 0.0)
+        self.tiers_trace.push(form::Json::Obj([
+          ("name", form::Json::Str("keep-current")),
+          ("outcome", form::Json::Str("matched")),
+        ]))
+        return self.result(rule.id, "admit_now", Some(c), true, [c], [c], form::Json::Null, fair.trace)
+      }
+      self.refuse(station.id, a.id, "keep-current", code, detail)
+      self.tiers_trace.push(form::Json::Obj([
+        ("name", form::Json::Str("keep-current")),
+        ("outcome", form::Json::Str("spilled")),
+        ("spilloverReason", form::Json::Str(code)),
+      ]))
+    } else {
+      self.refuse(station.id, a.id, "keep-current", "MOVE_REQUESTED", "the turn asked to move: " + self.req.reason)
+    }
+    None => ()
+  }
+  let cs = compile_constraints(tier)
+  let ok : Array[Candidate] = []
+  i = 0
+  while i < self.accounts.length() {
+    let a = self.accounts[i]
+    let is_current = a.id == self.req.current_account
+    if !is_current && self.account_ok(a, tier) && self.pair_ok(station, a, tier, cs) {
+      ok.push(self.score(station, Some(a), tier, scorers, tols, 0.0))
+    }
+    i = i + 1
+  }
+  // Paid for already first: a metered account only when no prepaid or local one can run.
+  let mut paid = false
+  i = 0
+  while i < ok.length() {
+    match ok[i].account {
+      Some(a) => if a.billing != "metered" { paid = true }
+      None => ()
+    }
+    i = i + 1
+  }
+  let picks : Array[Candidate] = []
+  i = 0
+  while i < ok.length() {
+    let metered = match ok[i].account {
+      Some(a) => a.billing == "metered"
+      None => false
+    }
+    if paid && metered {
+      self.refuse(station.id, account_id_text(ok[i].account), tier.name, "PREPAID_AVAILABLE",
+        "a prepaid or local account can run")
+    } else {
+      picks.push(ok[i])
+    }
+    i = i + 1
+  }
+  rank(picks)
+  if picks.length() == 0 {
+    let reason = self.spill_reason(0)
+    self.trace_tier(tier, "", "spilled", reason)
+    return self.result(rule.id, "reject", None, false, [], [], form::Json::Str(reason), fair.trace)
+  }
+  self.trace_tier(tier, "", "matched", "")
+  self.result(rule.id, "admit_now", Some(picks[0]), false, picks, picks, form::Json::Null, fair.trace)
+}
+
+fn account_id_text(a : Option[Account]) -> String {
+  match a {
+    Some(x) => x.id
+    None => ""
+  }
+}

@@ -1,0 +1,173 @@
+///| `compile_legacy_json`: today's Monoid placement settings compiled into an equivalent `SchedulingPolicy` v1.
+///|
+///| Input `{stations: [{id, acceptAutoChats?, mode?, runtimes?}], connects: [{id, autoStation?, stations?, station?,
+///| runtime?}], profiles: [{id, shareAllowAuto?, shareStations?, billing?, priority?, newAccountProtection?}]}`.
+///| - Pool `auto`: the stations that take automatic chats (not `acceptAutoChats: false`, not `mode: "tasks"`).
+///| - A connect naming `stations`/`station` runs only there (pool `connect:<id>`); one with `autoStation: true` runs
+///|   in `auto` and never falls back to a station outside it; any other chat falls to `legacy:default` (pool `auto`).
+///| - Accounts paid for already run before metered ones, metered ones by their `priority` (smaller first, as
+///|   `apiKeyPriority`); a profile's share settings and new-account protection become `accountPolicies`.
+///| - `accountResilience` keeps sessions on their account through unreadable quotas and crowded short windows, with
+///|   a 10-minute host disconnect grace.
+///| The answer is `{"ok": true, "policy": <normalized>}` (it always validates) or `{"ok": false, "errors": [...]}`.
+
+import "form"
+
+fn chat_scorers() -> form::Json {
+  scorers_json([
+    ("prefer_prepaid_over_metered", 200.0),
+    ("account_locality", 100.0),
+    ("quota_urgency_pace", 40.0),
+    ("api_key_priority", 10.0),
+    ("least_turns_per_core", 10.0),
+  ])
+}
+
+fn route_scorers() -> form::Json {
+  scorers_json([
+    ("prefer_prepaid_over_metered", 200.0),
+    ("account_locality", 50.0),
+    ("quota_urgency_pace", 40.0),
+    ("api_key_priority", 10.0),
+  ])
+}
+
+fn scorers_json(xs : Array[(String, Double)]) -> form::Json {
+  let out : Array[form::Json] = []
+  let mut i = 0
+  while i < xs.length() {
+    out.push(form::Json::Obj([("name", form::Json::Str(xs[i].0)), ("weight", form::Json::Num(xs[i].1))]))
+    i = i + 1
+  }
+  form::Json::Arr(out)
+}
+
+fn chat_rule(id : String, matcher : Array[(String, form::Json)], tier : String, pool : String) -> form::Json {
+  form::Json::Obj([
+    ("id", form::Json::Str(id)),
+    ("match", form::Json::Obj(matcher)),
+    ("tiers", form::Json::Arr([form::Json::Obj([("name", form::Json::Str(tier)), ("pool", form::Json::Str(pool))])])),
+    ("scorers", chat_scorers()),
+    ("spilloverOn", form::Json::Arr([])),
+  ])
+}
+
+fn legacy_error(path : String, msg : String) -> form::Json {
+  form::Json::Obj([
+    ("ok", form::Json::Bool(false)),
+    (
+      "errors",
+      form::Json::Arr([
+        form::Json::Obj([
+          ("path", form::Json::Str(path)),
+          ("code", form::Json::Str("E_LEGACY")),
+          ("message", form::Json::Str(msg)),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+pub fn compile_legacy_json(legacy : form::Json) -> form::Json {
+  match legacy {
+    form::Json::Obj(_) => ()
+    _ => return legacy_error("", "legacy settings are an object")
+  }
+  let stations = jarr(legacy, "stations")
+  let auto_members : Array[String] = []
+  let mut i = 0
+  while i < stations.length() {
+    let s = stations[i]
+    let id = jstr(s, "id", "")
+    if id == "" {
+      return legacy_error("stations[" + i.to_string() + "].id", "a station has an id")
+    }
+    if jbool(s, "acceptAutoChats", true) && jstr(s, "mode", "") != "tasks" {
+      auto_members.push(id)
+    }
+    i = i + 1
+  }
+  // An empty member list would mean every target: a pool no station accepts holds a member no station is.
+  let pools : Array[form::Json] = [
+    form::Json::Obj([
+      ("name", form::Json::Str("auto")),
+      ("members", str_list_json(if auto_members.length() > 0 { auto_members } else { ["(none)"] })),
+    ]),
+  ]
+  let rules : Array[form::Json] = []
+  let connects = jarr(legacy, "connects")
+  i = 0
+  while i < connects.length() {
+    let c = connects[i]
+    let id = jstr(c, "id", "")
+    if id == "" {
+      return legacy_error("connects[" + i.to_string() + "].id", "a connect has an id")
+    }
+    let named = jstrs(c, "stations")
+    let one = jstr(c, "station", "")
+    if one != "" && !has_str(named, one) {
+      named.push(one)
+    }
+    let matcher : Array[(String, form::Json)] = [
+      ("kind", form::Json::Str("chat_placement")),
+      ("connectId", form::Json::Str(id)),
+    ]
+    if named.length() > 0 {
+      let pool = "connect:" + id
+      pools.push(form::Json::Obj([("name", form::Json::Str(pool)), ("members", str_list_json(named))]))
+      rules.push(chat_rule(pool, matcher, "explicit", pool))
+    } else if jbool(c, "autoStation", false) {
+      rules.push(chat_rule("connect:" + id + ":auto", matcher, "auto", "auto"))
+    }
+    i = i + 1
+  }
+  rules.push(chat_rule("legacy:default", [("kind", form::Json::Str("chat_placement"))], "auto", "auto"))
+  rules.push(form::Json::Obj([
+    ("id", form::Json::Str("legacy:turn")),
+    ("match", form::Json::Obj([("kind", form::Json::Str("turn_account_route"))])),
+    ("tiers", form::Json::Arr([form::Json::Obj([("name", form::Json::Str("route"))])])),
+    ("scorers", route_scorers()),
+  ]))
+  let aps : Array[form::Json] = []
+  let profiles = jarr(legacy, "profiles")
+  i = 0
+  while i < profiles.length() {
+    let p = profiles[i]
+    let id = jstr(p, "id", "")
+    if id == "" {
+      return legacy_error("profiles[" + i.to_string() + "].id", "a profile has an id")
+    }
+    let e : Array[(String, form::Json)] = [("profileId", form::Json::Str(id))]
+    let billing = jstr(p, "billing", "")
+    if billing != "" {
+      e.push(("billing", form::Json::Str(billing)))
+    }
+    match jget(p, "priority") {
+      Some(form::Json::Num(n)) => if is_finite(n) && n >= 0.0 && n.floor() == n { e.push(("priority", form::Json::Num(n))) }
+      _ => ()
+    }
+    e.push((
+      "shareScope",
+      share_scope_json(false, jbool(p, "shareAllowAuto", false), jstrs(p, "shareStations")),
+    ))
+    e.push(("noBorrow", form::Json::Bool(jbool(p, "newAccountProtection", false))))
+    aps.push(form::Json::Obj(e))
+    i = i + 1
+  }
+  let policy = form::Json::Obj([
+    ("version", form::Json::Num(1.0)),
+    ("mode", form::Json::Str("enforce")),
+    ("pools", form::Json::Arr(pools)),
+    ("rules", form::Json::Arr(rules)),
+    (
+      "accountResilience",
+      form::Json::Obj([
+        ("neverMoveOnQuotaUnavailable", form::Json::Bool(true)),
+        ("neverMoveOnCrowdedShortWindow", form::Json::Bool(true)),
+        ("hostDisconnectGraceMs", form::Json::Num(600000.0)),
+      ]),
+    ),
+    ("accountPolicies", form::Json::Arr(aps)),
+  ])
+  validate_policy_json(policy)
+}

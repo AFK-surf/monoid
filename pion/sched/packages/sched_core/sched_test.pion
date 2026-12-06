@@ -1,0 +1,191 @@
+///| Unit and adversarial tests for `sched_core`, and the golden conformance vectors (embedded by
+///| `conformance_vectors_test.pion`, generated from `pion/sched/vectors/conformance.json`).
+
+import "form"
+
+// Checks with a panic kept in every build: `debug_assert` is left out whole under `--release`.
+fn sched_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn parse(s : String) -> form::Json {
+  match form::parse_json(s) {
+    Ok(v) => v
+    Err(e) => panic("bad test JSON: " + e)
+  }
+}
+
+fn path_str(v : form::Json, path : String) -> String {
+  let xs = json_path(v, path)
+  if xs.length() == 1 {
+    match xs[0] {
+      form::Json::Str(s) => s
+      x => form::json_stringify(x)
+    }
+  } else {
+    form::json_stringify(form::Json::Arr(xs))
+  }
+}
+
+test "golden conformance vectors hold byte for byte" {
+  let report = run_conformance(parse(conformance_vectors_text()), false)
+  let failures = jarr(report, "failures")
+  if failures.length() > 0 {
+    panic("conformance failures: " + form::json_stringify(form::Json::Arr(failures)))
+  }
+  sched_must(jnum(report, "cases", 0.0) >= 20.0, "at least 20 golden cases")
+}
+
+test "cel evaluates the documented semantics" {
+  let env = [
+    ("target", parse("{\"id\":\"pvg-a\",\"runtimes\":[\"claude\"],\"labels\":{\"pool\":\"general\"},\"usage\":{\"memHeadroomGiB\":12}}")),
+    ("req", parse("{\"require\":{\"minMemGiB\":8},\"model\":\"claude-opus-5-5\"}")),
+    ("nowMs", form::Json::Num(1000.0)),
+  ]
+  let yes = [
+    "\"claude\" in target.runtimes",
+    "target.labels[\"pool\"] == \"general\"",
+    "target.usage.memHeadroomGiB >= req.require.minMemGiB",
+    "target.labels.missing == null && account == null && account.health == null",
+    "has(target.labels, \"pool\") && !has(target.labels, \"gpu\") && !has(account, \"x\")",
+    "startsWith(target.id, \"pvg\") && contains(req.model, \"opus\") && contains([1, 2], 2)",
+    "(1 + 2) * 3 / 3 == 3 && -1 < 0 && \"a\" < \"b\" && \"pool\" in target.labels",
+    "false && (1 / 0 == 1) || true",
+    "[1] + [2] == [1, 2] && \"a\" + \"b\" == \"ab\" && nowMs > 999",
+  ]
+  let mut i = 0
+  while i < yes.length() {
+    match cel_holds(yes[i], env) {
+      Ok(true) => ()
+      Ok(false) => panic("expected true: " + yes[i])
+      Err(e) => panic("expected true: " + yes[i] + ": " + e)
+    }
+    i = i + 1
+  }
+  let errs = ["1 / 0 == 1", "target.id < 3", "target.runtimes[5] == 1", "!target.id", "target.id.x == 1", "1 + 2"]
+  i = 0
+  while i < errs.length() {
+    sched_must(cel_holds(errs[i], env) is Err(_), "expected an error: " + errs[i])
+    i = i + 1
+  }
+}
+
+test "cel evaluation is bounded by its step budget" {
+  let sb = StringBuilder::new()
+  sb.write_string("1 in [")
+  let mut i = 0
+  while i < 400 {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string("0")
+    i = i + 1
+  }
+  sb.write_string("]")
+  let src = sb.to_string()
+  sched_must(src.length() <= cel_max_len, "fits the length bound")
+  sched_must(cel_check(src) is Ok(_), "passes the static check")
+  match cel_holds(src, []) {
+    Err(e) => sched_must(e.contains("steps"), "fails on steps: " + e)
+    Ok(_) => panic("a 400-element scan with its 402 nodes exceeds 512 steps")
+  }
+}
+
+test "cel refuses deep, long and unknown input before running it" {
+  let deep = StringBuilder::new()
+  let mut i = 0
+  while i < 200 {
+    deep.write_string("!")
+    i = i + 1
+  }
+  deep.write_string("true")
+  match cel_check(deep.to_string()) {
+    Err(e) => sched_must(e.code == "CEL_DEPTH", "200 nots: " + e.code)
+    Ok(_) => panic("200 nested nots pass")
+  }
+  sched_must(cel_check("target.id == 'a\\q'") is Err(_), "unknown escape")
+  sched_must(cel_check("target.id == \"open") is Err(_), "unterminated string")
+  sched_must(cel_check("target.id @ 1") is Err(_), "unknown character")
+  sched_must(cel_check("") is Err(_), "empty")
+  sched_must(cel_check("has(target)") is Err(_), "arity")
+}
+
+test "decide is deterministic and the seed moves only splits" {
+  let input = "{\"policy\":{\"version\":1,\"pools\":[{\"name\":\"a\",\"members\":[\"s-a\"]},{\"name\":\"b\",\"members\":[\"s-b\"]}],\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"split\":[{\"pool\":\"a\",\"weight\":1},{\"pool\":\"b\",\"weight\":1}]}]}]},\"world\":{\"targets\":[{\"id\":\"s-a\"},{\"id\":\"s-b\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s-a\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"key\":\"k\"},\"nowMs\":5,\"seed\":\"SEED\"}"
+  let mut a_hits = 0
+  let mut i = 0
+  while i < 64 {
+    let src = input.replace("SEED", "seed-" + i.to_string())
+    let one = form::json_stringify(decide_json(parse(src)))
+    let two = form::json_stringify(decide_json(parse(src)))
+    sched_must(one == two, "same input, same bytes")
+    if path_str(parse(one), "decision.selected.targetId") == "s-a" {
+      a_hits = a_hits + 1
+    }
+    i = i + 1
+  }
+  sched_must(a_hits > 16 && a_hits < 48, "a 1:1 split lands on both sides across seeds: " + a_hits.to_string())
+}
+
+test "plugin hooks filter and score without changing decide_json" {
+  let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s-a\"},{\"id\":\"s-b\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s-a\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"},\"nowMs\":5}")
+  let plain = decide_json(input)
+  sched_must(form::json_stringify(plain) == form::json_stringify(decide_json_with_hooks(input, no_hooks())), "no hooks = decide_json")
+  sched_must(path_str(plain, "decision.selected.targetId") == "s-a", "locality picks the host")
+  let hooks = PluginHooks::{
+    custom_filter: Some(fn(ctx : form::Json) -> Option[String] {
+      if jstr(jfield(ctx, "target"), "id", "") == "s-a" {
+        Some("drained by plugin")
+      } else {
+        None
+      }
+    }),
+    custom_scorer: Some(fn(ctx : form::Json) -> Array[(String, Double)] { [("bonus", 7.0), ("bad", 0.0 / 0.0)] }),
+  }
+  let out = decide_json_with_hooks(input, hooks)
+  sched_must(path_str(out, "decision.selected.targetId") == "s-b", "the plugin filter moved it")
+  sched_must(path_str(out, "trace.filteredOut.0.code") == "PLUGIN_FILTER", "said in the trace")
+  sched_must(path_str(out, "trace.scored.0.breakdown.plugin:bonus") == "7", "plugin score counted")
+  sched_must(json_path(out, "trace.scored.0.breakdown.plugin:bad").length() == 0, "a non-finite plugin score is dropped")
+}
+
+test "legacy compile always validates and keeps tasks stations out of auto" {
+  let out = compile_legacy_json(parse("{\"stations\":[{\"id\":\"t\",\"mode\":\"tasks\"},{\"id\":\"n\",\"acceptAutoChats\":false}],\"connects\":[{\"id\":\"c\",\"autoStation\":true}]}"))
+  sched_must(path_str(out, "ok") == "true", "valid")
+  sched_must(path_str(out, "policy.pools.0.members") == "[\"(none)\"]", "no station takes automatic chats")
+  let world = "{\"targets\":[{\"id\":\"t\"},{\"id\":\"n\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"t\",\"shareScope\":\"all\"}]}"
+  let input = "{\"policy\":" + form::json_stringify(jfield(out, "policy")) + ",\"world\":" + world +
+  ",\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"connectId\":\"c\"},\"nowMs\":1}"
+  let d = decide_json(parse(input))
+  sched_must(path_str(d, "decision.action") == "reject", "an auto connect never falls back to a station outside auto")
+  sched_must(path_str(compile_legacy_json(form::Json::Arr([])), "ok") == "false", "not an object")
+  sched_must(path_str(compile_legacy_json(parse("{\"stations\":[{}]}")), "errors.0.code") == "E_LEGACY", "station id")
+}
+
+test "validation refuses non-finite numbers and keeps defaults" {
+  let nan = "{\"$__pion_num__\":\"NaN\"}"
+  let p = parse("{\"version\":1,\"fairShare\":{\"perRequesterMaxShare\":" + nan + "},\"accountResilience\":{\"hostDisconnectGraceMs\":" + nan + "}}")
+  let out = validate_policy_json(p)
+  sched_must(path_str(out, "ok") == "false", "NaN refused")
+  sched_must(path_str(out, "errors.*.code") == "[\"E_NUMBER\",\"E_FAIR_SHARE\"]", "both said: " + path_str(out, "errors.*.code"))
+  sched_must(path_str(validate_policy_json(form::Json::Null), "errors.0.code") == "E_TYPE", "not an object")
+}
+
+test "turn route keeps a session under its cap but not over it" {
+  let base = "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s\"}],\"accounts\":[{\"id\":\"cur\",\"runtime\":\"claude\",\"hostStationId\":\"s\",\"health\":{\"globalActiveSessions\":ACTIVE,\"maxConcurrentSessions\":3}},{\"id\":\"alt\",\"runtime\":\"claude\",\"hostStationId\":\"s\"}]},\"request\":{\"kind\":\"turn_account_route\",\"stationId\":\"s\",\"runtime\":\"claude\",\"currentAccountId\":\"cur\"},\"nowMs\":1}"
+  let at_cap = decide_json(parse(base.replace("ACTIVE", "3")))
+  sched_must(path_str(at_cap, "decision.selected.keptCurrent") == "true", "its own session counts toward the cap")
+  let over = decide_json(parse(base.replace("ACTIVE", "4")))
+  sched_must(path_str(over, "decision.selected.accountId") == "alt", "over the cap it moves")
+}
+
+test "stable sort orders ties by target then profile" {
+  let xs = ["b", "a", "c", "a"]
+  stable_sort(xs, str_cmp)
+  sched_must(xs[0] == "a" && xs[1] == "a" && xs[2] == "b" && xs[3] == "c", "sorted")
+  sched_must(str_cmp("a", "ab") < 0 && str_cmp("b", "ab") > 0 && str_cmp("x", "x") == 0, "bytewise")
+  sched_must(fnv1a32("") == 2166136261L && fnv1a32("a") == 3826002220L, "FNV-1a 32 reference values")
+  sched_must(round4(1.23456) == 1.2346 && round4(-1.23456) == -1.2346, "round4")
+}
