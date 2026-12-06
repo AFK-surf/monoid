@@ -1050,8 +1050,8 @@ test "auth_cap 9: cross-ws identical-payload kept isolation, CompositeCapability
   let core = ClientCore::new("ws-x", "ws-x/st-1", env.rt, env.db, station.transport(), fn() -> Unit {}, conn_seq=Some(77L))
 
   // 9a. Cross-workspace identical-payload kept isolation on Slice1Router:
-  //     ws-x and ws-y both have empty `stations` -> identical payload & identical value token.
-  //     Bumping ws-x purges ONLY ws-x's `(topic_key, token)`; ws-x cannot hit ws-y's entry, while ws-y still hits `same:true`.
+  //     ws-x and ws-y both have empty `stations` with their own value tokens.
+  //     Bumping ws-x purges its kept value. Supplying ws-y's token still cannot reuse that value across workspaces.
   let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-x\"},\"keyed\":true}")
   let tok_x = match core.handle_wire("{\"id\":1,\"unsubscribe\":true,\"keep\":true}") {
     Some((txt, _)) => match base_codec::json_parse(txt) {
@@ -1068,9 +1068,9 @@ test "auth_cap 9: cross-ws identical-payload kept isolation, CompositeCapability
     }
     None => ""
   }
-  auth_cap_must(tok_x.length() > 0 && tok_x == tok_y, "ws-x and ws-y produced identical payload token")
+  auth_cap_must(tok_x.length() > 0 && tok_y.length() > 0 && tok_x != tok_y, "equal payloads in distinct workspaces have distinct tokens")
   let _ = core.auth.bump_workspace("ws-x")
-  match core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-x\"},\"keyed\":true,\"have\":\"" + tok_x + "\"}") {
+  match core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-x\"},\"keyed\":true,\"have\":\"" + tok_y + "\"}") {
     Some((txt, _)) => auth_cap_must(txt.contains("\"value\"") && !txt.contains("\"same\":true"), "bumped ws-x MUST NOT hit ws-y's kept entry")
     None => auth_cap_must(false, "expected ws-x fresh value")
   }

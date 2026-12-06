@@ -85,13 +85,31 @@
         {
           "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
           "test": "parity(local-status): waiting_for_people returns open sessions whose latest turn asked and nobody answered"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-local-status.test.ts",
+          "test": "blackbox HTTP: Unix status.sock serves GET /healthz, GET /v1/status, GET /v1/status?watch=1 and rejects unknown routes"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-local-status.test.ts",
+          "test": "blackbox HTTP: Unix status.sock reports enrolled=false when station has no workspace or removed_at"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-local-status.test.ts",
+          "test": "blackbox HTTP: Unix status.sock ?watch=1 streams real turn busy 0 -> 1 -> 0 with fake runtime"
+        },
+        {
+          "file": "pion/station-host/host_http/src/http_test.pion",
+          "test": "status watch staging suppresses unchanged frames and coalesces slow-reader updates"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Unix status socket GET /v1/status stream + /healthz HTTP contract, TASKS_MOST cap, enrollment/removed state, and SQLite visit-count bounds"
+      "bugs_fixed": [
+        "Fixed host_http/src/server.pion + host_main/{main,rig}.pion + host_sessions/{actor,member_events}.pion to wire session/turn and cloud roster notifications to LocalStatus, support GET /v1/status?watch=1 500ms-debounced NDJSON streaming (single status() per burst, chunked c.response delivery with slow-reader coalescing, immediate EOF fd reclamation), and return application/json + no-store + trailing newline on GET /v1/status"
       ],
-      "notes": "Core station_store::Store::waiting_for_people SQLite semantics verified; Unix status socket and agent count aggregation remain E2E."
+      "missing_assertions": [
+        "TASKS_MOST cap aggregation unit check, WaitingTracker O(1) incremental re-seed, and SQLite EXPLAIN/visit-count bounds"
+      ],
+      "notes": "Real Unix status.sock HTTP contract (/healthz, /v1/status, /v1/status?watch=1 multi-frame debounced push & unchanged-frame suppression, 130-disconnect fd reclamation under 128-client cap, 404/405 rejection, enrolled vs removed_at) verified on stillfail-station-pion in blackbox-http-local-status.test.ts alongside waiting_for_people SQLite semantics."
     },
     {
       "ts_file": "station/test/log-export.test.ts",

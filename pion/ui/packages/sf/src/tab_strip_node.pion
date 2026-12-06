@@ -256,7 +256,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
           // true during repeated × clicks without blocking `moves_window` on empty top-bar space.
           g.row(.Is(true), loc="src/controls/tab_strip_node.mbt:270:13-270:28@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/tab_strip_node.mbt:270:13-270:55@ui").gap(.Is(tab_strip_gap), loc="src/controls/tab_strip_node.mbt:270:13-270:78@ui").shrink(.Is(0.0), loc="src/controls/tab_strip_node.mbt:270:13-270:94@ui").presses(.Is(true)) |> ignore
           let front_of = g.selected(fn() { Some(front_now()) })
-          let hands = motion::Handoff::new()
+          let hands = motion::Handoff::new(within=100.0)
 
           g.each(along_row=true, fn() { tabs_sig.get() }, fn(k) { k }, fn(slot, k) {
             let key = k.untracked()
@@ -329,7 +329,14 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
             |> ignore
 
             // Active pill handoff
-            let part = hands.part(fn(_) { if signals::untracked(is_front) { 1.0 } else { 0.0 } })
+            let part_ref : signals::Ref[Option[motion::HandPart]] = mbt_compat::ref_new(Option::None)
+            let part = hands.part(fn(_) { 1.0 }, gave=fn() {
+              match part_ref.v {
+                Some(p) => p.still()
+                Option::None => ()
+              }
+            })
+            part_ref.v = Some(part)
             slot.box(fn(pill) {
               pill
               .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/tab_strip_node.mbt:347:17-348:84@ui")
@@ -348,7 +355,6 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
                 part.came(at, motion::snappy_damped) |> ignore
               } else {
                 part.left(at)
-                part.still()
               }
             })
             slot.owns(fn() { part.gone() }) |> ignore

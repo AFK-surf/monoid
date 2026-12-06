@@ -335,6 +335,15 @@ fn serve_rig(
             spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, station_id, move duplex_devices, duplex_queue) })
             spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
             spawn(owners, fn() -> Unit { run_rig_release_watcher(w, data, plane, token) })
+            let rig_status_events = boxes[2]
+            let rig_status_roster = host_mesh::RosterLatch::new()
+            if plane.watch_rosters_latch(rig_status_roster) {
+              spawn(owners, fn() -> Unit {
+                while rig_status_roster.wait() {
+                  let _ = rig_status_events.try_send(host_http::Publication::{ name: "status", data: "{}" })
+                }
+              })
+            }
             let _ = plane.own_ports(own_ports(w, mcp, api, control))
             spawn(owners, fn() -> Unit { host_mesh::run_presence(w, data, ver, host_native::cloud_files(w), move key, plane) })
             let local_admin = env_get(w, "STILLFAIL_LOCAL_ADMIN") == Some("1")
@@ -375,6 +384,7 @@ fn serve_rig(
               }
               host_runtime::cancel(token)
             })
+            rig_status_roster.close()
           } else {
             failed.store(1)
           }

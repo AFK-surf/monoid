@@ -79,7 +79,8 @@ pub struct TranscriptState {
   // agents; and whether what was said in Slack changed since last asked
   chat_reads : Map[String, Array[(String, String)]]
   chat_agents : Map[String, Array[(String, String)]]
-  mut slack_touched : Bool
+  slack_touched : Map[String, (String, String)]
+  slack_names_read : Map[String, Array[(String, String)]]
 }
 
 pub fn TranscriptState::new() -> TranscriptState {
@@ -107,7 +108,8 @@ pub fn TranscriptState::new() -> TranscriptState {
     room: TranscriptRoom::new(),
     chat_reads: Map::new(),
     chat_agents: Map::new(),
-    slack_touched: false,
+    slack_touched: Map::new(),
+    slack_names_read: Map::new(),
   }
 }
 
@@ -147,7 +149,8 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.room.clear()
   self.chat_reads.clear()
   self.chat_agents.clear()
-  self.slack_touched = false
+  self.slack_touched.clear()
+  self.slack_names_read.clear()
   self.epoch += 1L
 }
 
@@ -169,6 +172,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   for k in self.detail_reading.keys() { if of(k) { self.detail_reading.remove(k) } }
   for k in self.detail_refused.keys() { if of(k) { self.detail_refused.remove(k) } }
   for k in self.touched.keys() { if of(k) { self.touched.remove(k) } }
+  for k in self.slack_touched.keys() { if of(k) { self.slack_touched.remove(k) } }
   // (`logs.ts` `forgetStation`: what was let go of for room on them, the database's rows gone with them)
   for k in self.room.evicted.keys() { if of(k) { self.room.evicted.remove(k) } }
   // (what the chats shown read of them: read again as each is said again)
@@ -191,6 +195,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
     self.chat_agents.set(k, kept)
   }
   for st in stations {
+    self.slack_names_read.remove(st)
     self.sessions_listed.remove(st)
     self.sessions_reading.remove(st)
     self.sessions_waiters.remove(st)
@@ -807,11 +812,13 @@ fn ClientCore::transcript_told(self : ClientCore, st : String, key : String, ite
 fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int]) -> Unit {
   let cached = log_index_key(st, base_codec::json_stringify(base_codec::json_str(key)), false)
   let before = self.db.write_generation()
-  match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key)) {
+  let said = [false]
+  match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said)) {
     sql::SqlResult::Ok(_) if !self.db.is_read_only() => {
       let added : Array[Int] = []
       for item in items { added.push(item.0) }
       self.log_indices.committed(cached, before, self.db.write_generation(), added, cut_after)
+      if said[0] { self.transcripts.slack_touched.set(tk(st, key), (st, key)) }
     }
     _ => self.log_indices.drop(cached)
   }

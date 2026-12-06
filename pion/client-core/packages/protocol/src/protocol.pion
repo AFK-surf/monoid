@@ -298,6 +298,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "station" {
     return Some([("scope", req_s.0, req_s.1), ("station", req_s.0, req_s.1)])
   }
+  if name == "modelCache" {
+    return Some([("scope", req_s.0, req_s.1), ("span", req_s.0, req_s.1)])
+  }
   if name == "stationPart" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),

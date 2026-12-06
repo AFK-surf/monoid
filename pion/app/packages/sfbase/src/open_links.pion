@@ -221,6 +221,10 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         return false
       }
       let r = chat_ref(address, t.chat)
+      // (shown in a window of its own: that window to the front, at the message where one is said, nothing here)
+      if t.history == "" && chat_window_front_at(r, at) {
+        return true
+      }
       if notice && ws == current && t.history == "" && notice_on_board(r) {
         (shell.v.close_overlays)()
         match at { Some(seq) => go_to(r, seq, keep_place=false); Option::None => () }
@@ -262,6 +266,9 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         return false
       }
       let r = chat_ref(address, t.session)
+      if t.service == "" && t.history == "" && chat_window_front_at(r, at) {
+        return true
+      }
       if notice && ws == current && t.service == "" && t.history == "" && notice_on_board(r) {
         (shell.v.close_overlays)()
         match at { Some(seq) => go_to(r, seq, keep_place=false); Option::None => () }

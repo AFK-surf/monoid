@@ -113,7 +113,8 @@ test "profiles overview perf: bounded kind 11/12 instances and layout passes on 
   let (w_total, w_k0, w_k10, w_k11, w_k12) = ov_perf_inst_counts(t_wide)
   let (w_passes, w_laid) = ov_perf_max_passes(since=wide_since)
   mbt_compat::mbt_println(("ov_perf wide: total=\{w_total} k0=\{w_k0} k10=\{w_k10} k11=\{w_k11} k12=\{w_k12} max_passes=\{w_passes} max_laid=\{w_laid}").to_string())
-  { let __mbt_aa_38 = w_k10 <= 170; let __mbt_aa_39 : String = "wide kind 10 too high: \{w_k10}"; if !(__mbt_aa_38) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:99: " + __mbt_aa_39) } }
+  // (raised once, 2026-12-06: 170 -> 187 for the 模型缓存 section's cards, opened with the page as 输出速度 was in #7147)
+  { let __mbt_aa_38 = w_k10 <= 187; let __mbt_aa_39 : String = "wide kind 10 too high: \{w_k10}"; if !(__mbt_aa_38) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:99: " + __mbt_aa_39) } }
   { let __mbt_aa_40 = w_k11 <= 160; let __mbt_aa_41 : String = "wide kind 11 too high: \{w_k11}"; if !(__mbt_aa_40) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:100: " + __mbt_aa_41) } }
   // (420 -> 450 -> 700: Central Icons replace single-path strokes with multi-part rounded glyphs across sidebar rows)
   { let __mbt_aa_42 = w_k12 <= 700; let __mbt_aa_43 : String = "wide kind 12 too high: \{w_k12}"; if !(__mbt_aa_42) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:102: " + __mbt_aa_43) } }

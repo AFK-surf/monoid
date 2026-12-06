@@ -10,6 +10,7 @@
 
 import "collections"
 import "mbt_compat"
+import "motion"
 import "paint"
 import "sf"
 import "sfbase"
@@ -355,6 +356,10 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
           let key = entry.0
           let label = entry.1
           rg.item(row, fn() { key }, label, fn(chip, item) {
+            let chosen_w = motion::NodeWay::new(if signals::untracked(fn() { item.chosen() }) { 1.0 } else { 0.0 })
+            chip.reacts(fn() { item.chosen() }, at_start=false, fn(on) {
+              chosen_w.go_ms(chip, if on { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/sidebar.mbt:362:13-393:15@stillfail")
+            })
             chip
             .row(view::Live::Is(true), loc="src/sfpages/sidebar.mbt:363:15-364:29@stillfail")
             .grow(view::Live::Is(1.0), loc="src/sfpages/sidebar.mbt:363:15-365:29@stillfail")
@@ -365,19 +370,36 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
             .lines_up(view::Live::Is(Some(.Middle)), loc="src/sfpages/sidebar.mbt:363:15-370:42@stillfail")
             .ground(view::Live::By(fn() {
               let t = sf::theme()
-              if item.chosen() {
-                sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+              let on_bg = sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+              let off_bg = ui::tree_theme().color(.Tint)
+              let p = chosen_w.shown(chip)
+              if p <= 0.0 {
+                off_bg
+              } else if p >= 1.0 {
+                on_bg
               } else {
-                ui::tree_theme().color(.Tint)
+                sf::mix_seen(on_bg, p, off_bg)
               }
             }), loc="src/sfpages/sidebar.mbt:363:15-378:18@stillfail")
             .focus_ring_theme(loc="src/sfpages/sidebar.mbt:363:15-379:34@stillfail")
             |> ignore
             round(chip)
+            motion::press_feel(chip, hovers=false, loc="src/sfpages/sidebar.mbt:362:13-393:15@stillfail") |> ignore
             sf::hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))
             sf::words_node(chip, label, fn() {
               if item.chosen() { radio_chip_grid_words_on } else { radio_chip_grid_words }
             }, loc="src/sfpages/sidebar.mbt:383:15-385:17@stillfail")
+            .ink(view::Live::By(fn() {
+              let p = sf::theme().p
+              let k = chosen_w.shown(chip)
+              if k <= 0.0 {
+                p.text
+              } else if k >= 1.0 {
+                p.accent_text
+              } else {
+                sf::mix(p.accent_text, k, p.text)
+              }
+            }), loc="src/sfpages/sidebar.mbt:383:15-385:17@stillfail")
             .grow(.Is(1.0), loc="src/sfpages/sidebar.mbt:383:15-386:29@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/sidebar.mbt:383:15-387:31@stillfail")
             .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.mbt:383:15-388:36@stillfail")
