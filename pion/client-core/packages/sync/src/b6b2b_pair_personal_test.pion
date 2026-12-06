@@ -233,3 +233,50 @@ test "b6b2b pair find: an old app refusal suggests updating only for a lock else
     lw_must((pair_jstr(view, "error") == Some(update)) == show_update, context + ": the update advice is specific to the deferred request")
   }
 }
+
+// lock-pair-find.test.ts:852. A workspace reply cannot switch a personal root the user did not ask to join.
+test "b6b2b pair find: a workspace approval keeps the existing personal pin" {
+  let keys = pt_keys()
+  let fresh_seed = lw_seed(953)
+  let trusted_seed = lw_seed(954)
+  let pinned = pp_genesis(fresh_seed, keys.n_base, keys.n_sign)
+  let foreign = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
+  let fresh_id = lw_pub_hex(keys.n_base)
+  let foreign_device = lw_entry(trusted_seed, "person:u-alice", 1, Some(lw_hash(foreign)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(fresh_seed))), ("id", lw_s(fresh_id)), ("label", lw_s("Phone")),
+    ("sign_key", lw_s(ed25519_key_id(keys.n_sign))),
+  ]))
+  let foreign_chain = [foreign, foreign_device]
+  let (w, _, fresh_host) = pp_world("b6b2b-workspace-wrong-personal-root", [foreign], trusted_seed, fresh_seed)
+  fresh_host.id = Some(ed25519_key_id(fresh_seed))
+  pl_pin(w.fresh, [pinned])
+  let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
+  let sent : Array[base_codec::Json] = []
+  w.fresh.set_pair_host(PairHost::new(host.credential_k, fn(id, _, k) -> Unit {
+    if id != lw_pub_hex(keys.a1_base) {
+      k(Err("not reached"))
+      return
+    }
+    let (_, _, here, there) = pt_link(w.rt, 1)
+    w.trusted.pair_serve(fresh_id, PairDuplex::new(fn(message) -> Unit {
+      if pair_jstr(message, "t") == Some("approved") {
+        let scopes = [base_codec::json_str(PT_WS), base_codec::json_str("person:u-alice")]
+        let chains = base_codec::json_obj([("u-alice", lw_codec(foreign_chain))])
+        let brought = with_field(with_field(message, "workspaces", Some(base_codec::json_arr(scopes))), "chains", Some(chains))
+        sent.push(brought)
+        there.send(brought)
+      } else {
+        there.send(message)
+      }
+    }, there.listen_fn, there.close_fn))
+    k(Ok(here))
+  }))
+  pt_call(w.fresh, 989, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  lw_must(pt_ok(pt_answer(w.fresh, 989)) && pt_pair_state(w.fresh, PT_WS) == "code", "public workspace pairing displays a code")
+  pt_call(w.fresh, 990, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+  pt_commit(w)
+  pt_new_reads(w)
+  lw_must(sent.length() == 1 && pt_ok(pt_answer(w.fresh, 990)) && pt_signed_in(w).is_some(), "the workspace approval succeeds alongside a different signed personal chain")
+  lw_must(w.fresh.personal_root() == Some(lw_hash(pinned)) && w.fresh.personal_standing() == "member" && fresh_host.kv.get(personal_left_key("u-alice")).is_none(), "the original personal pin and standing remain intact")
+}

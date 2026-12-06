@@ -216,3 +216,75 @@ test "b6b2b own for all: a recent station's refusal releases quiet creation, an 
   pt_settle(w.rt)
   lw_must(w.core.personal_standing() == "member" && w.h.asked.length() == 0, "only now is the signed personal genesis pinned, with nobody asked")
 }
+
+// lock-own-for-all.test.ts:393 and :424. A station presence answer belongs to the locks at the start of its read.
+test "b6b2b own for all: a presence read cannot start a lock after the known workspaces change" {
+  for variant in ["new head", "new workspace"] {
+    let w = ol_world("b6b2b-own-presence-fence-" + variant, false)
+    let keys = lw_keys()
+    let genesis = lw_genesis(keys, LW_WS)
+    let desktop = lw_pub_hex(keys.a1_base)
+    let phone = lw_pub_hex(lw_seed(29))
+    let (first, signer) = if desktop < phone { (desktop, keys.a1_sign) } else { (phone, keys.a2_sign) }
+    let _ = w.core.set_device_identity(first, Some(ed25519_key_id(signer)))
+    w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(mesh::ed25519_sign(signer, words).1) }))
+    let newcomer = lw_pub_hex(lw_seed(936))
+    let seen = fn(device : String) -> String {
+      "{\"sub\":\"u-alice\",\"device\":\"" + device + "\",\"last_seen\":1}"
+    }
+    let original = "{\"devices\":[" + seen(first) + "]}"
+    let newer = "{\"devices\":[" + seen(first) + "," + seen(newcomer) + "]}"
+    for station in [w.s1, w.s2] {
+      station.routes.set("GET /lock?after=0", (200, rd_chain_answer([genesis])))
+      station.routes.set("POST /lock", (200, "{}"))
+      let _ = station.routes.remove("GET /lock/devices")
+    }
+    let _ = w.read()
+    pt_settle(w.rt)
+    lw_must(w.s1.count("GET /lock/devices") == 1 && w.s2.count("GET /lock/devices") == 1, variant + ": the initial presence read is held")
+    lw_must(w.h.id.is_none() && w.cloud.asked.length() == 0, variant + ": no key or write before the answer")
+    if variant == "new head" {
+      let added = lw_entry(signer, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj([
+        ("id", lw_s(newcomer)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("New laptop")),
+        ("sign_key", lw_s(ed25519_key_id(lw_seed(937)))),
+      ]))
+      for station in [w.s1, w.s2] {
+        station.routes.set("GET /lock?after=0", (200, rd_chain_answer([genesis, added])))
+        station.routes.set("GET /lock?after=1", (200, rd_chain_answer([genesis, added])))
+        station.routes.set("GET /lock/devices", (200, newer))
+      }
+      w.core.workspace_lock_told("u-alice", LW_WS, lock_head_json(1, lw_hash(added), lw_hash(genesis)))
+      pt_settle(w.rt)
+      let head = match w.core.held_lock_state(LW_WS) { Some(h) => h.head; None => "" }
+      lw_must(head == lw_hash(added), "the verified head moves during the old presence read")
+    } else {
+      let _ = w.core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "Team", "owner"), (AD_WS2, "Other", "member")]), req_seq=3L)
+      lw_must(w.core.personal_owned_workspaces().contains(AD_WS2) && !w.core.own_lock_known(AD_WS2), "the newly owned workspace has an unread lock")
+      for station in [w.s1, w.s2] {
+        station.routes.set("GET /lock/devices", (200, original))
+      }
+    }
+    w.s1.answer("GET /lock/devices", 200, original)
+    w.s2.answer("GET /lock/devices", 200, original)
+    w.rt.advance(LOCK_OTHERS_MS + 100)
+    pt_settle(w.rt)
+    let posts : Array[String] = []
+    for request in w.cloud.asked {
+      if request.1 == "POST" {
+        posts.push(request.2)
+      }
+    }
+    lw_must(w.h.id.is_none() && posts.length() == 0 && w.core.personal_standing() == "none", variant + ": the old presence answer creates no key or genesis (" + w.h.id.is_some().to_string() + ", " + posts.join(", ") + ", " + w.core.personal_standing() + "; " + w.s1.seen.join(" | ") + ")")
+    if variant == "new workspace" {
+      let _ = w.core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "Team", "owner")]), req_seq=4L)
+      w.core.workspace_lock_told("u-alice", LW_WS, lock_head_json(0, lw_hash(genesis), lw_hash(genesis)))
+      pt_settle(w.rt)
+      lw_must(w.cloud.waiting() == 1 && w.cloud.asked[0].2 == PERSONAL_LOCK_PATH, "the next read can decide once only the known workspace remains")
+      let _ = ol_cloud_takes(w, 8)
+      pt_settle(w.rt)
+      lw_must(w.core.personal_standing() == "member" && w.h.asked.length() == 0, "creation succeeds quietly after workspace reconciliation")
+    } else {
+      lw_must(w.s1.count("GET /lock/devices") >= 2, "the new head triggers a fresh presence read")
+    }
+  }
+}

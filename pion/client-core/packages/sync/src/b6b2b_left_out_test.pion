@@ -2,6 +2,7 @@ import "base_codec"
 import "effect"
 import "form"
 import "i18n"
+import "wire"
 
 // lock-left-out.test.ts:495 and :1053.
 test "b6b2b left out: a moved web session with no app is refused with the Security page's words" {
@@ -91,4 +92,62 @@ test "b6b2b left out: a refusal of the station is not a refusal of its device" {
   }
   b6b1_refusal(core, mv_st(), b6b1_left(Some(true)))
   lw_must(core.lock_read_part(LW_WS).refusals.get(mv_st()).is_some(), "a refusal of the device records the station")
+}
+
+// lock-left-out.test.ts:512. A web-only member keeps their carried session until its signed expiry.
+test "b6b2b left out: a carried web session expires without offering a pairing code" {
+  let w = hf_setup("b6b2b-carried-web-expires", more_web=true, build="0.1.9143")
+  let rt = w.rt
+  w.core.device_build = "0.1.9300"
+  lw_must(lw_ok(Some(hf_call_done(rt, w.core, 980, "lock.handOver", pt_ws_param(LW_WS)))), "the station accepts the signed handover")
+  let chain = w.a.chain
+  let read = w.a.transport()
+  let expired = [false]
+  let refusal = b6b1_first_device([], true)
+  let station = StationTransport::{
+    request_k: fn(method, path, headers, bytes, reply) -> Unit {
+      if expired[0] && method == "GET" && path.starts_with("/lock?") {
+        reply(effect::Exit::Succeeded(HttpReply::{ status: 409, headers: [], body: base_codec::json_stringify(refusal).to_bytes() }))
+      } else {
+        (read.request_k)(method, path, headers, bytes, reply)
+      }
+    },
+    stream_k: read.stream_k,
+  }
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + w.a.id, rt, mv_db(rt, "b6b2b-carried-browser"), station, fn() -> Unit {})
+  let _ = core.set_db_account_sub("r5")
+  core.set_viewer("browser@example.com", sub="r5", role="member")
+  core.membership.set_role(LW_WS, "member")
+  b6b1_r2_confirm_workspace(core, [w.a.id])
+  core.device_kind = "web"
+  let _ = core.set_device_identity(w.web_r5, None)
+  match core.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let dials : Array[String] = []
+  core.set_pair_host(PairHost::new(fn(_, k) -> Unit {
+    k(Err(PairCredError::{ message: "unexpected credential", final_: true }))
+  }, fn(id, _, k) -> Unit {
+    dials.push(id)
+    k(Err("unexpected dial"))
+  }))
+  let data = "{\"workspace\":\"" + LW_WS + "\",\"head\":\"" + lw_hash(chain[chain.length() - 1]) + "\"}"
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "lock", data: data }])
+  pt_settle(rt)
+  let initial = pt_topic(core, "lock", LW_WS)
+  let me = base_codec::json_get(initial, "me").unwrap_or(base_codec::json_null())
+  lw_must(pair_jtrue(me, "confirmed") && !pair_jtrue(me, "waiting") && pair_jstr(me, "needsAppText").is_none() && pair_jstr(initial, "appText").is_none(), "the unexpired carried browser is in without a warning")
+  rt.advance(11 * 86400000)
+  lw_must(moved_device_for(w.a.state4((rt.now() / 1000L).to_double()).lock, "r5", w.web_r5).is_none(), "the station now sees the signed web device as expired")
+  expired[0] = true
+  b6b1_refusal(core, w.a.id, refusal)
+  let after = b6b1_me(core)
+  let text = i18n::tr(core.lang, "core-misc.lock.needsApp")
+  lw_must(!pair_jtrue(after, "confirmed") && !pair_jtrue(after, "waiting") && base_codec::json_get(after, "pair").is_none() && pair_jstr(after, "needsAppText") == Some(text), "the expired browser is told to install an app without a pairing offer")
+  pt_call(core, 981, "lock.pair", pt_ws_param(LW_WS))
+  pt_settle(rt)
+  let response = pt_answer(core, 981)
+  let error = base_codec::json_get(pt_or_null(response), "error").unwrap_or(base_codec::json_null())
+  lw_must(pt_err(response) == "lock_needs_app" && pair_jstr(error, "message") == Some(text) && dials.length() == 0, "the public call gives the same advice and dials nobody")
 }

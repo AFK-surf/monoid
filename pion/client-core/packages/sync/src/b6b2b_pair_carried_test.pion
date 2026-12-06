@@ -2,6 +2,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "mesh"
+import "pair"
 import "wire"
 
 fn b6b2b_accept_quiet_genesis(rt : effect::Runtime, cloud : LwCloud, host : PlHost) -> Unit {
@@ -406,50 +407,75 @@ fn b6b2b_carried_projection(station_ready : Bool, lose_reply : Bool = false) -> 
   lw_must(has_trusted && has_fresh, "pinned personal log lists both carried app and newly paired app")
 }
 
-// lock-left-out.test.ts:235 and :261. A real owner signs an admission for a newcomer.
-test "b6b2b left out: a new app joins the moved workspace after the station takes its admission" {
-  for station_late in [false, true] {
-    let name = "b6b2b-moved-newcomer-" + station_late.to_string()
-    let sub = "u-new"
-    let email = "new@example.com"
-    let newcomer = hc_member(sub, 94, false)
-    let cloud_members = "[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"},{\"sub\":\"u-new\",\"email\":\"new@example.com\",\"role\":\"member\"}]"
-    let w = ad_setup(name, view_members_json=cloud_members)
+fn b6b2b_moved_newcomer(name : String, refusal_kind : String = "current") -> (AdWorld, CrowdMember, ClientCore, Array[Bool]) {
+  let sub = "u-new"
+  let email = "new@example.com"
+  let newcomer = hc_member(sub, 94, false)
+  let cloud_members = "[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"},{\"sub\":\"u-new\",\"email\":\"new@example.com\",\"role\":\"member\"}]"
+  let w = ad_setup(name, view_members_json=cloud_members)
+  let web = refusal_kind == "old station"
+  if !web {
     w.st1.bring_log(newcomer.log)
-    let rt = w.rt
-    let left = b6b1_first_device([base_codec::json_str(w.me_id)], false)
-    let caught_up = [false]
-    let real_station = w.st1.transport()
-    let station = StationTransport::{
-      request_k: fn(method, path, headers, bytes, reply) -> Unit {
-        if !caught_up[0] && method == "GET" && path.starts_with("/lock?") {
-          reply(effect::Exit::Succeeded(HttpReply::{ status: 409, headers: [], body: base_codec::json_stringify(left).to_bytes() }))
-        } else {
-          (real_station.request_k)(method, path, headers, bytes, reply)
-        }
-      },
-      stream_k: real_station.stream_k,
-    }
-    let addr = LW_WS + "/" + mv_st()
-    let chain = w.core.lock_kept_entries_for(LW_WS)
-    let fresh = ClientCore::new(LW_WS, addr, rt, mv_db(rt, name + "-new"), station, fn() -> Unit {})
-    let _ = fresh.set_db_account_sub(sub)
-    fresh.set_viewer(email, sub=sub, role="member")
-    fresh.membership.set_role(LW_WS, "member")
-    b6b1_r2_confirm_workspace(fresh, [mv_st()])
+  }
+  let rt = w.rt
+  let approvers = if refusal_kind == "wrong peer" { [base_codec::json_str(lw_pub_hex(lw_seed(945)))] } else { [base_codec::json_str(w.me_id)] }
+  if refusal_kind == "two approvers" || web {
+    approvers.push(base_codec::json_str(w.bob.app_id))
+  }
+  let left = if web || refusal_kind == "wrong peer" {
+    with_field(b6b1_left(None), "left", Some(base_codec::json_obj([("approvers", base_codec::json_arr(approvers))])))
+  } else {
+    b6b1_first_device(approvers, false)
+  }
+  let caught_up = [false]
+  let real_station = w.st1.transport()
+  let station = StationTransport::{
+    request_k: fn(method, path, headers, bytes, reply) -> Unit {
+      if !caught_up[0] && method == "GET" && path.starts_with("/lock?") {
+        reply(effect::Exit::Succeeded(HttpReply::{ status: 409, headers: [], body: base_codec::json_stringify(left).to_bytes() }))
+      } else {
+        (real_station.request_k)(method, path, headers, bytes, reply)
+      }
+    },
+    stream_k: real_station.stream_k,
+  }
+  let addr = LW_WS + "/" + mv_st()
+  let chain = w.core.lock_kept_entries_for(LW_WS)
+  let fresh = ClientCore::new(LW_WS, addr, rt, mv_db(rt, name + "-new"), station, fn() -> Unit {})
+  let _ = fresh.set_db_account_sub(sub)
+  fresh.set_viewer(email, sub=sub, role="member")
+  fresh.membership.set_role(LW_WS, "member")
+  b6b1_r2_confirm_workspace(fresh, [mv_st()])
+  fresh.set_pair_random(pt_random(518))
+  if web {
+    fresh.device_kind = "web"
+    let _ = fresh.set_device_identity(newcomer.app_id, None)
+  } else {
     let _ = fresh.set_device_identity(newcomer.app_id, Some(ed25519_key_id(newcomer.app_sign)))
-    fresh.set_pair_random(pt_random(518))
     let host = PlHost::new(newcomer.seed)
     host.id = Some(ed25519_key_id(newcomer.seed))
     fresh.set_personal_host(host.host())
     lw_must(fresh.load_person_lock_json(lw_codec(newcomer.log), sub), "the requesting app holds its own signed log")
-    match fresh.apply_lock_chain(chain, lw_hash(chain[0])) {
-      Ok(_) => ()
-      Err(e) => panic(e)
-    }
-    b6b1_refusal(fresh, mv_st(), left)
-    let before = b6b1_me(fresh)
-    lw_must(!pair_jtrue(before, "confirmed") && pair_jtrue(before, "waiting"), "a newcomer is left out and can ask for approval")
+  }
+  match fresh.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  b6b1_refusal(fresh, mv_st(), left)
+  let before = b6b1_me(fresh)
+  lw_must(!pair_jtrue(before, "confirmed") && pair_jtrue(before, "waiting"), "a newcomer is left out and can ask for approval")
+  (w, newcomer, fresh, caught_up)
+}
+
+// lock-left-out.test.ts:235 and :261. A real owner signs an admission for a newcomer.
+test "b6b2b left out: a new app joins the moved workspace after the station takes its admission" {
+  for station_late in [false, true] {
+    let name = "b6b2b-moved-newcomer-" + station_late.to_string()
+    let (w, newcomer, fresh, caught_up) = b6b2b_moved_newcomer(name)
+    let rt = w.rt
+    let sub = newcomer.sub
+    let email = "new@example.com"
+    let chain = w.core.lock_kept_entries_for(LW_WS)
     let dials : Array[String] = []
     let peers : Array[PtEnd] = []
     fresh.set_pair_host(PairHost::new(fn(ws, k) -> Unit {
@@ -497,5 +523,143 @@ test "b6b2b left out: a new app joins the moved workspace after the station take
       roster.push(pair_jstr(member, "sub").unwrap_or(""))
     }
     lw_must(roster.contains(sub) && roster.contains("u-alice") && roster.contains("r2") && peers.length() == 1, "the admitted app reads the full member list without a new pairing try")
+  }
+}
+
+// lock-pair-modes-faults.test.ts:147 and :161. The slow peer either keeps its hello or stops after the proof.
+test "b6b2b pair modes: a slow moved approver cannot strand a typed code" {
+  for late_code in [false, true] {
+    let name = "b6b2b-moved-silent-" + late_code.to_string()
+    let (w, newcomer, fresh, caught_up) = b6b2b_moved_newcomer(name, refusal_kind="two approvers")
+    let rt = w.rt
+    let other_code = "117713"
+    let openings : Array[String] = []
+    let proved : Array[Bool] = []
+    fresh.set_pair_host(PairHost::new(fn(ws, k) -> Unit {
+      k(Ok(pt_jwt(w.pk.cloud, ws, newcomer.app_id, newcomer.sub, "new@example.com", 4102444800.0)))
+    }, fn(id, _, k) -> Unit {
+      openings.push(id)
+      if id != w.me_id && id != w.bob.app_id {
+        k(Err("unreachable"))
+        return
+      }
+      let (_, _, here, there) = pt_link(rt, 1)
+      if id == w.me_id {
+        w.core.pair_serve(newcomer.app_id, PairDuplex::new(fn(message) -> Unit {
+          if pair_jstr(message, "t") == Some("approved") {
+            caught_up[0] = true
+          }
+          there.send(message)
+        }, there.listen_fn, there.close_fn))
+      } else if late_code {
+        let expected_mac : Array[Bytes] = []
+        there.listen(fn(frame) -> Unit {
+          let msg = frame.unwrap_or(base_codec::json_null())
+          match pair_jstr(msg, "t") {
+            Some("hello") => rt.after(8000, fn() -> Unit {
+              there.send(base_codec::json_obj([
+                ("t", base_codec::json_str("code")),
+                ("workspaces", base_codec::json_arr([base_codec::json_str(LW_WS)])),
+              ]))
+            })
+            Some("pake") => {
+              let p = pair::pake_start(other_code, pair::pair_session(newcomer.app_id, id, [LW_WS]), pt_random(930))
+              let share = p.share()
+              let keys = match pair::pake_keys(p, pair_unhex(pair_jstr(msg, "y")), pair::Side::Trusted) {
+                Some(keys) => keys
+                None => panic("the late peer received an invalid proof share")
+              }
+              p.forget()
+              expected_mac.push(keys.theirs)
+              there.send(base_codec::json_obj([
+                ("t", base_codec::json_str("pake")),
+                ("y", base_codec::json_str(base_codec::hex_encode(share))),
+                ("mac", base_codec::json_str(base_codec::hex_encode(keys.mine))),
+              ]))
+            }
+            Some("confirm") =>
+            proved.push(expected_mac.length() == 1 && pair::same_mac(expected_mac[0], pair_unhex(pair_jstr(msg, "mac"))))
+            _ => ()
+          }
+        })
+      }
+      k(Ok(here))
+    }))
+    pt_call(fresh, 988, "lock.pair", pt_ws_param(LW_WS))
+    pt_settle(rt)
+    lw_must(pt_ok(pt_answer(fresh, 988)) && openings.contains(w.bob.app_id) && pt_pair_field(fresh, LW_WS, "devices") == "1", "one real code is visible and one open line has not answered")
+    let correct = pt_code(w.core)
+    lw_must(correct != other_code, "the two codes are different")
+    rt.advance(1000)
+    let entered = rt.now()
+    pt_call(fresh, 989, "lock.pairCode", pt_code_param(LW_WS, other_code))
+    let limit = if late_code { PAIR_PROVE_MS + PAIR_SIGNED_MS + 100 } else { PAIR_LATE_CODE_MS + 100 }
+    let mut result = pt_answer(fresh, 989)
+    while result.is_none() && rt.now() < entered + limit.to_int64() {
+      rt.advance(50)
+      result = pt_answer(fresh, 989)
+    }
+    let error = pt_err(result)
+    lw_must(result.is_some() && rt.now() - entered <= limit.to_int64() && (error == "pair_wrong" || (late_code && error == "pair_ended")), name + ": the code answers within the original budget (" + error + ")")
+    let actual = w.st1.state4((rt.now() / 1000L).to_double()).lock
+    lw_must(actual.members.get(newcomer.sub).is_none() && !pair_jtrue(b6b1_me(fresh), "confirmed"), "the silent peer never signs it in")
+    if late_code {
+      lw_must(proved == [true], "the late peer got the valid confirmation before it fell silent")
+    } else {
+      pt_call(fresh, 990, "lock.pairCode", pt_code_param(LW_WS, correct))
+      pt_settle(rt)
+      lw_must(pt_ok(pt_answer(fresh, 990)) && pair_jtrue(b6b1_me(fresh), "confirmed"), "the visible code can still sign the app in")
+    }
+  }
+}
+
+// lock-left-out.test.ts:429 and :536. Unsigned station hints can suggest a dial but cannot admit a device.
+test "b6b2b left out: an outdated or incorrect station hint leaves the device waiting" {
+  for kind in ["wrong peer", "old station"] {
+    let (w, newcomer, fresh, _) = b6b2b_moved_newcomer("b6b2b-left-hint-" + kind, refusal_kind=kind)
+    let rt = w.rt
+    let dials : Array[String] = []
+    let refusals : Array[PtEnd] = []
+    let before = b6b1_me(fresh)
+    lw_must(pair_jtrue(before, "waiting") && pair_jstr(before, "needsAppText").is_none(), kind + ": the initial page can ask")
+    fresh.set_pair_host(PairHost::new(fn(ws, k) -> Unit {
+      k(Ok(pt_jwt(w.pk.cloud, ws, newcomer.app_id, newcomer.sub, "new@example.com", 4102444800.0)))
+    }, fn(id, _, k) -> Unit {
+      dials.push(id)
+      let (_, remote, here, there) = pt_link(rt, 1)
+      refusals.push(remote)
+      if id == w.me_id {
+        w.core.pair_serve(newcomer.app_id, there)
+      } else {
+        there.listen(fn(frame) -> Unit {
+          if frame.is_some() {
+            there.send(base_codec::json_obj([("t", base_codec::json_str("no")), ("error", base_codec::json_str("not_here"))]))
+          }
+        })
+      }
+      k(Ok(here))
+    }))
+    pt_call(fresh, 983, "lock.pair", pt_ws_param(LW_WS))
+    pt_settle(rt)
+    lw_must(pt_ok(pt_answer(fresh, 983)), kind + ": the button starts a public attempt")
+    lw_must(refusals.length() == dials.length(), kind + ": each dial opened a line")
+    for peer in refusals {
+      lw_must(peer.sent.length() == 1 && pair_jstr(b6b1_json_line(peer.sent[0]), "error") == Some("not_here"), kind + ": each device refuses without showing a code")
+    }
+    let me = b6b1_me(fresh)
+    lw_must(!pair_jtrue(me, "confirmed") && pair_jtrue(me, "waiting"), kind + ": no approval and the Security page still waits")
+    lw_must(moved_device_for(w.st1.state4((rt.now() / 1000L).to_double()).lock, newcomer.sub, newcomer.app_id).is_none(), kind + ": the station never lets it in")
+    if kind == "wrong peer" {
+      lw_must(dials == [lw_pub_hex(lw_seed(945))], "only the wrongly suggested device was asked")
+    } else {
+      lw_must(dials.length() == 2 && dials.contains(w.me_id) && dials.contains(w.bob.app_id), "the older station's listed owner and admin are asked")
+      let approval = base_codec::json_get(me, "pair").unwrap_or(base_codec::json_null())
+      lw_must(pair_jstr(approval, "state") == Some("none") && pt_pairing(w.core).length() == 0, "the owner never offered a code to another person's browser")
+      let shown = vj_arr(base_codec::json_get(approval, "approvers"))
+      lw_must(shown.length() == 2, "the page still lists two possible approvers")
+      for entry in shown {
+        lw_must(!pair_jtrue(entry, "showing"), "no listed device is showing its code")
+      }
+    }
   }
 }
