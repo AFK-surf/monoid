@@ -1,0 +1,147 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_sys"
+
+// `sched.policy` between the full stations of a workspace, on the sessions actor (the store's one writer), every
+// exchange through the plane answered back here (`Remoting::pending`), never waited on. A station tells each other full
+// station its policy, or asks for theirs when it keeps none, and takes what the answer says where it stands
+// (`newer_scheduling_policy`); the station asked does the same with what it was told and answers with what stands
+// there, so the two keep the same one after one round. It is told as a policy is written here (PUT
+// /scheduling/policy), as one heard from another station changes what stands here, and as the workspaces' rosters
+// change (a station come on the mesh or back): each station once for each policy kept here, never on a timer.
+
+// Who was told which policy (`<ws>\0<station>`: the hash both kept after the exchange) and which exchanges are under way.
+struct SchedSync {
+  told : Map[String,String]
+  flying : Map[String,Bool]
+}
+
+fn SchedSync::new() -> SchedSync { SchedSync::{told:Map::new(),flying:Map::new()} }
+
+// The token the plane's word that the rosters may have changed comes back with (`asks`' own are counted up from 1).
+let SCHED_ROSTERS_TOKEN : Int64 = -7101L
+
+fn sched_key(ws : String, peer : String) -> String { ws + "\u{0}" + peer }
+
+// This station's id and the workspaces it is in (cloud.json: its home one and those it joined).
+fn sched_here(data : String) -> (String,Array[String]) {
+  let cloud = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    Err(_) => base_codec::json_null()
+  }
+  let workspaces : Array[String] = []
+  let home = field(cloud,"workspace")
+  if home != "" { workspaces.push(home) }
+  for j in values(prop(cloud,"joined")) {
+    let ws = field(j,"workspace")
+    if ws != "" && !workspaces.contains(ws) { workspaces.push(ws) }
+  }
+  (field(cloud,"station"),workspaces)
+}
+
+fn sched_request(ws : String, p : SchedPolicy) -> base_codec::Json {
+  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("sched.policy")),("workspace",base_codec::json_str(ws))]
+  if p.epoch > 0L { for kv in p.fields() { fields.push(kv) } }
+  base_codec::json_obj(fields)
+}
+
+// The plane tells this actor each time the workspaces' rosters may have changed: every station not told what stands
+// here is told it then.
+fn Remoting::sched_watch(self : Remoting) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  self.asks.set(SCHED_ROSTERS_TOKEN,fn(_ : host_mesh::PeerReply) -> Unit {
+    self.sched_rearm()
+    self.sched_sync(None)
+  })
+  let _ = plane.watch_rosters(self.reply_to(SCHED_ROSTERS_TOKEN))
+}
+
+// (`drain` lets an ask's answer go as it takes it: the rosters' word comes again and again)
+fn Remoting::sched_rearm(self : Remoting) -> Unit {
+  self.asks.set(SCHED_ROSTERS_TOKEN,fn(_ : host_mesh::PeerReply) -> Unit {
+    self.sched_rearm()
+    self.sched_sync(None)
+  })
+}
+
+// Each full station of `only` (None: of every workspace this station is in) not told what stands here, told it.
+fn Remoting::sched_sync(self : Remoting, only : Option[String]) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  let (here,workspaces) = sched_here(self.data)
+  if here == "" { return }
+  for ws in workspaces {
+    match only { Some(o) if o != ws => continue; _ => () }
+    let _ = plane.roster_to(Some(ws),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+      let roster = match r { Ok(a) => a.json(); Err(_) => return }
+      let local = match sched_policy_read(self.db,ws) { Ok(p) => p; Err(_) => return }
+      for peer in full_station_ids(roster) {
+        let key = sched_key(ws,peer)
+        if peer == here || self.sched.flying.contains(key) || self.sched.told.get(key) == Some(local.hash) { continue }
+        self.sched.flying.set(key,true)
+        let _ = plane.ask_to(Some(ws),peer,sched_request(ws,local),None,self.pending(fn(answer : Result[host_mesh::PeerAnswer,String]) -> Unit {
+          let _ = self.sched.flying.remove(key)
+          match answer {
+            Ok(a) => self.sched_learn(ws,peer,a.json())
+            // (asked again as the rosters next change: a station from before answers none)
+            Err(_) => { let _ = self.sched.told.remove(key) }
+          }
+        }))
+      }
+    }))
+  }
+}
+
+// What another station answered (or asked with): taken where it stands over what is kept here; the stations not told
+// it yet told it in turn.
+fn Remoting::sched_learn(self : Remoting, ws : String, peer : String, said : base_codec::Json) -> Unit {
+  let theirs = match sched_policy_of_wire(said) {
+    Ok(Some(p)) => p
+    Ok(None) => SchedPolicy::none()
+    Err(e) => { io_eprintln(self.w,"scheduling: " + peer + " answered a policy not taken: " + e); return }
+  }
+  let (now,changed) = match sched_policy_merge(self.db,ws,theirs) {
+    Ok(m) => m
+    Err(e) => { io_eprintln(self.w,"scheduling: " + e); return }
+  }
+  // (the asked one keeps what stands after taking this station's in: both keep `now`, unless it kept none and was
+  // told none)
+  self.sched.told.set(sched_key(ws,peer),now.hash)
+  if changed {
+    sched_policy_told(self.events,ws,now)
+    self.sched_sync(Some(ws))
+  }
+}
+
+// What a `sched.policy` heard in `ws` from `peer` comes to (`full`: the workspace's full stations as its roster says
+// now): refused unless asked in the workspace it was heard in by a full station of it with a policy sched_core takes
+// (or none); else what it says taken in where it stands. What stands here then, and whether that changed.
+fn sched_policy_answer(db : sql_db::Db, ws : String, peer : String, full : Array[String], request : base_codec::Json) -> Result[(SchedPolicy,Bool),String] {
+  if ws == "" || field(request,"workspace") != ws { return Err("sched.policy: asked in another workspace") }
+  if !full.contains(peer) { return Err("sched.policy: not a full station of this workspace") }
+  let theirs = sched_policy_of_wire(request)?
+  sched_policy_merge(db,ws,theirs.unwrap_or(SchedPolicy::none()))
+}
+
+// Another station's `sched.policy`, answered with what stands here once its roster says who asks (refused at once
+// where what it says cannot be taken whatever the roster).
+fn Remoting::sched_policy_heard(self : Remoting, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
+  let ws = req.workspace
+  if ws == "" || field(request,"workspace") != ws { req.answer(Err("sched.policy: asked in another workspace")); return }
+  match sched_policy_of_wire(request) { Err(e) => { req.answer(Err(e)); return }; Ok(_) => () }
+  let plane = match self.plane { Some(p) => p; None => { req.answer(Err("station mesh stopped")); return } }
+  let _ = plane.roster_to(Some(ws),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+    let roster = match r { Ok(a) => a.json(); Err(e) => { req.answer(Err(e)); return } }
+    match sched_policy_answer(self.db,ws,req.peer,full_station_ids(roster),request) {
+      Err(e) => req.answer(Err(e))
+      Ok((now,changed)) => {
+        self.sched.told.set(sched_key(ws,req.peer),now.hash)
+        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(now.fields()),None)))
+        if changed {
+          sched_policy_told(self.events,ws,now)
+          self.sched_sync(Some(ws))
+        }
+      }
+    }
+  }))
+}

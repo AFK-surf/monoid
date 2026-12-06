@@ -1,0 +1,299 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sched_core"
+import "sql_db"
+import "station_jobs"
+import "station_rules_bridge"
+import "station_store"
+import "station_sys"
+
+// Made-up stations, people and accounts (the policy and world of pion/sched/vectors/conformance.json's
+// `tier-constraints-cel`).
+let SCHED_T_POLICY : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"edge\",\"members\":[\"edge-east-1\"]},{\"name\":\"general\",\"expr\":\"target.kind == \\\"station\\\"\"},{\"name\":\"prover\",\"members\":[\"prover-box-1\"]}],\"rules\":[{\"id\":\"edge-connect\",\"match\":{\"kind\":\"chat_placement\",\"connectId\":\"edge-connect\"},\"tolerations\":[\"egress=edge-only\"],\"tiers\":[{\"name\":\"primary\",\"pool\":\"edge\"},{\"name\":\"general\",\"pool\":\"general\"}],\"spilloverOn\":[\"capacity\",\"offline\"]},{\"id\":\"formal-proofs\",\"match\":{\"kind\":\"chat_placement\",\"project\":\"formal-proofs\"},\"tolerations\":[{\"key\":\"dedicated\",\"value\":\"formal-proofs\"}],\"tiers\":[{\"name\":\"prover\",\"pool\":\"prover\"}]},{\"id\":\"general-chat\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"general\",\"constraints\":[\"\\\"claude\\\" in target.runtimes && target.labels[\\\"pool\\\"] == \\\"general\\\"\",\"account.health.globalActiveSessions < 5\"]},{\"name\":\"wake\",\"pool\":\"general\",\"allowSleeping\":true}]}]}"
+let SCHED_T_WORLD : String = "{\"targets\":[{\"id\":\"node-a\",\"kind\":\"station\",\"wakeState\":\"hot\",\"labels\":{\"region\":\"east\",\"pool\":\"general\"},\"taints\":[],\"runtimes\":[\"claude\",\"codex\"],\"egressGroup\":\"global\",\"capacity\":{\"maxSessions\":10},\"usage\":{\"activeSessions\":4,\"turns\":6,\"cores\":8}},{\"id\":\"node-b\",\"kind\":\"station\",\"wakeState\":\"hot\",\"labels\":{\"region\":\"east\",\"pool\":\"general\"},\"taints\":[],\"runtimes\":[\"claude\",\"codex\"],\"egressGroup\":\"global\",\"capacity\":{\"maxSessions\":10},\"usage\":{\"activeSessions\":1,\"turns\":1,\"cores\":16}},{\"id\":\"node-c\",\"kind\":\"station\",\"wakeState\":\"hot\",\"labels\":{},\"taints\":[],\"runtimes\":[\"claude\",\"codex\"],\"egressGroup\":\"global\",\"capacity\":{\"maxSessions\":10},\"usage\":{\"activeSessions\":2,\"turns\":2,\"cores\":8}}],\"accounts\":[{\"id\":\"pool-claude-a\",\"profileId\":\"pool-claude-a\",\"runtime\":\"claude\",\"billing\":\"prepaid\",\"hostStationId\":\"node-a\",\"shareScope\":\"all\",\"health\":{\"circuit\":\"closed\",\"globalActiveSessions\":1,\"maxConcurrentSessions\":0,\"hostReachable\":true,\"paceWeight\":0.8,\"shortWindowPercent\":20}}]}"
+
+fn sched_must(cond : Bool, msg : String) -> Unit { if !cond { panic(msg) } }
+
+// (remote_test.pion's `scratch` makes its directory in a `debug_assert`, which `test --release` leaves out)
+fn sched_scratch(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-" + name + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  sched_must(station_sys::mkdir_p(dir), "scratch made")
+  dir
+}
+
+fn sched_j(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
+
+fn sched_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install station_store schema")
+  db
+}
+
+fn sched_ask(v : host_mesh::Viewer, method : String, body : String) -> SettingsAsk {
+  SettingsAsk::{ viewer: v, method: method, body: body, headers: "{}" }
+}
+
+fn sched_of(r : host_http::Reply) -> base_codec::Json { sched_j(r.body) }
+
+fn sched_epoch(j : base_codec::Json) -> Int64 { match prop(j, "epoch") { Num(n, _) => n.to_int64(); _ => -1L } }
+
+fn sched_put_body(policy : String, expected : String) -> String {
+  "{\"policy\":" + policy + (if expected == "" { "" } else { ",\"expectedEpoch\":" + expected }) + "}"
+}
+
+fn sched_num(j : base_codec::Json) -> Double { match j { Num(n, _) => n; _ => -1.0 } }
+
+fn sched_pad(n : Int) -> String {
+  let parts : Array[String] = []
+  for _ in 0..<n { parts.push("x") }
+  parts.join("")
+}
+
+let SCHED_T_SHADOW : String = "{\"version\":1,\"mode\":\"shadow\",\"pools\":[],\"rules\":[]}"
+
+fn sched_kept(text : String) -> SchedPolicy {
+  match canonical_policy(sched_j(text)) {
+    Ok((t, h)) => SchedPolicy::{ epoch: 1L, hash: h, text: t }
+    Err(e) => panic(base_codec::json_stringify(e))
+  }
+}
+
+test "a station's scheduling: checked field by field, kept in a fixed order, a wrong one said as none" {
+  let ok = validate_station_scheduling(sched_j("{\"taskCpuSlots\":8,\"egressGroup\":\"egress-east\",\"taints\":[{\"effect\":\"NoSchedule\",\"key\":\"dedicated\",\"value\":\"formal-proofs\",\"expiresAtMs\":0}],\"labels\":{\"pool\":\"edge\",\"region\":\"east\"}}"))
+  match ok {
+    Ok(s) => sched_must(base_codec::json_stringify(s) == "{\"labels\":{\"pool\":\"edge\",\"region\":\"east\"},\"taints\":[{\"key\":\"dedicated\",\"value\":\"formal-proofs\",\"effect\":\"NoSchedule\",\"expiresAtMs\":0}],\"egressGroup\":\"egress-east\",\"taskCpuSlots\":8}", "normalized: " + base_codec::json_stringify(s))
+    Err(e) => panic(base_codec::json_stringify(base_codec::json_arr(e)))
+  }
+  match validate_station_scheduling(sched_j("{\"taskCpuSlots\":null}")) { Ok(s) => sched_must(base_codec::json_stringify(s) == "{}", "null slots say nothing"); Err(_) => panic("null slots refused") }
+  match validate_station_scheduling(sched_j("{\"taskCpuSlots\":0}")) { Ok(s) => sched_must(base_codec::json_stringify(s) == "{\"taskCpuSlots\":0}", "0 slots kept"); Err(_) => panic("0 slots refused") }
+  let refused = [
+    "{\"zones\":[]}", "[]", "{\"labels\":{\"\":\"x\"}}", "{\"labels\":{\"pool\":1}}", "{\"labels\":[]}",
+    "{\"taints\":[{\"key\":\"k\",\"effect\":\"NoExecute\"}]}", "{\"taints\":[{\"effect\":\"NoSchedule\"}]}",
+    "{\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\",\"why\":1}]}", "{\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\",\"expiresAtMs\":-1}]}",
+    "{\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\",\"expiresAtMs\":1.5}]}", "{\"egressGroup\":3}",
+    "{\"taskCpuSlots\":1025}", "{\"taskCpuSlots\":-1}", "{\"taskCpuSlots\":2.5}", "{\"taskCpuSlots\":\"8\"}",
+  ]
+  for r in refused { sched_must(validate_station_scheduling(sched_j(r)) is Err(_), "refused: " + r) }
+  let many : Array[(String, base_codec::Json)] = []
+  for i in 0..<65 { many.push(("k" + i.to_string(), base_codec::json_str("v"))) }
+  sched_must(validate_station_scheduling(base_codec::json_obj([("labels", base_codec::json_obj(many))])) is Err(_), "65 labels refused")
+  let taints : Array[base_codec::Json] = []
+  for i in 0..<33 { taints.push(sched_j("{\"key\":\"t" + i.to_string() + "\",\"effect\":\"PreferNoSchedule\"}")) }
+  sched_must(validate_station_scheduling(base_codec::json_obj([("taints", base_codec::json_arr(taints))])) is Err(_), "33 taints refused")
+  sched_must(station_scheduling_of(sched_j("{\"scheduling\":{\"taskCpuSlots\":9999}}")) is Null, "a wrong one is said as none")
+  sched_must(station_scheduling_of(sched_j("{}")) is Null, "none set: none")
+  sched_must(base_codec::json_stringify(station_scheduling_of(sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"}}"))) == "{\"egressGroup\":\"egress-east\"}", "a right one kept")
+}
+
+test "a policy is kept as sched_core normalizes it; which stands is decided without a clock" {
+  let a = sched_kept(SCHED_T_POLICY)
+  sched_must(a.hash == station_rules_bridge::sha256_hex_str(a.text) && a.hash.length() == 64, "hash of the normalized JSON")
+  // (the normalized form taken again is itself: a peer's hash checks out)
+  match canonical_policy(sched_j(a.text)) { Ok((t, h)) => sched_must(t == a.text && h == a.hash, "normalizing is idempotent"); Err(_) => panic("normalized refused") }
+  sched_must(canonical_policy(sched_j("{\"version\":2,\"pools\":[],\"rules\":[]}")) is Err(_), "version 2 refused")
+  let b = sched_kept(SCHED_T_SHADOW)
+  let b2 = SchedPolicy::{ ..b, epoch: 2L }
+  sched_must(newer_scheduling_policy(a, b2).same(b2) && newer_scheduling_policy(b2, a).same(b2), "the higher epoch stands either way")
+  let big = if sched_core::str_cmp(a.hash, b.hash) > 0 { a } else { b }
+  sched_must(newer_scheduling_policy(a, b).same(big) && newer_scheduling_policy(b, a).same(big), "same epoch: the larger hash, either way")
+  sched_must(newer_scheduling_policy(a, a).same(a), "the same one")
+  let none = SchedPolicy::none()
+  sched_must(newer_scheduling_policy(none, a).same(a) && newer_scheduling_policy(a, none).same(a), "any over none")
+  let c = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]}"), epoch: 2L }
+  let x = newer_scheduling_policy(newer_scheduling_policy(a, b2), c)
+  let y = newer_scheduling_policy(a, newer_scheduling_policy(b2, c))
+  let z = newer_scheduling_policy(newer_scheduling_policy(c, a), b2)
+  sched_must(x.same(y) && y.same(z), "associative and commutative")
+}
+
+test "the policy API: members read, owners and admins write the next epoch, a stale write refused, the store's own table" {
+  let dir = sched_scratch("sched-policy")
+  let db = sched_db()
+  let ev = open_member_events(dir, db, None)
+  let member = viewer_of("w1", true, "member")
+  let admin = viewer_of("w1", true, "admin")
+  let none = sched_of(sched_policy_get(db, sched_ask(member, "GET", "")))
+  sched_must(base_codec::json_stringify(none) == "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null}", "none yet: " + base_codec::json_stringify(none))
+  sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, sub: "" }, "GET", "")).status == 403, "no person, none")
+  sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, workspace: "" }, "GET", "")).status == 403, "no workspace, none")
+  let (m, mc) = sched_policy_put(db, ev, sched_ask(member, "PUT", sched_put_body(SCHED_T_POLICY, "")))
+  sched_must(m.status == 403 && !mc, "a member writes nothing")
+  let huge = "{\"policy\":" + SCHED_T_POLICY + ",\"pad\":\"" + sched_pad(262144) + "\"}"
+  sched_must(sched_policy_put(db, ev, sched_ask(admin, "PUT", huge)).0.status == 413, "over 256 KiB")
+  let (bad, _) = sched_policy_put(db, ev, sched_ask(admin, "PUT", sched_put_body("{\"version\":1,\"pools\":[{\"name\":\"p\"}],\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"pool\":\"nope\"}]}]}", "")))
+  sched_must(bad.status == 400 && prop(sched_of(bad), "errors") is Arr(_), "sched_core's errors said: " + bad.body)
+  sched_must(sched_policy_put(db, ev, sched_ask(admin, "PUT", "nope")).0.status == 400, "not JSON")
+  sched_must(sched_policy_put(db, ev, sched_ask(admin, "PUT", sched_put_body(SCHED_T_POLICY, "\"1\""))).0.status == 400, "expectedEpoch a number")
+  let seq = ev.log.at()
+  let (put, changed) = sched_policy_put(db, ev, sched_ask(admin, "PUT", sched_put_body(SCHED_T_POLICY, "0")))
+  let a = sched_kept(SCHED_T_POLICY)
+  sched_must(put.status == 200 && changed && sched_epoch(sched_of(put)) == 1L && field(sched_of(put), "policyHash") == a.hash, "kept at epoch 1: " + put.body)
+  sched_must(ev.log.at() != seq, "told")
+  match db.first("SELECT epoch, policy_hash, json FROM scheduling_policy WHERE ws='w1'", []) {
+    Ok(Some(r)) => sched_must(text_column(r, "policy_hash") == a.hash && text_column(r, "json") == a.text, "kept in scheduling_policy")
+    _ => panic("not kept")
+  }
+  let told = ev.log.at()
+  let (again, again_changed) = sched_policy_put(db, ev, sched_ask(admin, "PUT", sched_put_body(SCHED_T_POLICY, "")))
+  sched_must(again.status == 200 && !again_changed && sched_epoch(sched_of(again)) == 1L && ev.log.at() == told, "the same again: kept as it was, not told")
+  let (stale, stale_changed) = sched_policy_put(db, ev, sched_ask(admin, "PUT", sched_put_body(SCHED_T_SHADOW, "0")))
+  sched_must(stale.status == 409 && !stale_changed && sched_epoch(sched_of(stale)) == 1L && field(sched_of(stale), "policyHash") == a.hash, "a write over one it did not read: 409 with what stands")
+  let (next, _) = sched_policy_put(db, ev, sched_ask(viewer_of("w1", true, "owner"), "PUT", sched_put_body(SCHED_T_SHADOW, "1")))
+  sched_must(next.status == 200 && sched_epoch(sched_of(next)) == 2L && field(prop(sched_of(next), "policy"), "mode") == "shadow", "the next epoch")
+  sched_must(sched_epoch(sched_of(sched_policy_get(db, sched_ask(member, "GET", "")))) == 2L, "read back")
+  sched_must(sched_epoch(sched_of(sched_policy_get(db, sched_ask(viewer_of("w2", false, "member"), "GET", "")))) == 0L, "another workspace's is its own")
+  db.close()
+}
+
+test "sched.policy: two stations that kept different policies keep the same one after one round; refusals" {
+  let db_a = sched_db()
+  let db_b = sched_db()
+  let full = ["node-a", "node-b"]
+  let a = sched_kept(SCHED_T_POLICY)
+  let b = sched_kept(SCHED_T_SHADOW)
+  sched_must(sched_policy_merge(db_a, "w1", a) is Ok((_, true)), "node-a keeps its own")
+  sched_must(sched_policy_merge(db_b, "w1", b) is Ok((_, true)), "node-b keeps its own")
+  // node-a tells node-b; node-b answers with what stands there; node-a takes that in.
+  let told = sched_request("w1", a)
+  let (at_b, _) = match sched_policy_answer(db_b, "w1", "node-a", full, told) { Ok(r) => r; Err(e) => panic(e) }
+  let answer = base_codec::json_obj(at_b.fields())
+  let theirs = match sched_policy_of_wire(answer) { Ok(Some(p)) => p; _ => panic("answer refused") }
+  let (at_a, _) = match sched_policy_merge(db_a, "w1", theirs) { Ok(r) => r; Err(e) => panic(e) }
+  let stands = newer_scheduling_policy(a, b)
+  sched_must(at_a.same(stands) && at_b.same(stands), "both keep the larger hash")
+  match (sched_policy_read(db_a, "w1"), sched_policy_read(db_b, "w1")) {
+    (Ok(x), Ok(y)) => sched_must(x.same(y) && x.text == y.text, "the same bytes on both")
+    _ => panic("not read")
+  }
+  // (a higher epoch wins whatever its hash)
+  let later = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]}"), epoch: 5L }
+  match sched_policy_answer(db_b, "w1", "node-a", full, sched_request("w1", later)) { Ok((p, changed)) => sched_must(p.same(later) && changed, "epoch 5 stands"); Err(e) => panic(e) }
+  // (asking with none answers what stands, changing nothing)
+  match sched_policy_answer(db_a, "w1", "node-b", full, sched_request("w1", SchedPolicy::none())) { Ok((p, changed)) => sched_must(p.same(stands) && !changed, "a pull changes nothing"); Err(e) => panic(e) }
+  let tampered = base_codec::json_obj(SchedPolicy::{ ..later, hash: a.hash }.fields(before=[("method", base_codec::json_str("sched.policy")), ("workspace", base_codec::json_str("w1"))]))
+  sched_must(sched_policy_answer(db_a, "w1", "node-b", full, tampered) is Err(_), "a hash that is not the policy's refused")
+  let zero = base_codec::json_obj(SchedPolicy::{ ..later, epoch: 0L }.fields(before=[("workspace", base_codec::json_str("w1"))]))
+  sched_must(sched_policy_answer(db_a, "w1", "node-b", full, zero) is Err(_), "a policy at epoch 0 refused")
+  let invalid = sched_j("{\"workspace\":\"w1\",\"epoch\":3,\"policyHash\":\"" + a.hash + "\",\"policy\":{\"version\":7}}")
+  sched_must(sched_policy_answer(db_a, "w1", "node-b", full, invalid) is Err(_), "a policy sched_core refuses")
+  sched_must(sched_policy_answer(db_a, "w1", "node-b", full, sched_request("w2", later)) is Err(_), "asked of another workspace than it was heard in")
+  sched_must(sched_policy_answer(db_a, "w1", "prover-box-1", full, sched_request("w1", later)) is Err(_), "a task-only station or rig is no full station")
+  match sched_policy_read(db_a, "w1") { Ok(p) => sched_must(p.same(stands), "nothing refused was kept"); Err(e) => panic(e) }
+  match sched_policy_read(db_a, "w2") { Ok(p) => sched_must(p.epoch == 0L, "nothing kept for the other workspace"); Err(e) => panic(e) }
+  db_a.close()
+  db_b.close()
+}
+
+test "explain and simulate: the policy given, kept or the default, over the world given or the one the stations say; nothing written" {
+  let db = sched_db()
+  let policy = sched_j(SCHED_T_POLICY)
+  let world = sched_j(SCHED_T_WORLD)
+  let now = base_codec::json_int64(1796600000000L)
+  let req = sched_j("{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"requester\":\"lin@example.com\",\"key\":\"c-c-1\"}")
+  let body = base_codec::json_obj([("request", req), ("seed", base_codec::json_str("s1"))])
+  let r = sched_answer(false, policy, world, body, now)
+  let out = sched_of(r)
+  sched_must(r.status == 200 && field(prop(prop(out, "decision"), "selected"), "targetId") == "node-a", "the vector's decision: " + r.body)
+  sched_must(values(prop(out, "lines")).length() > 0 && prop(out, "trace") is Obj(_), "lines and trace")
+  let bad_kind = sched_answer(false, policy, world, base_codec::json_obj([("request", sched_j("{\"kind\":\"teleport\"}"))]), now)
+  sched_must(bad_kind.status == 400 && prop(sched_of(bad_kind), "ok") is Bool(false), "an unknown request kind refused")
+  let reqs : Array[base_codec::Json] = [req, sched_j("{\"kind\":\"chat_placement\",\"project\":\"formal-proofs\"}"), sched_j("{\"kind\":\"nope\"}")]
+  let sim = sched_of(sched_answer(true, policy, world, base_codec::json_obj([("requests", base_codec::json_arr(reqs)), ("seed", base_codec::json_str("s1"))]), now))
+  sched_must(sched_num(prop(sim, "total")) == 3.0, "three asked: " + base_codec::json_stringify(sim))
+  let rows = values(prop(sim, "results"))
+  sched_must(rows.length() == 3 && field(rows[2], "action") == "error" && sched_num(prop(rows[0], "index")) == 0.0, "each one's result")
+  sched_must(sched_num(prop(prop(prop(sim, "summary"), "byTarget"), "node-a")) == 1.0 && prop(prop(sim, "summary"), "spilloverCount") is Num(_, _), "summed up: " + base_codec::json_stringify(prop(sim, "summary")))
+  let over : Array[base_codec::Json] = []
+  for _ in 0..<101 { over.push(req) }
+  sched_must(sched_eval_refused(policy, base_codec::json_obj([("requests", base_codec::json_arr(over))]), true) is Some(_), "101 refused")
+  sched_must(sched_eval_refused(policy, base_codec::json_obj([("requests", base_codec::json_arr([]))]), true) is Some(_), "none refused")
+  sched_must(sched_eval_refused(policy, base_codec::json_obj([("requests", base_codec::json_arr([req]))]), true) is None, "one taken")
+  sched_must(sched_eval_refused(sched_j("{\"version\":9}"), body, false) is Some(_), "an invalid policy refused")
+  sched_must(sched_eval_refused(policy, base_codec::json_obj([("request", req), ("world", base_codec::json_arr([]))]), false) is Some(_), "a world that is no object refused")
+  sched_must(sched_eval_refused(policy, base_codec::json_obj([]), false) is Some(_), "no request refused")
+  // (none given: the kept one, else the default)
+  match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok(p) => sched_must(base_codec::json_stringify(p) == base_codec::json_stringify(default_policy()), "the default"); Err(e) => panic(e) }
+  sched_must(sched_policy_merge(db, "w1", sched_kept(SCHED_T_SHADOW)) is Ok(_), "kept")
+  match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok(p) => sched_must(field(p, "mode") == "shadow", "the kept one"); Err(e) => panic(e) }
+  match sched_eval_policy(db, "w1", base_codec::json_obj([("policy", policy)])) { Ok(p) => sched_must(field(p, "mode") == "enforce", "the one given"); Err(e) => panic(e) }
+  // (the stations as they say they are now: this one, a peer with its scheduling, one that did not answer)
+  let dir_rows = [
+    sched_j("{\"id\":\"node-a\",\"here\":true,\"os\":\"linux\",\"arch\":\"x64\",\"load\":{\"cpus\":8,\"loadAvg\":[1,2,3],\"memory\":{\"totalBytes\":17179869184},\"disk\":{\"freeBytes\":1073741824},\"running\":{\"turns\":2}},\"scheduling\":{\"labels\":{\"pool\":\"general\"},\"taints\":[],\"taskCpuSlots\":4}}"),
+    sched_j("{\"id\":\"edge-east-1\",\"load\":{\"cpus\":4},\"scheduling\":{\"labels\":{\"pool\":\"edge\"},\"taints\":[{\"key\":\"egress\",\"value\":\"edge-only\",\"effect\":\"NoSchedule\",\"expiresAtMs\":0}],\"egressGroup\":\"egress-east\"}}"),
+    sched_j("{\"id\":\"node-b\",\"unanswered\":\"peer transport busy\"}"),
+    sched_j("{\"id\":\"sandbox:colab\"}"),
+  ]
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"pool-claude-a\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"taints\":[{\"key\":\"k\",\"effect\":\"PreferNoSchedule\",\"expiresAtMs\":0}]},{\"id\":\"off\",\"runtime\":\"codex\",\"enabled\":false},{\"id\":\"lent\",\"runtime\":\"codex\",\"access\":{\"kind\":\"api_key\"},\"priority\":2,\"share\":{\"borrowed\":true,\"host\":\"edge-east-1\",\"workspaces\":[\"w1\"]}}]}")
+  let live = sched_world_of(dir_rows, cfg, "node-a", "w1", Some("w1"))
+  let targets = values(prop(live, "targets"))
+  sched_must(targets.length() == 3, "sandboxes left out: " + base_codec::json_stringify(live))
+  sched_must(field(targets[0], "wakeState") == "hot" && sched_num(prop(prop(targets[0], "capacity"), "cpuSlots")) == 4.0 && sched_num(prop(prop(targets[0], "usage"), "load5m")) == 2.0 && sched_num(prop(targets[0], "memGiB")) == 16.0, "this station: " + base_codec::json_stringify(targets[0]))
+  sched_must(base_codec::json_stringify(prop(targets[1], "taints")) == "[{\"key\":\"egress\",\"value\":\"edge-only\",\"effect\":\"NoSchedule\"}]" && field(targets[1], "egressGroup") == "egress-east", "a taint for good said without its expiry")
+  sched_must(field(targets[2], "wakeState") == "offline", "one that did not answer is offline")
+  let accounts = values(prop(live, "accounts"))
+  sched_must(accounts.length() == 2 && field(accounts[0], "billing") == "prepaid" && field(accounts[0], "hostStationId") == "node-a" && field(accounts[1], "hostStationId") == "edge-east-1" && field(accounts[1], "billing") == "metered", "accounts: " + base_codec::json_stringify(base_codec::json_arr(accounts)))
+  let over_live = sched_of(sched_answer(false, policy, live, body, now))
+  sched_must(field(prop(prop(over_live, "decision"), "selected"), "targetId") == "node-a", "decided over the live world: " + base_codec::json_stringify(over_live))
+  match db.first("SELECT COUNT(*) AS n FROM scheduling_policy", []) { Ok(Some(r)) => sched_must(sched_num(sql_db::row_val(r, "n")) == 1.0, "nothing written by evaluating"); _ => panic("count") }
+  db.close()
+}
+
+test "PUT /scheduling/station: config.json's scheduling written through the one writer, the rest kept, null clears" {
+  let dir = sched_scratch("sched-station")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"acceptAutoChats\":true,\"profiles\":[]}".to_bytes()), "config written")
+  let update = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { ac_update_config_file(dir, f) }
+  let told : Array[Int] = []
+  let changed = fn() -> Unit { told.push(1) }
+  let admin = viewer_of("w1", true, "admin")
+  sched_must(sched_station_put(update, None, sched_ask(viewer_of("w1", true, "member"), "PUT", "{\"scheduling\":null}"), changed).status == 403, "a member changes nothing")
+  sched_must(sched_station_put(update, None, sched_ask(admin, "PUT", "{\"scheduling\":{\"labels\":{\"p\":\"" + sched_pad(65536) + "\"}}}"), changed).status == 413, "over 64 KiB")
+  let bad = sched_station_put(update, None, sched_ask(admin, "PUT", "{\"scheduling\":{\"taskCpuSlots\":2000}}"), changed)
+  sched_must(bad.status == 400 && prop(sched_of(bad), "errors") is Arr(_), "checked")
+  sched_must(sched_station_put(update, None, sched_ask(admin, "PUT", "{}"), changed).status == 400, "nothing said")
+  let plane = host_mesh::PlaneInbox::new()
+  let ok = sched_station_put(update, Some(plane), sched_ask(admin, "PUT", "{\"scheduling\":{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}}"), changed)
+  sched_must(ok.status == 200 && told.length() == 1, "written and told: " + ok.body)
+  let cfg = base_codec::json_obj(read_config_fields_local(dir))
+  sched_must(prop(cfg, "acceptAutoChats") is Bool(true) && base_codec::json_stringify(prop(cfg, "scheduling")) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}", "kept beside the rest: " + base_codec::json_stringify(cfg))
+  sched_must(base_codec::json_stringify(station_scheduling_of(cfg)) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}", "read back as the host description says it")
+  let cleared = sched_station_put(update, Some(plane), sched_ask(admin, "PUT", "{\"scheduling\":null}"), changed)
+  sched_must(cleared.status == 200 && told.length() == 2 && prop(base_codec::json_obj(read_config_fields_local(dir)), "scheduling") is Null, "null clears it")
+}
+
+test "a profile's scheduling fields are kept whole by an edit and by a pause of a copy" {
+  let copy = sched_j("{\"id\":\"lent\",\"labels\":{\"tier\":\"gold\"},\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"egress-east\",\"share\":{\"borrowed\":true,\"host\":\"edge-east-1\",\"selector\":{\"all\":true}}}")
+  let paused = apply_borrowed_pause(copy, false)
+  sched_must(base_codec::json_stringify(prop(paused, "labels")) == "{\"tier\":\"gold\"}" && field(paused, "egressGroup") == "egress-east" && prop(paused, "taints") is Arr(_), "a copy's fields kept as it is paused")
+  sched_must(base_codec::json_stringify(prop(prop(paused, "share"), "selector")) == "{\"all\":true}", "its share's selector kept")
+}
+
+test "PUT /profiles/:id keeps a profile's labels, taints, egress group and share selector it does not name" {
+  let dir = sched_scratch("sched-profile-edit")
+  let prof = sched_j("{\"id\":\"pool-claude-a\",\"name\":\"Claude A\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api_key\",\"apiKey\":\"sk-test\"},\"labels\":{\"tier\":\"gold\"},\"taints\":[{\"key\":\"dedicated\",\"value\":\"formal-proofs\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"egress-east\",\"share\":{\"selector\":{\"stations\":[\"node-a\"]}}}")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr([prof]))])).to_bytes()), "config written")
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let door = ProfileDoor::{
+    data: dir, stop: host_runtime::CancelToken::new(), box: box, pool: WaitPool::new(1, 4), share: None,
+    logins: open_profile_logins(dir), machine: open_logins(dir), tokens: TokenQuotas::new(), login_cooldown: ProfileLoginCooldown::new(),
+    asks: Map::new(), pending_overviews: PendingOverviews::new(), next: 0L, next_round: 0L, next_kimi_renew: 0L, kimi_scan_in_flight: false, kimi_backoff: Map::new(),
+  }
+  let update = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { ac_update_config_file(dir, f) }
+  let ask = host_mesh::MemberAsk::new(viewer_of("w1", true, "admin"), "PUT", "/profiles/pool-claude-a", "{}", "{\"name\":\"Claude B\",\"priority\":3}", 1L, host_mesh::PlaneInbox::new())
+  sched_must(door.edit_profile_with(Some(prof), update, "pool-claude-a", ask, fn() -> OverviewBuild { OverviewBuild::NotReady }).is_none(), "edited")
+  let now = ac_find_profile(dir, "pool-claude-a")
+  sched_must(field(now, "name") == "Claude B", "the edit taken")
+  sched_must(base_codec::json_stringify(prop(now, "labels")) == "{\"tier\":\"gold\"}" && field(now, "egressGroup") == "egress-east", "labels and egress group kept: " + base_codec::json_stringify(now))
+  sched_must(base_codec::json_stringify(prop(now, "taints")) == base_codec::json_stringify(prop(prof, "taints")), "taints kept")
+  sched_must(base_codec::json_stringify(prop(prop(now, "share"), "selector")) == "{\"stations\":[\"node-a\"]}", "share selector kept")
+}
+
+test "explain and simulate are reads a read-only member may post; writing the policy is not" {
+  sched_must(reads_posted("/scheduling/explain") && reads_posted("/scheduling/simulate"), "reads")
+  sched_must(!reads_posted("/scheduling/policy") && !reads_posted("/scheduling/station") && !reads_posted("/scheduling/explain/"), "writes are not")
+  sched_must(reads_posted("/changed/chats") && !reads_posted("/changed/nope"), "the others as before")
+}
