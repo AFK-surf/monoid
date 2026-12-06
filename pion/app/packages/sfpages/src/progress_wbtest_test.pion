@@ -3,17 +3,21 @@ import "sf"
 import "ui"
 
 ///|
-test "progress reports: an interval and a strength chosen are set, followed and said what they mean" {
+test "progress reports: an interval, strength and timing chosen are set, followed and said what they mean" {
   for w in [320.0, 900.0] {
     let t = setting_tester(.Progress, w)
     t.draw()
     if !(t.find(sf::t("web-pages.progress.requireNote")) is Some(_)) { panic("assertion failed at progress_wbtest.mbt:6: \{dmath::format_double_shortest(w)}") }
+    if !(t.find(sf::t("web-pages.progress.waitingOnlyNote")) is Some(_)) { panic("assertion failed at progress_wbtest: default waitingOnlyNote: \{dmath::format_double_shortest(w)}") }
     t.tap_text("30")
     t.draw()
     t.tap_text(sf::t("web-pages.progress.remind"))
+    t.tap_text(sf::t("web-pages.progress.duringTurn"))
     t.run_for(ui::move_most_ms)
     if !(t.find(sf::t("web-pages.progress.remindNote")) is Some(_)) { panic("assertion failed at progress_wbtest.mbt:11: \{dmath::format_double_shortest(w)}") }
     if !(t.find(sf::t("web-pages.progress.requireNote")) is Option::None) { panic("assertion failed at progress_wbtest.mbt:12: \{dmath::format_double_shortest(w)}") }
+    if !(t.find(sf::t("web-pages.progress.duringTurnNote")) is Some(_)) { panic("assertion failed at progress_wbtest: duringTurnNote: \{dmath::format_double_shortest(w)}") }
+    if !(t.find(sf::t("web-pages.progress.waitingOnlyNote")) is Option::None) { panic("assertion failed at progress_wbtest: waitingOnlyNote gone: \{dmath::format_double_shortest(w)}") }
     if !(t.audit() == []) { panic("assert_eq failed at progress_wbtest.mbt:13: \{dmath::format_double_shortest(w)}") }
   }
 }

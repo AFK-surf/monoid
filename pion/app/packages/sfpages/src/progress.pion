@@ -23,11 +23,16 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
   let read_strength = fn(v : Option[codec::Json]) -> String {
     if settings::text(v, "progressStrength") == "remind" { "remind" } else { "require" }
   }
+  let read_during_turn = fn(v : Option[codec::Json]) -> Bool {
+    settings::flag(v, "progressDuringTurn")
+  }
   let read_seq = fn(v : Option[codec::Json]) -> Option[Int64] { opt_seq(v, "progressSeq") }
   let minutes_opt = OptimisticChoice::new(v, core, scope_, "settings", params_of, read_minutes, read_seq)
   let strength_opt = OptimisticChoice::new(v, core, scope_, "settings", params_of, read_strength, read_seq)
+  let during_turn_opt = OptimisticChoice::new(v, core, scope_, "settings", params_of, read_during_turn, read_seq)
   let minutes_now = fn() { minutes_opt.get() }
   let strength_now = fn() { strength_opt.get() }
+  let during_turn_now = fn() { during_turn_opt.get() }
   // (one set elsewhere that is not offered here: offered as well, chosen)
   let minutes = fn() {
     let offered = [5.0, 10.0, 20.0, 30.0, 60.0]
@@ -39,10 +44,11 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
     offered
   }
   let strengths = ["require", "remind"]
+  let whens = [false, true]
   let send_progress = fn(ws : String, of : (String, codec::Json), finish : (Bool, Option[Int64]) -> Unit) {
     settings::act(core, sf::t("web-pages.progress.saveAction"), "progress.set", settings::obj([("workspace", settings::str(ws)), of]), then=fn(ans) { finish(true, opt_seq(Some(ans), "seq")) }, failed=fn() { finish(false, Option::None) })
   }
-  sf::page_node(v, fn() { sf::t("web-pages.progress.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.progress.lead") }, fn() { ["interval", "strength"] }, fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.progress.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.progress.lead") }, fn() { ["interval", "strength", "when"] }, fn(b, key) {
     match key {
       "interval" =>
       sf::section_node(b, fn() { sf::t("web-pages.progress.interval") }, fn(sec) {
@@ -55,7 +61,7 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
         }, loc="src/sfpages/progress.pion@stillfail")
         sf::page_note_node(sec, fn() { sf::t("web-pages.progress.intervalNote") }, loc="src/sfpages/progress.pion@stillfail")
       }, loc="src/sfpages/progress.pion@stillfail")
-      _ =>
+      "strength" =>
       sf::section_node(b, fn() { sf::t("web-pages.progress.strength") }, fn(sec) {
         sf::page_choice_node(sec, fn() { collections::arr_map(strengths, fn(s) { sf::t("web-pages.progress." + s) }) }, fn() { collections::arr_search(strengths, strength_now()).unwrap_or(0) }, fn(i) {
           if i >= 0 && i < strengths.length() {
@@ -64,6 +70,16 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
           }
         }, loc="src/sfpages/progress.pion@stillfail")
         sf::page_note_node(sec, fn() { sf::t("web-pages.progress." + strength_now() + "Note") }, loc="src/sfpages/progress.pion@stillfail")
+      }, loc="src/sfpages/progress.pion@stillfail")
+      _ =>
+      sf::section_node(b, fn() { sf::t("web-pages.progress.when") }, fn(sec) {
+        sf::page_choice_node(sec, fn() { [sf::t("web-pages.progress.waitingOnly"), sf::t("web-pages.progress.duringTurn")] }, fn() { if during_turn_now() { 1 } else { 0 } }, fn(i) {
+          if i >= 0 && i < whens.length() {
+            let want = whens[i]
+            during_turn_opt.submit(want, fn(ws, finish) { send_progress(ws, ("duringTurn", if want { codec::Json::True } else { codec::Json::False }), finish) })
+          }
+        }, loc="src/sfpages/progress.pion@stillfail")
+        sf::page_note_node(sec, fn() { sf::t(if during_turn_now() { "web-pages.progress.duringTurnNote" } else { "web-pages.progress.waitingOnlyNote" }) }, loc="src/sfpages/progress.pion@stillfail")
       }, loc="src/sfpages/progress.pion@stillfail")
     }
   })
