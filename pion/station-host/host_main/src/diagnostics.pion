@@ -34,12 +34,23 @@ fn heap_request(w : World,dir : String) -> Unit {
   let _ = fs_write_atomic_bytes(dir + "/heap.answer",json::stringify(answer).to_bytes())
 }
 
-fn station_status(w : World, db : sqlite_ffi::Db, data : String, ver : String, procs : Array[(String, String)] = []) -> String {
-  let state = state_file(w,data + "/mesh/cloud.json").unwrap_or(obj([]))
-  station_status_with_state(state, db, ver, clock_now_ms(w), procs)
+fn local_status_report_with_state(state : json::JsonValue, db : sqlite_ffi::Db, ver : String, now_ms : Int64, status_procs : host_sessions::StatusProcesses, waiting_tracker : WaitingTracker) -> String {
+  let (reset, dirty, removed) = status_procs.drain_waiting_changes()
+  waiting_tracker.apply_changes(reset, dirty, removed)
+  station_status_with_state(state, db, ver, now_ms, status_procs.snapshot(), tracker=Some(waiting_tracker))
 }
 
-fn station_status_with_state(state : json::JsonValue, db : sqlite_ffi::Db, ver : String, now_ms : Int64, procs : Array[(String, String)]) -> String {
+fn local_status_report(w : World, db : sqlite_ffi::Db, data : String, ver : String, status_procs : host_sessions::StatusProcesses, waiting_tracker : WaitingTracker) -> String {
+  let state = state_file(w, data + "/mesh/cloud.json").unwrap_or(obj([]))
+  local_status_report_with_state(state, db, ver, clock_now_ms(w), status_procs, waiting_tracker)
+}
+
+fn station_status(w : World, db : sqlite_ffi::Db, data : String, ver : String, procs : Array[(String, String)] = [], tracker : Option[WaitingTracker] = None) -> String {
+  let state = state_file(w,data + "/mesh/cloud.json").unwrap_or(obj([]))
+  station_status_with_state(state, db, ver, clock_now_ms(w), procs, tracker=tracker)
+}
+
+fn station_status_with_state(state : json::JsonValue, db : sqlite_ffi::Db, ver : String, now_ms : Int64, procs : Array[(String, String)], tracker : Option[WaitingTracker] = None) -> String {
   let running_rows : Array[(String, json::JsonValue, Int64)] = []
   let running_set : Map[String, Bool] = Map::new()
   let busy_keys : Map[String, Bool] = Map::new()
@@ -73,22 +84,14 @@ fn station_status_with_state(state : json::JsonValue, db : sqlite_ffi::Db, ver :
   }
   let waiting_rows : Array[(String, json::JsonValue, json::JsonValue, Int64)] = []
   let since_ms = now_ms - STATUS_WAITING_WINDOW_MS
-  match db.prepare(station_store::WAITING_FOR_PEOPLE_SQL) {
-    Ok(s) => {
-      let _ = s.bind_int64(1, since_ms)
-      let _ = s.bind_int64(2, STATUS_TASKS_MOST.to_int64())
-      while s.step() == sqlite_ffi::SQLITE_ROW {
-        let k = s.column_text(0)
-        if !busy_keys.contains(k) {
-          let title = if s.column_type(1) == sqlite_ffi::COL_NULL { json::JsonValue::JNull } else { json::JsonValue::JStr(s.column_text(1)) }
-          let need = if s.column_type(2) == sqlite_ffi::COL_NULL { json::JsonValue::JNull } else { json::JsonValue::JStr(s.column_text(2)) }
-          let ended_at = s.column_int64(3)
-          waiting_rows.push((k, title, need, ended_at))
-        }
-      }
-      let _ = s.finalize()
+  let raw_waiting = match tracker {
+    Some(tr) => tr.read(db, since_ms, STATUS_TASKS_MOST)
+    None => query_waiting_all(db, since_ms, STATUS_TASKS_MOST)
+  }
+  for wrow in raw_waiting {
+    if !busy_keys.contains(wrow.key) {
+      waiting_rows.push((wrow.key, wrow.title, wrow.need, wrow.ended_at))
     }
-    Err(_) => ()
   }
   let all_keys : Map[String, Bool] = Map::new()
   for k in busy_keys.keys() { all_keys.set(k, true) }
