@@ -83,8 +83,8 @@ fn BrowserManager::stop_session(self : BrowserManager, session : String) -> Resu
   Ok(())
 }
 
-pub fn BrowserManager::stop_all(self : BrowserManager, handover : Bool = false) -> Unit {
-  self.chrome.release_process(handover && station_sys::os_name() != "win32")
+fn BrowserManager::stop_all_for(self : BrowserManager, handover : Bool, _os_name : String) -> Unit {
+  self.chrome.release_process(handover)
   for k in self.tabs.keys() {
     match self.tabs.get(k) {
       Some(list) => {
@@ -97,6 +97,10 @@ pub fn BrowserManager::stop_all(self : BrowserManager, handover : Bool = false) 
     }
   }
   self.tabs.clear()
+}
+
+pub fn BrowserManager::stop_all(self : BrowserManager, handover : Bool = false) -> Unit {
+  self.stop_all_for(handover, station_sys::os_name())
 }
 
 // ── sign_in MCP Tool Contract (wired to SignInCardSink post/withdraw callbacks) ──
