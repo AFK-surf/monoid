@@ -239,12 +239,7 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - if: matrix.target != 'linux-x64'
-        uses: ./.github/actions/node
-      - if: matrix.target == 'linux-x64'
-        uses: ./.github/actions/setup
-        with:
-          pnpm-save: 'false'
+      - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-sessions, seed: station-host }
@@ -360,7 +355,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/acquire-shell-station.sh ${{ matrix.target }} 80
-      - name: Build the portable host, check links, and run real-binary E2E (linux-x64)
+      - name: Build the portable host and check what it links
+        id: build-portable
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
@@ -371,21 +367,25 @@ jobs:
           p_launcher=""
           trap 'kill ${p_pnpm:-} ${p_e2e_nat:-} ${p_launcher:-} 2>/dev/null || true' EXIT
           if [ "${{ matrix.target }}" = "linux-x64" ]; then
-            (
+            env -u PION_TOKEN -u GH_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -euo pipefail -c '
               pnpm --dir station install --frozen-lockfile --prefer-offline
               pnpm --dir cloud install --frozen-lockfile --prefer-offline
               pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline
-            ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-            bash scripts/acquire-pipeline-natives.sh linux-x64 60 "$RUNNER_TEMP/natives-e2e" mesh runner > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
-            node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1 & p_launcher=$!
-          fi
-          if [ -n "${PION_TOKEN:-}" ]; then
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
-            export GIT_CONFIG_VALUE_0
+            ' > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+            env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              bash scripts/acquire-pipeline-natives.sh linux-x64 60 "$RUNNER_TEMP/natives-e2e" mesh runner > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
+            env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1 & p_launcher=$!
           fi
           bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
-          bash scripts/with-timeout.sh @$((JOB_END - 25)) bash pion/station-host/scripts/build.sh ${{ matrix.target }} "$bin"
+          (
+            if [ -n "${PION_TOKEN:-}" ]; then
+              export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+              export GIT_CONFIG_VALUE_0
+            fi
+            bash scripts/with-timeout.sh @$((JOB_END - 25)) bash pion/station-host/scripts/build.sh ${{ matrix.target }} "$bin"
+          )
           ls -lh "$bin"
           if [ "${{ matrix.target }}" = "linux-x64" ]; then
             ldd "$bin"
@@ -394,18 +394,27 @@ jobs:
             p_pnpm=""
             wait "$p_e2e_nat" || { cat "$RUNNER_TEMP/acq-e2e.log"; exit 1; }
             p_e2e_nat=""
-            # The launcher prebuilt for this commit's sources, else (a change to station/native/launcher, published only
-            # once it merges) built here as launcher-and-guards builds it: the gate's own resolve would need cargo-zigbuild.
-            if ! wait "$p_launcher"; then
-              p_launcher=""
-              cargo build --manifest-path station/native/launcher/Cargo.toml
-              export STILLFAIL_LAUNCHER="$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station"
+            if wait "$p_launcher"; then
+              echo "launcher_fetched=true" >> "$GITHUB_OUTPUT"
             else
-              p_launcher=""
+              echo "launcher_fetched=false" >> "$GITHUB_OUTPUT"
             fi
-            STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
-              bash scripts/with-timeout.sh @$((JOB_END - 12)) node scripts/pion-station-e2e-gate.mjs --bin "$bin"
+            p_launcher=""
           fi
+      - name: Run real-binary Pion station E2E gate (linux-x64)
+        if: matrix.target == 'linux-x64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The launcher prebuilt for this commit's sources, else (a change to station/native/launcher, published only
+          # once it merges) built here as launcher-and-guards builds it: the gate's own resolve would need cargo-zigbuild.
+          if [ "${{ steps.build-portable.outputs.launcher_fetched }}" != "true" ]; then
+            cargo build --manifest-path station/native/launcher/Cargo.toml
+            export STILLFAIL_LAUNCHER="$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station"
+          fi
+          STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
+            bash scripts/with-timeout.sh @$((JOB_END - 12)) node scripts/pion-station-e2e-gate.mjs --bin "$RUNNER_TEMP/stillfail-station-host-linux-x64"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -1263,12 +1272,7 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - if: matrix.target != 'linux-x64'
-        uses: ./.github/actions/node
-      - if: matrix.target == 'linux-x64'
-        uses: ./.github/actions/setup
-        with:
-          pnpm-save: 'false'
+      - uses: ./.github/actions/node
       - name: Wait for same-SHA native targets
         env:
           GH_TOKEN: ${{ github.token }}
