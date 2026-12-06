@@ -1467,17 +1467,31 @@ fn ClientCore::pair_personal_moved(self : ClientCore) -> Unit {
   }
 }
 
+/// Keep preparing only while both the published try and its start request are current.
+fn ClientCore::pair_preparation_current(self : ClientCore, y : PairTry, still : Bool) -> Bool {
+  if !self.pair_current(y) {
+    return false
+  }
+  if still {
+    return true
+  }
+  self.pair_clear_try(y)
+  false
+}
+
+fn ClientCore::pair_clear_try(self : ClientCore, y : PairTry) -> Unit {
+  pair_drop(y)
+  y.on_signed = None
+  self.pair.trying = None
+  self.pair.moved_hook = None
+  self.pair_changed()
+}
+
 /// `lock.pairCancel`, or an account let go of: the try given up, its connections closed (`cancel`).
 fn ClientCore::pair_cancel(self : ClientCore) -> Unit {
   self.pair.attempt_serial += 1
   match self.pair.trying {
-    Some(y) => {
-      pair_drop(y)
-      y.on_signed = None
-      self.pair.trying = None
-      self.pair.moved_hook = None
-      self.pair_changed()
-    }
+    Some(y) => self.pair_clear_try(y)
     None => ()
   }
 }

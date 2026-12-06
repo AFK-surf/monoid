@@ -309,15 +309,16 @@ fn ClientCore::personal_begin_as_k(
       }
       // (an app's box key made silently where none is, its certificates signed; none made says none)
       if self.vault_able() {
+        let serial = self.pair.attempt_serial
         self.vault_pair_box_certs_k(base, [sub], [], fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
           match b {
             Ok(x) => y.boxed = Some(x)
             Err(_) => ()
           }
-          if self.pair_current(y) {
+          if self.pair_preparation_current(y, self.pair.attempt_serial == serial) {
             go()
           } else {
-            k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, []) }))
+            k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
           }
         })
       } else {
