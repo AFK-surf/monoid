@@ -1,0 +1,202 @@
+import "crypto"
+import "plugin_proto" as proto
+
+fn same_station(a : MemStation, b : MemStation) -> Unit {
+  ck(registry_sha256(a.reg) == registry_sha256(b.reg), "registries differ")
+  ck(canonical_json(a.reg) == canonical_json(b.reg), "registry texts differ")
+  for x in referenced_blobs(a.reg) {
+    match (a.blobs.get(x.0), b.blobs.get(x.0)) {
+      (Some(p), Some(q)) => ck(crypto::sha256_hex(p) == crypto::sha256_hex(q) && p.length() == q.length(), "module bytes differ")
+      _ => panic("module " + x.0 + " missing on one side")
+    }
+  }
+}
+
+test "sync: requests are read strictly, and no hash can name a path" {
+  let sha = crypto::sha256_hex(vn_wasm())
+  ck(decode_call(WS, head_request(WS), None) is Ok(PluginCall::Head), "head")
+  ck(decode_call(WS, get_request(WS), None) is Ok(PluginCall::Get), "get")
+  ck(decode_call(WS, blob_request(WS, sha, 0, MAX_CHUNK), None) is Ok(PluginCall::BlobGet(_, 0, 262144)), "blob")
+  refused(decode_call("ws_beta", head_request(WS), None), "not of this workspace", "request of another workspace")
+  refused(decode_call(WS, "{\"method\":\"plugin.registry.head\"}", None), "not of this workspace", "no workspace")
+  refused(decode_call(WS, blob_request(WS, "../../../../etc/passwd", 0, 1), None), "64 lowercase hex", "path traversal")
+  refused(decode_call(WS, blob_request(WS, "../" + sha.slice(3, 64), 0, 1), None), "64 lowercase hex", "traversal of hash length")
+  refused(decode_call(WS, blob_request(WS, sha.replace("a", "A"), 0, 1), None), "64 lowercase hex", "uppercase")
+  refused(decode_call(WS, blob_request(WS, sha + "/x", 0, 1), None), "64 lowercase hex", "suffix")
+  refused(decode_call(WS, blob_request(WS, sha, 0, MAX_CHUNK + 1), None), "length", "piece over 256 KiB")
+  refused(decode_call(WS, blob_request(WS, sha, 0, 0), None), "length", "empty piece")
+  refused(decode_call(WS, blob_request(WS, sha, MAX_WASM_BYTES + 1, 1), None), "offset", "offset past 4 MiB")
+  refused(decode_call(WS, blob_request(WS, sha, -1, 1), None), "offset", "negative offset")
+  refused(decode_call(WS, "{\"method\":\"plugin.registry.put\",\"workspace\":\"ws_alpha\"}", None), "unknown", "unknown method")
+  refused(decode_call(WS, offer_request(empty_registry(WS)).0, None), "carries the registry", "offer without a body")
+  refused(decode_call(WS, offer_request(empty_registry(WS)).0, Some(Bytes::new(MAX_REGISTRY_BYTES + 1))), "2 MiB", "offer over 2 MiB")
+  refused(decode_call(WS, "[1,2", None), "not JSON", "not JSON")
+}
+
+test "sync: a module is served only if installed, whole and undamaged, a piece at a time" {
+  let a = mem_station(WS, locked())
+  let w = vn_wasm()
+  a.install(vn_entry(OWNER), w)
+  let sha = crypto::sha256_hex(w)
+  let other = crypto::sha256_hex(plugin_module("other", 4))
+  refused(answer_blob(a.reg, other, 0, 10, Some(plugin_module("other", 4))), "no installed plugin", "not installed")
+  refused(answer_blob(a.reg, sha, 0, 10, None), "not here", "missing on disk")
+  refused(answer_blob(a.reg, sha, 0, 10, Some(proto_flip(w, 100))), "damaged", "damaged here")
+  refused(answer_blob(a.reg, sha, w.length(), 10, Some(w)), "out of range", "offset at the end")
+  let last = ok_or_panic(answer_blob(a.reg, sha, w.length() - 5, MAX_CHUNK, Some(w)), "last piece")
+  ck(body_len(last.body) == 5, "a piece is cut at the end")
+}
+
+fn proto_flip(b : Bytes, at : Int) -> Bytes {
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    out[i] = b[i]
+  }
+  out[at] = (out[at].to_int() ^ 0x80) as Byte
+  out
+}
+
+fn body_len(b : Option[Bytes]) -> Int {
+  match b {
+    Some(b) => b.length()
+    None => -1
+  }
+}
+
+test "sync: a pulled module is taken only in order and whole with its own hash" {
+  let w = vn_wasm()
+  let sha = crypto::sha256_hex(w)
+  let a = mem_station(WS, locked())
+  a.install(vn_entry(OWNER), w)
+  refused(BlobPull::new(sha, MAX_WASM_BYTES.to_int64() + 1L), "cannot be pulled", "over 4 MiB")
+  refused(BlobPull::new("../x", 10L), "cannot be pulled", "not a hash")
+  let p = ok_or_panic(BlobPull::new(sha, w.length().to_int64()), "pull")
+  let r1 = match p.next_request(WS) {
+    Some(r) => r
+    None => panic("first")
+  }
+  ck(r1 == blob_request(WS, sha, 0, MAX_CHUNK), "first piece asked")
+  let a1 = ok_or_panic(a.serve(r1, None), "serve 1")
+  // a piece out of place (the second offered as the first) is refused
+  let a2 = ok_or_panic(a.serve(blob_request(WS, sha, MAX_CHUNK, MAX_CHUNK), None), "serve 2")
+  refused(p.took(proto::json_text(a2.result), a2.body), "out of range", "out of order")
+  // a piece whose head lies about its length
+  refused(p.took(proto::json_text(a1.result).replace("\"length\":262144", "\"length\":262143"), a1.body), "out of range", "length lie")
+  refused(p.took(proto::json_text(a1.result), None), "did not come", "no body")
+  // bytes changed in transit: every piece is taken, the whole is refused
+  let q = ok_or_panic(BlobPull::new(sha, w.length().to_int64()), "pull 2")
+  let mut err = ""
+  while true {
+    match q.next_request(WS) {
+      None => break
+      Some(rq) => {
+        let ans = ok_or_panic(a.serve(rq, None), "serve")
+        let body = match ans.body {
+          Some(b) => proto_flip(b, 0)
+          None => panic("no body")
+        }
+        match q.took(proto::json_text(ans.result), Some(body)) {
+          Ok(_) => ()
+          Err(e) => {
+            err = e
+            break
+          }
+        }
+      }
+    }
+  }
+  ck(err.contains("came with other bytes"), "tampered transfer refused: " + err)
+}
+
+test "sync e2e: an owner-signed install on station A reaches station B by head/get and blob pieces, byte for byte" {
+  let a = mem_station(WS, locked())
+  let b = mem_station(WS, locked())
+  let w = vn_wasm()
+  a.install(vn_entry(OWNER), w)
+  ck(w.length() > 2 * MAX_CHUNK, "the module needs several pieces")
+  let pieces = ok_or_panic(b.sync_from(a), "B syncs from A")
+  ck(pieces == (w.length() + MAX_CHUNK - 1) / MAX_CHUNK, "pieces: " + pieces.to_string())
+  same_station(a, b)
+  ck(ok_or_panic(b.sync_from(a), "again") == 0, "level: nothing more to fetch")
+  // A upgrades and offers; B pulls the new module only
+  let w2 = plugin_module("vn-0.2", 300000)
+  a.install(make_entry(WS, vn_manifest(crypto::sha256_hex(w2), "0.2.0"), w2, OWNER2), w2)
+  let p2 = ok_or_panic(a.offer_to(b), "A offers the upgrade")
+  ck(p2 == 2, "only the new module pulled: " + p2.to_string())
+  same_station(a, b)
+  ck(b.reg.epoch == 2L, "epoch 2")
+  // B disables it; A learns it from B's head
+  b.reg = ok_or_panic(set_enabled(b.reg, "monoid.example.sched-vn-affinity", false), "disable on B")
+  ck(ok_or_panic(a.sync_from(b), "A from B") == 0, "no module needed")
+  same_station(a, b)
+  // B's module is damaged in place: loading it is refused there, and A no longer gets it from B
+  let sha2 = crypto::sha256_hex(w2)
+  match b.blobs.get(sha2) {
+    Some(x) => b.blobs.set(sha2, proto_flip(x, 123))
+    None => panic("lost")
+  }
+  match find_entry(b.reg, "monoid.example.sched-vn-affinity") {
+    Some(e) => refused(verify_install(WS, e, b.blobs.get(sha2).unwrap_or(Bytes::new(0)), b.policy), "does not hash", "damaged module on B")
+    None => panic("lost")
+  }
+  refused(b.serve(blob_request(WS, sha2, 0, 10), None), "damaged", "B does not serve it")
+}
+
+test "sync e2e: stale, unsigned, forged or foreign copies are refused before any module is asked for" {
+  let a = mem_station(WS, locked())
+  let b = mem_station(WS, locked())
+  let w = vn_wasm()
+  a.install(vn_entry(OWNER), w)
+  let _ = ok_or_panic(b.sync_from(a), "level")
+  let old = a.reg
+  a.reg = ok_or_panic(set_enabled(a.reg, "monoid.example.sched-vn-affinity", false), "disable")
+  let _ = ok_or_panic(b.sync_from(a), "level 2")
+  // the older copy offered again: a rollback
+  let (rq, body) = offer_request(old)
+  refused(b.serve(rq, Some(body)), "older than this station's", "rollback offer")
+  ck(b.reg.epoch == 2L, "B kept its newer copy")
+  // a newer copy holding an unsigned install, in safe mode
+  let w3 = plugin_module("unsigned", 8)
+  let c = mem_station(WS, SafeModePolicy::Open)
+  c.reg = b.reg
+  c.blobs.set(crypto::sha256_hex(w), w)
+  c.install(make_entry(WS, net_manifest(crypto::sha256_hex(w3)), w3, -1), w3)
+  refused(b.sync_from(c), "needs an owner's approval", "unsigned install offered to a locked station")
+  let (rq2, body2) = offer_request(c.reg)
+  refused(b.serve(rq2, Some(body2)), "needs an owner's approval", "unsigned offer")
+  // a member-signed one
+  let d = mem_station(WS, SafeModePolicy::Open)
+  d.reg = b.reg
+  d.blobs.set(crypto::sha256_hex(w), w)
+  d.install(make_entry(WS, net_manifest(crypto::sha256_hex(w3)), w3, MEMBER), w3)
+  refused(b.sync_from(d), "not a current owner device", "member-signed install")
+  // a copy of another workspace
+  let f = mem_station("ws_beta", locked())
+  refused(b.sync_from(f), "not of this workspace", "a station of another workspace refuses")
+  refused(decode_head(WS, proto::json_text(answer_head(f.reg).result)), "another workspace", "foreign head")
+  let (frq, fbody) = offer_request(f.reg)
+  refused(b.serve(frq, Some(fbody)), "not of this workspace", "foreign offer")
+  ck(b.reg.epoch == 2L && b.blobs.keys().length() == 1, "B unchanged, nothing pulled")
+  // a peer that answers a head of its own but a different registry
+  let g = ok_or_panic(a.serve(get_request(WS), None), "get")
+  refused(decode_get(WS, proto::json_text(g.result), Some(canonical_json(old).to_bytes())), "does not hash to its head", "registry not its head")
+}
+
+test "sync e2e: a module that does not pass verify_install is never kept, and the copy never committed" {
+  let a = mem_station(WS, SafeModePolicy::Open)
+  let b = mem_station(WS, SafeModePolicy::Open)
+  let w = vn_wasm()
+  a.install(vn_entry(-1), w)
+  // A's module is replaced under the same name (a station lying about its bytes): B's pull refuses it whole
+  let sha = crypto::sha256_hex(w)
+  a.blobs.set(sha, proto_flip(w, 77))
+  refused(b.sync_from(a), "damaged", "A refuses to serve damaged bytes")
+  ck(b.reg.epoch == 0L && b.blobs.keys().length() == 0, "nothing kept on B")
+  // commit_offer refuses while a module is missing
+  a.blobs.set(sha, w)
+  let plan = ok_or_panic(plan_offer(b.reg, a.reg, b.policy, fn(s) { b.blobs.contains(s) }), "plan")
+  ck(plan.missing.length() == 1, "one missing")
+  refused(commit_offer(plan, fn(_s) { None }, b.policy), "is not here", "commit before the module")
+  refused(commit_offer(plan, fn(_s) { Some(proto_flip(w, 9)) }, b.policy), "does not hash", "commit with damaged module")
+  refused(verify_blob_for(plan.registry, crypto::sha256_hex(plugin_module("nope", 1)), w, b.policy), "no entry names", "unnamed module")
+}

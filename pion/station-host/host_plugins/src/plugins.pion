@@ -1,0 +1,245 @@
+// The workspace plugins' two threads (`plugin.*` requests between stations, `pion/plugin_registry`'s `sync.pion`):
+//
+// - The serving thread answers the workspace's other full stations from the disk as it is (`disk.pion`): heads,
+//   registries, module pieces, and offers. It writes nothing; an offer that wins is handed to the syncing thread.
+// - The syncing thread is the one writer of `<data>/workspaces/<ws>/plugins`. As the rosters change it asks each
+//   full station of each workspace for its head and fetches a copy that beats this one's; for an offered copy it
+//   weighs it again against the disk as it is now. It pulls the modules the copy lacks a piece at a time, keeps each
+//   only once checked whole, commits the copy only once every module passes `verify_install`, prunes the modules no
+//   longer named, and offers the new copy on to the workspace's other full stations. It waits on another station
+//   (`PlaneInbox::ask`) on its own thread alone, so a slow station never holds the answers.
+//
+// Only full stations of the request's workspace are heard: the plane admits rigs only for their own methods and
+// stations of other workspaces only for `OUTSIDE_METHODS`, and a request that came another way (a rig's, a
+// bootstrap's, an outsider's) is refused here too. Nothing of this reaches the cloud.
+
+import "base_codec"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "plugin_registry" as reg
+import "station_cloud"
+
+pub enum SyncJob {
+  /// The rosters may have changed: every full workspace's stations asked for their heads.
+  Rosters
+  /// A station offered its copy (workspace, station, the copy's text).
+  Offered(String, String, String)
+  Halt
+}
+
+pub struct PluginsHandle {
+  peers : host_mesh::PeerQueue
+  jobs : Channel[SyncJob]
+  latch : host_mesh::RosterLatch
+  stop : host_runtime::CancelToken
+}
+
+let REFUSED_NOT_FULL : String = "plugin requests are answered for the workspace's full stations only"
+
+fn now_secs() -> Double {
+  host_shim::wall_ms().to_double() / 1000.0
+}
+
+fn store_of(w : World, data : String) -> station_cloud::CloudStore {
+  station_cloud::CloudStore::open(data, host_native::cloud_files(w))
+}
+
+fn is_full_here(store : station_cloud::CloudStore, ws : String) -> Bool {
+  for m in store.full_memberships(now_secs()) {
+    if m.workspace == ws {
+      return true
+    }
+  }
+  false
+}
+
+fn peer_ids(store : station_cloud::CloudStore, ws : String) -> Array[String] {
+  let me = match store.state {
+    Some(s) => s.station
+    None => ""
+  }
+  let out : Array[String] = []
+  for m in store.full_memberships(now_secs()) {
+    if m.workspace != ws {
+      continue
+    }
+    for p in m.peers {
+      match base_codec::json_get(p, "id") {
+        Some(base_codec::Json::Str(id)) if id != "" && id != me && !out.contains(id) => out.push(id)
+        _ => ()
+      }
+    }
+  }
+  out
+}
+
+pub fn PluginsHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> PluginsHandle {
+  let h = PluginsHandle::{ peers: host_mesh::PeerQueue::new(), jobs: Channel::new(0), latch: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new() }
+  spawn(s, fn() -> Unit {
+    while true {
+      match h.peers.recv() {
+        Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_peer(w, data, h, r) }
+        None => break
+      }
+    }
+  })
+  spawn(s, fn() -> Unit {
+    while h.latch.wait() {
+      if !h.jobs.send(SyncJob::Rosters) {
+        break
+      }
+    }
+  })
+  spawn(s, fn() -> Unit {
+    while !host_runtime::cancelled(h.stop) {
+      match h.jobs.recv() {
+        None | Some(SyncJob::Halt) => break
+        Some(SyncJob::Rosters) => sync_all(w, data, plane, h.stop)
+        Some(SyncJob::Offered(ws, peer, text)) => sync_offered(w, data, plane, ws, peer, text)
+      }
+    }
+  })
+  let _ = plane.serve(["plugin."], base_codec::json_obj([("plugins", base_codec::json_int(1))]), h.peers, 0L)
+  let _ = plane.watch_rosters_latch(h.latch)
+  h
+}
+
+pub fn PluginsHandle::stop(self : PluginsHandle) -> Unit {
+  host_runtime::cancel(self.stop)
+  let _ = self.jobs.send(SyncJob::Halt)
+  self.latch.close()
+  self.peers.close()
+  self.jobs.close()
+}
+
+/// Answers one `plugin.*` request of another station.
+fn serve_peer(w : World, data : String, h : PluginsHandle, r : host_mesh::PeerRequest) -> Unit {
+  match answer_peer(w, data, r.workspace, r.request, r.bytes(), r.outside || r.allow_rig || r.bootstrap_peer) {
+    Ok((answer, offered)) => {
+      r.answer(Ok(answer))
+      match offered {
+        Some(text) => {
+          let _ = h.jobs.send(SyncJob::Offered(r.workspace, r.peer, text))
+        }
+        None => ()
+      }
+    }
+    Err(e) => r.answer(Err(e))
+  }
+}
+
+/// The answer to a request in workspace `ws`, and the offered copy's text when an offer wins.
+fn answer_peer(w : World, data : String, ws : String, request : String, body : Option[Bytes], not_full : Bool) -> Result[(host_mesh::PeerAnswer, Option[String]), String] {
+  if not_full {
+    return Err(REFUSED_NOT_FULL)
+  }
+  let store = store_of(w, data)
+  if !is_full_here(store, ws) {
+    return Err(REFUSED_NOT_FULL)
+  }
+  let local = load_registry(data, ws)?
+  let policy = policy_of(store, ws, now_secs())
+  let served = reg::serve_call(local, request, body, policy, fn(sha) { read_blob(data, ws, sha).is_some() }, fn(sha) { read_blob_raw(data, ws, sha) })?
+  let result = match base_codec::json_parse(reg::answer_text(served.answer)) {
+    Ok(j) => j
+    Err(_) => return Err("the plugin answer is not JSON")
+  }
+  let offered = match (served.plan, body) {
+    (Some(_), Some(b)) => Some(b.to_string())
+    _ => None
+  }
+  Ok((host_mesh::PeerAnswer::of(result, served.answer.body), offered))
+}
+
+fn asker(plane : host_mesh::PlaneInbox, ws : String, peer : String) -> (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
+  fn(rq : String, body : Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
+    let j = match base_codec::json_parse(rq) {
+      Ok(j) => j
+      Err(_) => return Err("not JSON")
+    }
+    let a = plane.ask(Some(ws), peer, j, body)?
+    Ok((base_codec::json_stringify(a.json()), a.bytes()))
+  }
+}
+
+fn sync_all(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken) -> Unit {
+  let store = store_of(w, data)
+  for m in store.full_memberships(now_secs()) {
+    for peer in peer_ids(store, m.workspace) {
+      if host_runtime::cancelled(stop) {
+        return
+      }
+      match load_registry(data, m.workspace) {
+        Ok(local) =>
+        match reg::fetch_newer(local, asker(plane, m.workspace, peer)) {
+          Ok(Some(theirs)) => take(w, data, plane, m.workspace, peer, theirs)
+          Ok(None) => ()
+          Err(e) => io_eprintln(w, "plugins: " + m.workspace + " from " + peer + ": " + e)
+        }
+        Err(e) => io_eprintln(w, "plugins: " + m.workspace + ": " + e)
+      }
+    }
+  }
+}
+
+fn sync_offered(w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, peer : String, text : String) -> Unit {
+  match reg::parse_registry(text) {
+    Ok(theirs) => take(w, data, plane, ws, peer, theirs)
+    Err(e) => io_eprintln(w, "plugins: " + ws + " offered by " + peer + ": " + e)
+  }
+}
+
+/// Weighs `theirs` against the disk as it is now, pulls what it lacks from `peer`, commits, and offers it on.
+fn take(w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, peer : String, theirs : reg::PluginRegistry) -> Unit {
+  let store = store_of(w, data)
+  if !is_full_here(store, ws) {
+    return
+  }
+  match commit_from(data, ws, theirs, policy_of(store, ws, now_secs()), asker(plane, ws, peer)) {
+    Ok(Some(r)) => {
+      io_eprintln(w, "plugins: " + ws + " registry epoch " + r.epoch.to_string() + " taken from " + peer)
+      let (rq, body) = reg::offer_request(r)
+      let j = match base_codec::json_parse(rq) {
+        Ok(j) => j
+        Err(_) => return
+      }
+      for other in peer_ids(store, ws) {
+        if other != peer {
+          let _ = plane.ask(Some(ws), other, j, Some(body))
+        }
+      }
+    }
+    Ok(None) => ()
+    Err(e) => io_eprintln(w, "plugins: " + ws + " from " + peer + ": " + e)
+  }
+}
+
+/// The syncing thread's one write: `theirs` committed to the disk if it still beats the copy there, its missing
+/// modules pulled through `ask` and kept once checked, every entry passing `verify_install` on the bytes read back.
+/// None: the disk's copy is as new or newer.
+pub fn commit_from(
+  data : String,
+  ws : String,
+  theirs : reg::PluginRegistry,
+  policy : reg::SafeModePolicy,
+  ask : (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String],
+) -> Result[Option[reg::PluginRegistry], String] {
+  let local = load_registry(data, ws)?
+  let plan = reg::plan_offer(local, theirs, policy, fn(sha) { read_blob(data, ws, sha).is_some() })?
+  if !(plan.merge is reg::Merge::TakeRemote) {
+    return Ok(None)
+  }
+  let _ = reg::pull_missing(plan, ask, policy, fn(sha, bytes) { write_blob(data, ws, sha, bytes) })?
+  let r = reg::commit_offer(plan, fn(sha) { read_blob_raw(data, ws, sha) }, policy)?
+  save_registry(data, r)?
+  prune_blobs(data, r)
+  Ok(Some(r))
+}
+
+/// Serves a request against this disk as the serving thread does (for tests and the parts' door).
+pub fn answer_local(data : String, ws : String, request : String, body : Option[Bytes], policy : reg::SafeModePolicy) -> Result[reg::Served, String] {
+  let local = load_registry(data, ws)?
+  reg::serve_call(local, request, body, policy, fn(sha) { read_blob(data, ws, sha).is_some() }, fn(sha) { read_blob_raw(data, ws, sha) })
+}

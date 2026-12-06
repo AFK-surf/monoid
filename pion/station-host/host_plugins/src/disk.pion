@@ -1,0 +1,138 @@
+// A workspace's plugins on this station's disk:
+//
+//   <data>/workspaces/<ws>/plugins/registry.json          the registry's canonical text, written whole (tmp + rename)
+//   <data>/workspaces/<ws>/plugins/blobs/<sha256>.wasm    each module by its SHA-256
+//
+// Nothing read here is trusted for having been written here: the registry is parsed strictly (its workspace must be
+// the directory's), a module is hashed again each time it is read, and a module is handed to be loaded only through
+// `load_plugin`, which runs `plugin_registry::verify_install` on the bytes just read. A workspace id and a hash are
+// checked before either names a path.
+
+import "crypto"
+import "plugin_proto"
+import "plugin_registry" as reg
+import "station_sys"
+
+pub fn plugins_dir(data : String, ws : String) -> String {
+  data + "/workspaces/" + ws + "/plugins"
+}
+
+pub fn registry_path(data : String, ws : String) -> String {
+  plugins_dir(data, ws) + "/registry.json"
+}
+
+pub fn blob_path(data : String, ws : String, sha : String) -> String {
+  plugins_dir(data, ws) + "/blobs/" + sha + ".wasm"
+}
+
+fn safe(ws : String, sha : String) -> Bool {
+  reg::is_workspace_id(ws) && plugin_proto::is_sha256_hex(sha)
+}
+
+/// The workspace's registry here; none written yet is the empty one. A file that cannot be read or is not a
+/// registry of this workspace is an error, never taken for empty (so it is never written over by a smaller epoch).
+pub fn load_registry(data : String, ws : String) -> Result[reg::PluginRegistry, String] {
+  if !reg::is_workspace_id(ws) {
+    return Err("not a workspace id")
+  }
+  match station_sys::read_file_strict_capped(registry_path(data, ws), reg::MAX_REGISTRY_BYTES.to_int64()) {
+    Ok(b) => {
+      let r = reg::parse_registry(b.to_string())?
+      if r.workspace != ws {
+        return Err("the plugin registry on disk is another workspace's")
+      }
+      Ok(r)
+    }
+    Err(station_sys::StrictReadErr::NotFound) => Ok(reg::empty_registry(ws))
+    Err(station_sys::StrictReadErr::TooLarge) => Err("the plugin registry on disk is larger than 2 MiB")
+    Err(_) => Err("the plugin registry on disk cannot be read")
+  }
+}
+
+/// Writes the registry whole (tmp + rename, 0600).
+pub fn save_registry(data : String, r : reg::PluginRegistry) -> Result[Unit, String] {
+  if !reg::is_workspace_id(r.workspace) {
+    return Err("not a workspace id")
+  }
+  if !station_sys::mkdir_p(plugins_dir(data, r.workspace)) {
+    return Err("cannot create " + plugins_dir(data, r.workspace))
+  }
+  if station_sys::write_file_atomic(registry_path(data, r.workspace), reg::canonical_json(r).to_bytes(), mode=384) {
+    Ok(())
+  } else {
+    Err("cannot write the plugin registry")
+  }
+}
+
+/// A module's bytes as they are on disk (unchecked; None when there is none or it is over 4 MiB).
+pub fn read_blob_raw(data : String, ws : String, sha : String) -> Option[Bytes] {
+  if !safe(ws, sha) {
+    return None
+  }
+  match station_sys::read_file_strict_capped(blob_path(data, ws, sha), reg::MAX_WASM_BYTES.to_int64()) {
+    Ok(b) => Some(b)
+    Err(_) => None
+  }
+}
+
+/// A module, only if its bytes still hash to its name.
+pub fn read_blob(data : String, ws : String, sha : String) -> Option[Bytes] {
+  match read_blob_raw(data, ws, sha) {
+    Some(b) if crypto::sha256_hex(b) == sha => Some(b)
+    _ => None
+  }
+}
+
+/// Keeps a module checked by its caller, under its hash (written whole, 0600).
+pub fn write_blob(data : String, ws : String, sha : String, bytes : Bytes) -> Result[Unit, String] {
+  if !safe(ws, sha) || crypto::sha256_hex(bytes) != sha {
+    return Err("module " + sha + " is not what its name says")
+  }
+  let dir = plugins_dir(data, ws) + "/blobs"
+  if !station_sys::mkdir_p(dir) {
+    return Err("cannot create " + dir)
+  }
+  if station_sys::write_file_atomic(blob_path(data, ws, sha), bytes, mode=384) {
+    Ok(())
+  } else {
+    Err("cannot write module " + sha)
+  }
+}
+
+/// Removes the modules no entry of `r` names any more (only files named `<sha256>.wasm`).
+pub fn prune_blobs(data : String, r : reg::PluginRegistry) -> Unit {
+  let keep : Map[String, Bool] = Map::new()
+  for b in reg::referenced_blobs(r) {
+    keep.set(b.0 + ".wasm", true)
+  }
+  let dir = plugins_dir(data, r.workspace) + "/blobs"
+  match station_sys::read_dir(dir) {
+    Some(names) => {
+      for n in names {
+        if n.ends_with(".wasm") && plugin_proto::is_sha256_hex(n.slice(0, n.length() - 5)) && !keep.contains(n) {
+          let _ = station_sys::unlink(dir + "/" + n)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+/// The one way to a module to load: the registry and the module read now, the entry enabled, and
+/// `verify_install` passed on exactly those bytes. A byte changed on disk is refused here.
+pub fn load_plugin(data : String, ws : String, id : String, policy : reg::SafeModePolicy) -> Result[(reg::InstalledPlugin, Bytes), String] {
+  let r = load_registry(data, ws)?
+  let e = match reg::find_entry(r, id) {
+    Some(e) => e
+    None => return Err("no plugin " + id + " is installed")
+  }
+  if !e.enabled {
+    return Err(id + " is " + reg::status_name(e.status))
+  }
+  let bytes = match read_blob_raw(data, ws, e.wasm_sha256) {
+    Some(b) => b
+    None => return Err(id + ": its module is not on this station")
+  }
+  let _ = reg::verify_install(ws, e, bytes, policy)?
+  Ok((e, bytes))
+}

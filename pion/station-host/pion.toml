@@ -1,5 +1,5 @@
 [workspace]
-members = ["host_runtime", "host_http", "host_native", "host_sessions", "host_vault", "host_passwords", "host_mesh", "host_upkeep", "host_devices", "host_connects", "host_main"]
+members = ["host_runtime", "host_http", "host_native", "host_sessions", "host_vault", "host_passwords", "host_mesh", "host_upkeep", "host_devices", "host_connects", "host_plugins", "host_main"]
 
 [workspace.dependencies]
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/net" }
@@ -22,3 +22,5 @@ nodepath = { path = "../station/packages/nodepath" }
 station_common = { path = "../station-main/packages/station_common" }
 station_ops = { path = "../station-main/packages/station_ops" }
 station_sys = { path = "../station-main/packages/station_sys" }
+plugin_proto = { path = "../plugin_sdk/packages/plugin_proto" }
+plugin_registry = { path = "../plugin_registry/packages/plugin_registry" }

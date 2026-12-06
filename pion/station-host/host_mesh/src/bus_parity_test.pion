@@ -86,3 +86,33 @@ test "parity(bus): ask waits for transport answer and times out cleanly when tra
     Ok(_) => panic("expected timeout when no transport answers")
   }
 }
+
+fn bus_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "parity(bus): plugin.* is routed to the plugins' sink alone and never let in from a rig or as a rig's notice" {
+  let inbox = PlaneInbox::new()
+  let q_plugins = PeerQueue::new()
+  let q_share = PeerQueue::new()
+  let q_other = PeerQueue::new()
+  let sinks = [bus_sink(["plugin."], q_plugins), bus_sink(["share."], q_share), bus_sink([""], q_other)]
+  for m in ["plugin.registry.head", "plugin.registry.get", "plugin.registry.offer", "plugin.blob.get"] {
+    let r = PeerRequest::local("w", "p", "{\"method\":\"" + m + "\"}", inbox)
+    bus_ck(dispatch_peer_request(sinks, m, move r) is DispatchPeer::Queued, m + " queued")
+    match q_plugins.try_take() {
+      Some(got) => bus_ck(got.method() == m && !got.allow_rig && !got.outside && !got.bootstrap_peer, m + " to the plugins' sink as a full station's")
+      None => panic("expected " + m + " in the plugins' sink")
+    }
+    bus_ck(q_other.try_take().is_none() && q_share.try_take().is_none(), m + " reached no other sink")
+    bus_ck(!is_rig_allowed_rpc_method(m), m + " is not a rig's method")
+    bus_ck(!is_rig_outbound_notify(m), m + " is not a rig's notice")
+    bus_ck(!bootstrap_person_method(m), m + " is not a bootstrap's")
+  }
+  // without the plugins' sink a plugin request is unsupported, never another part's
+  let narrow = [bus_sink(["share."], q_share)]
+  let r = PeerRequest::local("w", "p", "{\"method\":\"plugin.blob.get\"}", inbox)
+  bus_ck(dispatch_peer_request(narrow, "plugin.blob.get", move r) is DispatchPeer::Unsupported, "unsupported without the plugins")
+}

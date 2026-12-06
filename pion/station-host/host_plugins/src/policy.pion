@@ -1,0 +1,40 @@
+// Whether a workspace is in safe mode here, and which keys approve a plugin in it: the signing keys of the
+// workspace's owners' app devices that the lock in force on this station holds now (`lock::signer`, the rule the
+// lock itself signs by, so a removed or expired device, or a member no longer an owner, approves nothing). A lock
+// this station cannot read yet (broken, or a moved one waiting for its bodies) approves nothing either.
+
+import "lock"
+import "plugin_registry" as reg
+import "station_cloud"
+
+pub fn owner_keys(st : lock::LockState, now_secs : Double) -> Array[String] {
+  let out : Array[String] = []
+  let consider = fn(k : Option[String]) {
+    match k {
+      Some(key) if reg::is_ed25519_key_id(key) && !out.contains(key) =>
+      match lock::signer(st, key, Some(now_secs)) {
+        Some(s) if s.role == "owner" => out.push(key)
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  for d in st.devices.values() {
+    consider(d.sign_key)
+  }
+  for x in st.extra_devices {
+    consider(x.0.sign_key)
+  }
+  out
+}
+
+pub fn policy_of(store : station_cloud::CloudStore, ws : String, now_secs : Double) -> reg::SafeModePolicy {
+  match store.locked(now_secs, ws=Some(ws)) {
+    None => reg::SafeModePolicy::Open
+    Some(eff) =>
+    match eff.state {
+      Some(st) if !eff.waiting => if st.disabled { reg::SafeModePolicy::Open } else { reg::SafeModePolicy::Locked(owner_keys(st, now_secs)) }
+      _ => reg::SafeModePolicy::Locked([])
+    }
+  }
+}

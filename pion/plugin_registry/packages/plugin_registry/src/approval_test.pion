@@ -1,0 +1,148 @@
+import "base_codec"
+import "crypto"
+import "plugin_proto" as proto
+
+fn flip(b : Bytes, at : Int) -> Bytes {
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    out[i] = b[i]
+  }
+  out[at] = (out[at].to_int() ^ 1) as Byte
+  out
+}
+
+/// `e` re-signed over what it now says by device `n` (an attacker holding device `n`'s key).
+fn resigned(ws : String, e : InstalledPlugin, n : Int) -> InstalledPlugin {
+  let sig = match crypto::ed25519_sign(seed(n), entry_payload(ws, e)) {
+    Ok(s) => s
+    Err(_) => panic("sign")
+  }
+  InstalledPlugin::{ ..e, approval_sig: Some(OwnerApprovalSig::{ key_id: key_id_of(n), signer_sub: "sub_x", sig_hex: base_codec::hex_encode(sig) }) }
+}
+
+test "approval: the card is built only from a manifest and a module that pass plugin_proto" {
+  let w = vn_wasm()
+  let sha = crypto::sha256_hex(w)
+  let r = ok_or_panic(build_approval_request(WS, vn_manifest(sha, "0.1.0"), w), "card")
+  ck(r.plugin_id == "monoid.example.sched-vn-affinity" && r.version == "0.1.0" && r.wasm_sha256 == sha, "identity")
+  ck(r.wasm_size == w.length().to_int64() && proto::tier_rank(r.tier) == 1, "size, tier 1")
+  ck(r.permissions.length() == 1 && r.permissions[0].key == "sched.hooks", "permissions")
+  ck(r.granted_caps == "[{\"key\":\"sched.hooks\",\"params\":[\"filter\",\"score\"]}]", "granted: " + r.granted_caps)
+  ck(r.digest_hex == crypto::sha256_hex(request_payload(r)), "digest")
+  let j = proto::json_text(approval_request_json(r))
+  ck(j.contains("\"digest_hex\":\"" + r.digest_hex + "\"") && j.contains("Tier1PureWorkspace"), "card json")
+  refused(build_approval_request(WS, vn_manifest(sha, "0.1.0").replace("\"schema\": 1", "\"schema\": 1, \"x\": 1"), w), "manifest is refused", "unknown manifest key")
+  refused(build_approval_request(WS, vn_manifest(sha, "0.1.0"), flip(w, 40)), "sha256_mismatch", "module not the manifest's")
+  let bad = plugin_module("vn", 0)
+  refused(build_approval_request(WS, vn_manifest(crypto::sha256_hex(bad), "0.1.0"), Bytes::new(9)), "module is refused", "not a module")
+  refused(build_approval_request("../ws", vn_manifest(sha, "0.1.0"), w), "workspace id", "bad workspace")
+  let huge = plugin_module("big", MAX_WASM_BYTES)
+  refused(build_approval_request(WS, vn_manifest(crypto::sha256_hex(huge), "0.1.0"), huge), "4 MiB", "over 4 MiB")
+}
+
+test "approval: grants are a canonical, in-order subset of what the manifest asks for" {
+  let w = plugin_module("net", 32)
+  let mtext = net_manifest(crypto::sha256_hex(w))
+  let m = match proto::parse_manifest(mtext) {
+    Ok(m) => m
+    Err(_) => panic("manifest")
+  }
+  let all = full_grants(m)
+  ck(all.starts_with("[{\"key\":\"tool\"") && all.contains("net.http") && all.contains("secret.inject"), "full: " + all)
+  ck(grants_within(m, all) is Ok(_), "all")
+  ck(grants_within(m, "[]") is Ok(_), "none")
+  let ps = proto::permissions(m)
+  let some = grants_text([ps[0], ps[2]])
+  ck(grants_within(m, some) is Ok(_), "a subset in order")
+  refused(grants_within(m, grants_text([ps[2], ps[0]])), "order", "out of order")
+  refused(grants_within(m, grants_text([ps[0], ps[0]])), "manifest does not ask", "twice")
+  let wider = all.replace("https://api.linear.app/*", "https://*/*")
+  refused(grants_within(m, wider), "manifest does not ask", "widened host")
+  refused(grants_within(m, all.replace("[{", "[ {")), "canonical", "spaced")
+  refused(grants_within(m, "{}"), "array", "object")
+  let r = ok_or_panic(build_approval_request(WS, mtext, w, granted_caps=some), "subset card")
+  ck(r.granted_caps == some && proto::tier_rank(r.tier) == 2, "a subset grant keeps the manifest's tier")
+  refused(build_approval_request(WS, mtext, w, granted_caps=wider), "manifest does not ask", "card with a wider grant")
+}
+
+test "approval: in safe mode a current owner device's signature lets the module load" {
+  let w = vn_wasm()
+  let e = vn_entry(OWNER)
+  let m = ok_or_panic(verify_install(WS, e, w, locked()), "owner-signed install")
+  ck(m.id == e.id, "manifest back")
+  let e2 = vn_entry(OWNER2)
+  ck(verify_install(WS, e2, w, locked()) is Ok(_), "the other owner's device")
+  ck(verify_install(WS, vn_entry(-1), w, SafeModePolicy::Open) is Ok(_), "outside safe mode none is needed")
+  ck(verify_install(WS, vn_entry(MEMBER), w, SafeModePolicy::Open) is Ok(_), "outside safe mode any valid signature")
+  // the signer's key id is the device's public key
+  match e.approval_sig {
+    Some(s) => ck(s.key_id == key_id_of(OWNER) && is_sig_hex(s.sig_hex), "key id")
+    None => panic("unsigned")
+  }
+}
+
+test "approval: one byte changed anywhere, a replay or a non-owner key is refused before loading" {
+  let w = vn_wasm()
+  let e = vn_entry(OWNER)
+  let p = locked()
+  // the module, one byte
+  refused(verify_install(WS, e, flip(w, w.length() - 1), p), "does not hash to wasm_sha256", "module byte")
+  refused(verify_install(WS, e, flip(w, 20), p), "does not hash to wasm_sha256", "module header byte")
+  // the module swapped, the entry rewritten to match and re-signed by a member's device
+  let w2 = plugin_module("evil", 16)
+  let evil = make_entry(WS, vn_manifest(crypto::sha256_hex(w2), "0.1.0"), w2, MEMBER)
+  refused(verify_install(WS, evil, w2, p), "not a current owner device", "member-signed swap")
+  // the manifest, one byte, hash left as it was
+  let m1 = InstalledPlugin::{ ..e, manifest_json: e.manifest_json.replace("VN affinity", "VN affinitz") }
+  refused(verify_install(WS, m1, w, p), "manifest does not hash", "manifest byte")
+  // ... and with its hash recomputed: the owner's signature no longer covers it
+  let m2 = InstalledPlugin::{ ..m1, manifest_sha256: sha256_text(m1.manifest_json) }
+  refused(verify_install(WS, m2, w, p), "signature does not match", "manifest byte, hash fixed")
+  // the grants, one byte
+  let g1 = InstalledPlugin::{ ..e, granted_caps: e.granted_caps.replace("score", "scorf") }
+  refused(verify_install(WS, g1, w, p), "manifest does not ask", "grant byte")
+  // a grant dropped (still within the manifest), signature not over it
+  let g2 = InstalledPlugin::{ ..e, granted_caps: "[]" }
+  refused(verify_install(WS, g2, w, p), "signature does not match", "grant dropped")
+  // the version
+  let v1 = InstalledPlugin::{ ..e, version: "0.1.1" }
+  refused(verify_install(WS, v1, w, p), "disagrees with its manifest", "version")
+  // the tier
+  let t1 = InstalledPlugin::{ ..e, tier: proto::Tier::Tier0Ephemeral }
+  refused(verify_install(WS, t1, w, p), "tier", "tier")
+  // the same approval replayed in another workspace
+  refused(verify_install("ws_beta", e, w, p), "signature does not match", "cross-workspace replay")
+  // a member's device, an outside key, a revoked owner device, none at all
+  refused(verify_install(WS, vn_entry(MEMBER), w, p), "not a current owner device", "member key")
+  refused(verify_install(WS, resigned(WS, e, 9), w, p), "not a current owner device", "outside key")
+  refused(verify_install(WS, vn_entry(OWNER2), w, SafeModePolicy::Locked([key_id_of(OWNER)])), "not a current owner device", "revoked owner device")
+  refused(verify_install(WS, vn_entry(-1), w, p), "needs an owner's approval", "unsigned")
+  refused(verify_install(WS, e, w, SafeModePolicy::Locked([])), "not a current owner device", "no owner keys")
+  // a signature claiming an owner's key it was not made with
+  match e.approval_sig {
+    Some(s) => {
+      let forged = InstalledPlugin::{ ..vn_entry(MEMBER), approval_sig: None }
+      let bad = resigned(WS, forged, MEMBER)
+      let claim = match bad.approval_sig {
+        Some(b) => InstalledPlugin::{ ..bad, approval_sig: Some(OwnerApprovalSig::{ ..b, key_id: s.key_id }) }
+        None => panic("x")
+      }
+      refused(verify_install(WS, claim, w, p), "signature does not match", "owner key claimed")
+      let sig_flip = InstalledPlugin::{ ..e, approval_sig: Some(OwnerApprovalSig::{ ..s, sig_hex: (if s.sig_hex.starts_with("0") { "1" } else { "0" }) + s.sig_hex.slice(1, 128) }) }
+      refused(verify_install(WS, sig_flip, w, p), "signature does not match", "signature byte")
+    }
+    None => panic("unsigned")
+  }
+  // outside safe mode a bad signature is still refused
+  refused(verify_install(WS, resigned("ws_beta", e, OWNER), w, SafeModePolicy::Open), "signature does not match", "open, bad signature")
+  // size limits
+  refused(verify_install(WS, InstalledPlugin::{ ..e, wasm_size: e.wasm_size + 1L }, w, p), "wasm_size", "size disagrees")
+}
+
+test "approval: the payload's NUL separators keep fields from running into each other" {
+  let a = install_payload("ws", "a.bc", "1.0.0", "x", "y", "[]")
+  let b = install_payload("ws", "a.b", "c1.0.0", "x", "y", "[]")
+  ck(crypto::sha256_hex(a) != crypto::sha256_hex(b), "shifted boundary")
+  ck(a.length() == INSTALL_TAG.length() + 6 + 2 + 4 + 5 + 1 + 1 + 2, "layout")
+  ck(a[INSTALL_TAG.length()].to_int() == 0, "tag then NUL")
+}
