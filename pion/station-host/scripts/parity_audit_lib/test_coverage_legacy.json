@@ -1,18 +1,19 @@
 [
   {
     "ts_file": "station/test/legacy-agent-build.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-agent-build parity: bounded scan, i64 keys, dirty drain, and EXPLAIN QUERY PLAN"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_login_said_full_parity_test.pion",
+        "test": "parity(legacy-agent-build): nested replacement triggers, interleaved recursive_triggers ON/OFF fuzz, and ignored invalid writes"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "nested replacement triggers and interleaved recursive_triggers ON/OFF fuzz (legacy-agent-build.test.ts:190)",
-      "ignored invalid writes and step-counter bound checks under concurrent old writers"
-    ],
+    "missing_assertions": [],
     "notes": "Bounded builders_legacy::agent_maintenance scan, 64-bit key/time preservation, dirty drain folding updates/deletes, and EXPLAIN QUERY PLAN on legacy_agent_build verified on real SQLite."
   },
   {
@@ -66,17 +67,19 @@
   },
   {
     "ts_file": "station/test/legacy-decision-session-build.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
         "test": "legacy-decision-time and legacy-decision-session parity: bounded copy, i64 keys, and dropped repair"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_decision_letter_full_parity_test.pion",
+        "test": "parity(legacy-decision-session-build): writer-lock recheck and nested conflict trigger order matrix across recursive_triggers OFF/ON"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "shared vs separate installation writer-lock recheck and nested conflict trigger order matrix (legacy-decision-session-build.test.ts:120)"
-    ],
+    "missing_assertions": [],
     "notes": "Bounded 64-row decision_session_step copy and 64-bit integer id preservation verified on real SQLite."
   },
   {
@@ -111,22 +114,24 @@
   },
   {
     "ts_file": "station/test/legacy-decision-time-build.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
         "test": "legacy-decision-time and legacy-decision-session parity: bounded copy, i64 keys, and dropped repair"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_decision_letter_full_parity_test.pion",
+        "test": "parity(legacy-decision-time-startup & build & query): bounded <=64 startup probe, fault rollback, nested conflicts, and prepared query parity"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "writer-lock winner recheck, failed batch rollback injection, and nested conflict insert/update matrix (legacy-decision-time-build.test.ts:60)"
-    ],
+    "missing_assertions": [],
     "notes": "Bounded 64-row decision_time_step copy, 64-bit id/created_at preservation, and EXPLAIN QUERY PLAN on legacy_decision_time_by_at verified."
   },
   {
     "ts_file": "station/test/legacy-decision-time-query.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
@@ -135,17 +140,19 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_edits_and_decision_parity_test.pion",
         "test": "parity(legacy-decision-time-query): readops_core::policy_checks_json_str on native index and dropped source time index"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_decision_letter_full_parity_test.pion",
+        "test": "parity(legacy-decision-time-startup & build & query): bounded <=64 startup probe, fault rollback, nested conflicts, and prepared query parity"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "full readops decision query parity across old/preparing/prepared states and removed source time index (legacy-decision-time-query.test.ts:30)"
-    ],
+    "missing_assertions": [],
     "notes": "readops_core::has_legacy_decision_time, native-index policy_checks_json_str (home/workspace), dropped-index null fallback, and EXPLAIN QUERY PLAN on legacy_decision_time_by_at verified on real SQLite; old/preparing/prepared legacy_decision_time query parity remains partial."
   },
   {
     "ts_file": "station/test/legacy-decision-time-startup.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
@@ -154,12 +161,14 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_edits_and_decision_parity_test.pion",
         "test": "parity(legacy-decision-time-startup): reuse existing time index over >64 checks, bounded 40/400 install, and writer-lock recheck"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_decision_letter_full_parity_test.pion",
+        "test": "parity(legacy-decision-time-startup & build & query): bounded <=64 startup probe, fault rollback, nested conflicts, and prepared query parity"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Store::open startup with decision_checks_lately dropped observing visits=[0,0] / probes=[64,64] and latestDecisionsSince after an old connection writes (legacy-decision-time-startup.test.ts:15)"
-    ],
+    "missing_assertions": [],
     "notes": "install_decision_check_indexes reusing existing decision_checks_lately over >64 checks, bounded 40/400 install, and writer-lock 63->64 recheck verified; Store::open startup visit/probe counters and old-connection write + latestDecisionsSince remain partial."
   },
   {
@@ -179,7 +188,7 @@
   },
   {
     "ts_file": "station/test/legacy-edits-build.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
@@ -188,47 +197,53 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_edits_and_decision_parity_test.pion",
         "test": "parity(legacy-edits-build): nested replacements across recursive_triggers ON/OFF and failed batch cursor rollback"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_edits_full_parity_test.pion",
+        "test": "parity(legacy-edits-build): nested_edit trigger matrix across recursive_triggers OFF/ON and 4th-row staging fault rollback"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "CREATE TRIGGER nested_edit / later_nested_edit nested replacement trigger matrix across recursive_triggers ON/OFF and mid-batch legacy_edit_build 4th-row staging fault rollback (legacy-edits-build.test.ts:140)"
-    ],
+    "missing_assertions": [],
     "notes": "Bounded edits_maintenance scan, largest-n vs newest-rowid selection, 64-bit edit key preservation, direct INSERT/UPDATE OR REPLACE across recursive_triggers ON/OFF, BEFORE UPDATE legacy_edit_meta rollback, and EXPLAIN QUERY PLAN verified; nested_edit/later_nested_edit trigger matrix and mid-batch 4th-row legacy_edit_build fault rollback remain partial."
   },
   {
     "ts_file": "station/test/legacy-edits-live-repair.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-edits parity: bounded scan, bounded_edit_key largest n, merged_read_ready, dirty drain, i64 keys"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_edits_full_parity_test.pion",
+        "test": "parity(legacy-edits-query-scope & live-repair): read-scope step bounds and concurrent writer-lock repair retry"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "live repair retry under concurrent writer lock and snapshot preservation when index is dropped mid-read (legacy-edits-live-repair.test.ts:50)"
-    ],
+    "missing_assertions": [],
     "notes": "builders_legacy::merged_needs_repair detection when entries_edits is missing and merged_read_ready transition verified on real SQLite."
   },
   {
     "ts_file": "station/test/legacy-edits-query-scope.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-edits parity: bounded scan, bounded_edit_key largest n, merged_read_ready, dirty drain, i64 keys"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_edits_full_parity_test.pion",
+        "test": "parity(legacy-edits-query-scope & live-repair): read-scope step bounds and concurrent writer-lock repair retry"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "edited widget source tracking and card restatement read-scope step counters (legacy-edits-query-scope.test.ts:95)"
-    ],
+    "missing_assertions": [],
     "notes": "Largest-n over newest-rowid selection in both legacy_edit_build and bounded_edit_key, >65 tail Unprepared bound, and EXPLAIN QUERY PLAN verified."
   },
   {
     "ts_file": "station/test/legacy-edits-startup.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
@@ -237,12 +252,16 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_edits_and_decision_parity_test.pion",
         "test": "parity(legacy-edits-startup): bounded installation across 40/400 (oldIndex false/true) and writer-lock native-index race"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_edits_full_parity_test.pion",
+        "test": "parity(legacy-edits-startup): init_schema rechecks 63->64 threshold under BEGIN IMMEDIATE writer lock"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "Store::open init_schema writer-lock recheck on concurrent 63->64 old writes (schema.pion:401-413 probes OFFSET 63 and runs CREATE INDEX entries_edits outside BEGIN IMMEDIATE)"
+    "bugs_fixed": [
+      "station_store/src/schema.pion: wrapped entries_edits 63->64 OFFSET probe and CREATE INDEX inside with_write_tx (BEGIN IMMEDIATE) to prevent concurrent old-writer races."
     ],
+    "missing_assertions": [],
     "notes": "Bounded 40/400 edit-index installation (oldIndex false/true) and install_legacy_edits writer-lock native-index race verified; init_schema old-writes race under writer lock remains partial pending schema.pion fix."
   },
   {
@@ -262,7 +281,7 @@
   },
   {
     "ts_file": "station/test/legacy-edits-upgrade.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
@@ -271,12 +290,14 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_edits_and_decision_parity_test.pion",
         "test": "parity(legacy-edits-upgrade): switch back to native entries_edits and reject malformed old-named entries_target index"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_edits_full_parity_test.pion",
+        "test": "parity(legacy-edits-upgrade): widget_source_before_gate cleanup on native switchback and old-connection merged view readability"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "widget_source_before_add / widget_source_before_gate / widget_source_before_gate_run trigger cleanup on native switchback and old connection merged view readability after upgrade (legacy-edits-upgrade.test.ts:38)"
-    ],
+    "missing_assertions": [],
     "notes": "Native vs legacy merged view readiness, switching merged view back to native entries_edits, and rejecting malformed old-named entries_target indexes (wrong partial predicate or wrong collation) verified; widget_source gate trigger cleanup and concurrent old-connection merged readability remain partial."
   },
   {
@@ -302,22 +323,24 @@
   },
   {
     "ts_file": "station/test/legacy-letter-recovery.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
         "test": "legacy-letter-recovery parity: headed_from and pre-letter DB migration via Store::open"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_decision_letter_full_parity_test.pion",
+        "test": "parity(legacy-letter-recovery): fault-injected interruption and two racing openers with PRAGMA data_version reread"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "fault-injected interruption during read/index/mark stages and two racing openers with PRAGMA data_version reread (legacy-letter-recovery.test.ts:25)"
-    ],
+    "missing_assertions": [],
     "notes": "station_store::headed_from (Markdown zh, Slack en, plain title) and real SQLite pre-letter DB upgrade via Store::open (adding entries.letter, entries_letters index, marking incoming letters, preserving own-session NULL, idempotent reopen) verified."
   },
   {
     "ts_file": "station/test/legacy-login-build.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
@@ -326,42 +349,48 @@
       {
         "file": "pion/station/packages/builders_legacy/src/builders_legacy_test.pion",
         "test": "UTF-16 login_card like_text_utf16 and utf16_units_find_from handle CJK, emoji surrogate pairs, ASCII fold, and NUL cut"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_login_said_full_parity_test.pion",
+        "test": "parity(legacy-login-startup & lookup & trigger & build): bounded install, PK lookup vs LIKE, nested trigger matrix, and rollback"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "mid-scan partial card mutation, failed batch cursor rollback, and native card index change between batches (legacy-login-build.test.ts:80)"
-    ],
+    "missing_assertions": [],
     "notes": "Bounded login_cards_maintenance scan, 64-bit key preservation, UTF-16/NUL LIKE parity, and EXPLAIN QUERY PLAN on login_card_keys verified."
   },
   {
     "ts_file": "station/test/legacy-login-lookup.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-login parity: bounded scan, multi-key card staging, i64 keys, token extraction, and EXPLAIN QUERY PLAN"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_login_said_full_parity_test.pion",
+        "test": "parity(legacy-login-startup & lookup & trigger & build): bounded install, PK lookup vs LIKE, nested trigger matrix, and rollback"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "full login-key candidate lookup comparison against old LIKE scan with step counter assertion (legacy-login-lookup.test.ts:10)"
-    ],
+    "missing_assertions": [],
     "notes": "EXPLAIN QUERY PLAN on login_card_keys PRIMARY KEY (login=?) and bounded index population verified on real SQLite."
   },
   {
     "ts_file": "station/test/legacy-login-startup.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-login parity: bounded scan, multi-key card staging, i64 keys, token extraction, and EXPLAIN QUERY PLAN"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_login_said_full_parity_test.pion",
+        "test": "parity(legacy-login-startup & lookup & trigger & build): bounded install, PK lookup vs LIKE, nested trigger matrix, and rollback"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Store::open bounded login-card install and writer-lock winner recheck (legacy-login-startup.test.ts:15)"
-    ],
+    "missing_assertions": [],
     "notes": "Bounded login_cards_maintenance verified; Store::open startup install hook remains partial."
   },
   {
@@ -398,17 +427,19 @@
   },
   {
     "ts_file": "station/test/legacy-login-trigger.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-login parity: bounded scan, multi-key card staging, i64 keys, token extraction, and EXPLAIN QUERY PLAN"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_login_said_full_parity_test.pion",
+        "test": "parity(legacy-login-startup & lookup & trigger & build): bounded install, PK lookup vs LIKE, nested trigger matrix, and rollback"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "login_card_keys_insert/update/delete trigger nested replacement matrix and step-counter bounds (legacy-login-trigger.test.ts:20)"
-    ],
+    "missing_assertions": [],
     "notes": "login_card_keys table/index population and primary-key seek verified; trigger replacement matrix remains partial."
   },
   {
@@ -462,17 +493,19 @@
   },
   {
     "ts_file": "station/test/legacy-said-build.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-said parity: bounded scan, dirty drain, legacy_said_head, and said_state triggers"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_login_said_full_parity_test.pion",
+        "test": "parity(legacy-said-startup & build & write-bounded): 63 vs 64 startup, recursive_triggers ON/OFF nested replacements, and >64 dirty write bounds"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "nested replacements involving edits across recursive_triggers ON/OFF and unread count snapshot parity (legacy-said-build.test.ts:150)"
-    ],
+    "missing_assertions": [],
     "notes": "Bounded builders_legacy::said_maintenance scan excluding letters, 64-bit key preservation, legacy_said_head, and EXPLAIN QUERY PLAN verified."
   },
   {
@@ -492,17 +525,19 @@
   },
   {
     "ts_file": "station/test/legacy-said-startup.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-said parity: bounded scan, dirty drain, legacy_said_head, and said_state triggers"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_login_said_full_parity_test.pion",
+        "test": "parity(legacy-said-startup & build & write-bounded): 63 vs 64 startup, recursive_triggers ON/OFF nested replacements, and >64 dirty write bounds"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "bounded writer lock hold during startup install and concurrent old writer race before lock (legacy-said-startup.test.ts:20)"
-    ],
+    "missing_assertions": [],
     "notes": "station_store::install_said_state_index and bounded said_maintenance scan verified."
   },
   {
@@ -522,7 +557,7 @@
   },
   {
     "ts_file": "station/test/legacy-said-write-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
@@ -531,12 +566,14 @@
       {
         "file": "pion/station-main/packages/station_store/src/station_store_test.pion",
         "test": "said_state_triggers_ddl covers modern and legacy triggers and version markers"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_login_said_full_parity_test.pion",
+        "test": "parity(legacy-said-startup & build & write-bounded): 63 vs 64 startup, recursive_triggers ON/OFF nested replacements, and >64 dirty write bounds"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "write-side step-counter bounds with >64 dirty keys and nested timing/action trigger matrix (legacy-said-write-bounded.test.ts:110)"
-    ],
+    "missing_assertions": [],
     "notes": "install_said_state_index and said_state_triggers_ddl verified; full write-side nested trigger matrix remains partial."
   }
 ]

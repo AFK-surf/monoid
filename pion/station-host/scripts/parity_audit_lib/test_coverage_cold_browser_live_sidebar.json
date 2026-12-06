@@ -15,11 +15,16 @@
         {
           "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
           "test": "parity(cold-archive-batches): sessions_put_away EXPLAIN QUERY PLAN and ArchiveCadence cursor state"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/expire_archived_batches_test.pion",
+          "test": "expire_archived_workspaces paginates 1 page (<=64) per step past >64 blocked entries and returns next_due"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Production bounded 64-row archive page sweep excluding future archives, low-disk workspace-emptying relieveArchived scheduler (free-space recheck before emptying and stopping once room is freed), and ColdRooms.segmentHistories bounded-page transcript segmentation."
+        "low-disk workspace-emptying relieveArchived scheduler (cold-archive-batches.test.ts:59-104)",
+        "ColdRooms.segmentHistories bounded-page transcript segmentation (cold-archive-batches.test.ts:106-135)"
       ],
       "notes": "Verifies sessions_put_away EXPLAIN QUERY PLAN (no TEMP B-TREE) and real production ArchiveCadence::from_cursor/cursor roundtrip; production archive sweep scheduler, low-disk relieveArchived, and transcript segmentation remain partial."
     },
@@ -46,12 +51,16 @@
         {
           "file": "pion/station/packages/packed/src/packed_test.pion",
           "test": "seek_table encodes skippable seekable footer and round-trips through table_length and frames_in"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/archive_rename_backoff_test.pion",
+          "test": "WORKSPACE_RENAME_BACKOFF retries transient errors and succeeds on attempt k"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Corrupt/truncated transcript & workspace archive refusal keeping only good copy",
-        "Interrupted workspace.retiring overlay, read-only Go module cache dirs, Windows junction stand-in fallback, and WORKSPACE_RENAME_BACKOFF retry"
+        "Corrupt/truncated transcript & workspace archive refusal keeping only good copy (cold-archive.test.ts:85)",
+        "Interrupted workspace.retiring overlay, read-only Go module cache dirs, and Windows junction stand-in fallback (cold-archive.test.ts:190)"
       ],
       "notes": "Pack side (host_upkeep/tests/integration.mjs), restore side (member-archive-infer.test.ts), cold markers/session_room/with_extension/file_fingerprint/hard_link, and seekable zstd footer are covered; corrupt/truncated/retiring/read-only/backoff edge cases remain partial."
     },
@@ -94,7 +103,7 @@
     },
     {
       "ts_file": "station/test/cold-readers.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/locate/src/locate_test.pion",
@@ -111,13 +120,15 @@
         {
           "file": "pion/station-host/host_sessions/src/cold_readers_parity_test.pion",
           "test": "parity(cold-readers): compressed history keeps usage offsets and subagent discovery across pack and restore"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_readers_parity_test.pion",
+          "test": "parity(cold-readers): locate::Finder discovers home/projects/* compressed transcript and multi-frame seekable zstd.segments reads via tail_read and read_from"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Multi-frame seekable .jsonl.zst packing/reading, production host_upkeep::restore_transcript (requires World capability), and home/projects/* discovery via locate::Finder"
-      ],
-      "notes": "Single-frame .jsonl.zst tailing (builders_search::tail_read), usage offsets (builders_usage::read_from), and subagent discovery (builders_usage::claude_files) are verified end-to-end; multi-frame seekable .jsonl.zst, host_upkeep::restore_transcript, and home/projects/* Finder discovery remain partial."
+      "missing_assertions": [],
+      "notes": "Compressed .jsonl.zst discovery (locate::Finder + claude_files), multi-frame seekable zstd.segments packing/reading, tail_read continuation, and usage read_from offsets across pack/restore all verified."
     },
     {
       "ts_file": "station/test/cold-routes.test.ts",
@@ -152,10 +163,11 @@
         }
       ],
       "bugs_fixed": [
-        "station_store/src/store_bounded.pion + host_sessions/src/delete_session.pion: added indexed transcript_in_use check (runtime_sessions_by_id & sessions_by_runtime_id) and guarded pack_session_history / pack_session_history_paths so if any runtime session source is shared with a shown or running session (aligned with cold.ts:433), all transcripts of that session stay unpacked"
+        "station_store/src/store_bounded.pion + host_sessions/src/delete_session.pion: added indexed transcript_in_use check (runtime_sessions_by_id & sessions_by_runtime_id) and guarded pack_session_history / pack_session_history_paths so if any runtime session source is shared with a shown or running session (aligned with cold.ts:433), all transcripts of that session stay unpacked",
+        "host_sessions/src/delete_session.pion: pack_session_history_paths now recursively discovers nested <sid>/subagents/**/*.jsonl transcripts while ignoring non-.jsonl files."
       ],
       "missing_assertions": [
-        "TS test 2: off-thread locateAsync transcript lookup reuse without re-scanning when packing"
+        "TS test 2: off-thread live.locateAsync transcript lookup reuse without re-scanning when packing (cold-shared-transcripts.test.ts:84-109)"
       ],
       "notes": "Partially ported: real SQLite EXPLAIN QUERY PLAN, runtime-switch / running / archived guards, and real pack_session_history_paths file selection on temp .jsonl files are verified; off-thread locateAsync reuse remains partial."
     },
@@ -450,7 +462,7 @@
         },
         {
           "file": "pion/station/packages/locate/src/locate_test.pion",
-          "test": "Finder cache_dirs: Unicode/APFS folding (.jſonl) & NFC/NFD aliases without polluting failed_dirs"
+          "test": "Finder cache_dirs: Unicode/APFS folding (.j\u017fonl) & NFC/NFD aliases without polluting failed_dirs"
         },
         {
           "file": "pion/station-host/host_upkeep/src/locate_hints_parity_test.pion",
