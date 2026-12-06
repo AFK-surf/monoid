@@ -976,24 +976,13 @@ fn ClientCore::pair_try_one_k(
           ("mac", base_codec::json_str(base_codec::hex_encode(ks.mine))),
           ("waitAsk", base_codec::json_bool(true)),
         ]
-        // (what this device says of itself only now, to the device that proved it knows the code: `later`)
-        match y.personal {
-          Some(pp) => match pp.later {
-            Some(l) => confirm.push(("later", l))
-            None => ()
+        match self.personal_confirm_later(y, m) {
+          Ok(Some(later)) => confirm.push(("later", later))
+          Ok(None) => ()
+          Err(e) => {
+            k(PairTried::Ended(e))
+            return
           }
-          None => ()
-        }
-        match base_codec::json_get(m.hello, "personal") {
-          Some(personal) if y.bound_personal.is_some() && pair_jtrue(personal, "later") =>
-          match self.pair_combined_later(y) {
-            Some(later) => confirm.push(("later", later))
-            None => {
-              k(PairTried::Ended(lock_err("pair_ended", pair_ended_text(self.lang, []))))
-              return
-            }
-          }
-          _ => ()
         }
         match y.hello {
           Some(checked) => match checked.later {

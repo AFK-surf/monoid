@@ -44,6 +44,22 @@ fn personal_later_hello(sub : String, build : String) -> base_codec::Json {
   ])
 }
 
+/// What the requesting device says of itself only after the approver proves the code.
+fn ClientCore::personal_confirm_later(self : ClientCore, y : PairTry, m : PairMet) -> Result[Option[base_codec::Json], protocol::CoreError] {
+  match y.personal {
+    Some(p) => return Ok(p.later)
+    None => ()
+  }
+  let personal = base_codec::json_get(m.hello, "personal").unwrap_or(base_codec::json_null())
+  if y.bound_personal.is_none() || !pair_jtrue(personal, "later") {
+    return Ok(None)
+  }
+  match self.pair_combined_later(y) {
+    Some(later) => Ok(Some(later))
+    None => Err(lock_err("pair_ended", pair_ended_text(self.lang, [])))
+  }
+}
+
 fn ClientCore::pair_combined_later(self : ClientCore, y : PairTry) -> Option[base_codec::Json] {
   let parts = match y.hello_parts { Some(p) => p; None => return None }
   let key = match parts.personal_key { Some(k) => k; None => return None }
