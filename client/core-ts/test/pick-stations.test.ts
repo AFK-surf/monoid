@@ -246,6 +246,22 @@ test("session_and_connect_pick_isolate_volatile_overviews_cache_models_and_recor
     choose.set(CHAT.station, `connect:${connectId}`, { effort: "medium" });
     await t.host.time.pass(100);
     assert.equal(workSince(draftFrom).models, 0, "draft edits reuse cached stationModels");
+
+    // Non-volatile model fields (accountSubsets, profiles) must still wake pick and match SQL overviewProfiled.
+    made.clear();
+    const ovBefore = t.data.shared({ topic: "overview", station: CHAT.station }) as J;
+    t.set({ topic: "overview", station: CHAT.station }, {
+      ...ovBefore,
+      accountSubsets: !ovBefore.accountSubsets,
+      sharing: !ovBefore.sharing,
+    });
+    await t.host.time.pass(100);
+    assert.ok((made.get("pick") ?? 0) >= 1, "accountSubsets/sharing change must wake pick");
+    const memProfiled = t.data.overviewProfiled(CHAT.station);
+    t.store.runner.shutdown();
+    const fresh = setup({ all: true, host: t.host });
+    const sqlProfiled = fresh.data.overviewProfiled(CHAT.station);
+    assert.deepEqual(memProfiled, sqlProfiled, "in-memory overviewProfiled projection must equal SQL column");
   } finally {
     spentClock(() => 0);
   }

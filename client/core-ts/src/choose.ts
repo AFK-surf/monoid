@@ -688,7 +688,9 @@ export class Choose implements Owner {
   }
 
   #modelOverview(station: string): J {
-    return this.#env.store.select({ topic: "overview", station }, modelOverviewOf);
+    if (typeof this.#env.store.select === "function") return this.#env.store.select({ topic: "overview", station }, modelOverviewOf);
+    const v = this.#env.store.get({ topic: "overview", station });
+    return modelOverviewOf(v === undefined ? undefined : { ok: v });
   }
 
   /// A station's profiled overview slice (`sharing`, `profiles`, …), read from `data.overviewProfiled` so other
@@ -1628,7 +1630,13 @@ export class Choose implements Owner {
       case "connect": {
         const ov = overview();
         if (ov === undefined) return undefined;
-        const connect = arr(this.#env.store.select({ topic: "overview", station }, overviewConnects)).find((c) => c.id === o.id);
+        const connects = typeof this.#env.store.select === "function"
+          ? this.#env.store.select({ topic: "overview", station }, overviewConnects)
+          : (() => {
+              const v = this.#env.store.get({ topic: "overview", station });
+              return overviewConnects(v === undefined ? undefined : { ok: v });
+            })();
+        const connect = arr(connects).find((c) => c.id === o.id);
         if (connect === undefined) throw new CoreError("http_404", t("core-logic.choose.error.no_connect"), 404);
         const own = (o.worker ? connect.workerBind : null) ?? connect.bind;
         const bind = o.tier !== undefined ? (get(get(get(own, "auto"), "tiers"), o.tier) ?? own) : own;
