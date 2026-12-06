@@ -61,7 +61,8 @@ pub fn workspace_window_opens(ws : String) -> Bool {
 
 ///|
 /// Workspace `ws` to a window of its own (在新窗口打开): one showing it already brought to the front. The window this
-/// was asked in, showing it, goes on with another (sfapp's workspace_moves_on). Whether a window shows it.
+/// was asked in, showing it, hands it what it shows of it (its stack over Home: the chat read there read on in the new
+/// window) and goes on with another (sfapp's workspace_windows_said, workspace_move_on). Whether a window shows it.
 pub fn workspace_window_open(ws : String) -> Bool {
   guard workspace_window_opens(ws) else { return false }
   match signals::untracked(fn() { workspace_window_of(ws) }) {
@@ -71,10 +72,76 @@ pub fn workspace_window_open(ws : String) -> Bool {
     }
     Option::None => ()
   }
+  // (what this window shows of it, handed over: shell_pages_over_home)
+  let handed = if shell_workspace_now() == ws { shell_pages_over_home() } else { [] }
   let wid = open_workspace_window(ws)
   guard wid > 0 else { return false }
   workspace_window_said(ws, wid)
+  if !handed.is_empty() {
+    workspace_window_waits(wid, fn() { nav_over_home(handed) })
+  }
   true
+}
+
+///|
+/// The workspace the shell in place shows now, as far as it says it without reading the core: a pinned window's, the
+/// one picked, else the first window's as its tree said it (main_workspace).
+fn shell_workspace_now() -> String {
+  if window_ws_pin.v != "" {
+    window_ws_pin.v
+  } else if app.picked.untracked() != "" {
+    app.picked.untracked()
+  } else if shell_in.v == 0 {
+    main_workspace.untracked()
+  } else {
+    ""
+  }
+}
+
+///|
+/// The pages the shell in place shows over its Home (its root too where that is no Home): what goes with a workspace to
+/// another window.
+fn shell_pages_over_home() -> Array[Page] {
+  let pages = app.nav.pages()
+  let out : Array[Page] = []
+  for i in 0..<pages.length() {
+    if !(i == 0 && pages[i] == Page::Home) {
+      out.push(pages[i])
+    }
+  }
+  out
+}
+
+///|
+/// `f` to be done in workspace window `wid`'s shell: at once where it is made, else as it is (workspace_window_ready),
+/// let go of where the window closes first.
+fn workspace_window_waits(wid : Int, f : () -> Unit) -> Unit {
+  if wid == 0 || shells_open.contains(wid) {
+    in_shell(wid, f)
+    return
+  }
+  match mbt_compat::ordered_map_get_mapkey(ws_window_waiting, wid) {
+    Some(fs) => fs.push(f)
+    Option::None => ws_window_waiting.set(wid, [f])
+  }
+}
+
+///|
+/// Workspace window `wid`'s tree made (sfapp's shell_window_tree, in its shell): what waited for it done, in the order
+/// it was asked.
+pub fn workspace_window_ready(wid : Int) -> Unit {
+  guard mbt_compat::ordered_map_get_mapkey(ws_window_waiting, wid) is Some(fs) else { return }
+  ws_window_waiting.remove(wid)
+  for f in fs {
+    in_shell(wid, f)
+  }
+}
+
+///|
+/// The first window going on with workspace `ws` as the one it showed went to a window of its own: as a switch done
+/// (switch_picked), its stack down to Home, nothing of the one left kept there.
+pub fn workspace_move_on(src : Source, ws : String) -> Unit {
+  switch_picked(src, ws)
 }
 
 ///|
@@ -107,9 +174,10 @@ fn workspace_window_wid_shows(wid : Int) -> Bool {
 }
 
 ///|
-/// Window `wid` closed (window_shell_gone's): the workspace it showed no window's of its own now, the first window's to
-/// show again.
+/// Window `wid` closed (window_shell_gone's), made or not: the workspace it showed no window's of its own now, the first
+/// window's to show again; what waited for it let go of.
 fn workspace_window_gone(wid : Int) -> Unit {
+  ws_window_waiting.remove(wid)
   guard workspace_window_wid_shows(wid) else { return }
   let gone : Array[String] = []
   { let it = mbt_compat::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((w, id)) => { if id == wid { gone.push(w) } }, None => break } } }
@@ -138,10 +206,12 @@ pub fn workspace_window_front(ws : String) -> Bool {
 
 ///|
 /// `f` (opening a chat of workspace `ws`, a notice's, a link's) done in the window that shows `ws` live where that is
-/// another than this one's, that window brought to the front: whether it was (else `f` is the caller's to do here).
+/// another than this one's (as its tree is made, where it is not yet: workspace_window_waits), that window brought to
+/// the front: whether it was (else `f` is the caller's to do here).
 pub fn in_workspace_window(ws : String, f : () -> Unit) -> Bool {
   guard signals::untracked(fn() { workspace_shown_elsewhere(ws) }) is Some(wid) else { return false }
-  in_shell(wid, f)
+  // (a window opened for it whose tree is not made yet: done there as it is, never in the shell in place)
+  workspace_window_waits(wid, f)
   if wid == 0 {
     first_window_back()
   } else {
@@ -152,15 +222,28 @@ pub fn in_workspace_window(ws : String, f : () -> Unit) -> Bool {
 
 ///|
 /// Workspace `ws` taken back from its window of its own to the first window (移回主窗口 there, 移回此处 here): that window
-/// closed once the press that asked it is done, the first window to the front showing `ws`, read on there as it was
-/// (its topics the run's: nothing asked again). Whether a window of its own showed it.
+/// closed once the press that asked it is done, the first window to the front showing `ws` with what that window showed
+/// of it (its stack over Home), read on there as it was (its topics the run's: nothing asked again). Whether a window
+/// of its own showed it.
 pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
   guard signals::untracked(fn() { workspace_window_of(ws) }) is Some(wid) else { return false }
+  // (what that window shows of it over its Home, handed back: the first window shows it as that one did)
+  let handed : signals::Ref[Array[Page]] = mbt_compat::ref_new([])
+  if shells_open.contains(wid) {
+    in_shell(wid, fn() { handed.v = shell_pages_over_home() })
+  }
   // (the workspace no window's of its own from now on: the first may show it)
   ws_windows.remove(ws)
   ws_windows_told.set(ws_windows_told.untracked() + 1)
   ui::after_frame(fn() { ui::window_close_here(wid) })
-  in_shell(0, fn() { switch_workspace_to(src, ws) })
+  in_shell(0, fn() {
+    history_act(fn() {
+      if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }) {
+        board_transient_reset()
+        nav_over_home(handed.v)
+      }
+    })
+  })
   first_window_back()
   true
 }
@@ -191,14 +274,20 @@ pub fn workspace_window_drawn(ws : String) -> Unit {
 }
 
 ///|
+/// Whether the first window is drawn as a workspace's own window (workspace_window_drawn).
+pub fn workspace_window_drawn_now() -> Bool {
+  ws_window_drawn.v
+}
+
+///|
 /// The workspaces the prefs keep in windows of their own (`workspaceWindows`) opened again, once a run, as the app
-/// starts signed in with the workspaces read: those still memberships, each once, none the first window shows alone.
-/// Whether it was done (false: not yet, the prefs or the workspaces not read).
+/// starts signed in with the workspaces read whole (workspaces_settled): those still memberships, each once, none the
+/// first window shows alone. Whether it was done (false: not yet, the prefs or the workspaces not read whole).
 pub fn workspace_windows_restore(src : Source) -> Bool {
   guard !ws_windows_restored.v else { return true }
   let prefs = src.topic("prefs", mbt_compat::ordered_map_new()).get().value
-  let (all, answered, _) = workspaces_of(src.topic("workspaces", mbt_compat::ordered_map_new()).get().value)
-  guard prefs is Some(_) && answered else { return false }
+  // (only once every account's workspaces are read whole: one that failed for now leaves out nothing kept)
+  guard prefs is Some(_) && workspaces_settled(src.topic("workspaces", mbt_compat::ordered_map_new()).get().value) is Some(all) else { return false }
   ws_windows_restored.v = true
   let kept = mbt_compat::arr_map(settings::items(prefs, "workspaceWindows"), fn(v) {
     match v {
@@ -237,4 +326,24 @@ fn workspace_windows_reset() -> Unit {
   ws_windows_restored.v = false
   ws_windows_kept.v = []
   ws_window_drawn.v = false
+}
+
+///|
+/// Every account's workspaces, where every account's are read and none failed (`loaded`, no `error`): what a membership
+/// gone is told by. None while one is still read or failed for now (a network's), and signed out (no account): a
+/// workspace missing then is not one left.
+pub fn workspaces_settled(v : Option[mbt_compat::MbtJson]) -> Option[Array[Workspace]] {
+  guard v is Some(mbt_compat::MbtJson::Array(accounts)) && !accounts.is_empty() else { return Option::None }
+  for a in accounts {
+    if !settings::flag(Some(a), "loaded") || settings::field(Some(a), "error") is Some(_) {
+      return Option::None
+    }
+  }
+  Some(workspaces_of(v).0)
+}
+
+///|
+/// Whether no account is signed in here (`workspaces` read and empty): every workspace's own window closed then.
+pub fn workspaces_signed_out(v : Option[mbt_compat::MbtJson]) -> Bool {
+  v is Some(mbt_compat::MbtJson::Array(accounts)) && accounts.is_empty()
 }

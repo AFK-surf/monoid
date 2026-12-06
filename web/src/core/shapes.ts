@@ -2148,8 +2148,8 @@ export interface PrefsView {
 	/** Workspace IDs in the order chosen on this device. New memberships follow them. */
 	workspaceOrder?: string[];
 	/**
-	 * Workspace IDs shown each in a window of its own on this desktop (在新窗口打开 on the rail), opened again as
-	 * the app starts; one no longer a membership is left out.
+	 * Workspace IDs shown each in a window of its own on this desktop (Open in New Window on the rail), opened
+	 * again as the app starts; one no longer a membership is left out.
 	 */
 	workspaceWindows?: string[];
 	/**

@@ -303,8 +303,10 @@ fn history_go(src : Source, spot : Spot) -> Unit {
     Some(n) => n.ws
     Option::None => ""
   }
-  if spot.ws != ws {
-    window_workspace_to(spot.ws, fn(ws) { workspace_pref_set(src, ws) })
+  // (one another window shows live: that window to the front, the stack here as it is)
+  if spot.ws != ws && !window_workspace_to(spot.ws, fn(ws) { workspace_pref_set(src, ws) }) {
+    signals::end_batch()
+    return
   }
   history_now.v = Some(spot)
   app.menu = false

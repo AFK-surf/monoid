@@ -7877,6 +7877,11 @@ let shell_enter_first : () -> (() -> Unit) = fn() { shell_enter(0) }
 
 let window_ws_pin : signals::Ref[String] = mbt_compat::ref_new("")
 
+// (each open shell's life, by its id, and the count they are numbered by: window_shell_begin)
+let shell_gens : collections::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+
+let shell_gen_count : signals::Ref[Int] = mbt_compat::ref_new(0)
+
 let first_shell_gone : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 let process_host : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
@@ -7896,6 +7901,10 @@ let ws_windows_restored : signals::Ref[Bool] = mbt_compat::ref_new(false)
 let ws_windows_kept : signals::Ref[Array[String]] = mbt_compat::ref_new([])
 
 let ws_window_drawn : signals::Ref[Bool] = mbt_compat::ref_new(false)
+
+// (what waits for a workspace's own window opened but not made yet, by its id: in_workspace_window, its tree's
+// workspace_window_ready)
+let ws_window_waiting : collections::OrderedMap[Int, Array[() -> Unit]] = mbt_compat::ordered_map_new()
 
 // notices.pion's: the chat on top whose notification each window that is the app whole took off last, by its id
 // (notices_window_frame)

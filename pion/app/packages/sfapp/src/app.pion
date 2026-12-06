@@ -742,14 +742,17 @@ pub fn shell_window_tree(src : sfbase::Source, wid : Int, ws : String) -> (view:
     sfbase::pin_window_workspace(ws)
     window_shell_tree(root, src, wid)
     workspace_window_said(root, src, wid)
+    // (what waited for it, a chat the window it came from showed of it among it: sfbase's workspace_window_waits)
+    sfbase::workspace_window_ready(wid)
   }
 }
 
 ///|
 /// What a workspace's own window `wid` (shell_window_tree's, in `root`) says of itself: its title, the workspace's name
-/// (`<the chat on top> — <the workspace>` while a chat is on top of its stack), told as either changes; and, its
-/// workspace no membership of the person's now (left, deleted, another account's in place), the window closed, as
-/// any window of a page is whose page is gone.
+/// (`<the chat on top> — <the workspace>` while a chat is on top of its stack), told as either changes; and, signed out
+/// of every account or its workspace no membership of the person's now (left, deleted, another account's in place, as
+/// every account's are read whole: never one that failed for now), the window closed, as any window of a page is whose
+/// page is gone.
 fn workspace_window_said(root : view::View, src : sfbase::Source, wid : Int) -> Unit {
   root.reacts(fn() {
     let ws = sfbase::workspace_in_view(src).0
@@ -769,8 +772,13 @@ fn workspace_window_said(root : view::View, src : sfbase::Source, wid : Int) -> 
   })
   root.reacts(fn() {
     let pin = sfbase::window_workspace_pin()
-    let (all, answered, _) = sfbase::workspaces_of(src.topic("workspaces", mbt_compat::ordered_map_new()).get().value)
-    pin != "" && answered && !mbt_compat::arr_iter(all).any(fn(w) { w.id == pin })
+    let v = src.topic("workspaces", mbt_compat::ordered_map_new()).get().value
+    // (signed out of every account, or its workspace left as every account's are read whole: never one failed for now)
+    sfbase::workspaces_signed_out(v) || app_is(src) is .SignedOut ||
+    (match sfbase::workspaces_settled(v) {
+      Some(all) => pin != "" && !mbt_compat::arr_iter(all).any(fn(w) { w.id == pin })
+      None => false
+    })
   }, fn(gone) {
     if gone {
       ui::after_frame(fn() { ui::window_close_here(wid) })
@@ -1193,13 +1201,18 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         let shell_was : signals::Ref[ShellIs] = mbt_compat::ref_new(.Unsized)
         // (every workspace in a window of its own: the first window's card saying so, its shells let go of meanwhile:
         // window_workspace.pion)
-        v.pick(fn() { workspace_held_now(src, wid) }, fn(h, held) {
-          h.grow(.Is(1.0)) |> ignore
-          match held {
-            Some(w) => workspace_held_tree(h, src, w)
-            None => desk_shells_tree(h, src, shell_was)
-          }
-        })
+        // (only in the first window where windows of this run open: nothing of it made anywhere else)
+        if wid == 0 && ui::windows_here() {
+          v.pick(fn() { workspace_held_now(src, wid) }, fn(h, held) {
+            h.grow(.Is(1.0)) |> ignore
+            match held {
+              Some(w) => workspace_held_tree(h, src, w)
+              None => desk_shells_tree(h, src, shell_was)
+            }
+          })
+        } else {
+          desk_shells_tree(v, src, shell_was)
+        }
       }
     }
   }, loc="src/sfapp/app.mbt:981:3-1111:4@stillfail")

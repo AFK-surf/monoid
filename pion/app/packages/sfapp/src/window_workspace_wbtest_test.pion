@@ -3,6 +3,7 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "signals"
 import "ui"
 
 // A workspace in a window of its own (sfbase's window_workspace.pion, this package's window_workspace.pion): sent there
@@ -378,4 +379,136 @@ test "大屏: the workspaces the prefs keep in windows of their own open again a
   if ws_seen(t, src, 0).0 == other { panic("the first shows it too") }
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)
+}
+
+///|
+test "大屏, at 60 and 120 frames a second: the chat read in the workspace sent to a window of its own goes with it, the first window showing none of it; taken back, the first shows what that window showed" {
+  for fps in [60.0, 120.0] {
+    let at = "\{fps} fps"
+    new_run()
+    let src = ws_calls(sffixture::fixture("home"), [])
+    let t = wsw_tester(src, fps)
+    let first = ws_seen(t, src, 0).0
+    let p = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-review", title: "Review", station_name: "" })
+    sfbase::open_page(p)
+    t.run_for(ui::move_most_ms)
+    if !ws_seen(t, src, 0).1.contains(p) { panic("\{at}: setup failed") }
+    sfbase::workspace_window_open(first) |> ignore
+    t.run_for(ui::move_most_ms)
+    let wid = sfbase::workspace_window_of(first).unwrap_or(0)
+    let old_view = ws_seen(t, src, 0).1.contains(p)
+    let new_view = ws_seen(t, src, wid).1.contains(p)
+    if old_view || !new_view { panic("\{at}: split: chat in previous window=\{old_view}, in new owner=\{new_view}") }
+    // another chat read there, then taken back: the first shows it
+    let q = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-merge", title: "Merge", station_name: "" })
+    t.in_window(wid, fn() { sfbase::open_page(q) })
+    t.run_for(ui::move_most_ms)
+    if !ws_seen(t, src, wid).1.contains(q) { panic("\{at}: setup failed") }
+    t.in_window(wid, fn() { sfbase::workspace_window_take_back(src, first) |> ignore })
+    t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+    let back = ws_seen(t, src, 0)
+    if back.0 != first || !back.1.contains(q) { panic("\{at}: merged workspace lost the foreground chat (\{back.0})") }
+  }
+}
+
+///|
+test "大屏: a chat link parsed in the first window, of a workspace in a window of its own, opens in that window, the first's stack untouched" {
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0)
+  let first = ws_seen(t, src, 0).0
+  let other = if first == "ws1" { "ws2" } else { "ws1" }
+  sfbase::workspace_window_open(other) |> ignore
+  t.run_for(ui::move_most_ms)
+  let wid = sfbase::workspace_window_of(other).unwrap_or(0)
+  let target = sfbase::LinkTarget::{ ..sfbase::link_target(mbt_compat::MbtJson::Null), opens: "chat", workspace: other, station: "st1", chat: "s-review" }
+  let p = sfbase::Page::Chat(sfbase::ChatRef::{ station: other + "/st1", session: "s-review", title: "", station_name: "" })
+  sfbase::open_target(src, target, false, None) |> ignore
+  t.run_for(ui::move_most_ms)
+  if ws_seen(t, src, 0).1.contains(p) || !ws_seen(t, src, wid).1.contains(p) { panic("internal chat link missed its workspace owner") }
+  // over the page in view (a chat's link in a message): the same
+  let q = sfbase::Page::Chat(sfbase::ChatRef::{ station: other + "/st1", session: "s-over", title: "", station_name: "" })
+  sfbase::open_page_over(q)
+  t.run_for(ui::move_most_ms)
+  if ws_seen(t, src, 0).1.contains(q) || !ws_seen(t, src, wid).1.contains(q) { panic("a chat opened over the page missed its workspace owner") }
+}
+
+///|
+/// ws_calls's source whose `workspaces` reads failed for now while `failing` is, and none signed in while `out` is.
+fn wsw_workspaces_as(base : sfbase::Source, failing : signals::Signal[Bool], out : signals::Signal[Bool]) -> sfbase::Source {
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let got = (base.topic_read)(name, params)
+      guard name == "workspaces" else { return got }
+      if out.get() {
+        return sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
+      }
+      guard failing.get() else { return got }
+      match got.value {
+        Some(mbt_compat::MbtJson::Array(accounts)) => {
+          let failed = mbt_compat::arr_map(accounts, fn(a) {
+            match a {
+              mbt_compat::MbtJson::Object(m) => {
+                let m = m.copy()
+                m.set("loaded", mbt_compat::MbtJson::False)
+                m.set("error", mbt_compat::MbtJson::String("offline"))
+                m.set("workspaces", mbt_compat::MbtJson::Array([]))
+                mbt_compat::MbtJson::Object(m)
+              }
+              x => x
+            }
+          })
+          sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array(failed)) }
+        }
+        _ => got
+      }
+    },
+  }
+}
+
+///|
+test "大屏: the workspaces read failing for now neither closes a workspace's own window nor forgets it in the prefs; every account signed out closes it" {
+  new_run()
+  let calls : Array[(String, String)] = []
+  let failing = signals::signal(false)
+  let out = signals::signal(false)
+  let src = wsw_workspaces_as(ws_calls(sffixture::fixture("home"), calls), failing, out)
+  let t = wsw_tester(src, 60.0)
+  let first = ws_seen(t, src, 0).0
+  let other = if first == "ws1" { "ws2" } else { "ws1" }
+  sfbase::workspace_window_open(other) |> ignore
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("not opened") }
+  let kept = wsw_kept(calls)
+  failing.set(true)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("a failure for now closed the workspace's window") }
+  if wsw_kept(calls) != kept { panic("a failure for now rewrote the prefs: \{wsw_kept(calls)}") }
+  failing.set(false)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("closed once read again") }
+  out.set(true)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("signed out of every account, the workspace's window still open") }
+}
+
+///|
+test "大屏 on a Mac: a workspace's own window has its 移回主窗口 on its rail on every page, the settings' too; pressed, back in the first" {
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0)
+  let first = ws_seen(t, src, 0).0
+  let other = if first == "ws1" { "ws2" } else { "ws1" }
+  sfbase::workspace_window_open(other) |> ignore
+  t.run_for(ui::move_most_ms)
+  let wid = sfbase::workspace_window_of(other).unwrap_or(0)
+  if !wsw_has(t, wid, sf::t("web-pages.window.backToMain")) { panic("no 移回主窗口 in the workspace's window") }
+  if wsw_has(t, 0, sf::t("web-pages.window.backToMain")) { panic("移回主窗口 in the first window") }
+  t.in_window(wid, fn() { sfbase::open_setting("about") })
+  t.run_for(ui::move_most_ms)
+  if !wsw_has(t, wid, sf::t("web-pages.window.backToMain")) { panic("移回主窗口 gone on the settings' page") }
+  if !wsw_press(t, wid, sf::t("web-pages.window.backToMain")) { panic("not pressed") }
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  if t.windows_beside() != [] || ws_seen(t, src, 0).0 != other { panic("not taken back") }
 }

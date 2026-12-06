@@ -288,6 +288,13 @@ pub fn notices_frame(src : Source, w : Workspace) -> Unit {
 }
 
 ///|
+/// Window `wid` closed: the chat whose notification it took off forgotten (another window of its id later takes off
+/// its own).
+fn notices_window_gone(wid : Int) -> Unit {
+  notice_cancelled_by.remove(wid)
+}
+
+///|
 /// Each frame of window `wid` that is the app whole (the first, a workspace's own), signed in: the chat on top of its
 /// stack has its notification taken off (App.kt LaunchedEffect(top)), each window its own (what notices_frame does
 /// besides is the process's, its host shell's alone).

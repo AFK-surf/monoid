@@ -355,8 +355,6 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 /// (the closed bar's as it closes), its top row, then 新建对话, what is catching up (its old view), the update where one
 /// is offered and the filter (with stations to narrow) on one line; 待处理 under them where the rail has no bell.
 fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool, ground? : () -> Int64) -> Unit {
-  // (this window's, taken as its band is made: a binding of it may run as another window is in place)
-  let wid = ui::current_window_id()
   let list_at = side_list_at(signals::untracked(at))
   let band_at = fn() { side_band_at(at(), false) }
   let view = fn() {
@@ -580,26 +578,6 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         }, loc="src/sfdesk/side_node.mbt:559:9-608:11@stillfail")
         |> ignore
       }, loc="src/sfdesk/side_node.mbt:529:7-610:9@stillfail")
-      // a workspace's own window, where the window's buttons are the system's (a Mac's): its 移回主窗口 at the end of its
-      // workspace's own row, as the filter beside it is drawn (Windows' and Linux's among the window's own buttons:
-      // sfapp's window_keys_node `dock`); sfbase's window_workspace.pion
-      let dock = fn() { if ui::window_keys_own_now() || sf::native_on() { Option::None } else { sfbase::workspace_window_dock(src, wid) } }
-      line.show(along_row=true, fn() { dock() is Some(_) }, fn(k) {
-        sf::action_box_node(k, fn() { sf::t("web-pages.window.backToMain") }, fn(_) {
-          match signals::untracked(dock) {
-            Some(f) => f()
-            Option::None => ()
-          }
-        }, fn(f) {
-          let hot = motion::hover_fade(f, fn() { sf::lit_node(f) }, duration_ms=sf::dur_ms)
-          sf::style_node(f, fn() { filter_box })
-          f.radius(.By(fn() { if band_at().in_bar || hot() > 0.0 { 1.0e6 } else { 0.0 } })) |> ignore
-          f.ground(.By(fn() { sf::alpha(sf::theme().p.hover, hot()) })) |> ignore
-          sf::icon_node(f, "window-dock", side_icon, .By(fn() { sf::mix(sf::theme().p.text, hot(), sf::theme().p.muted) })) |> ignore
-          sf::tip_node(tips, f, fn() { sf::t("web-pages.window.backToMain") }) |> ignore
-        })
-        |> ignore
-      })
     }, loc="src/sfdesk/side_node.mbt:419:5-611:7@stillfail")
     |> ignore
     // 待处理 under 新建对话 where the rail has no bell, plus fixed active filter bar when projects filters are active

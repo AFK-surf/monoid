@@ -14,6 +14,8 @@ import "view"
 /// its own; the first's opens again those the prefs keep as the run begins, and its close hides it while one is open
 /// (first_window_close); the process's host keeps them in the prefs as they change.
 fn workspace_windows_said(root : view::View, src : sfbase::Source, wid : Int) -> Unit {
+  // (none where windows of this run open not: nothing of it made there)
+  guard ui::windows_here() else { return }
   // (kept for the next start, by the process's host alone)
   host_reacts(root, wid, sfbase::workspace_windows_now, fn(now) { sfbase::workspace_windows_said(src, now) })
   guard wid == 0 else { return }
@@ -32,7 +34,7 @@ fn workspace_windows_said(root : view::View, src : sfbase::Source, wid : Int) ->
     }
   }, fn(next) {
     match next {
-      Some(ws) => sfbase::window_workspace_to(ws, fn(ws) { sfbase::workspace_pref_set(src, ws) })
+      Some(ws) => sfbase::workspace_move_on(src, ws)
       None => ()
     }
   })

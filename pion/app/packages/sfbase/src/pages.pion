@@ -1654,6 +1654,11 @@ pub fn open_page_over(p : Page) -> Unit {
   if window_front(p) {
     return
   }
+  // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
+  match p {
+    .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_over(p) }) => return
+    _ => ()
+  }
   history_act(fn() { (shell.v.open_over)(p) })
   first_window_front()
 }
