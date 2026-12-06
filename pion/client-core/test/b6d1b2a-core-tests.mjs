@@ -3,6 +3,62 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 
 export function registerCoreTests(openDb, getPion, putChat, writes) {
+  for (const change of ["language", "joined"]) {
+    test("an existing static profiles subscription follows " + change + " immediately", async () => {
+      const sql = openDb("static-profiles-" + change + ".db");
+      try {
+        const pion = getPion();
+        await pion.open(sql);
+        const workspace = "01J5N8Y2R4N7SZ6EM8KJQRXDC8";
+        const station = workspace + "/st";
+        const email = "lin@example.com";
+        const roster = joined => ({
+          id: workspace, name: "Example", rev: joined ? 2 : 1, role: "owner",
+          stations: [{ id: "st", name: "Studio", joined }],
+        });
+        sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify(roster(false))]);
+        sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+          user: { sub: "s1", email }, workspaces: [{ id: workspace, role: "owner" }],
+        })]);
+        sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [station, JSON.stringify({
+          id: "st", name: "Studio", online: true, profiles: [{
+            id: "c1", name: "Claude", runtime: "claude", access: { kind: "subscription" }, enabled: true,
+            quota: { state: "ok", windows: [{ kind: "weekly", label: "Weekly", usedPercent: 40 }] },
+          }],
+        })]);
+        await pion.call(sql, "budget.open", { workspace, station, email, sub: "s1", openAccount: true, startMs: 60_000 });
+        const wire = msg => pion.call(sql, "core.wire", { msg });
+        assert.ok("ok" in await wire({ id: 10, call: "prefs.set", params: { language: "en" } }));
+        const subscribe = { topic: "profiles", scope: workspace };
+        const first = (await wire({ id: 1, subscribe })).value;
+        const read = value => change === "joined" ? value.items[0].usable : value.items[0].profile.quota.windows[0].label;
+        const expected = change === "joined" ? [true, false] : ["Weekly", "每周"];
+        assert.equal(read(first), expected[0]);
+        const kept = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
+        assert.equal(kept.length, 1);
+        pion.ran = [];
+        const frames = [];
+        if (change === "joined") {
+          frames.push(...await pion.call(sql, "budget.cloudWorkspace", { value: roster(true) }));
+        } else {
+          assert.ok("ok" in await wire({ id: 11, call: "prefs.set", params: { language: "zh" } }));
+        }
+        frames.push(...await pion.call(sql, "budget.advance", { ms: 0 }));
+        let current = first;
+        for (const frame of frames.filter(f => f.id === 1)) {
+          current = frame.value ?? await pion.call(sql, "collections.applyKeyed", { value: current, ops: frame.delta });
+        }
+        assert.equal(read(current), expected[1], "the original subscription reflects the change before the next minute");
+        if (change === "joined") {
+          assert.ok(writes(pion.ran).every(q => !/\bprofile_row\b/.test(q)), "joining changes only the roster projection");
+          assert.deepEqual(sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]), kept);
+        }
+      } finally {
+        sql.close();
+      }
+    });
+  }
+
   test("rewording a message timestamp sends the Markdown tree already prepared for its text", async () => {
     const sql = openDb("markdown-identity.db");
     const pion = getPion();
@@ -716,15 +772,17 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         user: { sub: "s1", email },
         workspaces: ["ws", "other"].map(id => ({ id, name: id, role: "member" })),
       })]);
-      putChat(sql, "run", { session: "run", title: "Example", creator: { id: "person-id", email }, agents: [{ runtime: "codex", agentText: "Codex", key: "test-session" }] });
+      putChat(sql, "run", { session: "run", title: "Example", creator: { id: email }, agents: [{ runtime: "codex", agentText: "Codex", key: "test-session" }] });
+      putChat(sql, "other-creator", { session: "other-creator", title: "Example by another person", creator: { id: "person-id", email }, agents: [] });
       await pion.call(sql, "budget.open", { workspace: "ws", station, email, sub: "s1", openAccount: true });
       const ask = (id, subscribe) => pion.call(sql, "core.wire", { msg: { id, subscribe: { scope: "ws", ...subscribe } } });
       for (let i = 0; i < 2; i++) {
         const searched = (await ask(i * 2 + 1, { topic: "chatSearch", query: "Example" })).value.items;
         const listed = (await ask(i * 2 + 2, { topic: "chats" })).value.days.flatMap(day => day.items);
-        assert.equal(searched.find(row => row.id === "run").mayShare, true);
         const searchAll = (await ask(i + 5, { topic: "search", query: "Example" })).value.items;
         for (const rows of [searched, searchAll]) {
+          assert.equal(rows.find(row => row.id === "run").mayShare, true, "a member can share when the creator ID matches");
+          assert.equal(rows.find(row => row.id === "other-creator").mayShare ?? false, false, "an email-only match grants no share action");
           assert.deepEqual(rows.find(row => row.id === "run").agents, [{ runtime: "codex", agentText: "Codex" }]);
         }
         assert.equal("mayShare" in listed.find(row => row.id === "run"), false);

@@ -240,8 +240,7 @@ fn ClientCore::search_chat_output(self : ClientCore, id : Int64) -> (store::Sear
     let admin = role == "owner" || role == "admin"
     let email = self.viewer_marks.me
     let creator = present::cj_at(raw, "creator")
-    let starter = email.length() > 0 &&
-    (present::cj_string(creator, "id") == Some(email) || present::cj_string(creator, "email") == Some(email))
+    let starter = email.length() > 0 && present::cj_string(creator, "id") == Some(email)
     let mut out = time
     if (admin || starter) && workspaces.length() > 1 {
       out = present::cj_with(out, "mayShare", base_codec::json_bool(true))

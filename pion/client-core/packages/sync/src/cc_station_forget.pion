@@ -43,9 +43,9 @@ fn ClientCore::cloud_stations_gone(self : ClientCore, b : sql::Burst, ws : Cloud
   // A listed station may have active readers before its first document is stored.
   // A manually connected station outside both rosters can keep its link.
   match previous {
-    base_codec::Json::Obj(labels) => {
-      for label in labels {
-        match resolve_station_for_workspace(ws.id, label.0) {
+    base_codec::Json::Obj(stations) => {
+      for station in stations {
+        match resolve_station_for_workspace(ws.id, station.0) {
           Ok(st) if wanted.get(st).is_none() => gone.set(st, true)
           _ => ()
         }
@@ -64,13 +64,21 @@ fn ClientCore::cloud_stations_gone(self : ClientCore, b : sql::Burst, ws : Cloud
   sql::SqlResult::Ok(gone.keys())
 }
 
-// The accounts list takes membership and labels from the cloud roster.
+// Roster inputs to project_profiles, including fallbacks for missing station overviews.
 fn workspace_profile_station_roster(raw : base_codec::Json) -> base_codec::Json {
-  let labels : Array[(String, base_codec::Json)] = []
+  let stations : Array[(String, base_codec::Json)] = []
   for row in present::cj_arr(raw, "stations") {
-    labels.push((j_str(row, "id"), base_codec::json_str(j_str(row, "name"))))
+    let overview = present::cj_at(row, "overview")
+    let fields = [
+      ("overview.sharing", present::cj_at(overview, "sharing")),
+      ("overview.profiles", present::cj_at(overview, "profiles")),
+    ]
+    for key in ["name", "joined", "online", "sharing", "profiles"] {
+      fields.push((key, present::cj_at(row, key)))
+    }
+    stations.push((j_str(row, "id"), base_codec::json_obj(fields)))
   }
-  base_codec::json_obj(labels)
+  base_codec::json_obj(stations)
 }
 
 /// Release station-owned view state after its stored documents have been removed.
