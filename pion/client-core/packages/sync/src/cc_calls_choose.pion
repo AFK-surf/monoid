@@ -914,8 +914,8 @@ fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_
     Some(h) => present::cj_arr_of(h)
     None => []
   }
-  let opts = match self.choose_overview(station) {
-    Some(o) => present::station_models(o, self.choose_now(), lang)
+  let opts = match self.choose_model_overview(station) {
+    Some(o) => self.choose_models_of(station, o, choose_scope_of(station), None)
     None => []
   }
   let norm_entry = fn(v : base_codec::Json) -> base_codec::Json {

@@ -1,0 +1,348 @@
+// Parity tests for PR #10692 (`client/core-ts/test/pick-stations.test.ts`):
+// - Volatile overview ticks (interrupted, slackUsers, counts.running) across 4 online stations do not remake
+//   `pick`, `newChat` (non-row ticks), `agentCard`, or `stationPart(profiles|machineLogins)`, and never bust `models()`.
+// - Non-volatile changes (`sharing`, `accountSubsets`) still propagate to `pick`.
+// - Cold `stationPart(profiles|machineLogins)` reads 0 full overviews, decorates 0 full overviews, and shares 1 profiled decoration.
+// - `session`, `connect`, and `connectNew` picks isolate volatile overviews, reuse cached `stationModels` on draft edits,
+//   record `pick.make` timing, and match in-memory `overviewProfiled` against the persisted SQL projection.
+
+import "base_codec"
+import "effect"
+import "present"
+import "store"
+import "sync"
+import "wire"
+
+fn rpi_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn rpi_noop_transport() -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+}
+
+fn rpi_overview(
+  id : String,
+  model : String,
+  runtime : String,
+  sharing : Bool,
+  running : Int,
+  interrupted : Int,
+  slack_user : String,
+  account_subsets : Bool,
+  session_rt_change : Bool,
+  connect_rt_change : Bool,
+  include_machine_logins : Bool,
+) -> base_codec::Json {
+  let slack_users : Array[base_codec::Json] = if slack_user.length() > 0 { [base_codec::json_str(slack_user)] } else { [] }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("viewer", base_codec::json_obj([("via", base_codec::json_str("mesh"))])),
+    ("sharing", base_codec::json_bool(sharing)),
+    ("accountSubsets", base_codec::json_bool(account_subsets)),
+    ("sessionRuntimeChange", base_codec::json_bool(session_rt_change)),
+    ("connectRuntimeChange", base_codec::json_bool(connect_rt_change)),
+    ("claudeTui", base_codec::json_bool(true)),
+    ("interrupted", base_codec::json_int(interrupted)),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(4)), ("running", base_codec::json_int(running)), ("warm", base_codec::json_int(0))])),
+    ("slackUsers", base_codec::json_arr(slack_users)),
+    ("slackTeams", base_codec::json_arr([])),
+    ("processes", base_codec::json_arr([])),
+    ("logins", base_codec::json_arr([])),
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-" + id)),
+        ("name", base_codec::json_str("Bot " + id)),
+        ("kind", base_codec::json_str("slack")),
+        ("team", base_codec::json_str("Example")),
+        ("enabled", base_codec::json_bool(true)),
+        ("requireMention", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str(runtime)), ("model", base_codec::json_str(model))])),
+        ("slack", base_codec::json_obj([("appToken", base_codec::json_str("")), ("botToken", base_codec::json_str(""))])),
+        ("sessions", base_codec::json_int(1)),
+        ("connection", base_codec::json_obj([("state", base_codec::json_str("connected"))])),
+        ("mode", base_codec::json_str("multi-session")),
+      ]),
+    ])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-" + id)),
+        ("name", base_codec::json_str("Lin " + id)),
+        ("runtime", base_codec::json_str(runtime)),
+        ("runtimes", base_codec::json_arr([base_codec::json_str(runtime)])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+        ("home", base_codec::json_str("/h")),
+        ("homeExists", base_codec::json_bool(true)),
+        ("env", base_codec::json_arr([])),
+        ("usedBy", base_codec::json_arr([])),
+        ("loginCommand", base_codec::json_str("claude /login")),
+        ("models", base_codec::json_arr([base_codec::json_str(model)])),
+        ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("plan", base_codec::json_str("max_20x")), ("detail", base_codec::json_str("")), ("checkedAt", base_codec::json_int(1))])),
+        ("quota", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", base_codec::json_int(1)), ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5 小时")), ("usedPercent", base_codec::json_int(15))])]))])),
+      ]),
+    ])),
+  ]
+  if include_machine_logins {
+    fields.push(("machineLogins", base_codec::json_arr([
+      base_codec::json_obj([
+        ("runtime", base_codec::json_str(runtime)),
+        ("email", base_codec::json_str("lin@example.com")),
+        ("loggedIn", base_codec::json_bool(true)),
+        ("plan", base_codec::json_str("max_20x")),
+      ]),
+    ])))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn rpi_setup_four_stations() -> (Harness, RuntimeSession, Array[String]) {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.live_sync_enabled = true
+  sess.db.verified_tables.set("station_fit", true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, ["st-1", "st-2", "st-3", "st-4"])
+  sess.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let stations = [IT_WS1 + "/st-1", IT_WS1 + "/st-2", IT_WS1 + "/st-3", IT_WS1 + "/st-4"]
+  let models = ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon", "claude-sonnet-5-5"]
+  let runtimes = ["claude", "codex", "agy", "claude"]
+  for i in 0..<stations.length() {
+    let st = stations[i]
+    let id = "st-" + (i + 1).to_string()
+    sess.core.attach_station_transport(st, rpi_noop_transport(), workspace=IT_WS1)
+    sess.core.note_station_link(st, sync::ConnectionState::Connected)
+    sess.station_online.set(st, true)
+    let ov = rpi_overview(id, models[i], runtimes[i], true, 0, 0, "", true, false, false, true)
+    let evs = match sess.core.station_events(st) { Some(e) => e; None => sess.core.events }
+    match evs.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("overview seed failed: " + e.message)
+    }
+  }
+  // Seed one chat row on st-1 so `agentCard` and `pick(session:k1)` resolve.
+  let st1 = stations[0]
+  let chat_row = base_codec::json_obj([
+    ("id", base_codec::json_str("c-1")),
+    ("session", base_codec::json_str("k1")),
+    ("thread", base_codec::json_int(1)),
+    ("title", base_codec::json_str("Pick isolation")),
+    ("connect", base_codec::json_str("c-st-1")),
+    ("agents", base_codec::json_arr([
+      base_codec::json_obj([
+        ("key", base_codec::json_str("k1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("model", base_codec::json_str("claude-opus-5-5")),
+        ("profile", base_codec::json_str("p-st-1")),
+        ("process", base_codec::json_str("idle")),
+      ]),
+    ])),
+  ])
+  let chat_json = base_codec::json_stringify(chat_row)
+  let row_arr = base_codec::json_arr([
+    base_codec::json_str(st1), base_codec::json_int(0), base_codec::json_str("c-1"),
+    base_codec::json_str(chat_json),
+  ])
+  h.canned.set(store::sql_chat_by_session(), [row_arr])
+  h.canned.set(store::sql_chat_by_key(), [row_arr])
+  rpi_flush(h, sess)
+  (h, sess, stations)
+}
+
+fn rpi_flush(h : Harness, sess : RuntimeSession) -> Unit {
+  let _ = drain_and_emit(sess)
+  h.rt.advance(100)
+  let _ = drain_and_emit(sess)
+}
+
+fn rpi_push_overview(sess : RuntimeSession, st : String, ov : base_codec::Json) -> Unit {
+  let evs = match sess.core.station_events(st) { Some(e) => e; None => sess.core.events }
+  match evs.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("overview sse failed: " + e.message)
+  }
+}
+
+test "runtime: volatile overview ticks do not remake pick, newChat, agentCard, or profiled stationParts" {
+  let (h, sess, stations) = rpi_setup_four_stations()
+  let st1 = stations[0]
+  let models = ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon", "claude-sonnet-5-5"]
+  let runtimes = ["claude", "codex", "agy", "claude"]
+
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":1,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  send(h, sess, "{\"id\":2,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}}")
+  send(h, sess, "{\"id\":3,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st1 + "\",\"part\":\"profiles\"}}")
+  send(h, sess, "{\"id\":4,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st1 + "\",\"part\":\"machineLogins\"}}")
+  send(h, sess, "{\"id\":5,\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"" + st1 + "\",\"key\":\"k1\"}}")
+  rpi_flush(h, sess)
+
+  let pick_before = emitted_view(1L)
+  let profiles_before = emitted_view(3L)
+  let logins_before = emitted_view(4L)
+  rpi_must(present::cj_arr(pick_before, "options").length() >= 1 && present::cj_bool(pick_before, "otherStations") == Some(false), "pick has own option + borrowable toggle: " + base_codec::json_stringify(pick_before))
+  rpi_must(present::cj_arr_of(profiles_before).length() == 1, "profiles part populated")
+  rpi_must(present::cj_arr_of(logins_before).length() == 1, "machineLogins part populated")
+  rpi_must(emitted("\"id\":5,\"value\"") == 1, "agentCard initial value emitted")
+
+  // Phase A: 15 non-row volatile ticks across all 4 online stations (interrupted + slackUsers).
+  sess.core.overview_cache.reset_counters()
+  sess.core.choose.models_runs = 0
+  pion_rt_test_emitted_clear()
+  for tick in 1..<16 {
+    for i in 0..<stations.length() {
+      let id = "st-" + (i + 1).to_string()
+      let ov = rpi_overview(id, models[i], runtimes[i], true, 0, tick % 2, "U" + tick.to_string(), true, false, false, true)
+      rpi_push_overview(sess, stations[i], ov)
+    }
+    rpi_flush(h, sess)
+  }
+  rpi_must(sess.core.overview_cache.pick_runs == 0, "non-row volatile ticks must not remake pick (got " + sess.core.overview_cache.pick_runs.to_string() + ")")
+  rpi_must(sess.core.overview_cache.new_chat_runs == 0, "non-row volatile ticks must not remake newChat (got " + sess.core.overview_cache.new_chat_runs.to_string() + ")")
+  rpi_must(sess.core.overview_cache.station_part_runs == 0, "non-row volatile ticks must not remake profiled stationParts (got " + sess.core.overview_cache.station_part_runs.to_string() + ")")
+  rpi_must(sess.core.overview_cache.agent_card_runs == 0, "non-row volatile ticks must not remake agentCard (got " + sess.core.overview_cache.agent_card_runs.to_string() + ")")
+  rpi_must(sess.core.overview_cache.profiled_parts_decorated == 0, "no profiled part decorated on non-row ticks")
+  rpi_must(sess.core.choose.models_runs == 0, "no station models recomputed on non-row ticks")
+
+  // Phase B: 10 row volatile ticks across all 4 online stations (counts.running) -> 25 total volatile ticks × 4 stations.
+  sess.core.overview_cache.reset_counters()
+  sess.core.choose.models_runs = 0
+  pion_rt_test_emitted_clear()
+  for tick in 1..<11 {
+    for i in 0..<stations.length() {
+      let id = "st-" + (i + 1).to_string()
+      let ov = rpi_overview(id, models[i], runtimes[i], true, tick, 1, "U15", true, false, false, true)
+      rpi_push_overview(sess, stations[i], ov)
+    }
+    rpi_flush(h, sess)
+  }
+  rpi_must(sess.core.overview_cache.pick_runs == 0, "counts.running ticks must not remake pick (got " + sess.core.overview_cache.pick_runs.to_string() + ")")
+  rpi_must(sess.core.overview_cache.station_part_runs == 0, "counts.running ticks must not remake profiled stationParts (got " + sess.core.overview_cache.station_part_runs.to_string() + ")")
+  rpi_must(sess.core.overview_cache.agent_card_runs == 0, "counts.running ticks must not remake agentCard (got " + sess.core.overview_cache.agent_card_runs.to_string() + ")")
+  rpi_must(sess.core.overview_cache.profiled_parts_decorated == 0, "no profiled part decorated on counts.running ticks")
+  rpi_must(sess.core.choose.models_runs == 0, "no station models recomputed on counts.running ticks (got " + sess.core.choose.models_runs.to_string() + ")")
+  rpi_must(sess.core.overview_cache.new_chat_runs > 0, "counts.running ticks still update newChat (live=" + sess.live_sync_enabled.to_string() + ", emitted=" + emitted_text() + ")")
+
+  // Phase C: turning sharing off on another station must still wake pick.
+  sess.core.overview_cache.reset_counters()
+  pion_rt_test_emitted_clear()
+  let st2_off = rpi_overview("st-2", models[1], runtimes[1], false, 10, 1, "U15", true, false, false, true)
+  rpi_push_overview(sess, stations[1], st2_off)
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "sharing change on another station must wake pick")
+
+  // Phase D: cold fresh core over persisted DB — stationPart(profiles/machineLogins) reads 0 full overviews,
+  // decorates 0 full overviews, and shares 1 profiled decoration.
+  let fresh = signed_in_session(h)
+  fresh.db.verified_tables.set("station_fit", true)
+  fresh.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  fresh.core.overview_cache.reset_counters()
+  pion_rt_test_emitted_clear()
+  send(h, fresh, "{\"id\":11,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st1 + "\",\"part\":\"profiles\"}}")
+  send(h, fresh, "{\"id\":12,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st1 + "\",\"part\":\"machineLogins\"}}")
+  rpi_must(fresh.core.overview_cache.overviews_read == 0, "cold stationPart(profiles/machineLogins) must not read whole overview (got " + fresh.core.overview_cache.overviews_read.to_string() + ")")
+  rpi_must(fresh.core.overview_cache.overviews_decorated == 0, "cold stationPart(profiles/machineLogins) must not decorate whole overview")
+  rpi_must(fresh.core.overview_cache.profiled_parts_decorated == 1, "profiles and machineLogins share 1 profiled decoration (got " + fresh.core.overview_cache.profiled_parts_decorated.to_string() + ")")
+  rpi_must(present::cj_eq(emitted_view(11L), profiles_before), "cold profiled profiles matches warm")
+  rpi_must(present::cj_eq(emitted_view(12L), logins_before), "cold profiled machineLogins matches warm")
+}
+
+test "runtime: session, connect, and connectNew picks isolate volatile overviews, cache models, and record pick.make" {
+  let (h, sess, stations) = rpi_setup_four_stations()
+  let st1 = stations[0]
+  let models = ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon", "claude-sonnet-5-5"]
+  let runtimes = ["claude", "codex", "agy", "claude"]
+
+  let clk = [1000L]
+  sess.core.set_spent_clock(Some(fn() -> Int64 { clk[0] = clk[0] + 2L; clk[0] }))
+
+  // Enable sessionRuntimeChange and connectRuntimeChange on st-1.
+  rpi_push_overview(sess, st1, rpi_overview("st-1", models[0], runtimes[0], true, 0, 0, "", true, true, true, true))
+  rpi_flush(h, sess)
+
+  let spent_before = sess.core.spent_part_ms("pick.make")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":21,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"session:k1\"}}")
+  send(h, sess, "{\"id\":22,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"connect:c-st-1\"}}")
+  send(h, sess, "{\"id\":23,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"connect-new:slack\"}}")
+  rpi_flush(h, sess)
+
+  rpi_must(sess.core.spent_part_ms("pick.make") > spent_before, "pick.make timing recorded")
+  rpi_must(present::cj_arr(emitted_view(21L), "options").length() > 0, "session pick options populated: " + base_codec::json_stringify(emitted_view(21L)) + " | emitted=" + emitted_text())
+  rpi_must(present::cj_arr(emitted_view(22L), "options").length() > 0, "connect pick options populated")
+  rpi_must(present::cj_arr(emitted_view(23L), "options").length() > 0, "connectNew pick options populated")
+
+  // Volatile ticks across all 4 stations must not wake session/connect/connectNew picks.
+  sess.core.overview_cache.reset_counters()
+  sess.core.choose.models_runs = 0
+  for tick in 1..<6 {
+    for i in 0..<stations.length() {
+      let id = "st-" + (i + 1).to_string()
+      let rt_chg = i == 0
+      let ov = rpi_overview(id, models[i], runtimes[i], true, 100 + tick, tick, "", true, rt_chg, rt_chg, true)
+      rpi_push_overview(sess, stations[i], ov)
+    }
+    rpi_flush(h, sess)
+  }
+  rpi_must(sess.core.overview_cache.pick_runs == 0, "volatile ticks must not remake session/connect/connectNew picks (got " + sess.core.overview_cache.pick_runs.to_string() + ")")
+  rpi_must(sess.core.choose.models_runs == 0, "no station models recomputed on volatile ticks")
+
+  // Draft edits on session, connect-new, and connect (plus pick.forget) reuse cached stationModels.
+  sess.core.choose.models_runs = 0
+  send(h, sess, "{\"id\":31,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"session:k1\",\"effort\":\"high\"}}")
+  send(h, sess, "{\"id\":32,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"connect-new:slack\",\"effort\":\"low\"}}")
+  send(h, sess, "{\"id\":33,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"connect:c-st-1\",\"effort\":\"medium\"}}")
+  send(h, sess, "{\"id\":34,\"call\":\"pick.forget\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"}}")
+  rpi_flush(h, sess)
+  rpi_must(sess.core.choose.models_runs == 0, "draft edits and pick.forget must reuse cached stationModels (got " + sess.core.choose.models_runs.to_string() + ")")
+
+  // Non-volatile model fields (accountSubsets, sharing) must still wake pick.
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, st1, rpi_overview("st-1", models[0], runtimes[0], false, 105, 5, "", false, true, true, true))
+  rpi_flush(h, sess)
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "accountSubsets/sharing change must wake pick")
+
+  // In-memory overviewProfiled projection (when full overview is cached in read scope) runs 0 SQL queries and equals fresh SQL projection.
+  let mem_profiled = sess.core.with_overview_read_scope(fn() -> base_codec::Json {
+    let _ = sess.core.overview_raw_cached(st1)
+    let reads : Array[String] = []
+    let v = sess.db.with_read_trace(fn(q : String) -> Unit { reads.push(q) }, fn() -> Option[base_codec::Json] {
+      sess.core.overview_profiled(st1)
+    })
+    rpi_must(reads.length() == 0, "in-memory overviewProfiled must run 0 SQL queries")
+    v.unwrap_or(base_codec::Json::Null)
+  })
+  let fresh = signed_in_session(h)
+  fresh.db.verified_tables.set("station_fit", true)
+  fresh.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  fresh.core.overview_cache.reset_counters()
+  let sql_profiled = fresh.core.overview_profiled(st1).unwrap_or(base_codec::Json::Null)
+  rpi_must(fresh.core.overview_cache.overviews_read == 0, "fresh overviewProfiled must not read full overview")
+  rpi_must(present::cj_eq(mem_profiled, sql_profiled), "in-memory overviewProfiled must equal SQL projection")
+
+  // Missing machineLogins defaults to [] when station_fit is readable; returns null when unreadable.
+  rpi_push_overview(sess, st1, rpi_overview("st-1", models[0], runtimes[0], false, 106, 5, "", false, true, true, false))
+  rpi_flush(h, sess)
+  let fresh2 = signed_in_session(h)
+  fresh2.db.verified_tables.set("station_fit", true)
+  fresh2.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  pion_rt_test_emitted_clear()
+  send(h, fresh2, "{\"id\":41,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st1 + "\",\"part\":\"machineLogins\"}}")
+  rpi_must(present::cj_eq(emitted_view(41L), base_codec::json_arr([])), "missing machineLogins defaults to [] on readable overview")
+  h.station_fits.set(st1 + "\u{1}" + store::OVERVIEW_FIT_KEY, 0)
+  let fresh3 = signed_in_session(h)
+  fresh3.db.verified_tables.set("station_fit", true)
+  fresh3.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  pion_rt_test_emitted_clear()
+  send(h, fresh3, "{\"id\":42,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st1 + "\",\"part\":\"machineLogins\"}}")
+  send(h, fresh3, "{\"id\":43,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + st1 + "\",\"part\":\"profiles\"}}")
+  rpi_must(present::cj_none(emitted_view(42L)) && present::cj_none(emitted_view(43L)), "unreadable station_fit returns null for profiled parts")
+}

@@ -760,6 +760,16 @@ pub struct StationEvents {
   // its jobs' list answered on this link (`sync.ts` `#read` of `jobs`' `jobUnheld`)
   mut on_jobs_listed : () -> Unit
   mut on_state_changed : (ConnectionState) -> Unit
+  // last observed overview projections for volatile-tick isolation (`overview_fit.pion`)
+  mut last_model_overview : Option[base_codec::Json]
+  mut last_agent_overview : Option[base_codec::Json]
+  mut last_profiled_overview : Option[base_codec::Json]
+  mut last_settings_overview : Option[base_codec::Json]
+  mut last_row_overview : Option[base_codec::Json]
+  mut last_connects_overview : Option[base_codec::Json]
+  mut last_fit_readable : Option[Bool]
+  mut last_overview_delta : Option[OverviewDelta]
+  mut pending_overview_delta : Option[OverviewDelta]
 }
 
 pub fn StationEvents::new(
@@ -859,6 +869,15 @@ pub fn StationEvents::new(
     closed_jobs: store::ClosedJobsCount::new(),
     on_jobs_listed: fn() -> Unit { () },
     on_state_changed: fn(_s : ConnectionState) -> Unit { () },
+    last_model_overview: None,
+    last_agent_overview: None,
+    last_profiled_overview: None,
+    last_settings_overview: None,
+    last_row_overview: None,
+    last_connects_overview: None,
+    last_fit_readable: None,
+    last_overview_delta: None,
+    pending_overview_delta: None,
   }
 }
 

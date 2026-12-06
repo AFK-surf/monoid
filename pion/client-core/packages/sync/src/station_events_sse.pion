@@ -735,6 +735,11 @@ fn record_written_overview_updates(
 
 fn StationEvents::write_overview(self : StationEvents, b : sql::Burst, value : base_codec::Json, events : Array[CoreEvent]) -> sql::SqlResult[Int] {
   let (before, chats_before) = store::station_part_revisions(b, self.station)
+  let fit_prior = if b.db.verified_tables.contains("station_fit") {
+    read_overview_fit_prior(b.db, self.station, self.last_fit_readable)
+  } else {
+    None
+  }
   let prior = if b.db.verified_tables.contains("profile_row") {
     match b.all("SELECT key FROM profile_row WHERE address=?",params=[base_codec::json_str(self.station)]) {
       sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0],0)
@@ -745,19 +750,82 @@ fn StationEvents::write_overview(self : StationEvents, b : sql::Burst, value : b
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(0) => sql::SqlResult::Ok(0)
     sql::SqlResult::Ok(n) => {
+      let mut fit_known = false
+      let mut fit_changed = false
       if b.db.verified_tables.contains("station_fit") {
-        match keep_overview_fit(b.db, self.station, value) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+        match keep_overview_fit_checked(b.db, self.station, value, fit_prior) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok((readable, fchg)) => {
+            fit_known = true
+            fit_changed = fchg
+            self.last_fit_readable = Some(readable)
+          }
+        }
       }
       let (after, chats_after) = store::station_part_revisions(b, self.station)
       if prior != "" && before.get("profiled") != after.get("profiled") {
         let parts = prior.split("/")
         if parts.length() == 4 {
           let lang = parts[2]
-          match views::rewrite_kept_profiles(b.db,self.station,prior,lang,present::fm_served,
-            fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p,lang) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+          match views::rewrite_kept_profiles(b.db, self.station, prior, lang, present::fm_served,
+            fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p, lang) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
         }
       }
+      let next_model = project_model_overview(value)
+      let next_agent = project_agent_overview(value)
+      let next_profiled = project_overview_profiled(value)
+      let next_settings = project_settings_overview(value)
+      let next_row = project_row_overview(value)
+      let next_connects = project_connects_overview(value)
+      let model_changed = match self.last_model_overview {
+        Some(prev) => !present::cj_eq(prev, next_model)
+        None => true
+      }
+      let agent_changed = match self.last_agent_overview {
+        Some(prev) => !present::cj_eq(prev, next_agent)
+        None => true
+      }
+      let profiled_changed = if after.length() > 0 {
+        before.get("profiled").is_none() || before.get("profiled") != after.get("profiled")
+      } else {
+        match self.last_profiled_overview { Some(p) => !present::cj_eq(p, next_profiled); None => true }
+      }
+      let settings_changed = if after.length() > 0 {
+        before.get("settings").is_none() || before.get("settings") != after.get("settings")
+      } else {
+        match self.last_settings_overview { Some(p) => !present::cj_eq(p, next_settings); None => true }
+      }
+      let row_changed = if after.length() > 0 {
+        before.get("row").is_none() || before.get("row") != after.get("row")
+      } else {
+        match self.last_row_overview { Some(p) => !present::cj_eq(p, next_row); None => true }
+      }
+      let connects_changed = if after.length() > 0 {
+        before.get("connects").is_none() || before.get("connects") != after.get("connects")
+      } else {
+        match self.last_connects_overview { Some(p) => !present::cj_eq(p, next_connects); None => true }
+      }
+      let delta = OverviewDelta::{
+        model_changed,
+        agent_changed,
+        fit_changed: if fit_known { fit_changed } else { true },
+        profiled_changed,
+        settings_changed,
+        row_changed,
+        connects_changed,
+      }
+      self.last_overview_delta = Some(delta)
+      self.pending_overview_delta = match self.pending_overview_delta {
+        Some(prev_d) => Some(prev_d.merge(delta))
+        None => Some(delta)
+      }
       let changed = store::station_parts_changed(before, after)
+      self.last_model_overview = Some(next_model)
+      self.last_agent_overview = Some(next_agent)
+      self.last_profiled_overview = Some(next_profiled)
+      self.last_settings_overview = Some(next_settings)
+      self.last_row_overview = Some(next_row)
+      self.last_connects_overview = Some(next_connects)
       if chats_after.is_some() {
         changed.push("chatsPartKnown")
         if chats_before != chats_after { changed.push("chatsPart") }
@@ -798,6 +866,15 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   // are as held, nothing is written nor told, `data.ts` `patchOverview`)
   if overview_patch_same(fields, payload) {
     return sql::SqlResult::Ok(0)
+  }
+  if self.last_model_overview.is_none() {
+    let prev_obj = base_codec::json_obj(fields)
+    self.last_model_overview = Some(project_model_overview(prev_obj))
+    self.last_agent_overview = Some(project_agent_overview(prev_obj))
+    self.last_profiled_overview = Some(project_overview_profiled(prev_obj))
+    self.last_settings_overview = Some(project_settings_overview(prev_obj))
+    self.last_row_overview = Some(project_row_overview(prev_obj))
+    self.last_connects_overview = Some(project_connects_overview(prev_obj))
   }
   let edits : Map[String, Option[base_codec::Json]] = Map::new()
   overview_patch_edits(edits, payload)

@@ -462,13 +462,9 @@ fn ClientCore::choose_overview(self : ClientCore, station : String) -> Option[ba
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return None
   }
-  match store::get_station_doc(self.db, station, kind="overview") {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { Some(self.overview_shown(station, j)) } else { None }
-      base_codec::JsonParseResult::Err(_) => None
-    }
-    _ => None
+  match self.overview_raw_cached(station) {
+    Some(j) => Some(self.overview_shown(station, j))
+    None => None
   }
 }
 
@@ -534,7 +530,10 @@ fn ClientCore::choose_profiles_shown(self : ClientCore, station : String) -> Opt
   if !there {
     return None
   }
-  let overview = match self.choose_overview(station) {
+  if self.overview_readable(station) == Some(false) {
+    return None
+  }
+  let overview = match self.overview_profiled(station) {
     Some(o) => o
     None => return None
   }
@@ -586,25 +585,27 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
     let mut r = rows[i]
     match cj_string(r, "station") {
       Some(st) =>
-      match self.choose_overview(st) {
-        Some(ov) => {
-          if !present::cj_true(r, "acceptAutoChats") && present::cj_true(present::cj_at(ov, "autoChats"), "enabled") {
-            r = present::cj_with(r, "acceptAutoChats", base_codec::json_bool(true))
-          }
-          if !present::cj_is_obj(present::cj_at(r, "overview")) {
-            let row : Array[(String, base_codec::Json)] = []
-            match present::cj_get(ov, "counts") {
-              Some(c) => row.push(("counts", c))
-              None => ()
+      if !present::cj_true(r, "acceptAutoChats") || !present::cj_is_obj(present::cj_at(r, "overview")) {
+        match self.overview_part(st, "row") {
+          Some(ov) => {
+            if !present::cj_true(r, "acceptAutoChats") && present::cj_true(present::cj_at(ov, "autoChats"), "enabled") {
+              r = present::cj_with(r, "acceptAutoChats", base_codec::json_bool(true))
             }
-            match present::cj_get(ov, "drive") {
-              Some(d) => row.push(("drive", d))
-              None => ()
+            if !present::cj_is_obj(present::cj_at(r, "overview")) {
+              let row : Array[(String, base_codec::Json)] = []
+              match present::cj_get(ov, "counts") {
+                Some(c) => row.push(("counts", c))
+                None => ()
+              }
+              match present::cj_get(ov, "drive") {
+                Some(d) => row.push(("drive", d))
+                None => ()
+              }
+              r = present::cj_with(r, "overview", base_codec::json_obj(row))
             }
-            r = present::cj_with(r, "overview", base_codec::json_obj(row))
           }
+          None => ()
         }
-        None => ()
       }
       None => ()
     }
@@ -1222,9 +1223,26 @@ fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) 
       None => continue
     }
     let station = choose_address(scope_ws, id)
-    let overview = match self.choose_profiles_shown(station) {
-      Some(ps) => base_codec::json_obj([("sharing", base_codec::json_bool(present::cj_true(self.choose_overview_or_null(station), "sharing"))), ("profiles", base_codec::json_arr(ps))])
-      None => base_codec::Json::Null
+    let overview = if self.overview_readable(station) == Some(false) {
+      base_codec::Json::Null
+    } else {
+      match self.overview_profiled(station) {
+        Some(prof) =>
+        match present::cj_get(prof, "profiles") {
+          Some(base_codec::Json::Arr(ps)) => {
+            let shown : Array[base_codec::Json] = []
+            for j in 0..<ps.length() {
+              shown.push(choose_profile_shown(ps[j], self.lang))
+            }
+            base_codec::json_obj([
+              ("sharing", base_codec::json_bool(present::cj_true(prof, "sharing"))),
+              ("profiles", base_codec::json_arr(shown)),
+            ])
+          }
+          _ => base_codec::Json::Null
+        }
+        None => base_codec::Json::Null
+      }
     }
     out.push(present::ChooseStation::{
       station,

@@ -3,11 +3,512 @@ import "sql"
 import "store"
 import "present"
 
+/// Fields projected into `station_part_profiles.profiled` (`schema.ts` `OVERVIEW_PROFILED`).
+let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
+
+/// Non-volatile overview fields read by model pickers (`choose.ts` `MODEL_OVERVIEW_FIELDS`).
+let MODEL_OVERVIEW_FIELDS : Array[String] = [
+  "profiles", "sharing", "modelMakers", "contextCaps", "accountSubsets", "modelSpeeds",
+  "claudeTui", "sessionRuntimeChange", "connectRuntimeChange", "updates",
+]
+
+/// Non-volatile overview fields read by `agentCard` (`views.ts` `AGENT_OVERVIEW_FIELDS`).
+let AGENT_OVERVIEW_FIELDS : Array[String] = ["profiles", "connects", "modelMakers", "contextCaps", "disk"]
+
+/// Overview fields projected into `station_part.settings`.
+let SETTINGS_OVERVIEW_FIELDS : Array[String] = ["automaticDecisions", "archiving"]
+
+/// Overview fields projected into `station_part.row`.
+let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features"]
+
+/// Overview fields projected into `station_part.connects`.
+let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory"]
+
+/// Project `raw` to only the keys in `fields` (preserving SQLite `json_group_object` omission of absent keys).
+pub fn project_overview_fields(raw : base_codec::Json, fields : Array[String]) -> base_codec::Json {
+  match raw {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if fields.contains(f.0) {
+          out.push(f)
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => base_codec::Json::Null
+  }
+}
+
+pub fn project_overview_profiled(raw : base_codec::Json) -> base_codec::Json {
+  project_overview_fields(raw, OVERVIEW_PROFILED_FIELDS)
+}
+
+pub fn project_model_overview(raw : base_codec::Json) -> base_codec::Json {
+  project_overview_fields(raw, MODEL_OVERVIEW_FIELDS)
+}
+
+pub fn project_agent_overview(raw : base_codec::Json) -> base_codec::Json {
+  project_overview_fields(raw, AGENT_OVERVIEW_FIELDS)
+}
+
+fn project_settings_overview(raw : base_codec::Json) -> base_codec::Json {
+  project_overview_fields(raw, SETTINGS_OVERVIEW_FIELDS)
+}
+
+fn project_row_overview(raw : base_codec::Json) -> base_codec::Json {
+  project_overview_fields(raw, ROW_OVERVIEW_FIELDS)
+}
+
+fn project_connects_overview(raw : base_codec::Json) -> base_codec::Json {
+  project_overview_fields(raw, CONNECTS_OVERVIEW_FIELDS)
+}
+
+/// Cached decorated profiled overview shared by `stationPart(profiles)` and `stationPart(machineLogins)`.
+struct OverviewProfiledShown {
+  raw : base_codec::Json
+  minute : Int64
+  lang : String
+  origin : String
+  shown : base_codec::Json
+}
+
+/// Per-core in-memory overview & projection cache + work counters (`data.ts` `#docCache` & `work.ts`).
+/// Invalidated automatically when `db.id` or `db.write_generation()` advances, and explicitly on station writes/overlays.
+pub struct OverviewCache {
+  mut db_id : Int
+  mut db_gen : Int64
+  mut scope_depth : Int
+  full : Map[String, Option[base_codec::Json]]
+  profiled : Map[String, Option[base_codec::Json]]
+  model : Map[String, Option[base_codec::Json]]
+  agent : Map[String, Option[base_codec::Json]]
+  connects : Map[String, Option[base_codec::Json]]
+  profiled_shown : Map[String, OverviewProfiledShown]
+  pub mut overviews_read : Int
+  pub mut overviews_decorated : Int
+  pub mut profiled_parts_decorated : Int
+  pub mut pick_runs : Int
+  pub mut new_chat_runs : Int
+  pub mut station_part_runs : Int
+  pub mut agent_card_runs : Int
+}
+
+pub fn OverviewCache::new() -> OverviewCache {
+  OverviewCache::{
+    db_id: -1,
+    db_gen: -1L,
+    scope_depth: 0,
+    full: Map::new(),
+    profiled: Map::new(),
+    model: Map::new(),
+    agent: Map::new(),
+    connects: Map::new(),
+    profiled_shown: Map::new(),
+    overviews_read: 0,
+    overviews_decorated: 0,
+    profiled_parts_decorated: 0,
+    pick_runs: 0,
+    new_chat_runs: 0,
+    station_part_runs: 0,
+    agent_card_runs: 0,
+  }
+}
+
+pub fn OverviewCache::clear_transient(self : OverviewCache) -> Unit {
+  self.full.clear()
+  self.profiled.clear()
+  self.model.clear()
+  self.agent.clear()
+  self.connects.clear()
+}
+
+pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
+  self.clear_transient()
+  self.profiled_shown.clear()
+}
+
+pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
+  self.overviews_read = 0
+  self.overviews_decorated = 0
+  self.profiled_parts_decorated = 0
+  self.pick_runs = 0
+  self.new_chat_runs = 0
+  self.station_part_runs = 0
+  self.agent_card_runs = 0
+}
+
+pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Unit {
+  self.full.remove(station)
+  self.profiled.remove(station)
+  self.model.remove(station)
+  self.agent.remove(station)
+  self.connects.remove(station)
+  self.profiled_shown.remove(station)
+}
+
+pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Bool) -> Unit {
+  for st in self.full.keys() { if owns(st) { self.full.remove(st) } }
+  for st in self.profiled.keys() { if owns(st) { self.profiled.remove(st) } }
+  for st in self.model.keys() { if owns(st) { self.model.remove(st) } }
+  for st in self.agent.keys() { if owns(st) { self.agent.remove(st) } }
+  for st in self.connects.keys() { if owns(st) { self.connects.remove(st) } }
+  for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
+}
+
+fn ClientCore::sync_overview_cache(self : ClientCore) -> Unit {
+  let gen = self.db.write_generation()
+  if self.overview_cache.db_id != self.db.id || self.overview_cache.db_gen != gen {
+    self.overview_cache.clear_transient()
+    self.overview_cache.db_id = self.db.id
+    self.overview_cache.db_gen = gen
+  }
+}
+
+/// Share parsed overview & projection reads within one synchronous evaluation without risking cross-call staleness.
+pub fn ClientCore::with_overview_read_scope[T](self : ClientCore, f : () -> T) -> T {
+  if self.overview_cache.scope_depth == 0 {
+    self.overview_cache.clear_transient()
+    self.overview_cache.db_id = self.db.id
+    self.overview_cache.db_gen = self.db.write_generation()
+  }
+  self.overview_cache.scope_depth += 1
+  let out = f()
+  self.overview_cache.scope_depth -= 1
+  if self.overview_cache.scope_depth == 0 {
+    self.overview_cache.clear_transient()
+  }
+  out
+}
+
+pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String) -> Unit {
+  if station.length() == 0 {
+    self.overview_cache.clear_entries()
+  } else {
+    self.overview_cache.drop_station(station)
+  }
+}
+
+/// Raw persisted overview for `station`, cached in memory within an active read scope.
+pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  self.sync_overview_cache()
+  if self.overview_cache.scope_depth > 0 {
+    match self.overview_cache.full.get(station) {
+      Some(cached) => return cached
+      None => ()
+    }
+  }
+  let parsed = match store::get_station_doc(self.db, station, kind="overview") {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) {
+        self.overview_cache.overviews_read += 1
+        Some(j)
+      } else {
+        None
+      }
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+  if self.overview_cache.scope_depth > 0 {
+    self.overview_cache.full.set(station, parsed)
+  }
+  parsed
+}
+
+/// Profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`:
+/// when the full overview is already cached in memory, projects in-memory without touching SQLite;
+/// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
+pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
+    return None
+  }
+  self.sync_overview_cache()
+  let scoped = self.overview_cache.scope_depth > 0
+  let raw = match (if scoped { self.overview_cache.profiled.get(station) } else { None }) {
+    Some(cached) => cached
+    None => {
+      let computed = match (if scoped { self.overview_cache.full.get(station) } else { None }) {
+        Some(Some(full_ov)) => Some(project_overview_profiled(full_ov))
+        Some(None) => None
+        None => {
+          let v = store::station_view_part(self.db, station, "profiled")
+          if present::cj_is_obj(v) { Some(v) } else { None }
+        }
+      }
+      if scoped {
+        self.overview_cache.profiled.set(station, computed)
+      }
+      computed
+    }
+  }
+  match raw {
+    Some(v) => Some(self.overview_profiles_shown(station, v))
+    None => None
+  }
+}
+
+fn ClientCore::overview_profiled_or_null(self : ClientCore, station : String) -> base_codec::Json {
+  match self.overview_profiled(station) {
+    Some(o) => o
+    None => base_codec::Json::Null
+  }
+}
+
+/// Non-volatile model overview slice (`MODEL_OVERVIEW_FIELDS`), projected from cached full overview.
+fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
+    return None
+  }
+  self.sync_overview_cache()
+  let scoped = self.overview_cache.scope_depth > 0
+  let raw = match (if scoped { self.overview_cache.model.get(station) } else { None }) {
+    Some(cached) => cached
+    None => {
+      let computed = match self.overview_raw_cached(station) {
+        Some(full_ov) => Some(project_model_overview(full_ov))
+        None => None
+      }
+      if scoped {
+        self.overview_cache.model.set(station, computed)
+      }
+      computed
+    }
+  }
+  match raw {
+    Some(v) => Some(self.overview_profiles_shown(station, v))
+    None => None
+  }
+}
+
+fn ClientCore::choose_model_overview_or_null(self : ClientCore, station : String) -> base_codec::Json {
+  match self.choose_model_overview(station) {
+    Some(o) => o
+    None => base_codec::Json::Null
+  }
+}
+
+/// Non-volatile agent overview slice (`AGENT_OVERVIEW_FIELDS`), projected from cached full overview.
+fn ClientCore::choose_agent_overview_or_null(self : ClientCore, station : String) -> base_codec::Json {
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
+    return base_codec::Json::Null
+  }
+  self.sync_overview_cache()
+  let scoped = self.overview_cache.scope_depth > 0
+  let raw = match (if scoped { self.overview_cache.agent.get(station) } else { None }) {
+    Some(cached) => cached
+    None => {
+      let computed = match self.overview_raw_cached(station) {
+        Some(full_ov) => Some(project_agent_overview(full_ov))
+        None => None
+      }
+      if scoped {
+        self.overview_cache.agent.set(station, computed)
+      }
+      computed
+    }
+  }
+  match raw {
+    Some(v) => self.overview_profiles_shown(station, v)
+    None => base_codec::Json::Null
+  }
+}
+
+/// Isolated `connects` array for `station`: projects from cached full overview if loaded, else reads `station_part.connects`.
+fn ClientCore::overview_connects_of(self : ClientCore, station : String) -> Array[base_codec::Json] {
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
+    return []
+  }
+  self.sync_overview_cache()
+  let scoped = self.overview_cache.scope_depth > 0
+  let raw = match (if scoped { self.overview_cache.connects.get(station) } else { None }) {
+    Some(cached) => cached
+    None => {
+      let computed = match (if scoped { self.overview_cache.full.get(station) } else { None }) {
+        Some(Some(full_ov)) => Some(base_codec::json_arr(present::cj_arr(full_ov, "connects")))
+        Some(None) => None
+        None => {
+          let part = store::station_view_part(self.db, station, "connects")
+          if present::cj_is_obj(part) { Some(base_codec::json_arr(present::cj_arr(part, "connects"))) } else { None }
+        }
+      }
+      if scoped {
+        self.overview_cache.connects.set(station, computed)
+      }
+      computed
+    }
+  }
+  match raw {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+/// Shared profiled overview decoration for `stationPart(profiles)` and `stationPart(machineLogins)`.
+fn ClientCore::profiled_overview_shown(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
+  let minute = c.now / 60000L
+  match self.overview_cache.profiled_shown.get(station) {
+    Some(entry) if entry.minute == minute && entry.lang == c.lang && entry.origin == c.origin => {
+      if physical_equal(entry.raw, raw) || present::cj_eq(entry.raw, raw) {
+        return entry.shown
+      }
+    }
+    _ => ()
+  }
+  self.overview_cache.profiled_parts_decorated += 1
+  let shown = present::decorate_overview(raw, c, Some(station))
+  self.overview_cache.profiled_shown.set(station, OverviewProfiledShown::{ raw, minute, lang: c.lang, origin: c.origin, shown })
+  shown
+}
+
 fn keep_overview_fit(db : sql::Sql, station : String, value : base_codec::Json) -> sql::SqlResult[Int] {
-  let clock = present::PresentClock::{now: 0L, offset_min: 0, lang: "zh", origin: ""}
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
   let fit = present::cj_is_obj(present::overview_shown(value, clock, station))
   db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
     params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })])
+}
+
+/// Read persisted `station_fit.readable` before an overview write (the station UPDATE trigger deletes the row).
+fn read_overview_fit_prior(db : sql::Sql, station : String, cached : Option[Bool]) -> Option[Bool] {
+  match cached {
+    Some(b) => Some(b)
+    None =>
+    match db.all("SELECT readable FROM station_fit WHERE address = ? AND shapes = ?",
+      params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
+      sql::SqlResult::Ok(rows) if rows.length() == 1 => Some(sql::col_int(rows[0], 0) == 1)
+      _ => None
+    }
+  }
+}
+
+/// Update `station_fit` (always re-inserting because the station UPDATE trigger invalidates it) and report `(readable, changed)`.
+fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool]) -> sql::SqlResult[(Bool, Bool)] {
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let fit = present::cj_is_obj(present::overview_shown(value, clock, station))
+  match db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+    params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((fit, prior != Some(fit)))
+  }
+}
+
+/// Per-write projection change flags computed alongside `StationEvents::write_overview`
+/// without altering `CoreEvent::OverviewChanged`'s SQL column contract.
+pub struct OverviewDelta {
+  pub model_changed : Bool
+  pub agent_changed : Bool
+  pub fit_changed : Bool
+  pub profiled_changed : Bool
+  pub settings_changed : Bool
+  pub row_changed : Bool
+  pub connects_changed : Bool
+}
+
+pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> OverviewDelta {
+  OverviewDelta::{
+    model_changed: self.model_changed || other.model_changed,
+    agent_changed: self.agent_changed || other.agent_changed,
+    fit_changed: self.fit_changed || other.fit_changed,
+    profiled_changed: self.profiled_changed || other.profiled_changed,
+    settings_changed: self.settings_changed || other.settings_changed,
+    row_changed: self.row_changed || other.row_changed,
+    connects_changed: self.connects_changed || other.connects_changed,
+  }
+}
+
+/// Read the delta of the most recent overview write for `station` (synchronous `on_overview_written` path).
+pub fn ClientCore::station_overview_delta(self : ClientCore, station : String) -> Option[OverviewDelta] {
+  match self.station_events(station) {
+    Some(ev) => ev.last_overview_delta
+    None => if station == self.station { self.events.last_overview_delta } else { None }
+  }
+}
+
+/// Take the OR-accumulated overview delta since the last frame drain for `station` (`core_runtime/drain.pion`).
+pub fn ClientCore::take_station_overview_delta(self : ClientCore, station : String) -> Option[OverviewDelta] {
+  let ev = match self.station_events(station) {
+    Some(e) => e
+    None => if station == self.station { self.events } else { return None }
+  }
+  let d = ev.pending_overview_delta
+  ev.pending_overview_delta = None
+  d
+}
+
+/// Whether `OverviewChanged` indicates a change in `station_fit` readability.
+pub fn overview_changes_fit(cols : Array[String], delta : Option[OverviewDelta] = None) -> Bool {
+  match delta {
+    Some(d) => d.fit_changed
+    None => cols.length() == 0 || cols.contains("fit")
+  }
+}
+
+/// Whether `OverviewChanged` affects `MODEL_OVERVIEW_FIELDS`.
+pub fn overview_changes_model(cols : Array[String], delta : Option[OverviewDelta] = None) -> Bool {
+  match delta {
+    Some(d) => d.model_changed
+    None => { let _ = cols; true }
+  }
+}
+
+/// Whether `OverviewChanged` affects `AGENT_OVERVIEW_FIELDS`.
+pub fn overview_changes_agent_card(cols : Array[String], delta : Option[OverviewDelta] = None) -> Bool {
+  match delta {
+    Some(d) => d.agent_changed
+    None => { let _ = cols; true }
+  }
+}
+
+/// Whether `OverviewChanged` affects `OVERVIEW_PROFILED_FIELDS`.
+pub fn overview_changes_profiled(cols : Array[String], delta : Option[OverviewDelta] = None) -> Bool {
+  match delta {
+    Some(d) => d.profiled_changed || d.fit_changed
+    None => cols.length() == 0 || cols.contains("profiled") || cols.contains("fit")
+  }
+}
+
+/// Whether `OverviewChanged` affects `stationPart` of `part`.
+pub fn overview_changes_station_part(cols : Array[String], part : String, delta : Option[OverviewDelta] = None) -> Bool {
+  if part == "profiles" || part == "machineLogins" {
+    overview_changes_profiled(cols, delta=delta)
+  } else if part == "archiving" || part == "automaticDecisions" {
+    match delta {
+      Some(d) => d.settings_changed || d.fit_changed
+      None => cols.length() == 0 || cols.contains("settings") || cols.contains("fit")
+    }
+  } else if part == "connects" {
+    match delta {
+      Some(d) => d.connects_changed || d.fit_changed
+      None => cols.length() == 0 || cols.contains("connects") || cols.contains("fit")
+    }
+  } else {
+    true
+  }
+}
+
+/// Whether an overview change on `changed_station` affects a `pick` topic for `(topic_station, of_name)`.
+pub fn overview_changes_pick(cols : Array[String], changed_station : String, topic_station : String, of_name : String, delta : Option[OverviewDelta] = None) -> Bool {
+  if changed_station == topic_station {
+    if overview_changes_model(cols, delta=delta) { return true }
+    if of_name.starts_with("connect:") && !of_name.starts_with("connect-new:") {
+      return match delta {
+        Some(d) => d.connects_changed
+        None => cols.length() == 0 || cols.contains("connects")
+      }
+    }
+    false
+  } else {
+    overview_changes_profiled(cols, delta=delta)
+  }
+}
+
+/// Whether an overview change affects `newChat` in the same workspace.
+pub fn overview_changes_new_chat(cols : Array[String], delta : Option[OverviewDelta] = None) -> Bool {
+  match delta {
+    Some(d) => d.model_changed || d.profiled_changed || d.fit_changed || d.row_changed
+    None => cols.length() == 0 || cols.contains("row") || cols.contains("profiled") || cols.contains("fit") || overview_changes_model(cols)
+  }
 }
 
 /// A narrow station view can use a stored projection only once the whole source was validated.
@@ -23,13 +524,13 @@ fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Unit {
   if !self.db.verified_tables.contains("station_fit") { return }
   let rows = match self.db.all("SELECT s.address,s.json FROM station s WHERE s.kind='overview' AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/') AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2)",
-    params=[base_codec::json_str(workspace),base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
+    params=[base_codec::json_str(workspace), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
     sql::SqlResult::Ok(r) => r
     _ => return
   }
   for r in rows {
-    match base_codec::json_parse(sql::col_text(r,1)) {
-      base_codec::JsonParseResult::Ok(v) => { let _ = keep_overview_fit(self.db,sql::col_text(r,0),v) }
+    match base_codec::json_parse(sql::col_text(r, 1)) {
+      base_codec::JsonParseResult::Ok(v) => { let _ = keep_overview_fit(self.db, sql::col_text(r, 0), v) }
       _ => ()
     }
   }
