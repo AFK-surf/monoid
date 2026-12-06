@@ -13,8 +13,14 @@ fn wqu_tmp_dir(tag : String) -> String {
   d
 }
 
+let WQU_NEXT_EID : AtomicInt = AtomicInt::new(1)
+
+fn wqu_next_eid() -> Int64 {
+  clock_monotonic_us() * 1000L + WQU_NEXT_EID.fetch_add(1).to_int64()
+}
+
 fn wqu_run_sync(program : String, args : Array[String], cwd : String, extra_env : Option[Array[String]]) -> (Int, String) {
-  let eid = clock_monotonic_us()
+  let eid = wqu_next_eid()
   let opts = station_sys::SpawnOptions::{
     program: program,
     args: args,
@@ -32,17 +38,23 @@ fn wqu_run_sync(program : String, args : Array[String], cwd : String, extra_env 
   }
   let out = StringBuilder::new()
   let mut code = -1
-  let mut done = false
+  let mut exited = false
+  let mut out_eof = false
+  let mut err_eof = false
   let mut tries = 0
-  while !done && tries < 600 {
+  // Wait for both ProcExit and pipe EOFs: station_sys runs waitpid and stdout/stderr readers on
+  // separate threads, so ProcExit can arrive before the final ProcStdout chunk on fast commands.
+  while !(exited && out_eof && err_eof) && tries < 600 {
     tries += 1
     match host_shim::wait(50L) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcStdout(b)) => out.write_string(b.to_string())
+          Some(station_sys::SysEvent::ProcStdoutEof) => out_eof = true
+          Some(station_sys::SysEvent::ProcStderrEof) => err_eof = true
           Some(station_sys::SysEvent::ProcExit(st)) => {
             code = st.code
-            done = true
+            exited = true
           }
           _ => ()
         }
@@ -277,7 +289,7 @@ test "parity(shell-path): shell_path_argv credential isolation, bash .bashrc dis
   let s_argv = shell_path_argv(stuck, false, mark_s, fn(k : String) -> Option[String] { base_env.get(k) })
   let s_rest : Array[String] = []
   for i in 1..<s_argv.length() { s_rest.push(s_argv[i]) }
-  let eid = clock_monotonic_us()
+  let eid = wqu_next_eid()
   let child = match station_sys::proc_spawn(eid, station_sys::SpawnOptions::{
     program: s_argv[0], args: s_rest, env: Some(["PATH=/usr/bin:/bin"]), cwd: home,
     new_pgid: true, strip_malloc_space_efficient: true, pipe_stdin: true, pipe_stdout: true, pipe_stderr: true,
