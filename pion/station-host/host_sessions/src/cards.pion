@@ -254,9 +254,9 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
           if move_card_chosen(
             o.data, lang, c, viewer, kept_label, tid_i64, ts, matched_id,
             fn(sess : String, text : String) -> Unit { notify_session(w, db, sess, text) },
-            fn(ws_id : String, to_id : String, to_name : String, sess : String, by : String) -> Result[Unit, String] {
+            fn(ws_id : String, to_id : String, to_name : String, sess : String, by : String, wait_busy : Bool) -> Result[Unit, String] {
               match o.moves {
-                Some(m) => m.confirm_whole_later(ws_id, to_id, to_name, sess, by)
+                Some(m) => m.confirm_whole_later(ws_id, to_id, to_name, sess, by, wait_busy=wait_busy)
                 None => Err("mover not available")
               }
             },

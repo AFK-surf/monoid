@@ -1,0 +1,200 @@
+import "base_codec"
+import "form"
+import "station_cloud"
+import "station_rules_bridge"
+
+// Deep parity test for `station/test/lock-forks.test.ts:339,365,421`:
+// 1. Device POST /lock and control-plane `type: "lock"` only take entries extending head (no aside kept);
+//    competing sibling returns 409 FORK with off=[{why:"not on the head", kept:false}].
+// 2. Parted control plane (`type: "state"` with losing/unknown head) receives `lock.put` with `keep: true`
+//    once per parted head (deduped on repeat); its own non-head `type: "lock"` entries are never kept aside.
+// 3. Device POST /lock on head preserves existing aside entries in memory, on disk (`lock.json`), and in `lock.kept`.
+
+test "lock-forks: head-only device/plane intake, parted plane lock.put keep dedup, and aside preservation on head advance" {
+  let ws = "ws-lock-forks-ha"
+  let now = 1700000900L
+  let now_d = now.to_double()
+  let st0_s = lp_seed(2801)
+  let st1_s = lp_seed(2802)
+  let st0 = lp_pub_hex(st0_s)
+  let st1 = lp_pub_hex(st1_s)
+  let alice_s = lp_seed(2810)
+  let bob_s = lp_seed(2811)
+  let carol_s = lp_seed(2812)
+  let dan_s = lp_seed(2813)
+  let alice_pk = lp_pub_hex(alice_s)
+  let bob_pk = lp_pub_hex(bob_s)
+  let carol_pk = lp_pub_hex(carol_s)
+  let dan_pk = lp_pub_hex(dan_s)
+
+  let g = lrp_genesis(
+    ws,
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin"), lrp_member_j("dan", "admin"), lrp_member_j("carol", "member")],
+    [
+      lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk),
+      lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk),
+      lrp_device_j(dan_pk, "dan", "ed25519:" + dan_pk),
+      lrp_device_j(carol_pk, "carol", "ed25519:" + carol_pk),
+    ],
+    [st0, st1],
+    alice_s,
+  )
+  let g_h = station_cloud::hash_of_entry(g)
+
+  // --- 1. Device POST /lock and control-plane `type:"lock"` take only head-extending entries; nothing kept aside ---
+  let fs1 = FaultFs::new()
+  fs1.files.set("/f1/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}"))
+  let s1 = station_cloud::CloudStore::open("/f1", fs1.as_fs())
+  match s1.keep_lock([g], Some(now_d), ws=None, fork=false) { Ok(_) => (); Err(e) => panic(e) }
+  let p1 = lrp_plane(s1, st0_s, st0)
+  let v_carol = lrp_viewer(ws, "carol", "member", carol_pk, home=true)
+
+  let tab_pk = lp_pub_hex(lp_seed(2820))
+  let lap_pk = lp_pub_hex(lp_seed(2821))
+  let phn_pk = lp_pub_hex(lp_seed(2822))
+  let dev1 = lpc_sign_ws_entry(ws, 1L, g_h, "device", lrp_device_j(tab_pk, "carol", "ed25519:" + tab_pk), carol_s)
+  let dev2 = lpc_sign_ws_entry(ws, 1L, g_h, "device", lrp_device_j(lap_pk, "carol", "ed25519:" + lap_pk), carol_s)
+  let dev3 = lpc_sign_ws_entry(ws, 1L, g_h, "device", lrp_device_j(phn_pk, "carol", "ed25519:" + phn_pk), carol_s)
+
+  let body1 = base_codec::json_stringify(base_codec::json_obj([
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(g), station_rules_bridge::form_to_base(dev1)])),
+  ]))
+  let (st_ok, _) = p1.lock_route(v_carol, "POST", "", body1, 1000L, now)
+  debug_assert(st_ok == 200, "first device entry on head returns 200")
+
+  let body2 = base_codec::json_stringify(base_codec::json_obj([
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(g), station_rules_bridge::form_to_base(dev2)])),
+  ]))
+  let (st_fork, fork_txt) = p1.lock_route(v_carol, "POST", "", body2, 2000L, now)
+  debug_assert(st_fork == 409, "sibling entry without keep returns 409")
+  let fork_j = match base_codec::json_parse(fork_txt) { Ok(j) => j; Err(_) => panic("parse 409") }
+  debug_assert(match base_codec::json_get(fork_j, "error") { Some(Str(e)) => e == "the entry disagrees with this station's lock (a fork)"; _ => false }, "exact FORK message")
+  match base_codec::json_get(fork_j, "off") {
+    Some(Arr(offs)) => {
+      debug_assert(offs.length() == 1, "1 off entry")
+      let why_s = match base_codec::json_get(offs[0], "why") { Some(Str(s)) => s; _ => "" }
+      let kept_b = match base_codec::json_get(offs[0], "kept") { Some(Bool(b)) => b; _ => true }
+      debug_assert(why_s == "not on the head" && !kept_b, "off[0] is not on the head & kept=false, got: " + why_s)
+    }
+    _ => panic("missing off array")
+  }
+  // Control-plane `type: "lock"` with competing sibling: also not kept aside.
+  let cp_lock = base_codec::json_obj([
+    ("type", base_codec::json_str("lock")),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(g), station_rules_bridge::form_to_base(dev3)])),
+  ])
+  let _ = station_cloud::apply_frame(s1, cp_lock, now)
+  let kept1 = lpc_must_kept(s1.chain(), "s1 chain")
+  debug_assert(kept1.aside.length() == 0 && s1.lock_kept().length() == 2, "nothing kept aside after device/plane sibling forks")
+
+  // --- 2. Parted control plane (`type:"state"`) gets `lock.put` keep=true once per head; own branch not kept ---
+  let fs2 = FaultFs::new()
+  fs2.files.set("/f2/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}"))
+  let s2 = station_cloud::CloudStore::open("/f2", fs2.as_fs())
+  match s2.keep_lock([g], Some(now_d), ws=None, fork=false) { Ok(_) => (); Err(e) => panic(e) }
+  let bobs = lpc_sign_ws_entry(ws, 1L, g_h, "member", lrp_member_j("erin", "member"), bob_s)
+  let alices = lpc_sign_ws_entry(ws, 1L, g_h, "member", lrp_member_j("fay", "member"), alice_s)
+  let after = lpc_sign_ws_entry(ws, 2L, station_cloud::hash_of_entry(alices), "member", lrp_member_j("gil", "member"), alice_s)
+  match s2.keep_lock([bobs, alices, after], Some(now_d), ws=None, fork=true) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(lpc_must_state(lpc_must_kept(s2.chain(), "s2").state, "s2").head == station_cloud::hash_of_entry(after), "owner branch wins")
+
+  let make_state_frame = fn(seq : Int64, hash : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("type", base_codec::json_str("state")),
+      ("workspace", base_codec::json_str(ws)),
+      ("workspace_name", base_codec::json_str("Team")),
+      ("name", base_codec::json_str("s0")),
+      ("origin", base_codec::json_str("https://stillfail.test")),
+      ("relay_urls", base_codec::json_arr([])),
+      ("peers", base_codec::json_arr([])),
+      ("grant_keys", base_codec::json_obj([("keys", base_codec::json_arr([]))])),
+      ("revocations", base_codec::json_arr([])),
+      ("lock", base_codec::json_obj([
+        ("seq", base_codec::json_int64(seq)),
+        ("hash", base_codec::json_str(hash)),
+        ("genesis", base_codec::json_str(g_h)),
+      ])),
+    ])
+  }
+  // Plane head is bobs (kept aside here) -> emits lock.put with keep=true and exact ordered hashes [alices, after].
+  let alices_h = station_cloud::hash_of_entry(alices)
+  let after_h = station_cloud::hash_of_entry(after)
+  let res_a = station_cloud::apply_frame(s2, make_state_frame(1L, station_cloud::hash_of_entry(bobs)), now)
+  debug_assert(res_a.outbound.length() == 1, "parted plane receives 1 lock.put frame, got " + res_a.outbound.length().to_string())
+  let put_a = res_a.outbound[0]
+  debug_assert(match base_codec::json_get(put_a, "type") { Some(Str(t)) => t == "lock.put"; _ => false }, "frame is lock.put")
+  debug_assert(match base_codec::json_get(put_a, "keep") { Some(Bool(true)) => true; _ => false }, "lock.put has keep=true")
+  match base_codec::json_get(put_a, "entries") {
+    Some(Arr(es)) => {
+      debug_assert(es.length() == 2, "lock.put carries [alices, after] from fork point, got " + es.length().to_string())
+      debug_assert(station_cloud::hash_of_entry(station_rules_bridge::base_to_form(es[0])) == alices_h, "entries[0] hash must be alices")
+      debug_assert(station_cloud::hash_of_entry(station_rules_bridge::base_to_form(es[1])) == after_h, "entries[1] hash must be after")
+    }
+    _ => panic("missing entries in lock.put")
+  }
+  // Same parted head repeated -> deduped (0 frames sent).
+  let res_dup = station_cloud::apply_frame(s2, make_state_frame(1L, station_cloud::hash_of_entry(bobs)), now)
+  debug_assert(res_dup.outbound.length() == 0, "same parted head deduped (once per head)")
+
+  // Unknown parted head -> emits lock.put keep=true from genesis with exact ordered hashes [g, alices, after].
+  let elsewhere = lpc_sign_ws_entry(ws, 1L, g_h, "member", lrp_member_j("ivy", "member"), dan_s)
+  let res_unk = station_cloud::apply_frame(s2, make_state_frame(1L, station_cloud::hash_of_entry(elsewhere)), now)
+  debug_assert(res_unk.outbound.length() == 1, "unknown parted head emits 1 lock.put")
+  match base_codec::json_get(res_unk.outbound[0], "entries") {
+    Some(Arr(es)) => {
+      debug_assert(es.length() == 3, "unknown head sends from genesis [g, alices, after], got " + es.length().to_string())
+      debug_assert(station_cloud::hash_of_entry(station_rules_bridge::base_to_form(es[0])) == g_h, "unknown head entries[0] must be genesis")
+      debug_assert(station_cloud::hash_of_entry(station_rules_bridge::base_to_form(es[1])) == alices_h, "unknown head entries[1] must be alices")
+      debug_assert(station_cloud::hash_of_entry(station_rules_bridge::base_to_form(es[2])) == after_h, "unknown head entries[2] must be after")
+    }
+    _ => panic("missing entries")
+  }
+  // Plane's own competing entry via `type: "lock"` is NOT kept aside.
+  let nobodys = lpc_sign_ws_entry(ws, 2L, station_cloud::hash_of_entry(bobs), "member", lrp_member_j("hal", "member"), bob_s)
+  let _ = station_cloud::apply_frame(s2, base_codec::json_obj([
+    ("type", base_codec::json_str("lock")),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(g), station_rules_bridge::form_to_base(bobs), station_rules_bridge::form_to_base(nobodys)])),
+  ]), now)
+  let nobodys_h = station_cloud::hash_of_entry(nobodys)
+  for e in s2.lock_kept() {
+    debug_assert(station_cloud::hash_of_entry(e) != nobodys_h, "plane's own competing entry must not be kept")
+  }
+
+  // --- 3. Device entry on head preserves existing aside entries in memory, lock.json, and lock.kept ---
+  let p2 = lrp_plane(s2, st0_s, st0)
+  let v_alice = lrp_viewer(ws, "alice", "owner", alice_pk, home=true)
+  let bobs_h = station_cloud::hash_of_entry(bobs)
+  let next = lpc_sign_ws_entry(ws, 3L, station_cloud::hash_of_entry(after), "member", lrp_member_j("kim", "member"), alice_s)
+  let body_next = base_codec::json_stringify(base_codec::json_obj([
+    ("entries", base_codec::json_arr([
+      station_rules_bridge::form_to_base(g),
+      station_rules_bridge::form_to_base(alices),
+      station_rules_bridge::form_to_base(after),
+      station_rules_bridge::form_to_base(next),
+    ])),
+  ]))
+  let (st_adv, _) = p2.lock_route(v_alice, "POST", "", body_next, 3000L, now)
+  debug_assert(st_adv == 200, "device head advance succeeds")
+
+  // In memory: bobs still in aside and lock_kept.
+  let kept2 = lpc_must_kept(s2.chain(), "s2 after head advance")
+  debug_assert(kept2.aside.length() == 1 && station_cloud::hash_of_entry(kept2.aside[0]) == bobs_h, "aside preserved in memory")
+  let mut in_kept = false
+  for e in s2.lock_kept() { if station_cloud::hash_of_entry(e) == bobs_h { in_kept = true } }
+  debug_assert(in_kept, "aside preserved in lock_kept")
+
+  // On disk: lock.json still carries bobs in aside (verified by reopening fresh CloudStore on same Fs).
+  let s2_reopen = station_cloud::CloudStore::open("/f2", fs2.as_fs())
+  let kept2_disk = lpc_must_kept(s2_reopen.chain(), "s2 reopen")
+  debug_assert(kept2_disk.aside.length() == 1 && station_cloud::hash_of_entry(kept2_disk.aside[0]) == bobs_h, "aside preserved on disk in lock.json")
+
+  // Peer RPC `lock.kept`: advertises bobs hash to other stations.
+  let kept_rpc = base_codec::json_obj([("method", base_codec::json_str("lock.kept"))])
+  match p2.handle_peer_lock_rpc(ws, kept_rpc, 4000L, now) {
+    Some(Ok(ans)) => {
+      let s_json = base_codec::json_stringify(ans)
+      debug_assert(s_json.contains(bobs_h), "lock.kept RPC includes aside hash: " + s_json)
+    }
+    _ => panic("lock.kept RPC failed")
+  }
+}

@@ -88,17 +88,21 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
         "test": "parity(replica-export-bounded): wiring CopiesHandle::tell adds zero extra SQLite write statements on store"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-export-bounded: main-thread write statement count and non-zero vm_steps identical with vs without Copies subscription"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "station/test/replica-export-bounded.test.ts:67-95: pre-write subscription via real Copies write-notification path (copies_told.pion:26) verifying zero extra SQLite write statements on store"
+      "live Store subscription driving production Copies actor consumer with identical main-thread statement count (station/test/replica-export-bounded.test.ts:84-93)"
     ],
-    "notes": "EXPLAIN QUERY PLAN index/rowid/key verification, <=12 rows read on incremental 1-message pass over 200 chats x 20 messages (+ reopen <= small*2+10), and CopiesHandle::tell non-SQLite write-count check are verified; live pre-write Copies notification subscription measurement remains partial."
+    "notes": "EXPLAIN QUERY PLAN index/rowid/key verification, <=12 rows read on incremental 1-message pass over 200 chats x 20 messages (+ reopen <= small*2+10), and Db::set_query_observer statement count & non-zero vm_steps equality with vs without CopiesHandle::told array notification + Copies::told intake are covered; live Store subscription driving a running Copies actor consumer (:84-93) remains partial."
   },
   {
     "ts_file": "station/test/replica-export.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_main/src/take_back_test.pion",
@@ -131,13 +135,15 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
         "test": "parity(replica-export): full-table row-by-row deepEqual incl. archived chat and unfolded vs folded restore equivalence"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-export: full-table equality incl. archived chat and unfolded-vs-folded restore equivalence"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/replica-export.test.ts:65,238-280: full all-column deepEqual across every replicated table, duplicate last-batch replay idempotency, and full unfolded vs folded restore equivalence"
-    ],
-    "notes": "Export/restore round-trip incl. archived chat & attachment, other-workspace exclusion, delete fold, incremental batch, head-write failure recovery, blocked-uploads take_back resume, notEmpty refusal, and selected-column unfolded vs folded restore are verified; full all-column deepEqual and duplicate last-batch replay remain partial."
+    "missing_assertions": [],
+    "notes": "Full parity closed: export/restore round-trip incl. archived chat & attachment, other-workspace exclusion, delete fold, incremental batch, head-write failure recovery, blocked-uploads take_back resume, notEmpty refusal, and full all-column sqlite_master table-by-table row equality between unfolded (+retried duplicate last batch) vs whole-folded take_back restores."
   },
   {
     "ts_file": "station/test/replica-handoff.test.ts",
@@ -187,13 +193,17 @@
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
         "test": "W2-C': LineAccumulator O(N) framing, split UTF-8, CRLF across chunks, overflow, and 20k stream"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-heap-bounded: multi-batch streaming export -> whole fold -> take_back lossless round-trip"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "cross-runtime streaming export -> whole fold -> restore lossless verification of 96,000 messages under bounded memory (V8 Worker maxOldGenerationSizeMb: 24 itself is Node-only)"
+      "96,000-message (~96 MB) export -> whole fold -> restore under bounded 24 MB memory ceiling (station/test/replica-heap-bounded.test.ts:11-15,32-43)"
     ],
-    "notes": "V8 24MB Worker heap ceiling is Node-only, while streaming O(N) framing is tested in station_replica; large 96k-message batched export/fold/restore lossless test remains a cross-runtime gap."
+    "notes": "Streaming O(N) framing and 1,600-message (>10 batches) streaming export -> multi-batch whole fold -> take_back lossless restoration are verified; 96,000-message (~96 MB) export/fold/restore under a 24 MB memory ceiling (:11-15,32-43) remains partial."
   },
   {
     "ts_file": "station/test/replica-low-disk.test.ts",
@@ -218,15 +228,19 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
         "test": "parity(replica-low-disk): direct DISK_LOW_REFUSAL marks peer non-accepting and fails over immediately without prior hello"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-low-disk: live sender Copies::on_level_error fails over on direct DISK_LOW_REFUSAL without prior hello and skips peer"
       }
     ],
     "bugs_fixed": [
       "Fixed Copies::run in host_upkeep/src/copies.pion to call Copies::probe_disk on startup before places_changed/hello so low-disk pause and disk_at timer are armed immediately before any periodic tick"
     ],
     "missing_assertions": [
-      "station/test/replica-low-disk.test.ts:226-260: real Copies sender failover loop (copies_keep.pion:180) automatically switching to next rendezvous keeper on DISK_LOW_REFUSAL without prior replica.hello"
+      "live multi-peer Copies::level_all failover verifying stand-in peer receives non-empty head and low-disk peer receives zero replica.put calls on subsequent writes (station/test/replica-low-disk.test.ts:249-258)"
     ],
-    "notes": "Hysteresis, fail-closed disk_low_now, startup probe_disk, live serve_replica DISK_LOW_REFUSAL refusal preserving copies, and rendezvous failover selection are verified; live Copies sender failover loop on direct DISK_LOW_REFUSAL remains partial."
+    "notes": "Hysteresis, fail-closed disk_low_now, startup probe_disk, live serve_replica DISK_LOW_REFUSAL refusal preserving copies, rendezvous failover selection, and production Copies::on_level_error (copies_keep.pion) refusal handling + post-probe backoff clock are verified; live multi-peer level_all failover delivering head to stand-in and counting 0 puts to low-disk peer (:249-258) remains partial."
   },
   {
     "ts_file": "station/test/replica-manifest.test.ts",
@@ -267,15 +281,20 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_w3_lowdisk_manifest_test.pion",
         "test": "w3 replica-manifest: transcriptManifest restore (normal, missing chunk count, corrupt leaf) and 10-min GC grace across restart"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stages missing==1, and level_s3 syncs transcriptManifest"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "readdir EIO fault injection during 10-min grace (replica-manifest.test.ts:1383)",
-      "copies_restore bring-phase leaf tamper detection and exact missing==1 count (replica-manifest.test.ts:510)",
-      "S3Place transcriptManifest sync and handOver dual-field union (replica-manifest.test.ts:677,1375)"
+      "bring-phase missing==1 and hash-mismatch accounting (station/test/replica-manifest.test.ts:599-610)",
+      "S3Place cache hit and failed-drop pagination (station/test/replica-manifest.test.ts:677)",
+      "handOver dual-field union (station/test/replica-manifest.test.ts:1380)",
+      "10-min grace readdir EIO fault injection and GC recovery (station/test/replica-manifest.test.ts:1383,1416)"
     ],
-    "notes": "Manifest encoding/256-bucket sorting/adversarial parsing, FolderPlace interleaved head advance & multi-gen ref preservation, normal/missing-chunk/corrupt-leaf transcriptManifest restore via take_back, and 10-minute superseded manifest GC grace period + restart orphan grace are covered; readdir EIO fault injection, copies_restore bring-phase leaf tamper, and S3Place/handOver manifest tests remain partial."
+    "notes": "Manifest encoding/256-bucket sorting/adversarial parsing, FolderPlace interleaved head advance & multi-gen ref preservation, normal/missing-chunk/corrupt-leaf transcriptManifest restore via take_back, stage_restore_copy bring-phase leaf tamper fail-closed, level_s3 transcriptManifest sync, and 10-minute superseded manifest GC grace period + restart orphan grace are covered; bring-phase missing==1 & hash-mismatch (:599-610), S3Place cache hit & failed-drop pagination (:677), handOver dual-field union (:1380), and readdir EIO/GC recovery (:1383,:1416) remain partial."
   },
   {
     "ts_file": "station/test/replica-node-hardening.test.ts",

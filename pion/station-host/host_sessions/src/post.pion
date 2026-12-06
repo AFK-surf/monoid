@@ -35,6 +35,9 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
     Str(ts) if kind!="" && ts.trim()!="" => Some(ts.trim())
     _ => return text_result("about needs a state and a message timestamp",true)
   }
+  if post && field(args,"reply_to").trim() != "" {
+    return text_result("reply_to is for an existing Feishu conversation: the ts of a message in it",true)
+  }
   let copied_files : Array[String] = []
   let result = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     let turn = t.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",[sender])?

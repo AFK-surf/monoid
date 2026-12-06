@@ -183,7 +183,7 @@ test "p3(vault-outcome-outbox): failed grant or typed save write rolls back atom
   p3_ok_sql(db.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','i1','alice@x.test',0,?)", [text("{\"id\":\"i1\",\"owner\":\"alice@x.test\",\"kind\":\"token\",\"name\":\"API\",\"fields\":{\"value\":\"sk_ok\"},\"listing\":{\"name\":\"API\",\"kind\":\"token\",\"modes\":[\"env\"],\"hosts\":[]}}")]), "sql")
   let c1 = Caller::{ token: "tok1", workspace: "w1" }
   let plain = fn() -> Bool { true }
-  let req = UseRequest::{ id: "r_out", item: "i1", mode: "env", hosts: [], reason: "test", command: "" }
+  let req = UseRequest::{ id: "r_out", item: "i1", mode: "env", hosts: [], reason: "test", command: "", timeout: ("idle", 3600) }
   debug_assert(request_plain(db, c1, "w1", req, 1000L, plain).is_ok(), "request_plain")
 
   // 1. Trigger failure on vault_grants insert rolls back request status change so no partial grant/decision remains
