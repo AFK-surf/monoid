@@ -5,21 +5,21 @@
   "entries": [
     {
       "ts_file": "station/test/chat-archive.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-archive): upgrades auto archive, idempotent repeat, extra chat, Slack refusal, ?history= link, cross-workspace share refusal"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-archive): upgrades auto archive, idempotent repeat, extra chat, Slack refusal, ?history= link, cross-workspace share refusal"},
+        {"file": "pion/station-host/host_sessions/src/chat_archive_configure_parity_test.pion", "test": "parity(chat-archive): post-archive chat_read, peer archive_for_peer_at success/repeat/cross-workspace refusal"}
       ],
       "bugs_fixed": [
-        "host_sessions/src/chats.pion & mcp.pion: added archive_chat_tool with conversation/thread-id self-archive guard, effective-workspace comparison, link/?history=/CHAT/<ts>/extra-chat handling, Slack refusal, and cross-workspace share refusal"
+        "host_sessions/src/chats.pion & mcp.pion: added archive_chat_tool with conversation/thread-id self-archive guard, effective-workspace comparison, link/?history=/CHAT/<ts>/extra-chat handling, Slack refusal, and cross-workspace share refusal",
+        "host_sessions/src/peer_sessions.pion & peer_chat_tools.pion: archive_for_peer_at distinguishes cross-workspace refusal from unknown chat and peer_tool wraps session.archive transport errors with may-already-be-archived guidance"
       ],
-      "notes": "Local archive, shared-home non-anchor self-refusal, legacy NULL-ws compatibility, extra chat, Slack refusal, ?history= link, and cross-workspace share refusal verified.",
-      "missing_assertions": [
-        "Post-archive chat_read readability check, cross-station peer transport request/success/repeat/disconnect error recovery, and peer-side shared chat refusal."
-      ]
+      "notes": "All 5 tests of chat-archive.test.ts verified: auto->manual upgrade, idempotent repeat, post-archive chat_read, extra chat, Slack refusal, ?history= link, peer archive_for_peer_at success/repeat/cross-workspace refusal, and disconnect guidance.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-configure.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "chat_configure reads itself by self, by its link and by its thread's address, never another workspace's"},
         {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "another runtime keeps the run it leaves and takes a login of its own, its speed and mode reset"},
@@ -30,13 +30,14 @@
         {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "logins listed for a chat: a model changed keeps it on one of them, never one outside"},
         {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "a chat named that is not this workspace's is said as it is: another's, or none at all"},
         {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "a lead change is said in the led chat, coded, naming its leader"},
-        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-configure): ?history= targets page chat, Slack refused for lead, idempotent adopt/release, chat_list filters"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-configure): ?history= targets page chat, Slack refused for lead, idempotent adopt/release, chat_list filters"},
+        {"file": "pion/station-host/host_sessions/src/chat_archive_configure_parity_test.pion", "test": "parity(chat-configure): cross-station peer_configure_at adopt/release, mirror title refresh, cycle rejection, leadMirror guards, and legacy peer refusal"}
       ],
-      "bugs_fixed": [],
-      "notes": "Local configure, preset, runtime inference, ?history=, Slack lead refusal, idempotency, lead notice coding, and chat_list filters verified.",
-      "missing_assertions": [
-        "Cross-station leadMirror workspace isolation, remote mirror title refresh on re-adopt, cross-station cycle rejection, and legacy peer refusal."
-      ]
+      "bugs_fixed": [
+        "host_sessions/src/peer_chat_writes.pion & peer_chat_send.pion: peer_configure_at enforces leadMirror caller-station & workspace isolation, returns effective session title for mirror refresh on re-adopt, and remember_peer_leader_in_dir rejects legacy peers lacking target"
+      ],
+      "notes": "All 8 tests of chat-configure.test.ts verified: local/preset/runtime-inference/coded notices, cross-station peer_configure_at adopt/release, mirror title refresh, cross-station cycle rejection, leadMirror workspace/empty-peer guards, and legacy peer refusal.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-create-opener.test.ts",
@@ -179,38 +180,41 @@
     },
     {
       "ts_file": "station/test/chat-history-cards-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion", "test": "parity(chat-history-cards-bounded): message-page index seek and bounded card page across 80 intervening edits"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion", "test": "parity(chat-history-cards-bounded): message-page index seek and bounded card page across 80 intervening edits"},
+        {"file": "pion/station-host/host_sessions/src/chat_history_scope_share_parity_test.pion", "test": "parity(chat-history-cards-bounded): thread_lines card pending/no-longer-pending labels and observer bounded query across 80 intervening edits"}
       ],
-      "bugs_fixed": [],
-      "notes": "MESSAGE_PAGE_ENTRIES PK seek, bounded 2-message page across 80 edits, and pending card n=82 verified.",
-      "missing_assertions": [
-        "Rendered threadHistory card label/status text formatting and instrumented entriesBetween max-range <= 2 assertion."
-      ]
+      "bugs_fixed": [
+        "host_sessions/src/chats.pion: thread_lines formats Answer card pending/no-longer-pending status and option labels, skipping pending_card_number on cardless pages"
+      ],
+      "notes": "Both tests of chat-history-cards-bounded.test.ts verified: MESSAGE_PAGE_ENTRIES PK seek, thread_lines card pending/no-longer-pending labels, and Db::set_query_observer proving max_entry_rows <= 2 across 80 intervening edits.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-history-pending-card.test.ts",
       "status": "partial",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion", "test": "parity(chat-history-pending-card): options fallback, malformed card, closed_cards, person answer, and pending card_posts preparation"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion", "test": "parity(chat-history-pending-card): options fallback, malformed card, closed_cards, person answer, and pending card_posts preparation"},
+        {"file": "pion/station-host/host_sessions/src/chat_history_scope_share_parity_test.pion", "test": "parity(chat-history-pending-card): cardless page skips pending lookup, two-conn snapshot isolation, and unprepared legacy_edit_meta scanned==0"}
       ],
       "bugs_fixed": [],
-      "notes": "SQLite pending_card_number semantics (options, malformed, closed_cards, person answer, CARD_POSTS_PENDING + bring_on) verified.",
+      "notes": "Options fallback, malformed card, closed_cards, person answer, CARD_POSTS_PENDING + bring_on, cardless page skip, unprepared legacy_edit_meta.scanned==0 (zero merged queries), and two-connection WAL snapshot isolation verified.",
       "missing_assertions": [
-        "Concurrent second-connection snapshot isolation and Readers pool AbortController cancellation sharing after handover."
+        "station/test/chat-history-pending-card.test.ts:115-144: Node Readers pool + AbortController concurrent cancellation sharing for card_posts preparation after handover."
       ]
     },
     {
       "ts_file": "station/test/chat-history-reader.test.ts",
       "status": "partial",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion", "test": "parity(chat-history-reader): before boundary uses entries_ts index, preserves 64-bit n, ignores edit ts, returns null for unknown ts"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion", "test": "parity(chat-history-reader): before boundary uses entries_ts index, preserves 64-bit n, ignores edit ts, returns null for unknown ts"},
+        {"file": "pion/station-host/host_sessions/src/chat_history_scope_share_parity_test.pion", "test": "parity(chat-history-reader): before=unknown refusal and two-connection boundary-page snapshot isolation"}
       ],
       "bugs_fixed": [],
-      "notes": "entries_ts boundary plan, 64-bit n > MAX_SAFE_INTEGER, edit ts rejection, and unknown ts null return verified.",
+      "notes": "entries_ts boundary plan, 64-bit n > MAX_SAFE_INTEGER, edit ts rejection, unknown ts refusal, and two-connection boundary-page WAL snapshot isolation verified.",
       "missing_assertions": [
-        "Concurrent writer snapshot isolation between boundary lookup and page read, and Readers pool handover/cancel sharing."
+        "station/test/chat-history-reader.test.ts:78-116: Node Readers pool + AbortController concurrent cancellation sharing for old-letter preparation after handover."
       ]
     },
     {
@@ -500,27 +504,27 @@
     },
     {
       "ts_file": "station/test/chat-row-scope-read.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion", "test": "parity(chat-row-scope-read): scoped chatRows, chatMarks, and openJobs isolate to requested sessions/threads across 200 unrelated rows"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion", "test": "parity(chat-row-scope-read): scoped chatRows, chatMarks, and openJobs isolate to requested sessions/threads across 200 unrelated rows"},
+        {"file": "pion/station-host/host_sessions/src/chat_history_scope_share_parity_test.pion", "test": "parity(chat-row-scope-read): observer-bounded marks/shares/openers, openJobs 300-chat scope, archived zero-existence oracle, foreign/handed Slack origin, and 200-msg said_other_known=0"}
       ],
       "bugs_fixed": [],
-      "notes": "Scoped chatRows (opener + xshare), chatMarks (dismissed + kept), and openJobs (active job only) verified.",
-      "missing_assertions": [
-        "Instrumented SQLite row-visit counters proving dismissed/kept_chats/closed_cards/chat_shares/opened_chats touch only scoped rows."
-      ]
+      "notes": "All 3 tests of chat-row-scope-read.test.ts verified with Db::set_query_observer proving bounded row visits on dismissed/kept_chats/closed_cards/chat_shares/opened_chats/jobs across 300+ unrelated rows, archived scope toggle, cross-workspace zero-existence oracle, and 200-message said_other_known=0.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-share-index.test.ts",
       "status": "partial",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion", "test": "parity(chat-share-index): live/lapsed/expiry boundaries across XSHARE_IDLE_MS and multi-target partial lapse"},
-        {"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare: a chat shared with workspaces, used, lapsing after six hours unused, and the one chat its share gives"}
+        {"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare: a chat shared with workspaces, used, lapsing after six hours unused, and the one chat its share gives"},
+        {"file": "pion/station-host/host_sessions/src/chat_history_scope_share_parity_test.pion", "test": "parity(chat-share-index): recursive OFF/ON replacements, rowid replacement, >64 dirty fallback, 150-step fuzz, unusual values, and failed batch rollback"}
       ],
       "bugs_fixed": [],
-      "notes": "XSHARE_IDLE_MS boundary, partial multi-target lapse, one-time lapse notice, and xshare lifecycle verified.",
+      "notes": "XSHARE_IDLE_MS boundaries, partial multi-target lapse, recursive OFF/ON replacements, rowid replacement, >64 dirty fallback, failed batch cursor/targets rollback + retry, and unusual old share values verified.",
       "missing_assertions": [
-        "Share index batch rollback, single-snapshot decision check, old writes/replacements matrix, and Node worker handover/restart."
+        "station/test/chat-share-index.test.ts:136-185,203-243: Node ChatShareIndexBuilder worker handover/stopped-worker retry and mid-query single-snapshot proxy check."
       ]
     },
     {
@@ -536,31 +540,31 @@
       ],
       "notes": "Multi-member archive/unarchive, handed session, legacy NULL conv anchor, EXPLAIN QUERY PLAN, autoArchive all-members-idle gate + keyset pagination + atomic archive + home hide, Slack bringBack, and show_session verified.",
       "missing_assertions": [
-        "Background partial cold-restore failure settling (begin_restore/RESTORES via live World/Scope) and #setArchived notifications covering all sessionThreads and opened_chats leaders."
+        "station/test/conversation-archive.test.ts:37-57: Background partial cold-restore failure settling (begin_restore/RESTORES via live World/Scope) and #setArchived notifications covering all sessionThreads and opened_chats leaders."
       ]
     },
     {
       "ts_file": "station/test/conversation-chat.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-chat): active_conversation_members excludes left members, orders anchor first, falls back when all left"}
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-chat): active_conversation_members excludes left members, orders anchor first, falls back when all left"},
+        {"file": "pion/station-host/host_sessions/src/conversation_chat_review_extra_parity_test.pion", "test": "parity(conversation-chat): ensure_conversation_chat_in_db idempotent anchor creation, session_home_thread, left exclusion, and all-left fallback"}
       ],
       "bugs_fixed": [],
-      "notes": "active_conversation_members ordering, left-member exclusion, and all-left fallback verified.",
-      "missing_assertions": [
-        "Idempotent ensureConversationChat repeated calls via anchor/non-anchor members."
-      ]
+      "notes": "Full conversation-chat.test.ts verified against production ensure_conversation_chat_in_db, station_store::session_home_thread, and station_store::active_conversation_members.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/conversation-extra.test.ts",
       "status": "partial",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-extra): two-agent decider attribution (card assignee vs thread person) and cc thread deduplication"}
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-extra): two-agent decider attribution (card assignee vs thread person) and cc thread deduplication"},
+        {"file": "pion/station-host/host_sessions/src/conversation_chat_review_extra_parity_test.pion", "test": "parity(conversation-extra): relay_chat selects first joined member over anchor in two-agent conversation"}
       ],
       "bugs_fixed": [],
-      "notes": "Two-agent decider attribution (turnNotices card assignee vs thread person) and cc thread deduplication verified.",
+      "notes": "Two-agent decider attribution, cc thread deduplication, and relay_chat first-member selection verified.",
       "missing_assertions": [
-        "Step 6 live multi-agent Slack-born botName prompt formatting and Slack platform relay mock."
+        "station/test/conversation-extra.test.ts:28-83,157-166: Step 6 live multi-agent Slack-born botName prompt formatting and live Slack cc post mock."
       ]
     },
     {
@@ -592,12 +596,15 @@
       "status": "partial",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-review-fixes): dangling home fallback, stable agents order, archived pagination dedup, scoped chatMarks folding, and threads_at O(1) plan"},
-        {"file": "pion/station-host/host_sessions/src/conversation_parity_extended_test.pion", "test": "parity(conversation-review-fixes): Review #1 outer-tx join_thread hot path and Review #3 backfill convergence"}
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_extended_test.pion", "test": "parity(conversation-review-fixes): Review #1 outer-tx join_thread hot path and Review #3 backfill convergence"},
+        {"file": "pion/station-host/host_sessions/src/conversation_chat_review_extra_parity_test.pion", "test": "parity(conversation-review-fixes): Review #1 observer join_thread <=3/<=4 calls, Review #2 O(1) active_conversation_members (5 vs 200), and narrowed home-chat row id"}
       ],
-      "bugs_fixed": [],
-      "notes": "Reviews #1 (outer-tx Store::join_thread without nested BEGIN), #2, #3 (backfill_conversations_step app/lone/pair convergence), #4, #5, #6, #7 verified.",
+      "bugs_fixed": [
+        "station_store/src/store.pion: Store::join_thread API fast-path only (test harness; production join paths use inline SQL)"
+      ],
+      "notes": "Reviews #1 (Store::join_thread API observer <=2/<=3 calls inside outer tx), #2 (O(1) active_conversation_members 5 vs 200), #3 (in-process backfill_conversations_step), #4-#7, and all 3 narrowed home-chat row id cases verified; production join paths remain inline SQL.",
       "missing_assertions": [
-        "Instrumented Review #1 joinThread hot-path SQL call count <= 3/4 and end-to-end --builder session-backfill subprocess execution."
+        "station/test/conversation-review-fixes.test.ts:43-63: production join paths (relay.pion, connects_live.pion, comma_live.pion, group_live.pion, cmft_dispatch.pion, member_threads.pion, chats.pion) use inline SQL rather than Store::join_thread, so Review #1 0-write-tx assertion does not cover production join paths; and end-to-end --builder session-backfill subprocess execution."
       ]
     },
     {
@@ -610,7 +617,7 @@
       "bugs_fixed": [],
       "notes": "Grouping, colon connect, home chat merge, archive convergence, share boundary, delete reanchor, true file-DB reopen triggering Store::open startup repair_conversations, and builders_legacy::backfill_conversations_step + sessions_conv plan + sessions_conv_todo/sessions_conv_grouped counts verified.",
       "missing_assertions": [
-        "showChat activating coming: member."
+        "station/test/conversation-settle.test.ts:239-244: showChat activating coming: member (lives in host_upkeep/src/handover_in.pion, excluded from this PR)."
       ]
     }
   ]

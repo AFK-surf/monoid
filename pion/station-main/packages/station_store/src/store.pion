@@ -522,21 +522,36 @@ pub fn Store::join_thread(
   joined_at : Int64,
   born : Option[String] = None,
 ) -> Result[Unit, sql_db::SqlError] {
-  with_write_tx(self.db, "st_join_thread", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.run(
-      "INSERT INTO thread_sessions (thread, session, connect, joined_at)" +
-      " SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL)" +
-      " ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL WHERE thread_sessions.left_at IS NOT NULL",
-      [
-        sql_db::int64_to_json(thread_id),
-        base_codec::json_str(session_key),
-        base_codec::json_str(own_name(connect)),
-        sql_db::int64_to_json(joined_at),
-      ],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
+  let join_sql = "INSERT INTO thread_sessions (thread, session, connect, joined_at)" +
+  " SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL)" +
+  " ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL WHERE thread_sessions.left_at IS NOT NULL"
+  let join_args = [
+    sql_db::int64_to_json(thread_id),
+    base_codec::json_str(session_key),
+    base_codec::json_str(own_name(connect)),
+    sql_db::int64_to_json(joined_at),
+  ]
+  let is_thread_scope = match self.db.first("SELECT scope FROM sessions WHERE key = ?1", [base_codec::json_str(session_key)])? {
+    Some(r) => row_str(r, "scope", "") == "thread"
+    None => false
+  }
+  if !is_thread_scope {
+    let _ = self.db.run(join_sql, join_args)?
+    return Ok(())
+  }
+  let is_birth = match self.db.first("SELECT channel, thread_ts FROM threads WHERE id = ?1", [sql_db::int64_to_json(thread_id)])? {
+    Some(r) => {
+      let suffix = ":" + row_str(r, "channel", "") + ":" + row_str(r, "thread_ts", "")
+      session_key.ends_with(suffix)
     }
+    None => false
+  }
+  if !is_birth {
+    let _ = self.db.run(join_sql, join_args)?
+    return Ok(())
+  }
+  with_write_tx(self.db, "st_join_thread", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(join_sql, join_args)?
     match settle_conversation_in_tx(t, thread_id, joined_at, born=born) {
       Ok(_) => Ok(())
       Err(e) => Err(e)

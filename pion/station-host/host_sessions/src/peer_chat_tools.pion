@@ -148,7 +148,11 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
       fields.push(("lead",base_codec::json_obj([("mode",prop(args,"for")),("parent",base_codec::json_str(call.session)),("parentTitle",base_codec::json_str(title)),("parentAncestors",base_codec::json_arr(parents))])))
     }
   }
-  let answer = plane.ask(request_ws,station,base_codec::json_obj(fields),None)?
+  let answer = match plane.ask(request_ws,station,base_codec::json_obj(fields),None) {
+    Ok(a) => a
+    Err(e) if method == "session.archive" => return Err("archive request to station " + station + " failed: " + e + ". It may already be archived; call chat_archive again with the same chat")
+    Err(e) => return Err(e)
+  }
   if method=="session.configure" && field(args,"for")!="" {
     remember_peer_leader(call,station,field(args,"for"),answer.json())?
   }

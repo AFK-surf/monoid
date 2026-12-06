@@ -182,15 +182,19 @@ fn opener_ancestors(db : sql_db::Db, child : String, own : String) -> Result[Arr
 }
 
 fn remember_peer_leader(call : StationTool, station : String, mode : String, answer : base_codec::Json) -> Result[Unit,String] {
+  remember_peer_leader_in_dir(call.data,call.session,station,mode,answer)
+}
+
+fn remember_peer_leader_in_dir(data : String, session : String, station : String, mode : String, answer : base_codec::Json) -> Result[Unit,String] {
   let child = field(answer,"target")
-  if child=="" { return Err("the station did not return the configured session") }
-  let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+  if child=="" { return Err("that station is not updated yet: ownership cannot be changed there") }
+  let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
   let id = [base_codec::json_str(station),base_codec::json_str(child)]
   let result = if mode=="person" {
     db.run("UPDATE opened_chats SET led=0 WHERE child_station=?1 AND child=?2",id)
   } else {
     db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,'',?3,'adopt:'||?2,?4,?5,?6,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,title=COALESCE(excluded.title,title),link=COALESCE(excluded.link,link),led=1",[
-      id[0],id[1],base_codec::json_str(call.session),prop(answer,"title"),prop(answer,"link"),base_codec::json_int64(remote_now()),
+      id[0],id[1],base_codec::json_str(session),prop(answer,"title"),prop(answer,"link"),base_codec::json_int64(remote_now()),
     ])
   }
   db.close()
