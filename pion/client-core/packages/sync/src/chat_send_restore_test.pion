@@ -252,7 +252,13 @@ test "core-flows: an uncached first-send queue survives a failed atomic promotio
   db.fail_sql_contains = ""
   let after = ChStation::new()
   let restarted = ch_core(rt, after, backing=Some(db))
-  let _ = ch_ok(restarted, 4, "chat.retry", "{\"station\":\"" + addr + "\",\"session\":\"unlisted\",\"id\":\"" + first + "\"}")
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":9}"
+  let shown = present::cj_arr(ch_topic(restarted, 12, topic), "outbox")
+  ch_must(shown.length() == 2 && ch_s(shown[0], "id") == first && ch_s(shown[1], "id") == second &&
+    ch_s(shown[0], "state") == "failed" && ch_s(shown[1], "state") == "failed",
+    "the reopened thread shows both first messages as retryable failures")
+  let projected_id = ch_s(shown[0], "id")
+  let _ = ch_ok(restarted, 4, "chat.retry", "{\"station\":\"" + addr + "\",\"thread\":9,\"id\":\"" + projected_id + "\"}")
   let _ = rt.run_ready()
   ch_must(after.count("POST", "/threads") == 0 && after.count("POST", "/threads/9/messages") == 1, "the remembered thread takes a message without opening another")
   ch_must(after.body_of("POST", "/threads/9/messages").contains("\"text\":\"first\""),
@@ -261,4 +267,69 @@ test "core-flows: an uncached first-send queue survives a failed atomic promotio
   let _ = rt.run_ready()
   ch_must(after.count("POST", "/threads/9/messages") == 2, "the tail survives promotion")
   ch_must(after.body_of("POST", "/threads/9/messages").contains("\"text\":\"second\""), "the tail is sent second")
+}
+
+test "core-flows: a moved first-send queue retries at the destination after restart" {
+  let rt = effect::Runtime::new()
+  let source = ChStation::new()
+  let destination = ChStation::new()
+  let db = SimAccountDb::new(rt)
+  let from = ch_st("st1")
+  let there = ch_st("st2")
+  let core = ch_core(rt, source, backing=Some(db))
+  core.register_station_transport(there, destination.transport(), workspace=CH_WS)
+  let args = "{\"station\":\"" + from + "\",\"session\":\"unlisted\",\"text\":"
+  let first = ch_s(ch_ok(core, 21, "chat.send", args + "\"first\"}"), "id")
+  let second = ch_s(ch_ok(core, 22, "chat.send", args + "\"second\"}"), "id")
+  let _ = rt.run_ready()
+  source.answer("POST", "/threads", 409, "{\"error\":\"Chat moved\",\"moved\":{\"session\":\"unlisted\",\"station\":\"st2\",\"thread\":null,\"there\":9}}")
+  let _ = rt.run_ready()
+  ch_must(source.count("POST", "/threads") == 1 && destination.count("POST", "/threads") == 1,
+    "a real moved response takes the first request to the destination")
+  // A normal refusal on the destination leaves the queue there to be retried after reopening.
+  destination.answer("POST", "/threads", 409, "{\"message\":\"retry\",\"moved\":{\"session\":\"some-other-chat\",\"station\":\"st1\"}}")
+  let _ = rt.run_ready()
+  core.stop()
+  let old = ChStation::new()
+  let dest = ChStation::new()
+  let restarted = ch_core(rt, old, backing=Some(db))
+  restarted.register_station_transport(there, dest.transport(), workspace=CH_WS)
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + from + "\",\"session\":\"unlisted\"}"
+  let shown = present::cj_arr(ch_topic(restarted, 23, topic), "outbox")
+  ch_must(shown.length() == 2 && ch_s(shown[0], "id") == first && ch_s(shown[1], "id") == second,
+    "the moved chat shows the original first queue in order after reopening")
+  let _ = ch_ok(restarted, 24, "chat.retry", "{\"station\":\"" + from + "\",\"session\":\"unlisted\",\"id\":\"" + ch_s(shown[0], "id") + "\"}")
+  let _ = rt.run_ready()
+  ch_must(old.count("POST", "/threads") == 0 && dest.count("POST", "/threads") == 1,
+    "retry of the original chat uses the destination")
+  dest.answer("POST", "/threads", 200, "{\"id\":9,\"sessions\":[{\"session\":\"unlisted\"}]}")
+  let _ = rt.run_ready()
+  let first_post = dest.body_of("POST", "/threads/9/messages")
+  ch_must(first_post.contains("\"text\":\"first\"") && first_post.contains(first), "the head keeps its message key")
+  dest.answer("POST", "/threads/9/messages", 200, "{\"n\":1}")
+  let _ = rt.run_ready()
+  let second_post = dest.body_of("POST", "/threads/9/messages")
+  ch_must(second_post.contains("\"text\":\"second\"") && second_post.contains(second), "the tail keeps its message key")
+}
+
+test "core-flows: first retry writes the thread again if the binding transaction rolled back" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let db = SimAccountDb::new(rt)
+  let addr = ch_st("st1")
+  let core = ch_core(rt, station, backing=Some(db))
+  let queued = ch_ok(core, 31, "chat.send", "{\"station\":\"" + addr + "\",\"session\":\"unlisted\",\"text\":\"first\"}")
+  let _ = rt.run_ready()
+  db.fail_sql_contains = sql_thread_upsert()
+  let thread = "{\"id\":9,\"sessions\":[{\"session\":\"unlisted\"}]}"
+  station.answer("POST", "/threads", 200, thread)
+  let _ = rt.run_ready()
+  db.fail_sql_contains = ""
+  let _ = ch_ok(core, 32, "chat.retry", "{\"station\":\"" + addr + "\",\"session\":\"unlisted\",\"id\":\"" + ch_s(queued, "id") + "\"}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads") == 2 && station.count("POST", "/threads/9/messages") == 0,
+    "retry asks for the thread again after its binding failed")
+  station.answer("POST", "/threads", 200, thread)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/9/messages") == 1, "the committed binding releases its first message")
 }

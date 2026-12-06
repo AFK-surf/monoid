@@ -28,13 +28,14 @@ static const char *storage_dir;
 
 static int64_t device_read_ms;
 static int64_t virtual_ms;
+enum { MAX_DELAYED_READS = 32 };
 static struct {
     uint64_t id;
     int64_t due;
     const char *json;
     uint8_t *bytes;
     size_t len;
-} delayed_reads[2];
+} delayed_reads[MAX_DELAYED_READS];
 
 int64_t bsh_now(void) {
     return device_read_ms ? virtual_ms : budget_real_now();
@@ -47,12 +48,12 @@ void *bsh_wait(int64_t ms, int64_t *out_len) {
 
     int64_t until = ms < 0 ? INT64_MAX : virtual_ms + ms;
     int64_t next = until;
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < MAX_DELAYED_READS; ++i) {
         if (delayed_reads[i].id && delayed_reads[i].due < next) next = delayed_reads[i].due;
     }
     if (next == INT64_MAX) return budget_real_wait(ms, out_len);
     virtual_ms = next;
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < MAX_DELAYED_READS; ++i) {
         if (!delayed_reads[i].id || delayed_reads[i].due > virtual_ms) continue;
         const char *json = delayed_reads[i].json;
         uint8_t *bytes = delayed_reads[i].bytes;
@@ -118,11 +119,15 @@ void sf_shell_call(const void *s, uint64_t id, const char *op, const uint8_t *j,
         if (!payload || fread(payload, 1, length, file) != length) exit(4);
     } else if (!has || fwrite(bytes, 1, size, file) != size) exit(4);
     if (file && fclose(file)) exit(4);
-    if (get && device_read_ms) {
-        const char *keys[] = { "{\"key\":\"device/conn_seq_floor\"}", "{\"key\":\"device/auth\"}" };
-        for (size_t i = 0; i < 2; ++i) {
-            if (n != strlen(keys[i]) || memcmp(j, keys[i], n) != 0) continue;
-            if (delayed_reads[i].id) exit(5);
+    const char *device_prefix = "{\"key\":\"device/";
+    const char *personal_prefix = "{\"key\":\"personal-";
+    const char *notice_key = "{\"key\":\"notify\"}";
+    int slow_read = (n >= strlen(device_prefix) && memcmp(j, device_prefix, strlen(device_prefix)) == 0) ||
+        (n >= strlen(personal_prefix) && memcmp(j, personal_prefix, strlen(personal_prefix)) == 0) ||
+        (n == strlen(notice_key) && memcmp(j, notice_key, n) == 0);
+    if (get && device_read_ms && slow_read) {
+        for (size_t i = 0; i < MAX_DELAYED_READS; ++i) {
+            if (delayed_reads[i].id) continue;
             delayed_reads[i].id = id;
             delayed_reads[i].due = virtual_ms + device_read_ms;
             delayed_reads[i].json = reply;
@@ -130,6 +135,7 @@ void sf_shell_call(const void *s, uint64_t id, const char *op, const uint8_t *j,
             delayed_reads[i].len = length;
             return;
         }
+        exit(5);
     }
     complete(context, id, (const uint8_t *)reply, strlen(reply), NULL, 0, payload, length, payload != NULL);
     free(payload);

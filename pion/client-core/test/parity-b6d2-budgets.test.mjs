@@ -538,10 +538,10 @@ test("load.cold_start_multi_account opens only the active database and serves it
         lookupReads += count.statements;
       }
     }, dir, true);
-    assert.ok(run.startupMs >= 200 && run.startupMs <= 250, `Ready in ${run.startupMs}ms with two 200ms device reads`);
+    assert.ok(run.startupMs >= 200 && run.startupMs <= 250, `Ready in ${run.startupMs}ms with all device reads delayed by 200ms`);
     assert.ok(run.requestMs[0] <= 300, `First cached chat window arrives at ${run.requestMs[0]}ms`);
     const readsToReady = run.startupReads + lookupReads;
-    if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ coldStart: { opens: run.opens, startupMs: run.startupMs, readsToReady, startupReads: run.startupReads, lookupReads, wireReads: run.reads.length - run.startupReads, accountWrites: run.writes.filter(w => w.name.startsWith("account-")).length, writes: run.writes.length, page: run.frames.at(-1)?.id } }));
+    if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ coldStart: { opens: run.opens, startupMs: run.startupMs, firstWindowMs: run.requestMs[0], readsToReady, startupReads: run.startupReads, lookupReads, wireReads: run.reads.length - run.startupReads, accountWrites: run.writes.filter(w => w.name.startsWith("account-")).length, writes: run.writes.length, page: run.frames.at(-1)?.id } }));
     assert.deepEqual(run.opens.filter(n => n.startsWith("account-")), ["account-s2"]);
     assert.equal(accounts.filter(a => !run.opens.includes("account-" + a.sub)).length, 2);
     assert.deepEqual(run.writes.filter(w => w.name.startsWith("account-")), []);

@@ -139,8 +139,41 @@ test "core-flows: phone lending uses the station mesh offer and carries reverse 
   let answer = phone_shell_take(h, "istream.write", 7103)
   runtime_integration_must(phone_shell_bytes(answer) == "daemon-reply", "daemon bytes go back to that station")
   phone_shell_reply(h, answer, base_codec::json_obj([]))
+  // Keep the caller alive to check the transport's own fence independently of scope cancellation.
+  let may_send = [true]
+  let fenced = transport.transport(may=fn() -> Bool { may_send[0] })
+  let cancelled = [false]
+  let _ = h.rt.fork_quiet_named("test:late-request-fence", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (fenced.request_k)("GET", "/overview", [], Bytes::new(0), fn(ex : effect::Exit[sync::HttpReply]) -> Unit {
+      cancelled[0] = match ex { effect::Exit::Interrupted => true; _ => false }
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  let late_open = phone_shell_take(h, "conn.openBi", 7001)
+  may_send[0] = false
+  phone_shell_handle(h, late_open, 7108)
+  runtime_integration_must(cancelled[0], "the transport fence cancels an opened stream before its first write")
+  let _ = phone_shell_take(h, "istream.reset", 7108)
+
+  send(h, sess, #|{"id":406,"call":"adb.grant","params":{}}
+  )
+  let grant_open = phone_shell_take(h, "conn.openBi", 7001)
   send(h, sess, #|{"id":404,"call":"adb.stop","params":{}}
   )
   let _ = phone_shell_take(h, "tcp.close", 7201)
   let _ = phone_shell_take(h, "istream.reset", 7103)
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("\"id\":406,\"error\":{") == 1, "the stopped grant settles while the open is still pending")
+  phone_shell_handle(h, grant_open, 7109)
+  let _ = drain_and_emit(sess)
+  let mut sent_bytes = 0
+  for call in h.held {
+    if call.op == "istream.write" && base_codec::json_stringify(call.args).contains("\"id\":7109") {
+      sent_bytes += phone_shell_bytes(call).length()
+    }
+  }
+  runtime_integration_must(sent_bytes == 0, "stopping an offer during stream open sends zero grant bytes")
+  let _ = phone_shell_take(h, "istream.reset", 7109)
+  runtime_integration_must(emitted("\"id\":406,\"error\":{") == 1, "the stopped grant call settles once")
 }

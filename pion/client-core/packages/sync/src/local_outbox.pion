@@ -105,6 +105,7 @@ pub struct LocalOutbox {
   queued_pending : Array[PendingChatOp]
   first_sends : Map[String, FirstChatSends]
   first_stations_read : Map[String, Bool]
+  mut may_dispatch_first : (String) -> Bool
   queued_overlays : Array[ChangingOverlay]
   in_flight_threads : Map[String, String]
   delivering_threads : Map[String, String]
@@ -191,6 +192,7 @@ pub fn LocalOutbox::new(
     queued_pending: [],
     first_sends: Map::new(),
     first_stations_read: Map::new(),
+    may_dispatch_first: fn(_station : String) -> Bool { true },
     queued_overlays: [],
     in_flight_threads: Map::new(),
     delivering_threads: Map::new(),

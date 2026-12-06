@@ -343,22 +343,19 @@ fn ClientCore::answer_chat_view(
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
-      let first = match (eff_th, final_sess) {
-        (None, Some(sk)) => {
-          let _ = self.local_outbox.load_first_send(final_st, sk)
-          self.local_outbox.first_sends.get(first_sends_key(final_st, sk))
-        }
-        _ => None
+      let first_items : Array[base_codec::Json] = []
+      for f in self.first_sends_for_chat(final_st, eff_th, final_sess) {
+        for m in f.queue { first_items.push(m) }
       }
-      let with_first = match first {
-        Some(f) => {
-          let items : Array[base_codec::Json] = []
-          for m in f.queue {
-            items.push(views::outgoing_shown(m, j_str(m, "clientKey", fallback=j_str(m, "id")), host.now_ms, host.utc_offset_min, host.lang))
-          }
-          present::cj_with(j0, "outbox", base_codec::json_arr(items))
+      let with_first = if first_items.length() == 0 { j0 } else {
+        let items = match base_codec::json_get(j0, "outbox") {
+          Some(base_codec::Json::Arr(existing)) => existing.copy()
+          _ => []
         }
-        None => j0
+        for m in first_items {
+          items.push(views::outgoing_shown(m, j_str(m, "clientKey", fallback=j_str(m, "id")), host.now_ms, host.utc_offset_min, host.lang))
+        }
+        present::cj_with(j0, "outbox", base_codec::json_arr(items))
       }
       let j = present::chat_drawn(self.draw_files_and_links(with_first, final_st, page.draw, host.lang))
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`)
@@ -377,7 +374,14 @@ fn ClientCore::answer_chat_view(
           None => sess_opt
         }
       }
-      let kept = match first { Some(f) => outbox_kept_of(f.queue); None => self.chat_outbox_kept(final_st, eff_th) }
+      let thread_kept = self.chat_outbox_kept(final_st, eff_th)
+      let first_kept = outbox_kept_of(first_items)
+      let kept = views::OutboxKept::{ raw_of: fn(key : String) -> Option[base_codec::Json] {
+        match (first_kept.raw_of)(key) {
+          Some(m) => Some(m)
+          None => (thread_kept.raw_of)(key)
+        }
+      } }
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
       let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
       let final_view = match eff_th {

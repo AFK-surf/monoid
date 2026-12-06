@@ -713,6 +713,7 @@ pub fn ClientCore::new(
   ) -> Unit {
     core.composer_uploaded_k(st, files, true, k)
   }
+  core.local_outbox.may_dispatch_first = fn(st : String) -> Bool { core.write_refused(st).is_none() }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
   core.arm_pending_made_hook()

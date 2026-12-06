@@ -243,17 +243,24 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
   true
 }
 
+fn moved_reply_of(station : String, reply : HttpReply) -> Option[(String, store::MovedTo)] {
+  if reply.status != 409 { return None }
+  match base_codec::json_parse(bytes_to_str(reply.body)) {
+    base_codec::JsonParseResult::Ok(body) => match base_codec::json_get(body, "moved") {
+      Some(moved) => match chat_move_of(station, moved) {
+        Some((session, Some(dest))) => Some((session, dest))
+        _ => None
+      }
+      None => None
+    }
+    _ => None
+  }
+}
+
 fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, station : String, reply : HttpReply, thread : Option[Int] = None, overlay : Option[ChangingOverlay] = None, send : Option[Int] = None) -> Bool {
-  if reply.status != 409 {
-    return false
-  }
-  let moved = match base_codec::json_parse(bytes_to_str(reply.body)) {
-    base_codec::JsonParseResult::Ok(body) => base_codec::json_get(body, "moved").unwrap_or(base_codec::Json::Null)
-    _ => return false
-  }
-  let (session, dest) = match chat_move_of(station, moved) {
-    Some((session, Some(dest))) => (session, dest)
-    _ => return false
+  let (session, dest) = match moved_reply_of(station, reply) {
+    Some(route) => route
+    None => return false
   }
   if thread.is_some() && (dest.thread != thread || dest.there.is_none()) {
     return false

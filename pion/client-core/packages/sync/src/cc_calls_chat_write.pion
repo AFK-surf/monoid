@@ -268,7 +268,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
       match self.lookup_thread_for_session(station, session) {
         Some(th) if self.local_outbox.first_sends.get(first_sends_key(station, session)).is_none() => th
         _ => {
-          match self.local_outbox.queue_first_send(self.rt, station, session, idem, queued()) {
+          match self.local_outbox.queue_first_send(self.rt, station, session, idem, queued(), fn() -> Unit { self.start_send_trace(station, idem, None, Some(session)) }) {
             sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(idem))]), None))
             sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
           }
@@ -332,13 +332,20 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "id")))
   }
-  let station = match self.canonical_write_station(raw_station) {
+  let source = match self.canonical_write_station(raw_station) {
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  match self.write_refused(station) {
+  match self.write_refused(source) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
+  }
+  let (station, resolved_thread, _) = self.resolve_moved_chat_target(source, proto_int(params, "thread"), proto_str(params, "session"))
+  if station != source {
+    match self.write_refused(station) {
+      Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+      None => ()
+    }
   }
   let retry = call_name == "chat.retry"
   let by_session = base_codec::json_get(params, "session").is_some() && base_codec::json_get(params, "thread").is_none()
@@ -392,9 +399,18 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
       }
     }
   } else {
-    match proto_int(params, "thread") {
+    match resolved_thread {
       Some(th) => th
       None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))
+    }
+  }
+  for first in self.first_sends_for_chat(station, Some(thread), None) {
+    for message in first.queue {
+      if proto_str(message, "id") != Some(entry) { continue }
+      return match self.local_outbox.edit_first_send(self.rt, station, first.session, entry, retry) {
+        sql::SqlResult::Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
     }
   }
   let res = if retry {

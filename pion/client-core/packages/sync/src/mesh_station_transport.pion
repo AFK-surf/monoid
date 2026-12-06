@@ -1249,7 +1249,7 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport, may : () -> 
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
           effect::Exit::Succeeded(link) => {
             if !may() { k(effect::Exit::Interrupted); return }
-            let tr = StationTransport::from_link(link, trace=trace)
+            let tr = StationTransport::from_link(link, trace=trace, may=may)
             let payload = if path == "/adb" && method_name == "POST" {
               match (base_codec::json_parse(bytes_to_str(body)), self.device_id()) {
                 (base_codec::JsonParseResult::Ok(j), Some(phone)) => match base_codec::json_get(j, "adb") {

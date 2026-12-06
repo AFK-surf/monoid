@@ -136,7 +136,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   }
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
   core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
-  wire_core_storage(core, sh, prefs_map, tables)
+  wire_core_storage(core, sh, prefs_map, tables, boot_reads)
   wire_drive_kept(core, sh)
   core.set_browse_collation(host_collate_names)
   wire_adb_kept(core, sh)
@@ -148,7 +148,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   if is_unauth {
     core.membership.set_unauthenticated(true)
   } else {
-    mount_startup_account(core, sh, db, prefs_map, accounts, boot_reads.personal)
+    mount_startup_account(core, db, prefs_map, accounts, boot_reads)
     // (what the account asked and had not saved when the core last stopped goes on)
     core.start_md_upgrade()
     core.downloads_resume()
@@ -270,8 +270,8 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) 
       _ => 0L
     }
   }
-  let floor_read = boot_conn_doc(reads, "device/conn_seq_floor")
-  let auth_read = boot_conn_doc(reads, "device/auth")
+  let floor_read = boot_device_doc(reads, "device/conn_seq_floor")
+  let auth_read = boot_device_doc(reads, "device/auth")
 
   let floor_conn : Int64 = match floor_read {
     sync::HostStorageRead::Absent => 0L
@@ -294,8 +294,8 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) 
   }
 
   let auth_conn = parse_conn_read(auth_read)
-  let file_conn = parse_conn_read(boot_conn_doc(reads, "conn_seq"))
-  let legacy_conn = parse_conn_read(boot_conn_doc(reads, "device/conn_seq"))
+  let file_conn = parse_conn_read(boot_device_doc(reads, "conn_seq"))
+  let legacy_conn = parse_conn_read(boot_device_doc(reads, "device/conn_seq"))
   let mut storage_device_conn = if auth_conn >= floor_conn { auth_conn } else { floor_conn }
   if file_conn > storage_device_conn {
     storage_device_conn = file_conn
@@ -428,17 +428,17 @@ fn wire_device_choice(core : sync::ClientCore, read : StorageRead, save : (base_
 }
 
 /// Keep device prefs and the host purge mirror in host storage.
-fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json], tables : DeviceWrites) -> Unit {
+fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json], tables : DeviceWrites, reads : BootReads) -> Unit {
   // The device's `choice` record (`device/choice`, whole, as the TypeScript core keeps it): read once, written as a
   // model's choice changes it.
-  wire_device_choice(core, read_storage_json_state(sh, "device/choice"), fn(doc : base_codec::Json) -> Result[Unit, String] {
+  wire_device_choice(core, boot_storage_doc(reads, "device/choice"), fn(doc : base_codec::Json) -> Result[Unit, String] {
     if tables.closed { return Err("device storage closed") }
     tables.queue(sh,"device/choice",doc)
     let done = shell_native::drain_until(sh,fn() -> Bool { !tables.writing.contains("device/choice") },timeout_ms=2000L)
     if !done { return Err("device/choice write timed out") }
     match tables.failed.get("device/choice") { Some(e) => Err(e); None => Ok(()) }
   })
-  wire_places_and_prefs(core, sh, prefs_map, tables, read_storage_json_state(sh, "device/drive_place"))
+  wire_places_and_prefs(core, sh, prefs_map, tables, boot_storage_doc(reads, "device/drive_place"))
   // Non-blocking single-in-flight async host purge mirror (Invariant 2: ZERO sync host reader or `drain_until` in commits!).
   core.membership.set_host_pending_purges_async_writer(fn(
     key : String,
@@ -480,28 +480,27 @@ fn wire_places_and_prefs(core : sync::ClientCore, sh : shell::Shell, prefs_map :
 /// Mount the persisted active account (`accounts[0]`) on the account DB opened at startup.
 fn mount_startup_account(
   core : sync::ClientCore,
-  sh : shell::Shell,
   db : sql::Sql,
   prefs_map : Map[String, base_codec::Json],
   accounts : Array[AccountInfo],
-  personal : Option[base_codec::Json],
+  reads : BootReads,
 ) -> Unit {
   let a0 = accounts[0]
   let sub_host_key = sync::host_pending_purges_key_for_sub(a0.sub)
-  let (host_purges_read, host_purges_shared) : (sync::HostStorageRead, Bool) = match read_storage_json_state(sh, sub_host_key) {
-    StorageRead::Found(j) => (sync::HostStorageRead::Found(j), false)
-    StorageRead::Absent => match read_storage_json_state(sh, sync::HOST_PENDING_PURGES_KEY) {
-      StorageRead::Found(sj) => (sync::HostStorageRead::Found(sj), true)
-      StorageRead::Absent => (sync::HostStorageRead::Absent, false)
-      StorageRead::ReadError(reason) => {
+  let (host_purges_read, host_purges_shared) = match boot_device_doc(reads, sub_host_key) {
+    sync::HostStorageRead::Absent => match boot_device_doc(reads, sync::HOST_PENDING_PURGES_KEY) {
+      sync::HostStorageRead::Absent => (sync::HostStorageRead::Absent, false)
+      sync::HostStorageRead::ReadError(reason) => {
         log_runtime_warn("shared pending purges unreadable (" + reason + "); falling back to SQLite meta")
         (sync::HostStorageRead::ReadError(reason), true)
       }
+      found => (found, true)
     }
-    StorageRead::ReadError(reason) => {
+    sync::HostStorageRead::ReadError(reason) => {
       log_runtime_warn("per-account pending purges unreadable (" + reason + "); falling back to SQLite meta")
       (sync::HostStorageRead::ReadError(reason), false)
     }
+    found => (found, false)
   }
   let _ = core.set_db_account_sub(
     a0.sub,
@@ -518,7 +517,7 @@ fn mount_startup_account(
   }
   let verified_role = verified_viewer_role(core)
   core.set_viewer(a0.email, sub=a0.sub, role=verified_role)
-  mount_boot_personal(core, a0.sub, personal)
+  mount_boot_personal(core, a0.sub, reads.personal)
   for i in 0..<accounts.length() {
     let ai = accounts[i]
     if ai.session.length() > 0 {

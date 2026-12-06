@@ -230,7 +230,7 @@ fn ClientCore::adb_grant_lent_k(self : ClientCore, station : String, k : (Result
       let transport = match self.adb.lend_host { Some(host) => (host.transport)(o.station, may); None => None }
       self.adb_ask_k(o.station, [("op", base_codec::json_str("grant"))], Some(o.cap), fn(r : Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit {
         match r { Ok(j) => k(Ok(j)); Err((e, _)) => k(Err(e)) }
-      }, may=may, transport=transport)
+      }, may=may, transport=transport, lifetime=Some(o.lifetime))
     }
     _ => k(Err(invalid_params(i18n::tr(self.lang, "core-misc.adb.not_sharing"))))
   }
@@ -287,8 +287,8 @@ fn adb_offer_fields(offer : AdbOffer) -> Array[(String, base_codec::Json)] {
 fn ClientCore::adb_card_value(self : ClientCore, station : String) -> base_codec::Json {
   if !self.adb_lends() { return adb_card_unlendable(self.lang) }
   let offer = match self.adb.grant_offers.get(station) {
-    Some(o) => Some(o)
-    None => self.adb.manual_offer
+    Some(o) if self.adb_offer_valid(o) => Some(o)
+    _ => match self.adb.manual_offer { Some(o) if self.adb_offer_valid(o) => Some(o); _ => None }
   }
   let shares = match offer { Some(o) => o.station == station; None => false }
   let line = match offer {
@@ -296,7 +296,11 @@ fn ClientCore::adb_card_value(self : ClientCore, station : String) -> base_codec
     Some(o) if !shares => i18n::tr(self.lang, "core-views.adb.card.elsewhere")
     Some(o) if !j_bool(o.state, "offered") => i18n::tr(self.lang, "core-views.adb.card.connecting")
     Some(o) => match adb_str(o.state, "adb") {
-      Some("connected") if o.manual => i18n::tr(self.lang, "core-views.adb.card.connected", [("n", ((o.until - self.rt.now()) / 60000L).to_string())])
+      Some("connected") if o.manual => {
+        let remaining = o.until - self.rt.now()
+        let minutes = if remaining > 0L { remaining / 60000L } else { 0L }
+        i18n::tr(self.lang, "core-views.adb.card.connected", [("n", minutes.to_string())])
+      }
       Some("connected") => i18n::tr(self.lang, "core-views.adb.card.shared")
       Some("unpaired") => i18n::tr(self.lang, "core-views.adb.card.unpaired")
       Some("off") => i18n::tr(self.lang, "core-views.adb.card.wireless_off")
