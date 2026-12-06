@@ -1,7 +1,8 @@
 // Black-box HTTP member-door parity tests (Batch 8C): /xshare routes
 // (PUT /xshare/hosts & PUT /sessions/:key/xshare: viewer 403 RBAC, non-starter member 403 vs
 // owner/starter 200, invalid host/workspace/self-workspace 400 validation, unknown session 404,
-// share -> add workspace -> revoke (`to: []`) lifecycle, and restart persistence of xshare/state.json)
+// share -> add workspace -> revoke (`to: []`) lifecycle, and restart persistence readback via
+// `GET /threads/:id` (`chat_shares`) + `xshare/state.json` revocation cleanup)
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -158,7 +159,8 @@ test("blackbox HTTP: PUT /xshare/hosts & PUT /sessions/:key/xshare enforce RBAC,
     assert.equal(threadAfterRevoke.status, 200, threadAfterRevoke.text);
     assert.equal(threadAfterRevoke.json?.xshare, null, threadAfterRevoke.text);
     const stateAfterRevoke = readJson(join(a.data, "xshare", "state.json"));
-    assert.equal(stateAfterRevoke?.hosted?.[key]?.guests, undefined, "revoked xshare must clear guests from xshare/state.json");
+    assert.ok(stateAfterRevoke?.hosted?.[key], "xshare/state.json must keep revocation tombstone entry for key");
+    assert.equal(stateAfterRevoke.hosted[key].guests, undefined, "revoked xshare must clear guests from xshare/state.json");
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

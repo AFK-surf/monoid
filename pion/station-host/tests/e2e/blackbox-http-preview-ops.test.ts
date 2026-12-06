@@ -361,8 +361,12 @@ test("blackbox HTTP: disabled-runtimes (canonical overview order, localized en/z
 });
 
 test("blackbox HTTP: network-settings cloud-origin switch (RBAC, validation, 409 guards, idempotent switch)", { skip, timeout: 60000 }, async () => {
+  // Keep presence offline without dialing public cloud endpoints: a malformed cloudEntry in
+  // config.json makes `presence.pion` fail closed before `prepare_connect()` (0 outbound dials).
+  const blockPublicCloud = { cloudEntry: { origin: "https://app.still.fail", host: "", port: 1 } };
+
   // 1. Legacy origin switches cleanly, persists, and is idempotent.
-  const s = await bootStation({ cloudExtra: { origin: "https://app.still.fail" } });
+  const s = await bootStation({ cloudExtra: { origin: "https://app.still.fail" }, extraConfig: blockPublicCloud });
   try {
     assert.equal((await s.ask(s.member, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
     assert.equal((await s.ask(s.joined!, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
@@ -382,7 +386,7 @@ test("blackbox HTTP: network-settings cloud-origin switch (RBAC, validation, 409
   }
 
   // 2. Custom origin refused with 409.
-  const sCustom = await bootStation({ cloudExtra: { origin: "https://custom.example.com" } });
+  const sCustom = await bootStation({ cloudExtra: { origin: "https://custom.example.com" }, extraConfig: blockPublicCloud });
   try {
     assert.equal((await sCustom.ask(sCustom.owner, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 409);
   } finally {
