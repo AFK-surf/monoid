@@ -92,7 +92,12 @@ type Line = { told: boolean; size: number; room: boolean; slots: Slot[]; waiting
 /// How many sessions' readers are remembered (the most recently read).
 const HOMES = 4096;
 /// How long after the store changes its log is written into the database (`checkpointSoon`): at most this often.
-const CHECKPOINT_MS = 2_000;
+/// Kept at 30 s rather than a few seconds: once a passive checkpoint backfills all frames (`nBackfill == mxFrame`),
+/// SQLite's next writer restarts the WAL (`iFrame == 0`) and calls `fsync(stillfail.db-wal)` on the main thread
+/// even under `PRAGMA synchronous = NORMAL`. On Linux Btrfs under concurrent disk writes, frequent resets turn
+/// ordinary main-thread commits into multi-second stalls while 30 s of WAL growth stays far below `WAL_PAGES`
+/// (`store.ts`, 10,000 pages).
+const CHECKPOINT_MS = 30_000;
 /// Writing the store's log into the database (stillfail-pion `checkpoint`) is no read and waits for no one: it has a reader
 /// of its own (`log`). In line behind reads, a checkpoint may wait as the log grows until the main connection writes it
 /// at its next commit (store.ts WAL_PAGES); on a device reader it can hold up interactive reads while reaching disk.
