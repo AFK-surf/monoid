@@ -235,13 +235,25 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_w3_chat_export_test.pion",
         "test": "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and oversized head.name + U+2028/U+2029"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/builders_replica_deep_parity_test.pion",
+        "test": "builders-replica deep: carry_gather and carry_place end-to-end file migration"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/builders_replica_deep_parity_test.pion",
+        "test": "builders-replica deep: all 7 head.json fault modes preserve batches and recover cleanly"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/builders_replica_deep_parity_test.pion",
+        "test": "builders-replica deep: compact_heads, manifest verification, hot head_cache tamper, legacy upgrade, and dual-exporter handover"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "cross-process stillfail-pion --builder replica-carry (builders-replica.test.ts:702-755), corrupt head.json preservation (builders-replica.test.ts:756-978), legacy upgrade without head_state, --compact-heads, hot head_cache tampering, and dual-exporter handover (builders-replica.test.ts:979-2332)"
+      "empty-fold / whole-fold-to-empty legacy upgrade edge cases (builders-replica.test.ts:1064-1423), manifest restore corrupt root / missing leaf target-DB-untouched refusal (builders-replica.test.ts:1482-1571), preserved-mtime equal-size in-place head.json tampering (builders-replica.test.ts:1646-1692), cross-gen/same-gen/multi-workspace paginated sweep handovers (builders-replica.test.ts:1832-2150), and chunk GC permission/grace sweeps (builders-replica.test.ts:2151-2332)"
     ],
-    "notes": "Pure replica helpers, path/symlink guards, chunk_fate, UTF-16 sorting, and real-SQLite/shell replica-export/restore/take_back (head failure rollback, FilesPending resume, non-empty refusal) & replica-chat bounds are covered; cross-process carry/corrupt-head legacy upgrade CLI suites remain partial."
+    "notes": "Replica export/restore/take_back, carry_preview/sizes/gather/place, all 7 head.json fault modes with batch preservation & recovery, compact_heads IPC/disk split + manifest root/leaf verification, hot head_cache equal-size tampering detection, healthy legacy upgrade without head_state, dual-exporter A->B->A compact_heads handover, and CLI numeric flag lexical edge cases are verified on real SQLite + disk."
   },
   {
     "ts_file": "station/test/builders-requested.test.ts",
@@ -270,13 +282,17 @@
       {
         "file": "pion/station-host/host_sessions/src/builders_w6_batch1_parity_test.pion",
         "test": "w6 builders-requested: cross-token delete safety, cc-index latest/name/cancel/errors, and usage-check startup/chats/home"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/reader_data_builders_deep_parity_test.pion",
+        "test": "builders-requested & reader-serve deep: multi-batch cc/names independence, usage-check id repr, and serve routes/SSE"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live subprocess turn-counts/said/cc-index/usage-check twin-run 0-diff parity including independent multi-batch cc/names scan state and startup failure exit code (builders-requested.test.ts:707-1120), and static SQLite transaction guard mutation test (builders-requested.test.ts:1122-1250)"
+      "independent multi-batch cc/names cancel cursor & pending-row assertions (builders-requested.test.ts:753-848), live subprocess twin-run 0-diff parity and startup failure exit code (builders-requested.test.ts:849-1208), and static SQLite transaction guard mutation test (builders-requested.test.ts:1209-1250)"
     ],
-    "notes": "turn_counts_step two-wing writes + EXCEPT == 0, production turn_counts_cancel_guard & said_cancel_guard cross-token safety, said_step convergence, cc-index latest priority/cancel isolation/invalid ask error, and usage-check complete()/chats/home/INT64_MAX repr are covered; live subprocess twin-run parity, independent multi-batch cc/names state, and static tx guard remain partial."
+    "notes": "turn_counts_step two-wing writes + EXCEPT == 0, production turn_counts_cancel_guard & said_cancel_guard cross-token safety, said_step convergence, independent cc/names scan state + latest priority/cancel immunity + invalid JSON error, and usage-check complete/chats/home/INT64_MAX/null/unavailable responses are verified; live subprocess twin-run and static tx guard remain partial."
   },
   {
     "ts_file": "station/test/builders-search.test.ts",
@@ -351,13 +367,17 @@
       {
         "file": "pion/station-host/host_sessions/src/builders_w6_usage_reader_parity_test.pion",
         "test": "w6 builders-usage: partial commit WRITE_BATCH=64 recovery, file replacement, state handover, and wire edge cases"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/reader_data_builders_deep_parity_test.pion",
+        "test": "builders-usage deep: segmented .jsonl.zst resume, >1 MiB cross-chunk UTF-8 split, and wire id variants"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live stillfail-pion --builder usage-counter subprocess segmented .zst resume, >1 MiB cross-chunk UTF-8 split, and Node UsageCounter wrapper spawn checks (builders-usage.test.ts:221-240, 304-531, 631-905)"
+      "live stillfail-pion --builder usage-counter subprocess twin-run parity (builders-usage.test.ts:177-220,533-630) and Node UsageCounter wrapper spawn checks (builders-usage.test.ts:704-905)"
     ],
-    "notes": "builders_usage::Lines UTF-8 chunk splitting and real-SQLite/FS Counter::read partial commit (WRITE_BATCH=64) recovery, file replacement anchor re-read, incomplete trailing line buffering, handover to fresh Counter, and format_wire_answer wire edge cases are covered; live subprocess segmented .zst resume, >1 MiB chunk split, and Node UsageCounter wrapper remain partial."
+    "notes": "builders_usage::Lines >1 MiB cross-chunk UTF-8 split, real-SQLite/FS Counter::read partial commit (WRITE_BATCH=64) recovery, file replacement anchor re-read, seekable segmented .jsonl.zst initial ingest + append-repack resume, handover to fresh Counter, and format_wire_answer wire id edge cases are verified; live subprocess twin-run and Node UsageCounter wrapper remain partial."
   },
   {
     "ts_file": "station/test/builders-vault.test.ts",
@@ -370,13 +390,21 @@
       {
         "file": "pion/station-host/host_vault/src/builders_vault_w6_parity_test.pion",
         "test": "w6 builders-vault: operate/format_vault_response full wire parity, UTF-16LE surrogates/NUL, SQLITE_BUSY recovery, SQL error, and reopen"
+      },
+      {
+        "file": "pion/station-host/host_vault/src/builders_vault_deep_parity_test.pion",
+        "test": "builders-vault deep: multi-batch prepare/uses/rebox table invariants, 13 edge reads, and raw 0xff 0xfe vault name"
+      },
+      {
+        "file": "pion/station-host/host_vault/src/builders_vault_deep_parity_test.pion",
+        "test": "builders-vault deep: SQLITE_BUSY across prepare/rebox/uses and trigger repair failure rollback + recovery"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "step-by-step prepare/uses/rebox response & table snapshots (builders-vault.test.ts:498-500,542-544) and raw-byte 0xff 0xfe vault name request parity (builders-vault.test.ts:571-577)"
+      "Node UseIndex idle release #known wrapper (builders-vault.test.ts:364-457), step-by-step prepare/uses/rebox exact table snapshots vs Node reference (builders-vault.test.ts:498-501,542-545), and static SQLite transaction guard mutation test (builders-vault.test.ts:884-929)"
     ],
-    "notes": "builders_vault::operate & format_vault_response wire parity (unready->prepare->ready, arbitrary string kind pending, uses, rebox, UTF-16LE lone surrogates/U+FFFD/embedded NUL/empty keys/±(2^53+1), byte-for-byte UTF-16 offset 11/14 errors, real-file SQLITE_BUSY {busy:true} recovery, SQL error, and reopen persistence) is verified; step-by-step prepare/uses/rebox table snapshots and raw-byte 0xff 0xfe vault name request parity remain partial."
+    "notes": "builders_vault runtime wire & SQLite parity (multi-batch prepare/uses/rebox table invariants, 13 UTF-16LE surrogate/NUL/empty/±(2^53+1) edge reads with exact descending order, raw 0xFF 0xFE vault name via RawLines, SQLITE_BUSY across prepare/rebox/uses, trigger repair failure rollback+recovery, and reopen persistence) is verified; Node UseIndex wrapper (364-457), step-by-step exact table snapshots vs Node reference (498-501,542-545), and static SQLite tx guard (884-929) remain partial."
   },
   {
     "ts_file": "station/test/reader-cancel.test.ts",
@@ -486,13 +514,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/builders_w6_batch2_parity_test.pion",
         "test": "w6 reader-contract-memory: memory::answer text hex ops, decide, scan/hash/have/asides, skillWrite/skillRead + traversal refusal, errors"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/packed_memory_deep_parity_test.pion",
+        "test": "reader-contract-memory deep: pipelined mid-UTF-8 framing, 3-way merge/conflict, and scan/hash/have/asides"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live subprocess --builder memory pipelined stdin framing, mid-UTF-8 chunk split, empty stdin exit 0, and Node share/memory.ts wrapper integration (reader-contract-memory.test.ts:240-350, 381-428, 750-878)"
+      "live stillfail-pion --builder memory subprocess empty-stdin exit 0 (reader-contract-memory.test.ts:876-878) and Node share/memory.ts wrapper integration (reader-contract-memory.test.ts:240-317)"
     ],
-    "notes": "memory::answer across hex text ops (isText UTF-8 & binary, merge3, union, alike), decide, real-FS scan/hash/have, skillWrite/skillRead base64 roundtrip + ../escape traversal refusal, unknown op/missing field errors, and RawLines/lone-surrogate checks are covered; live subprocess pipelined stdin framing and Node wrapper remain partial."
+    "notes": "memory::answer across hex text ops, pipelined mid-UTF-8 framing, 3-way merge/decide, real-FS scan/hash/have/asides, skillWrite/skillRead base64 roundtrip + traversal refusal, unknown op/missing field errors, and RawLines/lone-surrogate checks are verified; live subprocess empty-stdin exit 0 and Node share/memory.ts wrapper remain partial."
   },
   {
     "ts_file": "station/test/reader-contract-packed.test.ts",
@@ -513,13 +545,21 @@
       {
         "file": "pion/station-host/host_upkeep/src/mb_wave4_search_skills_parity_test.pion",
         "test": "w4-packed: real-disk zstd.segments, zstd.check corrupt-byte refusal, and tar.pack/tar.unpack/tar.file roundtrip"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/packed_memory_deep_parity_test.pion",
+        "test": "reader-contract-packed deep: crafted USTAR traversal refusal and truncated/trailing/non-zstd archive rejection"
+      },
+      {
+        "file": "pion/station/packages/packed/src/packed_protocol_parity_test.pion",
+        "test": "packed protocol parity: LoopState pipelining, mid-UTF-8 CRLF, lossy UTF-8, and error/ok wire responses"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live subprocess --builder packed stdio pipelining, crafted GNU tar traversal fixtures, and >16 MiB/CRLF/lone-surrogate protocol edge parity (reader-contract-packed.test.ts:384-685,686-827,828-899)"
+      "live stillfail-pion --builder packed subprocess stdio pipelining, empty-stdin exit 0, and >16 MiB valid request framing (reader-contract-packed.test.ts:340-436,824-827,893-897)"
     ],
-    "notes": "Seek-table codec, frame validation, and workspace_call validation are unit-tested in packed_test.pion; live subprocess tests run stillfail-pion in reader-contract-packed.test.ts."
+    "notes": "Seek-table codec, frame validation, workspace_call validation, real-disk zstd.segments/zstd.check/tar.pack/tar.unpack/tar.file roundtrip, crafted USTAR tar traversal refusal (../, nested ../, absolute, symlink), truncated/trailing/non-zstd rejection, and LoopState/RawLines mid-UTF-8 CRLF/lossy UTF-8/U+2028/Int64 protocol edges are verified; live subprocess stdio pipelining & empty-stdin exit 0 remain partial."
   },
   {
     "ts_file": "station/test/reader-contract-stdio.test.ts",
@@ -575,13 +615,17 @@
       {
         "file": "pion/station-host/host_sessions/src/builders_w6_usage_reader_parity_test.pion",
         "test": "w6 reader-data: all 55 moved ops classification, core ops with viewer, raw policyChecks, and Reader::read_text_for_serve"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/reader_data_builders_deep_parity_test.pion",
+        "test": "reader-data deep: full 56-op matrix with args.viewer, policyChecks, and separator framing"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full 56-op live data-reader golden matrix against Node reference (reader-data.test.ts:200-860) and Node Readers pool / OwnReader integration (reader-data.test.ts:960-1112)"
+      "Node-vs-Pion cross-runtime twin golden diff across 56 ops (reader-data.test.ts:530-889) and Node Readers pool / OwnReader wrapper integration (reader-data.test.ts:1054-1112)"
     ],
-    "notes": "All 55 moved ops + changed classification, 15 core ops with args.viewer via Reader::answer_in_result, raw policyChecks, prepareUpJobs/prepareWorkspaceUpJobs emission + reset + non-leak on 404, real-file checkpoint(hard=true) busy=1 contention + PASSIVE completion + external commit visibility, and classify_ask edge cases are covered; full 56-op Node golden matrix and Node Readers pool remain partial."
+    "notes": "All 56 ops (55 moved ops + changed) with args.viewer via Reader::answer_in_result, policyChecks, prepareUpJobs/prepareWorkspaceUpJobs emission + reset + non-leak, real-file checkpoint(hard=true) busy=1 contention + PASSIVE completion + external commit visibility, and classify_ask edge cases are verified on real SQLite + libstillfail_shell; Node twin diff and Readers pool wrapper remain partial."
   },
   {
     "ts_file": "station/test/reader-line.test.ts",
@@ -651,13 +695,17 @@
       {
         "file": "pion/station-host/host_sessions/src/builders_w6_usage_reader_parity_test.pion",
         "test": "w6 reader-contract-stdio & reader-serve: >128 KiB pipelined LineReader, mid-UTF-8 chunks, U+2028 header escape, and route_read/framing"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/reader_data_builders_deep_parity_test.pion",
+        "test": "builders-requested & reader-serve deep: multi-batch cc/names independence, usage-check id repr, and serve routes/SSE"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "live Unix-socket Served integration spawning stillfail-pion --serve with real mesh front routing (reader-serve.test.ts:375-1082)"
     ],
-    "notes": "Binary framing, HTTP route_read/changed_read parsing, and SSE overview coalescing are unit-tested in reader_serve_test.pion."
+    "notes": "Binary framing, HTTP route_read/changed_read/batched/accepts_zstd parsing, and SSE overview 100->1 coalescing are verified; live Unix-socket Served subprocess integration remains partial."
   },
   {
     "ts_file": "station/test/reader-telemetry.test.ts",
