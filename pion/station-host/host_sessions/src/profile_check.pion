@@ -343,10 +343,9 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
       "claude" => {
         if is_machine {
           let mhome = env_get(w, "HOME").unwrap_or("")
-          return claude_subscription_check(w, stop, data, mhome + "/.claude")
+          return claude_subscription_check(w, stop, data, mhome + "/.claude", machine=true, recheck=recheck)
         }
-        let _ = recheck
-        return claude_subscription_check(w, stop, data, home)
+        return claude_subscription_check(w, stop, data, home, machine=false, recheck=recheck)
       }
       "codex" => {
         let codex_dir = if is_machine {
