@@ -11,7 +11,7 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-fn wt_test_owner(d : String) -> TurnOwner {
+fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = None) -> TurnOwner {
   let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
@@ -21,7 +21,7 @@ fn wt_test_owner(d : String) -> TurnOwner {
     remote_live: None,
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
-    told: None,
+    told: told,
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
@@ -58,7 +58,12 @@ fn wt_test_owner(d : String) -> TurnOwner {
 fn wt_setup_db(data : String) -> sql_db::Db {
   debug_assert(station_sys::mkdir_p(data), "mkdir")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec(station_store::core_schema_ddl() + "CREATE INDEX IF NOT EXISTS sessions_conv ON sessions (conv, key);")
+    }).is_ok(),
+    "schema",
+  )
   db
 }
 

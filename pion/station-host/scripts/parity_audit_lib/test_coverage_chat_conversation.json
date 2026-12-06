@@ -684,16 +684,13 @@
       "ts_file": "station/test/conversation-archive.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/conversation_parity_test.pion",
-          "test": "parity(conversation-archive): multi-member archive/unarchive, handed session, legacy NULL conv anchor, and EXPLAIN QUERY PLAN"
-        }
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-archive): multi-member archive/unarchive, handed session, legacy NULL conv anchor, and EXPLAIN QUERY PLAN"},
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_extended_test.pion", "test": "parity(conversation-archive): autoArchive all-members-idle gate, protection flags, atomic archive, and home chat hide"},
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_extended_test.pion", "test": "parity(conversation-archive): Slack bringBack restores entire conversation and show_session unarchives both members"}
       ],
-      "bugs_fixed": [],
-      "notes": "Multi-member archive/unarchive, handed session, legacy NULL conv anchor, and EXPLAIN QUERY PLAN (PK + sessions_conv, no SCAN sessions) verified.",
-      "missing_assertions": [
-        "Hub autoArchive all-members-idle gate and partial cold-restore failure settling."
-      ]
+      "bugs_fixed": ["host_sessions/src/{policy_awake,autoarchive}.pion: added conversation-wide all-members eligibility checks (running, last_active_at, shown_at, pins, kept_chats, bindings, up jobs, open/blocked turns, pending deliveries), keyset pagination across >32 blocked sessions, write-lock re-verification, atomic multi-member auto-archive via station_store::archive_session, home chat hiding, and owner.told notifications"],
+      "notes": "Multi-member archive/unarchive, handed session, legacy NULL conv anchor, EXPLAIN QUERY PLAN, autoArchive all-members-idle gate + keyset pagination + atomic archive + home hide, Slack bringBack, and show_session verified.",
+      "missing_assertions": ["Background partial cold-restore failure settling (begin_restore/RESTORES via live World/Scope) and #setArchived notifications covering all sessionThreads and opened_chats leaders."]
     },
     {
       "ts_file": "station/test/conversation-chat.test.ts",

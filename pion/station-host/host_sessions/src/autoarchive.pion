@@ -1,0 +1,82 @@
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+let AUTO_ARCHIVE_PER_PASS : Int = 8
+let AUTO_ARCHIVE_PAGE_SIZE : Int = 32
+let AUTO_ARCHIVE_MAX_PAGES : Int = 16
+
+fn session_has_kept_thread(db : sql_db::Db, key : String) -> Bool {
+  let k = base_codec::json_str(key)
+  match db.first("SELECT 1 FROM thread_sessions ts JOIN archive_keep_rows k ON k.thread = ts.thread WHERE ts.session = ?1 LIMIT 1", [k]) {
+    Ok(Some(_)) => return true
+    Ok(None) => ()
+    Err(_) => return true
+  }
+  match db.first("SELECT 1 FROM threads th JOIN archive_keep_rows k ON k.thread = th.id WHERE th.home = ?1 LIMIT 1", [k]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(_) => true
+  }
+}
+
+fn autoarchive_turn_blocks(db : sql_db::Db, k : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  match db.first("SELECT ended_at, declared FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [k])? {
+    Some(tr) => {
+      if sql_db::is_json_null(sql_db::row_val(tr, "ended_at")) { return Ok(true) }
+      let dec = text_column(tr, "declared")
+      Ok(dec == "block" || dec == "need_help" || dec == "need_human" || dec == "need_decision")
+    }
+    None => Ok(false)
+  }
+}
+
+fn autoarchive_has_pending_delivery(db : sql_db::Db, k : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  if db.first("SELECT 1 FROM deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [k])?.is_some() { return Ok(true) }
+  if db.has_schema("table", "letter_deliveries")? {
+    if db.first("SELECT 1 FROM letter_deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [k])?.is_some() { return Ok(true) }
+  }
+  Ok(false)
+}
+
+fn autoarchive_member_eligible(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String, cutoff : Int64) -> Bool {
+  if key == "" || owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) { return false }
+  let k = base_codec::json_str(key)
+  match db.first("SELECT 1 FROM sessions WHERE key = ?1 AND archived_at IS NULL AND COALESCE(running,0) = 0 AND last_active_at <= ?2 AND COALESCE(shown_at,0) <= ?2", [k, base_codec::json_int64(cutoff)]) {
+    Ok(Some(_)) => ()
+    _ => return false
+  }
+  if session_is_pinned_for_archive(db, key) || session_has_kept_thread(db, key) { return false }
+  match station_store::session_has_binding(db, key) {
+    Ok(false) => ()
+    _ => return false
+  }
+  for j in jobs.list(Some(key)) {
+    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() { return false }
+  }
+  match autoarchive_turn_blocks(db, k) {
+    Ok(false) => ()
+    _ => return false
+  }
+  match autoarchive_has_pending_delivery(db, k) {
+    Ok(false) => true
+    _ => false
+  }
+}
+
+fn autoarchive_commit_tx(t : sql_db::Db, anchor : String, members : Array[String], cutoff : Int64, now : Int64) -> Result[Option[station_store::ArchiveOutcome], sql_db::SqlError] {
+  let tx_members = station_store::members_of(t, anchor)?
+  if tx_members.length() == 0 { return Ok(None) }
+  for m in tx_members {
+    if !members.contains(m) { return Ok(None) }
+    let mj = base_codec::json_str(m)
+    if t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?2 AND COALESCE(shown_at,0) <= ?2 AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key)", [mj, base_codec::json_int64(cutoff)])?.is_none() { return Ok(None) }
+    if t.first("SELECT 1 FROM thread_sessions ts JOIN archive_keep_rows k ON k.thread = ts.thread WHERE ts.session = ?1 LIMIT 1", [mj])?.is_some() { return Ok(None) }
+    if t.first("SELECT 1 FROM threads th JOIN archive_keep_rows k ON k.thread = th.id WHERE th.home = ?1 LIMIT 1", [mj])?.is_some() { return Ok(None) }
+    if autoarchive_has_pending_delivery(t, mj)? { return Ok(None) }
+    if autoarchive_turn_blocks(t, mj)? { return Ok(None) }
+  }
+  let outcome = station_store::archive_session(t, anchor, now, by=station_store::AUTO)?
+  Ok(Some(outcome))
+}
