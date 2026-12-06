@@ -140,7 +140,15 @@ test "r4_probe 3/6: empty chatSearch(query='', limit=1) paginates past hidden an
     })
     idx -= 1
   }
+  sim.ran.clear()
   let result = b6e1a_cc_wire(core, "{\"id\":61,\"subscribe\":{\"topic\":\"chatSearch\",\"scope\":\"" + CH_WS + "\",\"query\":\"\",\"limit\":1}}")
+  let mut picker_queries = 0
+  for q in sim.ran {
+    if q == store::sql_search_picker_recent() {
+      picker_queries += 1
+    }
+  }
+  b6e1a_cc_must(picker_queries == 1, "empty chatSearch must execute sql_search_picker_recent once without multi-page loop: " + picker_queries.to_string())
   b6e1a_cc_must(result.contains("\"id\":\"c-1\"") && !result.contains("\"items\":[]"), "139 hidden chats must not crowd out eligible row c-1: " + result)
 }
 

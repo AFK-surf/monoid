@@ -153,8 +153,9 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
       None => ()
     }
-  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() || stmt == store::sql_search_listed_recent_page() {
-    let recent = stmt == store::sql_search_listed_recent() || stmt == store::sql_search_listed_recent_page()
+  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() || stmt == store::sql_search_picker_recent() {
+    let picker = stmt == store::sql_search_picker_recent()
+    let recent = stmt == store::sql_search_listed_recent() || picker
     let in_st = b3_p_str(p, 0)
     let lim = b3_p_int(p, if recent { 2 } else { 3 })
     for i in 0..<self.chats.length() {
@@ -163,7 +164,9 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
       }
       let c = self.chats[i]
       if c.archived == 0 && (if recent { in_st.contains(c.station) } else { in_st == c.station }) {
-        {
+        let doc = parse_json_or_null(c.json)
+        let skip_picker = picker && (j_bool(doc, "hidden") || is_led_chat_doc_ssv(doc))
+        if !skip_picker {
           let th_j = match c.thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() }
           rows.push(base_codec::json_arr([
             base_codec::json_str(c.station),

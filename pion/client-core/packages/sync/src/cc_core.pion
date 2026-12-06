@@ -185,6 +185,7 @@ pub struct ClientCore {
   pub mut rows_memo : views::RowsMemo
   pub mut viewer_marks : views::ViewerMarks
   pending_dirty_rows : Array[(String, String)]
+  pending_chats_changed_scopes : Array[(String, ChatsChangedScope)]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
   pending_wire_events : Array[PendingWireEvent]
   lock_digest_by_ws : Map[String, String]
@@ -500,6 +501,7 @@ pub fn ClientCore::new(
     rows_memo: views::RowsMemo::new(),
     viewer_marks: views::ViewerMarks::new(""),
     pending_dirty_rows: [],
+    pending_chats_changed_scopes: [],
     wire_sink: None,
     pending_wire_events: [],
     lock_digest_by_ws: Map::new(),

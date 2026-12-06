@@ -51,7 +51,7 @@ fn search_sim_eligible(c : SimChatRow, doc : base_codec::Json, exclude : String)
 }
 
 fn SimAccountDb::sim_search_listed_chats(
-  self : SimAccountDb, p : Array[base_codec::Json], recent : Bool, recent_paged : Bool = false,
+  self : SimAccountDb, p : Array[base_codec::Json], recent : Bool, picker_eligible : Bool = false,
 ) -> Array[base_codec::Json] {
   let station = p_str(p, 0)
   let stations = if recent {
@@ -62,20 +62,22 @@ fn SimAccountDb::sim_search_listed_chats(
   let after = if recent { "" } else { p_str(p, 1) }
   let exclude = p_str(p, if recent { 1 } else { 2 })
   let limit = p_int(p, if recent { 2 } else { 3 })
-  let cur_active = if recent_paged { p_int64(p, 3) } else { 0L }
-  let cur_st = if recent_paged { p_str(p, 4) } else { "" }
-  let cur_id = if recent_paged { p_str(p, 5) } else { "" }
   let candidates : Array[SimChatRow] = []
   for key in self.chat_order {
     let c = match self.chats.get(key) { Some(c) => c; None => continue }
     let in_scope = if recent { search_sim_station(stations, c.station) } else { c.station == station }
-    let cursor_ok = if recent_paged {
-      c.last_active < cur_active ||
-      (c.last_active == cur_active && (protocol::compare_utf16(c.station, cur_st) > 0 || (c.station == cur_st && protocol::compare_utf16(c.id, cur_id) > 0)))
-    } else {
-      protocol::compare_utf16(c.id, after) > 0
+    if !in_scope || protocol::compare_utf16(c.id, after) <= 0 {
+      continue
     }
-    if in_scope && cursor_ok && search_sim_eligible(c, search_decode(c.json), exclude) {
+    let doc = search_decode(c.json)
+    let is_led = match base_codec::json_get(doc, "opener") {
+      Some(op) => present::cj_true(op, "led")
+      None => false
+    }
+    if picker_eligible && (present::cj_true(doc, "hidden") || is_led) {
+      continue
+    }
+    if search_sim_eligible(c, doc, exclude) {
       candidates.push(c)
     }
   }

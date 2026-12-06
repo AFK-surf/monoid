@@ -68,6 +68,16 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   }
   self.forget_drawn_workspace(ws)
   self.forget_chat_pages(ws + "/")
+  let kept_scopes : Array[(String, ChatsChangedScope)] = []
+  for pair in self.pending_chats_changed_scopes {
+    if pair.1.st_ws != ws && !of_ws(pair.1.canon_st) {
+      kept_scopes.push(pair)
+    }
+  }
+  self.pending_chats_changed_scopes.clear()
+  for pair in kept_scopes {
+    self.pending_chats_changed_scopes.push(pair)
+  }
   let _ = self.drop_station_memory(stations, of_ws)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)

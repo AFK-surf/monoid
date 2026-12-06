@@ -329,6 +329,23 @@ fn ClientCore::wire_station_hooks(
       changed.push((st, ids[i]))
       batch_sessions.set(ids[i], true)
     }
+    let sc = self.prepare_chats_changed_scope(
+      st, ids,
+      preset_threads=Some(batch_threads),
+      preset_sessions=Some(batch_sessions),
+      preset_drawn=Some(drawn_pages),
+    )
+    if self.pending_chats_changed_scopes.length() >= 64 {
+      let trimmed : Array[(String, ChatsChangedScope)] = []
+      for i in 1..<self.pending_chats_changed_scopes.length() {
+        trimmed.push(self.pending_chats_changed_scopes[i])
+      }
+      self.pending_chats_changed_scopes.clear()
+      for pair in trimmed {
+        self.pending_chats_changed_scopes.push(pair)
+      }
+    }
+    self.pending_chats_changed_scopes.push((chats_changed_scope_sig(st, ids), sc))
     self.refresh_chat_rows_and_fleet_for_station(st, ids.length() == 0, changed)
     self.refresh_chats_after_station_rows(st, changed)
     let ep = self.account_epoch
@@ -337,7 +354,7 @@ fn ClientCore::wire_station_hooks(
       if self.account_epoch != ep || self.run_epoch != run_ep {
         return
       }
-      self.refresh_deferred_chats_changed(st, ids, batch_threads, batch_sessions, drawn_pages)
+      self.refresh_deferred_chats_changed(sc)
     })
   })
   events.set_on_overview_written(fn(st : String, origin_changed : Bool, batch_updates : Array[base_codec::Json]) -> Unit {
@@ -413,131 +430,245 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
   }
 }
 
-fn ClientCore::refresh_deferred_chats_changed(
+pub struct ChatsChangedScope {
+  pub canon_st : String
+  pub st_ws : String
+  pub all_dirty : Bool
+  pub has_unfound_ids : Bool
+  pub batch_threads : Map[Int, Bool]
+  pub batch_sessions : Map[String, Bool]
+  pub drawn_pages : Map[String, Bool]
+}
+
+fn chats_changed_scope_sig(st : String, ids : Array[String]) -> String {
+  st + "\u{1}" + ids.join("\u{1}")
+}
+
+pub fn ClientCore::prepare_chats_changed_scope(
   self : ClientCore,
   st : String,
   ids : Array[String],
-  batch_threads : Map[Int, Bool],
-  batch_sessions : Map[String, Bool],
-  drawn_pages : Map[String, Bool],
-) -> Unit {
-  let subs = self.router.active_subs_snapshot()
-  let mut has_target_sub = false
-  for i in 0..<subs.length() {
-    let nm = subs[i].1.name
-    if nm == "chat" || nm == "chatSubchats" {
-      has_target_sub = true
-      break
-    }
-  }
-  if !has_target_sub {
-    return
+  preset_threads : Option[Map[Int, Bool]] = None,
+  preset_sessions : Option[Map[String, Bool]] = None,
+  preset_drawn : Option[Map[String, Bool]] = None,
+) -> ChatsChangedScope {
+  let drawn_pages = match preset_drawn {
+    Some(d) => d
+    None => self.forget_drawn_chats_pages(st, ids)
   }
   let canon_st = self.membership.canonicalize(st, fallback_ws=self.workspace)
-  if ids.length() > 0 && batch_threads.keys().length() == 0 {
+  let st_ws = self.membership.station_workspace(canon_st, fallback_ws=self.workspace)
+  let batch_threads : Map[Int, Bool] = match preset_threads {
+    Some(m) => m
+    None => Map::new()
+  }
+  let batch_sessions : Map[String, Bool] = match preset_sessions {
+    Some(m) => m
+    None => Map::new()
+  }
+  for cid in ids {
+    batch_sessions.set(cid, true)
+  }
+  let mut has_unfound_ids = false
+  if ids.length() > 0 && preset_threads.is_none() {
     for cid in ids {
+      let mut row_json : Option[(Option[Int], String)] = None
       match store::search_chat_target(self.db, st, cid) {
-        Some(hit) => {
-          match hit.thread {
+        Some(hit) => row_json = Some((hit.thread, hit.json))
+        None => match store::get_chat_by_key(self.db, st, 0, cid) {
+          sql::SqlResult::Ok(Some(rec)) => row_json = Some((None, rec.json))
+          _ => match store::get_chat_by_key(self.db, st, 1, cid) {
+            sql::SqlResult::Ok(Some(rec)) => row_json = Some((None, rec.json))
+            _ => ()
+          }
+        }
+      }
+      match row_json {
+        Some((th_col, raw_json)) => {
+          match th_col {
             Some(th) if th > 0 => batch_threads.set(th, true)
             _ => ()
           }
-          match base_codec::json_parse(hit.json) {
+          match base_codec::json_parse(raw_json) {
             base_codec::JsonParseResult::Ok(doc) => {
+              match base_codec::json_get(doc, "thread") {
+                Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { batch_threads.set(n.to_int(), true) }
+                _ => ()
+              }
               let rs = j_str(doc, "session")
               if rs.length() > 0 { batch_sessions.set(rs, true) }
             }
             base_codec::JsonParseResult::Err(_) => ()
           }
         }
-        None => ()
+        None => { has_unfound_ids = true }
       }
     }
   }
-  let all_dirty = ids.length() == 0
-  let st_ws = self.membership.station_workspace(canon_st, fallback_ws=self.workspace)
-  for i in 0..<subs.length() {
-    let (sid, t) = subs[i]
-    if t.name != "chat" && t.name != "chatSubchats" {
-      continue
-    }
-    let raw_tst = topic_text(t, "station")
-    let eff_tst = self.membership.canonicalize(if raw_tst.length() > 0 { raw_tst } else { self.station }, fallback_ws=self.workspace)
-    let hit = if t.name == "chat" {
-      match self.chat_sub_resolved_target(sid) {
-        Some((res_st, Some(res_th))) => {
-          let pkey = chat_page_key(res_st, res_th)
-          drawn_pages.get(pkey).is_some() ||
-          (self.membership.canonicalize(res_st, fallback_ws=self.workspace) == canon_st && (all_dirty || batch_threads.get(res_th).is_some()))
-        }
-        Some((res_st, None)) => if self.membership.canonicalize(res_st, fallback_ws=self.workspace) != canon_st {
-          false
-        } else if all_dirty {
-          true
-        } else {
-          let sk = {
-            let s0 = topic_text(t, "session")
-            if s0.length() > 0 { s0 } else { topic_text(t, "key") }
-          }
-          if sk.starts_with("new:") {
-            match self.resolve_made_pending_session(eff_tst, sk) {
-              Some((made_sk, made_th)) => batch_sessions.get(made_sk).is_some() || (made_th > 0 && batch_threads.get(made_th).is_some())
-              None => true
-            }
-          } else {
-            sk.length() == 0 || batch_sessions.get(sk).is_some()
-          }
-        }
-        None => eff_tst == canon_st
-      }
+  ChatsChangedScope::{
+    canon_st,
+    st_ws,
+    all_dirty: ids.length() == 0,
+    has_unfound_ids,
+    batch_threads,
+    batch_sessions,
+    drawn_pages,
+  }
+}
+
+pub fn ClientCore::take_chats_changed_scope(self : ClientCore, st : String, ids : Array[String]) -> ChatsChangedScope {
+  let sig = chats_changed_scope_sig(st, ids)
+  let mut matched : Option[ChatsChangedScope] = None
+  let rest : Array[(String, ChatsChangedScope)] = []
+  for pair in self.pending_chats_changed_scopes {
+    if matched.is_none() && pair.0 == sig {
+      matched = Some(pair.1)
     } else {
-      match self.subchats_parent(t) {
-        None => eff_tst == canon_st
-        Some((pst, pth, psess)) => if all_dirty {
-          self.membership.station_workspace(pst, fallback_ws=self.workspace) == st_ws
-        } else {
-          let canon_pst = self.membership.canonicalize(pst, fallback_ws=self.workspace)
-          let parent_hit = canon_pst == canon_st && (
-            (match pth { Some(th) => batch_threads.get(th).is_some(); None => false }) ||
-            (match psess { Some(sk) => batch_sessions.get(sk).is_some(); None => false })
-          )
-          if parent_hit {
-            true
-          } else {
-            let mut child_hit = false
-            match self.chat_opened_source(pst, pth, psess) {
-              Some(pdoc) => {
-                for item in present::cj_arr(pdoc, "opened") {
-                  let osk = j_str(item, "session")
-                  if osk.length() == 0 || batch_sessions.get(osk).is_none() {
-                    continue
-                  }
-                  let raw_ost = j_str(item, "station")
-                  let named_ost = if raw_ost.length() > 0 {
-                    self.membership.canonicalize(raw_ost, fallback_ws=choose_scope_of(canon_pst))
-                  } else {
-                    canon_pst
-                  }
-                  let cur_ost = if named_ost == canon_st {
-                    canon_st
-                  } else {
-                    match store::moved_stations_for(self.db, [(named_ost, osk)]) {
-                      sql::SqlResult::Ok(mv) => self.membership.canonicalize(mv.get(named_ost + "\u{1}" + osk).unwrap_or(named_ost), fallback_ws=self.workspace)
-                      sql::SqlResult::Err(_) => named_ost
-                    }
-                  }
-                  if cur_ost == canon_st {
-                    child_hit = true
-                    break
-                  }
+      rest.push(pair)
+    }
+  }
+  if matched.is_some() {
+    self.pending_chats_changed_scopes.clear()
+    for pair in rest {
+      self.pending_chats_changed_scopes.push(pair)
+    }
+  }
+  match matched {
+    Some(sc) => {
+      let late_drawn = self.forget_drawn_chats_pages(st, ids)
+      for pk in late_drawn.keys() {
+        sc.drawn_pages.set(pk, true)
+      }
+      sc
+    }
+    None => self.prepare_chats_changed_scope(st, ids)
+  }
+}
+
+pub fn ClientCore::chat_sub_matches_changed_scope(
+  self : ClientCore,
+  sid : Int64,
+  t : protocol::Topic,
+  sc : ChatsChangedScope,
+) -> Bool {
+  let raw_tst = topic_text(t, "station")
+  let eff_tst = self.membership.canonicalize(if raw_tst.length() > 0 { raw_tst } else { self.station }, fallback_ws=self.workspace)
+  match self.chat_sub_resolved_target(sid) {
+    Some((res_st, Some(res_th))) => {
+      let pkey = chat_page_key(res_st, res_th)
+      if sc.drawn_pages.get(pkey).is_some() {
+        return true
+      }
+      if self.membership.canonicalize(res_st, fallback_ws=self.workspace) != sc.canon_st {
+        return false
+      }
+      if sc.all_dirty || sc.batch_threads.get(res_th).is_some() {
+        return true
+      }
+      if sc.has_unfound_ids {
+        match store::get_chat_by_thread(self.db, res_st, res_th) {
+          sql::SqlResult::Ok(Some(rec)) => return sc.batch_sessions.get(rec.id).is_some()
+          _ => ()
+        }
+      }
+      false
+    }
+    Some((res_st, None)) => if self.membership.canonicalize(res_st, fallback_ws=self.workspace) != sc.canon_st {
+      false
+    } else if sc.all_dirty {
+      true
+    } else {
+      let sk = {
+        let s0 = topic_text(t, "session")
+        if s0.length() > 0 { s0 } else { topic_text(t, "key") }
+      }
+      if sk.starts_with("new:") {
+        match self.resolve_made_pending_session(eff_tst, sk) {
+          Some((made_sk, made_th)) => sc.batch_sessions.get(made_sk).is_some() || (made_th > 0 && sc.batch_threads.get(made_th).is_some())
+          None => true
+        }
+      } else {
+        sk.length() == 0 || sc.batch_sessions.get(sk).is_some()
+      }
+    }
+    None => eff_tst == sc.canon_st
+  }
+}
+
+pub fn ClientCore::subchats_topic_matches_changed_scope(
+  self : ClientCore,
+  t : protocol::Topic,
+  sc : ChatsChangedScope,
+) -> Bool {
+  let raw_tst = topic_text(t, "station")
+  let eff_tst = self.membership.canonicalize(if raw_tst.length() > 0 { raw_tst } else { self.station }, fallback_ws=self.workspace)
+  match self.subchats_parent(t) {
+    None => eff_tst == sc.canon_st
+    Some((pst, pth, psess)) => if sc.all_dirty {
+      self.membership.station_workspace(pst, fallback_ws=self.workspace) == sc.st_ws
+    } else {
+      let canon_pst = self.membership.canonicalize(pst, fallback_ws=self.workspace)
+      let parent_hit = canon_pst == sc.canon_st && (
+        (match pth { Some(th) => sc.batch_threads.get(th).is_some(); None => false }) ||
+        (match psess { Some(sk) => sc.batch_sessions.get(sk).is_some(); None => false })
+      )
+      if parent_hit {
+        true
+      } else {
+        let mut child_hit = false
+        match self.chat_opened_source(pst, pth, psess) {
+          Some(pdoc) => {
+            if canon_pst == sc.canon_st && sc.has_unfound_ids {
+              let pid = j_str(pdoc, "id")
+              let ps = j_str(pdoc, "session")
+              if (pid.length() > 0 && sc.batch_sessions.get(pid).is_some()) ||
+              (ps.length() > 0 && sc.batch_sessions.get(ps).is_some()) {
+                return true
+              }
+            }
+            for item in present::cj_arr(pdoc, "opened") {
+              let osk = j_str(item, "session")
+              if osk.length() == 0 || sc.batch_sessions.get(osk).is_none() {
+                continue
+              }
+              let raw_ost = j_str(item, "station")
+              let named_ost = if raw_ost.length() > 0 {
+                self.membership.canonicalize(raw_ost, fallback_ws=choose_scope_of(canon_pst))
+              } else {
+                canon_pst
+              }
+              let cur_ost = if named_ost == sc.canon_st {
+                sc.canon_st
+              } else {
+                match store::moved_stations_for(self.db, [(named_ost, osk)]) {
+                  sql::SqlResult::Ok(mv) => self.membership.canonicalize(mv.get(named_ost + "\u{1}" + osk).unwrap_or(named_ost), fallback_ws=self.workspace)
+                  sql::SqlResult::Err(_) => named_ost
                 }
               }
-              None => ()
+              if cur_ost == sc.canon_st {
+                child_hit = true
+                break
+              }
             }
-            child_hit
           }
+          None => ()
         }
+        child_hit
       }
+    }
+  }
+}
+
+fn ClientCore::refresh_deferred_chats_changed(self : ClientCore, sc : ChatsChangedScope) -> Unit {
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    let (sid, t) = subs[i]
+    let hit = if t.name == "chat" {
+      self.chat_sub_matches_changed_scope(sid, t, sc)
+    } else if t.name == "chatSubchats" {
+      self.subchats_topic_matches_changed_scope(t, sc)
+    } else {
+      false
     }
     if hit {
       match self.router.refresh_sub(sid) {

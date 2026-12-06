@@ -1272,10 +1272,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       Some(c) => rows.push(sim_search_chat_row(c))
       None => ()
     }
-  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() || stmt == store::sql_search_listed_recent_page() {
-    let recent = stmt == store::sql_search_listed_recent() || stmt == store::sql_search_listed_recent_page()
-    let paged = stmt == store::sql_search_listed_recent_page()
-    for r in self.sim_search_listed_chats(p, recent, recent_paged=paged) {
+  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() || stmt == store::sql_search_picker_recent() {
+    let picker = stmt == store::sql_search_picker_recent()
+    let recent = stmt == store::sql_search_listed_recent() || picker
+    for r in self.sim_search_listed_chats(p, recent, picker_eligible=picker) {
       rows.push(r)
     }
   } else if stmt == store::sql_search_listed_messages() || stmt == store::sql_search_picker_messages() {

@@ -211,7 +211,6 @@ pub fn listed_search_hits(
     }
     let seen : Map[String, Bool] = Map::new()
     let pool : Array[(Int, store::SearchChatHit)] = []
-    let mut unopened_count = 0
     let add_cand = fn(row : store::SearchChatHit) -> Unit {
       let k = row.station + "\u{1}" + row.id
       if seen.get(k).is_some() {
@@ -223,32 +222,19 @@ pub fn listed_search_hits(
         return
       }
       let rnk = opened_rank_ssv(places, max_open, row.station, row.id, doc)
-      if rnk >= max_open {
-        unopened_count += 1
-      }
       pool.push((rnk, row))
     }
-    let page_len = if limit + max_open + 8 > 32 { limit + max_open + 8 } else { 32 }
-    let mut cursor : Option[(Int64, String, String)] = None
-    while unopened_count < limit {
-      let page = match cursor {
-        None => match store::search_listed_recent(db, stations, exclude, page_len) {
-          sql::SqlResult::Ok(rows) => rows
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        }
-        Some((ba, ast, aid)) => match store::search_listed_recent_page(db, stations, exclude, page_len, ba, ast, aid) {
-          sql::SqlResult::Ok(rows) => rows
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        }
-      }
-      for row in page {
-        add_cand(row)
-      }
-      if page.length() < page_len {
-        break
-      }
-      let tail = page[page.length() - 1]
-      cursor = Some((tail.last_active, tail.station, tail.id))
+    let recent_res = if filter_empty_eligible {
+      store::search_picker_recent(db, stations, exclude, limit + max_open)
+    } else {
+      store::search_listed_recent(db, stations, exclude, limit + max_open)
+    }
+    let rows = match recent_res {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    for row in rows {
+      add_cand(row)
     }
     for pair in opened {
       let (ost, ok) = pair

@@ -22,11 +22,11 @@ pub fn sql_search_listed_recent() -> String {
   " ORDER BY c.last_active DESC, c.station, c.id LIMIT ?3"
 }
 
-pub fn sql_search_listed_recent_page() -> String {
+pub fn sql_search_picker_recent() -> String {
   "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json FROM json_each(?1) AS scope " +
   "CROSS JOIN chat AS c ON c.station = scope.value AND c.archived = 0 " +
   "WHERE coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
-  " AND (c.last_active < ?4 OR (c.last_active = ?4 AND (c.station > ?5 OR (c.station = ?5 AND c.id > ?6))))" +
+  " AND json_type(c.json, '$.opener.led') IS NOT 'true' AND coalesce(json_extract(c.json, '$.hidden'), 0) <> 1" +
   " ORDER BY c.last_active DESC, c.station, c.id LIMIT ?3"
 }
 
@@ -76,13 +76,9 @@ pub fn search_listed_recent(db : sql::Sql, stations : Array[String], exclude : S
   ]))
 }
 
-pub fn search_listed_recent_page(
-  db : sql::Sql, stations : Array[String], exclude : String, limit : Int,
-  before_active : Int64, after_station : String, after_id : String,
-) -> sql::SqlResult[Array[SearchChatHit]] {
-  search_chat_hits(db.all(sql_search_listed_recent_page(), params=[
+pub fn search_picker_recent(db : sql::Sql, stations : Array[String], exclude : String, limit : Int) -> sql::SqlResult[Array[SearchChatHit]] {
+  search_chat_hits(db.all(sql_search_picker_recent(), params=[
     search_words_json(stations), base_codec::json_str(exclude), base_codec::json_int(limit),
-    base_codec::json_int64(before_active), base_codec::json_str(after_station), base_codec::json_str(after_id),
   ]))
 }
 
