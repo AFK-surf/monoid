@@ -191,7 +191,8 @@ struct Ways {
   mut tailnet_answered : Bool
   tried : Map[String, String]
   at_dialled_at : Map[String, Int64]
-  at_dialling : Map[String, Bool]
+  at_dialling : Map[String, Int]
+  mut at_dial_sequence : Int
 }
 
 pub struct MeasuredWay {
@@ -244,6 +245,7 @@ fn Mesh::ways_at(self : Mesh, place : Place) -> Ways {
         tried: Map::new(),
         at_dialled_at: Map::new(),
         at_dialling: Map::new(),
+        at_dial_sequence: 0,
       }
       self.ways_of.set(pk, ws)
       ws

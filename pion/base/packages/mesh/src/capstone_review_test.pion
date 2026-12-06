@@ -157,3 +157,38 @@ test "capstone probe pending way is interrupted" {
   }
   lfx_close(net, client, server)
 }
+
+test "capstone probe queued LAN dial releases its reservation before start" {
+  let net = SimNet::new()
+  let (m, s) = lfx_pair(net, [], [])
+  let p = Place::{ peer: s.id, link_scope: "" }
+  let l = lfx_link(net, m, s.id, "first", Some(["direct"]))
+  m.set_on_demand(s.id, true)
+  m.said.set(p.key(), Said::{ lan: ["192.168.5.5:1000"], tailnet: [] })
+  m.dial_at_if(p, lan_name, l.credentials)
+  ls_must(m.ways_at(p).at_dialling.contains(lan_name), "LAN reserved")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ls_must(m.release(s.id), "release succeeded")
+    k(effect::Exit::Succeeded(()))
+  })
+  let _ = net.rt.run_ready()
+  let reserved = m.ways_at(p).at_dialling.contains(lan_name)
+  ls_must(m.stands_by(s.id) && m.dialing == 0, "station in standby")
+  ls_must(!reserved && m.dial_at(p, lan_name, l.credentials, false).is_some(), "LAN retry is allowed after idle release")
+  lfx_close(net, m, s)
+}
+
+test "capstone probe no queued exploration starts after idle release" {
+  let net = SimNet::new()
+  let prepares : Array[String] = []
+  let (m,s) = lfx_pair(net, [], prepares)
+  let _ = lfx_link(net, m, s.id, "old", Some(["direct",sim_r2]))
+  m.set_on_demand(s.id,true)
+  let before = prepares.length()
+  m.set_ways(s.id, off=Some(["direct"]))
+  ls_must(m.release(s.id), "release before scheduled exploration runs")
+  net.rt.advance(250)
+  ls_must(m.stands_by(s.id) && m.current(s.id).is_none(), "in standby")
+  ls_must(prepares.length() == before, "new dial preparation after release: " + before.to_string() + " -> " + prepares.length().to_string())
+  lfx_close(net, m, s)
+}

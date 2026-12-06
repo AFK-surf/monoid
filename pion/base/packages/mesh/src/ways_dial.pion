@@ -299,17 +299,25 @@ fn Mesh::dial_at(
       None => ()
     }
   }
-  ws.tried.set(kind, str_join(at, " "))
-  ws.at_dialled_at.set(kind, self.now_ms())
-  ws.at_dialling.set(kind, true)
+  ws.at_dial_sequence += 1
+  let reservation = ws.at_dial_sequence
+  ws.at_dialling.set(kind, reservation)
   Some(fn(tk : (effect::Exit[Link]) -> Unit) -> Unit {
+    if ws.at_dialling.get(kind) != Some(reservation) {
+      tk(effect::Exit::Interrupted)
+      return
+    }
+    ws.tried.set(kind, str_join(at, " "))
+    ws.at_dialled_at.set(kind, self.now_ms())
     self.dial_pinned_k(
       place,
       kind,
       credentials,
       fresh,
       fn(ex : effect::Exit[Link]) -> Unit {
-        ws.at_dialling.remove(kind)
+        if ws.at_dialling.get(kind) == Some(reservation) {
+          ws.at_dialling.remove(kind)
+        }
         tk(ex)
       },
       traceparent=traceparent, round=round,
@@ -346,7 +354,7 @@ fn Mesh::dial_at_if(
   }
   match self.dial_at(place, kind, credentials, false) {
     Some(dial) => {
-      let _ = self.fibers.fork_named("mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let _ = self.fork_place_dial(place, "mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
         self.each_adopted_k(place, [dial], fk)
       })
     }
@@ -391,6 +399,8 @@ fn Mesh::fork_place_dial(
 
 fn Mesh::cancel_place_dials(self : Mesh, place : Place) -> Unit {
   let key = place.map_key()
+  // Queued fibers can be interrupted before they run a callback.
+  if let Some(ws) = self.ways_of.get(key) { ws.at_dialling.clear() }
   if let Some(active) = self.way_dials.get(key) {
     self.way_dials.remove(key)
     for id in active.keys() { active[id].interrupt() }

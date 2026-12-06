@@ -62,6 +62,7 @@ test "runtime: auth.signOut forgets the account by its session though a refresh 
   let sess = signed_in_session(h)
   send(h, sess, "{\"id\":71,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-a\"}}")
   let out = so_logout(h)
+  account_switch_runtime_must(sess.core.prereg_blocked("u-a"), "logout keeps its block after withdrawal finishes")
   account_switch_runtime_must(call_header(out, "authorization") == "Bearer ref-a", "signed out at the cloud with its refresh token")
   // a refresh lands while the sign-out is out: disk and memory hold the rotated token, same session
   so_set_disk("u-a", "s-a", "ref-a2")
@@ -281,4 +282,22 @@ test "r6 P2: fresh cred saved after earlier delete failure clears sub:ws marker 
     sql::SqlResult::Ok(None) => panic("expected cred-fresh to survive switch A -> B -> A, but it was deleted")
     sql::SqlResult::Err(e) => panic("expected cred-fresh to survive switch A -> B -> A, sql err: " + e.to_string())
   }
+}
+
+test "runtime: auth.signOut starts cloud logout while a Vault receipt read is held" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let identity = DeviceIdentity::new(runtime_identity_keep(sess.sh))
+  identity.set_personal_keep(runtime_personal_keep(sess.sh))
+  sess.core.set_personal_host(runtime_personal_host(sess, identity))
+  sess.core.set_vault_host(runtime_vault_host(sess))
+  send(h, sess, "{\"id\":71,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-a\"}}")
+  rv_must(h.take_storage_get(sync::prereg_sent_key("u-a")).is_some(), "storage read is pending")
+  let logout = match h.take_fetch(IT_ORIGIN + "/v1/auth/logout") {
+    Some(call) => call
+    None => panic("cloud logout starts before the receipt read returns")
+  }
+  h.reply(logout, 204, "")
+  rv_must(sess.core.db_account_sub.is_none(), "logout unmounts the account before the receipt read returns")
+  rv_must(sess.core.prereg_blocked("u-a"), "the unfinished withdrawal still holds its own block")
 }
