@@ -17,7 +17,7 @@ Pure-Pion WebAssembly interpreter (Core 1.0 + sign-ext + sat-ftoi + bulk-memory)
 - Compile paths allocate nothing per instruction: operands are stack indices, errors go to `FnState.err`/`Reader.err`, and one `FnState` is reused for every function of a module.
 - Every malformed or invalid module ends in `Err` from `compile`, never a panic (`fuzz_test.pion`).
 - Errors keep the spec's stages: `malformed:` from decoding (it wins over a validation error found earlier: `skip_rest`), `invalid:` from validation, `unlinkable:` / `uninstantiable:` from `instantiate`; the spec runner checks the stage and the trap kind.
-- Fuel bounds all work, not just instructions: bulk memory/table ops and `memory.grow` charge before they act, `ENTER` charges the locals it zeroes, and a call into another instance runs on the caller's fuel. `max_call_depth` counts Wasm frames and host re-entries alike.
+- Fuel bounds all work, not just instructions: bulk memory/table ops and `memory.grow` charge before they act, `ENTER` charges the locals it zeroes, a call into another instance runs on the caller's fuel and depth (`cross_call`) and a metered caller never enters unmetered code. `max_call_depth` counts Wasm frames and host re-entries alike, and host re-entries stop at 64 (native stack). Every preset config starts with finite fuel.
 
 ## Fixtures
 

@@ -890,14 +890,15 @@ pub fn decode_module(bin : Bytes, fuel : Bool) -> Result[WasmModule, String] {
     }
     r.pos = sec_end
   }
-  if pending_invalid.length() > 0 {
-    return Err(pending_invalid)
-  }
   if !code_seen && func_count_decl > 0 {
     return Err("malformed: function and code section have inconsistent lengths")
   }
   if m.data_count >= 0 && m.datas.length() != m.data_count {
     return Err("malformed: data count and data section have inconsistent lengths")
+  }
+  // Validation errors of function bodies wait until the whole binary decoded.
+  if pending_invalid.length() > 0 {
+    return Err(pending_invalid)
   }
   match fstate {
     Some(c) => c.finish()

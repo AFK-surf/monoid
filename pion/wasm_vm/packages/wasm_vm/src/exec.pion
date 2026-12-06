@@ -141,13 +141,6 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
           trap = TRAP_STACK_OVERFLOW
           break
         }
-        let z0 = fp + ((ew >> 13) & 0x7fff8L)
-        let zn = ((ew >> 29) & 0x7fff8L)
-        let mut zi = 0L
-        while zi < zn {
-          st(z0 + zi, 0L)
-          zi = zi + 8L
-        }
         let cost = ld(pc + 8L)
         if cost != 0L {
           fuel = fuel - cost
@@ -156,6 +149,13 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
             trap = TRAP_OUT_OF_FUEL
             break
           }
+        }
+        let z0 = fp + ((ew >> 13) & 0x7fff8L)
+        let zn = ((ew >> 29) & 0x7fff8L)
+        let mut zi = 0L
+        while zi < zn {
+          st(z0 + zi, 0L)
+          zi = zi + 8L
         }
         pc = pc + 16L
       }
@@ -214,13 +214,6 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
           trap = TRAP_STACK_OVERFLOW
           break
         }
-        let z0 = fp + ((w >> 13) & 0x7fff8L)
-        let zn = ((w >> 29) & 0x7fff8L)
-        let mut zi = 0L
-        while zi < zn {
-          st(z0 + zi, 0L)
-          zi = zi + 8L
-        }
         let cost = ld(pc + 8L)
         if cost != 0L {
           fuel = fuel - cost
@@ -229,6 +222,13 @@ fn run(inst : WasmInstance, pc0 : Int64, fp0 : Int64) -> Int {
             trap = TRAP_OUT_OF_FUEL
             break
           }
+        }
+        let z0 = fp + ((w >> 13) & 0x7fff8L)
+        let zn = ((w >> 29) & 0x7fff8L)
+        let mut zi = 0L
+        while zi < zn {
+          st(z0 + zi, 0L)
+          zi = zi + 8L
         }
         pc = pc + 16L
       }
@@ -2059,17 +2059,10 @@ fn indirect_call_slow(inst : WasmInstance, w1 : Int64, idx : Int64, frame : Int6
     let t = ft.params[i]
     args.push(if t == T_I32 || t == T_F32 { v & 0xffffffffL } else { v })
   }
-  owner.fuel = inst.fuel
-  let saved_dl = owner.depth_left
-  if !physical_equal(owner, inst) && inst.depth_left < saved_dl {
-    owner.depth_left = inst.depth_left
-  }
   let saved_rt = inst.reg_top
   inst.reg_top = frame - inst.regs_base()
-  let res = owner.invoke_index(f, args)
+  let res = cross_call(inst, owner, f, args)
   inst.reg_top = saved_rt
-  owner.depth_left = saved_dl
-  inst.fuel = owner.fuel
   match res {
     Ok(out) => {
       for i in 0..<out.length() {

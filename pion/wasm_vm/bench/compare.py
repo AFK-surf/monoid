@@ -33,9 +33,17 @@ for r in range(rounds):
             sums[k].setdefault(name, set()).add(cs)
     print(f'round {r + 1}/{rounds} done', file=sys.stderr)
 
+REQUIRED = ['fib_rec', 'sieve_100k', 'sha256_64kb', 'json_filter_1k', 'sched_score_100', 'cold_instantiate']
 names = list(res['wasmi (fuel)'])
+for k in runs:
+    if k == 'viz_wasm_vm' and os.environ.get('NOVIZ'):
+        continue
+    lacking = [n for n in REQUIRED if n not in res[k]]
+    if lacking:
+        print(f'FAILED: {k} lacks {lacking}', file=sys.stderr)
+        sys.exit(1)
 med = {k: {n: statistics.median(v) for n, v in res[k].items()} for k in runs}
-ok = all(sums[k][n] == sums['wasmi (fuel)'][n] for k in runs for n in names if n in sums[k])
+ok = all(sums[k][n] == sums['wasmi (fuel)'][n] for k in runs for n in names if n in sums[k]) and all(len(sums[k][n]) == 1 for k in runs for n in sums[k])
 
 def gm(xs):
     return math.exp(sum(math.log(x) for x in xs) / len(xs))

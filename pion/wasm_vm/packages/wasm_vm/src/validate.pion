@@ -51,6 +51,8 @@ struct FnState {
   vt : Array[Int]
   vv : Array[Int64]
   mut sp : Int
+  ///| Lazy local reads (`K_LOCAL`, `K_SEXT` of a local) sit below this index.
+  mut lazy_hi : Int
   mut max_depth : Int
   // control stack
   ck : Array[Int]
@@ -129,6 +131,9 @@ fn FnState::push(self : FnState, kind : Int, ty : Int, v : Int64) -> Unit {
     self.vv.push(v)
   }
   self.sp = i + 1
+  if (kind == K_LOCAL || kind == K_SEXT) && self.sp > self.lazy_hi {
+    self.lazy_hi = self.sp
+  }
   if self.sp > self.max_depth {
     self.max_depth = self.sp
   }

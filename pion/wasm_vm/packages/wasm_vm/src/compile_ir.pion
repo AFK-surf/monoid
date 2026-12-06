@@ -27,6 +27,7 @@ fn FnState::new(m : WasmModule) -> FnState {
     vt: [],
     vv: [],
     sp: 0,
+    lazy_hi: 0,
     max_depth: 0,
     ck: [],
     ch: [],
@@ -208,11 +209,13 @@ fn FnState::flush_locals(self : FnState) -> Unit {
     return
   }
   let first_temp = self.temp_reg(0).to_int64()
-  for i in 0..<self.sp {
+  let hi = if self.lazy_hi < self.sp { self.lazy_hi } else { self.sp }
+  for i in 0..<hi {
     if self.vk[i] == K_LOCAL || (self.vk[i] == K_SEXT && self.vv[i] < first_temp) {
       self.materialize_at(i)
     }
   }
+  self.lazy_hi = 0
 }
 
 ///| Whether stack entry `i` reads local `x` lazily (directly or sign-extended).
@@ -221,21 +224,23 @@ fn FnState::reads_local(self : FnState, i : Int, x : Int) -> Bool {
   (k == K_LOCAL && self.vv[i] == x.to_int64()) || (k == K_SEXT && self.vv[i] == self.local_reg(x).to_int64())
 }
 
-fn FnState::flush_local(self : FnState, x : Int) -> Unit {
-  for i in 0..<self.sp {
+///| Materializes every lazy read of local `x` in one scan (bounded by `lazy_hi`,
+///| so nothing is scanned when no lazy local read is pending); true if any was.
+fn FnState::flush_local(self : FnState, x : Int) -> Bool {
+  let hi = if self.lazy_hi < self.sp { self.lazy_hi } else { self.sp }
+  let first_temp = self.temp_reg(0).to_int64()
+  let mut found = false
+  let mut new_hi = 0
+  for i in 0..<hi {
     if self.reads_local(i, x) {
       self.materialize_at(i)
+      found = true
+    } else if self.vk[i] == K_LOCAL || (self.vk[i] == K_SEXT && self.vv[i] < first_temp) {
+      new_hi = i + 1
     }
   }
-}
-
-fn FnState::has_local(self : FnState, x : Int) -> Bool {
-  for i in 0..<self.sp {
-    if self.reads_local(i, x) {
-      return true
-    }
-  }
-  false
+  self.lazy_hi = new_hi
+  found
 }
 
 ///| `i64.extend_i32_s` stays lazy (the operand remembers its i32 source register)
@@ -642,6 +647,9 @@ fn compile_function(s : FnState, func_idx : Int, r : Reader) -> Result[Unit, Str
   }
   let ngroups = r.fu32()
   let mut total = ft.params.length().to_int64()
+  // Every group is read (and the u32 total checked) before the sandbox limit, so an
+  // over-long count is malformed and a merely large one invalid.
+  let gstart = r.pos
   for _ in 0..<ngroups {
     let n = r.fuleb(32)
     if r.err.length() > 0 {
@@ -651,9 +659,14 @@ fn compile_function(s : FnState, func_idx : Int, r : Reader) -> Result[Unit, Str
     if total > 0xffffffffL {
       return Err("malformed: too many locals")
     }
-    if total > MAX_LOCALS.to_int64() {
-      return Err("malformed: too many locals (sandbox limit \{MAX_LOCALS})")
-    }
+    let _ = read_valtype(r)?
+  }
+  if total > MAX_LOCALS.to_int64() {
+    return Err("invalid: too many locals (sandbox limit \{MAX_LOCALS})")
+  }
+  r.pos = gstart
+  for _ in 0..<ngroups {
+    let n = r.fuleb(32)
     let t = read_valtype(r)?
     for _ in 0..<n.to_int() {
       local_types.push(t)
@@ -667,6 +680,7 @@ fn compile_function(s : FnState, func_idx : Int, r : Reader) -> Result[Unit, Str
   s.nlocals = local_types.length()
   s.results = ft.results
   s.sp = 0
+  s.lazy_hi = 0
   s.max_depth = 0
   s.ck.clear()
   s.ch.clear()
@@ -1452,10 +1466,7 @@ fn compile_set_local(s : FnState, r : Reader, op : Int) -> Unit {
   let t = local_type(s, x)
   let o = s.pop(t)
   if !s.dead() {
-    let other = s.has_local(x)
-    if other {
-      s.flush_local(x)
-    }
+    let other = s.flush_local(x)
     if s.kind(o) == K_TEMP && !other && s.retargetable(s.temp_reg(o)) {
       s.retarget(s.local_reg(x))
       s.last_pos = -1

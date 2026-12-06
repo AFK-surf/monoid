@@ -80,11 +80,11 @@ pub struct WasmConfig {
   max_call_depth : Int
 }
 
-///| 16 MiB of memory, 16384 table elements.
+///| 16 MiB of memory, 16384 table elements, 50M fuel to start with (set_fuel refills).
 pub fn WasmConfig::default() -> WasmConfig {
   WasmConfig::{
     fuel: true,
-    initial_fuel: 0x3fffffffffffffffL,
+    initial_fuel: 50000000L,
     max_pages: 256L,
     max_table_elems: 16384L,
     stack_slots: 131072,
@@ -94,7 +94,7 @@ pub fn WasmConfig::default() -> WasmConfig {
 
 ///| Plugin sandbox: 4 MiB of memory, 4096 table elements.
 pub fn WasmConfig::sandbox_4mib() -> WasmConfig {
-  WasmConfig::{ ..WasmConfig::default(), max_pages: 64L, max_table_elems: 4096L }
+  WasmConfig::{ ..WasmConfig::default(), initial_fuel: 10000000L, max_pages: 64L, max_table_elems: 4096L }
 }
 
 ///| Plugin sandbox: 16 MiB of memory, 16384 table elements.
@@ -532,17 +532,7 @@ pub fn WasmInstance::export_extern(self : WasmInstance, name : String) -> Option
             params: t.params,
             results: t.results,
             call: fn(caller : WasmInstance, args : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
-              // The callee runs on the caller's budget.
-              // The callee runs on the caller's fuel and within the caller's depth.
-              me.fuel = caller.fuel
-              let saved_dl = me.depth_left
-              if caller.depth_left < saved_dl {
-                me.depth_left = caller.depth_left
-              }
-              let r = me.invoke_index(idx, args)
-              me.depth_left = saved_dl
-              caller.fuel = me.fuel
-              r
+              cross_call(caller, me, idx, args)
             },
           }),
         )
@@ -559,6 +549,29 @@ pub fn WasmInstance::export_extern(self : WasmInstance, name : String) -> Option
       }
     }
   }
+}
+
+///| A call from `caller` into function `f` of another instance: it runs on the
+///| caller's fuel and within the caller's call depth, and the callee's own budget is
+///| left as it was. A metered caller never runs unmetered code.
+fn cross_call(caller : WasmInstance, callee : WasmInstance, f : Int, args : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
+  if physical_equal(caller, callee) {
+    return callee.invoke_index(f, args)
+  }
+  if caller.module.fuel && !callee.module.fuel {
+    return Err(WasmTrap::host("metered instance cannot call unmetered instance"))
+  }
+  let saved_fuel = callee.fuel
+  let saved_dl = callee.depth_left
+  callee.fuel = caller.fuel
+  if caller.depth_left < saved_dl {
+    callee.depth_left = caller.depth_left
+  }
+  let r = callee.invoke_index(f, args)
+  caller.fuel = callee.fuel
+  callee.fuel = saved_fuel
+  callee.depth_left = saved_dl
+  r
 }
 
 pub fn WasmInstance::has_export(self : WasmInstance, name : String) -> Bool {
@@ -610,8 +623,19 @@ pub fn WasmInstance::invoke_index(self : WasmInstance, f : Int, args : Array[Int
   if args.length() != t.params.length() {
     return Err(WasmTrap::host("wrong number of arguments"))
   }
+  // Host re-entries are bounded twice: by the call depth, and at 64 nested
+  // entries since each one also takes native stack.
+  if self.depth_left <= 0 || self.depth >= 64 {
+    return Err(WasmTrap::{ code: TRAP_STACK_OVERFLOW, msg: "" })
+  }
   if f < m.num_imported_funcs {
-    return (self.imports[f].call)(self, args)
+    self.depth += 1
+    let saved = self.depth_left
+    self.depth_left = saved - 1
+    let r = (self.imports[f].call)(self, args)
+    self.depth_left = saved
+    self.depth -= 1
+    return r
   }
   self.ensure_stacks()
   // A host re-entry counts as a frame of the call depth.
@@ -745,13 +769,22 @@ pub fn WasmInstance::release_memory(self : WasmInstance) -> Result[Unit, String]
   if self.module.num_imported_mems == 0 {
     self.mem = Memory::new(0L, 0L)
   }
-  // Own tables let go of the instances they name (breaks instance <-> table cycles).
-  for i in self.module.num_imported_tables..<self.tables.length() {
+  // Entries naming this instance's functions are cleared, in its own and in
+  // shared tables; what other instances put there stays.
+  for i in 0..<self.tables.length() {
     let t = self.tables[i]
-    t.home = None
-    t.owners.clear()
+    if i >= self.module.num_imported_tables {
+      t.home = None
+    }
     for k in 0..<t.elems.length() {
-      t.elems[k] = -1L
+      let e = t.elems[k]
+      if e >= 0L {
+        let slot = (e >> 32).to_int()
+        let mine = if slot == 0 { t.creator_id == self.id } else { physical_equal(t.owners[slot - 1], self) }
+        if mine {
+          t.elems[k] = -1L
+        }
+      }
     }
   }
   self.released = true

@@ -386,3 +386,120 @@ test "units: memory.grow past the cap returns -1 without charging fuel" {
     panic("grew past the cap")
   }
 }
+
+test "units: the sandbox presets stop an endless start function on their own" {
+  for cfg in [WasmConfig::sandbox_4mib(), WasmConfig::sandbox_16mib(), WasmConfig::default()] {
+    match instantiate(unit("start_loop", cfg), HostLinker::new(), cfg) {
+      Ok(_) => panic("endless start function returned")
+      Err(e) => if !e.starts_with("uninstantiable:") || !e.contains("out of fuel") { panic(e) }
+    }
+  }
+}
+
+test "units: metered code never calls unmetered code; the callee keeps its own fuel" {
+  let metered = WasmConfig::default()
+  let unmetered = WasmConfig::{ ..WasmConfig::default(), fuel: false }
+  let free = inst_of(unit("callee", unmetered), HostLinker::new(), unmetered)
+  let l = HostLinker::new()
+  l.define_instance("callee", free)
+  let caller = inst_of(unit("caller", metered), l, metered)
+  for name in ["direct", "indirect"] {
+    match caller.call(name, [10L]) {
+      Ok(_) => panic(name + ": metered code ran unmetered code")
+      Err(e) => if !e.msg.contains("cannot call unmetered") { panic(name + ": " + e.to_string()) }
+    }
+  }
+  let (callee, l2) = callee_linker(metered)
+  let caller2 = inst_of(unit("caller", metered), l2, metered)
+  callee.set_fuel(777L)
+  for name in ["direct", "indirect"] {
+    caller2.set_fuel(1000000L)
+    if ret(caller2, name, [100L]) != 100L || callee.fuel_remaining() != 777L {
+      panic(name + ": callee budget touched")
+    }
+    caller2.set_fuel(500L)
+    if trap_of(caller2, name, [100000L]) != TRAP_OUT_OF_FUEL || callee.fuel_remaining() != 777L {
+      panic(name + ": callee budget touched by a trap")
+    }
+  }
+}
+
+test "units: host imports count as re-entries (start, reset, recursion)" {
+  let cfg = WasmConfig::default()
+  let seen : Array[String] = []
+  let l = HostLinker::new()
+  l.define_func("host", "start", [], [], fn(i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
+    match i.reset() {
+      Ok(_) => seen.push("reset ran")
+      Err(e) => seen.push(e)
+    }
+    match i.release_memory() {
+      Ok(_) => seen.push("release ran")
+      Err(e) => seen.push(e)
+    }
+    Ok([])
+  })
+  let _ = inst_of(unit("host_start", cfg), l, cfg)
+  if seen.length() != 2 || seen[0] != "instance is active" || seen[1] != "instance is active" {
+    panic("host start function could reset")
+  }
+  // A host function calling back into the instance without end: 64 nested entries at most.
+  let rl = HostLinker::new()
+  let calls : Array[Int] = [0]
+  rl.define_func("host", "poke", [], [], fn(i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
+    calls[0] = calls[0] + 1
+    if calls[0] > 1000 {
+      return Ok([])
+    }
+    match i.call("run", []) {
+      Ok(_) => Ok([])
+      Err(e) => Err(e)
+    }
+  })
+  let r = inst_of(unit("reenter", cfg), rl, cfg)
+  if trap_of(r, "run", []) != TRAP_STACK_OVERFLOW || calls[0] > 64 {
+    panic("host recursion: \{calls[0]} entries")
+  }
+  calls[0] = 5000
+  if ret(r, "run", []) != 1L {
+    panic("run after the overflow")
+  }
+}
+
+test "units: release_memory clears only its own entries from a shared table" {
+  let cfg = WasmConfig::default()
+  let owner = inst_of(unit("table_owner", cfg), HostLinker::new(), cfg)
+  let l = HostLinker::new()
+  l.define_instance("owner", owner)
+  let user = inst_of(unit("table_user", cfg), l, cfg)
+  if ret(user, "call", [0L]) != 1L || ret(user, "call", [1L]) != 2L {
+    panic("before release")
+  }
+  match owner.release_memory() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  if ret(user, "call", [1L]) != 2L {
+    panic("the user's own entry was cleared")
+  }
+  if trap_of(user, "call", [0L]) != TRAP_UNINIT_ELEM {
+    panic("the released owner's entry survived")
+  }
+}
+
+test "units: a call that cannot pay its entry runs nothing" {
+  let cfg = WasmConfig::default()
+  let m = match compile(big_locals_module(1000), cfg) {
+    Ok(m) => m
+    Err(e) => panic(e)
+  }
+  let i = inst_of(m, HostLinker::new(), cfg)
+  i.set_fuel(0L)
+  if trap_of(i, "big", []) != TRAP_OUT_OF_FUEL {
+    panic("ran on 0 fuel")
+  }
+  i.set_fuel(100000L)
+  if ret(i, "big", []) != 0L {
+    panic("locals not zero")
+  }
+}

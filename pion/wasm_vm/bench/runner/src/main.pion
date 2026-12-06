@@ -61,7 +61,8 @@ fn main(world : World) -> Unit {
   let bytes = oks(fs_read_bytes(world, argv[1]))
   let fuel = argv.length() < 3 || argv[2] == "fuel"
   let samples = if argv.length() >= 4 { argv[3].to_int().unwrap_or(7) } else { 7 }
-  let cfg = wasm_vm::WasmConfig::{ ..wasm_vm::WasmConfig::default(), fuel }
+  // Fuel as wasmi's runner gives (u64::MAX / 4, capped to Int64 here): metering on, never exhausted.
+  let cfg = wasm_vm::WasmConfig::{ ..wasm_vm::WasmConfig::default(), fuel, initial_fuel: 0x3fffffffffffffffL }
   let linker = wasm_vm::HostLinker::new()
   let m = oks(wasm_vm::compile(bytes, cfg))
   let inst = oks(wasm_vm::instantiate(m, linker, cfg))
