@@ -158,8 +158,7 @@ pub fn ClientCore::mark_chat_read(
     Some(s) => if s.length() > 0 { s } else { self.station }
     None => self.station
   }
-  self.viewer_marks.set_read(target_st, thread, read_seq)
-  let result = self.local_outbox.mark_read(self.rt, thread, read_seq, unread_count, station=Some(target_st))
+  let result = self.read_thread_reconciled(target_st, thread, read_seq, unread_count=unread_count)
   match result {
     sql::SqlResult::Ok(_) => match store::get_chat_by_thread(self.db, target_st, thread) {
       sql::SqlResult::Ok(Some(row)) => self.workspace_marks_changed(target_st, [row.id])

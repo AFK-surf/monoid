@@ -192,7 +192,7 @@ test("blackbox HTTP: session actions (/stop, /evict, /warm, /compact, /clear, /s
     assert.equal((await s.ask(s.member, "POST", `/sessions/${encKey}/cancel-retry`, { thread, seq: noticeSeq + 1 })).status, 200);
     assert.equal((await s.ask(s.member, "POST", `/sessions/${encKey}/cancel-retry`, { thread, seq: noticeSeq })).status, 200);
     {
-      const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       assert.equal((db.prepare("SELECT outcome FROM turns WHERE id = 'retry-1'").get() as any).outcome, "aborted");
       db.close();
     }

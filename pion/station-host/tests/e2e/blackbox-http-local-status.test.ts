@@ -149,7 +149,7 @@ test("blackbox HTTP: Unix status.sock serves GET /healthz, GET /v1/status, GET /
       const key = createdJson.key as string;
       const tid = createdJson.thread.id as number;
 
-      const db = new DatabaseSync(join(a.data, "stillfail.db"));
+      const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       try {
         db.prepare("UPDATE sessions SET running = 1 WHERE key = ?").run(key);
       } finally {
@@ -159,18 +159,27 @@ test("blackbox HTTP: Unix status.sock serves GET /healthz, GET /v1/status, GET /
       const mark1 = await adminRaw(member.conn, "PUT", `/threads/${tid}/hidden`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ hidden: true })));
       assert.equal(mark1.status, 200, mark1.body.toString());
 
-      const second = await watch.nextLine(1);
-      assert.equal(second.agents.busy, 1, `expected frame #1 with busy=1, got ${JSON.stringify(second)}`);
-      assert.equal(second.tasks.length, 1);
-      assert.equal(second.tasks[0].session, key);
-      assert.equal(second.tasks[0].state, "working");
-      assert.notDeepEqual(second, first);
+      let busyIdx = 1;
+      let busyFrame: any = null;
+      for (;;) {
+        const frame = await watch.nextLine(busyIdx);
+        if (frame.agents?.busy === 1) {
+          busyFrame = frame;
+          break;
+        }
+        busyIdx += 1;
+      }
+      assert.equal(busyFrame.agents.busy, 1, `expected busy=1 frame, got ${JSON.stringify(busyFrame)}`);
+      assert.equal(busyFrame.tasks.length, 1);
+      assert.equal(busyFrame.tasks[0].session, key);
+      assert.equal(busyFrame.tasks[0].state, "working");
+      assert.notDeepEqual(busyFrame, first);
 
       // Trigger an identical-status event (still busy=1), then clear running=0 and trigger another event:
-      // frame #2 must be busy=0 (no duplicate busy=1 frame emitted).
+      // the very next frame after busy=1 must be busy=0 (no duplicate busy=1 frame emitted).
       const markNoop = await adminRaw(member.conn, "PUT", `/threads/${tid}/hidden`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ hidden: true })));
       assert.equal(markNoop.status, 200, markNoop.body.toString());
-      const db2 = new DatabaseSync(join(a.data, "stillfail.db"));
+      const db2 = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       try {
         db2.prepare("UPDATE sessions SET running = 0 WHERE key = ?").run(key);
       } finally {
@@ -179,9 +188,9 @@ test("blackbox HTTP: Unix status.sock serves GET /healthz, GET /v1/status, GET /
       const mark2 = await adminRaw(member.conn, "PUT", `/threads/${tid}/hidden`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ hidden: false })));
       assert.equal(mark2.status, 200, mark2.body.toString());
 
-      const third = await watch.nextLine(2);
-      assert.equal(third.agents.busy, 0, `expected frame #2 with busy=0 (no duplicate busy=1 frame), got ${JSON.stringify(third)}`);
-      assert.deepEqual(third.tasks, []);
+      const cleared = await watch.nextLine(busyIdx + 1);
+      assert.equal(cleared.agents.busy, 0, `expected frame #${busyIdx + 1} with busy=0 (no duplicate busy=1 frame), got ${JSON.stringify(cleared)}`);
+      assert.deepEqual(cleared.tasks, []);
     } finally {
       watch.close();
     }

@@ -319,8 +319,7 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : mb
   }
   sfbase::history_push()
   if ws != w.id {
-    sfbase::app.picked.set(ws)
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_361_42 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(ws))]; mbt_compat::ordered_map_from_array(__mbt_pairs_361_42) })), sfbase::answer_unread)
+    sfbase::window_workspace_to(ws, fn(ws) { sfbase::workspace_pref_set(src, ws) })
     desk_home()
   }
   sfbase::nav_over_home([.Chat(chat)])

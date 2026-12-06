@@ -262,6 +262,7 @@ pub struct Incoming {
   conn : base_codec::Json
   gone : effect::Deferred[Closed]
   mut asked : Bool
+  mut close_sent : Bool
   fibers : effect::EffectScope
   accepting : Accepting
 }
@@ -405,6 +406,7 @@ fn Mesh::took_conn(self : Mesh, conn : base_codec::Json, peer : String, alpn : S
     conn: conn,
     gone: effect::Deferred::new(),
     asked: false,
+    close_sent: false,
     fibers: self.fibers,
     accepting: Accepting::new(),
   }
@@ -856,9 +858,10 @@ pub fn Incoming::open_k(self : Incoming, k : (effect::Exit[Inbound]) -> Unit) ->
 }
 
 pub fn Incoming::close(self : Incoming, reason : String = "closed") -> Unit {
-  if self.gone.is_done() {
+  if self.close_sent || self.gone.is_done() {
     return
   }
+  self.close_sent = true
   self.sh.tell(
     "conn.close",
     base_codec::json_obj([("id", self.conn), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str(reason))]),

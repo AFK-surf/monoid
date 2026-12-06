@@ -1,3 +1,4 @@
+import "host_runtime"
 import "base_codec"
 
 pub struct ScreenReader {
@@ -32,10 +33,21 @@ pub struct ScreenViews {
   change : AtomicInt
   wake_changed : AtomicInt
   linux_mic : Mutex[Option[LinuxMicLease]]
+  /// The Mac's curtain (screen_curtain.pion): the view that put it up now (its serial; 0 none), the serials given, and
+  /// how many times it went by itself (`curtain_ended`) and whether the last was the Mac's Esc.
+  pub curtain_holder : AtomicInt
+  pub curtain_serial : AtomicInt
+  curtain_gone : AtomicInt
+  curtain_escaped : AtomicInt
+  /// Wakes the helper's watch (helper_permission_watch.pion), which brings the curtain's going by itself.
+  watch_wake : Mutex[Option[host_runtime::Mailbox[Unit]]]
+  /// Each screen's mode before a view first changed its resolution (screen_resolution.pion), put back as its last view
+  /// ends.
+  modes_before : Mutex[Map[String,String]]
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
-  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None)}
+  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new())}
 }
 
 pub fn ScreenViews::version(self : ScreenViews) -> Int { self.change.load() }
@@ -85,6 +97,80 @@ pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenRea
   self.changed()
   current
 }
+
+/// The Mac's curtain went by itself (still.fail Helper's watch: `escape`, the Mac's Esc twice, or `ended`, its last
+/// view; `revoke`: found gone where one was held, the helper having ended): nobody holds it; after the Mac's Esc (or
+/// with `revoke`) every person's view that drove the desktop only watches, held from driving again for a while, so the
+/// session the Mac's person ended does not go on.
+pub fn ScreenViews::curtain_ended(self : ScreenViews, reason : String, revoke : Bool = false) -> Unit {
+  self.curtain_holder.store(0)
+  self.curtain_escaped.store(if reason == "escape" { 1 } else { 0 })
+  let _ = self.curtain_gone.fetch_add(1)
+  if reason == "escape" || revoke {
+    let views = self.views.lock()
+    let held = self.held.lock()
+    for key in views.keys() {
+      let view = views[key]
+      if view.screen == "desktop" && !view.agent && view.view.ended.load() == 0 { let _ = yield_screen_view(views,held,view,"") }
+    }
+    self.held.unlock()
+    self.views.unlock()
+  }
+  self.changed()
+}
+
+/// The helper's watch (re)connected and read the curtain as `on` (None: it did not say): one held here that the
+/// helper no longer has went by itself while nobody watched; whether it was found so.
+fn ScreenViews::curtain_reconciled(self : ScreenViews, on : Option[Bool]) -> Bool {
+  if on != Some(false) || self.curtain_holder.load() == 0 { return false }
+  self.curtain_ended("ended",revoke=true)
+  true
+}
+
+/// Who wakes the helper's watch (set as it is followed), and waking it (a desktop view opening).
+pub fn ScreenViews::wake_watch_with(self : ScreenViews, wake : host_runtime::Mailbox[Unit]) -> Unit {
+  let _ = self.watch_wake.lock()
+  self.watch_wake.set(Some(wake))
+  self.watch_wake.unlock()
+}
+
+fn ScreenViews::wake_watch(self : ScreenViews) -> Unit {
+  let wake = self.watch_wake.lock()
+  self.watch_wake.unlock()
+  if let Some(mailbox) = wake { let _ = mailbox.try_send(()) }
+}
+
+/// `screen`'s mode before a view first changed it (its `resolution` fields as JSON), kept where none is.
+fn ScreenViews::keep_mode(self : ScreenViews, screen : String, mode : String) -> Unit {
+  let kept = self.modes_before.lock()
+  if !kept.contains(screen) { kept.set(screen,mode) }
+  self.modes_before.unlock()
+}
+
+fn ScreenViews::mode_kept(self : ScreenViews, screen : String) -> Bool {
+  let kept = self.modes_before.lock().contains(screen)
+  self.modes_before.unlock()
+  kept
+}
+
+/// `screen`'s mode before, taken to put back where no view of it is open any more (agents' too).
+fn ScreenViews::take_mode_if_last(self : ScreenViews, screen : String) -> Option[String] {
+  let views = self.views.lock()
+  let mut open = false
+  for key in views.keys() {
+    let v = views[key]
+    if v.screen == screen && v.view.ended.load() == 0 { open = true }
+  }
+  let kept = self.modes_before.lock()
+  let mode = if open { None } else { kept.get(screen) }
+  if mode is Some(_) { let _ = kept.remove(screen) }
+  self.modes_before.unlock()
+  self.views.unlock()
+  mode
+}
+
+/// How many times the curtain went by itself, and whether the last was the Mac's Esc.
+fn ScreenViews::curtain_told(self : ScreenViews) -> (Int,Bool) { (self.curtain_gone.load(),self.curtain_escaped.load() == 1) }
 
 pub fn ScreenViews::leave(self : ScreenViews, id : String) -> Unit {
   let views = self.views.lock()

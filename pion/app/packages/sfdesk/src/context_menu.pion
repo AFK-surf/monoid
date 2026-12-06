@@ -110,10 +110,10 @@ fn context_open_at(x : Double, y : Double) -> Unit {
       context_count.v += 1
       let n = context_count.v
       // (those gone their way out let go of as another opens: never as one goes, what it is let go in)
-      let left = mbt_compat::arr_filter(context_menus.untracked(), fn(m) { !mbt_compat::ordered_map_contains_mapkey(context_menus_gone, m) })
+      let left = mbt_compat::arr_filter(context_menus.v.untracked(), fn(m) { !mbt_compat::ordered_map_contains_mapkey(context_menus_gone, m) })
       context_menus_gone.clear()
-      context_menus.set(mbt_compat::arr_concat(left, [n]))
-      context_now.set(n)
+      context_menus.v.set(mbt_compat::arr_concat(left, [n]))
+      context_now.v.set(n)
     }
     context_told()
   })
@@ -195,7 +195,7 @@ fn context_share_at(x : Double, y : Double, go : () -> Unit, link : String, word
 fn context_closed() -> Unit {
   context.open = false
   view::transition(fn() {
-    context_now.set(0)
+    context_now.v.set(0)
     sfbase::share_offered.set(Option::None)
     context_lit()
   })
@@ -209,7 +209,7 @@ fn context_reset() -> Unit {
   context.share_words = ""
   context.share_key = ""
   context.share_excerpt = Option::None
-  context_menus.set([])
+  context_menus.v.set([])
   context_menus_gone.clear()
   context_count.v = 0
   context_copying.set("")
@@ -258,7 +258,7 @@ pub fn context_menu_node(v : view::View) -> Unit {
   })
   // (its slots made only once a menu opens or an image is copied in this window: zero nodes at rest on every screen)
   let mounted = mbt_compat::ref_new(false)
-  v.reacts(fn() { (!context_menus.get().is_empty() || context_copying.get() != "") && context.window == wid }, fn(active) {
+  v.reacts(fn() { (!context_menus.v.get().is_empty() || context_copying.get() != "") && context.window == wid }, fn(active) {
     if active && !mounted.v {
       mounted.v = true
       context_menu_slots(v, wid)
@@ -269,12 +269,12 @@ pub fn context_menu_node(v : view::View) -> Unit {
 ///|
 /// The context menu's each-slot and image-copy slot in `v` for window `wid`, mounted on first use (context_menu_node).
 fn context_menu_slots(v : view::View, wid : Int) -> Unit {
-  v.each(fn() { if context.window == wid { context_menus.get() } else { [] } }, fn(n) { n }, fn(cell, k) {
+  v.each(fn() { if context.window == wid { context_menus.v.get() } else { [] } }, fn(n) { n }, fn(cell, k) {
     // (over the window, as what it holds is)
     cell.over(.Is(true), loc="src/sfdesk/context_menu.mbt:272:5-272:24@stillfail") |> ignore
     let n = k.untracked()
     let (x, y) = (context.x, context.y)
-    let open = fn() { context_now.get() == n && context.window == wid }
+    let open = fn() { context_now.v.get() == n && context.window == wid }
     let kept : signals::Ref[Option[Array[Option[sf::MenuItem]]]] = mbt_compat::ref_new(Option::None)
     let live = fn() {
       context_said.get() |> ignore

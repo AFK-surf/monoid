@@ -104,6 +104,13 @@ struct ScreenUi {
   mut lock_mods : Int
   fling : ScrollFling
   ripple : signals::Signal[Option[(Double, Double, Double)]]
+  mut kb_was : Double
+  keys_over : signals::Signal[Bool]
+  mut arrow_stop : () -> Unit
+  mut arrow_mods : Int
+  map_reach : signals::Signal[(Int, Double)]
+  mut keys_cap : Option[view::View]
+  mut zoom_box : (Double, Double)
 }
 
 ///|
@@ -170,6 +177,13 @@ fn screen_ui(key : String) -> ScreenUi {
         drops_card: Option::None,
         mouse_pair: Option::None,
         held_nudge: signals::signal(0),
+        kb_was: 0.0,
+        keys_over: signals::signal(false, same=fn(a, b) { a == b }),
+        arrow_stop: fn() { },
+        arrow_mods: 0,
+        map_reach: signals::signal((0, 0.0), same=fn(a, b) { a == b }),
+        keys_cap: Option::None,
+        zoom_box: (0.0, 0.0),
       }
       screen_uis.set(key, u)
       u

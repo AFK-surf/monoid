@@ -6,6 +6,7 @@ import "mesh"
 import "shell"
 
 let HUB_UNAVAILABLE : String = "hub_unavailable"
+let HUB_REMOTE_EOF : String = "hub_remote_eof"
 let HUB_HANDSHAKE_MS : Int = 10000
 let HUB_CONNECTOR_MS : Int = 30000
 let HUB_PING_MS : Int = 25000
@@ -20,7 +21,9 @@ pub struct HubClientPool {
   sh : shell::Shell
   read_token_k : (String, () -> Bool, (effect::Exit[base_codec::Json]) -> Unit) -> Unit
   links : Map[String, SharedHubLink]
+  mut draining : Array[SharedHubLink]
   probes : Map[String, HubProbe]
+  probe_auth_gens : Map[String, Int]
   mut routes : Map[String, String]
   cold_events : effect::Semaphore
   mut connector_changed : (String, Bool) -> Unit
@@ -45,6 +48,7 @@ struct SharedHubLink {
   connector_changed : (String, Bool) -> Unit
   probe_ready : () -> Unit
   disconnected : () -> Unit
+  stream_ended : () -> Unit
   mut next_connector : Int64
   mut pending_rosters : Int
   mut handle : Int64
@@ -74,7 +78,9 @@ pub fn HubClientPool::new(
     sh: sh,
     read_token_k: read_token_k,
     links: Map::new(),
+    draining: [],
     probes: Map::new(),
+    probe_auth_gens: Map::new(),
     routes: Map::new(),
     cold_events: effect::Semaphore::new(8),
     connector_changed: fn(_, _) {},
@@ -97,10 +103,22 @@ fn hub_workspaces(routes : Map[String, String], url : String) -> Array[String] {
 }
 
 pub fn HubClientPool::configure(self : HubClientPool, routes : Map[String, String]) -> Unit {
+  for ws in self.probe_auth_gens.keys() {
+    if routes.get(ws) != self.routes.get(ws) { self.probe_auth_gens.remove(ws) }
+  }
   for url in self.probes.keys() {
     if hub_workspaces(routes, url) != hub_workspaces(self.routes, url) { self.clear_probe(url) }
   }
   self.routes = routes
+  let draining = self.draining
+  self.draining = []
+  for link in draining {
+    if hub_workspaces(routes, link.url) == link.workspaces {
+      self.draining.push(link)
+    } else {
+      link.close(HUB_UNAVAILABLE)
+    }
+  }
   for url in self.links.keys() {
     match self.links.get(url) {
       Some(link) => if hub_workspaces(routes, url).join(",") != link.workspaces.join(",") {
@@ -120,8 +138,22 @@ fn hub_error(why : String) -> effect::EffectError {
   effect::EffectError::Custom(why)
 }
 
-fn SharedHubLink::close(self : SharedHubLink, why : String) -> Unit {
+fn SharedHubLink::end_streams(self : SharedHubLink, why : String, remote_eof : Bool) -> Unit {
+  for sid in self.streams.keys() {
+    match self.streams.get(sid) {
+      Some(st) if remote_eof => st.eof()
+      Some(st) => st.stop(hub_error(why))
+      None => ()
+    }
+  }
+  if !remote_eof {
+    self.streams.clear()
+  }
+}
+
+fn SharedHubLink::close(self : SharedHubLink, why : String, remote_eof : Bool = false) -> Unit {
   if self.closed {
+    if !remote_eof { self.end_streams(why, false) }
     return
   }
   self.closed = true
@@ -142,13 +174,7 @@ fn SharedHubLink::close(self : SharedHubLink, why : String) -> Unit {
     }
   }
   self.connector_calls.clear()
-  for sid in self.streams.keys() {
-    match self.streams.get(sid) {
-      Some(st) => st.stop(hub_error(why))
-      None => ()
-    }
-  }
-  self.streams.clear()
+  self.end_streams(why, remote_eof)
   self.online.clear()
   for ws in self.rosters.keys() {
     match self.rosters.get(ws) {
@@ -453,7 +479,7 @@ fn SharedHubLink::receive_k(
           next(effect::Exit::Succeeded(()))
         }
       }
-      effect::Exit::Succeeded(shell::WsMessage::Close(_, _)) => k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+      effect::Exit::Succeeded(shell::WsMessage::Close(_, _)) => k(effect::Exit::Failed(hub_error(HUB_REMOTE_EOF)))
       effect::Exit::Succeeded(_) => next(effect::Exit::Succeeded(()))
       effect::Exit::Failed(_) => k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -492,7 +518,7 @@ fn SharedHubLink::start(
         effect::Exit::Failed(effect::EffectError::Custom(why)) => why
         _ => HUB_UNAVAILABLE
       }
-      self.close(why)
+      self.close(if why == HUB_REMOTE_EOF { HUB_UNAVAILABLE } else { why }, remote_eof=why == HUB_REMOTE_EOF)
       k(effect::Exit::Succeeded(()))
     }
     read_token_k(identity.public_hash, fn() -> Bool { !self.closed }, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
@@ -646,8 +672,12 @@ fn HubClientPool::retry_probe(self : HubClientPool, url : String) -> Unit {
   }))
 }
 
-pub fn HubClientPool::probe_connectors(self : HubClientPool, workspace : String) -> Unit {
+pub fn HubClientPool::probe_connectors(self : HubClientPool, workspace : String, auth_gen : Int = 0) -> Unit {
   guard self.routes.get(workspace) is Some(url) else { return }
+  if self.probe_auth_gens.get(workspace) is Some(previous) && previous != auth_gen {
+    self.clear_probe(url)
+  }
+  self.probe_auth_gens.set(workspace, auth_gen)
   match self.probes.get(url) {
     Some(probe) if probe.retry.is_some() => ()
     _ => { let _ = self.link(workspace) }
@@ -731,7 +761,10 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     None => return None
   }
   match self.links.get(url) {
-    Some(link) => if !link.closed { return Some(link) }
+    Some(link) => {
+      if !link.closed { return Some(link) }
+      if link.streams.keys().length() > 0 { self.draining.push(link) }
+    }
     None => ()
   }
   let workspaces = hub_workspaces(self.routes, url)
@@ -754,6 +787,14 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     probe_ready: fn() { self.clear_probe(url) },
     disconnected: fn() {
       if hub_workspaces(self.routes, url) == workspaces { self.retry_probe(url) }
+    },
+    stream_ended: fn() {
+      if self.draining.length() == 0 { return }
+      let kept : Array[SharedHubLink] = []
+      for link in self.draining {
+        if link.streams.keys().length() > 0 { kept.push(link) }
+      }
+      self.draining = kept
     },
     next_connector: 0L,
     pending_rosters: workspaces.length(),

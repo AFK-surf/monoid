@@ -207,6 +207,14 @@ export function cacheOfSession(db: DatabaseSync, session: string, fromMs: number
   const prevAt = (db.prepare(PREV_AT_READ).get(session, fromMs) as { prev_at: number | null }).prev_at;
   let p = prevAt === null ? undefined : db.prepare(PREV_READ).get(session, prevAt) as CallRow | undefined;
   const calls = db.prepare(CALLS_READ).all(session, fromMs) as CallRow[];
+  const modelKeys = new Map<string, string>();
+  const keyOf = (m: string) => {
+    if (m === "") return "";
+    let k = modelKeys.get(m);
+    if (k === undefined) modelKeys.set(m, k = modelKey(m));
+    return k;
+  };
+  let pKey = p === undefined ? "" : keyOf(p.model ?? "");
   const out = new Map<string, CacheRow>();
   for (const c of calls) {
     const profile = c.profile ?? "";
@@ -219,8 +227,8 @@ export function cacheOfSession(db: DatabaseSync, session: string, fromMs: number
     const m = row.m;
     m[0]! += 1; m[1]! += c.calls; m[2]! += c.input + c.cache_read + c.cache_write + c.cache_write_long; m[3]! += c.cache_read;
     const ctx = c.context ?? 0;
-    const key = modelKey(model);
-    if (p !== undefined && p.runtime === c.runtime && key !== "" && modelKey(p.model ?? "") === key) {
+    const key = keyOf(model);
+    if (p !== undefined && p.runtime === c.runtime && key !== "" && pKey === key) {
       const pctx = p.context ?? 0;
       if (pctx >= CACHE_FROM && ctx >= CACHE_FROM && ctx * 100 >= pctx * CACHE_KEPT_PCT) {
         const exp = Math.min(pctx, ctx);
@@ -239,6 +247,7 @@ export function cacheOfSession(db: DatabaseSync, session: string, fromMs: number
       }
     }
     p = c;
+    pKey = key;
   }
   return [...out.values()];
 }

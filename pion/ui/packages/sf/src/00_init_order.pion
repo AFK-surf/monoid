@@ -7660,7 +7660,13 @@ let window_keys_pill_h : Double = bar_key_side + 2.0 * window_keys_pill_pad
 let window_keys_gap : Double = 2.0
 
 // Whether the window in place has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`), kept apart for
-// each window: its pill a key wider, what stands before it kept clear of that too (window_keys_w).
+// each window and captured by a reactive context hook so cross-window ticks (e.g. a secondary window's bar re-evaluating
+// while window 0 is active) always read the owning window's docked signal (`window_keys_w`).
 let window_keys_docked : signals::Ref[signals::Signal[Bool]] = mbt_compat::ref_new(signals::signal(false, same=fn(a, b) { a == b }))
 
-let __mbt_init_window_keys_docked : Unit = ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
+let window_keys_docked_enter_cache : signals::Ref[Option[(signals::Signal[Bool], () -> (() -> Unit))]] = mbt_compat::ref_new(Option::None)
+
+let __mbt_init_window_keys_docked : Unit = {
+  ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
+  signals::register_reactive_context(window_keys_docked_capture)
+}

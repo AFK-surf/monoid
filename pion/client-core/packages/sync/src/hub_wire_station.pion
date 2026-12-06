@@ -446,21 +446,51 @@ fn HubWrappedStation::events_k(
 ) -> Unit {
   let mut status = 0
   let mut too_old = false
+  let err_chunks : Array[Bytes] = []
+  let mut err_size = 0
   self.route_k(self.request_of("GET", path, headers, Bytes::new(0), true),
     fn(code : Int, hs : Array[(String, String)]) -> Bool {
       too_old = station_too_old(hs, path)
       status = if too_old { 426 } else { code }
+      if too_old {
+        return false
+      }
+      if status == 426 {
+        return true
+      }
       if status < 200 || status >= 300 {
         return false
       }
       on_live()
       on_headers(hs)
       true
-    }, fn(piece : Bytes) -> Bool { on_piece(piece); true }, fallback, fn(ex : effect::Exit[Unit]) -> Unit {
+    }, fn(piece : Bytes) -> Bool {
+      if status == 426 {
+        if piece.length() <= mesh::max_body - err_size {
+          err_chunks.push(piece)
+          err_size += piece.length()
+          return true
+        }
+        return false
+      }
+      on_piece(piece)
+      true
+    }, fallback, fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Succeeded(_) if status < 200 || status >= 300 => {
-          let msg = if too_old { "events stream status 426: station_too_old" } else { "events stream status " + status.to_string() }
-          k(effect::Exit::Failed(hub_error(msg)))
+          if too_old {
+            k(effect::Exit::Failed(hub_error("events stream status 426: station_too_old")))
+          } else if status == 426 {
+            let err_body = Bytes::new(err_size)
+            let mut off = 0
+            for c in err_chunks {
+              hub_copy(err_body, off, c)
+              off += c.length()
+            }
+            k(effect::Exit::Failed(stream_426_error(err_body)))
+          } else {
+            k(effect::Exit::Failed(hub_error("events stream status " + status.to_string())))
+          }
         }
         _ => k(ex)
       }

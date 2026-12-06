@@ -93,7 +93,7 @@ test("blackbox HTTP: projects info, thread classification, rename, merge, RBAC a
     assert.equal(cls2.status, 200, cls2.text);
 
     // Verify SQLite thread rows have project_locked = 1 and normalized tags.
-    const db = new DatabaseSync(join(a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
       const r1 = db.prepare("SELECT project, project_locked, tags FROM threads WHERE id = ?").get(tid1) as any;
       assert.equal(r1.project, "Alpha");
@@ -117,7 +117,7 @@ test("blackbox HTTP: projects info, thread classification, rename, merge, RBAC a
     const mrg = await ask(member, "POST", "/projects/merge", { from: "Beta", to: "Gamma" });
     assert.equal(mrg.status, 200, mrg.text);
 
-    const db2 = new DatabaseSync(join(a.data, "stillfail.db"));
+    const db2 = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
       const p1 = (db2.prepare("SELECT project FROM threads WHERE id = ?").get(tid1) as any).project;
       const p2 = (db2.prepare("SELECT project FROM threads WHERE id = ?").get(tid2) as any).project;

@@ -147,7 +147,17 @@ test "comma-status-count: task.status pending counts only readable pending messa
   let _ = db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(2,1,'message','person','u','unjoined',5)", [])
   let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,1,?1,NULL)", [base_codec::json_str(key)])
 
+  // Observe SQL executed by comma_pending_count to prove message/letter body columns are never read.
+  let mut touched_body_col = false
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    let low = station_common::ascii_lower(sql)
+    for col in [".text", ".attachments", ".quotes", ".agent_identity", ".target", ".letter"] {
+      if low.contains(col) { touched_body_col = true }
+    }
+  }))
   debug_assert(comma_pending_count(db, key) == 2, "expected pending=2 (1 message + 1 letter)")
+  db.set_query_observer(None)
+  debug_assert(!touched_body_col, "comma_pending_count must never read message or letter body columns")
 
   // Mark both delivered -> pending becomes 0.
   let _ = db.run("UPDATE deliveries SET delivered_at = 20 WHERE thread = 1 AND n = 1 AND session = ?1", [base_codec::json_str(key)])

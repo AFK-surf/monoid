@@ -1838,6 +1838,19 @@ pub fn CloudStore::lock_off(self : CloudStore, ws : Option[String] = None) -> Op
   }
 }
 
+/// Whether `genesis` was locally turned off for `ws` (`.off` record lists it); unreadable `.off` fails closed.
+pub fn CloudStore::is_genesis_off(
+  self : CloudStore,
+  genesis : String,
+  ws : Option[String] = None,
+) -> Result[Bool, String] {
+  let path = self.lock_file(ws)
+  match read_off(path, self.fs)? {
+    Some(r) => Ok(station_common::str_array_contains(r.genesis, genesis))
+    None => Ok(false)
+  }
+}
+
 pub fn CloudStore::id_of(self : CloudStore, ws : Option[String]) -> String {
   if self.is_home(ws) {
     match self.state {
@@ -3215,6 +3228,9 @@ pub fn CloudStore::grant_keys(
 
 pub fn CloudStore::left_joined(self : CloudStore, ws : String) -> Unit {
   self.plane_lock_seqs.remove(ws)
+  // Intentionally stricter than Node: drop any pending moved-lock offer on workspace leave so stale
+  // offers cannot linger across leave/rejoin; `plane_lock_seqs` is cleared above, so rejoining re-delivers it.
+  let _ = self.moved_offered.remove(ws)
 }
 
 pub let MONOID_ORIGIN : String = "https://app.monoid.build"

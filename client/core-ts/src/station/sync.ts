@@ -1885,70 +1885,129 @@ export class StationsSync {
   /// slow link carried for a page seldom opened.
   #archivedChanged(address: string, ctx: SpanContext | null = null): Deferred.Deferred<void, CoreError>[] {
     const link = this.#links.get(address);
-    if (link) link.archivedCurrent = false;
+    if (link) {
+      link.archivedCurrent = false;
+      link.archivedFloor = null;
+    }
     if (!this.#core.store.inUse({ topic: "archivedRows", station: address })) return [];
-    return [this.#enqueue(address, "archived", Priority.background, this.#archived(address, ctx))];
+    return [this.#enqueueArchived(address, "archived", Priority.background, this.#archived(address, ctx))];
   }
 
-  /// A page shows the station's archived chats: read, unless what is held is as the station has it.
+  /// A page shows the station's archived chats: read, unless what is held already covers what is shown.
   archivedShown(address: string): void {
     const link = this.#links.get(address);
-    if (link && !link.archivedCurrent) this.#enqueue(address, "archived", Priority.shown, this.#archived(address));
+    if (!link) return;
+    if (link.archivedCurrent || link.archiveReading) return;
+    const floor = this.#core.views.archiveFloor(address);
+    if (floor !== null && link.archivedFloor !== null && link.archivedFloor <= floor) return;
+    this.#enqueueArchived(address, "archived", Priority.shown, this.#archived(address));
+  }
+
+  /// No active view watches `archivedRows` for `address` any longer: stop any in-flight pagination sweep at once.
+  /// If a full sweep had already finished (`!archiveReading`), `archivedCurrent` stays true so reopening does not re-read.
+  archivedHidden(address: string): void {
+    const link = this.#links.get(address);
+    if (!link) return;
+    const wasReading = link.archiveReading;
+    const task = link.archiveTask;
+    if (!wasReading && task === null) return;
+    link.archiveSweep++;
+    link.archiveTask = null;
+    if (task !== null) this.#core.scheduler.cancel(address, task);
+    if (wasReading) {
+      link.archivedCurrent = false;
+      link.archiveReading = false;
+      this.onChange(address, "link");
+    }
+  }
+
+  #enqueueArchived(address: string, what: string, priority: number, work: Effect.Effect<void, CoreError>) {
+    const link = this.#links.get(address);
+    const prev = link?.archiveTask ?? null;
+    const key = `${address} ${what}`;
+    if (prev !== null && prev !== key) this.#core.scheduler.cancel(address, prev);
+    if (link) link.archiveTask = key;
+    return this.#enqueue(address, what, priority, work);
   }
 
   /// The station's archive, read a page at a time from its latest (`?page=`, its next where the one before ended): each
-  /// page put in with what is held of those older than it, until its end, then what was read alone. Read whole at once,
-  /// the archive of many chats took 60 s on a station, every other read of devices waiting (2026-11-03). A station from
-  /// before pages none: its answer, the whole list, is put in as it was. A page not answered is asked again a little later
-  /// (as `#read`); given up on, what was read stays, said to fall short (`archiveFailed`), and it is read again as it is shown again.
+  /// page merged incrementally into SQLite (`mergeArchivedPage`), stopping as soon as no active view watches it
+  /// (`archivedHidden`) or a bounded viewer's window (`archiveFloor`, e.g. `fleet`'s 8 days) is covered. Read whole at
+  /// once, the archive of many chats took 60 s on a station, every other read of devices waiting (2026-11-03). A station
+  /// from before pages none: its answer, the whole list, is put in as it was. A page not answered is asked again a
+  /// little later (as `#read`); given up on, what was read stays, said to fall short (`archiveFailed`), and it is read
+  /// again as it is shown again.
   #archived(address: string, ctx: SpanContext | null = null): Effect.Effect<void, CoreError> {
     return Effect.suspend(() => {
       const link = this.#links.get(address);
-      if (link) {
-        link.archivedCurrent = true;
-        link.archiveReading = true;
-        link.archiveFailed = null;
-        this.onChange(address, "link");
-      }
       const topic = { topic: "archivedRows", station: address };
-      return this.#archivedFrom(address, topic, "", [], ctx);
+      if (!link || !this.#core.store.inUse(topic)) return Effect.void;
+      const sweep = ++link.archiveSweep;
+      link.archivedCurrent = true;
+      link.archiveReading = true;
+      link.archiveFailed = null;
+      link.archivedFloor = null;
+      this.onChange(address, "link");
+      return this.#archivedFrom(address, topic, "", sweep, new Set<string>(), null, null, ctx);
     });
   }
 
-  #archivedFrom(address: string, topic: Topic, page: string, read: unknown[], ctx: SpanContext | null, attempt = 0, startGen?: number): Effect.Effect<void, CoreError> {
+  #archivedFrom(
+    address: string,
+    topic: Topic,
+    page: string,
+    sweep: number,
+    seen: Set<string>,
+    prevOrd: number | null,
+    upperBound: number | null,
+    ctx: SpanContext | null,
+    attempt = 0,
+    startGen?: number,
+  ): Effect.Effect<void, CoreError> {
     return this.#asked((asked) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
-      if (!link) return;
+      if (!link || link.archiveSweep !== sweep) return;
       const stopped = (why: string | null) => {
+        if (this.#links.get(address) !== link || link.archiveSweep !== sweep) return;
         link.archivedCurrent = false;
         link.archiveReading = false;
         link.archiveFailed = why;
+        link.archiveTask = null;
         this.onChange(address, "link");
       };
-      if (!this.reachable(address)) return stopped(null);
+      if (!this.reachable(address) || !this.#core.store.inUse(topic)) return stopped(null);
       const ws = ofAddress(address);
       const readGen = startGen ?? this.#core.store.authGen.workspaceAuthGen(ws);
       const said = yield* Effect.result(this.requests.call(link.addr, "GET", `/chats?archived=1&page=${encode(page)}`, null, { quiet: true, ctx }));
+      if (this.#links.get(address) !== link || link.archiveSweep !== sweep) return;
+      if (!this.#core.store.inUse(topic)) return stopped(null);
       if (said._tag === "Failure") {
         const { status, message } = said.failure;
         if ((status !== undefined && status < 500) || attempt >= READ_RETRIES) return stopped(message);
         const again = Effect.sleep(READ_RETRY_MS * 2 ** attempt).pipe(
-          Effect.andThen(Effect.sync(() => void this.#enqueue(address, `archived/${page}`, Priority.background, this.#archivedFrom(address, topic, page, read, null, attempt + 1, readGen)))),
+          Effect.andThen(Effect.sync(() => {
+            if (this.#links.get(address) !== link || link.archiveSweep !== sweep || !this.#core.store.inUse(topic)) return;
+            void this.#enqueueArchived(
+              address,
+              `archived/${page}`,
+              Priority.background,
+              this.#archivedFrom(address, topic, page, sweep, seen, prevOrd, upperBound, null, attempt + 1, readGen),
+            );
+          })),
         );
         this.#core.runner.fork(again, link.scoped);
         return;
       }
       if (this.#core.store.authGen.workspaceAuthGen(ws) !== readGen) {
-        link.archivedCurrent = false;
-        link.archiveReading = false;
-        this.onChange(address, "link");
-        return;
+        return stopped(null);
       }
       const answer = said.success;
       const key = topicKey(topic);
       link.errors.delete(key);
       if (Array.isArray(answer)) {
         link.archiveReading = false;
+        link.archivedFloor = null;
+        link.archiveTask = null;
         this.#core.data.set(topic, answer);
         this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
         this.#retell(address, asked);
@@ -1956,25 +2015,51 @@ export class StationsSync {
         return;
       }
       // A page's rows are all that its items touch, so a chat of several agents can be in more than one page: once.
-      const seen = new Set(read.map((r) => str(get(r, "id"))));
-      const rows = [...read];
+      const fresh: unknown[] = [];
       for (const r of arr(get(answer, "rows"))) {
-        if (seen.has(str(get(r, "id")))) continue;
-        seen.add(str(get(r, "id")));
-        rows.push(r);
+        const id = str(get(r, "id"));
+        if (id === null || seen.has(id)) continue;
+        seen.add(id);
+        fresh.push(r);
       }
       const next = str(get(answer, "next"));
-      const end = next === null ? null : Number(next.slice(0, next.indexOf(":")));
-      // Never splice old `data.shared(topic)` tail while `archivedRows` is unconfirmed post-boundary.
-      const held = end === null || !this.#core.store.isAuthorized(topic)
-        ? []
-        : arr(this.#core.data.shared(topic)).filter((r) => !seen.has(str(get(r, "id"))) && (u64(get(get(r, "archived"), "at")) ?? 0) < end);
-      if (next === null) link.archiveReading = false;
-      this.#core.data.set(topic, [...rows, ...held]);
+      const rawEnd = next === null ? null : Number(next.slice(0, next.indexOf(":")));
+      const end = rawEnd !== null && Number.isFinite(rawEnd) ? rawEnd : null;
+      const floor = next === null ? null : this.#core.views.archiveFloor(address);
+      const boundedDone = floor !== null && end !== null && end < floor;
+      const clearBefore = page === "" && !this.#core.store.isAuthorized(topic);
+      if (next === null || boundedDone) {
+        link.archiveReading = false;
+        link.archiveTask = null;
+        if (boundedDone) {
+          link.archivedCurrent = false;
+          link.archivedFloor = floor;
+        } else {
+          link.archivedFloor = null;
+        }
+      }
+      const nextOrd = this.#core.data.mergeArchivedPage(address, fresh, {
+        seen,
+        prevOrd,
+        upperBound,
+        lowerBound: end,
+        clearBefore,
+        done: next === null,
+      });
       this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
       this.#retell(address, asked);
-      if (next === null) this.onChange(address, "link");
-      else this.#enqueue(address, `archived/${next}`, Priority.background, this.#archivedFrom(address, topic, next, rows, null, 0, readGen));
+      if (next === null || boundedDone) {
+        this.onChange(address, "link");
+      } else if (this.#links.get(address) === link && link.archiveSweep === sweep && this.#core.store.inUse(topic)) {
+        this.#enqueueArchived(
+          address,
+          `archived/${next}`,
+          Priority.background,
+          this.#archivedFrom(address, topic, next, sweep, seen, nextOrd, end, null, 0, readGen),
+        );
+      } else {
+        stopped(null);
+      }
     }));
   }
 
@@ -4160,7 +4245,8 @@ export class StationsSync {
             break;
           case "archivedRows":
             link.archivedCurrent = false;
-            this.#enqueue(address, "archived", Priority.shown, this.#archived(address));
+            link.archivedFloor = null;
+            if (this.#core.store.inUse(t)) this.#enqueueArchived(address, "archived", Priority.shown, this.#archived(address));
             break;
           case "stationUsage":
             link.usageCurrent = false;
@@ -4224,7 +4310,10 @@ export class StationsSync {
       // The archive: read again before the call answers only while a page shows it, else marked to be (#archivedChanged).
       const archived = () => {
         const link = this.#links.get(address);
-        if (link) link.archivedCurrent = false;
+        if (link) {
+          link.archivedCurrent = false;
+          link.archivedFloor = null;
+        }
         if (this.#core.store.inUse({ topic: "archivedRows", station: address })) reads.push(["archived", this.#archived(address)]);
       };
       switch (effect.kind) {

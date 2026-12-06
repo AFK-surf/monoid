@@ -960,7 +960,8 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     |> ignore
     // the side panel's switch while it is closed: standalone 36×36 liquid glass circle matching macOS 26 Tahoe sidebar toggle
     // (not in a chat's window of its own: the side panel is the first window's, none of the window's)
-    let alone = sfbase::lone_page.v is Some(.Chat(_))
+    let alone_wid = ui::current_window_id()
+    let alone = if alone_wid > 0 { sfbase::window_here_page(alone_wid) is Some(.Chat(_)) } else { sfbase::lone_page.v is Some(.Chat(_)) }
     let panel_closed_with_switch = fn() {
       !alone &&
       match view() {

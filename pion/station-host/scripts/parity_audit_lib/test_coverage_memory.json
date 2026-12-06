@@ -45,13 +45,17 @@
       {
         "file": "pion/station-host/host_sessions/src/memory_bounded_parity_test.pion",
         "test": "phase3 memory-dirs-bounded: indexed lookup scales across 40/400 unrelated sessions and live takes precedence over archived"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/memory_bounded_observer_parity_test.pion",
+        "test": "phase3 memory-dirs-bounded: set_query_observer 40 vs 400 VM-step/row invariance and captured production EXPLAIN"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "real SQLite read-count upper bound (0 reads steady-state, 1 read on new unrelated session across 40/400 sessions)"
+      "liveMemory/process_watch wiring to session_directory_lookup with cached archived-answer retention across delete/reinsert (memory-dirs-bounded.test.ts:54,112)"
     ],
-    "notes": "Phase 3 incremental parity test covers builders_legacy directory_install/directory_step, EXPLAIN QUERY PLAN using session_dir_root index, dirty overlay row count, and live-over-archived precedence; exact SQLite read-count bound (0 steady-state / 1 new session) remains."
+    "notes": "Phase 3 parity tests cover real db.set_query_observer 40 vs 400 VM-step/row/query invariance on production station_store::session_directory_lookup (steady-state and +1 dirty row), EXPLAIN QUERY PLAN on captured production SQL (zero SCAN sessions), and live-over-archived precedence; liveMemory/process_watch caching wiring remains."
   },
   {
     "ts_file": "station/test/memory-edit.test.ts",
@@ -157,13 +161,17 @@
       {
         "file": "pion/station-host/host_sessions/src/memory_bounded_parity_test.pion",
         "test": "phase3 memory-runners-bounded: sandbox_name_rows index scales across 40/400 sessions and tracks dirty journal consistency"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/memory_bounded_observer_parity_test.pion",
+        "test": "phase3 memory-runners-bounded: set_query_observer 40 vs 400 incremental sandbox_step invariance and captured production EXPLAIN"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "real SQLite read-count upper bound (0 rereads steady-state, 1 read on new session) during runner ownership recheck across 40/400 sessions"
+      "runner_name_sessions/runner_sessions production reader wired to process_watch for bounded runner ownership recheck across 40/400 sessions (production gap: only builders_legacy sandbox_enable/sandbox_step exists)"
     ],
-    "notes": "Phase 3 incremental parity test covers builders_legacy sandbox_enable/sandbox_step, sandbox_name_rows lookup, dirty journal tracking on insert/delete, and key_part idempotency; exact SQLite read-count bound on runner ownership recheck remains."
+    "notes": "Phase 3 parity tests cover real db.set_query_observer 40 vs 400 VM-step/row/query invariance on incremental builders_legacy::sandbox_step, EXPLAIN QUERY PLAN on captured production SQL (zero SCAN sessions), dirty journal tracking, and key_part idempotency; runner_name_sessions reader wiring remains a production gap."
   },
   {
     "ts_file": "station/test/memory-sync-history.test.ts",
@@ -176,13 +184,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion",
         "test": "phase3 memory-sync-history: skills restored from backup propagate via rec_descends and persist across restart"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_memory_phase3_parity_test.pion",
+        "test": "phase3 memory-sync-history: production Memory::save writes 0600 state file and reloads ancestry intact"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "real multi-station propagation of backup-restored skills and production save/load restart persistence path (memory-sync-history.test.ts:75)"
+      "real multi-station propagation of backup-restored skills and Memory::state reload path (requires World; memory-sync-history.test.ts:75)"
     ],
-    "notes": "Phase 3 incremental parity test covers rec_descends ancestry for backup-restored skills and Kept JSON serialization round-trip; real multi-station sync propagation and production save/load persistence path remain."
+    "notes": "Phase 3 parity tests cover rec_descends ancestry for backup-restored skills and production Memory::save 0600 atomic state file persistence + kept_of reload; real multi-station sync propagation and World-backed Memory::state reload remain."
   },
   {
     "ts_file": "station/test/memory-sync-random.test.ts",
@@ -284,15 +296,18 @@
       {
         "file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion",
         "test": "phase3 memory-watch: concurrent WatchLoop ask deduplication, burst answering, and long-gap baseline reset"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_memory_phase3_parity_test.pion",
+        "test": "phase3 memory-watch: fresh ask within 3*LOOK_MS reuses baseline; past 3*LOOK_MS rebuilds over FIRST_MS"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "restart recovery of paused processes (memory-watch.test.ts:687)",
-      "OOM notification attribution to owning agent (memory-watch.test.ts:753,786)",
-      "fresh ask after long idle gap rebuilding baseline sample"
+      "restart recovery of paused processes (production gap: host_upkeep/src/process_watch*.pion lacks SIGSTOP/SIGCONT pause recovery; memory-watch.test.ts:687)",
+      "OOM notification attribution to owning agent (production gap: host_upkeep/src/process_watch*.pion lacks OOM agent notification; memory-watch.test.ts:753,786)"
     ],
-    "notes": "Phase 3 incremental parity test covers concurrent WatchLoop ask deduplication, cooldown burst reuse, and idle due-timer clear; paused-process restart recovery, OOM agent attribution, and fresh-ask baseline rebuild remain."
+    "notes": "Phase 3 parity tests cover concurrent WatchLoop ask deduplication, cooldown burst reuse, idle due-timer clear, and fresh ask after long idle gap rebuilding baseline sample over FIRST_MS; paused-process restart recovery and OOM agent attribution remain production gaps."
   },
   {
     "ts_file": "station/test/memory.test.ts",

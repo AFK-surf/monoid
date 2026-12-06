@@ -188,7 +188,7 @@ fn peek_station_topics(core : Core, address : String) -> PeekTopics {
 /// `make` in `v` with the frame's core as it is said (open_station_peek's): made with it as one comes, made again with
 /// another workspace's as that one is said; none, nothing.
 fn peek_with_core(v : view::View, make : (view::View, Core) -> Unit) -> Unit {
-  v.pick(fn() { mbt_compat::opt_map(panels_core.get(), fn(p) { p.0 }) }, fn(b, workspace) {
+  v.pick(fn() { mbt_compat::opt_map(panels_core.v.get(), fn(p) { p.0 }) }, fn(b, workspace) {
     match (workspace, panels_core_as_is()) {
       (Some(_), Some(core)) => make(b, core)
       _ => ()

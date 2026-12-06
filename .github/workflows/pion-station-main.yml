@@ -331,12 +331,12 @@ jobs:
             echo "::warning title=CI duration > 60s::station-host-portable (${{ matrix.target }}) took ${ELAPSED}s"
           fi
 
-  # Two stations moving chats between them and live/peer host E2E suites (pion/station-host/tests/e2e, peers.mjs,
-  # rig_tunnel.mjs), apart from station-host's build, unit tests and CLI cases, which with them ran up to its 3 minutes
-  # (a slow runner's setting up alone took 111 s). Split in four shards (replica faults, moves, copy handoffs, and
-  # live handover/regressions + peers/rig_tunnel), each building the host on its own CAS slot (seeded from
-  # station-host-engines', which builds the same host, until main has saved it). What the host does not do yet is named
-  # and skipped: Comma's and Feishu's sockets.
+  # Two stations moving chats between them, live/peer host E2E suites (pion/station-host/tests/e2e, peers.mjs,
+  # rig_tunnel.mjs), and black-box HTTP/member-door suites (run-node-http-blackbox.mjs), apart from station-host's build,
+  # unit tests and CLI cases, which with them ran up to its 3 minutes (a slow runner's setting up alone took 111 s). Split
+  # in six shards (replica faults, moves, copy handoffs, live handover/regressions + peers/rig_tunnel, and blackbox-0/1),
+  # each building the host on its own CAS slot (seeded from station-host-engines', which builds the same host, until main
+  # has saved it). What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_e2e == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
@@ -373,6 +373,18 @@ jobs:
             files: >-
               pion/station-host/tests/e2e/live-accounts-handover.test.ts pion/station-host/tests/e2e/live-p5-3.test.ts
               pion/station-host/tests/r2-regressions.test.ts
+          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
+          # Recompute suites/pass by counting top-level test() per file or running both shards locally.
+          - shard: blackbox-0
+            mode: blackbox
+            blackbox_shard: "0/2"
+            suites: 21
+            pass: 34
+          - shard: blackbox-1
+            mode: blackbox
+            blackbox_shard: "1/2"
+            suites: 20
+            pass: 43
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
@@ -401,8 +413,10 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           FILES: ${{ matrix.files }}
           PASS: ${{ matrix.pass }}
+          SUITES: ${{ matrix.suites }}
           SKIPPED: ${{ matrix.skipped }}
           MODE: ${{ matrix.mode }}
+          BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
         run: |
           set -euo pipefail
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
@@ -476,6 +490,17 @@ jobs:
             STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$host_bin" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
           fi
           rc=0
+          if [ "${MODE:-}" = "blackbox" ]; then
+            if ! STILLFAIL_MB_STATION_BIN="$host_bin" \
+              STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
+              STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
+              node pion/station-host/tests/run-node-http-blackbox.mjs \
+                --bin "$host_bin" \
+                --shard "$BLACKBOX_SHARD" \
+                --concurrency 4 2>&1 | tee "$RUNNER_TEMP/blackbox.log"; then
+              rc=1
+            fi
+          fi
           if [ -n "$p_tap" ]; then
             if ! wait "$p_tap"; then cat "$RUNNER_TEMP/e2e.tap"; rc=1; fi
           fi
@@ -491,6 +516,9 @@ jobs:
             grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
             grep -Fx "# pass $PASS" "$RUNNER_TEMP/e2e.tap"
             if [ -n "${SKIPPED:-}" ]; then grep -Fx "# skipped $SKIPPED" "$RUNNER_TEMP/e2e.tap"; fi
+          fi
+          if [ "${MODE:-}" = "blackbox" ]; then
+            grep -Fq "Summary: $PASS passed, 0 failed, 0 skipped across $SUITES suite(s) " "$RUNNER_TEMP/blackbox.log"
           fi
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas

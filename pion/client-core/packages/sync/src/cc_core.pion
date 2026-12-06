@@ -142,6 +142,10 @@ pub struct ClientCore {
   jobs_kept : JobsKeptState
   // a station's history brought in the background and its catching up (cc_history.pion): the account's
   history : HistoryState
+  // read-position reconciliation & focus-driven read recovery (cc_read_recovery.pion): the account's
+  read_recovery : ReadRecoveryState
+  // chat opening sync, visited-open jump/backfill, F2a boost, and live `said` motion (cc_chat_open_sync.pion)
+  chat_open_sync : ChatOpenSyncState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
   mut releases_told : Int64
   /// What the UI asks the core to find out (`cc_asks.pion`) and what changed in still.fail (`cc_changelog.pion`).
@@ -459,6 +463,8 @@ pub fn ClientCore::new(
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),
+    read_recovery: ReadRecoveryState::new(),
+    chat_open_sync: ChatOpenSyncState::new(),
     releases_told: 0L,
     asks: AsksState::new(),
     changelog: ChangelogState::new(),

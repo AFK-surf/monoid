@@ -69,12 +69,18 @@ pub fn read_now(src : Source) -> (String, collections::OrderedMap[String, mbt_co
 // moved to 00_init_order.pion: switch_leaving_ws
 
 ///|
+/// What switch_asked is made of (none asked), each shell's own (window_shell.pion).
+fn switch_asked_new() -> signals::Signal[(String, Double)] {
+  signals::signal(("", -1.0), same=fn(a, b) { a == b })
+}
+
+///|
 /// Whether `v`'s window is currently in the 300ms switch wait leaving `ws` (so old-workspace
 /// actions in this window should be blocked without affecting other windows staying on `ws`).
 pub fn is_window_switching_away(v : view::View, ws : String) -> Bool {
   ws != "" &&
   switch_leaving_ws.v == ws &&
-  switch_asked.untracked().0 != "" &&
+  switch_asked.v.untracked().0 != "" &&
   (match switch_shell.v {
     Some((sv, _, _, _)) => physical_equal(sv.tree, v.tree)
     Option::None => false
@@ -219,7 +225,7 @@ pub fn switch_workspace_to(src : Source, ws : String, closes? : () -> Unit) -> U
     board_transient_reset()
     v.tree.focus_to(None) |> ignore
     switch_leaving_ws.v = here.unwrap_or("")
-    switch_asked.set((ws, v.cause_at()))
+    switch_asked.v.set((ws, v.cause_at()))
   }
 }
 
@@ -234,7 +240,7 @@ fn switch_called_off() -> Unit {
     Option::None => ()
   }
   switch_leaving_ws.v = ""
-  switch_asked.set(("", -1.0))
+  switch_asked.v.set(("", -1.0))
   switch_closed()
 }
 
@@ -246,11 +252,11 @@ fn switch_pick(v : view::View) -> Unit {
   guard switch_wait.v is Some(w) else { return }
   switch_wait.v = Option::None
   switch_leaving_ws.v = ""
-  switch_asked.set(("", -1.0))
+  switch_asked.v.set(("", -1.0))
   switch_picked(w.src, w.ws)
   switch_closed()
   switch_handing.v.push((w.src, w.scope_))
-  switch_hand_at.set(v.cause_at() + ui::move_most_ms)
+  switch_hand_at.v.set(v.cause_at() + ui::move_most_ms)
 }
 
 ///|
@@ -262,8 +268,7 @@ fn switch_pick(v : view::View) -> Unit {
 /// What a switch does once done, as one act (history_act: an entry for where it left from, whenever it is done).
 fn switch_picked(src : Source, ws : String) -> Unit {
   history_act(fn() {
-    app.picked.set(ws)
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_252_42 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(ws))]; mbt_compat::ordered_map_from_array(__mbt_pairs_252_42) })), answer_unread)
+    window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) })
     // (what was open, in hand or being written on the board of the workspace left: none in the one come to)
     board_transient_reset()
     nav_home()
@@ -287,8 +292,8 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
   |> ignore
   let cap : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   v.reacts(fn() {
-    let (ws, at) = switch_asked.get()
-    switch_held_more.get() |> ignore
+    let (ws, at) = switch_asked.v.get()
+    switch_held_more.v.get() |> ignore
     match switch_wait.v {
       Some(w) if ws != "" && w.ws == ws => {
         let (done, more) = w.answered_now()
@@ -315,7 +320,7 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
         } else {
           cap.v = v.at_moment(at + switch_wait_ms, fn() { switch_pick(v) }, loc="src/sfbase/workspace_switch.mbt:308:23-308:80@stillfail")
           if more {
-            switch_held_more.set(switch_held_more.untracked() + 1)
+            switch_held_more.v.set(switch_held_more.v.untracked() + 1)
           }
         }
       }
@@ -323,7 +328,7 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
     }
   })
   let hand : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
-  v.reacts(fn() { switch_hand_at.get() }, fn(at) {
+  v.reacts(fn() { switch_hand_at.v.get() }, fn(at) {
     (hand.v)()
     hand.v = fn() { }
     if at >= 0.0 {
@@ -333,7 +338,7 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
         for h in handing {
           let_go(h.0, h.1)
         }
-        switch_hand_at.set(-1.0)
+        switch_hand_at.v.set(-1.0)
       }, loc="src/sfbase/workspace_switch.mbt:323:18-330:9@stillfail")
     }
   })
@@ -385,18 +390,18 @@ pub fn opens_ahead_node(v : view::View, src : Source, opens : () -> Option[(Stri
     declared_let_go()
     page_declared_let_go()
     opens_declared.v = now
-    opens_declared_said.set(Option::None)
+    opens_declared_said.v.set(Option::None)
     guard now is Some(ws) else { return }
     guard signals::untracked(opens) is Some((_, panes)) else { return }
     panes(src, ws, fn(name, params) { declare_topic(src, name, params) }) |> ignore
-    opens_declared_said.set(now)
-    opens_declared_round.set(opens_declared_round.untracked() + 1)
+    opens_declared_said.v.set(now)
+    opens_declared_round.v.set(opens_declared_round.v.untracked() + 1)
   })
   // (what the function comes to say as what it read is answered: declared at that moment; read as held till all of it
   // is, then no more)
   v.reacts(fn() {
-    opens_declared_round.get() |> ignore
-    guard opens_declared_said.get() is Some(ws) else { return None }
+    opens_declared_round.v.get() |> ignore
+    guard opens_declared_said.v.get() is Some(ws) else { return None }
     if opens_all_answered.v == Some(ws) || !first_waits() {
       return None
     }
@@ -422,10 +427,10 @@ pub fn opens_ahead_node(v : view::View, src : Source, opens : () -> Option[(Stri
         declare_topic(src, m.0, m.1) |> ignore
       }
       // (read again, what it declared now followed with the rest)
-      opens_declared_round.set(opens_declared_round.untracked() + 1)
+      opens_declared_round.v.set(opens_declared_round.v.untracked() + 1)
     } else if all {
       opens_all_answered.v = Some(ws)
-      opens_declared_round.set(opens_declared_round.untracked() + 1)
+      opens_declared_round.v.set(opens_declared_round.v.untracked() + 1)
     }
   })
 }
@@ -436,8 +441,8 @@ pub fn opens_ahead_node(v : view::View, src : Source, opens : () -> Option[(Stri
 /// (sfapp's first_page_node).
 pub fn opens_declared_now() -> Option[String] {
   // (each time more of it is declared, told again: opens_ahead_node's second reaction)
-  opens_declared_round.get() |> ignore
-  opens_declared_said.get()
+  opens_declared_round.v.get() |> ignore
+  opens_declared_said.v.get()
 }
 
 ///|
@@ -548,13 +553,13 @@ fn switch_reset() -> Unit {
   switch_shell.v = Option::None
   switch_wait.v = Option::None
   switch_leaving_ws.v = ""
-  switch_asked.set(("", -1.0))
-  switch_held_more.set(0)
+  switch_asked.v.set(("", -1.0))
+  switch_held_more.v.set(0)
   switch_handing.v = []
   switch_closes.v = []
-  switch_hand_at.set(-1.0)
+  switch_hand_at.v.set(-1.0)
   opens_declared.v = Option::None
-  opens_declared_said.set(Option::None)
+  opens_declared_said.v.set(Option::None)
   opens_all_answered.v = Option::None
   opens_more.v = []
   declared_reset()

@@ -85,7 +85,7 @@ test("blackbox HTTP: automatic-decisions policy validation, workspace scoping (i
 
     // 2. Seed decision_checks across w1, null (legacy home), deleted-session (home), and w2 (joined).
     const now = Date.now();
-    const db = new DatabaseSync(join(a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
       const insSess = db.prepare("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?,?,?,?,?,?,?,?,?,?)");
       const insChk = db.prepare("INSERT INTO decision_checks(session, created_at, result) VALUES(?,?,?)");
