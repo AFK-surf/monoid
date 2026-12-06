@@ -3,6 +3,9 @@
 import "base_codec"
 import "sql"
 
+/// Version of the compact Pion chat row cached beside its record.
+pub let LISTED_CHAT_KEY_PREFIX : String = "pion/2/"
+
 struct KeptDecl {
   table : String
   columns : String
@@ -111,11 +114,15 @@ pub fn kept_for_language(db : sql::Sql, lang : String) -> Unit {
   if db.is_read_only() { return }
   let checked = "kept language/" + lang
   if db.verified_tables.contains(checked) { return }
-  let prefix = "pion/1/" + lang + "/"
   for table in ["chat_row", "profile_row", "station_fit"] {
     if !db.verified_tables.contains(table) { continue }
     let clause = if table == "station_fit" { "shapes GLOB 'pion/*' AND shapes<>?" } else { "key GLOB 'pion/*' AND substr(key,1,length(?1))<>?1" }
-    let params = [base_codec::json_str(if table == "station_fit" { OVERVIEW_FIT_KEY } else { prefix })]
+    let current = match table {
+      "chat_row" => LISTED_CHAT_KEY_PREFIX + lang + "/"
+      "station_fit" => OVERVIEW_FIT_KEY
+      _ => "pion/1/" + lang + "/"
+    }
+    let params = [base_codec::json_str(current)]
     match db.all("SELECT 1 FROM " + table + " WHERE " + clause + " LIMIT 1", params=params) {
       sql::SqlResult::Ok(rs) if rs.length() > 0 => match db.run("DELETE FROM " + table + " WHERE " + clause,params=params) {
         sql::SqlResult::Err(_) => return

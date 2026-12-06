@@ -1202,6 +1202,13 @@ test("cold topics reuse every kept declaration and an older writer invalidates o
       assert.deepEqual(await read(topics[d.table]), first, d.table);
       assert.ok(!cells.has(source), d.name + " returned its original record from SQLite");
     }
+    const currentKey = db.all("SELECT key FROM chat_row")[0][0];
+    const oldKey = currentKey.replace(/^pion\/2\//, "pion/1/");
+    assert.notEqual(oldKey, currentKey);
+    db.run("UPDATE chat_row SET key=?, sent='{}'", [oldKey]);
+    await pion.open(db);
+    assert.ok(JSON.stringify(await read("chats")).includes("Kept chat"));
+    assert.deepEqual(db.all("SELECT key FROM chat_row"), [[currentKey]], "an old projection is rebuilt in the current format");
     const event = async (name, data) => {
       const reply = await pion.call(db,"l5real.sseApply",{ station:"ws/st", workspace:"ws",openAccount:true,batches:[`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`] });
       assert.ok(reply.results[0].ok,JSON.stringify(reply));
