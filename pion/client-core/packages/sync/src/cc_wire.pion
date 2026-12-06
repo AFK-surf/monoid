@@ -14,6 +14,14 @@ pub fn ClientCore::refresh_topic(self : ClientCore, topic_name : String) -> Arra
   self.router.refresh_topic_name(topic_name)
 }
 
+fn ClientCore::push_topic_changes(self : ClientCore, name : String) -> Unit {
+  for sent in self.router.refresh_topic_with_topics(name) {
+    let (topic, ev) = sent
+    let (json, bytes) = self.encode_sub_event(topic, ev)
+    self.emit_wire_out(json, bytes=bytes)
+  }
+}
+
 /// Refresh all active subscriptions matching `topic_name`, returning `(Topic, CoreEvent)` pairs
 /// so outbound callers can stamp exact `WireOutGen` envelopes.
 pub fn ClientCore::refresh_topic_with_topics(
@@ -262,6 +270,8 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
     AuthBoundaryEvent::Global(_, _) => {
       self.station_searches.clear()
       self.fence_station_observations(None)
+      self.workspace_marks.clear()
+      self.profiles_overview.clear()
       self.drop_lock_drafts(None)
       self.station_presets_forget(None)
       self.station_memory_forget_kept(None)
@@ -269,6 +279,8 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
     AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {
       // (its permissions to be confirmed again: nothing heard or shown of its chats kept, nothing noticed meanwhile)
       if self.membership.has_pending_auth_confirm(ws) {
+        self.workspace_marks.forget_workspace(ws, [])
+        self.profiles_overview.forget_workspace(ws)
         self.notices_drop_workspace(ws)
       }
       self.search_drop_workspace(ws)

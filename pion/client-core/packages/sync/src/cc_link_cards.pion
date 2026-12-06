@@ -29,6 +29,13 @@ let LINK_PICTURES : Array[String] = ["icon", "image", "avatar"]
 struct CardSaid {
   said : base_codec::Json
   gen : Int
+  mut shown : Option[CardShown]
+}
+
+struct CardShown {
+  clock : present::PresentClock
+  until : Option[Int64]
+  value : base_codec::Json
 }
 
 /// The cards' memory, by station and its link's memory key (`<station>\n<key>`); the order each kind was put in, by
@@ -51,6 +58,12 @@ fn LinkCards::clear(self : LinkCards) -> Unit {
   self.order.clear()
   self.errors.clear()
   self.seqs.clear()
+}
+
+fn LinkCards::clear_shown(self : LinkCards) -> Unit {
+  for key in self.held.keys() {
+    match self.held.get(key) { Some(card) => card.shown = None; None => () }
+  }
 }
 
 /// What is held of `stations` let go of (their workspace gone).
@@ -139,7 +152,7 @@ fn LinkCards::put(
     FILE_PEEKS_KEPT
   }
   let at = st + "\n" + kept
-  self.held.set(at, CardSaid::{ said, gen })
+  self.held.set(at, CardSaid::{ said, gen, shown: None })
   let was = self.order.get(st + "\n" + kind).unwrap_or([])
   let now : Array[String] = []
   for k in was {
@@ -207,12 +220,12 @@ fn ClientCore::hold_link_preview(self : ClientCore, st : String, name : String, 
 }
 
 /// Station `st`'s card `kept` as said in its workspace's current authorization; else none.
-fn ClientCore::card_now(self : ClientCore, st : String, kept : String) -> Option[base_codec::Json] {
+fn ClientCore::card_held(self : ClientCore, st : String, kept : String) -> Option[CardSaid] {
   if !self.station_is_accounts(st) {
     return None
   }
   match self.link_cards.held.get(st + "\n" + kept) {
-    Some(c) => if c.gen == self.station_gen(st) { Some(c.said) } else { None }
+    Some(c) if c.gen == self.station_gen(st) => Some(c)
     None if kept.starts_with(LINK_PREVIEW_PREFIX) && self.station_read_open(st) => {
       let key = st + "\n" + kept
       let had = self.station_observations.get(key).is_some()
@@ -224,8 +237,15 @@ fn ClientCore::card_now(self : ClientCore, st : String, kept : String) -> Option
         return None
       }
       self.hold_link_preview(st, kept, value)
-      Some(value)
+      self.link_cards.held.get(key)
     }
+    _ => None
+  }
+}
+
+fn ClientCore::card_now(self : ClientCore, st : String, kept : String) -> Option[base_codec::Json] {
+  match self.card_held(st, kept) {
+    Some(c) => Some(c.said)
     None => None
   }
 }
@@ -374,8 +394,7 @@ fn card_num(v : base_codec::Json, k : String) -> Option[Double] {
 
 /// A card's topic's value as the clients show it (`present.ts` `linkPreview` / `filePeek` / `messagePeek`, then `times`
 /// and its shape).
-fn ClientCore::card_value(self : ClientCore, name : String, v : base_codec::Json) -> base_codec::Json {
-  let c = present::PresentClock::{ now: self.rt.now(), offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
+fn card_value(name : String, v : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
   if name == "messagePeek" {
     return match present::message_peek(v, c) {
       Some(shown) => present::as_shaped("MessagePeek", present::present_times(shown, c))
@@ -404,7 +423,7 @@ fn ClientCore::card_value(self : ClientCore, name : String, v : base_codec::Json
           Some(_) => 0.0 / 0.0
         }
         let left = finished - started
-        shape_set(shown, "elapsed", base_codec::json_str(present::fmt_duration(if left > 0.0 { left } else { 0.0 }, self.lang)))
+        shape_set(shown, "elapsed", base_codec::json_str(present::fmt_duration(if left > 0.0 { left } else { 0.0 }, c.lang)))
       } else {
         stamp_of(shown, "updatedAt")
       }
@@ -413,6 +432,42 @@ fn ClientCore::card_value(self : ClientCore, name : String, v : base_codec::Json
     return present::as_shaped("LinkPreview", present::present_times(value, c))
   }
   present::as_shaped("FilePeek", present::present_times(stamp_of(peek_shown(v), "mtime"), c))
+}
+
+fn card_words_until(v : base_codec::Json, c : present::PresentClock) -> Option[Int64] {
+  if present::cj_string(v, "kind") == Some("github_actions_run") && card_num(v, "startedAt").unwrap_or(0.0) > 0.0 &&
+  card_num(v, "finishedAt").is_none() {
+    return Some((c.now / 60000L + 1L) * 60000L)
+  }
+  let mut until : Option[Int64] = None
+  match present::cj_at(v, "time") {
+    base_codec::Json::Obj(fields) => {
+      for field in fields {
+        match card_num(field.1, "at") {
+          Some(at) => {
+            let next = stamp_words_until(at.floor().to_int64(), c)
+            if next < until.unwrap_or(9223372036854775807L) { until = Some(next) }
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  until
+}
+
+fn CardShown::is_current(self : CardShown, c : present::PresentClock) -> Bool {
+  self.clock.lang == c.lang && self.clock.origin == c.origin && self.clock.offset_min == c.offset_min &&
+  self.clock.now <= c.now && c.now < self.until.unwrap_or(9223372036854775807L)
+}
+
+fn ClientCore::card_words_due(self : ClientCore, topic : protocol::Topic) -> Bool {
+  let st = topic_text(topic, "station")
+  let kept = match card_of(topic) { Some((_, k)) => k; None => return false }
+  // The evaluator checks access when this work is due. Checking the deadline alone needs no database read.
+  let held = match self.link_cards.held.get(st + "\n" + kept) { Some(v) => v; None => return false }
+  match held.shown { Some(v) if held.gen == self.station_gen(st) => !v.is_current(self.station_clock()); _ => false }
 }
 
 /// The `linkPreview` and `filePeek` topics: as the station said it last in this authorization, shown as the clients
@@ -430,8 +485,22 @@ fn ClientCore::evaluate_card_topic(self : ClientCore, id : Int64, topic : protoc
     Some((_, k)) => k
     None => return None
   }
-  match self.card_now(st, kept) {
-    Some(v) => return Some(protocol::CoreEvent::Value(id, self.card_value(topic.name, v), None))
+  match self.card_held(st, kept) {
+    Some(v) => {
+      let clock = self.station_clock()
+      if topic.name == "messagePeek" {
+        return Some(protocol::CoreEvent::Value(id, card_value(topic.name, v.said, clock), None))
+      }
+      let value = match v.shown {
+        Some(shown) if shown.is_current(clock) => shown.value
+        _ => {
+          let value = card_value(topic.name, v.said, clock)
+          v.shown = Some(CardShown::{ clock, until: card_words_until(value, clock), value })
+          value
+        }
+      }
+      return Some(protocol::CoreEvent::Value(id, value, None))
+    }
     None => ()
   }
   match self.drive_offline(st) {

@@ -6,6 +6,7 @@ import "form"
 import "i18n"
 import "lock"
 import "outbox"
+import "present"
 import "protocol"
 import "sql"
 import "store"
@@ -153,6 +154,9 @@ pub struct ClientCore {
   station_contacts : Map[String, StationContact]
   software_batches : Map[String, SoftwareBatch]
   profile_pace : Map[String, PaceHeld]
+  profiles_overview : present::ProfilesOverviewMemo
+  search_stamps : SearchStamps
+  workspace_marks : views::MarksMemo
   profile_pace_reads : Map[String, PaceRead]
   // what each station said of its agents' memory (`memory`, cc_station_memory_doc.pion)
   memory_docs : MemoryDocs
@@ -465,6 +469,9 @@ pub fn ClientCore::new(
     station_contacts: Map::new(),
     software_batches: Map::new(),
     profile_pace: Map::new(),
+    profiles_overview: present::ProfilesOverviewMemo::new(),
+    search_stamps: SearchStamps::new(),
+    workspace_marks: views::MarksMemo::new(),
     profile_pace_reads: Map::new(),
     link_cards: LinkCards::new(),
     station_resources: StationResources::new(),

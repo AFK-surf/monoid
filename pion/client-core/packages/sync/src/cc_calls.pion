@@ -25,7 +25,12 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       } else {
         protocol::CoreRequest::Subscribe(id, topic, keyed, None, None, gen)
       }
+      let previous = self.router.active_sub_topic(id)
       let ev = self.router.handle(asked)
+      match previous {
+        Some(was) if protocol::topic_key(was) != protocol::topic_key(topic) => self.topic_hidden(was)
+        _ => ()
+      }
       self.topic_shown(topic)
       ev
     }

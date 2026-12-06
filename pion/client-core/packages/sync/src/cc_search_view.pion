@@ -230,6 +230,7 @@ fn ClientCore::merge_search(
   topic : protocol::Topic,
   words : Array[String],
   limit : Int,
+  active : Map[String, Int64],
 ) -> base_codec::Json {
   let kind = search_kind(topic)
   let chat_limit = if kind == Some("chat") { limit } else if kind.is_none() { 8 } else { 0 }
@@ -419,7 +420,9 @@ fn ClientCore::merge_search(
         return if la { -1 } else { 1 }
       }
     }
-    search_latest(a, b, "lastActiveAt")
+    let x = active.get(search_chat_key(a)).unwrap_or(search_n(a, "lastActiveAt").to_int64())
+    let y = active.get(search_chat_key(b)).unwrap_or(search_n(b, "lastActiveAt").to_int64())
+    if x > y { -1 } else if x < y { 1 } else { 0 }
   })
   let recent = views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") })
   let shown = search_take(ranked, chat_limit)
@@ -499,18 +502,18 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   (ws.length() == 0 || self.can_read_confirmed_key(ws, "workspace:" + ws))
   let briefs = self.confirmed_station_briefs(ws, is_online=Some(fn(st : String) -> Bool { self.link_up(st) }))
   let local_limit = if words.length() == 0 { 30 } else if kind.is_none() && limit < 8 { 8 } else { limit }
-  let held = if words.length() > 0 && search_wants(kind, "chat") {
-    Some(self.search_chat_state(topic, ws, briefs, search_wants(kind, "message")))
+  let cached_chats = if words.length() > 0 && search_wants(kind, "chat") {
+    let state = self.search_chat_state(topic, ws, briefs, search_wants(kind, "message"))
+    match self.search_chat_matches(state, briefs, words, local_limit + 1) {
+      sql::SqlResult::Ok(rows) => Some(rows)
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
   } else {
     None
   }
-  let cached_chats = match held { Some(state) => state.chat_matches; None => None }
-  match views::project_search(self.db, ws, briefs, q, kind=kind, limit=local_limit, include_workspace_doc=scope_ok, include_messages=false, lang=self.lang, terms=Some(words), cached_chats=cached_chats) {
+  let active : Map[String, Int64] = Map::new()
+  match views::project_search(self.db, ws, briefs, q, kind=kind, limit=local_limit, include_workspace_doc=scope_ok, include_messages=false, lang=self.lang, terms=Some(words), cached_chats=cached_chats, show_chat=Some(self.search_chat_output(active))) {
     sql::SqlResult::Ok(j) => {
-      match held {
-        Some(state) => state.chat_matches = Some((present::cj_arr(j, "items"), present::cj_true(j, "chatsMore")))
-        None => ()
-      }
       let out = if words.length() == 0 {
         base_codec::json_obj([
           ("items", present::cj_at(j, "items")), ("words", base_codec::json_arr([])), ("messages", base_codec::json_arr([])),
@@ -524,8 +527,9 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
         } else {
           j
         }
-        self.merge_search(local, briefs, topic, words, limit)
+        self.merge_search(local, briefs, topic, words, limit, active)
       }
+      self.search_track_times(id, out, active)
       Some(protocol::CoreEvent::Value(id, out, None))
     }
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

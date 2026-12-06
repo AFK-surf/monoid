@@ -14,7 +14,7 @@ struct LocalSearch {
   mut station_keys : String
   mut hits : Option[Array[store::ListedMessage]]
   mut chat_context : String
-  mut chat_matches : Option[(Array[base_codec::Json], Bool)]
+  mut chat_matches : Option[Array[store::SearchChatHit]]
 }
 
 fn ClientCore::search_touches_stations(self : ClientCore, topic : protocol::Topic, stations : Array[String]) -> Bool {
@@ -74,6 +74,24 @@ fn ClientCore::search_chat_state(self : ClientCore, topic : protocol::Topic, ws 
     held.chat_matches = None
   }
   held
+}
+
+fn ClientCore::search_chat_matches(
+  self : ClientCore, state : LocalSearch, briefs : Array[views::StationBrief], words : Array[String], limit : Int,
+) -> sql::SqlResult[Array[store::SearchChatHit]] {
+  match state.chat_matches {
+    Some(rows) => return sql::SqlResult::Ok(rows)
+    None => ()
+  }
+  let stations : Array[String] = []
+  for brief in briefs { stations.push(brief.address) }
+  match views::listed_search_hits(self.db, briefs, stations, words, "", limit, self.lang) {
+    sql::SqlResult::Ok(rows) => {
+      state.chat_matches = Some(rows)
+      sql::SqlResult::Ok(rows)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json, chat : base_codec::Json, station : String, local : Bool) -> String {

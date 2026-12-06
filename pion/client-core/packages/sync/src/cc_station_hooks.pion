@@ -161,6 +161,7 @@ fn ClientCore::wire_station_hooks(
       }
     }
     self.handle_chat_peek_sse_invalidate(station, sessions, threads, is_removal)
+    if is_removal && threads.length() > 0 { self.refresh_removed_chat_pages(station, threads) }
   })
   events.set_marks_applied_hook(fn(
     payload : base_codec::Json,
@@ -253,6 +254,14 @@ fn ClientCore::wire_station_hooks(
     self.local_outbox.retire_renamed_rows(st, rows)
     self.rows_memo.begin_rows_told()
     for row in rows { self.rows_memo.row_told(st,row.id,row.before,row.after) }
+    let named : Array[(String, String)] = []
+    for row in rows {
+      let before = j_str(row.before.unwrap_or(base_codec::Json::Null), "session")
+      let after = j_str(row.after.unwrap_or(base_codec::Json::Null), "session")
+      if before != "" && before != row.id { named.push((st, before)) }
+      if after != "" && after != row.id && after != before { named.push((st, after)) }
+    }
+    if named.length() > 0 { self.push_named_chat_row_topics(named) }
     self.notices_rows_changed(st, rows, first)
   })
   events.woke.on_burst_committed = Some(fn() -> Unit {
@@ -263,6 +272,7 @@ fn ClientCore::wire_station_hooks(
   })
   events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String]) -> Unit {
     self.forget_drawn_chats(st, ids)
+    self.workspace_marks_changed(st, ids)
     let changed : Array[(String, String)] = []
     for i in 0..<ids.length() {
       changed.push((st, ids[i]))
@@ -295,6 +305,14 @@ fn ClientCore::wire_station_hooks(
       }
     })
   })
+}
+
+fn ClientCore::push_named_chat_row_topics(self : ClientCore, changed : Array[(String, String)]) -> Unit {
+  for sent in self.refresh_chat_row_topics_for(false, changed) {
+    let (topic, ev) = sent
+    let (json, bytes) = self.encode_sub_event(topic, ev)
+    self.emit_wire_out(json, bytes=bytes)
+  }
 }
 
 fn ClientCore::refresh_chat_rows_and_fleet_for_station(

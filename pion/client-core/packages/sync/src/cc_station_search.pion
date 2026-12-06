@@ -34,6 +34,8 @@ struct SearchHeld {
 /// The searches of every station held while shown (`link.memory`, `link.errors`, `#searches`, `#searchTimers`).
 struct StationSearches {
   held : Map[String, SearchHeld]
+  subchats : Map[String, Array[protocol::Topic]]
+  readers : Map[String, Int]
   local : Map[String, LocalSearch]
   ready : outbox::FrameOutbox[SearchReply]
   mut next : Int64
@@ -47,7 +49,7 @@ struct SearchReply {
 }
 
 fn StationSearches::new(wake : () -> Unit) -> StationSearches {
-  StationSearches::{ held: Map::new(), local: Map::new(), ready: outbox::FrameOutbox::new(wake), next: 0L }
+  StationSearches::{ held: Map::new(), subchats: Map::new(), readers: Map::new(), local: Map::new(), ready: outbox::FrameOutbox::new(wake), next: 0L }
 }
 
 fn SearchHeld::cancel(self : SearchHeld) -> Unit {
@@ -86,6 +88,8 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   for key in self.held.keys() {
     self.drop(key)
   }
+  self.subchats.clear()
+  self.readers.clear()
   self.local.clear()
   self.ready.clear()
 }
@@ -97,7 +101,7 @@ fn ClientCore::search_station_attached(self : ClientCore, station : String) -> U
         self.search_shown(topic, false)
       }
     } else if topic.name == "chatSubchats" && self.link_up(station) {
-      for child in self.subchats_searches(topic) {
+      for child in self.station_searches.subchats.get(protocol::topic_key(topic)).unwrap_or([]) {
         if topic_text(child, "station") == station && self.station_searches.held.get(protocol::topic_key(child)).is_none() {
           self.search_shown(child, false)
         }
@@ -107,6 +111,29 @@ fn ClientCore::search_station_attached(self : ClientCore, station : String) -> U
   self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
     topic.name == "search" && self.search_matches_station(topic, station)
   })
+}
+
+/// Forget the result and its dependent readers before any late station reply can be taken.
+fn ClientCore::drop_station_searches(self : ClientCore, owns : (String) -> Bool) -> Array[String] {
+  let affected : Array[String] = []
+  for parent in self.station_searches.subchats.keys() {
+    let old = self.station_searches.subchats.get(parent).unwrap_or([])
+    let next : Array[protocol::Topic] = []
+    for child in old {
+      if !owns(topic_text(child, "station")) { next.push(child) }
+    }
+    if old.length() != next.length() {
+      affected.push(parent)
+      self.replace_subchat_searches(parent, next)
+    }
+  }
+  for key in self.station_searches.held.keys() {
+    match self.station_searches.held.get(key) {
+      Some(held) if owns(held.station) => self.station_searches.drop(key)
+      _ => ()
+    }
+  }
+  affected
 }
 
 /// What a station is asked for a search (`#search`): `GET /search?q=&kinds=&limit=&archived=1&again=1`.
@@ -185,11 +212,8 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let _ = self.rt.fork_quiet_named("search-settle:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: debounce search typing (`SEARCH_SETTLE_MS`)
     effect::sleep_k(SEARCH_SETTLE_MS, fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => self.search_ask(key, n, again)
-        _ => ()
-      }
-      fk(effect::Exit::Succeeded(()))
+      if ex is effect::Exit::Succeeded(_) { self.search_ask(key, n, again) }
+      fk(ex)
     })
   })
 }
@@ -271,7 +295,12 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
     }
     let station = h.station
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      protocol::topic_key(t) == key || t.name == "chatSubchats" || (t.name == "search" && self.search_matches_station(t, station))
+      let parent = protocol::topic_key(t)
+      if parent == key || (t.name == "search" && self.search_matches_station(t, station)) { return true }
+      for child in self.station_searches.subchats.get(parent).unwrap_or([]) {
+        if protocol::topic_key(child) == key { return true }
+      }
+      false
     })
     if h.refresh_after {
       h.refresh_after = false
@@ -368,11 +397,7 @@ fn ClientCore::search_drop_workspace(self : ClientCore, ws : String) -> Unit {
       _ => ()
     }
   }
-  for key in self.station_searches.held.keys() {
-    match self.station_searches.held.get(key) {
-      Some(h) if self.membership.station_workspace(h.station, fallback_ws=self.workspace) == ws || h.station.starts_with(ws + "/") =>
-      self.station_searches.drop(key)
-      _ => ()
-    }
-  }
+  let _ = self.drop_station_searches(fn(st : String) -> Bool {
+    self.membership.station_workspace(st, fallback_ws=self.workspace) == ws || st.starts_with(ws + "/")
+  })
 }
