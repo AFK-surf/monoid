@@ -509,13 +509,19 @@
         {
           "file": "pion/station-host/host_upkeep/src/move_parity_test.pion",
           "test": "move-plan-bounded parity: worktree_remote discovers linked git worktree origin URL and rejects invalid worktrees"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_bounded_parity_test.pion",
+          "test": "move-plan-bounded parity: job_items batches session ws lookup into 1 indexed SQL query across 30 vs 300 jobs"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Full 29-line golden plan dump across all 7 modules, 300/2384-chat paged statement & row bounds (<=16 stmts/page), and main-thread yield between pages (production gap: host_upkeep/src/move_plan.pion:111-160 chat_items materializes all chats in a while loop across all workspaces before move_page slices)"
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/move_plan.pion: batched job_items session workspace lookup into 1 indexed SELECT ... WHERE key IN (SELECT value FROM json_each(?1)) query instead of N+1 db.first"
       ],
-      "notes": "Move page cursor counts, workspace chat filtering, and linked git worktree origin discovery (worktree_remote) covered; bounded <=16 stmts/page paging remains a real production gap in host_upkeep/src/move_plan.pion."
+      "missing_assertions": [
+        "Full 29-line golden plan dump across all 7 modules, 300/2384-chat paged statement & row bounds (<=16 stmts/page), and main-thread yield between pages (station/test/move-plan-bounded.test.ts:154-230; production gap: pion/station-host/host_upkeep/src/move_plan.pion:130-187 chat_items materializes all chats in a while loop before move_page slices)"
+      ],
+      "notes": "Move page cursor counts, workspace chat filtering, linked git worktree origin discovery (worktree_remote), and batched job_items 1-query lookup with db.set_query_observer vm_steps verified; bounded <=16 stmts/page chat_items paging remains a real production gap in host_upkeep/src/move_plan.pion."
     },
     {
       "ts_file": "station/test/move-reads-bounded.test.ts",
@@ -527,7 +533,7 @@
     },
     {
       "ts_file": "station/test/move-scheduler.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_replica/src/move_parity_test.pion",
@@ -554,6 +560,14 @@
           "test": "move-scheduler parity: already-stopped job is not re-stopped or resumed on later failure, and stop_item error aborts move"
         },
         {
+          "file": "pion/station-main/packages/station_replica/src/move_scheduler_late_order_parity_test.pion",
+          "test": "move-scheduler parity: lateOrder puts unshareable would_stop account after independent items and right before its chats"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/move_scheduler_cards_parity_test.pion",
+          "test": "move-scheduler parity: host outcome mapping, disk-persisted chatFailures across restarts, and cut turn recording"
+        },
+        {
           "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
           "test": "P1-3 and P1-4 tarjan SCC cycles and mutual cycle no stack overflow"
         },
@@ -568,13 +582,11 @@
       ],
       "bugs_fixed": [
         "pion/station-main/packages/station_replica/src/move_scheduler.pion: recursive cannot_of in enqueue_move_item now propagates transitive cannot refusals across arbitrary depth (blocking arrive_stopped on again=true and preserving root reason + arrive_stopped hint on again=false)",
-        "pion/station-main/packages/station_replica/src/move_scheduler.pion: MoveScheduler::move_forward now rolls back items moved solely as needs for failed dependents in reverse order, clears moved_set, invokes resume_item for local items stopped waiting on them, and updates MoveOutcome.returned/stopped/resumed"
+        "pion/station-main/packages/station_replica/src/move_scheduler.pion: MoveScheduler::move_forward now rolls back items moved solely as needs for failed dependents in reverse order, clears moved_set, invokes resume_item for local items stopped waiting on them, and updates MoveOutcome.returned/stopped/resumed",
+        "pion/station-main/packages/station_replica/src/move_scheduler.pion + pion/station-host/host_sessions/src/{move,move_scheduler_wire,move_last}.pion: wired station_replica::MoveScheduler::move_forward into MoveHandle Go branch, added lateOrder for unshareable would_stop items on sel.all, disk-persisted move/chat-failures.json across restarts, and last.asked recording on turn-level refusals"
       ],
-      "missing_assertions": [
-        "Production host wiring in pion/station-host/host_sessions/src/move.pion (Go branch currently does not invoke MoveScheduler::move_forward and writes empty refused/stopped/resumed; both fixes above are verified at the station_replica library layer)",
-        "Disk-persisted chatFailures across restarts, single-item last.asked recording on turn-level refusal, and lateOrder placement of unshareable accounts right before their chats"
-      ],
-      "notes": "Fixed 2 real bugs in station_replica MoveScheduler::move_forward (recursive cannot_of + multi-layer rollback/resume) with 3-layer regression tests; host_sessions/src/move.pion wiring remains an open production gap."
+      "missing_assertions": [],
+      "notes": "MoveScheduler wired into host_sessions MoveHandle Go branch with lateOrder, disk-persisted chat-failures.json, last.asked refusal recording, recursive cannot_of, multi-layer rollback/resume, Tarjan SCC cycle handling, and full parity coverage."
     },
     {
       "ts_file": "station/test/move-sizes.test.ts",
@@ -586,7 +598,7 @@
     },
     {
       "ts_file": "station/test/move-tool-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/move_tool_bounded_parity_test.pion",
@@ -599,15 +611,22 @@
         {
           "file": "pion/station-host/host_sessions/src/move_tool_bounded_parity_test.pion",
           "test": "move-tool-bounded parity: group_reasons and move_tool_outcome_words sort by descending count and group by full untruncated reason"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/move_scheduler_cards_parity_test.pion",
+          "test": "move-tool-bounded parity: multilingual option-id confirmation card survives language switch and restart"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/move_scheduler_cards_parity_test.pion",
+          "test": "move-tool-bounded parity: chat_sessions_page_of_ws vm_steps stays bounded on 1 page across 30 vs 300 sessions"
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_upkeep/src/move_plan.pion + host_sessions/src/{move_tool_plan,move}.pion: unified group_reasons and move_tool_outcome_words to group by full untruncated reason string, sort descending by count (top 20), truncate only displayed labels/examples, and wired move_tool_outcome_words into MoveHandle::tool_in"
+        "pion/station-host/host_upkeep/src/move_plan.pion + host_sessions/src/{move_tool_plan,move}.pion: unified group_reasons and move_tool_outcome_words to group by full untruncated reason string, sort descending by count (top 20), truncate only displayed labels/examples, and wired move_tool_outcome_words into MoveHandle::tool_in",
+        "pion/station-host/host_sessions/src/{move_tool_cards,move,cards}.pion: implemented multilingual option-id confirmation cards (confirm/decline persisted in move/asks.json across language switches and restarts) for station_move all: true and wired authorization + decision handling into close_card"
       ],
-      "missing_assertions": [
-        "Multilingual option-id confirmation card for station_move all: true (deferred to card subsystem wiring; host_sessions/src/move.pion currently refuses all: true in chat)"
-      ],
-      "notes": "Bounded summary size invariant (30 vs 3000 chats <200B delta, 3000 unique reasons <16KB), cannot-reason 3-example grouping, module pagination & MOVE_PAGE_MOST clamp, single-item lookup, move_tool_outcome PAGE truncation, and move_tool_outcome_words ported and green."
+      "missing_assertions": [],
+      "notes": "Bounded summary size invariant (30 vs 3000 chats <200B delta, 3000 unique reasons <16KB), cannot-reason 3-example grouping, module pagination & MOVE_PAGE_MOST clamp, single-item lookup, move_tool_outcome PAGE truncation, move_tool_outcome_words, multilingual option-id confirmation cards across language switches/restarts, and db.set_query_observer vm_steps bounds all ported and green."
     }
   ]
 }
