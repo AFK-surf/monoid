@@ -95,7 +95,8 @@ test "login and safe mode operate through the rendered keyboard path" {
   need(!ui.auth_link_visible(), "mouse stays enabled before auth url")
   need(roundtrip(ui, screen, terminal).contains("登录 Monoid"), "login page")
   need(key(ui, 13)[0] is Action::BeginAuth, "start sign in")
-  let authorize = "https://app.still.fail/v1/auth/authorize?client_id=monoid-tui&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Foauth%2Fcallback&state=fixture-state-token-1234567890"
+  let authorize = "https://app.monoid.build/v1/auth/google/start?state=fixtureStateToken01234567890123456789012345&code_challenge=fixtureChallenge012345678901234567890123456&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Foauth%2Fcallback&name=Monoid%20TUI"
+  need(authorize.length() >= 250, "realistic 250+ char authorize url")
   ui.auth_link(authorize, true)
   need(ui.auth_link_visible(), "mouse released while auth url visible")
   let auth = roundtrip(ui, screen, terminal)
@@ -108,21 +109,33 @@ test "login and safe mode operate through the rendered keyboard path" {
     Action::CopyOsc52(url) => need(url == authorize, "Ctrl+Y copies full authorize url")
     _ => panic("copy auth url action")
   }
+  match key(ui, 116, mods=4)[0] {
+    Action::PlainAuthPrompt(url) => need(url == authorize, "Ctrl+T opens plain terminal url prompt")
+    _ => panic("plain auth prompt action")
+  }
   match key(ui, 111, mods=4)[0] {
     Action::OpenExternalUrl(url) => need(url == authorize, "Ctrl+O opens authorize url")
     _ => panic("open auth url action")
   }
-  let compact_screen = cellbuf::ScreenBuf::new(80, 13)
-  let compact_terminal = tuitest::Terminal::new(80, 13)
+  let compact_screen = cellbuf::ScreenBuf::new(48, 13)
+  let compact_terminal = tuitest::Terminal::new(48, 13)
   let compact = roundtrip(ui, compact_screen, compact_terminal)
   let compact_joined = StringBuilder::new()
   for line in compact.split("\n") { compact_joined.write_string(line) }
-  need(compact.contains("打开授权页面") && compact.contains("Ctrl+Y") && compact_joined.to_string().contains(authorize), "compact inline auth view fits full url and hints")
+  need(compact.contains("打开授权页面") && compact.contains("Ctrl+T") && compact_joined.to_string().contains(authorize), "48x13 narrow split fits full 250+ char url and hints")
   let callback = "http://127.0.0.1:9000/oauth/callback?code=fixture"
   let _ = ui.handle(input::Event::Paste(callback.to_bytes()))
   match key(ui, 13)[0] {
     Action::SubmitAuthCallback(url) => need(url == callback, "SSH callback forwarded")
     _ => panic("callback action")
+  }
+  // Listener bind failure uses custom-scheme callback; keyboard path must forward it.
+  ui.auth_link(authorize, false)
+  let custom_cb = "stillfail://auth/callback?code=fixture&state=s"
+  let _ = ui.handle(input::Event::Paste(custom_cb.to_bytes()))
+  match key(ui, 13)[0] {
+    Action::SubmitAuthCallback(url) => need(url == custom_cb, "custom-scheme callback forwarded when listener unavailable")
+    _ => panic("custom-scheme callback action")
   }
   need(key(ui, 27)[0] is Action::CancelAuth, "Esc cancels auth")
   need(!ui.auth_link_visible(), "mouse restored after cancel")

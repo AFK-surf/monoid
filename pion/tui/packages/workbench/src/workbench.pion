@@ -298,7 +298,7 @@ pub fn Workbench::auth_link(self : Workbench, url : String, listening : Bool) ->
   self.mode = Mode::Auth
   self.auth_url = if http_url(url) { url } else { "" }
   self.auth_listening = listening
-  self.reset_input("http://127.0.0.1/…/oauth/callback", false)
+  self.reset_input(if listening { "http://127.0.0.1/…/oauth/callback" } else { "stillfail://auth/callback?…" }, false)
 }
 
 pub fn Workbench::editor_result(self : Workbench, target : ChatTarget, text : String) -> Unit {

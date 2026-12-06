@@ -27,26 +27,35 @@ fn Workbench::draw_auth_link(self : Workbench, screen : cellbuf::ScreenBuf, root
   let margin = if compact { 1 } else { 2 }
   let content = cellbuf::Rect::new(root.x + margin, root.y, widgets::clamp(root.w - margin * 2, 0, root.w), root.h)
   let top = if compact { 0 } else { 1 }
-  widgets::label(screen, content, top, "登录 Monoid", widgets::style(theme.text, theme.background, 1))
-  let status_y = top + (if compact { 1 } else { 2 })
-  let status = if self.auth_listening { "本机回调监听中。使用 SSH 时可直接点击或复制下方链接，在本地浏览器完成后粘贴回调地址。" }
-  else { "请直接点击或复制下方授权链接，在本地浏览器完成后粘贴回调地址。" }
-  widgets::label(screen, content, status_y, status, widgets::style(theme.muted, theme.background, 0))
-  let link_y = status_y + (if compact { 1 } else { 2 })
   let link = screen.link(self.auth_url)
   let uri = cellbuf::Style::{fg: theme.accent, bg: theme.background, attrs: 9, link_id: link}
   let action_text = "打开授权页面 ↗"
-  let after = screen.draw(content.x, content.y + link_y, content.right(), action_text, uri)
-  self.remember_hit(cellbuf::Rect::new(content.x, content.y + link_y, widgets::clamp(after - content.x, 0, content.w), 1), HitTarget::Link(self.auth_url))
-  if after + 2 < content.right() {
-    let _ = screen.draw(after + 2, content.y + link_y, content.right(), "（已释放鼠标，支持终端原生点击与拖选）", widgets::style(theme.muted, theme.background, 0))
+  let status = if self.auth_listening { "本机回调监听中。SSH 下可点击或复制下方链接，完成后粘贴回调地址。" }
+  else { "请点击或复制下方链接，在本地浏览器完成后粘贴回调地址。" }
+  let url_y = if compact {
+    widgets::label(screen, content, top, "登录 Monoid · " + (if self.auth_listening { "本机回调监听中" } else { "请粘贴回调地址" }), widgets::style(theme.text, theme.background, 1))
+    let after = screen.draw(content.x, content.y + top + 1, content.right(), action_text, uri)
+    self.remember_hit(cellbuf::Rect::new(content.x, content.y + top + 1, widgets::clamp(after - content.x, 0, content.w), 1), HitTarget::Link(self.auth_url))
+    if after + 2 < content.right() {
+      let _ = screen.draw(after + 2, content.y + top + 1, content.right(), "Ctrl+T 纯文本链接", widgets::style(theme.muted, theme.background, 0))
+    }
+    top + 2
+  } else {
+    widgets::label(screen, content, top, "登录 Monoid", widgets::style(theme.text, theme.background, 1))
+    widgets::label(screen, content, top + 2, status, widgets::style(theme.muted, theme.background, 0))
+    let after = screen.draw(content.x, content.y + top + 4, content.right(), action_text, uri)
+    self.remember_hit(cellbuf::Rect::new(content.x, content.y + top + 4, widgets::clamp(after - content.x, 0, content.w), 1), HitTarget::Link(self.auth_url))
+    if after + 2 < content.right() {
+      let _ = screen.draw(after + 2, content.y + top + 4, content.right(), "（已释放鼠标，可直接点击或拖选；Ctrl+T 纯文本单行）", widgets::style(theme.muted, theme.background, 0))
+    }
+    top + 6
   }
-  // Draw the full authorization URL edge-to-edge with no vertical box borders so
-  // native terminal drag-selection and URL auto-detection work cleanly over SSH.
-  let url_y = link_y + (if compact { 1 } else { 2 })
+  // Draw the full authorization URL edge-to-edge with no vertical box borders.
+  // In compact heights, reserve 3 footer rows (input, hints, notice) so a 262-char URL fits at 48x13.
   let url_len = self.auth_url.length()
   let line_w = widgets::clamp(root.w, 1, root.w)
-  let max_url_rows = widgets::clamp(root.h - url_y - (if compact { 5 } else { 7 }), 1, 8)
+  let reserve = if compact { 3 } else { 7 }
+  let max_url_rows = widgets::clamp(root.h - url_y - reserve, 1, 10)
   let url_ink = cellbuf::Style::{fg: theme.accent, bg: theme.background, attrs: 8, link_id: link}
   let mut offset = 0
   let mut url_rows = 0
@@ -56,18 +65,27 @@ fn Workbench::draw_auth_link(self : Workbench, screen : cellbuf::ScreenBuf, root
     offset = end
     url_rows = url_rows + 1
   }
-  let label_y = url_y + url_rows + 1
-  widgets::label(screen, content, label_y, "回调地址：", widgets::style(theme.muted, theme.background, 0))
-  let input_y = label_y + 1
+  let truncated = offset < url_len
+  let input_y = if compact {
+    url_y + url_rows
+  } else {
+    let label_y = url_y + url_rows + 1
+    widgets::label(screen, content, label_y, "回调地址：", widgets::style(theme.muted, theme.background, 0))
+    label_y + 1
+  }
   if input_y < root.h {
     self.field.draw(screen, cellbuf::Rect::new(content.x, content.y + input_y, content.w, 1), theme)
   }
   let hint_y = input_y + (if compact { 1 } else { 2 })
-  widgets::label(screen, content, hint_y, "Enter  提交回调   Ctrl+Y  复制链接   Ctrl+O  打开浏览器   Esc  取消", widgets::style(theme.muted, theme.background, 0))
-  if self.result != "" {
+  widgets::label(screen, content, hint_y, "Enter 提交  Ctrl+Y 复制  Ctrl+T 纯文本链接  Ctrl+O 浏览器  Esc 取消", widgets::style(theme.muted, theme.background, 0))
+  let notice_text = if self.result != "" { self.result }
+  else if truncated { "窗口过窄未完整显示链接，请按 Ctrl+T 在纯文本终端复制或点击完整链接。" }
+  else { "" }
+  if notice_text != "" {
     let notice_y = widgets::clamp(hint_y + (if compact { 1 } else { 2 }), 0, root.h - 1)
-    let color = if self.result_error { theme.error_red } else { theme.accent }
-    widgets::label(screen, content, notice_y, self.result, widgets::style(color, theme.background, 0))
+    let is_error = if self.result != "" { self.result_error } else { true }
+    let color = if is_error { theme.error_red } else { theme.accent }
+    widgets::label(screen, content, notice_y, notice_text, widgets::style(color, theme.background, 0))
   }
 }
 
@@ -147,9 +165,12 @@ fn Workbench::auth_key(self : Workbench, key : Int, event : input::Event) -> Arr
   if self.auth_url != "" {
     if let input::Event::Key(k, mods, _) = event {
       if k == 121 && mods == 4 {
-        self.result = "已复制授权链接到剪贴板（OSC 52），请在本地浏览器打开。"
+        self.result = "已尝试复制授权链接（OSC 52），请在本地浏览器打开。"
         self.result_error = false
         return [Action::CopyOsc52(self.auth_url)]
+      }
+      if k == 116 && mods == 4 {
+        return [Action::PlainAuthPrompt(self.auth_url)]
       }
       if k == 111 && mods == 4 {
         return [Action::OpenExternalUrl(self.auth_url)]
@@ -159,7 +180,7 @@ fn Workbench::auth_key(self : Workbench, key : Int, event : input::Event) -> Arr
   if key == 13 {
     if self.auth_url == "" { return [Action::BeginAuth] }
     let url = self.field.text.trim()
-    if http_url(url) { self.field.text = ""; self.result = ""; self.result_error = false; return [Action::SubmitAuthCallback(url)] }
+    if url != "" { self.field.text = ""; self.result = ""; self.result_error = false; return [Action::SubmitAuthCallback(url)] }
     self.result = "粘贴浏览器的完整回调地址，再按 Enter。"
     self.result_error = true
   } else if self.auth_url != "" { self.field.handle(event) }

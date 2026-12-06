@@ -128,7 +128,7 @@ fn Host::dispatch(self : Host) -> Unit {
       match effect {
         app_core::HostEffect::Subscribe(_, _, _) | app_core::HostEffect::Call(_, _, _, _, _) |
         app_core::HostEffect::Stream(_, _, _, _) => { self.enqueue(self.app.demo_effect(effect)); continue }
-        app_core::HostEffect::BeginAuth | app_core::HostEffect::SubmitAuth(_) | app_core::HostEffect::CancelAuth =>
+        app_core::HostEffect::BeginAuth | app_core::HostEffect::PlainAuthPrompt(_) | app_core::HostEffect::SubmitAuth(_) | app_core::HostEffect::CancelAuth =>
         continue
         _ => ()
       }
@@ -158,11 +158,8 @@ fn Host::dispatch(self : Host) -> Unit {
       }
       app_core::HostEffect::CancelStream(owner, ticket) => self.cancel_streams(owner, ticket)
       app_core::HostEffect::Edit(owner, ticket, text) => self.edit(owner, ticket, text)
-      app_core::HostEffect::OpenLink(url) => {
-        if !self.open_link(url) {
-          self.app.workbench.notice("远程/无界面环境无法自动打开浏览器，已复制链接到剪贴板（OSC 52）。")
-        }
-      }
+      app_core::HostEffect::OpenLink(url) =>
+      self.open_link_with_notice(url, "远程/无界面环境无法自动打开浏览器，已尝试复制链接（OSC 52）。")
       app_core::HostEffect::Clipboard(text) => {
         let _ = self.copy_clipboard(text)
       }
@@ -189,14 +186,13 @@ fn Host::dispatch(self : Host) -> Unit {
           match reply {
             Ok(url) => {
               self.app.workbench.auth_link(url, tui_host::auth_fd() >= 0)
-              if !self.open_link(url) {
-                self.app.workbench.notice("SSH/无界面环境已尝试复制授权链接（OSC 52），可直接点击或复制下方链接在本地浏览器打开。")
-              }
+              self.open_link_with_notice(url, "SSH/无界面环境已尝试复制授权链接（OSC 52），可直接点击/复制下方链接或按 Ctrl+T 纯文本查看。")
             }
             Err(error) => self.app.workbench.status(wire_error(error))
           }
         })
       }
+      app_core::HostEffect::PlainAuthPrompt(url) => self.plain_auth_prompt(url)
       app_core::HostEffect::SubmitAuth(url) =>
       tui_host::complete_auth_callback(url, fn(result) { self.auth_result(result) })
       app_core::HostEffect::CancelAuth => tui_host::cancel_auth()
@@ -230,10 +226,21 @@ fn Host::copy_clipboard(self : Host, text : String) -> Bool {
   }
 }
 
-fn Host::open_link(self : Host, url : String) -> Bool {
-  if !(url.starts_with("https://") || url.starts_with("http://")) { return false }
-  for i in 0..<url.length() { if url.code_unit_at(i) <= 32 || url.code_unit_at(i) >= 127 { return false } }
-  if c_open_link(str_data_ptr(url), url.length()) == 0 { return true }
-  let _ = self.copy_clipboard(url)
-  false
+fn Host::plain_auth_prompt(self : Host, url : String) -> Unit {
+  if !(url.starts_with("https://") || url.starts_with("http://")) { return }
+  for i in 0..<url.length() { if url.code_unit_at(i) <= 32 || url.code_unit_at(i) >= 127 { return } }
+  let text = "\n登录 Monoid（纯文本模式，可连续拖选完整链接）\n\n" + url + "\n\n粘贴浏览器回调地址（留空回车返回界面）："
+  let pasted = self.prompt(text).trim()
+  if pasted != "" {
+    tui_host::complete_auth_callback(pasted, fn(result) { self.auth_result(result) })
+  }
+}
+
+fn Host::open_link_with_notice(self : Host, url : String, fallback_notice : String) -> Unit {
+  if !(url.starts_with("https://") || url.starts_with("http://")) { return }
+  for i in 0..<url.length() { if url.code_unit_at(i) <= 32 || url.code_unit_at(i) >= 127 { return } }
+  if c_open_link(str_data_ptr(url), url.length()) == 0 { return }
+  if self.copy_clipboard(url) && !self.failed {
+    self.app.workbench.notice(fallback_notice)
+  }
 }
