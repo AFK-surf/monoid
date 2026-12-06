@@ -183,7 +183,7 @@ fn ClientCore::lock_remove_routed(self : ClientCore, id : Int64, ws : String, de
   }
   // (on the chain: the vaults read first while the device is still in, then `device.remove`, the vaults that held a
   // key for it keyed anew as part of it)
-  let fence = self.lock_fence(ws, self.membership.effective_sub())
+  let fence = self.lock_fence(ws, self.membership.effective_sub(), by_hand=true)
   self.vault_level_k(ws, None, fn() -> Bool { self.fence_broken(fence).is_none() }, fn() -> Unit {
     // (the account or the workspace's access gone while the vaults were read: nothing taken out, nothing signed)
     match self.fence_broken(fence) {

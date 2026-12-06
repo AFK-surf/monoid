@@ -341,6 +341,47 @@ fn ClientCore::lock_pending_queue_for_view(self : ClientCore, ws : String) -> vi
   out
 }
 
+/// The persisted row for the same waiting change. A web renewal can name a new expiry on each press.
+fn ClientCore::lock_pending_repeat_row(self : ClientCore, ws : String, kind : String, body : form::Json) -> Option[base_codec::Json] {
+  let canonical = lp_repeat_body(body)
+  if canonical.is_none() { return None }
+  let (items, _) = self.lock_pending_read_pair(ws)
+  for item in items {
+    if item.state != "waiting" || form_str(item.entry, "kind") != Some(kind) {
+      continue
+    }
+    let existing = form::json_field(Some(item.entry), "body").unwrap_or(form::Json::Null)
+    if lp_repeat_body(existing) == canonical {
+      let view = self.safe_mode_view_for(ws)
+      for row in view.pending_rows {
+        if lp_str_opt(row, "id") == Some(item.id) {
+          return Some(row)
+        }
+      }
+    }
+  }
+  None
+}
+
+fn lp_repeat_body(body : form::Json) -> Option[String] {
+  let plain = match body {
+    form::Json::Obj(fields) => {
+      let rest : Array[(String, form::Json)] = []
+      for field in fields {
+        if field.0 != "exp" {
+          rest.push(field)
+        }
+      }
+      form::Json::Obj(rest)
+    }
+    _ => body
+  }
+  match form::canonical(plain) {
+    Ok(text) => Some(text)
+    Err(_) => None
+  }
+}
+
 /// Drop a waiting `member` add from `lockPending` when `member.remove` is asked before any station took the add (`lock.ts` `roster`).
 fn ClientCore::drop_waiting_member_pending(self : ClientCore, ws : String, sub : String) -> Unit {
   let (items, took) = self.lock_pending_read_pair(ws)

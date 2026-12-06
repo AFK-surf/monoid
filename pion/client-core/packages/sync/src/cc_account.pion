@@ -784,8 +784,8 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   advanced
 }
 
-/// Clear lock-refusal admission blocks and re-trigger `on_station_admission_needed` for every
-/// live station in `ws` (or all workspaces when `ws == ""`) currently paused for admission.
+/// Clear lock-refusal blocks and wake stations retrying a refused lock or paused for admission,
+/// in `ws` (or all workspaces when `ws == ""`).
 pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : String) -> Unit {
   // (a lock held, or the person's own lock moved: the chain handed over by itself where it is to be, a turn after,
   // `movedBySelf`; and the person's own lock for them, `ownLockFor`)
@@ -804,16 +804,20 @@ pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : S
   if !self.live {
     return
   }
-  if (ws.length() == 0 || self.events.workspace == ws) && self.events.is_paused_for_admission() {
-    self.notify_station_admission_needed(self.station)
-  }
-  let ks = self.extra_events.keys()
-  for i in 0..<ks.length() {
-    let st = ks[i]
-    match self.extra_events.get(st) {
-      Some(ev) => if (ws.length() == 0 || ev.workspace == ws) && ev.is_paused_for_admission() {
+  let wake = fn(st : String, ev : StationEvents) -> Unit {
+    if ws.length() == 0 || ev.workspace == ws {
+      if ev.is_paused_for_admission() {
         self.notify_station_admission_needed(st)
+      } else if ev.link.lock {
+        ev.note_cloud_reconnected()
       }
+    }
+  }
+  wake(self.station, self.events)
+  let ks = self.extra_events.keys()
+  for st in ks {
+    match self.extra_events.get(st) {
+      Some(ev) => wake(st, ev)
       None => ()
     }
   }

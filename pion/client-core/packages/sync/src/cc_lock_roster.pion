@@ -160,7 +160,7 @@ fn ClientCore::call_cloud_op_signed(
     Ok(x) => x
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  let fence = self.lock_fence(ws, sub)
+  let fence = self.lock_fence(ws, sub, by_hand=true)
   // (every answer taken only under what it was asked under: an account, its access or the workspace's authorization
   // changed meanwhile answers that, never what came for before)
   let reply = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
