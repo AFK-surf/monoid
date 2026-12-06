@@ -1059,7 +1059,7 @@ jobs:
           else
             [ "$NEED_X64" = true ] && want+=(shell-station:linux-x64)
             [ "$NEED_ARM64" = true ] && want+=(shell-station:linux-arm64)
-            [ "$NEED_E2E_NATIVES" = true ] && want+=(mesh:linux-x64 runner:linux-x64)
+            [ "$NEED_E2E_NATIVES" = true ] && want+=(mesh:linux-x64)
           fi
           if [ "${#want[@]}" -eq 0 ]; then
             echo "missing=false" >> "$GITHUB_OUTPUT"
@@ -1289,7 +1289,7 @@ jobs:
             targets=()
             [ "$NEED_X64" = true ] && targets+=(shell-station:linux-x64)
             [ "$NEED_ARM64" = true ] && targets+=(shell-station:linux-arm64)
-            [ "$NEED_E2E_NATIVES" = true ] && targets+=(mesh:linux-x64 runner:linux-x64)
+            [ "$NEED_E2E_NATIVES" = true ] && targets+=(mesh:linux-x64)
             if [ "${#targets[@]}" -gt 0 ]; then
               bash scripts/with-timeout.sh @$((JOB_END - 5)) bash scripts/wait-shell.sh "${targets[@]}"
             fi
