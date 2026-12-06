@@ -228,6 +228,8 @@ test "workspace vault: public join and cancellation finish while the first stati
   let params = "{" + vt_ws() + ",\"vault\":\"v_01J00000000000000000000001\"}"
   let requested = vt_ok(vt_call(core, 2, "vault.requestJoin", params))
   vt_must(vj_num(requested, "asked") == 1L && second.joins.length() == 1 && vj_text(second.joins[0], "state") == "pending", "the second station takes the join")
+  let prompts = vt_ok(vt_call(core, 6, "vault.prompts", "{" + vt_ws() + "}"))
+  vt_must(vj_arr(base_codec::json_get(prompts, "asks")).length() == 0, "a join request does not trigger a key approval prompt")
   let cancelled = vt_ok(vt_call(core, 3, "vault.cancelJoin", params))
   vt_must(vj_true(cancelled, "cancelled") && second.joins.length() == 2 && vj_text(second.joins[1], "state") == "cancelled", "the second station takes the cancellation")
   vt_must(vj_num(second.joins[1], "at") > vj_num(second.joins[0], "at"), "cancellation advances the join clock")
@@ -240,6 +242,70 @@ test "workspace vault: public join and cancellation finish while the first stati
   let _ = rt.run_ready()
   let after = vt_topic(core, 4, "vaults", "")
   vt_must(after.contains("v_01J00000000000000000000001") && after.contains("\"requested\":false"), "late replies leave the cancellation in place: " + after)
+}
+
+test "workspace vault: approving a join retries a newer version and fails over from a sleeping station" {
+  for sleep in [false, true] {
+    let rt = effect::Runtime::new()
+    let first = VtStation::new()
+    let second = VtStation::new()
+    let keys = lw_keys()
+    let core = vt_core_personal(rt, if sleep { "wv-approve-failover" } else { "wv-approve-conflict" }, first, VtHost::new(), PlHost::new(lw_seed(211)))
+    wvt_roster(core, if sleep { [LW_ST, LW_ST2] } else { [LW_ST] })
+    let second_address = LW_WS + "/" + LW_ST2
+    let chains = base_codec::json_obj([("u-bob", wvt_chain("u-bob", vs_bob_device(), lw_seed(201), keys.b_sign, "Bob Mac"))])
+    for st in [first, second] {
+      st.boxes_more.push(("chains", chains))
+      st.boxes.push(vs_cert(keys.b_sign, vs_bob_device(), 61, 200))
+    }
+    core.note_station_link(vt_addr(), ConnectionState::Connected)
+    core.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
+    let _ = rt.run_ready()
+    let made = vt_ok(vt_call(core, 1, "vault.create", "{" + vt_ws() + ",\"name\":\"Team\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}"))
+    let id = vj_text(made, "id")
+    let initial = first.vaults.get(id).unwrap_or(base_codec::Json::Null)
+    let join = wvt_join(id, 500)
+    let active = if sleep {
+      second.vaults.set(id, initial)
+      second.joins.push(join)
+      core.attach_station_transport(second_address, second.transport(), workspace=LW_WS)
+      core.note_station_link(second_address, ConnectionState::Connected)
+      core.station_memory_told(second_address, "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
+      core.station_memory_told(second_address, "vault-joins-changed", base_codec::json_obj([]))
+      let _ = rt.run_ready()
+      first.hold = true
+      second
+    } else {
+      first.joins.push(join)
+      wvt_join_event(core)
+      let _ = rt.run_ready()
+      let fields = vj_fields(Some(initial)).copy()
+      base_codec::json_obj_set(fields, "seq", base_codec::json_int(1))
+      base_codec::json_obj_set(fields, "name", base_codec::json_str("Renamed on station"))
+      match vault_core::sign_record(keys.a1_sign, vault_core::tag_vault, codec_to_form(base_codec::json_obj(fields))) {
+        Ok(newer) => first.vaults.set(id, form_to_codec(newer))
+        Err(e) => panic(e)
+      }
+      first
+    }
+    let shown = vt_topic(core, 2, "vaults", "")
+    vt_must(shown.contains("joinRequests"), "the approver sees the exact pending request")
+    let params = "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"sub\":\"u-bob\",\"askAt\":500}"
+    let _ = core.handle_wire("{\"id\":3,\"call\":\"vault.addMember\",\"params\":" + params + "}")
+    let _ = rt.run_ready()
+    if sleep {
+      rt.advance(VAULT_WRITE_TRY_MS + 1)
+    }
+    let answer = base_codec::json_stringify(vt_ok(pwt_json(vr_answer(core, 3))))
+    vt_must(answer.contains("\"added\":true") && answer.contains("\"keyedDevices\":1"), "Bob joins and receives a key: " + answer)
+    let saved = active.vaults.get(id).unwrap_or(base_codec::Json::Null)
+    vt_must(vault_members(saved).contains("u-bob") && vj_num(saved, "epoch") == 0L, "the accepting station keeps Bob without a rekey")
+    if sleep {
+      vt_must(first.held.length() > 0, "the first station still has outstanding replies")
+    } else {
+      vt_must(vj_num(saved, "seq") == 2L && vj_text(saved, "name") == "Renamed on station", "the retry preserves the newer vault version")
+    }
+  }
 }
 
 test "workspace vault: a second member folds station chains, reads items and takes ownership when they remove the creator" {
@@ -306,12 +372,98 @@ test "workspace vault: a second member folds station chains, reads items and tak
   let item_params = "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"item\":\"" + item + "\"}"
   let opened = vt_ok(vt_call(bob, 4, "vault.open", item_params))
   vt_must(base_codec::json_stringify(opened).contains("fixture-value"), "reads the item Alice wrote")
+  let bob_item = vs_item(bob, id, "bob-fixture")
+  vt_must(st.items.get(id + "/" + bob_item).is_some(), "Bob can also write to the vault")
   let removed = vt_ok(vt_call(bob, 5, "vault.removeMember", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"sub\":\"u-alice\"}"))
   vt_must(vj_true(removed, "removed"), "an admin can remove the creator")
   let stored = st.vaults.get(id).unwrap_or(base_codec::Json::Null)
   vt_must(vj_text(stored, "owner") == "u-bob" && vault_members(stored) == ["u-bob"] && vj_num(stored, "epoch") == 1L, "station keeps the new owner and key epoch")
   let reopened = vt_ok(vt_call(bob, 6, "vault.open", item_params))
   vt_must(base_codec::json_stringify(reopened).contains("fixture-value"), "the item reopens under the rotated key")
+}
+
+test "workspace vault: creation requires an admin in both modes and permits only one vault" {
+  for safe in [true, false] {
+    let rt = effect::Runtime::new()
+    let st = VtStation::new()
+    let keys = lw_keys()
+    let host = VtHost::new()
+    let owner = if safe {
+      vt_core(rt, "wv-manage-safe", st, host)
+    } else {
+      vt_core_personal(rt, "wv-manage-personal", st, host, PlHost::new(lw_seed(211)))
+    }
+    let bob_id = vs_bob_device()
+    let bob_seed = lw_seed(225)
+    let bob_chain = wvt_chain("u-bob", bob_id, bob_seed, keys.b_sign, "Bob Mac")
+    let bob = if safe {
+      vt_core(rt, "wv-member-safe", st, VtHost::new())
+    } else {
+      let sim = SimAccountDb::new(rt)
+      let db = match sql::Sql::open(sim.sh, "wv-member-personal") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.to_string()) }
+      let core = ClientCore::new(LW_WS, vt_addr(), rt, db, st.transport(), fn() -> Unit {})
+      let roster = "{\"id\":\"" + LW_WS + "\",\"name\":\"Team\",\"locked\":false,\"members\":[{\"sub\":\"u-bob\",\"role\":\"member\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station\"}]}"
+      let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
+      let host = VtHost::new()
+      host.secure.set("vault-box", lw_seed(61))
+      host.storage.set("vault-box-pub", vs_box_of(61).to_bytes())
+      core.set_vault_host(host.host())
+      core
+    }
+    let _ = bob.set_db_account_sub("u-bob")
+    bob.set_viewer("bob@example.com", sub="u-bob", role="member")
+    bob.membership.set_role(LW_WS, "member")
+    let _ = bob.set_device_identity(bob_id, Some(ed25519_key_id(keys.b_sign)))
+    bob.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
+      let (_, sig) = mesh::ed25519_sign(keys.b_sign, bytes)
+      Some(sig)
+    }))
+    if !safe {
+      let personal = PlHost::new(bob_seed)
+      personal.id = Some(ed25519_key_id(bob_seed))
+      bob.set_personal_host(personal.host())
+      vt_must(bob.load_person_lock_json(bob_chain, "u-bob"), "Bob keeps his own lock")
+    }
+    st.boxes.push(vs_cert(keys.b_sign, bob_id, 61, 200))
+    let params = "{" + vt_ws() + ",\"name\":\"Team\",\"scope\":\"workspace\"}"
+    for core in [owner, bob] {
+      core.note_station_link(vt_addr(), ConnectionState::Connected)
+      core.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
+      let _ = vt_topic(core, 1, "vaults", "")
+      let _ = rt.run_ready()
+    }
+    let denied = vt_call(bob, 2, "vault.create", params)
+    vt_must(vt_code(denied) == "vault_not_admin", "a member cannot create the workspace vault: " + base_codec::json_stringify(denied))
+    let id = vj_text(vt_ok(vt_call(owner, 2, "vault.create", params)), "id")
+    vt_must(st.vaults.get(id).is_some(), "the owner can create the workspace vault")
+    vt_must(vt_code(vt_call(owner, 3, "vault.create", params)) == "vault_exists", "the workspace keeps only one vault")
+  }
+}
+
+test "workspace vault: a secret save uses the personal vault unless the device selects a workspace vault" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core_personal(rt, "wv-secret-save", st, VtHost::new(), PlHost::new(lw_seed(211)))
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let params = "{" + vt_ws()
+  let team = vj_text(vt_ok(vt_call(core, 2, "vault.create", params + ",\"name\":\"Team\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}")), "id")
+  let personal = vj_text(vt_ok(vt_call(core, 3, "vault.setup", params + "}")), "made")
+  vt_must(personal.starts_with("v_") && personal != team, "setup still makes a personal vault")
+  let ask_item = fn(r : String, item : String) -> Unit {
+    let save = pwt_json("{\"kind\":\"token\",\"name\":\"API Token\",\"modes\":[\"env\"],\"hosts\":[],\"typed\":true,\"shared\":true}")
+    st.requests.push(vs_request(r, team, item, [("save", save)]))
+  }
+  let legacy_item = "i_01J00000000000000000000031"
+  let shared_item = "i_01J00000000000000000000032"
+  ask_item("r_legacy", legacy_item)
+  let legacy = vt_ok(vt_call(core, 4, "vault.approve", params + ",\"request\":\"r_legacy\",\"typed\":{\"secret\":\"personal-fixture\"}}"))
+  vt_must(vj_text(legacy, "vault") == personal && st.items.get(personal + "/" + legacy_item).is_some(), "an old shared hint cannot change the default personal destination")
+  ask_item("r_explicit", shared_item)
+  let explicit = vt_ok(vt_call(core, 5, "vault.approve", params + ",\"request\":\"r_explicit\",\"typed\":{\"secret\":\"shared-fixture\"},\"vault\":\"" + team + "\"}"))
+  vt_must(vj_text(explicit, "vault") == team && st.items.get(team + "/" + shared_item).is_some(), "the explicitly chosen workspace vault receives the item")
+  let opened = vt_ok(vt_call(core, 6, "vault.open", params + ",\"vault\":\"" + team + "\",\"item\":\"" + shared_item + "\"}"))
+  vt_must(base_codec::json_stringify(opened).contains("shared-fixture"), "the workspace item decrypts")
 }
 
 test "workspace vault: three stations converge on the chosen approver after cascading late receipts" {
