@@ -630,9 +630,11 @@ fn autoarchive_pass_core(
         match archived_tx {
           Ok(Some(outcome)) => {
             archived_count += 1
+            for leader in outcome.leaders { told_session(owner, leader) }
             for ak in outcome.sessions { told_session(owner, ak); owner.archived.push(ak) }
-            if outcome.home_threads.length() > 0 {
-              match owner.told { Some(tell) => tell(thread_ids_json(outcome.home_threads)); None => () }
+            let change_rows = archive_change_rows(outcome.threads, outcome.sessions, outcome.leaders)
+            if change_rows.length() > 0 {
+              match owner.told { Some(tell) => tell(change_rows); None => () }
             }
           }
           _ => ()

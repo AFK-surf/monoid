@@ -960,6 +960,11 @@ export interface Profile {
 	 * its sign-in, as the CLI would; absent on other profiles and from a station of before the setting.
 	 */
 	directQuota?: boolean;
+	/**
+	 * An Antigravity CLI subscription's: whether a local proxy cuts silent Google upstream stalls early so the CLI
+	 * retries immediately (off by default); absent on other profiles and from a station of before the setting.
+	 */
+	agyFastReset?: boolean;
 	/** Whether this profile may be used; absent on stations from before disabling profiles. */
 	enabled?: boolean;
 	fast?: boolean;
@@ -2152,6 +2157,11 @@ export interface PrefsView {
 	driveFavorites?: Record<string, string>;
 	/** Workspace IDs in the order chosen on this device. New memberships follow them. */
 	workspaceOrder?: string[];
+	/**
+	 * Workspace IDs shown each in a window of its own on this desktop (Open in New Window on the rail), opened
+	 * again as the app starts; one no longer a membership is left out.
+	 */
+	workspaceWindows?: string[];
 	/**
 	 * Formerly pinned folders the person removed from their shortcuts on this device, by workspace (JSON places).
 	 * This leaves the station's existing pinned folders and access rules unchanged.

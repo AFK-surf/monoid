@@ -685,3 +685,79 @@ test "peer-bytes-source parity: truncated source file mid-stream fails with sour
   debug_assert(station_sys::unlink(src_path), "cleanup shrinking.bin")
   debug_assert(station_sys::rmdir(root), "cleanup src-trunc root")
 }
+
+test "peer & peer-gone parity: peer_late_words formats task, read-only, clean, and default timeout messages" {
+  // Mirrors station/test/peer.test.ts:589-594.
+  for m in ["task.start", "file.get", "sync.changes"] {
+    debug_assert(peer_late_words(m) == "peer request timed out; execution may have happened — query the same task key", "task method: " + m)
+  }
+  for m in ["task.list", "task.mirrors", "session.read", "session.list", "skill.read", "search.query", "outflow.read", "share.get", "session.size"] {
+    debug_assert(peer_late_words(m) == "peer request timed out; it only reads: ask again", "read method: " + m)
+  }
+  debug_assert(peer_late_words("task.clean") == "peer request timed out; execution may have happened — check action=\"mirrors\"", "task.clean")
+  for m in ["session.message", "session.create", "session.archive", "connect.event", "replica.put", ""] {
+    debug_assert(peer_late_words(m) == "peer request timed out; execution may have happened", "default method: " + m)
+  }
+}
+
+test "peer-gone & peer-streams parity: pre-write openBi timeout keeps stopped=false while post-write timeout resets stream and sets stopped=true with lateWords" {
+  // Mirrors station/test/peer-gone.test.ts:244-293 and station/test/peer-streams.test.ts:56-86.
+  let plane = stream_test_plane("/tmp", "peer-b", true)
+  let q_open = ReplyQueue::new(1)
+  let pre = exchange_for(
+    "peer-b",
+    "w1",
+    "{\"workspace\":\"w1\",\"request\":{\"method\":\"task.start\"}}\n".to_bytes(),
+    None,
+    None,
+    Some(Reply::{ queue: q_open, token: 1L, wake: 0L }),
+    10L,
+    Open,
+    5000L,
+  )
+  pre.method = "task.start"
+  pre.call_id = -401L
+  plane.net.active.set(-401L, pre)
+  plane.active_tick(5000L)
+  match q_open.recv_timeout(100L) {
+    Ok(Some(r)) => {
+      debug_assert(r.unreached && !r.stopped, "pre-write openBi timeout must have unreached=true, stopped=false (mayHaveRun=false)")
+      match r.result {
+        Err(e) => debug_assert(e == "peer request timed out", "pre-write timeout message: " + e)
+        Ok(_) => panic("expected Err")
+      }
+    }
+    _ => panic("expected pre-write PeerReply")
+  }
+  debug_assert(plane.net.active.length() == 0, "pre-write exchange removed from active")
+
+  // Post-write Read timeout: must reset stream, mark stopped=true (mayHaveRun=true), and format with peer_late_words.
+  let q_read = ReplyQueue::new(1)
+  let post = exchange_for(
+    "peer-b",
+    "w1",
+    "{\"workspace\":\"w1\",\"request\":{\"method\":\"session.message\"}}\n".to_bytes(),
+    None,
+    None,
+    Some(Reply::{ queue: q_read, token: 2L, wake: 0L }),
+    11L,
+    Read,
+    6000L,
+  )
+  post.method = "session.message"
+  post.stream = 402L
+  post.call_id = -402L
+  plane.net.active.set(-402L, post)
+  plane.active_tick(6000L)
+  match q_read.recv_timeout(100L) {
+    Ok(Some(r)) => {
+      debug_assert(r.unreached && r.stopped, "post-write Read timeout must have unreached=true, stopped=true (mayHaveRun=true)")
+      match r.result {
+        Err(e) => debug_assert(e == "peer request timed out; execution may have happened", "post-write timeout message: " + e)
+        Ok(_) => panic("expected Err")
+      }
+    }
+    _ => panic("expected post-write PeerReply")
+  }
+  debug_assert(plane.net.active.length() == 0, "post-write exchange removed from active")
+}

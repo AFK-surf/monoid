@@ -72,6 +72,7 @@ fn make_profile(
     withheld: [],
     max_concurrent_sessions: max_sessions,
     direct_quota: false,
+    agy_fast_reset: false,
     claude_artifacts: true,
     priority: None,
     managed: false,
@@ -138,6 +139,8 @@ fn make_opts(
     model_output: None,
     model_sees_images: None,
     git_identity: None,
+    agy_upstream_proxy: false,
+    agy_upstream_proxy_bin: None,
   }
 }
 
@@ -3716,4 +3719,142 @@ test "acp_rpc_frame and acp_mcp_servers_json encode ACP initialize and MCP endpo
   let acp_mcp = acp_mcp_servers_json("http://127.0.0.1:4761/mcp", "tok-1")
   expect(acp_mcp.contains("127.0.0.1:4761/mcp"), "acp_mcp_servers_json includes MCP URL")
   expect(acp_mcp.contains("tok-1"), "acp_mcp_servers_json includes bearer token")
+}
+
+test "agy upstream proxy launch wraps consumer subscriptions and respects effective env overrides" {
+  expect(agy_is_consumer_token("{\"auth_method\":\"consumer\",\"token\":{\"access_token\":\"ya29.x\"}}"), "consumer token")
+  expect(agy_is_consumer_token("{\"auth_method\":\"oauth\",\"token\":{\"access_token\":\"ya29.x\"}}"), "legacy oauth token")
+  expect(!agy_is_consumer_token("{\"auth_method\":\"consumer\",\"project_id\":\"gcp-1\",\"token\":{\"access_token\":\"ya29.x\"}}"), "project_id excluded")
+  expect(!agy_is_consumer_token("{\"auth_method\":\"gcp\",\"token\":{\"access_token\":\"ya29.x\"}}"), "gcp excluded")
+  expect(!agy_is_consumer_token("{\"auth_method\":\"consumer\",\"token\":{}}"), "missing access_token")
+
+  expect(agy_token_path("C:\\home", "\\") == "C:\\home\\agy\\.gemini\\antigravity-cli\\antigravity-oauth-token", "windows sep token path")
+  expect(agy_mcp_socket_path("/var/stillfail", "/") == "/var/stillfail/run/mcp.sock", "posix mcp.sock path")
+  expect(agy_mcp_unix_url("/var/stillfail", "/") == "unix:///var/stillfail/run/mcp.sock", "pure unix:// MCP URL")
+  expect(parse_agy_version("1.5.20") == Some("1.5.20"), "exact version")
+  expect(parse_agy_version("agy v1.5.25\n") == Some("1.5.25"), "prefixed version")
+  expect(parse_agy_version("agy 1.5.25-rc.1") is None, "prerelease rejected")
+  expect(parse_agy_version("agy 1.5.25+dirty") is None, "build metadata rejected")
+  expect(parse_agy_version("agy 1.5.25.1") is None, "4-part version rejected")
+  expect(agy_version_supports_proxy("1.5.20\n"), "1.5.20 supported")
+  expect(agy_version_supports_proxy("antigravity-cli v1.5.25 (abc)"), "1.5.25 supported")
+  expect(!agy_version_supports_proxy("1.5.20-rc.1"), "1.5.20-rc.1 rejected")
+  expect(!agy_version_supports_proxy("1.5.21"), "1.5.21 rejected")
+  expect(!agy_version_supports_proxy("agy 1.6.0 (was 1.5.25)"), "first semver token wins")
+  expect(agy_has_custom_upstream_env([("CLOUD_CODE_URL", "https://custom.example")]), "CLOUD_CODE_URL")
+  expect(agy_has_custom_upstream_env([("AGY_LLM_GATEWAY_PROXY_URL", "http://127.0.0.1:8888")]), "AGY_LLM_GATEWAY_PROXY_URL")
+  expect(agy_has_custom_upstream_env([("https_proxy", "http://127.0.0.1:8080")]), "https_proxy")
+  expect(agy_has_custom_upstream_env([("HTTP_PROXY", "http://127.0.0.1:8080")]), "HTTP_PROXY")
+  expect(agy_has_custom_upstream_env([("ALL_PROXY", "socks5://127.0.0.1:1080")]), "ALL_PROXY")
+  expect(!agy_has_custom_upstream_env([("CLOUD_CODE_URL", "   "), ("PATH", "/usr/bin")]), "blank ignored")
+
+  let p_sub_default = Profile::{
+    ..Profile::default("agy-sub", Some(RuntimeKind::Agy), "/home/agy"),
+    access_kind: AccessKind::Subscription,
+  }
+  expect(!p_sub_default.agy_fast_reset, "agy_fast_reset defaults to false")
+  let p_sub = Profile::{ ..p_sub_default, agy_fast_reset: true }
+  let base = OpenOptions::{
+    ..test_opts("chat:agy-p1", p_sub, "/ws/agy", "http://127.0.0.1:9000/mcp", "tok-1"),
+    data_dir: "/var/stillfail",
+    node_exec: "",
+    assets_dir: "/opt/stillfail/station",
+    agy_upstream_proxy: true,
+    agy_upstream_proxy_bin: Some("/opt/stillfail/station/stillfail-station-pion"),
+  }
+  // Off by default: even if agy_upstream_proxy is passed true, agy_fast_reset=false stays byte-identical direct launch.
+  let default_off = match build_agy_launch(OpenOptions::{ ..base, profile: p_sub_default }) { Ok(s) => s; Err(e) => panic(e) }
+  let baseline_direct = match build_agy_launch(OpenOptions::{ ..base, profile: p_sub_default, agy_upstream_proxy: false }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(default_off.program == "agy" && default_off.bridge_script.is_none(), "default off uses direct agy")
+  expect(default_off.args == baseline_direct.args && default_off.mcp_config_json == baseline_direct.mcp_config_json, "default off launch matches direct launch")
+
+  // Opted in (agy_fast_reset=true): wraps via stillfail-station-pion (zero Node dependency) and uses unix://<data>/run/mcp.sock.
+  let wrapped = match build_agy_launch(base) { Ok(s) => s; Err(e) => panic(e) }
+  expect(wrapped.program == "/opt/stillfail/station/stillfail-station-pion", "wraps via stillfail-station-pion without Node")
+  expect(wrapped.args[0] == "agy-upstream-proxy", "subcommand first")
+  expect(wrapped.args[1] == "--verified" && wrapped.args[2] == "--" && wrapped.args[3] == "agy" && wrapped.args[4] == "acp", "passes --verified and forwards agy acp")
+  expect(!station_common::str_array_contains(wrapped.args, "--cloud_code_endpoint"), "no endpoint in argv")
+  expect(wrapped.bridge_script == Some("/opt/stillfail/station/stillfail-station-pion"), "bridge_script recorded")
+  let wrapped_mcp = wrapped.mcp_config_json.unwrap_or("")
+  expect(wrapped_mcp.contains("unix:///var/stillfail/run/mcp.sock"), "proxied launch routes station MCP over unix://<data>/run/mcp.sock")
+  expect(!wrapped_mcp.contains("http://127.0.0.1"), "proxied launch must never pass HTTP MCP URL")
+
+  // Missing proxy binary fails open cleanly to direct agy even when agy_fast_reset=true.
+  let missing_bin = match build_agy_launch(OpenOptions::{ ..base, agy_upstream_proxy_bin: None }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(missing_bin.program == "agy" && missing_bin.bridge_script.is_none(), "missing proxy binary fails open to direct agy")
+
+  // Toggled back off (agy_fast_reset=false): returns cleanly to direct launch.
+  let toggled_off = match build_agy_launch(OpenOptions::{ ..base, profile: Profile::{ ..p_sub, agy_fast_reset: false } }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(toggled_off.program == "agy" && toggled_off.bridge_script.is_none(), "toggled off returns to direct agy")
+  expect(toggled_off.mcp_config_json == baseline_direct.mcp_config_json, "toggled off restores HTTP MCP URL")
+
+  // Direct launch uses HTTP MCP URL and does not scrub Node diagnostic env vars.
+  let direct_diag = match build_agy_launch(OpenOptions::{
+    ..base,
+    agy_upstream_proxy: false,
+    agent_env: [("NODE_DEBUG", "http")],
+  }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(direct_diag.program == "agy", "direct launch")
+  expect(env_get(direct_diag.env, "NODE_DEBUG") == Some("http"), "diagnostic env kept when proxy inactive")
+  expect(direct_diag.mcp_config_json.unwrap_or("").contains("http://127.0.0.1:9000/mcp"), "direct launch uses HTTP MCP URL")
+
+  // config.json agent_env override must disable wrapper (effective launch env check).
+  let with_agent_env = match build_agy_launch(OpenOptions::{ ..base, agent_env: [("CLOUD_CODE_URL", "https://override.example")] }) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(with_agent_env.program == "agy", "agent_env CLOUD_CODE_URL skips wrapper")
+
+  let with_agent_proxy = match build_agy_launch(OpenOptions::{ ..base, agent_env: [("HTTPS_PROXY", "http://127.0.0.1:8888")] }) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(with_agent_proxy.program == "agy", "agent_env HTTPS_PROXY skips wrapper")
+
+  let with_agent_gw = match build_agy_launch(OpenOptions::{ ..base, agent_env: [("AGY_LLM_GATEWAY_PROXY_URL", "http://127.0.0.1:8888")] }) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(with_agent_gw.program == "agy", "agent_env AGY_LLM_GATEWAY_PROXY_URL skips wrapper")
+
+  let with_agent_http = match build_agy_launch(OpenOptions::{ ..base, agent_env: [("http_proxy", "http://127.0.0.1:8888")] }) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(with_agent_http.program == "agy", "agent_env http_proxy skips wrapper")
+
+  // Non-subscription / probe / text_only / empty agy_upstream_proxy_bin / empty mcp_url / empty data_dir / Windows fall back to direct agy.
+  let p_api = Profile::{ ..p_sub, access_kind: AccessKind::ApiProvider }
+  let api_spec = match build_agy_launch(OpenOptions::{ ..base, profile: p_api }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(api_spec.program == "agy", "api-provider skips wrapper")
+  let probe_spec = match build_agy_launch(OpenOptions::{ ..base, probe: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(probe_spec.program == "agy", "probe skips wrapper")
+  let text_spec = match build_agy_launch(OpenOptions::{ ..base, text_only: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(text_spec.program == "agy", "text_only skips wrapper")
+  let no_bin = match build_agy_launch(OpenOptions::{ ..base, agy_upstream_proxy_bin: None }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(no_bin.program == "agy", "missing agy_upstream_proxy_bin skips wrapper")
+  let empty_bin = match build_agy_launch(OpenOptions::{ ..base, agy_upstream_proxy_bin: Some("") }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(empty_bin.program == "agy", "empty agy_upstream_proxy_bin skips wrapper")
+  let no_mcp = match build_agy_launch(OpenOptions::{ ..base, mcp_url: "" }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(no_mcp.program == "agy", "empty mcp_url skips wrapper")
+  let no_data = match build_agy_launch(OpenOptions::{ ..base, data_dir: "" }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(no_data.program == "agy", "empty data_dir skips wrapper")
+  let win_spec = match build_agy_launch(OpenOptions::{ ..base, os_name: "windows" }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(win_spec.program == "agy", "windows falls back to direct Google HTTPS")
+  let win32_spec = match build_agy_launch(OpenOptions::{ ..base, os_name: "win32" }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(win32_spec.program == "agy", "win32 falls back to direct Google HTTPS")
+
+  // Wrapper scrubs Node diagnostic env vars while preserving NODE_EXTRA_CA_CERTS.
+  let diag_spec = match build_agy_launch(OpenOptions::{
+    ..base,
+    agent_env: [
+      ("NODE_DEBUG", "http,child_process"),
+      ("NODE_OPTIONS", "--inspect"),
+      ("NODE_EXTRA_CA_CERTS", "/etc/ssl/corp-ca.pem"),
+    ],
+  }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(diag_spec.program == "/opt/stillfail/station/stillfail-station-pion", "diag env still wraps")
+  expect(env_get(diag_spec.env, "NODE_DEBUG") is None, "NODE_DEBUG scrubbed")
+  expect(env_get(diag_spec.env, "NODE_OPTIONS") is None, "NODE_OPTIONS scrubbed")
+  expect(env_get(diag_spec.env, "NODE_EXTRA_CA_CERTS") == Some("/etc/ssl/corp-ca.pem"), "NODE_EXTRA_CA_CERTS preserved")
 }

@@ -35,6 +35,13 @@ fn emit_refresh_for(
           _ => true
         }
       })
+    } else if name == "chats" && workspace.is_some() {
+      emit_topic_refresh(sess, name, only=fn(topic) {
+        match topic.param("scope") {
+          Some(base_codec::Json::Str(requested)) if requested != "" && requested != "all" => Some(requested) == workspace
+          _ => true
+        }
+      })
     } else {
       emit_topic_refresh(sess, name)
     }

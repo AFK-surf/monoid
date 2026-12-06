@@ -2,6 +2,7 @@
 // queued to it, as its asking fails (`session.new` rolled back) and as its station makes it.
 
 import "base_codec"
+import "present"
 import "store"
 import "sync"
 
@@ -211,8 +212,16 @@ test "runtime: drain refreshes overview subscription on OverlayApplied(overview)
   send(h, sess, "{\"id\":61,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
   send(h, sess, "{\"id\":62,\"subscribe\":{\"topic\":\"chatPeek\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
   send(h, sess, "{\"id\":63,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  send(h, sess, "{\"id\":64,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  send(h, sess, "{\"id\":65,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"session\":\"" + key + "\",\"thread\":null}}")
   let _ = drain_and_emit(sess)
   dc_must(emitted("\"id\":61,\"value\":null") == 1 && emitted("\"id\":62,\"value\":null") == 1, "initial null chatRow & chatPeek")
+
+  let jobs_before = emitted_view(63L)
+  let omitted = emitted_view(64L)
+  let explicit = emitted_view(65L)
+  dc_must(present::cj_bool(omitted, "pending") == Some(true), "omitted thread shows the pending chat")
+  dc_must(present::cj_bool(explicit, "pending") == Some(true), "null thread shows the pending chat")
 
   let made_row = "{\"id\":\"c-rt-99\",\"session\":\"c-rt-99\",\"thread\":99,\"title\":\"Runtime Made Row\",\"agents\":[{\"id\":\"a1\",\"jobs\":[{\"id\":\"j-rt\",\"session\":\"c-rt-99\",\"name\":\"Srv\",\"state\":\"running\",\"port\":8080,\"command\":\"run\"}]}]}"
   let canned_chat_row = [
@@ -229,6 +238,7 @@ test "runtime: drain refreshes overview subscription on OverlayApplied(overview)
       base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Runtime Made Row\"}"),
     ]),
   ])
+  pion_rt_test_emitted_clear()
   match sess.core.local_outbox.pending_of(key) {
     Some(op) => {
       op.made = Some(("c-rt-99", 99))
@@ -241,9 +251,14 @@ test "runtime: drain refreshes overview subscription on OverlayApplied(overview)
   dc_must(
     base_codec::json_stringify(emitted_view(61L)).contains("Runtime Made Row") &&
     base_codec::json_stringify(emitted_view(62L)).contains("Runtime Made Row") &&
-    base_codec::json_stringify(emitted_view(63L)).contains("j-rt"),
+    base_codec::json_stringify(emitted_view(63L, previous=jobs_before)).contains("j-rt"),
     "chatRow, chatPeek, and chatJobs all refreshed on same IDs 61..63: " + emitted_text(),
   )
+  for pair in [(64L, omitted), (65L, explicit)] {
+    let made = emitted_view(pair.0, previous=pair.1)
+    dc_must(present::cj_bool(made, "pending") == Some(false), "the same chat subscription shows the completed chat: " + emitted_text())
+    dc_must(present::cj_string(made, "key") == Some("c-rt-99"), "the completed chat reports the station's key")
+  }
 }
 
 test "runtime: new:<clientKey> subscriptions converge on same IDs 61..63 when pending_made drains BEFORE shared row ChatsChanged arrives" {

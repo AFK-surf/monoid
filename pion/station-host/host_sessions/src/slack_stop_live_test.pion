@@ -1,0 +1,171 @@
+// Regression tests for production `apply_slack_stop_in_db` (`host_sessions/src/slack_stop_live.pion`)
+// on real SQLite (`slack_stops` table): bot isolation, failed-interrupt unacked retry, and cross-turn dedup.
+
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+
+fn ssl_mk_running(turn : String, thread_id : Int64, trigger_ts : String) -> Running {
+  let inp_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let inp = match inp_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  Running::{
+    progress_post: false,
+    pending: None,
+    tried: [],
+    profile: "cc",
+    prompt: "",
+    steerable: false,
+    input: inp,
+    unread: false,
+    held: Map::new(),
+    next_held: 0,
+    stop,
+    turn,
+    thread_id,
+    trigger_ts,
+  }
+}
+
+fn ssl_mk_stop_ev(connect_id : String, ts : String) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    kind: "slack-stop",
+    connect_id,
+    workspace: "ws1",
+    surface: "slack:T1",
+    channel: "C1",
+    thread_ts: "1700000000.000100",
+    message_ts: ts,
+    author: "U42",
+    text: "",
+    attachments: None,
+    is_mention: false,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: None,
+    files_json: "",
+  }
+}
+
+test "parity(slack-stop): apply_slack_stop_in_db enforces bot isolation, retry on failure, and cross-turn dedup" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  debug_assert(db.exec(
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES(1, 'slack:T1', 'C1', '1700000000.000100', 't', 1000); " +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at, ws) VALUES('cl:C1:1700000000.000100', 'cl', 's', 'claude', 'cc', '.', 'tok-cl', 1, 1000, 1000, 'ws1'); " +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at, ws) VALUES('gpt:C1:1700000000.000100', 'gpt', 's', 'codex', 'cx', '.', 'tok-gpt', 1, 1000, 1000, 'ws1'); " +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 'cl:C1:1700000000.000100', 'cl', 1000); " +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 'gpt:C1:1700000000.000100', 'gpt', 1000);",
+  ).is_ok(), "seed sessions")
+
+  let owner = wt_test_owner("")
+  owner.active.set("cl:C1:1700000000.000100", ssl_mk_running("turn-1", 1L, "1700000000.000100"))
+  owner.active.set("gpt:C1:1700000000.000100", ssl_mk_running("turn-g1", 1L, "1700000000.000200"))
+
+  // 1) Failed interrupt returns false (no Slack ACK), and only targets `cl` (never `gpt`).
+  let mut cl_calls = 0
+  let mut gpt_calls = 0
+  let ok1 = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl", "1700000001.000000"), "ws1", fn(sk : String) -> Bool {
+    if sk.starts_with("cl:") { cl_calls += 1; false } else { gpt_calls += 1; true }
+  })
+  debug_assert(!ok1 && cl_calls == 1 && gpt_calls == 0, "failed interrupt returns false and only targets cl")
+
+  // 2) Slack retries the same stop event_ts: hits the same turn-1 and succeeds -> sets stopping & returns true.
+  let ok2 = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl", "1700000001.000000"), "ws1", fn(sk : String) -> Bool {
+    if sk.starts_with("cl:") {
+      cl_calls += 1
+      owner.stopping.set(sk, "turn-1")
+      true
+    } else {
+      gpt_calls += 1
+      true
+    }
+  })
+  debug_assert(ok2 && cl_calls == 2 && gpt_calls == 0, "retry of same ts targets turn-1 and succeeds")
+
+  // 2b) Duplicate redelivery while turn-1 is STILL exiting (already in owner.stopping):
+  // must confirm (true) WITHOUT calling stop_fn again (no escalation to second-stop warm-runner kill).
+  let ok2b = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl", "1700000001.000000"), "ws1", fn(_sk : String) -> Bool {
+    cl_calls += 1
+    true
+  })
+  debug_assert(ok2b && cl_calls == 2, "duplicate while turn-1 is already stopping confirms without second stop escalation")
+
+  // 3) New turn-2 starts on `cl`: duplicate (1700000001.000000) and delayed (1700000001.500000 < trigger_ts 1700000002.000100) must NOT stop turn-2!
+  let _ = owner.stopping.remove("cl:C1:1700000000.000100")
+  owner.active.set("cl:C1:1700000000.000100", ssl_mk_running("turn-2", 1L, "1700000002.000100"))
+  let ok3 = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl", "1700000001.000000"), "ws1", fn(_sk : String) -> Bool { cl_calls += 1; true })
+  let ok4 = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl", "1700000001.500000"), "ws1", fn(_sk : String) -> Bool { cl_calls += 1; true })
+  debug_assert(ok3 && ok4 && cl_calls == 2, "duplicate and delayed stops do not abort turn-2")
+
+  // 4) Fresh stop at 1700000003.000000 aborts turn-2.
+  let ok5 = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl", "1700000003.000000"), "ws1", fn(_sk : String) -> Bool { cl_calls += 1; true })
+  debug_assert(ok5 && cl_calls == 3, "fresh stop aborts turn-2")
+
+  // 5) Empty-target dedup DB write failure propagates false (does not swallow error and ACK).
+  let _ = owner.active.remove("cl:C1:1700000000.000100")
+  debug_assert(
+    db.exec("CREATE TRIGGER fail_slack_stops_upd BEFORE UPDATE ON slack_stops BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(),
+    "install abort trigger",
+  )
+  let ok_empty_err = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl", "1700000004.000000"), "ws1", fn(_sk : String) -> Bool { true })
+  debug_assert(!ok_empty_err, "empty-target dedup DB write error must return false and withhold ACK")
+  db.close()
+}
+
+test "parity(slack-stop): cross-station forward defers ACK to peer RPC and receiver enforces slack_stops dedup" {
+  // 1) Enqueue (Handled) MUST NOT ACK early; ForwardFailed sends false immediately; RPC failures map to false.
+  let ack_deferred : Channel[Bool] = Channel::new(1)
+  slack_stop_settle_forward_route(ConnectInboundRoute::Handled, Some(ack_deferred))
+  debug_assert(ack_deferred.try_recv() is Err(_), "Handled route must defer ACK to on_done")
+
+  let ack_failed : Channel[Bool] = Channel::new(1)
+  slack_stop_settle_forward_route(ConnectInboundRoute::ForwardFailed, Some(ack_failed))
+  debug_assert(ack_failed.try_recv() is Ok(Some(false)), "ForwardFailed immediately withholds ACK")
+
+  debug_assert(!peer_connect_forward_ok(Err("rpc timeout")), "peer RPC error -> false")
+  debug_assert(!peer_connect_forward_ok(Ok(base_codec::json_obj([("ok", base_codec::json_bool(false))]))), "peer ok:false -> false")
+  debug_assert(peer_connect_forward_ok(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))), "peer ok:true -> true")
+
+  // 2) Receiving station (`handle_remote_slack_stop_reply`): propagates stop failure as Err,
+  //    then succeeds on retry and deduplicates duplicate event_ts on the next turn.
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  debug_assert(db.exec(
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES(1, 'slack:T1', 'C1', '1700000000.000100', 't', 1000); " +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at, ws) VALUES('cl@peer:C1:1700000000.000100', 'cl@peer', 's', 'claude', 'cc', '.', 'tok-r', 1, 1000, 1000, 'ws1'); " +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 'cl@peer:C1:1700000000.000100', 'cl@peer', 1000);",
+  ).is_ok(), "seed remote session")
+
+  let owner = wt_test_owner("")
+  owner.active.set("cl@peer:C1:1700000000.000100", ssl_mk_running("r-turn-1", 1L, "1700000000.000100"))
+
+  let mut calls = 0
+  let r_fail = handle_remote_slack_stop_reply(db, owner, "cl@peer", "slack:T1", "C1", "1700000000.000100", "1700000001.000000", "ws1", "ws1", fn(_sk : String) -> Bool {
+    calls += 1
+    false
+  })
+  debug_assert(r_fail.is_err() && calls == 1, "peer interrupt failure returns Err so sender withholds ACK")
+  debug_assert(!peer_connect_forward_ok(r_fail), "sender maps peer Err to false")
+
+  let r_ok = handle_remote_slack_stop_reply(db, owner, "cl@peer", "slack:T1", "C1", "1700000000.000100", "1700000001.000000", "ws1", "ws1", fn(sk : String) -> Bool {
+    calls += 1
+    owner.stopping.set(sk, "r-turn-1")
+    true
+  })
+  debug_assert(r_ok.is_ok() && peer_connect_forward_ok(r_ok) && calls == 2, "peer retry succeeds and sender ACKs")
+
+  // Next turn on receiving station receives duplicate event_ts -> deduplicated by slack_stops (zero stop calls).
+  let _ = owner.stopping.remove("cl@peer:C1:1700000000.000100")
+  owner.active.set("cl@peer:C1:1700000000.000100", ssl_mk_running("r-turn-2", 1L, "1700000002.000100"))
+  let r_dup = handle_remote_slack_stop_reply(db, owner, "cl@peer", "slack:T1", "C1", "1700000000.000100", "1700000001.000000", "ws1", "ws1", fn(_sk : String) -> Bool {
+    calls += 1
+    true
+  })
+  debug_assert(r_dup.is_ok() && calls == 2, "duplicate event_ts on next turn deduplicated on receiving station")
+  db.close()
+}

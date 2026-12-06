@@ -190,13 +190,25 @@ fn run_slack_worker(
             }
           } else if mtype == "events_api" {
             let eid = j_str(msg, "envelope_id")
+            let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
+            let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
+            let etype = j_str(ev, "type")
+            if etype == "agent_session_stopped" {
+              let ack_ch : Channel[Bool] = Channel::new(1)
+              let should_ack = match parse_slack_stop_envelope(msg, cfg.id, cfg.workspace, team_id, cfg.bind_runtime, cfg.bind_profile, ack_ch) {
+                Some(stop_ev) => dispatch_slack_stop_and_wait(inbound, stop_ev, ack_ch, 10000L)
+                None => true
+              }
+              if should_ack && eid != "" {
+                let ack = base_codec::json_stringify(base_codec::json_obj([("envelope_id", base_codec::json_str(eid))]))
+                let _ = ws_write_bytes(ws, 1, ack.to_bytes())
+              }
+              continue
+            }
             if eid != "" {
               let ack = base_codec::json_stringify(base_codec::json_obj([("envelope_id", base_codec::json_str(eid))]))
               let _ = ws_write_bytes(ws, 1, ack.to_bytes())
             }
-            let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
-            let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
-            let etype = j_str(ev, "type")
             let subtype = j_str(ev, "subtype")
             let ev_bot = j_str(ev, "bot_id")
             let ev_user = j_str(ev, "user")

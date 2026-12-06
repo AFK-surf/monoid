@@ -200,6 +200,12 @@ fn evict_idle(owner : TurnOwner, key : String) -> Unit {
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
 }
 
+// End only an idle warm runner without dropping pending notices (e.g. when a profile's transport setting toggles).
+fn evict_idle_runner(owner : TurnOwner, key : String) -> Unit {
+  if owner.active.contains(key) { return }
+  match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
+}
+
 pub fn ask_evict_all_idle(box : host_runtime::Mailbox[Request]) -> Int {
   let ch : Channel[Int] = Channel::new(1)
   if !box.send(Request::EvictAllIdle(ch)) { return 0 }

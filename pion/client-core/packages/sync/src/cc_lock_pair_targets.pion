@@ -130,6 +130,18 @@ fn ClientCore::pair_moved_targets(
   Some(ids)
 }
 
+/// A workspace signer who has yet to join their own lock keeps workspace access while pairing.
+fn ClientCore::pair_confirmed_outside(self : ClientCore, ws : String) -> Bool {
+  if self.device_kind != "app" || self.personal_standing() != "outside" || self.lock_station_waiting(ws) {
+    return false
+  }
+  let sub = self.membership.effective_sub()
+  match held_app_signer(self.held_effective_lock(ws), sub, self.device_id) {
+    Some(k) => self.device_sign_key == Some(k)
+    None => false
+  }
+}
+
 /// A listed app of the same person can start that person's log when approving their new device.
 fn ClientCore::pair_carried_unbound(self : ClientCore, ws : String, sub : String, base : String) -> Bool {
   if self.personal_standing() != "none" || !self.lock_left_has_app(ws) {

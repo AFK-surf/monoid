@@ -868,14 +868,21 @@ test("an error thrown out of telemetry's own call is never a line through it; an
     const tokens = await h.login("alice");
     const { sub } = JSON.parse(Buffer.from(tokens.access_token.split(".")[1]!, "base64url").toString());
     const account = await h.object("ACCOUNTS", sub);
-    // (the test channel's check, which throws on when the account's object is lost)
+    // (the test channel's check, which throws on when the account's object stays lost past one retry)
     const headers = { authorization: `Bearer ${tokens.access_token}`, "x-stillfail-channel": "beta" };
-    await account.lose(1);
+    await account.lose(2);
     assert.equal((await post(h, batch(), headers)).status, 500);
-    await account.lose(1);
+    await account.lose(2);
     assert.equal((await h.fetch("/v1/me", { headers })).status, 500);
-    await google.until((got) => ownLines(got, "unhandled worker error")[0]);
-    assert.deepEqual(ownLines(google.got, "unhandled worker error").map((l: any) => l.at["log.path"]), ["/v1/me"]);
+    // A socket route keeps its literal path in error logs rather than collapsing `/connect` to `/:id`.
+    const station = await key();
+    const ts = h.now();
+    const sig = await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`);
+    const stationObj = await h.object("STATIONS", station.id);
+    await stationObj.loseConnect(2);
+    assert.equal((await h.fetch("/v1/stations/connect", { headers: { upgrade: "websocket", "x-stillfail-station": station.id, "x-stillfail-ts": String(ts), "x-stillfail-signature": sig } })).status, 500);
+    await google.until((got) => ownLines(got, "unhandled worker error")[1]);
+    assert.deepEqual(ownLines(google.got, "unhandled worker error").map((l: any) => l.at["log.path"]).sort(), ["/v1/me", "/v1/stations/connect"]);
   } finally {
     await h.close();
   }

@@ -184,7 +184,10 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
   let node_exec = match env_get(w,"STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   let opts = station_drivers::OpenOptions::{..base,instructions:instructions,text_only:true,route:row_key,os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),node_exec:node_exec,model:c.model,effort:optional(effort),external_token:external}
   let spec = match station_drivers::build_driver_launch(kind,opts) { Ok(s) => s; Err(e) => return Err(attempt_elsewhere("open",e)) }
-  if !program_on_path(w,spec.program) { return Err(attempt_elsewhere("open",missing_runtime_error(c.runtime,spec.program))) }
+  match apply_own_node_path_to_launch(spec, c.runtime, env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name()) {
+    Ok(_) => ()
+    Err(e) => return Err(attempt_elsewhere("open", e))
+  }
   let inst = station_drivers::claude_instructions_file_path(profile.home,key,"/")
   if c.runtime == "claude" {
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")

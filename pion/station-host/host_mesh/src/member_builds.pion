@@ -53,6 +53,120 @@ let BUILDS_STOP_WAIT_MS : Int = 500
 let BUILDS_RETRY_MIN_MS : Int64 = 200L
 let BUILDS_RETRY_MAX_MS : Int64 = 2000L
 
+fn builds_sql_err(e : sql_db::SqlError) -> String {
+  if sql_db::is_busy(e) { "device builds write is busy" } else { e.message }
+}
+
+fn open_builds_db_raw(store : station_cloud::CloudStore) -> Result[Option[sql_db::Db], String] {
+  let path = db_path_of(store)
+  if !(store.fs.exists)(path) { return Ok(None) }
+  match sql_db::Db::create(path, wait_ms=1000) {
+    Ok(db) => Ok(Some(db))
+    Err(e) => Err(builds_sql_err(e))
+  }
+}
+
+fn ensure_builds_tables(db : sql_db::Db) -> Result[Unit, String] {
+  match db.exec(
+    "CREATE TABLE IF NOT EXISTS device_builds (id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL); " +
+    "CREATE TABLE IF NOT EXISTS device_builds_since (one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL);",
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(builds_sql_err(e))
+  }
+}
+
+fn read_busy_timeout(db : sql_db::Db) -> Int64 {
+  match db.all("PRAGMA busy_timeout", []) {
+    Ok(rows) if rows.length() > 0 => match rows[0].get("timeout") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => 5000L
+    }
+    _ => 5000L
+  }
+}
+
+// Loads `device_builds_since` and `device_builds` from `<data>/stillfail.db` without writing when
+// an epoch row already exists (so a handover succeeds even while another writer holds `BEGIN IMMEDIATE`).
+// On a fresh DB whose first epoch write hits a writer lock, waits up to a bounded 1000ms (riding out
+// in-process `host_sessions` schema init without blocking for SQLite's 5s default), restores the
+// previous timeout, and leaves `self.loaded = false` so the caller backs off and retries.
+fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_cloud::CloudStore, now_s : Int64) -> Result[Int64, String] {
+  if self.loaded { return Ok(self.since) }
+  let db = match open_builds_db_raw(store) {
+    Ok(Some(d)) => d
+    Ok(None) => {
+      self.loaded = true
+      self.since = now_s
+      return Ok(now_s)
+    }
+    Err(e) => return Err(e)
+  }
+  let existing : Option[Int64] = match db.all("SELECT at FROM device_builds_since WHERE one = 1", []) {
+    Ok(rows) if rows.length() > 0 => match rows[0].get("at") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    _ => None
+  }
+  match existing {
+    Some(at) => {
+      self.since = at
+    }
+    None => {
+      let prev_timeout = read_busy_timeout(db)
+      let _ = db.exec("PRAGMA busy_timeout = 1000")
+      let write_res : Result[Unit, String] = match ensure_builds_tables(db) {
+        Err(e) => Err(e)
+        Ok(_) => match db.tx_err(
+          fn(tx : sql_db::Db) -> Result[Unit, String] {
+            match tx.run("INSERT OR IGNORE INTO device_builds_since (one, at) VALUES (1, ?1)", [base_codec::json_int64(now_s)]) {
+              Ok(_) => Ok(())
+              Err(e) => Err(builds_sql_err(e))
+            }
+          },
+          fn(e : sql_db::SqlError) -> String { builds_sql_err(e) },
+        ) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
+      }
+      let _ = db.exec("PRAGMA busy_timeout = " + prev_timeout.to_string())
+      match write_res {
+        Err(e) => {
+          db.close()
+          return Err(e)
+        }
+        Ok(_) => {
+          self.since = match db.all("SELECT at FROM device_builds_since WHERE one = 1", []) {
+            Ok(rows) if rows.length() > 0 => match rows[0].get("at") {
+              Some(base_codec::Json::Num(n, _)) => n.to_int64()
+              _ => now_s
+            }
+            _ => now_s
+          }
+        }
+      }
+    }
+  }
+  match db.all("SELECT id, build, at FROM device_builds", []) {
+    Ok(rows) => {
+      for r in rows {
+        let id = match r.get("id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if id.length() > 0 {
+          let b = match r.get("build") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+          let at = match r.get("at") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+          self.rows.set(id, (b, at))
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  self.loaded = true
+  db.close()
+  Ok(self.since)
+}
+
 fn open_builds_db(store : station_cloud::CloudStore, wait_ms : Int = BUILDS_DB_WAIT_MS) -> Option[sql_db::Db] {
   let path = db_path_of(store)
   if !(store.fs.exists)(path) { return None }

@@ -1,0 +1,70 @@
+// Slack Socket Mode `events_api` `agent_session_stopped` classification and
+// conditional-ACK helper (only ACK after the stop handler confirms success).
+
+import "base_codec"
+
+fn slack_valid_event_ts(s : String) -> Bool {
+  let t = s.trim()
+  if t == "" { return false }
+  match base_codec::json_parse(t) {
+    Ok(Num(n, _)) => n > 0.0
+    _ => false
+  }
+}
+
+/// Extracts a valid `slack-stop` `ConnectInboundEvent` from a Slack Socket Mode
+/// `events_api` envelope when `event.type == "agent_session_stopped"`.
+/// Returns `None` if the event is not a valid stop event (caller may ACK & ignore).
+fn parse_slack_stop_envelope(
+  msg : base_codec::Json,
+  connect_id : String,
+  workspace : String,
+  team_id : String,
+  bind_runtime : String,
+  bind_profile : String,
+  ack : Channel[Bool],
+) -> Option[ConnectInboundEvent] {
+  let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
+  let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
+  if j_str(ev, "type") != "agent_session_stopped" { return None }
+  let ch = j_str(ev, "channel")
+  let tts = j_str(ev, "thread_ts")
+  let ets = j_str(ev, "event_ts")
+  if ch == "" || tts == "" || !slack_valid_event_ts(ets) { return None }
+  let ev_team = j_str(payload, "team_id")
+  let tid = if ev_team != "" { ev_team } else { team_id }
+  Some(ConnectInboundEvent::{
+    kind: "slack-stop",
+    connect_id,
+    workspace,
+    surface: "slack:" + tid,
+    channel: ch,
+    thread_ts: tts,
+    message_ts: ets,
+    author: j_str(ev, "user"),
+    text: "",
+    attachments: None,
+    is_mention: false,
+    bind_runtime,
+    bind_profile,
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: Some(ack),
+    files_json: "",
+  })
+}
+
+/// Dispatches a parsed `slack-stop` event to `inbound` and waits for its confirmation
+/// before returning `true` (safe to ACK to Slack) or `false` (do NOT ACK so Slack retries).
+fn dispatch_slack_stop_and_wait(
+  inbound : Channel[ConnectInboundEvent],
+  ev : ConnectInboundEvent,
+  ack : Channel[Bool],
+  timeout_ms : Int64,
+) -> Bool {
+  if !inbound.send(move ev) { return false }
+  match ack.recv_timeout(timeout_ms) {
+    Ok(Some(true)) => true
+    _ => false
+  }
+}

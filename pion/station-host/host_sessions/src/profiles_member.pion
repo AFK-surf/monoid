@@ -183,6 +183,10 @@ struct ProfileDoor {
   mut next : Int64
   // When the allowances are next asked again (0: at the first look).
   mut next_round : Int64
+  // Periodic Kimi Code token renewal schedule & failure backoff (`accounts/index.ts` `renewKimis`).
+  mut next_kimi_renew : Int64
+  mut kimi_scan_in_flight : Bool
+  kimi_backoff : Map[String, (Int, Int64)]
 }
 
 fn said_json(status : Int, words : String) -> host_http::Reply { reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))]))) }
@@ -299,17 +303,10 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
     if changed { publish() }
     return Some(Some(r))
   }
-  if action == "login" {
-    if ask.method == "POST" {
-      let r = self.login_profile(w,id,profile_login_words(words,ask),workspace=ask.viewer.workspace)
-      if r.status == 200 { publish() }
-      return Some(Some(r))
-    }
-    if config_profile(w,self.data,id).is_none() { return Some(Some(said(404,"unknown profile "+id))) }
-    let r = self.logins.drop_login(id,workspace=Some(ask.viewer.workspace))
-    if r.status == 403 { return Some(Some(r)) }
+  if action == "login" && ask.method == "POST" {
+    let r = self.login_profile(w,id,profile_login_words(words,ask),workspace=ask.viewer.workspace)
     if r.status == 200 { publish() }
-    return Some(Some(reply(200,"{\"job\":null}")))
+    return Some(Some(r))
   }
   if parts.length() != 4 || ask.method != "POST" { return None }
   if action != "login-token" && action != "check" && action != "quota" && action != "reset-quota" && action != "share" { return None }
@@ -399,6 +396,70 @@ fn ProfileDoor::token_quota(self : ProfileDoor, w : World, db : sql_db::Db, owne
 fn ProfileDoor::reading(self : ProfileDoor, owner : TurnOwner, id : String, generation : String, stored : Option[base_codec::Json]) -> Option[base_codec::Json] {
   let _ = self
   match stored { Some(q) if field(q,"state") == "ok" && owner.quota_generation.get(id) == Some(generation) => Some(q); _ => None }
+}
+
+// How long until the next periodic Kimi token renewal check.
+// Returns `None` while a scan is in flight so the actor waits for `KimiScanDone` instead of busy-looping at 0ms.
+fn ProfileDoor::kimi_renew_delay(self : ProfileDoor, now : Int64) -> Option[Int64] {
+  if self.kimi_scan_in_flight { return None }
+  Some(if self.next_kimi_renew <= now { 0L } else { self.next_kimi_renew - now })
+}
+
+// Every KIMI_RENEW_EVERY_MS (1 min, timer: external Kimi OAuth tokens have no push),
+// dispatches a single off-actor `ScanRenewKimis` job on `WaitPool` (zero disk I/O on sessions actor).
+fn ProfileDoor::kimi_renew_round(self : ProfileDoor, _w : World, now : Int64) -> Unit {
+  self.kimi_renew_round_local(now)
+}
+
+fn ProfileDoor::kimi_renew_round_local(self : ProfileDoor, now : Int64) -> Unit {
+  if now < self.next_kimi_renew || self.kimi_scan_in_flight { return }
+  self.next_kimi_renew = now + KIMI_RENEW_EVERY_MS
+  let skip_arr : Array[base_codec::Json] = []
+  for id in self.kimi_backoff.keys() {
+    let (_, retry_at) = self.kimi_backoff[id]
+    if now < retry_at { skip_arr.push(base_codec::json_str(id)) }
+  }
+  self.kimi_scan_in_flight = true
+  if !self.submit(ScanRenewKimis(now, base_codec::json_stringify(base_codec::json_arr(skip_arr))), None) {
+    self.kimi_scan_in_flight = false
+  }
+}
+
+fn ProfileDoor::apply_interactive_login_finished(
+  self : ProfileDoor,
+  id : String,
+  run_id : Int64,
+  res : Result[LoginSettled, (String, String)],
+) -> Bool {
+  self.apply_interactive_login_finished_with(id, run_id, res, fn(pid : String) -> Unit {
+    match self.share {
+      Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(pid)) }
+      None => ()
+    }
+  })
+}
+
+fn ProfileDoor::apply_interactive_login_finished_with(
+  self : ProfileDoor,
+  id : String,
+  run_id : Int64,
+  res : Result[LoginSettled, (String, String)],
+  notify_share_fn : (String) -> Unit,
+) -> Bool {
+  let (changed, settled_opt) = self.logins.on_interactive_finished(id, run_id, res)
+  match settled_opt {
+    Some((pid, notify_share)) => {
+      self.login_cooldown.clear(pid)
+      let _ = self.kimi_backoff.remove(pid)
+      if notify_share { notify_share_fn(pid) }
+      let (ticket, before) = self.tokens.begin_check(pid)
+      if !self.submit(CheckAny(pid, "", false, ticket, ""), None) {
+        self.tokens.undo_check(pid, before)
+      }
+    }
+    None => ()
+  }
+  changed
 }
 
 // How long until the allowances are asked again.
@@ -758,6 +819,37 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
     }
     Shared(token,_) => { match self.asker(token) { Some(a) => self.answer_overview(a, Direct, overview_for(Some(a.viewer))); None => () }; true }
     SkillShared(token) => { answer_json(self.asker(token),base_codec::json_obj([])); false }
+    KimiScanDone(results_json) => {
+      self.kimi_scan_in_flight = false
+      self.next_kimi_renew = clock_now_ms(w) + KIMI_RENEW_EVERY_MS
+      let items = match base_codec::json_parse(results_json) { Ok(Arr(xs)) => xs; _ => [] }
+      for item in items {
+        let id = field(item, "id")
+        let status = field(item, "status")
+        let safe_err = field(item, "err")
+        if id == "" { continue }
+        if status == "ok" {
+          let _ = self.kimi_backoff.remove(id)
+        } else if status == "refused" {
+          let _ = self.kimi_backoff.remove(id)
+          io_eprintln(w,"accounts: Kimi token renewal refused for " + id + ": " + safe_err)
+          let (ticket, before) = self.tokens.begin_check(id)
+          if !self.submit(CheckAny(id, "", false, ticket, ""), None) {
+            self.tokens.undo_check(id, before)
+          }
+        } else {
+          let prev_n = match self.kimi_backoff.get(id) { Some((n, _)) => n; None => 0 }
+          let next_n = prev_n + 1
+          let wait = kimi_backoff_ms(next_n)
+          self.kimi_backoff.set(id, (next_n, clock_now_ms(w) + wait))
+          io_eprintln(w,"accounts: Kimi token renewal transient failure for " + id + " (attempt " + next_n.to_string() + "): " + safe_err)
+        }
+      }
+      false
+    }
+    LoginDeviceStarted(id,run_id,res) => self.logins.on_interactive_started(id, run_id, res)
+    LoginPolled(id,run_id,outcome) => self.logins.on_interactive_polled(id, run_id, outcome)
+    LoginFinished(id,run_id,res) => self.apply_interactive_login_finished(id, run_id, res)
   }
 }
 

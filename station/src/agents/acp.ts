@@ -38,6 +38,10 @@ type Json = any;
 /// in the background before its process is ended and the turn fails: a call or a background task may run quietly for
 /// long, the model's own request does not.
 export const ACP_STALL_MS = 15 * 60_000;
+/// Maximum number of proxy fast-reset / retry-start watchdog re-arms honored during one silent stretch before genuine
+/// ACP output arrives (bounds the Level 0 -> Level 1 -> Level 2 backoff ladder so a misbehaving writer cannot extend
+/// the stall deadline indefinitely).
+export const ACP_PROXY_MAX_REARMS = 4;
 
 /// The ids of the requests the station makes. A prompt carries its own (prompt:<uuid>), and so does a prompt put in the
 /// running turn (steer:<uuid>), so whatever answers one (after a crash too) is known for what it is.
@@ -219,6 +223,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   protected promptText(text: string): string {
     return text;
   }
+  /// Number of proxy fast-reset / retry-start watchdog re-arms granted during the current silent stretch.
+  get proxyRearms(): number {
+    return this.#proxyRearms;
+  }
   /// How long a running turn may stay silent with no tool call or background task open before its process is ended.
   protected stallMs(): number {
     return ACP_STALL_MS;
@@ -248,6 +256,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   #background = 0;
   /// Calls off the running turn's deadline for hearing something.
   #stallDeadline: (() => void) | null = null;
+  /// Number of proxy fast-reset / retry-start watchdog re-arms already granted since the last ACP activity.
+  #proxyRearms = 0;
   /// Its process was ended for its turn heard nothing (`ACP_STALL_MS`).
   #stalled = false;
 
@@ -337,6 +347,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   protected override heardHosted(heard: Heard): void | Promise<void> {
+    this.#proxyRearms = 0;
     const out = super.heardHosted(heard);
     if (this.#resendFrom !== null) {
       const prev = this.#resendFrom;
@@ -362,14 +373,17 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   #watch(e: Json) {
     if (e?.type === "turnStarted") {
       this.#stalled = false;
+      this.#proxyRearms = 0;
       this.#calls.clear();
       this.#background = 0;
       return;
     }
     if (e?.type === "turnEnded") {
+      this.#proxyRearms = 0;
       this.#calls.clear();
       this.#background = 0;
       this.#stopStall();
+      this.onTurnEnded();
       return;
     }
     if (e?.type === "answered") {
@@ -409,6 +423,33 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     });
   }
 
+  /// Called when a turn finishes (`turnEnded`, after `settled()` has run).
+  protected onTurnEnded(): void {}
+
+  /// Whether the running turn may still read `_proxy_reset.json` (checked before disk I/O so notifications when idle
+  /// or past `ACP_PROXY_MAX_REARMS` do no I/O; remains true while foreground tool calls are open so `#lastProxySeq`
+  /// advances without letting a stale `seq` replay as a re-arm after the call finishes).
+  protected canObserveProxySignal(): boolean {
+    const proc = this.proc as typeof this.proc | undefined;
+    if (proc === undefined || this.turn.closed || !this.turn.busy || this.stopAsked()) return false;
+    return this.#proxyRearms < ACP_PROXY_MAX_REARMS;
+  }
+
+  /// Whether the running turn is currently eligible for a bounded proxy watchdog re-arm.
+  protected canRearmStallForProxy(): boolean {
+    return this.canObserveProxySignal() && this.#calls.size === 0 && this.#background === 0;
+  }
+
+  /// Re-arms the running turn's stall deadline when the per-process upstream proxy triggers a bounded silent-stream
+  /// reset or starts the subsequent retry attempt, so `agy`'s internal HTTP retries (which emit no ACP frames) are not
+  /// killed before Level 1 or Level 2 passthrough can complete. Hard-capped at `ACP_PROXY_MAX_REARMS` per silent stretch.
+  protected rearmStallForProxy(): boolean {
+    if (!this.canRearmStallForProxy()) return false;
+    this.#proxyRearms += 1;
+    this.#armStall();
+    return true;
+  }
+
   #stopStall() {
     this.#stallDeadline?.();
     this.#stallDeadline = null;
@@ -434,6 +475,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   async adopted() {
+    this.#proxyRearms = 0;
     await super.adopted();
     this.#armStall();
   }
@@ -621,6 +663,8 @@ export type AcpStart = {
   meta?: Json;
   /// What session/new and session/load are given besides the working directory and the station's tools.
   opening?: Json;
+  /// Alternate MCP server URL sent in `session/new` and `session/load` (e.g., `unix://<data>/run/mcp.sock`).
+  mcpUrl?: string;
 };
 
 /// An opening given up (`OpenOptions.signal`): failed here, so that nothing more of it is started.
@@ -678,7 +722,8 @@ export abstract class AcpDriver<S extends AcpSession> extends OwnProcessDriver<S
       const meta = start.meta === undefined ? {} : { _meta: start.meta };
       const answer = await session.request(INIT, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: CLIENT, ...meta }, start.initializeTimeoutMs);
       await this.initialized(session, answer, options);
-      const opening = { cwd: options.cwd, mcpServers: probe || options.textOnly || options.mcpUrl === "" ? [] : mcpServers(options.mcpUrl, options.mcpToken), ...start.opening, ...meta };
+      const mcpUrl = probe || options.textOnly || options.mcpUrl === "" ? "" : (start.mcpUrl ?? options.mcpUrl);
+      const opening = { cwd: options.cwd, mcpServers: mcpUrl === "" ? [] : mcpServers(mcpUrl, options.mcpToken), ...start.opening, ...meta };
       let opened: Json;
       if (options.resume !== undefined) {
         session.named(options.resume);

@@ -573,6 +573,10 @@ fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here 
   })
 }
 
+pub fn build_move_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "", sizes : Option[MoveSizes] = None) -> Result[MoveSnapshot,String] {
+  build_snapshot(w,data,db,lang,here,home,to,ws,moving,last,name,peer_settings,peer_settings_err,sizes=sizes)
+}
+
 // GET /move's page for `ws` toward `to` (routes.ts `moveView`), its items paged by `read`.
 pub fn move_page(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, read : MoveRead, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "", sizes : Option[MoveSizes] = None) -> Result[upkeep_move_page::MovePage,String] {
   let plan = build_snapshot(w,data,db,lang,here,home,read.to,ws,moving,last,name,peer_settings,peer_settings_err,sizes=sizes)?

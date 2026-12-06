@@ -6,8 +6,8 @@ import "station_tools"
 
 // The transports of a station-managed third-party MCP server (tools/managed-mcp-client.ts): a stdio subprocess
 // speaking newline-delimited JSON-RPC 2.0, its pipes held by a thread of its own (a child is that thread's alone);
-// a streamable HTTP server asked by whichever thread calls it, its `Mcp-Session-Id` shared. A legacy HTTP+SSE server
-// (`type: "sse"`) is not served here yet and fails its connect, so it shows `failed` with why.
+// a streamable HTTP server asked by whichever thread calls it, its `Mcp-Session-Id` shared; and a legacy HTTP+SSE
+// server (`type: "sse"`, `mcp_sse.pion`) with a persistent GET event stream and POST endpoint.
 
 pub let MCP_HANDSHAKE_MS : Int64 = 30000L
 pub let MCP_CALL_MS : Int64 = 900000L

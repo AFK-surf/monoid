@@ -242,6 +242,20 @@ fn session_detail_raw(db : sql::Sql, st : String, key : String) -> Option[base_c
   }
 }
 
+/// Read only the jobs of a held session, without opening its turns or thread records.
+pub fn session_jobs(db : sql::Sql, st : String, key : String) -> Option[Array[base_codec::Json]] {
+  match db.all("SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)", params=tr_params(st, key)) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => match sql::col_opt_text(rows[0], 0) {
+      Some(raw) => match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(jobs)) => Some(jobs)
+        _ => None
+      }
+      None => None
+    }
+    _ => None
+  }
+}
+
 /// `#detailThreads`: a session's threads, those it is a member of and those its detail named, each once, in the
 /// station's order.
 fn session_detail_threads(db : sql::Sql, st : String, key : String, ids : Array[base_codec::Json]) -> Array[base_codec::Json] {

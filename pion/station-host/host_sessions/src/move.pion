@@ -82,6 +82,8 @@ pub struct MoveHandle {
   // Incremental per-chat size ledger (`move/sizes.log`, `move_sizes.pion`) and its coalesced non-blocking wakeup.
   sizes : host_upkeep::MoveSizes
   sizes_wake : host_mesh::RosterLatch
+  // Snapshot held while a turn is under way (`ws + "\n" + to` -> JSON) so in-turn `GET /move` pages reuse it with 0 peer RPCs and 0 SQL scans.
+  held_plan : Mutex[Map[String,String]]
 }
 
 fn move_reply(status : Int, body : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(body)} }
@@ -199,7 +201,7 @@ fn MoveHandle::wake_sizes(self : MoveHandle) -> Unit {
 let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.tool", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list", "connect.claim", "connect.directory", "connect.threadsOwned"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
-  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),rosters:host_mesh::RosterLatch::new(),exchanging:Mutex::new(Map::new()),unanswered:Mutex::new(Map::new()),sizes:host_upkeep::MoveSizes::open(data),sizes_wake:host_mesh::RosterLatch::new()}
+  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),rosters:host_mesh::RosterLatch::new(),exchanging:Mutex::new(Map::new()),unanswered:Mutex::new(Map::new()),sizes:host_upkeep::MoveSizes::open(data),sizes_wake:host_mesh::RosterLatch::new(),held_plan:Mutex::new(Map::new())}
   for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; let m = h.state.lock(); m.set("last:" + ws,base_codec::json_stringify(l)); h.state.unlock() }
   spawn(s,fn() -> Unit { h.front(w,s,data,plane,box) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
@@ -526,17 +528,38 @@ fn MoveHandle::page(self : MoveHandle, w : World, lang : host_upkeep::Words, dat
   self.page_of(w,lang,data,plane,asked,query_of(q,"to"),query_of(q,"module"),query_of(q,"after"),limit)
 }
 
+fn MoveHandle::page_from_held(self : MoveHandle, ws : String, to : String, read : host_upkeep::MoveRead, moving : base_codec::Json, last : base_codec::Json) -> Option[host_http::Reply] {
+  let held_key = ws + "\n" + to
+  let hm = self.held_plan.lock()
+  let held_raw = hm.get(held_key)
+  self.held_plan.unlock()
+  match held_raw {
+    Some(raw) => match host_upkeep::MoveSnapshot::from_json_str(raw) {
+      Some(snap) => {
+        let p = host_upkeep::move_view_live(ws, read, snap, moving, last)
+        Some(host_http::Reply::{status:200,body:p.to_json()})
+      }
+      None => None
+    }
+    None => None
+  }
+}
+
 fn MoveHandle::page_of(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, given : String, module : String, after : String, limit : Int) -> host_http::Reply {
   let (here,home) = here_of(plane)
   let ws = if asked == "" { home } else { asked }
   let to = match station_of(plane,ws,given) { Some(p) => { let (id,_) = p; id }; None => given }
   let read = host_upkeep::MoveRead::{to:to,module:if module == "" { None } else { Some(module) },after:if after == "" { None } else { Some(after) },limit:limit}
-  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
   // (another workspace's turn is none of this viewer's: neither its chat nor who asked it)
   let mine = fn(j : base_codec::Json) -> base_codec::Json { if field(j,"ws") == ws { j } else { base_codec::json_null() } }
-  let name = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => { let (_,n) = p; n }; None => id.slice(0,12) } }
   // (the item under way says so while its turn stops, routes.ts `moveView`)
   let moving = match mine(self.get("moving")) { Obj(fs) if self.stopping() => { let out : Array[(String,base_codec::Json)] = []; for kv in fs { out.push(kv) }; out.push(("stopping",base_codec::json_bool(true))); base_codec::json_obj(out) }; j => j }
+  match self.page_from_held(ws, to, read, moving, mine(self.get("last:" + ws))) {
+    Some(reply) => return reply
+    None => ()
+  }
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
+  let name = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => { let (_,n) = p; n }; None => id.slice(0,12) } }
   let (peer_settings,peer_settings_err) = if to != "" && (module == "" || module == "settings") { fetch_peer_settings(w,data,plane,ws,to) } else { (Map::new(),"") }
   let page = host_upkeep::move_page(w,data,db,lang,here,home,read,ws,moving,mine(self.get("last:" + ws)),name,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes))
   db.close()
@@ -646,6 +669,9 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
   let last = base_codec::json_obj(fields)
   match turn_kept(data,ws,last) { Err(e) => io_eprintln(w,"move: " + e); Ok(_) => () }
   // (its end, nothing under way and the turn free, in one step: a page that says it ended finds a turn to take)
+  let hm = self.held_plan.lock()
+  hm.clear()
+  self.held_plan.unlock()
   let m = self.state.lock()
   m.set("last:" + ws,base_codec::json_stringify(last))
   m.set("moving",base_codec::json_stringify(base_codec::json_null()))
@@ -777,6 +803,23 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
       Some(Go(to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history,history)) => {
         let update_hold = host_runtime::UpdateHold::acquire()
         self.sizes.set_quiet(true)
+        let (here_id,home_ws) = here_of(plane)
+        match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+          Ok(pdb) => {
+            let sname = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => p.1; None => id.slice(0,12) } }
+            let (peer_settings, peer_settings_err) = fetch_peer_settings(w,data,plane,ws,to)
+            match host_upkeep::build_move_snapshot(w,data,pdb,lang,here_id,home_ws,to,ws,base_codec::json_null(),self.get("last:" + ws),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes)) {
+              Ok(snap) => {
+                let hm = self.held_plan.lock()
+                hm.set(ws + "\n" + to,snap.to_json_str())
+                self.held_plan.unlock()
+              }
+              Err(_) => ()
+            }
+            pdb.close()
+          }
+          Err(_) => ()
+        }
         self.run_scheduled_go(w,data,lang,plane,box,to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history=ask_history,history=history)
         self.sizes.set_quiet(false)
         update_hold.release()

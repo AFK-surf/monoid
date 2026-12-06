@@ -491,6 +491,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     Forward(_,reply) => reply.tell(gone)
     Roster(_,reply) => reply.tell(gone)
     Rosters(reply) => reply.tell(gone)
+    ToolMemberAsk(_, _, _, _, reply) => { let _ = reply.send((503, "{\"error\":\"station stopping\"}")) }
     Stop(done) => { let _ = done.send(true) }
     CommitRigDue(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
     PersistRigPendingLock(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
@@ -789,10 +790,13 @@ fn Plane::active_tick(self : Plane, now : Int64) -> Unit {
     // A late connect resolves to a new native handle. Retain its slot until
     // completion so the handle is always closed and retries remain bounded.
     if q.stage is Connect && q.connection < 0L {
-      match q.answer { Some(reply) => { self.give_up_dial(q.call_id); q.answer = None; reply.tell_unreached("the other station did not answer: its connection timed out") }; None => () }
+      match q.answer { Some(reply) => { self.give_up_dial(q.call_id); q.answer = None; reply.tell_unreached("the other station did not answer: its connection timed out", stopped=false) }; None => () }
       continue
     }
     self.remove_active(q)
-    self.end_unreached(q, "peer request timed out")
+    if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
+    let pre_write = q.stage is Connect || q.stage is Open
+    let why = if q.answer.is_some() && !pre_write { peer_late_words(q.method) } else { "peer request timed out" }
+    self.end_unreached(q, why, stopped=(q.answer.is_some() && !pre_write))
   }
 }

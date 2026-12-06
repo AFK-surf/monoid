@@ -260,6 +260,8 @@ fn signed_in_frame(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) -> 
   // notifications: shown while the app is, a tapped one's chat opened, the one of a chat on top taken off (once the
   // frame's builds are over: a build let go of follows no workspace)
   // (each of these the process's own, done in its host shell's frames alone: sfbase's process_host_is)
+  // (the chat on top's notification taken off: each window's own, its top its own)
+  c.after_build("notices-window", fn() { sfbase::notices_window_frame(wid) })
   if host {
     c.after_build("notices", fn() { sfbase::notices_frame(src, w) })
     // the core and the workspace links are opened against, as the frame ends (links.mbt)

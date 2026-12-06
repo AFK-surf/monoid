@@ -229,6 +229,7 @@ fn runtime_subscribe(
   release_sub_id(sess, id)
   let began = sess.sh.rt.now()
   let opening = runtime_chat_opening(sess, topic, began)
+  sess.core.note_fresh_chat_subscribe(topic)
   match evaluate_runtime_topic(sess, id, topic, shown=true) {
     Some(ev) => {
       let val_opt : Option[base_codec::Json] = match ev {

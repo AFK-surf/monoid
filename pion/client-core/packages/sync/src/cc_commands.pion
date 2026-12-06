@@ -221,17 +221,7 @@ pub fn ClientCore::set_viewer(
       }
     }
     let prev = self.viewer_marks
-    self.viewer_marks = views::ViewerMarks::{
-      me: next_me,
-      selves: next_selves,
-      reads: prev.reads,
-      pins: prev.pins,
-      kept: prev.kept,
-      hidden: prev.hidden,
-      muted: prev.muted,
-      dismissed: prev.dismissed,
-      quoted_threads: prev.quoted_threads,
-    }
+    self.viewer_marks = views::ViewerMarks::{ ..prev, me: next_me, selves: next_selves }
     // Full row cache invalidation whenever viewer identity or Slack selves change.
     self.rows_memo = views::RowsMemo::new()
     self.pending_dirty_rows.clear()

@@ -559,7 +559,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
         Some(m) => match nh_str(base_codec::json_get(m, "text")) { Some(t) => t; None => "" }
         None => ""
       }
-      let line = decision_line(text, lang)
+      let line = views::decision_line(text, lang)
       let cut = line.index_of(" · ")
       let shown = if cut >= 0 && line.slice(0, cut) == i18n::tr(lang, "core-logic.decisions.line.empty") {
         line.slice(cut + " · ".length(), line.length())
