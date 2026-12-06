@@ -18,6 +18,10 @@
 - `CAUSES` emit keyed list events (`client/core-ts/test/real-size-asked.ts` `listTold`). Whole-list writes happen only at initial fixture load (`UNTOLD` lists exceptions).
 - Core rule 4 (`topics.ts` `start` / `#raise`): subscribing to a topic never opens an independent network channel; it only raises the priority of the existing station sync lane (`Priority.focused`). While a station is `catching` before `/threads` has tallied (`link.catching && !link.catching.tallied`), `prioritizeOpenedThread` schedules the opened thread's summary and bounded continuation pages on that same lane (deduplicated per catching epoch and thread) without altering the opening window or `unreadLine`.
 
+## Serverless stations
+
+- With Hub enabled and safe mode off, a known sleeping station serves cached browsing without dialing iroh. Writes and explicit foreground reads can ask the Hub to wake it. The `stillfail-wake` header is consumed by the client wire. Automatic read receipts and catch-up stay passive.
+
 ## A chat on another station now
 
 - A chat handed to another workspace station (`station/src/replica/handover.ts`) appears once at its current station and continues seamlessly (`client/core-ts/src/views/moved.ts`).

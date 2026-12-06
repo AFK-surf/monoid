@@ -285,3 +285,26 @@ test "cloud-announced hub settings, allowlist filtering, and JWT refresh check" 
   check(hub_token_needs_refresh(1500L, 1000L, ["ws-1"], ["ws-1"]), "within 600s margin refreshes")
   check(hub_token_needs_refresh(2000L, 1000L, ["ws-1"], ["ws-1", "ws-2"]), "missing workspace refreshes")
 }
+
+test "serverless settings survive a Cloud Hub URL and hello carries the wake handle" {
+  let cloud = Some(CloudHub::{ url: "wss://hub.example", workspaces: ["ws"] })
+  let config = obj([("hub", obj([("mode", s("serverless"))]))])
+  match hub_effective_settings(config, "", cloud, env_mode="resident") {
+    Some((cfg, true)) => debug_assert(cfg.mode == "serverless", "local mode wins with the Cloud URL")
+    _ => panic("Cloud Hub missing")
+  }
+  match hub_effective_settings(obj([]), "", cloud, env_mode="serverless") {
+    Some((cfg, true)) => debug_assert(cfg.mode == "serverless", "mode can come from the environment")
+    _ => panic("Cloud Hub missing")
+  }
+  let hello = hub_hello("station", ["ws"], "serverless", HubCursor::empty(), None, None, None, wake_handle=Some("v1.test.1.signature"))
+  let wake = match base_codec::json_get(hello, "wake") {
+    Some(value) => value
+    None => panic("hello has no wake handle")
+  }
+  debug_assert(station_common::json_str_field(wake, "handle") == Some("v1.test.1.signature"), "wake handle on hello")
+  debug_assert(hub_wakes("task.start") && hub_wakes("vault.run") && hub_wakes("mcp.list"), "explicit collaboration wakes")
+  for method in ["describe", "share.slotRenew", "peers", "usage", "session.future", "drive.walk", "drive.part", "drive.release"] {
+    debug_assert(!hub_wakes(method), "background, maintenance and unknown methods do not wake")
+  }
+}

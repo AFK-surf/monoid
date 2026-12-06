@@ -60,6 +60,7 @@ export type WireSocket = { reply: WireReply; send: SocketOut; tap?: (call: numbe
 /// How requests reach a station. A request for an event stream carries `accept: text/event-stream`. What is open (a
 /// reply's body, a socket) closes with the scope it was asked in.
 export interface StationWire {
+  sleeping?(station: StationAddr): boolean;
   /// `wrote`: how much of the body has gone out, now and then as it goes (a wire that sends it whole says nothing).
   /// `guard`: optional capability predicate re-checked right before each transport send (and retry); returning
   /// `false` aborts the send immediately with `auth_stale`.

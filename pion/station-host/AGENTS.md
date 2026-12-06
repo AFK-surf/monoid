@@ -496,8 +496,10 @@ and kept in the store's `mesh_*` tables (`mesh_store.pion`), each peer brought l
 `relays` tool (host_sessions `relays_tool.pion`) changes the ways through the plane after reaching the relay
 (`probe_relay`) and lists, enrolls and revokes mesh relays through the directory. Through a hub, station_list's
 describes and a search ask every station at once (`fanout.ask`), and a serverless station sleeps as hub-sleep.ts says
-(host_mesh `hub_fanout.pion`: idle when no turn, job, terminal or mailbox message runs, `StationBusy` said by
-the sessions actor and the terminals' pump; let sleep, it stops as at any stop and never dials the hub again).
+(host_mesh `hub_fanout.pion`: idle when no turn, job, terminal or mailbox message runs and the sessions actor
+has no waiting work that needs to keep the station awake). A managed station can request sleep only with
+`--launcher-sleep`. After `sleep.ok` it shuts down through its launcher, or exits with status 42 after a
+standalone shutdown.
 This station's side of `stillfail-rescue` (rescue/trust.ts, client.ts) is the plane's (host_mesh `rescue_plane.pion`,
 `rescue_dial.pion`): its rescue's id bound by the station's key in `describe` (v2 with the rescue's direct addresses
 while they hold), `<data>/rescue/trust.json` written a second after the roster or the ways change, the peers' bindings

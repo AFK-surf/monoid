@@ -49,13 +49,37 @@ pub let NO_HEDGE_HEADER : String = "stillfail-no-hedge"
 /// Bulk routing marks. These stay inside the client transport.
 pub let BULK_HEADER : String = "stillfail-bulk"
 pub let BULK_LANE_HEADER : String = "stillfail-bulk-lane"
+pub let WAKE_HEADER : String = "stillfail-wake"
+
+fn wake_intent(method_name : String, path : String, headers : Array[(String, String)]) -> Array[(String, String)] {
+  if header_said(headers, WAKE_HEADER).is_some() { return headers }
+  let m = ascii_lower(method_name)
+  let writes = header_said(headers, "idempotency-key").is_some() ||
+  (m != "get" && m != "head" && m != "options" && header_said(headers, "stillfail-reads").is_none())
+  let route = hub_route(path)
+  let parts = route.split("/")
+  // Opening a cached chat can produce a read receipt.
+  let receipt = parts.length() == 4 && parts[1] == "threads" && parts[3] == "read"
+  if !writes || receipt { return headers }
+  let out : Array[(String, String)] = [(WAKE_HEADER, "1")]
+  for h in headers { out.push(h) }
+  out
+}
+
+fn without_wake(headers : Array[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for h in headers {
+    if ascii_lower(h.0) != WAKE_HEADER { out.push(h) }
+  }
+  out
+}
 
 /// What a request says to the wire alone taken off before it goes to the station (`mesh-wire.ts` `request`'s `sent`).
 pub fn wire_only_stripped(headers : Array[(String, String)]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   for h in headers {
     let k = ascii_lower(h.0)
-    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER {
+    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER && k != WAKE_HEADER {
       out.push(h)
     }
   }

@@ -311,7 +311,7 @@ fn node_serves_the_launchers_ports_and_station_json_names_the_launcher() {
     let start = &station.log()[0].2;
     let app = station.app.display();
     let data = station.data.display();
-    assert_eq!(start, &format!("start run --app {app} --data {data} --launcher-fds 3,4,5 --launcher-carries --launcher-heartbeat --launcher-installer"));
+    assert_eq!(start, &format!("start run --app {app} --data {data} --launcher-fds 3,4,5 --launcher-carries --launcher-heartbeat --launcher-sleep --launcher-installer"));
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
     assert!(station.said(node, "got stop") && station.said(node, "exit"));
@@ -1424,4 +1424,16 @@ fn renew_with_strict_unusable_pion_keeps_old_node_serving_and_writes_handoff_fai
 
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
+}
+
+#[test]
+fn serverless_sleep_stops_the_child_and_exits_42() {
+    let mut station = Station::new("serverless-sleep");
+    station.conf("sleep=yes\n");
+    station.start("");
+    until("the launcher exits for sleep", || station.launcher.as_mut().unwrap().try_wait().unwrap());
+    assert_eq!(station.wait().code(), Some(42));
+    let [child] = station.started().try_into().expect("one child, no restart");
+    assert!(station.said(child, "got stop"));
+    assert!(station.said(child, "exit"));
 }

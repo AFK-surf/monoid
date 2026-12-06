@@ -69,6 +69,8 @@ extern "C" fn host_file_id(path : Ptr) -> Int64
 
 struct Launcher {
   fd : Int
+  sleep_capable : Bool
+  sleep_exit : AtomicInt
   mut pending : String
   mut ready : Bool
   carried : Mutex[json::JsonValue]

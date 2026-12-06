@@ -690,6 +690,26 @@ export class Directory extends DurableObject<Env> {
     return this.#hub.rotateKey(by, this.env.PUBLIC_ORIGIN);
   }
 
+  workspaceL4es(sub: string, workspace: string) {
+    return this.#workspaces.l4es(sub, workspace);
+  }
+
+  setWorkspaceL4es(sub: string, workspace: string, verified: Parameters<DirectoryWorkspaces["setL4es"]>[2]) {
+    return this.#workspaces.setL4es(sub, workspace, verified);
+  }
+
+  deleteWorkspaceL4es(sub: string, workspace: string) {
+    return this.#workspaces.deleteL4es(sub, workspace);
+  }
+
+  adminRotateHubWakeToken() {
+    return this.#hub.rotateWakeToken(this.env.PUBLIC_ORIGIN);
+  }
+
+  hubWakeTarget(hashHex: string, workspace: string, station: string) {
+    return this.#hub.wakeTarget(hashHex, workspace, station);
+  }
+
   adminRotateHubReportToken() {
     return this.#hub.rotateReportToken(this.env.PUBLIC_ORIGIN);
   }
