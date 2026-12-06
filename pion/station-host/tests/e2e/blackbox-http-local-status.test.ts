@@ -3,8 +3,8 @@
 // enrolled vs removed_at state) against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -237,6 +237,106 @@ test("blackbox HTTP: Unix status.sock reports enrolled=false when station has no
     assert.equal(st.status, 200, st.body);
     assert.equal(JSON.parse(st.body).enrolled, false, st.body);
   } finally {
+    await station.stop();
+  }
+});
+
+test("blackbox HTTP: Unix status.sock ?watch=1 streams real turn busy 0 -> 1 -> 0 with fake runtime", { skip, timeout: 60000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({
+    language: "en",
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+  });
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+  const membership = { workspace: "w1", workspace_name: "Lab", name: "a", peers, grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+
+  // Deterministic HTTP gate: fake claude blocks mid-turn on GET $FAKE_GATE_URL until the test observes busy=1.
+  let gateHits = 0;
+  let releaseGate!: () => void;
+  const gateReleased = new Promise<void>((resolve) => { releaseGate = resolve; });
+  const gateServer = createServer((_req, res) => {
+    gateHits++;
+    void gateReleased.then(() => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("go\n");
+    });
+  });
+  await new Promise<void>((resolve) => gateServer.listen(0, "127.0.0.1", resolve));
+  const gateAddr = gateServer.address() as { port: number };
+  const gateUrl = `http://127.0.0.1:${gateAddr.port}/gate`;
+
+  // Patch the fresh binOf("a-reply") claude script so it pauses at the gate right after emitting init.
+  const fakeBin = binOf("a-reply");
+  const claudePath = join(fakeBin, "claude");
+  const origScript = readFileSync(claudePath, "utf8");
+  const anchor = '  /usr/bin/curl -s -X POST "$url"';
+  assert.ok(origScript.includes(anchor), "expected curl chat_post anchor in fake claude script");
+  writeFileSync(claudePath, origScript.replace(anchor, `  /usr/bin/curl -sf "$FAKE_GATE_URL" >/dev/null 2>&1 || exit 1\n${anchor}`));
+  chmodSync(claudePath, 0o755);
+
+  const station = await launch(a.data, a.app, {
+    PATH: fakeBin,
+    FAKE_OUT: fresh("out"),
+    FAKE_STATION: "a",
+    FAKE_GATE_URL: gateUrl,
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+  });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const sockPath = join(a.data, "run", "status.sock");
+    await given("status.sock exists", () => existsSync(sockPath), station.err);
+
+    const watch = openWatchStream(sockPath, "/v1/status?watch=1");
+    try {
+      assert.equal(await watch.ready, 200);
+      const frame0 = await watch.nextLine(0);
+      assert.equal(frame0.enrolled, true);
+      assert.equal(frame0.agents.busy, 0);
+      assert.deepEqual(frame0.tasks, []);
+
+      const member = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner"));
+      assert.ok(member.helloReply.ok);
+      const created = await adminRaw(member.conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ runtime: "claude", profile: "cc" })));
+      assert.equal(created.status, 200, created.body.toString());
+      const { key, thread } = JSON.parse(created.body.toString()) as { key: string; thread: { id: number } };
+
+      const sent = await adminRaw(member.conn, "POST", `/threads/${thread.id}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "run a real turn" })));
+      assert.equal(sent.status, 200, sent.body.toString());
+
+      // Watch stream must observe the live running turn: busy 0 -> 1.
+      let idx = 1;
+      let busyFrame: any = null;
+      while (!busyFrame) {
+        const f = await watch.nextLine(idx++);
+        if (f.agents?.busy === 1) busyFrame = f;
+      }
+      assert.equal(busyFrame.agents.busy, 1);
+      assert.equal(gateHits, 1, "fake runtime turn must be paused at the HTTP gate");
+      assert.ok(busyFrame.tasks.some((t: any) => t.session === key && t.state === "working"), JSON.stringify(busyFrame.tasks));
+
+      // Release the fake runtime gate so the turn completes and posts all_done -> busy 1 -> 0.
+      releaseGate();
+      let idleFrame: any = null;
+      while (!idleFrame) {
+        const f = await watch.nextLine(idx++);
+        if (f.agents?.busy === 0) idleFrame = f;
+      }
+      assert.equal(idleFrame.agents.busy, 0);
+      assert.deepEqual(idleFrame.tasks, []);
+    } finally {
+      releaseGate();
+      watch.close();
+    }
+  } finally {
+    releaseGate();
+    await new Promise<void>((resolve) => gateServer.close(() => resolve()));
+    await ep.close();
     await station.stop();
   }
 });

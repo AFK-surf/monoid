@@ -55,6 +55,85 @@ fn pp_cloud_says(w : PtWorld, chain : Array[form::Json]) -> Unit {
   }
 }
 
+test "R2 parity: cancelling personalJoin before the base key arrives never dials" {
+  let keys = pt_keys()
+  let trusted_seed = lw_seed(301)
+  let genesis = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
+  let (w, _, _) = pp_world("pp-cancel-cold", [genesis], trusted_seed, lw_seed(302))
+  let host = match w.fresh.pair.host {
+    Some(h) => h
+    None => panic("no pairing host")
+  }
+  let base = w.fresh.device_id
+  w.fresh.device_id = ""
+  let key_reply : Array[(Result[String, String]) -> Unit] = []
+  w.fresh.set_pair_host(PairHost::new(host.credential_k, host.dial_k, key=Some(fn(k : (Result[String, String]) -> Unit) -> Unit {
+    key_reply.push(k)
+  })))
+  pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pp_cloud_says(w, [genesis])
+  pp_must(key_reply.length() == 1 && w.dials.length() == 0, "join must be waiting for the base key")
+  pt_call(w.fresh, 2, "adb.personalCancel", "{}")
+  w.fresh.device_id = base
+  key_reply[0](Ok(base))
+  pt_settle(w.rt)
+  pp_must(w.dials.length() == 0, "a cancelled join must never dial")
+  pp_must(!pt_ok(pt_answer(w.fresh, 1)), "the cancelled call must not report a live try")
+}
+
+fn pp_cold_workspace_try(supersede : Bool) -> Unit {
+  let keys = pt_keys()
+  let trusted_seed = lw_seed(301)
+  let genesis = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
+  let (w, _, _) = pp_world("pp-cold-workspace-try", [genesis], trusted_seed, lw_seed(302))
+  let host = match w.fresh.pair.host {
+    Some(h) => h
+    None => panic("no pairing host")
+  }
+  let base = w.fresh.device_id
+  w.fresh.device_id = ""
+  let key_reply : Array[(Result[String, String]) -> Unit] = []
+  w.fresh.set_pair_host(PairHost::new(host.credential_k, host.dial_k, key=Some(fn(k : (Result[String, String]) -> Unit) -> Unit {
+    key_reply.push(k)
+  })))
+  let params = pt_ws_param(PT_WS)
+  if supersede {
+    pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+    pp_cloud_says(w, [genesis])
+  } else {
+    pt_call(w.fresh, 1, "lock.pair", params)
+    pt_settle(w.rt)
+  }
+  pp_must(key_reply.length() == 1 && w.dials.length() == 0, "the first call is waiting for its base key")
+  if supersede {
+    w.fresh.device_id = base
+    pt_call(w.fresh, 2, "lock.pair", params)
+    pt_settle(w.rt)
+    pp_must(pt_ok(pt_answer(w.fresh, 2)) && w.dials.length() > 0, "workspace pairing has started")
+  } else {
+    pt_call(w.fresh, 2, "lock.pairCancel", params)
+  }
+  let dials = w.dials.length()
+  let run = fn() -> Int { match w.fresh.pair.trying { Some(y) => y.run; None => -1 } }
+  let current = run()
+  w.fresh.device_id = base
+  key_reply[0](Ok(base))
+  pt_settle(w.rt)
+  pp_must(w.dials.length() == dials, "the old key reply must never dial")
+  pp_must(run() == current, "the old key reply must leave the current attempt alone")
+  pp_must(lw_err(pt_answer(w.fresh, 1)) == "pair_ended", "the old attempt answers as ended")
+  w.fresh.stop()
+  w.trusted.stop()
+}
+
+test "R3 parity: cancelling lock.pair before its base key arrives never dials" {
+  pp_cold_workspace_try(false)
+}
+
+test "R3 parity: lock.pair supersedes a personal join waiting for its base key" {
+  pp_cold_workspace_try(true)
+}
+
 test "personal pair: adb.personalJoin → the trusted device's code → adb.personalCode → put on its person's lock, pinned" {
   let k = pt_keys()
   let tp = lw_seed(301)
@@ -62,8 +141,21 @@ test "personal pair: adb.personalJoin → the trusted device's code → adb.pers
   let g = pp_genesis(tp, k.a1_base, k.a1_sign)
   let (w, th, nh) = pp_world("pp-whole", [g], tp, np)
   pp_must(w.trusted.personal_standing() == "member", "the trusted device on its own lock")
+  let host = match w.fresh.pair.host {
+    Some(h) => h
+    None => panic("no pairing host")
+  }
+  let base = w.fresh.device_id
+  w.fresh.device_id = ""
+  let requested_base : Array[String] = []
+  w.fresh.set_pair_host(PairHost::new(host.credential_k, host.dial_k, key=Some(fn(k : (Result[String, String]) -> Unit) -> Unit {
+    requested_base.push(base)
+    w.fresh.device_id = base
+    k(Ok(base))
+  })))
   pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
   pp_cloud_says(w, [g])
+  pp_must(requested_base == [base], "the cold-start pairing endpoint supplies the base key")
   pp_must(pt_ok(pt_answer(w.fresh, 1)), "joining under way")
   pp_must(w.fresh.personal_standing() == "outside", "the new device outside the lock it read: " + w.fresh.personal_standing())
   pp_must(w.dials.contains(lw_pub_hex(k.a1_base)), "the device on the lock dialled")
@@ -404,4 +496,55 @@ test "personal pair: a lock being taken as the wait ends, its write failing: a f
   let said = pt_answer(w.fresh, 2)
   pp_must(said.is_some() && !pt_ok(said), "a failure said")
   pp_must(w.fresh.personal_standing() != "member", "not on it: " + w.fresh.personal_standing())
+}
+
+test "review: superseded workspace signer must retire visible finding if personalJoin fails" {
+  for signer_made in [true, false] {
+    let keys = pt_keys()
+    let (w, _, _) = pp_world("r3-visible-try", [], lw_seed(301), lw_seed(302))
+    let base = w.fresh.device_id
+    let _ = w.fresh.set_device_identity(base, None)
+    let made : Array[(Result[String, String]) -> Unit] = []
+    w.fresh.set_lock_signer_maker(fn(cb : (Result[String, String]) -> Unit) -> Unit { made.push(cb) })
+    pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+    pt_settle(w.rt)
+    pp_must(made.length() == 1 && pt_pair_field(w.fresh, PT_WS, "state") == "finding", "workspace waiting on signer")
+    pt_call(w.fresh, 2, "adb.personalJoin", "{\"sub\":\"u-alice\",\"elsewhere\":true}")
+    pp_cloud_says(w, [])
+    pp_must(pt_err(pt_answer(w.fresh, 2)) == "personal_elsewhere_changed", "superseding request rejected during refresh")
+    if signer_made {
+      let id = ed25519_key_id(keys.n_sign)
+      let _ = w.fresh.set_device_identity(base, Some(id))
+      (made[0])(Ok(id))
+    } else {
+      (made[0])(Err("could not keep the signer"))
+    }
+    pt_settle(w.rt)
+    pp_must(pt_err(pt_answer(w.fresh, 1)) == "pair_ended" && w.dials.length() == 0, "old call ended, neither attempt dialled")
+    let shown = pt_pair_field(w.fresh, PT_WS, "state")
+    pp_must(shown != "finding", "both calls have ended but me.pair.state=" + shown)
+  }
+}
+
+test "review: superseded personal box preparation retires its try without dialing" {
+  let keys = pt_keys()
+  let trusted_seed = lw_seed(301)
+  let genesis = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
+  let (w, _, _) = pp_world("r3-visible-personal-try", [genesis], trusted_seed, lw_seed(302))
+  let vault_host = VtHost::new()
+  w.fresh.set_vault_host(vault_host.host())
+  vault_host.hold_only = Some(VAULT_BOX_PUB)
+  vault_host.hold_get = true
+  pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pp_cloud_says(w, [genesis])
+  pp_must(vault_host.held.length() == 1 && w.fresh.pair.trying.is_some() && w.dials.length() == 0, "personal join is preparing its box")
+  pt_call(w.fresh, 2, "adb.personalJoin", "{\"sub\":\"u-alice\",\"elsewhere\":true}")
+  pp_cloud_says(w, [genesis])
+  pp_must(pt_err(pt_answer(w.fresh, 2)) == "personal_elsewhere_changed", "superseding request rejected during refresh")
+  vault_host.hold_get = false
+  (vault_host.held[0])()
+  vault_host.held.clear()
+  pt_settle(w.rt)
+  pp_must(pt_err(pt_answer(w.fresh, 1)) == "pair_ended" && w.dials.length() == 0, "the superseded try never dials")
+  pp_must(w.fresh.pair.trying.is_none(), "its finding state was retired")
 }

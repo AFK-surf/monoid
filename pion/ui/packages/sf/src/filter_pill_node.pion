@@ -10,6 +10,7 @@
 
 import "headless"
 import "mbt_compat"
+import "motion"
 import "signals"
 import "ui"
 import "view"
@@ -35,8 +36,21 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
 
   let clears = fn() { clear is Some(_) && picked() }
   parent.box(made_for=loc, fn(pill) {
-    style_node(pill, fn() { if picked() { filter_pill_picked } else { filter_pill } }, in_row=true, loc="src/controls/filter_pill_node.mbt:28:5-28:100@ui")
+    let picked_w = motion::NodeWay::new(if signals::untracked(picked) { 1.0 } else { 0.0 })
+    pill.reacts(picked, at_start=false, fn(on) { picked_w.go_ms(pill, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.mbt:28:5-28:100@ui") })
+    style_node(pill, fn() { filter_pill }, in_row=true, loc="src/controls/filter_pill_node.mbt:28:5-28:100@ui")
     pill.shrink(.Is(1.0), loc="src/controls/filter_pill_node.mbt:29:5-29:25@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.mbt:29:5-29:50@ui") |> ignore
+    pill.ground(.By(fn() {
+      let p = picked_w.shown(pill)
+      let on_bg = ui::tree_theme().color(.Neutral)
+      if p <= 0.0 {
+        0L
+      } else if p >= 1.0 {
+        on_bg
+      } else {
+        mix_seen(on_bg, p, 0L)
+      }
+    }), loc="src/controls/filter_pill_node.mbt:28:5-28:100@ui") |> ignore
     let btn_lit : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
     let btn_focused : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
     headless::button(pill, words, fn(_) { open(pill) }, fn(btn, b) {
@@ -44,11 +58,23 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
       btn_focused.v = fn() { b.focus_shown() }
       style_node(btn, fn() { if clears() { filter_pill_button_cleared } else { filter_pill_button } }, in_row=true, loc="src/controls/filter_pill_node.mbt:35:7-35:116@ui")
       btn.shrink(.Is(1.0), loc="src/controls/filter_pill_node.mbt:36:7-36:26@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.mbt:36:7-36:51@ui") |> ignore
+      motion::press_feel(btn, hovers=false, loc="src/controls/filter_pill_node.mbt:36:7-36:51@ui") |> ignore
       match lead {
         Some(f) => f(btn)
         Option::None => ()
       }
-      words_node(btn, words, fn() { if picked() { filter_pill_words } else { filter_pill_words_quiet } }, loc="src/controls/filter_pill_node.mbt:41:7-41:106@ui")
+      words_node(btn, words, fn() { filter_pill_words }, loc="src/controls/filter_pill_node.mbt:41:7-41:106@ui")
+      .ink(.By(fn() {
+        let p = theme().p
+        let k = picked_w.shown(pill)
+        if k <= 0.0 {
+          p.muted
+        } else if k >= 1.0 {
+          p.text
+        } else {
+          mix(p.text, k, p.muted)
+        }
+      }), loc="src/controls/filter_pill_node.mbt:41:7-41:106@ui")
       .shrink(.Is(1.0), loc="src/controls/filter_pill_node.mbt:41:7-42:23@ui")
       .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.mbt:41:7-43:32@ui")
       .cuts(.Is(true), loc="src/controls/filter_pill_node.mbt:41:7-44:22@ui")
@@ -61,16 +87,27 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
     |> ignore
     let lit = btn_lit.v
     let focused = btn_focused.v
+    let hot_w = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
+    pill.reacts(lit, at_start=false, fn(h) { hot_w.go_ms(pill, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.mbt:57:5-58:48@ui") })
     // Highlight and edge-sharpen the whole outer capsule while the primary trigger is hovered/pressed/focused,
     // leaving the concentric × button with its own quiet circle hover so no nested pill-in-pill appears.
     hover_ground_node(pill, lit=Some(lit))
     pill
-    .edge(.By(fn() { control_edge(hot=lit()) }), loc="src/controls/filter_pill_node.mbt:57:5-58:48@ui")
+    .edge(.By(fn() {
+      let p = hot_w.shown(pill)
+      if p <= 0.0 {
+        control_edge(hot=false)
+      } else if p >= 1.0 {
+        control_edge(hot=true)
+      } else {
+        (control_edge_w, mix(control_edge(hot=true).1, p, control_edge(hot=false).1))
+      }
+    }), loc="src/controls/filter_pill_node.mbt:57:5-58:48@ui")
     .ring(.By(fn() { if focused() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }), loc="src/controls/filter_pill_node.mbt:57:5-59:81@ui")
     |> ignore
     match clear {
       Some(f) =>
-      pill.show(at_once=true, clears, fn(c) {
+      pill.show(along_row=true, clears, fn(c) {
         style_node(c, fn() { filter_pill_clear_room }, in_row=true, loc="src/controls/filter_pill_node.mbt:64:11-64:70@ui")
         c.shrink(.Is(0.0), loc="src/controls/filter_pill_node.mbt:65:11-65:28@ui") |> ignore
         icon_button_node(c, "close", clear_label, f, size=filter_pill_clear, icon_size=filter_pill_clear_icon, loc="src/controls/filter_pill_node.mbt:66:11-66:113@ui") |> ignore
@@ -136,6 +173,8 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
     }
   }
   let body = fn(chip : view::View, lit : () -> Bool) {
+    let chosen_w = motion::NodeWay::new(if signals::untracked(is_chosen) { 1.0 } else { 0.0 })
+    chip.reacts(is_chosen, at_start=false, fn(on) { chosen_w.go_ms(chip, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.mbt:133:9-146:12@ui") })
     match look {
       ChipLook::Fill => {
         style_node(chip, fn() { count_chip_fill }, in_row=true, loc="src/controls/filter_pill_node.mbt:132:9-132:64@ui")
@@ -147,10 +186,15 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
         .radius(view::Live::By(corner), loc="src/controls/filter_pill_node.mbt:133:9-138:28@ui")
         .ground(view::Live::By(fn() {
           let t = theme()
-          if is_chosen() {
-            alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+          let on_bg = alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+          let off_bg = ui::tree_theme().color(ui::Color::Tint)
+          let p = chosen_w.shown(chip)
+          if p <= 0.0 {
+            off_bg
+          } else if p >= 1.0 {
+            on_bg
           } else {
-            ui::tree_theme().color(ui::Color::Tint)
+            mix_seen(on_bg, p, off_bg)
           }
         }), loc="src/controls/filter_pill_node.mbt:133:9-146:12@ui")
         |> ignore
@@ -163,6 +207,7 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
     }
     chip.focus_ring_theme(loc="src/controls/filter_pill_node.mbt:155:5-155:28@ui") |> ignore
     hover_ground_node(chip, on=fn() { !is_chosen() }, lit=Some(lit))
+    motion::press_feel(chip, hovers=false, loc="src/controls/filter_pill_node.mbt:155:5-155:28@ui") |> ignore
     match lead {
       Some(f) => f(chip)
       Option::None => ()
@@ -187,6 +232,23 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
         count_chip_words
       }
     }, loc="src/controls/filter_pill_node.mbt:168:13-180:7@ui")
+    if look is ChipLook::Fill {
+      w.ink(.By(fn() {
+        let p = theme().p
+        if alarm() {
+          p.red
+        } else {
+          let k = chosen_w.shown(chip)
+          if k <= 0.0 {
+            p.text
+          } else if k >= 1.0 {
+            p.accent_text
+          } else {
+            mix(p.accent_text, k, p.text)
+          }
+        }
+      }), loc="src/controls/filter_pill_node.mbt:168:13-180:7@ui") |> ignore
+    }
     w.shrink(.Is(1.0), loc="src/controls/filter_pill_node.mbt:181:5-181:22@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.mbt:181:5-181:47@ui").allow_ellipsis(.Is(true), loc="src/controls/filter_pill_node.mbt:181:5-181:72@ui") |> ignore
     if (match look { ChipLook::Fill | ChipLook::Row => true, _ => false }) {
       w.grow(.Is(1.0), loc="src/controls/filter_pill_node.mbt:183:7-183:22@ui").basis(.Is(Some(0.0)), loc="src/controls/filter_pill_node.mbt:183:7-183:43@ui") |> ignore
@@ -236,6 +298,8 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
     .focus_ring_theme(loc="src/controls/filter_pill_node.mbt:226:5-232:24@ui")
     |> ignore
     chip.box(made_for=loc, fn(pill) {
+      let on_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+      pill.reacts(on, at_start=false, fn(v) { on_w.go_ms(pill, if v { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.mbt:235:7-254:10@ui") })
       pill
       .row(.Is(true), loc="src/controls/filter_pill_node.mbt:235:7-236:21@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/filter_pill_node.mbt:235:7-237:34@ui")
@@ -246,19 +310,39 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
       .radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="src/controls/filter_pill_node.mbt:235:7-242:58@ui")
       .edge(.By(fn() {
         let t = theme()
-        (control_edge_w, if on() { alpha(t.p.accent, 0.35) } else { t.p.line })
+        let on_e = alpha(t.p.accent, 0.35)
+        let p = on_w.shown(pill)
+        let c = if p <= 0.0 { t.p.line } else if p >= 1.0 { on_e } else { mix_seen(on_e, p, t.p.line) }
+        (control_edge_w, c)
       }), loc="src/controls/filter_pill_node.mbt:235:7-246:10@ui")
       .ground(.By(fn() {
         let t = theme()
-        if on() {
-          alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+        let on_bg = alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+        let off_bg = ui::tree_theme().color(.Tint)
+        let p = on_w.shown(pill)
+        if p <= 0.0 {
+          off_bg
+        } else if p >= 1.0 {
+          on_bg
         } else {
-          ui::tree_theme().color(.Tint)
+          mix_seen(on_bg, p, off_bg)
         }
       }), loc="src/controls/filter_pill_node.mbt:235:7-254:10@ui")
       |> ignore
       hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.hovered() || b.pressed() || b.focus_shown() }))
+      motion::press_feel(chip, hovers=false, loc="src/controls/filter_pill_node.mbt:235:7-254:10@ui") |> ignore
       words_node(pill, label, fn() { if on() { toggle_chip_words_on } else { count_chip_words } }, loc="src/controls/filter_pill_node.mbt:257:7-257:99@ui")
+      .ink(.By(fn() {
+        let p = theme().p
+        let k = on_w.shown(pill)
+        if k <= 0.0 {
+          p.text
+        } else if k >= 1.0 {
+          p.accent_text
+        } else {
+          mix(p.accent_text, k, p.text)
+        }
+      }), loc="src/controls/filter_pill_node.mbt:257:7-257:99@ui")
       .shrink(.Is(1.0), loc="src/controls/filter_pill_node.mbt:257:7-258:23@ui")
       .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.mbt:257:7-259:32@ui")
       .cuts(.Is(true), loc="src/controls/filter_pill_node.mbt:257:7-260:22@ui")

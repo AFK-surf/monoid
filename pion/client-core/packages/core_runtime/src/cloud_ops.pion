@@ -286,7 +286,7 @@ fn reread_after_write_k(
         match sess.core.took_cloud_write(fence, view, now_ms=pion_core_wall_now_ms()) {
           Ok(true) => {
             sess.core.memberships_workspace_committed(ws, from_full_read=false)
-            emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+            emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws))
             let _ = reconcile_station_autodial(sess)
           }
           Err(msg) => if msg == "reentrant_membership_commit" {
@@ -392,7 +392,7 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
           Ok(true) => {
             clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
             sess.core.memberships_workspace_committed(w.id)
-            emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+            emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))
             let _ = reconcile_station_autodial(sess)
           }
           Ok(false) => if needs_workspace_cloud_confirm(sess, w.id) || sess.pending_live_ws_replay_seq.get(w.id).is_some() {

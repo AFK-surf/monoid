@@ -135,6 +135,11 @@ fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[m
     Some(item) => items.push(Some(item))
     Option::None => ()
   }
+  // (its connects moved to another station before it goes down for maintenance: connect_takeover.pion)
+  match station_drain_item(core, here, s) {
+    Some(item) => items.push(Some(item))
+    Option::None => ()
+  }
   items.push(Option::None)
   match station_retire_item(core, here, s) {
     Some(item) => items.push(Some(item))

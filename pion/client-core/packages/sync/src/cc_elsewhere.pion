@@ -171,7 +171,11 @@ pub fn ClientCore::slack_names_of(self : ClientCore, st : String) -> Array[(Stri
   if st == "" || !self.can_read_station(st) || !store::has_slack_said(self.db) {
     return []
   }
-  store::slack_names(self.db, st, store::has_slack_who(self.db))
+  let names = store::slack_names(self.db, st, store::has_slack_who(self.db))
+  if !self.transcripts.slack_names_read.contains(st) {
+    self.transcripts.slack_names_read.set(st, names)
+  }
+  names
 }
 
 /// What a session said in Slack and heard from it (`slackSaid`), of a station this account may read.
@@ -188,7 +192,7 @@ pub fn ClientCore::slack_said_of(self : ClientCore, st : String, key : String) -
 
 /// What a transcript's write keeps of Slack in its transaction (`putLog`'s `slack_said`): what was cut gone, what was
 /// written read; a change told (`tellLog("slack", …)`). None where the table is not there (`hasSlackSaid`).
-pub fn ClientCore::transcript_slack(self : ClientCore, st : String, key : String) -> Option[(sql::Burst, Array[(Int, base_codec::Json)], Option[Int]) -> sql::SqlResult[Bool]] {
+fn ClientCore::transcript_slack(self : ClientCore, st : String, key : String, changed : Array[Bool]) -> Option[(sql::Burst, Array[(Int, base_codec::Json)], Option[Int]) -> sql::SqlResult[Bool]] {
   if !store::has_slack_said(self.db) {
     return None
   }
@@ -213,9 +217,7 @@ pub fn ClientCore::transcript_slack(self : ClientCore, st : String, key : String
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
     }
-    if said {
-      self.transcripts.slack_touched = true
-    }
+    changed[0] = said
     sql::SqlResult::Ok(said)
   })
 }
@@ -229,51 +231,71 @@ pub fn ClientCore::slack_forget_session(self : ClientCore, st : String, key : St
   match store::forget_said(b, st, key, None, store::has_slack_who(self.db)) {
     sql::SqlResult::Ok(v) =>
     match b.commit() {
-      sql::SqlResult::Ok(_) => if v { self.transcripts.slack_touched = true }
+      sql::SqlResult::Ok(_) => if v { self.transcripts.slack_touched.set(tk(st, key), (st, key)) }
       sql::SqlResult::Err(_) => b.rollback()
     }
     sql::SqlResult::Err(_) => b.rollback()
   }
 }
 
-/// Whether what was said in Slack changed since last asked (the chats shown and the histories say it again).
-pub fn ClientCore::take_slack_touched(self : ClientCore) -> Bool {
-  let t = self.transcripts.slack_touched
-  self.transcripts.slack_touched = false
-  t
+/// Sessions with newly kept Slack content and stations whose sender names changed.
+pub fn ClientCore::take_slack_touched(self : ClientCore) -> (Array[(String, String)], Map[String, Bool]) {
+  let sessions : Array[(String, String)] = []
+  let checked : Map[String, Bool] = Map::new()
+  let names_changed : Map[String, Bool] = Map::new()
+  let touched = self.transcripts.slack_touched
+  for k in touched.keys() {
+    match touched.get(k) {
+      Some(pair) => {
+        sessions.push(pair)
+        let st = pair.0
+        if !checked.contains(st) {
+          checked.set(st, true)
+          match self.transcripts.slack_names_read.get(st) {
+            Some(was) => {
+              let names = self.slack_names_of(st)
+              if names != was {
+                self.transcripts.slack_names_read.set(st, names)
+                names_changed.set(st, true)
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  touched.clear()
+  (sessions, names_changed)
 }
 
-/// Whether a chat shown reads any of these sessions (their detail decides what it shows of them).
-pub fn ClientCore::chat_reads_any(self : ClientCore, sessions : Array[(String, String)]) -> Bool {
-  // (a chat whose agents were in no Slack thread as it was shown reads none of them yet: its agents' details coming
-  // decide whether it will)
-  if sessions.length() == 0 || (self.transcripts.chat_reads.keys().length() == 0 && self.transcripts.chat_agents.keys().length() == 0) {
-    return false
+/// Chat projections read their agents' details, Slack transcripts, and their station's sender names.
+pub fn ClientCore::chat_reads_touched(
+  self : ClientCore,
+  topic : protocol::Topic,
+  sessions : Array[(String, String)],
+  slack : Array[(String, String)],
+  names_changed : Map[String, Bool],
+) -> Bool {
+  let ident = chat_ident(topic)
+  let agents = self.transcripts.chat_agents.get(ident).unwrap_or([])
+  let reads = self.transcripts.chat_reads.get(ident).unwrap_or([])
+  for pair in sessions {
+    if agents.contains(pair) || reads.contains(pair) { return true }
   }
+  for pair in reads {
+    if slack.contains(pair) || names_changed.contains(pair.0) { return true }
+  }
+  false
+}
+
+/// Whether any shown chat reads one of these sessions.
+pub fn ClientCore::chat_reads_any(self : ClientCore, sessions : Array[(String, String)]) -> Bool {
+  if sessions.length() == 0 { return false }
   for t in self.all_active_topics() {
-    if t.name != "chat" {
-      continue
-    }
-    match self.transcripts.chat_reads.get(chat_ident(t)) {
-      Some(pairs) => {
-        for p in sessions {
-          if pairs.contains(p) {
-            return true
-          }
-        }
-      }
-      None => ()
-    }
-    // (an agent of the chat whose detail came: it may have been in Slack after all)
-    match self.transcripts.chat_agents.get(chat_ident(t)) {
-      Some(pairs) => {
-        for p in sessions {
-          if pairs.contains(p) {
-            return true
-          }
-        }
-      }
-      None => ()
+    if t.name == "chat" && self.chat_reads_touched(t, sessions, [], Map::new()) {
+      return true
     }
   }
   false

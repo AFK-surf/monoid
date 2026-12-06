@@ -147,14 +147,18 @@
       {
         "file": "pion/station-host/host_sessions/src/remote_parity_sql_test.pion",
         "test": "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL and queued started_at semantics"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-remote-task-workspace.test.ts",
+        "test": "blackbox HTTP: GET /jobs and /jobs/:id/log isolate remote:<ws>:<st>:<sess> tasks by workspace"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "workspace_up_sessions automatic DDL installation inside station_store::Store::open",
-      "full remote task workspace visibility E2E across home/foreign workspaces and job_started transitions"
+      "live job_started queued->running transition preserving first started_at across restart"
     ],
-    "notes": "EXPLAIN QUERY PLAN directly on production readops_local::WORKSPACE_UP_JOBS_SQL verified (all 6 arms use covering index workspace_up_sessions_scope with zero table scans)."
+    "notes": "EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL and real-binary HTTP GET /jobs & /jobs/:id/log workspace isolation (home, joined, foreign, malformed remote keys, queued field projection) verified; Store::open DDL installation and live job_started transition remain partial."
   },
   {
     "ts_file": "station/test/remote-username-resilience.test.ts",

@@ -866,6 +866,7 @@ fn wide_station_inline(p : view::View, station_now : () -> Option[sfbase::Statio
 /// nothing is left in it, its services and jobs (a dot while one died lately or a service restarts), its station's
 /// screens, 对话信息, "…", the side panel's switch while the panel is closed and an agent is in it.
 fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], _ends : ChatBarEnds, tips : sf::TipLayer, stint : () -> Int) -> Unit {
+  let own_ = own_here()
   let own = fn() { view() is Some(_) && !sf::native_on() }
   e.show(own, at_once=true, fn(slot) {
     slot.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.mbt:1048:5-1048:23@stillfail").gap(.Is(6.0), loc="src/sfdesk/chat_bar_wide_node.mbt:1048:5-1048:36@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.mbt:1048:5-1048:63@stillfail") |> ignore
@@ -913,10 +914,22 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         }, tips=tips, shortcut="chat.screen", loc="src/sfdesk/chat_bar_wide_node.mbt:1092:24-1097:44@stillfail")
         me.v = Some(button)
       }, loc="src/sfdesk/chat_bar_wide_node.mbt:1082:7-1100:8@stillfail")
+      // the chat in a window of its own (在新窗口打开: sfbase's window_chat.pion) where windows open in this run, and in
+      // that window, back to the first (移回主窗口): which, as the bar is made in the window it is drawn in (its page
+      // alone, sfbase's lone_page, each window's own)
+      let here_wid = ui::current_window_id()
+      let in_window = if here_wid > 0 { sfbase::window_here_page(here_wid) is Some(.Chat(_)) } else { sfbase::lone_page.v is Some(.Chat(_)) }
+      if !in_window && sfbase::chat_window_opens(r) {
+        // (kept while its window shows it, pressed bringing that window to the front: the pill never steps its width)
+        sf::icon_button_node(k, "external", fn() { sf::t("web-pages.chatWindow.open") }, fn() {
+          sfbase::chat_window_open(src, r) |> ignore
+        }, tips=tips)
+        |> ignore
+      }
       // what it is (its info's popover beside it: chat_pops_node's), what is done with it ("…": the menu a row of the sidebar has)
       k.box(fn(b) {
         let button = sf::icon_button_node(b, "info", fn() { sf::t("web-pages.chat.info") }, fn() {
-          chat_own.info_open.set(!chat_own.info_open.untracked())
+          own_.info_open.set(!own_.info_open.untracked())
         }, tips=tips, loc="src/sfdesk/chat_bar_wide_node.mbt:1103:22-1105:18@stillfail")
         chat_info_pop_node(b, src, r, view, stint, Some(button))
       }, loc="src/sfdesk/chat_bar_wide_node.mbt:1102:7-1107:9@stillfail")
@@ -932,10 +945,24 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         }, tips=tips, loc="src/sfdesk/chat_bar_wide_node.mbt:1112:11-1118:20@stillfail"),)
       }, loc="src/sfdesk/chat_bar_wide_node.mbt:1109:7-1120:9@stillfail")
       |> ignore
+      // in a chat's window of its own, last at the toolbar's end: 移回主窗口 (window-dock), where the window's buttons are
+      // the system's (a Mac's); where they are the app's (Windows, Linux) it is among them (sf's window_keys_node's
+      // `dock`, sfapp's lone_dock), never twice
+      if in_window {
+        k.show(fn() { !ui::window_keys_own_now() }, along_row=true, fn(b) {
+          sf::icon_button_node(b, "window-dock", fn() { sf::t("web-pages.window.backToMain") }, fn() {
+            sfbase::chat_window_take_back(src, r) |> ignore
+          }, tips=tips)
+          |> ignore
+        })
+      }
     }, loc="src/sfdesk/chat_bar_wide_node.mbt:1080:5-1122:7@stillfail")
     |> ignore
     // the side panel's switch while it is closed: standalone 36×36 liquid glass circle matching macOS 26 Tahoe sidebar toggle
+    // (not in a chat's window of its own: the side panel is the first window's, none of the window's)
+    let alone = sfbase::lone_page.v is Some(.Chat(_))
     let panel_closed_with_switch = fn() {
+      !alone &&
       match view() {
         Some(v) => side_of(v).0.length() == 0 && v.agents.length() > 0
         Option::None => false
@@ -975,6 +1002,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
 /// - Right: live/active controls (Active Jobs, Driven Screen, Led Sub-chats) under a single `show` so ordinary chats
 ///   with none pay at most one idle slot node. Popovers for Jobs and Sub-chats anchor upward (`side=Top`).
 fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int) -> Unit {
+  let own_ = own_here()
   let view = fn() { sfbase::chat_view_now(src, r) }
   let station_held = sfbase::station_mark_held(src, r.station)
   let station = fn() { station_held.get() }
@@ -1143,8 +1171,8 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           .padding(.By(fn() { (10.0, 0.0, if show_driven() || has_subchats() { 8.0 } else { 10.0 }, 0.0) }), loc="src/sfdesk/chat_bar_wide_node.mbt:1339:11-1345:108@stillfail")
           |> ignore
           segs.made(0, btn)
-          sf::hover_ground_node(btn, extra=fn() { chat_own.jobs_open.get() })
-          let hot = fn() { sf::lit_node(btn) || chat_own.jobs_open.get() }
+          sf::hover_ground_node(btn, extra=fn() { own_.jobs_open.get() })
+          let hot = fn() { sf::lit_node(btn) || own_.jobs_open.get() }
           sf::icon_node(btn, "web", 14.0, .By(fn() { if hot() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfdesk/chat_bar_wide_node.mbt:1350:11-1350:117@stillfail") |> ignore
           btn.show(fn() { alarm() == "fail" || alarm() == "restart" }, at_once=true, fn(d) {
             d
@@ -1210,8 +1238,8 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           .padding(.By(fn() { (if show_services() || show_driven() { 8.0 } else { 10.0 }, 0.0, 10.0, 0.0) }), loc="src/sfdesk/chat_bar_wide_node.mbt:1406:11-1412:109@stillfail")
           |> ignore
           segs.made(2, btn)
-          sf::hover_ground_node(btn, extra=fn() { chat_own.subchats_open.get() })
-          let hot = fn() { sf::lit_node(btn) || chat_own.subchats_open.get() }
+          sf::hover_ground_node(btn, extra=fn() { own_.subchats_open.get() })
+          let hot = fn() { sf::lit_node(btn) || own_.subchats_open.get() }
           sf::icon_node(btn, "spawned", 14.0, .By(fn() { if hot() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfdesk/chat_bar_wide_node.mbt:1417:11-1417:121@stillfail") |> ignore
           sf::words_node(btn, fn() { led_subchats().length().to_string() }, fn() {
             if hot() {

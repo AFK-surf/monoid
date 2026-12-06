@@ -524,12 +524,12 @@ test "b6e1a slack-thread-conv 4/8: unchatted multi-agent page subscribes all age
     (0, b6e1a_cc_parse("{\"at\":\"1970-01-01T00:00:01Z\",\"kind\":\"user\",\"text\":\"<message via=\\\"slack\\\" thread=\\\"C0OPS/1.5\\\" from=\\\"Mia (U9)\\\" ts=\\\"1.5\\\">帮我看下</message>\"}")),
     (1, b6e1a_cc_parse("{\"at\":\"1970-01-01T00:00:03Z\",\"kind\":\"tool_call\",\"tool\":\"mcp__stillfail__chat_post\",\"text\":\"{\\\"to\\\":\\\"C0OPS/1.5\\\",\\\"text\\\":\\\"Claude 回复\\\"}\",\"callId\":\"c1\"}")),
     (2, b6e1a_cc_parse("{\"at\":\"1970-01-01T00:00:03Z\",\"kind\":\"tool_result\",\"text\":\"posted\",\"ok\":true,\"callId\":\"c1\"}")),
-  ], None, slack=core.transcript_slack(station, "k1"))
+  ], None, slack=core.transcript_slack(station, "k1", [false]))
   let _ = store::transcript_put(core.db, station, "k2", [
     (0, b6e1a_cc_parse("{\"at\":\"1970-01-01T00:00:01Z\",\"kind\":\"user\",\"text\":\"<message via=\\\"slack\\\" thread=\\\"C0OPS/1.5\\\" from=\\\"Mia (U9)\\\" ts=\\\"1.5\\\">帮我看下</message>\"}")),
     (1, b6e1a_cc_parse("{\"at\":\"1970-01-01T00:00:02Z\",\"kind\":\"tool_call\",\"tool\":\"mcp__stillfail__chat_post\",\"text\":\"{\\\"to\\\":\\\"C0OPS/1.5\\\",\\\"text\\\":\\\"Gemini 回复\\\"}\",\"callId\":\"c2\"}")),
     (2, b6e1a_cc_parse("{\"at\":\"1970-01-01T00:00:02Z\",\"kind\":\"tool_result\",\"text\":\"posted\",\"ok\":true,\"callId\":\"c2\"}")),
-  ], None, slack=core.transcript_slack(station, "k2"))
+  ], None, slack=core.transcript_slack(station, "k2", [false]))
 
   let sub = b6e1a_cc_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"session\":\"k1\"}}")
   let v_sub = match base_codec::json_get(b6e1a_cc_parse(sub), "value") { Some(v) => v; None => panic("missing value: " + sub) }

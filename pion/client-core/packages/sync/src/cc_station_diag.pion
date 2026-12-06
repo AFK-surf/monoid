@@ -119,7 +119,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   self.station_links.set(st, seen)
   if seen.state != "online" {
     match self.station_contacts.get(st) {
-      Some(contact) => { let _ = contact.flush(self.choose_now()) }
+      Some(contact) => contact.flush(self.choose_now())
       None => ()
     }
   }

@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "motion"
 import "ui"
 import "view"
 
@@ -73,11 +74,23 @@ pub fn count_badge_node(parent : view::View, count? : () -> Int, look? : CountLo
       (Mark, None) => style_node(b, fn() { count_dot_look(tone) }, loc="src/controls/count_badge_node.mbt:49:23-49:67@ui")
       (Mark, Some(n)) => {
         style_node(b, fn() { count_mark_look(tone) }, loc="src/controls/count_badge_node.mbt:51:9-51:54@ui")
+        b.resizes(across=true, loc="src/controls/count_badge_node.mbt:51:9-51:54@ui") |> ignore
+        let pop_w = motion::NodeWay::new(1.0)
+        b.reacts(fn() { count_words(n(), max?=max) }, at_start=false, fn(_) {
+          pop_w.go_from(b, 0.86, 1.0, motion::snappy_damped, loc="src/controls/count_badge_node.mbt:51:9-51:54@ui")
+        })
+        b.scale(.By(fn() { pop_w.shown(b) }), loc="src/controls/count_badge_node.mbt:51:9-51:54@ui") |> ignore
         mark_words_node(b, fn() { count_words(n(), max?=max) }, fn() { count_mark_words(tone) }, loc="src/controls/count_badge_node.mbt:52:9-52:93@ui") |> ignore
       }
       (Inline, _) => {
         let n = count.unwrap_or(fn() { 0 })
         style_node(b, fn() { count_inline_look(tone) }, loc="src/controls/count_badge_node.mbt:56:9-56:56@ui")
+        b.resizes(across=true, loc="src/controls/count_badge_node.mbt:56:9-56:56@ui") |> ignore
+        let pop_w = motion::NodeWay::new(1.0)
+        b.reacts(fn() { count_words(n(), max?=max) }, at_start=false, fn(_) {
+          pop_w.go_from(b, 0.86, 1.0, motion::snappy_damped, loc="src/controls/count_badge_node.mbt:56:9-56:56@ui")
+        })
+        b.scale(.By(fn() { pop_w.shown(b) }), loc="src/controls/count_badge_node.mbt:56:9-56:56@ui") |> ignore
         words_node(b, fn() { count_words(n(), max?=max) }, fn() { count_inline_words(tone) }, loc="src/controls/count_badge_node.mbt:57:9-57:90@ui") |> ignore
       }
     }
