@@ -158,8 +158,8 @@ struct PairState {
   mut touched_prompts : Bool
   mut touched_lock : Bool
   mut serial : Int
-  mut attempt_serial : Int
   mut runs : Int
+  mut begin_seq : Int64
 }
 
 fn PairState::new() -> PairState {
@@ -173,8 +173,8 @@ fn PairState::new() -> PairState {
     touched_prompts: false,
     touched_lock: false,
     serial: 0,
-    attempt_serial: 0,
     runs: 0,
+    begin_seq: 0L,
   }
 }
 
@@ -269,13 +269,6 @@ fn ClientCore::pair_random(self : ClientCore) -> Option[(Int) -> Bytes] {
 fn ClientCore::pair_next_serial(self : ClientCore) -> Int {
   self.pair.serial += 1
   self.pair.serial
-}
-
-/// Both pairing entry points reserve their attempt before doing any asynchronous preparation.
-fn PairState::new_attempt(self : PairState) -> () -> Bool {
-  self.attempt_serial += 1
-  let serial = self.attempt_serial
-  fn() -> Bool { self.attempt_serial == serial }
 }
 
 /// A timer of the pairing's (`timer: a deadline`, or a heartbeat): `f` `ms` from now on the core's clock, which does
@@ -771,6 +764,45 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::J
   Some(with_self(fs))
 }
 
+/// Enrich `pair` with `approversUnverifiedText` where personal approvers come from unpinned stations (`lock.ts:3965`).
+fn ClientCore::pair_with_unverified_text(self : ClientCore, ws : String, p : base_codec::Json) -> base_codec::Json {
+  if !self.personal_unverified_in() {
+    return p
+  }
+  let apps = match base_codec::json_get(p, "approvers") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return p
+  }
+  let ws_now = if ws.length() == 0 { self.workspace } else { ws }
+  let eff = self.held_effective_lock(ws_now)
+  let mut has_unlisted = false
+  for a in apps {
+    let id = match proto_str(a, "id") {
+      Some(x) => x
+      None => continue
+    }
+    let in_devices = match eff {
+      Some(e) => e.state.devices.contains(id)
+      None => false
+    }
+    if !in_devices {
+      has_unlisted = true
+      break
+    }
+  }
+  if !has_unlisted {
+    return p
+  }
+  match p {
+    base_codec::Json::Obj(fs) => {
+      let out = fs.copy()
+      base_codec::json_obj_set(out, "approversUnverifiedText", base_codec::json_str(i18n::tr(self.lang, "core-misc.personal.elsewhereUnverified")))
+      base_codec::json_obj(out)
+    }
+    _ => p
+  }
+}
+
 /// The `lock` topic's value with this device's try in its `me` (`lockView`'s `pair`), where it waits there (not in the
 /// lock, or an app in it that does not sign with this device's key).
 fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
@@ -785,7 +817,7 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
     base_codec::json_obj_set(fields, "waiting", base_codec::json_bool(true))
     match self.personal_pair_state() {
       Some(p) => {
-        base_codec::json_obj_set(fields, "pair", p)
+        base_codec::json_obj_set(fields, "pair", self.pair_with_unverified_text(ws, p))
         if proto_str(p, "state") == Some("none") {
           base_codec::json_obj_set(fields, "restartText", base_codec::json_str(i18n::tr(self.lang, "android-misc.personal.restart")))
           base_codec::json_obj_set(fields, "restartNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartNote")))
@@ -807,7 +839,7 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
     return v
   }
   let pair = match self.pair_mine(ws) {
-    Some(p) => p
+    Some(p) => self.pair_with_unverified_text(ws, p)
     None => return v
   }
   let me_out : Array[(String, base_codec::Json)] = []
@@ -879,14 +911,15 @@ fn ClientCore::pair_look_again(
 /// `lock.pair`: the trusted devices dialled, each that answers asked to show a code (`begin`). Answered once the try
 /// is under way (its key made where none is kept); what comes of it is `me.pair`.
 fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  let still = self.pair.new_attempt()
+  let seq = self.pair_claim_begin_seq()
+  let was_first = self.device_kind == "app" && self.lock_left_first(requested)
   let base = self.device_id
   if base.length() > 0 {
-    self.pair_begin_as_k(requested, base, k, still)
+    self.pair_begin_as_k(requested, base, k, begin_seq=Some(seq), was_first=was_first)
     return
   }
   // (a cold start: no key of its own known yet, made first where the host can, `pair.ts`'s `mesh`, then the try
-  // begun with it under the account it was asked under)
+  // begun with it under the account and initial mode it was asked under)
   let no_key = protocol::CoreError::{ code: "invalid_params", message: "this device has no key of its own yet" }
   let key_k = match self.pair.host {
     Some(h) =>
@@ -909,12 +942,12 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
       k(Err(signed_out_error(self.lang)))
       return
     }
-    if !still() {
+    if self.pair.begin_seq != seq {
       k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
       return
     }
     match r {
-      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(requested, id, k, still) } else { k(Err(no_key)) }
+      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(requested, id, k, begin_seq=Some(seq), was_first=was_first) } else { k(Err(no_key)) }
       Err(_) => k(Err(no_key))
     }
   })

@@ -96,7 +96,7 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
   let locked_ws = match cloud_op_lock_workspace(req.method, req.path) {
     Some(ws) => if self.roster_change_refused(sub, ws) {
       // (where this device does not sign it there, refused before anything else: the lock must say it first)
-      match self.roster_managed(sub, ws) {
+      match self.roster_managed_for(sub, ws, roster_act_of(req.method, req.path, req.body).is_some()) {
         Err(e) => return Some(protocol::CoreEvent::Err(id, e))
         Ok(_) => Some(ws)
       }

@@ -185,6 +185,7 @@ fn ClientCore::personal_sign_genesis_k(
   restart : Bool,
   replace : Option[String],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
+  still : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let sub = fence.sub
   let st = self.lock_writes.personal
@@ -211,6 +212,7 @@ fn ClientCore::personal_sign_genesis_k(
     }
     None => None
   }
+  let reused = saved.is_some()
   let e = match saved {
     Some(fe) => fe
     None =>
@@ -226,19 +228,27 @@ fn ClientCore::personal_sign_genesis_k(
     k(Err(personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
     return
   }
+  if !still() {
+    k(Err(self.personal_begun_err()))
+    return
+  }
   let deadline : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
   let remaining = fn() -> Int {
     let left = deadline - self.rt.now()
     if left <= 0L { 0 } else if left > CLOUD_WRITE_MS.to_int64() { CLOUD_WRITE_MS } else { left.to_int() }
   }
-  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() }
+  let sent_on_wire = [false]
+  let on_dispatch = fn() -> Unit { sent_on_wire[0] = true }
+  let may = fn() -> Bool {
+    self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() && still()
+  }
   // (refused for good: nothing is begun here any more; what the cloud keeps decided on at once)
   let reject = fn() -> Unit {
     self.personal_clear_genesis(fence)
     st.beginning = None
     self.personal_surface_k(fence, restart, fn(err : protocol::CoreError) -> Unit { k(Err(err)) })
   }
-  let post = PersonalGenesisPost::{ sub, e, fence, remaining, may }
+  let post = PersonalGenesisPost::{ sub, e, fence, remaining, may, still, on_dispatch }
   let landed = fn() -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
@@ -299,16 +309,7 @@ fn ClientCore::personal_sign_genesis_k(
       landed()
     })
   }
-  // Persist before publish: the exact genesis kept before the cloud is asked, so a lost answer or a restart of the app
-  // sends the same one again.
-  self.personal_put_genesis_k(fence, target, e, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-    match r {
-      Err(err) => {
-        k(Err(err))
-        return
-      }
-      Ok(_) => ()
-    }
+  let publish = fn() -> Unit {
     self.personal_genesis_post(post, target, 0, fn(step : CloudLockStep) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
@@ -321,7 +322,11 @@ fn ClientCore::personal_sign_genesis_k(
         CloudLockStep::Done(_) => after_cloud()
         CloudLockStep::Refused(err, _, _) =>
         if err.code != "lock_exists" {
-          k(Err(err))
+          let never_sent = !sent_on_wire[0]
+          if !reused && never_sent {
+            self.personal_clear_genesis(fence)
+          }
+          k(Err(if !still() && never_sent { self.personal_begun_err() } else { err }))
         } else if !restart || target.is_some() {
           // (refused for good, or the root the person was shown changed meanwhile: the newer said, nothing replaced)
           reject()
@@ -368,6 +373,27 @@ fn ClientCore::personal_sign_genesis_k(
         }
       }
     })
+  }
+  if reused {
+    publish()
+    return
+  }
+  // Persist before publish: the exact genesis kept before the cloud is asked, so a lost answer or a restart of the app
+  // sends the same one again.
+  self.personal_put_genesis_k(fence, target, e, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match r {
+      Err(err) => {
+        k(Err(err))
+        return
+      }
+      Ok(_) => ()
+    }
+    if !still() {
+      self.personal_clear_genesis(fence)
+      k(Err(self.personal_begun_err()))
+      return
+    }
+    publish()
   })
 }
 
@@ -379,6 +405,8 @@ struct PersonalGenesisPost {
   /// How long is left of the genesis's deadline.
   remaining : () -> Int
   may : () -> Bool
+  still : () -> Bool
+  on_dispatch : () -> Unit
 }
 
 /// The genesis posted to the cloud's CAS (`replace`: `rep`), sent again every ten seconds while the cloud asks to wait
@@ -396,15 +424,22 @@ fn ClientCore::personal_genesis_post(self : ClientCore, p : PersonalGenesisPost,
   }
   self.cloud_lock_req_k(p.sub, "POST", PERSONAL_LOCK_PATH, Some(base_codec::json_obj(fields)), rem, p.may, fn(step : CloudLockStep) -> Unit {
     match step {
-      CloudLockStep::Refused(err, _, _) => if err.code == "rate_limited" && tries < PERSONAL_LIMITED_TRIES && (p.remaining)() > 10000 && self.personal_fence_broken(p.fence).is_none() {
+      CloudLockStep::Refused(err, status, body) =>
+      if err.code == "rate_limited" && tries < PERSONAL_LIMITED_TRIES && (p.remaining)() > 10000 && self.personal_fence_broken(p.fence).is_none() && (p.still)() {
         // timer: a retry after a failure (429), every ten seconds within the genesis's deadline
-        self.rt.after_with(10000, fn() -> Unit { self.personal_genesis_post(p, rep, tries + 1, pk) }, true, "personal-lock:limited")
+        self.rt.after_with(10000, fn() -> Unit {
+          if self.personal_fence_broken(p.fence).is_some() || !(p.still)() {
+            pk(CloudLockStep::Refused(err, status, body))
+            return
+          }
+          self.personal_genesis_post(p, rep, tries + 1, pk)
+        }, true, "personal-lock:limited")
       } else {
         pk(step)
       }
       CloudLockStep::Done(_) => pk(step)
     }
-  })
+  }, on_dispatch=p.on_dispatch)
 }
 
 /// In the person's turn: a genesis signed in place of the lock pinned with root `over` (None: none), brought and pinned
@@ -419,11 +454,12 @@ fn ClientCore::personal_begin_here_k(
   replace : Option[String],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
   decided_on : Option[Int] = None,
+  still : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
   let st = self.lock_writes.personal
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-    // (its turn come after the account was let go of: nothing begun for it)
+    // (its turn come after the account or asking try was let go of: nothing begun for it)
     match self.personal_fence_broken(fence) {
       Some(e) => {
         done()
@@ -431,6 +467,11 @@ fn ClientCore::personal_begin_here_k(
         return
       }
       None => ()
+    }
+    if !still() {
+      done()
+      k(Err(self.personal_begun_err()))
+      return
     }
     let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       st.beginning = None
@@ -475,7 +516,7 @@ fn ClientCore::personal_begin_here_k(
           return
         }
         st.beginning = Some(over)
-        self.personal_sign_genesis_k(fence, handle, body, false, None, finish)
+        self.personal_sign_genesis_k(fence, handle, body, false, None, finish, still=still)
         return
       }
       None => ()
@@ -496,7 +537,7 @@ fn ClientCore::personal_begin_here_k(
       return
     }
     st.beginning = Some(over)
-    self.personal_sign_genesis_k(fence, handle, body, true, replace, finish)
+    self.personal_sign_genesis_k(fence, handle, body, true, replace, finish, still=still)
   })
 }
 

@@ -167,6 +167,7 @@ fn runtime_cloud_lock_k(
   path : String,
   body : Option[base_codec::Json],
   may_send : () -> Bool,
+  on_dispatch : () -> Unit,
   k : (Result[sync::CloudReply, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let lang = sess_lang(sess)
@@ -192,6 +193,7 @@ fn runtime_cloud_lock_k(
         fk(effect::Exit::Succeeded(()))
       },
       may_send=may_send,
+      on_dispatch=Some(on_dispatch),
     )
   })
 }

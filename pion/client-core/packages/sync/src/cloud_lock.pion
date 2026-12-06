@@ -27,6 +27,15 @@ pub fn workspace_lock_path(ws : String) -> String {
   "/v1/workspaces/" + encode_uri_component(ws) + "/lock"
 }
 
+/// Set the host's cloud requests for locks with wire-dispatch notification (`on_dispatch` fires right as the HTTP
+/// request actually dispatches onto the wire, after token resolution and the send fiber's final `may_send` check).
+pub fn ClientCore::set_cloud_lock_exec_with_dispatch(
+  self : ClientCore,
+  exec : (String, String, String, Option[base_codec::Json], () -> Bool, () -> Unit, (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit,
+) -> Unit {
+  self.lock_writes.cloud_exec = Some(exec)
+}
+
 /// Set the host's cloud requests for locks: `(sub, method, path, body, may_send, k)` asks the cloud once as account
 /// `sub` (its token, a refresh and one retry on `401`, the session fence) and answers `k` with the reply as it came,
 /// any status (`CloudReply`), or why none came. `may_send` is asked just before each request goes out (the first, and
@@ -36,7 +45,32 @@ pub fn ClientCore::set_cloud_lock_exec(
   self : ClientCore,
   exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit,
 ) -> Unit {
-  self.lock_writes.cloud_exec = Some(exec)
+  self.set_cloud_lock_exec_with_dispatch(fn(
+    sub : String,
+    method : String,
+    path : String,
+    body : Option[base_codec::Json],
+    may_send : () -> Bool,
+    on_dispatch : () -> Unit,
+    k : (Result[CloudReply, protocol::CoreError]) -> Unit,
+  ) -> Unit {
+    let wrapped_may = fn() -> Bool {
+      let ok = may_send()
+      if ok {
+        on_dispatch()
+      }
+      ok
+    }
+    exec(sub, method, path, body, wrapped_may, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(_) => on_dispatch()
+        Err(e) => if e.code != "cloud_request_dropped" && e.code != "cloud_aborted" && e.code != "cloud_transport_required" {
+          on_dispatch()
+        }
+      }
+      k(r)
+    })
+  })
 }
 
 /// The cloud did not answer a lock write by its deadline: nothing saved, try again (`cloudSilent`).
@@ -72,6 +106,7 @@ fn ClientCore::cloud_lock_req_k(
   wait_ms : Int,
   may : () -> Bool,
   k : (CloudLockStep) -> Unit,
+  on_dispatch : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   let exec = match self.lock_writes.cloud_exec {
     Some(e) => e
@@ -107,7 +142,7 @@ fn ClientCore::cloud_lock_req_k(
   let origin = self.cloud_origin
   // (by the clock too: a request ready to go as its deadline came is past it, whichever ran first)
   let req_deadline : Int64 = self.rt.now() + wait_ms.to_int64()
-  exec(sub, method, path, body, fn() -> Bool { !answered[0] && self.rt.now() < req_deadline && may() }, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
+  exec(sub, method, path, body, fn() -> Bool { !answered[0] && self.rt.now() < req_deadline && may() }, on_dispatch, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
     deadline.interrupt()
     match r {
       Err(e) => finish(CloudLockStep::Refused(e, 0, base_codec::json_null()))
@@ -251,6 +286,11 @@ fn ClientCore::hold_cloud_chain(self : ClientCore, ws : String, entries : Array[
     None => return Ok(())
   }
   // (what could not be written is the caller's failure; a chain the rules do not take is not)
+  let p = self.lock_read_part(ws)
+  let c = native_lock_crypto()
+  for i in 0..<entries.length() {
+    p.shown.set(lock_entry_hash(entries[i], c), true)
+  }
   match self.apply_lock_chain_for_workspace(ws, entries, genesis, emit_rejected=false) {
     Err(msg) => if msg.contains("failed to persist lock state") || msg.contains("persisted lock state unreadable") { Err(msg) } else { Ok(()) }
     Ok(_) => Ok(())
