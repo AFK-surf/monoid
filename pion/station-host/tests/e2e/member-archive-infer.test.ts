@@ -205,19 +205,7 @@ test("a chat archived and packed comes back whole as a member shows it again: it
     await given("the stream told the chat changed", () => told.text.includes("event: chat-changed") && told.text.includes(`"thread":${thread}`), () => told.text.slice(-500));
 
     // Archived and shown again by its chat: answered with the chat.
-    // The background restore releases `owner.rooms` via `Request::Release` right after removing the cold files;
-    // wait if the immediate archive request lands in that narrow release window, but fail fast on any other error.
-    const rearchived = await given(
-      "the chat archived once restore released the room",
-      async () => {
-        const res = await ask(conn, "POST", `/threads/${thread}/archive`);
-        if (res.status === 400 && res.text.includes("workspace maintenance in progress")) return false;
-        assert.equal(res.status, 200, res.text);
-        return res;
-      },
-      host.err,
-      30000,
-    );
+    const rearchived = await ask(conn, "POST", `/threads/${thread}/archive`);
     assert.equal(rearchived.status, 200, rearchived.text);
     const again = await ask(conn, "DELETE", `/threads/${thread}/archive`);
     assert.equal(again.status, 200, again.text);
