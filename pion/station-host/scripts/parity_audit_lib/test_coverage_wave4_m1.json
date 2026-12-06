@@ -125,15 +125,19 @@
           "test": "parity(agent-env): agent_env_view sorts keys and masks secrets; check_agent_env rejects multiline/NUL/tooMany"
         },
         {
+          "file": "pion/station-host/host_sessions/src/agent_env_parity_test.pion",
+          "test": "parity(agent-env): keep_local adds loopback NO_PROXY/no_proxy and clean_env scrubs STILLFAIL_MESH_FRONT and runtime secrets"
+        },
+        {
           "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
           "test": "blackbox HTTP: agent-env (PUT /agent-env RBAC, masking, null delete, validation)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "NO_PROXY loopback exclusion, launcher front socket scrubbing from child env, and HTTP CONNECT proxy routing for profile requests"
+        "station/test/agent-env.test.ts:132-186: HTTP CONNECT proxy routing for profile requests"
       ],
-      "notes": "Live PUT /agent-env RBAC, validation, null deletion, and config.json persistence verified on real stillfail-station-pion binary."
+      "notes": "Live PUT /agent-env RBAC/validation, keep_local NO_PROXY loopback exclusion, and STILLFAIL_MESH_FRONT + runtime secret scrubbing verified; HTTP CONNECT proxy routing remains partial."
     },
     {
       "ts_file": "station/test/agent-home-presets-main-thread.test.ts",
@@ -367,7 +371,7 @@
     },
     {
       "ts_file": "station/test/claude-reset.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
@@ -376,13 +380,15 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
           "test": "claude-reset: mock upstream verifies headers, request body, 401 refresh retry, and outcome mapping"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
+          "test": "parity(claude-reset): claude_resets_of kinds/filtering, parse_claude_usage with/without resets, and 401 on usage short-circuits claim"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Real OS keychain / Claude Code lockfile contention during OAuth token refresh"
-      ],
-      "notes": "claude_claim selection, ends_at ordering, sha256 request_id, mock upstream headers/body, 401 refresh retry, and outcome mapping verified in profiles_parity_test.pion."
+      "missing_assertions": [],
+      "notes": "Verified all 4 test cases of claude-reset.test.ts: claude_resets_of kinds/filtering, claude_claim selection & outcomes, claude_usage_of with/without resets, and claude_reset_with headers/body/401 short-circuit & retry."
     },
     {
       "ts_file": "station/test/claude-setup-token.test.ts",
