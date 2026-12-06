@@ -35,6 +35,8 @@ fn ss_make_sharing() -> (Sharing, ShareHandle) {
     auto_said: "",
     auto_untold: Map::new(),
     auto_told: Map::new(),
+    auto_peers_checked: Map::new(),
+    auto_describing: Map::new(),
     seen,
     statuses: None,
     copilot_leases: CopilotLeases::new(),
