@@ -388,22 +388,24 @@
     },
     {
       "ts_file": "station/test/profile-hours-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(profile-hours-bounded): production PROFILES_PACE_QUOTA_SQL and readops_core::QUOTA_HOURS_READ_SQL seek PK without SCAN or TEMP B-TREE"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_usage_test.pion",
+          "test": "domain2(profile-hours-bounded): vm_steps invariance old=100 vs 1000 across 4 SQLs, p25 skip invariance, and post-ANALYZE ordering"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SPEND_HOURS_READ and SPEED_QUARTERS_READ UDF visit-count invariance and post-ANALYZE plan verification"
-      ],
-      "notes": "Verified production PROFILES_PACE_QUOTA_SQL and readops_core::QUOTA_HOURS_READ_SQL EXPLAIN QUERY PLAN directly without SCAN or TEMP B-TREE."
+      "missing_assertions": [],
+      "notes": "Verified production QUOTA_HOURS_READ_SQL, PROFILES_PACE_QUOTA_SQL, SPEND_HOURS_READ_SQL, and SPEED_QUARTERS_READ_SQL EXPLAIN QUERY PLAN, strict Db::set_query_observer vm_steps invariance across old=100 vs 1000, old-only p25 skip vm_steps invariance across 200 vs 2000 old hours, and pre/post-ANALYZE ordering without TEMP B-TREE."
     },
     {
       "ts_file": "station/test/profile-quota-hours.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/profiles_residual_test.pion",
@@ -412,13 +414,15 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-profile-quota-hours.test.ts",
           "test": "blackbox HTTP: GET /profiles/pace scopes by workspace, projects profile_quota_hours, and serves v2 unchanged + delta"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_usage_test.pion",
+          "test": "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real keep_usage_at 193-hour retention + no-window skip"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "hourly quota snapshot transactional write, 192h pruning, and Antigravity account pace bucketing"
-      ],
-      "notes": "Pace v1/v2 hour and quarter bucketing, real-binary HTTP GET /profiles/pace workspace scoping (withheld exclusion), seeded profile_quota_hours projection, and v2 rev/sinceRev unchanged + incremental delta verified; transactional write/192h pruning and AGY bucketing remain partial."
+      "missing_assertions": [],
+      "notes": "Verified pace v1/v2 hour/quarter bucketing, real-binary HTTP GET /profiles/pace workspace scoping and delta, pace_spend_scopes (Claude/Codex/Antigravity gemini/Argon/3p), pace_spend_weight, and real production keep_usage_at 193-hour retention, single-tx commit (status + hour + prune), and zero-write unavailable/no-window skip."
     },
     {
       "ts_file": "station/test/profiles-service.test.ts",

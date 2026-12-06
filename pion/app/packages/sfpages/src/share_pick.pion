@@ -316,7 +316,7 @@ fn SharePick::params(self : SharePick, address : String, id : String, own : Stri
 /// 可用的 station of the account `id` on station `address` (whose id is `own`): every station, the whitelist
 /// (`follow`, where the station can, `auto_ok`), or those ticked; a first share's (`initial`) with its confirmation's
 /// words, a Claude subscription's warning with them. `stop`: when true and `!initial`, offers 停止分享 alongside
-/// 取消 and 完成 (used by 批量管理; account detail pages leave `stop=false` because they already have a toggle).
+/// 取消 and 完成 (批量管理 and an account's own page, whose one row opens this pick).
 fn pick_stations(core : settings::Core, address : String, id : String, stations : Array[mbt_compat::MbtJson], own : String, allowed : Option[Array[String]], initial? : Bool, subscription? : Bool, claude? : Bool, follow? : Bool, auto_ok? : Bool, stop? : Bool, still_here? : () -> Bool) -> Unit {
   let initial = match initial { Some(__mbt_v) => __mbt_v, None => false }
   let subscription = match subscription { Some(__mbt_v) => __mbt_v, None => false }

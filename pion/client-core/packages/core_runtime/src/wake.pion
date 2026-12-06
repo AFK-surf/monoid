@@ -153,7 +153,10 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake) -> Unit {
       }
     }
     match sess.core.station_events(st) {
-      Some(ev) => ev.note_wake(sess.core.rt, id, counts)
+      Some(ev) => {
+        sess.core.start_station_back(st, ev, wake.away, wake.network, wake.retry)
+        ev.note_wake(sess.core.rt, id, counts)
+      }
       None => ()
     }
   }

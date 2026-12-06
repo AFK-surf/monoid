@@ -49,27 +49,11 @@
     },
     {
       "ts_file": "station/test/passwords.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_passwords/src/passwords_test.pion",
-          "test": "host_passwords: full ask -> event -> HTTP routes -> grant/deny/cancel/expire/archive -> spend + history"
-        },
-        {
-          "file": "pion/station-host/host_passwords/src/passwords_test.pion",
-          "test": "host_passwords R2 adversarial: P1-2 fail-closed lock, P1-3 atomic commit, P1-4 lease+idle, P1-5 carry, P2-1 wrong-session+sweep, P2-3 slack starter"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/passwords_mcp_test.pion",
-          "test": "password_run cwd helpers enforce strict POSIX semantics and Windows drive/UNC semantics"
-        }
-      ],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_passwords/src/passwords_test.pion", "test": "host_passwords: full ask -> event -> HTTP routes -> grant/deny/cancel/expire/archive -> spend + history"}, {"file": "pion/station-host/host_passwords/src/passwords_test.pion", "test": "host_passwords R2 adversarial: P1-2 fail-closed lock, P1-3 atomic commit, P1-4 lease+idle, P1-5 carry, P2-1 wrong-session+sweep, P2-3 slack starter"}, {"file": "pion/station-host/host_sessions/src/passwords_mcp_test.pion", "test": "password_run cwd helpers enforce strict POSIX semantics and Windows drive/UNC semantics"}, {"file": "pion/station-host/host_passwords/src/domain_passwords_parity_test.pion", "test": "domain(passwords): card_outbox failure rolls back deny and cancel atomically and retries cleanly"}, {"file": "pion/station-host/host_passwords/src/domain_passwords_parity_test.pion", "test": "domain(passwords): carry_json rejects revokedAt/deleted rows, scrubber redacts env+custom secrets, and NUL fails closed"}, {"file": "pion/station-host/tests/e2e/passwords.test.ts", "test": "host_passwords E2E: password_use -> SSE event -> /passwords/requests -> grant/deny/cancel/archive -> password_run"}, {"file": "pion/station-host/tests/e2e/passwords.test.ts", "test": "host_passwords E2E (#2/#3/#4/#5/#6/#7): real once-grant SSE approval, Ed25519+OpenSSH RSA SSH_AUTH_SOCK, session-only notice (no entries leak), proxy omits hidden, NUL & <4B checks"}],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "secret-run subprocess env injection and stdout/stderr secret scrubbing",
-        "cardOutcomes.save failure rolling back both password_requests and keeper state"
-      ],
-      "notes": "host_passwords covers ask/grant/deny/cancel/expire/carry/routes and atomic commit; subprocess secret scrubbing remains partial."
+      "missing_assertions": [],
+      "notes": "Full password lifecycle, card_outbox rollback on grant/deny/cancel, carry_json fail-closed on revokedAt/deleted rows, custom field env/proxy gating & scrubber redaction, handover notice redaction, and live E2E password_run subprocess execution covered."
     },
     {
       "ts_file": "station/test/pasted-messages.test.ts",
@@ -288,7 +272,7 @@
     },
     {
       "ts_file": "station/test/pion-cmft-sqlite.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/cmft_r2_test.pion",
@@ -297,13 +281,19 @@
         {
           "file": "pion/station-host/host_sessions/src/cmft_r2_test.pion",
           "test": "CMFT R4 P1-1: per-session settling gate holds turn 2 until turn 1 flushes so turn 1 gets 120/45 and turn 2 gets 80/30"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_cmft_test.pion",
+          "test": "domain2(pion-cmft-sqlite): CLOUD_CHANNEL_SCHEMA_SQL idempotent migration, 5-case trigger matrix, watermark union, and startup hydrate"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_cmft_test.pion",
+          "test": "domain2(pion-cmft-sqlite): real builders_usage::Counter deduplicates streaming Claude message.id and increments turn 2 delta"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "standalone CLOUD_CHANNEL_SCHEMA_SQL migration idempotency and legacy channel:* trigger matrix directly in station_connects"
-      ],
-      "notes": "cmft_r2_test.pion exercises real CMFT SQLite tables and settling gates in host_sessions; standalone schema-extraction trigger matrix remains partial."
+      "missing_assertions": [],
+      "notes": "Verified idempotent CLOUD_CHANNEL_SCHEMA_SQL + CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS migration, 5-case trigger matrix, strict (delivered_at, rowid) mid-turn steer watermark union, startup hydrate filtering, and real builders_usage::Counter Claude message.id deduplication + turn 2 delta."
     },
     {
       "ts_file": "station/test/pion-static-guards.test.ts",

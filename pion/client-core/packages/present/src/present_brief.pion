@@ -413,9 +413,14 @@ fn cold_afresh(chosen : base_codec::Json, enabled : Bool, threshold : Option[Dou
   }
 }
 
+/// `cache-policy.ts` `agyCacheOver`: an Antigravity CLI cache's hour counts only where its station is set to.
+fn agy_cache_over(runtime : Option[String], cache_ms : Double, agy_hour : Bool) -> Bool {
+  agy_hour || runtime != Some("agy") || cache_ms != AGY_CACHE_MS
+}
+
 /// `cacheCold`: of a chat's agents, the one at rest whose prompt cache is over with a context worth going on afresh
 /// with (the largest), and in how long, at `now`, another's is over (infinite: none's to come).
-pub fn cache_cold(agents : base_codec::Json, now : Double, station : Bool, threshold : Option[Double], lang : String) -> (base_codec::Json, Double) {
+pub fn cache_cold(agents : base_codec::Json, now : Double, station : Bool, threshold : Option[Double], lang : String, agy_hour~ : Bool = false) -> (base_codec::Json, Double) {
   let mut cold : Option[(String, Option[Double], Option[Double], Bool)] = None
   let mut next = 1.0e308 * 10.0
   for a in br_arr(agents) {
@@ -439,8 +444,13 @@ pub fn cache_cold(agents : base_codec::Json, now : Double, station : Bool, thres
       (Some(x), Some(y)) => (x, y)
       _ => continue
     }
+    if !agy_cache_over(br_str(session, "runtime"), ms, agy_hour) {
+      continue
+    }
     let above = threshold_for(br_str(session, "runtime"), ms, threshold)
-    if !cold_worth(match count { Some(c) => c; None => 0.0 }, cost, above, chosen, station) {
+    // (`cache-policy.ts` `stationAfresh`: an Antigravity CLI chat's hour by its own switch)
+    let on = if br_str(session, "runtime") == Some("agy") && ms == AGY_CACHE_MS { agy_hour } else { station }
+    if !cold_worth(match count { Some(c) => c; None => 0.0 }, cost, above, chosen, on) {
       continue
     }
     if at + ms > now {
@@ -450,7 +460,7 @@ pub fn cache_cold(agents : base_codec::Json, now : Double, station : Bool, thres
       }
       continue
     }
-    let afresh = cold_afresh(chosen, station, above, cost)
+    let afresh = cold_afresh(chosen, on, above, cost)
     let bigger = match cold {
       None => true
       Some((_, c, _, _)) => (match count { Some(x) => x; None => 0.0 }) > (match c { Some(x) => x; None => 0.0 })

@@ -534,7 +534,7 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
       let started = station_sys::proc_start_time_ms(child.pid).unwrap_or(now)
       j.pgid = Some(child.pid)
       j.start_time_ms = Some(started)
-      j.ran_at = Some(started)
+      if restarted || j.ran_at is None { j.ran_at = Some(started) }
       if j.queued && !restarted { j.started_at = started }
       j.queued = false
       j.exit_code = None

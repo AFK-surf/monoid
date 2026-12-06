@@ -205,7 +205,7 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
   true
 }
 
-fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, station : String, reply : HttpReply, thread : Option[Int] = None, overlay : Option[ChangingOverlay] = None) -> Bool {
+fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, station : String, reply : HttpReply, thread : Option[Int] = None, overlay : Option[ChangingOverlay] = None, send : Option[Int] = None) -> Bool {
   if reply.status != 409 {
     return false
   }
@@ -236,6 +236,7 @@ fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, sta
   if (self.move_draft)(station, target.station, session) {
     self.outbox.tell(CoreEvent::OverlayApplied(station, session, "draft"))
   }
+  self.retarget_send(send, target)
   let followed = self.move_chat_work(rt, station, session, dest.thread, target)
   if followed && self.online {
     match overlay {

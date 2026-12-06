@@ -116,6 +116,7 @@ pub struct LocalOutbox {
   mut pending_load_failed : Bool
   staged_pending_reconciles : Array[StagedPendingReconcile]
   staged_entry_reconciles : Array[(String, Int, String, Int)]
+  mut send_reports : Option[ClientReports]
   mut on_error : (String, String) -> Unit
   /// A message's words gone up as a file of their own (`inlineUpload`): its station, the file's path there, the words.
   pub mut on_inline_uploaded : (String, String, String) -> Unit
@@ -206,6 +207,7 @@ pub fn LocalOutbox::new(
     ) -> Unit { k(Ok([])) },
     station_down: fn(_st : String) -> Bool { false },
     on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
+    send_reports: None,
     on_pending_made: fn(_st : String, _ckey : String) -> Unit {},
     on_overlay_changed: fn(_st : String) -> Unit {},
     on_restore_done: fn(_st : String, _op_id : Int) -> Unit {},
@@ -902,6 +904,7 @@ pub fn LocalOutbox::send_message(
   client : Option[base_codec::Json] = None,
   cc : Option[base_codec::Json] = None,
   extra : Array[(String, base_codec::Json)] = [],
+  on_kept : () -> Unit = fn() -> Unit { () },
 ) -> sql::SqlResult[Unit] {
   match self.keep_refused() {
     Some(e) => return sql::SqlResult::Err(e)
@@ -963,7 +966,11 @@ pub fn LocalOutbox::send_message(
     }
     sql::SqlResult::Ok(_) => ()
   }
+  on_kept()
   self.outbox.tell(CoreEvent::OutboxQueued(st, thread, client_key, text))
+  if !self.online || (self.station_down)(st) || self.transport_for(st).is_none() {
+    self.send_failed(st, client_key)
+  }
   if self.online {
     self.pump_thread(rt, st, thread)
   }
@@ -1004,41 +1011,13 @@ fn LocalOutbox::pump_thread(self : LocalOutbox, rt : effect::Runtime, station : 
   }
 }
 
-fn build_send_http_body(msg : OutboxMessage) -> Bytes {
-  let att_j = match base_codec::json_get(msg.raw_json, "attachments") {
-    Some(v) => v
-    None => base_codec::json_arr([])
-  }
-  let q_j = match base_codec::json_get(msg.raw_json, "quotes") {
-    Some(v) => v
-    None => base_codec::json_arr([])
-  }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("text", base_codec::json_str(sent_words(msg))),
-    ("attachments", att_j),
-    ("quotes", q_j),
-    ("idem", base_codec::json_str(msg.client_key)),
-    ("clientKey", base_codec::json_str(msg.client_key)),
-    ("author", base_codec::json_str(msg.author)),
-    ("at", base_codec::json_int64(msg.created_at)),
-  ]
-  match base_codec::json_get(msg.raw_json, "client") {
-    Some(base_codec::Json::Null) | None => ()
-    Some(v) => fields.push(("client", v))
-  }
-  match base_codec::json_get(msg.raw_json, "cc") {
-    Some(base_codec::Json::Null) | None => ()
-    Some(v) => fields.push(("cc", v))
-  }
-  base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes()
-}
-
 fn LocalOutbox::mark_message_transient_failed(
   self : LocalOutbox,
   msg : OutboxMessage,
   code : String,
   recovery : String,
 ) -> Unit {
+  self.send_failed(msg.station, msg.client_key)
   msg.state = "failed"
   msg.unreached = true
   msg.error = Some(code)
@@ -1088,6 +1067,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
     return
   }
   let req_fn = transport.request_k
+  let send = self.send_trace_id(msg.station, msg.client_key)
   let send_epoch = self.station_epoch(msg.station)
   let body = build_send_http_body(msg)
   let path = "/threads/" + msg.thread.to_string() + "/messages"
@@ -1110,6 +1090,12 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
           k(effect::Exit::Interrupted)
           return
         }
+        _ => ()
+      }
+      match (self.send_reports, ex) {
+        (Some(r), effect::Exit::Succeeded(reply)) if reply.status >= 200 && reply.status < 300 => r.send_ack(send, rt.now())
+        (Some(r), effect::Exit::Succeeded(reply)) if reply.status != 409 => r.send_failed(send, rt.now())
+        (Some(r), effect::Exit::Failed(_)) => r.send_failed(send, rt.now())
         _ => ()
       }
       if self.outbox_entry(msg.station, msg.thread, msg.client_key).is_none() {
@@ -1162,9 +1148,10 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
                 self.pump_thread(rt, msg.station, msg.thread)
               }
             }
-          } else if self.follow_moved_reply(rt, msg.station, reply, thread=Some(msg.thread)) {
+          } else if self.follow_moved_reply(rt, msg.station, reply, thread=Some(msg.thread), send=send) {
             // The same queued message will be sent to the destination.
           } else if reply.status >= 400 && reply.status < 500 {
+            match self.send_reports { Some(r) => r.send_failed(send, rt.now()); None => () }
             // Permanent station refusal: roll back local `outbox` and notify UI with recovery hint.
             let (code, recovery) = parse_station_error(reply.body, reply.status)
             let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)

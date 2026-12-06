@@ -28,12 +28,12 @@ fn begin_restore(w : World, s : Scope, owner : TurnOwner, key : String) -> Unit 
   let stop = owner.stop
   let box = owner.box
   spawn(s,fn() -> Unit {
-    let mut leased = rooms.start(key,true)
+    let mut leased = rooms.start_restore(key)
     while !leased && !host_runtime::cancelled(stop) {
       // timer: a room held by another (maintenance, a command) has no wake of its own for this thread
       let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
       match opened { Ok(r) => { let _ = r.wait(w,100); r.close(w) }; Err(_) => break }
-      leased = rooms.start(key,true)
+      leased = rooms.start_restore(key)
     }
     let result = if leased { host_upkeep::restore_session(w,stop,data,key) } else { Err("station stopping") }
     let left = RESTORES.lock()

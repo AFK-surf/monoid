@@ -77,6 +77,35 @@ fn LocalOutbox::release_thread_slot(self : LocalOutbox, fk : String, epoch : Int
   }
 }
 
+fn build_send_http_body(msg : OutboxMessage) -> Bytes {
+  let att_j = match base_codec::json_get(msg.raw_json, "attachments") {
+    Some(v) => v
+    None => base_codec::json_arr([])
+  }
+  let q_j = match base_codec::json_get(msg.raw_json, "quotes") {
+    Some(v) => v
+    None => base_codec::json_arr([])
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("text", base_codec::json_str(sent_words(msg))),
+    ("attachments", att_j),
+    ("quotes", q_j),
+    ("idem", base_codec::json_str(msg.client_key)),
+    ("clientKey", base_codec::json_str(msg.client_key)),
+    ("author", base_codec::json_str(msg.author)),
+    ("at", base_codec::json_int64(msg.created_at)),
+  ]
+  match base_codec::json_get(msg.raw_json, "client") {
+    Some(base_codec::Json::Null) | None => ()
+    Some(v) => fields.push(("client", v))
+  }
+  match base_codec::json_get(msg.raw_json, "cc") {
+    Some(base_codec::Json::Null) | None => ()
+    Some(v) => fields.push(("cc", v))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes()
+}
+
 /// The entry's words gone up as its file, then the entry sent with that file among its own (`then`, the request as
 /// `dispatch_message` sends it). A refusal (4xx but a station from before parts) takes the entry back as a refused
 /// send does; no answer, or a 5xx, holds it failed to be sent again as its station is reached again.
@@ -104,6 +133,7 @@ fn LocalOutbox::dispatch_inline_upload(
     if !self.release_thread_slot(fk, epoch, msg.station, msg.client_key) {
       return
     }
+    self.send_failed(msg.station, msg.client_key)
     let (code, recovery) = parse_station_error(body, status)
     let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
     let burst = sql::Burst::new(self.db)
@@ -528,6 +558,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
         if views::upload_unreached(e.code, None) || (self.station_down)(msg.station) {
           self.mark_message_transient_failed(msg, "network_error", network_error_hint(msg.station))
         } else if e.code == "auth_stale" {
+          self.send_failed(msg.station, msg.client_key)
           let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
@@ -537,6 +568,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
         } else {
           // Keep the failed message in the outbox with `state = "failed"` and its upload source intact so
           // `chat.retry` re-uploads before delivery (`views/calls.ts:343`, `composer.test.ts:862, 921`).
+          self.send_failed(msg.station, msg.client_key)
           msg.state = "failed"
           msg.unreached = false
           msg.error = Some(e.message)

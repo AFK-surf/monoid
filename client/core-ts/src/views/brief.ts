@@ -3,7 +3,7 @@
 // and used (its tokens, the cache's hit rate, how full its context is), the latest of what it did and what it does now,
 // its jobs at work, and what is wrong.
 import { args, doing, type Known, tasksOf, toolName } from "../activity.ts";
-import { coldAfresh, coldWorth, thresholdFor } from "../cache-policy.ts";
+import { agyCacheOver, coldAfresh, coldWorth, stationAfresh, thresholdFor } from "../cache-policy.ts";
 import * as format from "../format.ts";
 import { usageOf } from "../history.ts";
 import { t } from "../i18n.ts";
@@ -137,7 +137,7 @@ export function usageNow(session: unknown, live: unknown): J {
 /// runtime session to go on in, or of a station that does not tell how long its cache lasts. One waiting on work of its
 /// own is said too: what it waits on starts it again. Whether it goes on afresh as it is next started (by a message or
 /// a notice): as chosen in its chat (its session's `afresh`), or else as its station is set (`station`).
-export function cacheCold(agents: unknown, now: number, station = false, threshold?: number): [J, number] {
+export function cacheCold(agents: unknown, now: number, station = false, threshold?: number, agyColdAfterHour = false): [J, number] {
   let cold: { session: string; context: number | null; cost: number | null; afresh: boolean } | null = null;
   let next = Infinity;
   for (const a of arr(agents)) {
@@ -154,13 +154,14 @@ export function cacheCold(agents: unknown, now: number, station = false, thresho
     // choose what to do with it. An older station gives no threshold and keeps its former 50K-token rule.
     const count = typeof context === "number" ? context : null;
     const above = thresholdFor(get(session, "runtime"), ms, threshold);
-    if (typeof at !== "number" || typeof ms !== "number" ||
-      !coldWorth(count ?? 0, cost, above, chosen, station)) continue;
+    const on = stationAfresh(get(session, "runtime"), ms, station, agyColdAfterHour);
+    if (typeof at !== "number" || typeof ms !== "number" || !agyCacheOver(get(session, "runtime"), ms, agyColdAfterHour) ||
+      !coldWorth(count ?? 0, cost, above, chosen, on)) continue;
     if (at + ms > now) {
       next = Math.min(next, at + ms - now);
       continue;
     }
-    const afresh = coldAfresh(chosen, station, above, cost);
+    const afresh = coldAfresh(chosen, on, above, cost);
     if (cold === null || (count ?? 0) > (cold.context ?? 0)) cold = { session: key, context: count, cost: cost ?? null, afresh };
   }
   if (cold === null) return [null, next];

@@ -694,6 +694,7 @@ fn attach_loopback_transport(sess : RuntimeSession) -> Bool {
   sess.core.events.set_transport(http_tr)
   sess.core.events.set_event_stream(Some(sess.core.with_own_build_event_stream(sync::shell_http_event_stream(sess.sh, sess.origin))))
   sess.core.sync.set_transport(http_tr)
+  sess.core.set_station_streams(sess.core.station, sync::shell_http_streams(sess.sh, sess.origin))
   true
 }
 

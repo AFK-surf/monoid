@@ -391,3 +391,61 @@ test "大屏 on Windows: a chat's window has one 移回主窗口, first of the w
   if t.windows_beside() != [] { panic("the window still open") }
   if !(sfbase::app.nav.top() is .Chat(top) && top.session == cw_chat.session) { panic("the chat not on top here") }
 }
+
+///|
+test "大屏 on Windows: standalone chat toolbar keeps full clearance from [移回主窗口 | − | □ | ×] across window 0 ticks and core chat updates (960/580/420)" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat", w=1440.0, h=900.0, platform=3, window_inset=true, window_corner=8.0, windows_beside=true)
+  t.set_window_beside_size(1, 960.0, 780.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.chatWindow.open"))
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  t.set_window_inset_of(wid, true)
+  t.run_for(ui::move_most_ms)
+  for pair in [(960.0, 780.0), (580.0, 560.0), (420.0, 560.0)] {
+    let (ww, wh) = pair
+    t.set_window_beside_size(wid, ww, wh)
+    t.run_for(300.0)
+    // Trigger a Core chat topic update while window 0 is active (reproduces the ~1s working-status tick that caused
+    // window 1's bar_room_node to re-evaluate with window 0's window_keys_docked=false and collide with window-dock).
+    sffixture::fix_now(fn() {
+      let fc = sffixture::fix_chat("s-c1")
+      fc.working = if fc.working < 0.0 { 1.0 } else { fc.working + 1000.0 }
+    })
+    t.run_for(200.0)
+    let w0 = mbt_compat::ref_new(0.0)
+    let w1 = mbt_compat::ref_new(0.0)
+    t.in_window(0, fn() { w0.v = sf::window_keys_w() })
+    t.in_window(wid, fn() { w1.v = sf::window_keys_w() })
+    if (w0.v - 104.0).abs() > 0.5 { panic("w=\{ww}: window 0 keys width expected 104, got \{w0.v}") }
+    if (w1.v - 138.0).abs() > 0.5 { panic("w=\{ww}: window \{wid} keys width expected 138 (4 keys), got \{w1.v}") }
+    let err : signals::Ref[String] = mbt_compat::ref_new("")
+    t.in_window(wid, fn() {
+      let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
+      if docks.length() != 1 {
+        err.v = "w=\{ww}: expected 1 window-dock button, got \{docks.length()}"
+        return
+      }
+      let dock = docks[0]
+      let more = match t.query(.Button, label=sf::t("common.more")) {
+        Some(m) => m
+        Option::None => {
+          err.v = "w=\{ww}: missing more button"
+          return
+        }
+      }
+      let gap = dock.rect.0 - (more.rect.0 + more.rect.2)
+      if gap < 8.0 {
+        err.v = "w=\{ww}: toolbar collided with window-keys pill (more right=\{more.rect.0 + more.rect.2}, dock left=\{dock.rect.0}, gap=\{gap})"
+        return
+      }
+      let faults = t.window_keys_faults()
+      if faults.length() > 0 {
+        err.v = "w=\{ww}: window_keys_faults: \{cw_listed(faults)}"
+        return
+      }
+    })
+    if err.v != "" { panic(err.v) }
+  }
+}

@@ -87,17 +87,48 @@ pub fn source_of(
   }
 }
 
+fn query_runtime_session_rows(
+  db : sql_db::Db,
+  key : base_codec::Json,
+) -> Result[Array[Map[String, base_codec::Json]], ReadError] {
+  match db.all(
+    "SELECT r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ?1 ORDER BY r.at, r.rowid",
+    [key],
+  ) {
+    Ok(rs) => Ok(rs)
+    Err(e) if e.message.contains("no such column") => {
+      match db.all(
+        "SELECT r.id, COALESCE(r.runtime, s.runtime) AS runtime, r.profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ?1 ORDER BY r.at, r.rowid",
+        [key],
+      ) {
+        Ok(rs2) => Ok(rs2)
+        Err(e2) if e2.message.contains("no such column") => {
+          match db.all(
+            "SELECT r.id, s.runtime AS runtime, s.profile AS profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ?1 ORDER BY r.at, r.rowid",
+            [key],
+          ) {
+            Ok(rs3) => Ok(rs3)
+            Err(e3) if e3.message.contains("no such table") && e3.message.contains("runtime_sessions") => Ok([])
+            Err(e3) => Err(ReadError::Sql(e3))
+          }
+        }
+        Err(e2) if e2.message.contains("no such table") && e2.message.contains("runtime_sessions") => Ok([])
+        Err(e2) => Err(ReadError::Sql(e2))
+      }
+    }
+    Err(e) if e.message.contains("no such table") && e.message.contains("runtime_sessions") => Ok([])
+    Err(e) => Err(ReadError::Sql(e))
+  }
+}
+
 pub fn original_source(
   db : sql_db::Db,
   key : base_codec::Json,
   id : String,
 ) -> Result[Option[locate::Source], ReadError] {
-  let rows = match db.all(
-    "SELECT r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ? ORDER BY r.at, r.rowid",
-    [key],
-  ) {
+  let rows = match query_runtime_session_rows(db, key) {
     Ok(rs) => rs
-    Err(e) => return Err(ReadError::Sql(e))
+    Err(e) => return Err(e)
   }
   let target = base_codec::json_str(id)
   for i in 0..<rows.length() {
@@ -255,12 +286,9 @@ pub fn runtime_session_sources(
   key : base_codec::Json,
   row : Map[String, base_codec::Json],
 ) -> Result[Array[locate::Source], ReadError] {
-  let rows = match db.all(
-    "SELECT r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ? ORDER BY r.at, r.rowid",
-    [key],
-  ) {
+  let rows = match query_runtime_session_rows(db, key) {
     Ok(rs) => rs
-    Err(e) => return Err(ReadError::Sql(e))
+    Err(e) => return Err(e)
   }
   let sources : Array[locate::Source] = []
   for i in 0..<rows.length() {
@@ -331,21 +359,9 @@ pub fn runtime_session_source(
       Ok(None) => return Ok(None)
       Err(e) => return Err(ReadError::Sql(e))
     }
-    let rows = match sp.all(
-      "SELECT r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ?1 ORDER BY r.at, r.rowid",
-      [key],
-    ) {
+    let rows = match query_runtime_session_rows(sp, key) {
       Ok(rs) => rs
-      Err(e) if e.message.contains("no such column") => {
-        match sp.all(
-          "SELECT r.id, s.runtime AS runtime, s.profile AS profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ?1 ORDER BY r.at, r.rowid",
-          [key],
-        ) {
-          Ok(rs2) => rs2
-          Err(e2) => return Err(ReadError::Sql(e2))
-        }
-      }
-      Err(e) => return Err(ReadError::Sql(e))
+      Err(e) => return Err(e)
     }
     let sources : Array[locate::Source] = []
     for r in rows {

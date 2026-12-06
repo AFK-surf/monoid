@@ -13,13 +13,17 @@
         {
           "file": "pion/station-host/host_sessions/src/comma_relay_test.pion",
           "test": "a Task is handed only to another station of its workspace, and a relayed connect names its station"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_cmft_test.pion",
+          "test": "domain2(comma-relay): posted_file slot serving, target restart persistence, and local leave/fetched invariants"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Unreachable target station error wording ('did not answer...not reachable') while preserving local task.leave, task.file download & task.posted_file attachment roundtrip through relay, target restart restoring relayed connects, and per-method answerBack/serve refusal matrix"
+        "Live two-host unreachable-target task.status error wording ('did not answer...not reachable') and task.file download roundtrip over mesh"
       ],
-      "notes": "Real two-host loopback iroh E2E (tests/e2e/comma-relay.test.ts) covers task.invite, comma-tasks.json persistence, outside-workspace refusal, task.status, task.put, agent task.post back through relay, reconnect task.hello fetched progress, and task.leave; unit test (comma_relay_test.pion) covers workspace peer admission and relayed connect ID parsing."
+      "notes": "Two-host loopback iroh E2E plus unit tests cover task.invite, comma-tasks.json target restart persistence, local leave/fetched invariants, posted_file range serving, outside-workspace refusal, task.status, task.put, agent task.post, and task.leave."
     },
     {
       "ts_file": "station/test/config-durable.test.ts",
@@ -178,14 +182,17 @@
         {
           "file": "pion/station-host/tests/e2e/cmft-auto-tiers.test.ts",
           "test": "a Comma connect's automatic run: answered at once, its first turn held for its tier, a late tier dropped at the deadline"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_catalog_test.pion",
+          "test": "domain2(model-tiers): dec_profile_usable_with enforces workspace withheld isolation and failed check health"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Slack-connect inbound message explicitly naming a model bypassing automatic tier decision",
-        "Workspace-withheld decision profile isolation ensuring a connect only queries decision models usable by its workspace"
+        "Slack-connect inbound message explicitly naming a model bypassing automatic tier decision"
       ],
-      "notes": "Core model_tiers.pion unit suite (10 tests: question/evidence, Jev multi-question, chat_logprobs, connect_auto/workerBind, CMFT signature/meta, connect session creation & tier application, PUT /connects/:id partial updates, TierWaits deadline/let_go, account pool pinning, cmft_tier_landed) plus live host E2E (cmft-auto-tiers.test.ts) are implemented and passing."
+      "notes": "Core model_tiers.pion unit suite (10 tests), workspace-withheld decision profile isolation (domain2(model-tiers)), and live host E2E (cmft-auto-tiers.test.ts) are implemented and passing; Slack-connect explicit model override on ConnectInboundEvent remains partial."
     }
   ]
 }

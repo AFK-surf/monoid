@@ -139,6 +139,8 @@ struct ProfileDoor {
   logins : ProfileLogins
   machine : Logins
   tokens : TokenQuotas
+  // Per-(workspace, profile) 4-hour manager push cooldown for expired/restricted logins.
+  login_cooldown : ProfileLoginCooldown
   // The members whose requests wait on a job, by the token the job names them by.
   asks : Map[Int64,host_mesh::MemberAsk]
   // Parked member read/write requests waiting for `session_counts` backfill to complete.
@@ -411,8 +413,84 @@ fn answer_json(ask : Option[host_mesh::MemberAsk], v : base_codec::Json) -> Unit
 // A subscription signed in (made, or given a token): checked, then its allowance asked (accounts `afterSignIn`),
 // and notify sharing so borrowed copies re-fetch (`accounts/index.ts:559, 1741`).
 fn ProfileDoor::after_sign_in(self : ProfileDoor, w : World, id : String) -> Unit {
+  self.login_cooldown.clear(id)
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(id)) }; None => () }
   match config_profile(w,self.data,id) { Some(p) => { let _ = self.check(w,id,home_of_profile(self.data,p),true,None) }; None => () }
+}
+
+// Notifies managers of each workspace served by `profile` when its subscription login expires,
+// subject to `self.login_cooldown` (4-hour per-workspace dedup, cleared on recovery, rolled back on pool refusal).
+fn ProfileDoor::notify_profile_login_lost_with(
+  self : ProfileDoor,
+  id : String,
+  profile : base_codec::Json,
+  cloud : base_codec::Json,
+  words : host_upkeep::Words,
+  at : Int64,
+  restricted : Bool,
+) -> Result[Bool, String] {
+  if prop(profile,"enabled") is Bool(false) { return Ok(false) }
+  if field(prop(profile,"access"),"kind") != "subscription" { return Ok(false) }
+  let home = field(cloud,"workspace")
+  let workspaces : Array[String] = []
+  for ws in cloud_full_workspaces(cloud) {
+    if profile_allowed_in_workspace(profile,ws,home) { workspaces.push(ws) }
+  }
+  if workspaces.length() == 0 { return Ok(false) }
+  let host_name = if is_borrowed(profile) { field(prop(profile,"share"),"hostName") } else { "" }
+  let station_name = if host_name != "" { host_name } else if field(cloud,"name") != "" { field(cloud,"name") } else { "still.fail" }
+  let info = ProfileLoginNoticeInfo::{
+    workspaces: workspaces,
+    profile_id: id,
+    profile: field(profile,"name"),
+    runtime_title: runtime_title_of(field(profile,"runtime")),
+    station_name: station_name,
+    at: at,
+    restricted: restricted,
+  }
+  let (batches, rollback) = plan_profile_login_notices_with_rollback(cloud,info,words,self.login_cooldown)
+  if batches.length() == 0 { return Ok(false) }
+  if !self.submit(PushLoginNotices(batches),None) {
+    for rb in rollback { self.login_cooldown.restore(rb.0,id,rb.1) }
+    return Err("notify: profile login notices dropped: wait pool busy")
+  }
+  Ok(true)
+}
+
+fn ProfileDoor::notify_profile_login_lost(self : ProfileDoor, w : World, id : String, profile : base_codec::Json, restricted : Bool) -> Unit {
+  let cloud = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => c; Err(_) => return }
+  match self.notify_profile_login_lost_with(id,profile,cloud,host_upkeep::config_lang(w,self.data),clock_now_ms(w),restricted) {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w,e)
+  }
+}
+
+// Applies a profile check transition (`Checked` arm of `ProfileDoor::done`) for login-loss notification and recovery clear.
+fn ProfileDoor::on_checked_transition(
+  self : ProfileDoor,
+  id : String,
+  prev_state : String,
+  had_quota : Bool,
+  next_state : String,
+  profile : Option[base_codec::Json],
+  cloud : Option[base_codec::Json],
+  words : host_upkeep::Words,
+  at : Int64,
+) -> Result[Bool, String] {
+  if next_state == "login" && prev_state != "login" {
+    match (profile, cloud) {
+      (Some(p), Some(c)) if !is_borrowed(p) && (prev_state == "ok" || had_quota) =>
+      return self.notify_profile_login_lost_with(id,p,c,words,at,false)
+      _ => ()
+    }
+  } else if next_state == "ok" && prev_state != "ok" {
+    self.login_cooldown.clear(id)
+    match profile {
+      Some(p) if !is_borrowed(p) => match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(id)) }; None => () }
+      _ => ()
+    }
+  }
+  Ok(false)
 }
 
 // The generation of the login kept in config directory `home` (its access token's SHA-256; "": none).
@@ -429,6 +507,64 @@ fn ProfileDoor::check(self : ProfileDoor, w : World, id : String, home : String,
   if self.submit(Check(id,home,then,ticket,login_generation(w,home)),ask) { return true }
   self.tokens.undo_check(id,before)
   false
+}
+
+// Unchecks outdated models once across `config.json` profiles/connects (`accounts/index.ts:530/1797/1915`),
+// Unchecks outdated models on profiles whose latest check lists a newer sibling (`accounts/index.ts` `uncheckOutdated`),
+// persisting the union of unchecked base keys in `config.json`'s sorted `outdatedUnchecked` array so manual re-checks
+// stay intact across restarts and Node/Pion handovers.
+fn apply_uncheck_outdated_config(
+  raw : base_codec::Json,
+  found : (String) -> Option[Array[String]],
+) -> (base_codec::Json, Array[station_drivers::UncheckedProfile]) {
+  let done : Map[String, Bool] = Map::new()
+  let merged : Array[String] = []
+  for k in string_items(prop(raw, "outdatedUnchecked")) {
+    if !done.contains(k) {
+      done.set(k, true)
+      merged.push(k)
+    }
+  }
+  let (updated, changes, newly_unchecked) = station_drivers::uncheck_outdated_models(raw, found, done)
+  if changes.length() == 0 { return (raw, []) }
+  for k in newly_unchecked {
+    if !done.contains(k) {
+      done.set(k, true)
+      merged.push(k)
+    }
+  }
+  merged.sort()
+  let persisted : Array[base_codec::Json] = []
+  for k in merged { persisted.push(base_codec::json_str(k)) }
+  match updated {
+    Obj(fs) => {
+      let next_fs : Array[(String, base_codec::Json)] = []
+      for kv in fs { next_fs.push(kv) }
+      base_codec::json_obj_set(next_fs, "outdatedUnchecked", base_codec::json_arr(persisted))
+      (base_codec::json_obj(next_fs), changes)
+    }
+    _ => (updated, changes)
+  }
+}
+
+fn ProfileDoor::uncheck_outdated_for(self : ProfileDoor, w : World, id : String, listed : Array[String]) -> Unit {
+  if listed.length() == 0 { return }
+  let _ = host_upkeep::update_config(w, self.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let raw = base_codec::json_obj(fields)
+    let (updated, changes) = apply_uncheck_outdated_config(raw, fn(pid : String) -> Option[Array[String]] {
+      if pid == id { Some(listed) } else { None }
+    })
+    if changes.length() == 0 { return Ok(false) }
+    match updated {
+      Obj(next_fields) => {
+        for kv in next_fields {
+          base_codec::json_obj_set(fields, kv.0, kv.1)
+        }
+        Ok(true)
+      }
+      _ => Ok(false)
+    }
+  })
 }
 
 // What a job came to, kept and answered: whether the overview changed.
@@ -476,18 +612,26 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         answer_json(ask,kept.unwrap_or(base_codec::json_null()))
         return false
       }
-      let (prev_check,_) = status_of(db,id)
+      let (prev_check,prev_quota) = status_of(db,id)
       let check = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
       keep_check(w,db,id,check)
-      let was_ok = match prev_check { Some(c) => field(c,"state") == "ok"; None => false }
-      if !was_ok && field(check,"state") == "ok" {
-        match config_profile(w,self.data,id) {
-          Some(p) if !is_borrowed(p) => match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(id)) }; None => () }
-          _ => ()
+      let prev_state = match prev_check { Some(c) => field(c,"state"); None => "" }
+      let next_state = field(check,"state")
+      let prof_opt = config_profile(w,self.data,id)
+      let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
+      match self.on_checked_transition(id,prev_state,prev_quota.is_some(),next_state,prof_opt,cloud_opt,host_upkeep::config_lang(w,self.data),clock_now_ms(w)) {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w,e)
+      }
+      if next_state == "ok" {
+        let prev_models = match prev_check { Some(c) => string_items(prop(c, "models")); None => [] }
+        let found_models = string_items(prop(check, "models"))
+        if found_models.length() > 0 && (prev_check.is_none() || prev_models != found_models) {
+          self.uncheck_outdated_for(w, id, found_models)
         }
       }
       answer_json(ask,check)
-      if then && field(check,"state") == "ok" { let _ = self.token_quota(w,db,owner,id,false,None) }
+      if then && next_state == "ok" { let _ = self.token_quota(w,db,owner,id,false,None) }
       true
     }
     QuotaResetDone(token,id,key,status,body_text,quota_text,notify_share) => {
@@ -523,7 +667,11 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         _ => unanswered
       }
       if !keep_standing {
+        let was_blocked = match stored { Some(q) => field(q,"state") == "blocked"; None => false }
         keep_quota(w,db,id,quota)
+        if was_blocked && field(quota,"state") == "ok" {
+          self.login_cooldown.clear(id)
+        }
         if quota_moved(stored,quota) { self.status_moved(id) }
       }
       let out = if keep_standing { stored.unwrap_or(quota) } else { quota }

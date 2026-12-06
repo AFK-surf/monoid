@@ -138,13 +138,13 @@ struct Status {
   mut next : Int
   /// Moved on as the account is let go: what ends of an older one changes nothing.
   mut gen : Int
-  /// The moment what is said is looked at again (0 none), and its turn (an older timer does nothing).
+  /// The next change in the shown status, and the timer that wakes it.
   mut look_at : Int64
-  mut look_turn : Int
+  mut look : Option[effect::Fiber[Unit]]
 }
 
 fn Status::new() -> Status {
-  Status::{ waited: Waited::new(), waits: [], downs_by_sub: Map::new(), down_subs_order: [], received: [], next: 0, gen: 0, look_at: 0L, look_turn: 0 }
+  Status::{ waited: Waited::new(), waits: [], downs_by_sub: Map::new(), down_subs_order: [], received: [], next: 0, gen: 0, look_at: 0L, look: None }
 }
 
 /// A wait under way (`Waiting`): it ends once, whichever way.
@@ -482,6 +482,9 @@ fn ClientCore::status_end(self : ClientCore, w : StatusWaiting, n : Int64) -> Un
       f.bytes += n
       self.status_put_waits()
       s.waited.end(now)
+      if s.waits.length() == 0 && self.status_downs.length() == 0 {
+        s.cancel_look()
+      }
       // (shown, it goes; the first not shown yet, the next one's moment is the one looked again at)
       if now - f.since >= STATUS_SLOW_MS || (first && s.waits.length() > 0) {
         self.status_changed()
@@ -557,22 +560,47 @@ fn ClientCore::status_look_again(self : ClientCore, now : Int64) -> Unit {
       next = sooner(first.since + (age / 1000L + 1L) * 1000L, next)
     }
   }
-  if next == 0L || (s.look_at == next && s.look_at > now) {
+  if next == s.look_at {
+    return
+  }
+  s.cancel_look()
+  if next == 0L {
     return
   }
   s.look_at = next
-  s.look_turn += 1
-  let turn = s.look_turn
-  let gen = s.gen
-  let wait = if next - now > 0L { next - now } else { 1L }
-  // timer: local sampling of what is shown (a wait's seconds while the status line shows it, `Moments`)
-  self.rt.after(wait.to_int(), fn() -> Unit {
-    if s.look_turn != turn || s.gen != gen {
-      return
-    }
-    s.look_at = 0L
-    self.status_changed()
-  })
+  let wait = (next - now).to_int()
+  s.look = Some(self.rt.fork_quiet_named("status-look", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: local sampling of the seconds in the displayed status
+    effect::sleep_k(wait, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          s.look = None
+          s.look_at = 0L
+          self.status_changed()
+        }
+        _ => ()
+      }
+      done(ex)
+    })
+  }))
+}
+
+fn ClientCore::status_hidden(self : ClientCore) -> Unit {
+  for sub in self.router.active_subs_snapshot() {
+    let topic = sub.1
+    if topic.name == "status" { return }
+  }
+  self.status.cancel_look()
+}
+
+fn Status::cancel_look(self : Status) -> Unit {
+  let timer = self.look
+  self.look = None
+  self.look_at = 0L
+  match timer {
+    Some(f) => f.interrupt()
+    None => ()
+  }
 }
 
 /// Whether still.fail cloud is currently unreachable (`status.ts` `cloudDown`: an account's `/v1/events` socket is down).
@@ -584,8 +612,7 @@ pub fn ClientCore::cloud_down(self : ClientCore) -> Bool {
 fn ClientCore::status_reset(self : ClientCore) -> Unit {
   let s = self.status
   s.gen += 1
-  s.look_turn += 1
-  s.look_at = 0L
+  s.cancel_look()
   s.waits.clear()
   s.downs_by_sub.clear()
   s.down_subs_order.clear()

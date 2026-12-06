@@ -52,6 +52,38 @@ fn MemoryProgram::started(self : MemoryProgram, w : World) -> Result[proc::Child
   Ok(c)
 }
 
+// Aligns with `station/src/share/memory-mb.ts`: string `error` rejects with its text, any non-string `error`
+// (number, bool, object, array, null) rejects as malformed rather than succeeding.
+fn memory_program_answer(a : base_codec::Json) -> Result[base_codec::Json, String] {
+  match base_codec::json_get(a, "error") {
+    Some(Str(e)) => Err(e)
+    Some(_) => Err("the memory's program returned a malformed error")
+    None => Ok(a)
+  }
+}
+
+// Scans complete `\n`-terminated frames in `buf` for response matching `id`, isolating malformed JSON,
+// non-object frames, and unmatched ids, and returning the remaining unread bytes plus any matched answer.
+fn memory_program_take_reply(buf : Bytes, id : Int) -> (Bytes, Option[Result[base_codec::Json, String]]) {
+  let mut start = 0
+  for i in 0..<buf.length() {
+    if buf[i].to_int() == 10 {
+      let line = buf.slice(start, i).to_string()
+      start = i + 1
+      match base_codec::json_parse(line) {
+        Ok(a) => match base_codec::json_get(a, "id") {
+          Some(Num(d, _)) if d.to_int() == id => {
+            return (buf.slice(start, buf.length()), Some(memory_program_answer(a)))
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  (buf.slice(start, buf.length()), None)
+}
+
 // `ask`: one op and its answer (its `error` taken for why it failed).
 fn MemoryProgram::ask(self : MemoryProgram, w : World, op : String, args : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
   let c = self.started(w)?
@@ -67,25 +99,15 @@ fn MemoryProgram::ask(self : MemoryProgram, w : World, op : String, args : Array
   let until = self.used + ANSWER_MS
   while clock_now_ms(w) < until {
     // (its own answer: a line of the id asked)
-    let mut start = 0
-    for i in 0..<self.out.length() {
-      if self.out[i].to_int() == 10 {
-        let line = self.out.slice(start, i).to_string()
-        start = i + 1
-        match base_codec::json_parse(line) {
-          Ok(a) => match base_codec::json_get(a, "id") {
-            Some(Num(d, _)) if d.to_int() == id => {
-              self.out = self.out.slice(start, self.out.length())
-              self.used = clock_now_ms(w)
-              return match base_codec::json_get(a, "error") { Some(Str(e)) => Err(e); _ => Ok(a) }
-            }
-            _ => ()
-          }
-          Err(_) => ()
-        }
+    let (rest, reply) = memory_program_take_reply(self.out, id)
+    self.out = rest
+    match reply {
+      Some(res) => {
+        self.used = clock_now_ms(w)
+        return res
       }
+      None => ()
     }
-    self.out = self.out.slice(start, self.out.length())
     let _ = proc::child_read_stderr_timeout(w, c, 65536, 0)
     match proc::child_read_stdout_timeout(w, c, 1048576, 1000) {
       Ok(Data(b)) => {

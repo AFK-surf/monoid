@@ -3576,3 +3576,156 @@ test "RemoteManager drain_queue enforces memory ease hysteresis before starting 
   let d2 = rm.drain_queue(t0 + 10100L, pressure=Some(Pressure::Normal))
   expect(d2.length() == 1 && d2[0] == heavy.task_id, "2nd spaced normal >= 10s starts heavy task")
 }
+
+test "spawn_job_record preserves original started_at while updating ran_at on tick_restarts and reconcile_persisted relaunch" {
+  let t0 = 10000L
+  let mfs = MemFs::new(t0)
+  let fs = mfs.to_port()
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+
+  // 1) Web-service backoff restart via tick_restarts preserves first started_at and updates ran_at.
+  let svc = match jm.start(
+    JobStartRequest::{
+      session: "sess-respawn",
+      name: "svc",
+      command: "echo hi",
+      cwd: "/data",
+      port: Some(8088),
+      watch: false,
+      id: Some("job_svc_respawn"),
+      queued: false,
+      screen: false,
+      small: false,
+      pipe_stdio: false,
+    },
+    t0,
+  ) {
+    Ok(j) => j
+    Err(e) => panic("start svc failed: " + e)
+  }
+  expect(svc.started_at == t0, "initial started_at == t0")
+  expect(svc.ran_at == Some(t0), "initial ran_at == Some(t0)")
+
+  // Simulate child process exit so service enters Queued backoff.
+  let ev_id = jm.next_event_id - 1L
+  let handled = jm.handle_sys_event(ev_id, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 1, signal: 0, signal_name: "" }), t0 + 5000L)
+  expect(handled, "exit event handled")
+  expect(job_state_to_str(svc.state) == "queued", "service enters queued backoff")
+  let due = match svc.next_restart_at {
+    Some(d) => d
+    None => panic("expected next_restart_at after service exit")
+  }
+  let t_restart = due + 1000L
+  let restarted = jm.tick_restarts(t_restart)
+  expect(restarted.length() == 1 && restarted[0] == "job_svc_respawn", "tick_restarts respawned service")
+  expect(svc.started_at == t0, "tick_restarts must preserve original started_at: got " + svc.started_at.to_string())
+  expect(svc.ran_at == Some(t_restart), "tick_restarts must update ran_at to respawn time")
+  expect(svc.restarts == 1, "restarts incremented to 1")
+  expect(job_state_to_str(svc.state) == "running", "service running again after respawn")
+
+  // 2) Machine-restart relaunch via reconcile_persisted preserves first started_at and updates ran_at.
+  let t_orig = 20000L
+  let t_relaunch = 60000L
+  let persisted = JobRecord::{
+    id: "job_relaunch_keep_start",
+    session: "sess-relaunch",
+    name: "worker",
+    command: "echo worker",
+    cwd: "/data",
+    port: None,
+    token: "tok_relaunch_keep_start_0123456789",
+    state: JobState::Running,
+    pgid: Some(98765),
+    start_time_ms: Some(t_orig),
+    exit_code: None,
+    started_at: t_orig,
+    ended_at: None,
+    restarts: 0,
+    log_path: "/data/jobs/logs/job_relaunch_keep_start.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(t_orig),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  mfs.put_file("/data/jobs/state/job_relaunch_keep_start.json", job_state_persist_json(persisted))
+  let jm2 = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let report = jm2.relaunch(t_relaunch)
+  expect(report.relaunched.length() == 1 && report.relaunched[0] == "job_relaunch_keep_start", "relaunch relaunched lost non-remote job")
+  let relaunched_job = match jm2.get("job_relaunch_keep_start") {
+    Some(j) => j
+    None => panic("missing relaunched job")
+  }
+  expect(relaunched_job.started_at == t_orig, "relaunch must preserve original started_at: got " + relaunched_job.started_at.to_string())
+  expect(relaunched_job.ran_at == Some(t_relaunch), "relaunch must update ran_at to relaunch time")
+  expect(relaunched_job.restarts == 1, "relaunch increments restarts to 1")
+
+  // 3) Non-restart (restarted=false) with queued=true updates started_at to now_ms and sets ran_at.
+  let queued_job = JobRecord::{
+    id: "job_queued_start",
+    session: "sess-queued",
+    name: "queued",
+    command: "echo queued",
+    cwd: "/data",
+    port: None,
+    token: "tok_queued_start_0123456789abcdef",
+    state: JobState::Queued,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 1000L,
+    ended_at: None,
+    restarts: 0,
+    log_path: "/data/jobs/logs/job_queued_start.log",
+    watch: false,
+    queued: true,
+    screen: false,
+    small: false,
+    ran_at: None,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  jm.jobs.set(queued_job.id, queued_job)
+  jm.job_ids.push(queued_job.id)
+  expect(jm.spawn_job_record(queued_job, 5000L, false, restarted=false).is_ok(), "queued non-restart spawn succeeds")
+  expect(queued_job.started_at == 5000L, "non-restart queued job updates started_at to spawn time: got " + queued_job.started_at.to_string())
+  expect(!queued_job.queued, "non-restart queued job clears queued flag")
+  expect(queued_job.ran_at == Some(5000L), "non-restart queued job sets ran_at when None")
+
+  // 4) Non-restart (restarted=false) with pre-existing ran_at preserves ran_at (COALESCE(ran_at, now)).
+  let pre_ran_job = JobRecord::{
+    id: "job_preran_start",
+    session: "sess-preran",
+    name: "preran",
+    command: "echo preran",
+    cwd: "/data",
+    port: None,
+    token: "tok_preran_start_0123456789abcdef",
+    state: JobState::Running,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 1000L,
+    ended_at: None,
+    restarts: 0,
+    log_path: "/data/jobs/logs/job_preran_start.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(2500L),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  jm.jobs.set(pre_ran_job.id, pre_ran_job)
+  jm.job_ids.push(pre_ran_job.id)
+  expect(jm.spawn_job_record(pre_ran_job, 5000L, false, restarted=false).is_ok(), "pre-ran non-restart spawn succeeds")
+  expect(pre_ran_job.started_at == 1000L, "non-restart non-queued job preserves started_at")
+  expect(pre_ran_job.ran_at == Some(2500L), "non-restart job preserves existing ran_at via COALESCE: got " + match pre_ran_job.ran_at { Some(v) => v.to_string(); None => "None" })
+}

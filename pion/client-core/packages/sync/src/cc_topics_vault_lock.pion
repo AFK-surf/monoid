@@ -54,7 +54,7 @@ fn ClientCore::evaluate_vaults_topic(self : ClientCore, id : Int64, topic : prot
     return Some(protocol::CoreEvent::Waiting(id))
   }
   // (no value while the person's own lock it goes by is not read from the device yet: `lockUnread`)
-  if self.vault_lock_unread(ws) {
+  if self.vault_lock_unread(ws) || self.vault_browse_lock_unread(ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   match self.vaults_view(ws) {

@@ -266,6 +266,8 @@ test "parity(recover-waits-index): builders_legacy::recovery_step bounded batche
     mb_c_session(db, k, "ember", Some("ws"), None, None, (i + 1).to_int64() * 10L)
     let _ = db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,declared) VALUES(?1,?2,'user',1,2,'completed',NULL,'waiting')", [base_codec::json_str("t-" + k), base_codec::json_str(k)])
   }
+  // Reset recovery table/meta to simulate a pre-existing store awaiting bounded backfill.
+  debug_assert(db.exec("DELETE FROM session_recover_waits; UPDATE session_recover_wait_meta SET cursor=NULL, complete=0 WHERE id=1").is_ok(), "reset recover_waits for backfill")
   debug_assert(match builders_legacy::recovery_step(db, limit=2) { Ok(false) => true; _ => false }, "batch 1 visits 2 and is not done")
   debug_assert(wq_recover_sessions(db).join(",") == "a,b", "after batch 1: a,b")
 

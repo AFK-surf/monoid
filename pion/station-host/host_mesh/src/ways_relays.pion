@@ -73,6 +73,25 @@ fn Plane::ways_roster(self : Plane, secs : Int64) -> station_mesh::CloudRoster {
     out.push(station_mesh::WorkspaceMembership::{ workspace: m.workspace, name: m.name, home: m.home, is_rig_here: m.rig.is_some(), waiting: false, peers: peers, unprotected: [], rigs: rigs, rigs_named: rigs })
   }
   let st = store.state
+  let moved_offered : Map[String, Array[String]] = Map::new()
+  match st {
+    Some(s) => {
+      let now_d = secs.to_double()
+      for j in s.joined {
+        if j.workspace != s.workspace && j.workspace != "" && store.moved_offered.contains(j.workspace) && store.chain(ws=Some(j.workspace)) is None && store.left_out(j.workspace, now_d) == Some("unpinned") {
+          let pids : Array[String] = []
+          for p in j.peers {
+            match station_common::json_str_field(p, "id") {
+              Some(id) if id != "" && id != self.client.key.id && !pids.contains(id) => pids.push(id)
+              _ => ()
+            }
+          }
+          if pids.length() > 0 { moved_offered.set(j.workspace, pids) }
+        }
+      }
+    }
+    None => ()
+  }
   station_mesh::CloudRoster::{
     origin: match st { Some(s) => s.origin; None => "" },
     station_id: self.client.key.id,
@@ -80,7 +99,7 @@ fn Plane::ways_roster(self : Plane, secs : Int64) -> station_mesh::CloudRoster {
     // (what `wantedRelays` falls back to where the workspaces name none: the control plane's own)
     stillfail_relays: cloud_relays(store),
     memberships: out,
-    moved_offered: Map::new(),
+    moved_offered: moved_offered,
     rig_pinning_peers: Map::new(),
     syncing_moved_ws: Map::new(),
   }
