@@ -1,0 +1,372 @@
+// Coded station notices (`station/src/sessions/actor.ts` `failureNoticeCoded`, `limitShownNoticeCoded`,
+// `codexStillOldCoded`, `compactFailedNoticeCoded`, `cannotStartWordsCoded`, `compactFailedCoded`;
+// `station/src/sessions/accounts.ts` `overageCreditsCode`; `station/src/ops/files.ts` `unreadableDirCode`;
+// `station/src/sessions/cc.ts` `ccCoded`), paired with `station_ops::notice_code` and `station_store::EntryNotice`.
+
+import "base_codec"
+import "js_json"
+import "parse_claude"
+import "sql_db"
+import "station_common"
+import "station_ops"
+import "station_store"
+
+let FIRST_LINE_UTF16 : Int = 200
+
+fn trim_end_js(s : String) -> String {
+  let u = js_json::utf16_units(s)
+  let mut end = u.length()
+  while end > 0 {
+    let c = u[end - 1]
+    let is_ws = c == 0x20 || (c >= 0x09 && c <= 0x0D) || c == 0xA0 || c == 0x1680 ||
+    (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
+    c == 0x205F || c == 0x3000 || c == 0xFEFF
+    if !is_ws { break }
+    end -= 1
+  }
+  if end == u.length() { s } else { js_json::utf16_slice(s, 0, end) }
+}
+
+fn with_said(words : String, said : String) -> String {
+  let raw = js_json::trim_js(said).replace("```", "ʼʼʼ")
+  if raw == "" { words } else { words + "\n\n```\n" + raw + "\n```" }
+}
+
+fn first_line_utf16(said : String) -> String {
+  let trimmed = js_json::trim_js(said)
+  let mut nl = -1
+  let bs = trimmed.to_bytes()
+  for i in 0..<bs.length() {
+    if bs[i].to_int() == 10 {
+      nl = i
+      break
+    }
+  }
+  let head = if nl >= 0 { trimmed.slice(0, nl) } else { trimmed }
+  let line = js_json::trim_js(head)
+  if js_json::utf16_len(line) > FIRST_LINE_UTF16 {
+    trim_end_js(station_ops::utf16_cut(line, FIRST_LINE_UTF16 - 1)) + "…"
+  } else {
+    line
+  }
+}
+
+fn is_ascii_word(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_model_limit_char(c : Int) -> Bool {
+  is_ascii_word(c) || c == 46 || c == 45 || c == 32
+}
+
+fn is_account_limit_name(name : String) -> Bool {
+  let low = station_common::ascii_lower(name)
+  let bs = low.to_bytes()
+  let mut i = 0
+  while i < bs.length() {
+    if !is_ascii_word(bs[i].to_int()) {
+      i += 1
+      continue
+    }
+    let start = i
+    while i < bs.length() && is_ascii_word(bs[i].to_int()) { i += 1 }
+    let tok = low.slice(start, i)
+    if tok == "usage" || tok == "session" || tok == "weekly" || tok == "daily" || tok == "monthly" || tok == "spend" || tok == "rate" {
+      return true
+    }
+    // Check `\d+[- ]hour\b`
+    let mut all_digits = tok.length() > 0
+    for k in 0..<tok.length() {
+      let c = tok.code_unit_at(k)
+      if c < 48 || c > 57 { all_digits = false; break }
+    }
+    if all_digits && i + 5 <= bs.length() {
+      let sep = bs[i].to_int()
+      if (sep == 45 || sep == 32) && low.slice(i + 1, i + 5) == "hour" {
+        let after = i + 5
+        if after == bs.length() || !is_ascii_word(bs[after].to_int()) {
+          return true
+        }
+      }
+    }
+  }
+  false
+}
+
+fn nw_find_from(hay : String, needle : String, start : Int) -> Int {
+  let hb = hay.to_bytes()
+  let nb = needle.to_bytes()
+  let nlen = nb.length()
+  if nlen == 0 { return start }
+  if start < 0 || start + nlen > hb.length() { return -1 }
+  let mut i = start
+  while i + nlen <= hb.length() {
+    let mut ok = true
+    for j in 0..<nlen {
+      if hb[i + j] != nb[j] {
+        ok = false
+        break
+      }
+    }
+    if ok { return i }
+    i += 1
+  }
+  -1
+}
+
+/// `station/src/agents/runtime.ts` `modelLimitOf`.
+fn model_limit_of(text : String) -> Option[String] {
+  let low = station_common::ascii_lower(text)
+  let bs = low.to_bytes()
+  let patterns = ["reached your ", "hit your "]
+  for pat in patterns {
+    let plen = pat.length()
+    let mut pos = 0
+    while pos + plen < bs.length() {
+      let found = nw_find_from(low, pat, pos)
+      if found < 0 { break }
+      if found > 0 && is_ascii_word(bs[found - 1].to_int()) {
+        pos = found + 1
+        continue
+      }
+      let name_start = found + plen
+      let mut scan = name_start
+      while scan < bs.length() {
+        if scan + 6 <= bs.length() && low.slice(scan, scan + 6) == " limit" {
+          let after = scan + 6
+          if after == bs.length() || !is_ascii_word(bs[after].to_int()) {
+            let candidate = js_json::trim_js(text.slice(name_start, scan))
+            if candidate != "" && !is_account_limit_name(candidate) {
+              return Some(candidate)
+            }
+            break
+          }
+        }
+        if !is_model_limit_char(bs[scan].to_int()) { break }
+        scan += 1
+      }
+      pos = found + 1
+    }
+  }
+  None
+}
+
+fn failed_code_of(c : base_codec::Json) -> base_codec::Json {
+  let key = match base_codec::json_get(c, "key") {
+    Some(base_codec::Json::Str(k)) => k
+    _ => return c
+  }
+  let out : Array[(String, base_codec::Json)] = [("key", base_codec::json_str(key))]
+  match base_codec::json_get(c, "args") {
+    Some(a) => out.push(("args", a))
+    None => ()
+  }
+  out.push(("failed", base_codec::json_bool(true)))
+  match base_codec::json_get(c, "restAt") {
+    Some(r) => out.push(("restAt", r))
+    None => ()
+  }
+  base_codec::json_obj(out)
+}
+
+fn failed_with(lang : station_ops::Lang, c : base_codec::Json, said : String) -> (String, base_codec::Json) {
+  ("⚠️ " + with_said(station_ops::notice_words(lang, c), said), failed_code_of(c))
+}
+
+fn failure_reason_code(reason : String) -> base_codec::Json {
+  let key = if reason == "rate_limit" {
+    "station.failure.rateLimit"
+  } else if reason == "model_unsupported" {
+    "station.failure.model"
+  } else {
+    "station.failure." + reason
+  }
+  station_ops::notice_code(key)
+}
+
+/// `station/src/sessions/actor.ts` `failureNoticeCoded`.
+fn failure_notice_coded(lang : station_ops::Lang, reason : String, message : String) -> (String, base_codec::Json) {
+  if reason == "rate_limit" {
+    match model_limit_of(message) {
+      Some(model) => return failed_with(lang, station_ops::notice_code("station.notice.modelLimit", args=[("model", base_codec::json_str(model))]), message)
+      None => ()
+    }
+  }
+  let key = if reason == "rate_limit" {
+    "rateLimit"
+  } else if reason == "other" {
+    "failed"
+  } else if reason == "model_unsupported" {
+    "model"
+  } else {
+    reason
+  }
+  let why = if reason == "model" || reason == "model_unsupported" || reason == "other" {
+    first_line_utf16(message)
+  } else {
+    ""
+  }
+  let c = if why == "" {
+    station_ops::notice_code("station.notice." + key)
+  } else {
+    station_ops::notice_code("station.notice." + key + "Why", args=[("why", base_codec::json_str(why))])
+  }
+  failed_with(lang, c, message)
+}
+
+/// `station/src/sessions/actor.ts` `limitShownNoticeCoded`.
+fn limit_shown_notice_coded(lang : station_ops::Lang, model : Option[String], said : String) -> (String, base_codec::Json) {
+  let c = match model {
+    Some(m) => station_ops::notice_code("station.notice.limitShown", args=[("model", base_codec::json_str(m))])
+    None => station_ops::notice_code("station.notice.limitShownAccount")
+  }
+  failed_with(lang, c, said)
+}
+
+/// `station/src/sessions/actor.ts` `codexStillOldCoded`.
+fn codex_still_old_coded(lang : station_ops::Lang, said : String) -> (String, base_codec::Json) {
+  failed_with(lang, station_ops::notice_code("station.notice.codexStillOld"), said)
+}
+
+/// `station/src/sessions/actor.ts` `compactFailedNoticeCoded`.
+fn compact_failed_notice_coded(lang : station_ops::Lang, reason : String, message : String) -> (String, base_codec::Json) {
+  let low = station_common::ascii_lower(message)
+  let why = if low.contains("not enough messages") {
+    station_ops::notice_code("station.context.tooShort")
+  } else {
+    failure_reason_code(reason)
+  }
+  failed_with(lang, station_ops::notice_code("station.notice.compactFailed", args=[("why", why)]), message)
+}
+
+fn reason_arg_of_said(err_msg : String, err_code : Option[base_codec::Json]) -> base_codec::Json {
+  match err_code {
+    Some(c) if station_ops::valid_code(c) => c
+    _ => base_codec::json_str(station_ops::notice_quote(err_msg))
+  }
+}
+
+/// `station/src/sessions/actor.ts` `cannotStartWordsCoded`.
+fn cannot_start_words_coded(
+  lang : station_ops::Lang,
+  err_msg : String,
+  err_said : Bool,
+  err_code : Option[base_codec::Json],
+) -> (String, base_codec::Json) {
+  if err_said {
+    let c = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", reason_arg_of_said(err_msg, err_code))])
+    return (station_ops::tr(lang, "station.notice.cannotStartWhy", [("why", err_msg)]), c)
+  }
+  let reason = parse_claude::failure_of(err_msg)
+  let c = if reason == "auth" || reason == "refused" || reason == "blocked" || reason == "network" {
+    station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", failure_reason_code(reason))])
+  } else {
+    station_ops::notice_code("station.notice.cannotStart")
+  }
+  (with_said(station_ops::notice_words(lang, c), err_msg), c)
+}
+
+/// `station/src/sessions/actor.ts` `compactFailedCoded`.
+fn compact_failed_coded(
+  lang : station_ops::Lang,
+  err_msg : String,
+  err_said : Bool,
+  err_code : Option[base_codec::Json],
+) -> (String, base_codec::Json) {
+  if err_said {
+    let c = station_ops::notice_code("station.notice.compactFailed", args=[("why", reason_arg_of_said(err_msg, err_code))])
+    return (station_ops::tr(lang, "station.notice.compactFailed", [("why", err_msg)]), c)
+  }
+  let reason = parse_claude::failure_of(err_msg)
+  let c = station_ops::notice_code("station.notice.compactFailed", args=[("why", failure_reason_code(reason))])
+  (station_ops::notice_words(lang, c), c)
+}
+
+/// `station/src/sessions/accounts.ts` `overageCreditsCode`.
+fn overage_credits_code(profile : String, unlimited : Bool, balance : Option[String]) -> base_codec::Json {
+  let credits = if unlimited {
+    station_ops::notice_code("station.notice.creditsUnlimited")
+  } else {
+    match balance {
+      Some(b) if b != "" => station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(b))])
+      _ => station_ops::notice_code("station.notice.creditsUnlimited")
+    }
+  }
+  station_ops::notice_code("station.notice.overageCredits", args=[("profile", base_codec::json_str(profile)), ("credits", credits)])
+}
+
+/// `station/src/ops/files.ts` `unreadableDirCode`.
+fn unreadable_dir_code(dir : String, has_folder_permissions : Bool, program : String = "still.fail") -> base_codec::Json {
+  if !has_folder_permissions {
+    station_ops::notice_code("station.session.cwdDenied", args=[("cwd", base_codec::json_str(dir))])
+  } else {
+    station_ops::notice_code(
+      "station.session.cwdDeniedMac",
+      args=[("cwd", base_codec::json_str(dir)), ("program", base_codec::json_str(program))],
+    )
+  }
+}
+
+/// `station/src/sessions/cc.ts` `ccCoded`.
+fn cc_coded(lang : station_ops::Lang, who : String, text : String) -> (String, base_codec::Json) {
+  let head = station_ops::tr(lang, "station.cc.said", [("who", who)])
+  if text == "" {
+    let c = station_ops::notice_code("station.cc.said", args=[("who", base_codec::json_str(who))])
+    (head, c)
+  } else {
+    let rest_at = js_json::utf16_len(head) + 2
+    let c = station_ops::notice_code("station.cc.said", args=[("who", base_codec::json_str(who))], rest_at=rest_at)
+    (head + "\n\n" + text, c)
+  }
+}
+
+/// Persist a failed-turn notice with its `entries.notice` code and optional retry binding (`turns.pion`).
+fn post_failed_turn_notice(
+  db : sql_db::Db,
+  key : String,
+  turn : String,
+  lang : station_ops::Lang,
+  reason : String,
+  message : String,
+  at : Int64,
+  bind_retry : Bool = true,
+  explicit_ts : Option[String] = None,
+) -> Result[Option[Int64], sql_db::SqlError] {
+  let (text, code) = failure_notice_coded(lang, reason, message)
+  let notice = Some(station_store::EntryNotice::coded(code))
+  db.tx(fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
+    let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?", [base_codec::json_str(turn), base_codec::json_str(key)])? {
+      Some(r) => r
+      None => return Ok(None)
+    }
+    let tid = row_id(row, "thread")?
+    let msg = station_store::NewMessage::{
+      thread: tid,
+      ts: explicit_ts,
+      author_kind: "station",
+      author: "station",
+      agent_identity: None,
+      text: Some(text),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: at,
+    }
+    let (n, _) = station_store::insert_message_in_tx(t, msg, notice=notice)?
+    if bind_retry {
+      let ts = match explicit_ts {
+        Some(s) => s
+        None => station_store::format_message_ts(at, n)
+      }
+      let _ = t.run(
+        "UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",
+        [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(turn), base_codec::json_str(key)],
+      )?
+    }
+    Ok(Some(n))
+  })
+}

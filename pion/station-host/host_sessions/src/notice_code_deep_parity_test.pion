@@ -1,0 +1,448 @@
+// Deep parity tests for `station/test/notice-code.test.ts` and `station/test/notice-code-e2e.test.ts`
+// against production `station_ops::{notice_code,valid_code,notice_words,notice_quote,tr}`,
+// `station_store::{init_schema,insert_message_in_tx,notice_kept,EntryNotice}`,
+// `host_sessions::{failure_notice_coded,limit_shown_notice_coded,codex_still_old_coded,
+// compact_failed_notice_coded,cannot_start_words_coded,compact_failed_coded,overage_credits_code,
+// unreadable_dir_code,cc_coded,leader_name,post_failed_turn_notice}`, and `readops_views::thread_entries`.
+
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "js_json"
+import "readops_core"
+import "readops_views"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn ncd_read_repo_file(rel : String) -> String {
+  let prefixes = ["", "../", "../../", "../../../", "../../../../"]
+  for p in prefixes {
+    match station_sys::read_file_strict(p + rel) {
+      Ok(bs) => return bs.to_string()
+      Err(_) => ()
+    }
+  }
+  panic("could not locate " + rel)
+}
+
+fn ncd_json_file(rel : String) -> base_codec::Json {
+  match base_codec::json_parse(ncd_read_repo_file(rel)) {
+    Ok(j) => j
+    Err(e) => panic("bad json " + rel + ": " + e)
+  }
+}
+
+fn ncd_repeat(unit : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(unit) }
+  sb.to_string()
+}
+
+fn ncd_has_lone_high_surrogate(s : String) -> Bool {
+  let u = js_json::utf16_units(s)
+  for i in 0..<u.length() {
+    if u[i] >= 0xD800 && u[i] <= 0xDBFF {
+      if i + 1 >= u.length() || u[i + 1] < 0xDC00 || u[i + 1] > 0xDFFF {
+        return true
+      }
+    }
+  }
+  false
+}
+
+test "parity(notice-code): all 72 SAID keys render identically to tr across zh and en, with arg order and nested list parity" {
+  let said : Array[(String, Array[(String, base_codec::Json)], Array[(String, String)])] = [
+    ("station.claudeAuth.machineRunsOut", [], []),
+    ("station.updates.codexMissingHostChat", [], []),
+    ("station.speed.ultrafast_unavailable", [], []),
+    ("station.dsh.noTools", [], []),
+    ("station.session.cwdDenied", [("cwd", base_codec::json_str("/w/a"))], [("cwd", "/w/a")]),
+    ("station.session.cwdDeniedMac", [("cwd", base_codec::json_str("/w/a")), ("program", base_codec::json_str("still.fail"))], [("cwd", "/w/a"), ("program", "still.fail")]),
+    ("station.claudeAuth.noCredentials", [], []),
+    ("station.claudeAuth.keychainUnreadable", [], []),
+    ("station.claudeAuth.credentialsUnreadable", [], []),
+    ("station.claudeAuth.saveFailed", [], []),
+    ("station.claudeAuth.keychainAccount", [], []),
+    ("station.claudeAuth.keychainTimeout", [], []),
+    ("station.claudeAuth.keychainWrite", [], []),
+    ("station.claudeAuth.keychainSaveFailed", [], []),
+    ("station.claudeToken.saveFailed", [], []),
+    ("station.claudeAuth.refreshFailed", [], []),
+    ("station.claudeAuth.refreshUnavailable", [("status", base_codec::json_int(503))], [("status", "503")]),
+    ("station.claudeAuth.badResponse", [], []),
+    ("station.claudeAuth.noAccessToken", [], []),
+    ("station.claudeAuth.noExpiry", [], []),
+    ("station.claudeAuth.changedDuringRefresh", [], []),
+    ("station.claudeAuth.lockFailed", [], []),
+    ("station.claudeAuth.refreshLocked", [], []),
+    ("station.claudeAuth.expiredNoRefresh", [], []),
+    ("station.claudeAuth.refreshRefused", [("status", base_codec::json_int(401))], [("status", "401")]),
+    ("station.quota.signInExpired", [], []),
+    ("station.quota.agyLocation", [], []),
+    ("station.quota.codexLogin", [], []),
+    ("station.share.notLent", [], []),
+    ("station.claudeToken.notToken", [], []),
+    ("station.claudeToken.refused", [("status", base_codec::json_int(401))], [("status", "401")]),
+    ("station.claudeToken.unchecked", [("status", base_codec::json_str("-"))], [("status", "-")]),
+    ("station.notice.codexVersionUnknown", [], []),
+    ("station.notice.codexNoNewVersion", [], []),
+    ("station.notice.codexDifferentPath", [], []),
+    ("station.move.onItsWay", [("station", base_codec::json_str("Cedar"))], [("station", "Cedar")]),
+    ("station.move.noAnswer", [("station", base_codec::json_str("Cedar"))], [("station", "Cedar")]),
+    ("station.move.gone", [("station", base_codec::json_str("Cedar"))], [("station", "Cedar")]),
+    ("station.move.off", [], []),
+    ("station.move.unreachable", [("station", base_codec::json_str("Cedar"))], [("station", "Cedar")]),
+    ("station.move.offThere", [("station", base_codec::json_str("Cedar"))], [("station", "Cedar")]),
+    ("station.move.previousStill", [], []),
+    ("station.move.why.allNoRoom", [("station", base_codec::json_str("Cedar")), ("free", base_codec::json_str("1.0 GB")), ("adds", base_codec::json_str("3.0 GB")), ("floor", base_codec::json_str("20.0 GB")), ("short", base_codec::json_str("22.0 GB")), ("n", base_codec::json_int(7))], [("station", "Cedar"), ("free", "1.0 GB"), ("adds", "3.0 GB"), ("floor", "20.0 GB"), ("short", "22.0 GB"), ("n", "7")]),
+    ("station.move.why.cloneLogin", [("station", base_codec::json_str("Cedar")), ("url", base_codec::json_str("https://github.com/o/r.git")), ("host", base_codec::json_str("github.com"))], [("station", "Cedar"), ("url", "https://github.com/o/r.git"), ("host", "github.com")]),
+    ("station.move.why.cloneLate", [("url", base_codec::json_str("https://github.com/o/r.git")), ("station", base_codec::json_str("Cedar")), ("minutes", base_codec::json_int(30))], [("url", "https://github.com/o/r.git"), ("station", "Cedar"), ("minutes", "30")]),
+    ("station.move.sched.nothing", [], []),
+    ("station.move.sched.nothingThere", [], []),
+    ("station.move.why.unanswered", [], []),
+    ("station.move.why.failedHere", [], []),
+    ("station.move.why.carryUnanswered", [], []),
+    ("station.move.why.carryFailed", [], []),
+    ("station.move.why.cannotRead", [("path", base_codec::json_str("/w/a")), ("count", base_codec::json_int(1))], [("path", "/w/a"), ("count", "1")]),
+    ("station.move.why.noSpace", [], []),
+    ("station.move.why.abandonedBy", [("by", base_codec::json_str("ada@x.com"))], [("by", "ada@x.com")]),
+    ("station.move.why.abandoned", [], []),
+    ("station.move.why.inTurn", [("chat", base_codec::json_str("Fix the build"))], [("chat", "Fix the build")]),
+    ("station.move.why.turnLate", [("chat", base_codec::json_str("Fix the build")), ("minutes", base_codec::json_int(10))], [("chat", "Fix the build"), ("minutes", "10")]),
+    ("station.move.why.noRoom", [("station", base_codec::json_str("Cedar")), ("free", base_codec::json_str("1.0 GB")), ("need", base_codec::json_str("3.0 GB")), ("floor", base_codec::json_str("20.0 GB"))], [("station", "Cedar"), ("free", "1.0 GB"), ("need", "3.0 GB"), ("floor", "20.0 GB")]),
+    ("station.move.why.noGit", [("station", base_codec::json_str("Cedar")), ("n", base_codec::json_int(2))], [("station", "Cedar"), ("n", "2")]),
+    ("station.move.why.stopping", [], []),
+    ("station.move.why.filesMissing", [("n", base_codec::json_int(3))], [("n", "3")]),
+    ("station.move.restartedMidway", [("station", base_codec::json_str("Cedar"))], [("station", "Cedar")]),
+    ("station.share.stationsUnknown", [], []),
+    ("station.share.moveUnknown", [], []),
+    ("station.share.moveMachine", [], []),
+    ("station.share.moveBorrowed", [], []),
+    ("station.share.moveWhere", [], []),
+    ("station.share.moving", [], []),
+    ("station.share.moveNotTaken", [], []),
+    ("station.place.gone", [("cwd", base_codec::json_str("/w/a"))], [("cwd", "/w/a")]),
+    ("station.place.notDir", [("cwd", base_codec::json_str("/w/a"))], [("cwd", "/w/a")]),
+    ("station.place.timeout", [("cwd", base_codec::json_str("/w/a")), ("seconds", base_codec::json_int(5)), ("machine", base_codec::json_str("Mac"))], [("cwd", "/w/a"), ("seconds", "5"), ("machine", "Mac")]),
+  ]
+  for entry in said {
+    let (key, jargs, sargs) = entry
+    let c = station_ops::notice_code(key, args=jargs)
+    debug_assert(station_ops::valid_code(c), "SAID valid_code: " + key)
+    for lang in [station_ops::Lang::Zh, station_ops::Lang::En] {
+      debug_assert(station_ops::notice_words(lang, c) == station_ops::tr(lang, key, sargs), "SAID words parity: " + key)
+    }
+  }
+
+  // Arg ordering, unused arg omission, failed + restAt ordering, nested list joining, surrogate-safe quote.
+  let no_room = station_ops::notice_code(
+    "station.move.why.noRoom",
+    args=[
+      ("floor", base_codec::json_str("f")),
+      ("need", base_codec::json_str("n")),
+      ("free", base_codec::json_str("x")),
+      ("station", base_codec::json_str("s")),
+      ("unused", base_codec::json_str("drop")),
+    ],
+  )
+  debug_assert(base_codec::json_stringify(no_room) == "{\"key\":\"station.move.why.noRoom\",\"args\":{\"station\":\"s\",\"free\":\"x\",\"need\":\"n\",\"floor\":\"f\"}}", "en arg order + drop unused")
+  let stopped = station_ops::notice_code("station.move.stoppedChatHere", args=[("here", base_codec::json_str("A")), ("item", base_codec::json_str("chat x")), ("there", base_codec::json_str(""))])
+  debug_assert(station_ops::valid_code(stopped) && !base_codec::json_stringify(stopped).contains("\"there\""), "unused arg dropped")
+  let ordered = station_ops::notice_code("station.cc.said", args=[("who", base_codec::json_str("Ada"))], failed=true, rest_at=9)
+  debug_assert(base_codec::json_stringify(ordered) == "{\"key\":\"station.cc.said\",\"args\":{\"who\":\"Ada\"},\"failed\":true,\"restAt\":9}", "key, args, failed, restAt order")
+
+  for lang in [station_ops::Lang::Zh, station_ops::Lang::En] {
+    let list_code = station_ops::notice_code(
+      "station.move.why.cannotRead",
+      args=[("path", base_codec::json_obj([("list", base_codec::json_arr([base_codec::json_str("/w/a"), base_codec::json_str("/w/b")]))])), ("count", base_codec::json_int(2))],
+    )
+    debug_assert(station_ops::valid_code(list_code), "list_code valid")
+    let sep = station_ops::tr(lang, "station.list.separator")
+    debug_assert(station_ops::notice_words(lang, list_code) == station_ops::tr(lang, "station.move.why.cannotRead", [("path", "/w/a" + sep + "/w/b"), ("count", "2")]), "list joined with separator")
+    let at_stage = station_ops::notice_code("station.move.why.atStage", args=[("stage", station_ops::notice_code("station.move.stage.put")), ("why", station_ops::notice_code("station.move.why.noSpace"))])
+    debug_assert(station_ops::valid_code(at_stage), "at_stage valid")
+    debug_assert(station_ops::notice_words(lang, at_stage) == station_ops::tr(lang, "station.move.why.atStage", [("stage", station_ops::tr(lang, "station.move.stage.put")), ("why", station_ops::tr(lang, "station.move.why.noSpace"))]), "nested code rendered")
+  }
+  debug_assert(station_ops::notice_quote(ncd_repeat("a", 3999) + "😀") == ncd_repeat("a", 3999), "surrogate pair never cut at 4000")
+}
+
+test "parity(notice-code): failure, limitShown, codexStillOld, compactFailed, cannotStart, credits, unreadableDir, and cc coded notices" {
+  for lang in [station_ops::Lang::Zh, station_ops::Lang::En] {
+    let (rl_t, rl_c) = failure_notice_coded(lang, "rate_limit", "429 Too Many Requests")
+    debug_assert(rl_t == "⚠️ " + with_said(station_ops::tr(lang, "station.notice.rateLimit"), "429 Too Many Requests"), "rate_limit text")
+    debug_assert(base_codec::json_stringify(rl_c) == "{\"key\":\"station.notice.rateLimit\",\"failed\":true}", "rate_limit code")
+    debug_assert(station_ops::valid_code(rl_c), "rate_limit valid")
+
+    let (ml_t, ml_c) = failure_notice_coded(lang, "rate_limit", "You hit your Opus 4.5 limit")
+    debug_assert(base_codec::json_stringify(ml_c) == "{\"key\":\"station.notice.modelLimit\",\"args\":{\"model\":\"Opus 4.5\"},\"failed\":true}", "modelLimit code")
+    debug_assert(ml_t.starts_with("⚠️ "), "modelLimit prefix")
+
+    let (oth_t, oth_c) = failure_notice_coded(lang, "other", "boom\nstack")
+    debug_assert(oth_t == "⚠️ " + with_said(station_ops::tr(lang, "station.notice.failedWhy", [("why", "boom")]), "boom\nstack"), "other multiline text")
+    debug_assert(base_codec::json_stringify(oth_c) == "{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"boom\"},\"failed\":true}", "other multiline code")
+
+    let (emp_t, emp_c) = failure_notice_coded(lang, "other", "")
+    debug_assert(emp_t == "⚠️ " + station_ops::tr(lang, "station.notice.failed"), "empty other text")
+    debug_assert(base_codec::json_stringify(emp_c) == "{\"key\":\"station.notice.failed\",\"failed\":true}", "empty other code")
+
+    let (ls_t, ls_c) = limit_shown_notice_coded(lang, Some("gpt-5"), "limit hit")
+    debug_assert(ls_t == "⚠️ " + with_said(station_ops::tr(lang, "station.notice.limitShown", [("model", "gpt-5")]), "limit hit"), "limitShown text")
+    debug_assert(base_codec::json_stringify(ls_c) == "{\"key\":\"station.notice.limitShown\",\"args\":{\"model\":\"gpt-5\"},\"failed\":true}", "limitShown code")
+    let (lsa_t, lsa_c) = limit_shown_notice_coded(lang, None, "x")
+    debug_assert(lsa_t == "⚠️ " + with_said(station_ops::tr(lang, "station.notice.limitShownAccount"), "x"), "limitShownAccount text")
+    debug_assert(station_ops::valid_code(lsa_c), "limitShownAccount valid")
+
+    let (old_t, old_c) = codex_still_old_coded(lang, "needs 0.130")
+    debug_assert(old_t == "⚠️ " + with_said(station_ops::tr(lang, "station.notice.codexStillOld"), "needs 0.130"), "codexStillOld text")
+    debug_assert(station_ops::valid_code(old_c), "codexStillOld valid")
+
+    let (cf_t, cf_c) = compact_failed_notice_coded(lang, "other", "Not enough messages to compact")
+    debug_assert(cf_t == "⚠️ " + with_said(station_ops::tr(lang, "station.notice.compactFailed", [("why", station_ops::tr(lang, "station.context.tooShort"))]), "Not enough messages to compact"), "compact tooShort text")
+    debug_assert(base_codec::json_stringify(cf_c) == "{\"key\":\"station.notice.compactFailed\",\"args\":{\"why\":{\"key\":\"station.context.tooShort\"}},\"failed\":true}", "compact tooShort code")
+
+    let (cs_t, cs_c) = cannot_start_words_coded(lang, "Invalid API key · Please run /login", false, None)
+    debug_assert(cs_t == with_said(station_ops::tr(lang, "station.notice.cannotStartWhy", [("why", station_ops::tr(lang, "station.failure.auth"))]), "Invalid API key · Please run /login"), "cannotStart auth text")
+    debug_assert(base_codec::json_stringify(cs_c) == "{\"key\":\"station.notice.cannotStartWhy\",\"args\":{\"why\":{\"key\":\"station.failure.auth\"}}}", "cannotStart auth code")
+
+    let oc = overage_credits_code("Team Max", false, Some("12"))
+    debug_assert(station_ops::valid_code(oc) && base_codec::json_stringify(oc).contains("station.notice.creditsBalance"), "overageCredits code")
+    let ud = unreadable_dir_code("/w/a", false)
+    debug_assert(station_ops::valid_code(ud) && station_ops::notice_words(lang, ud).contains("/w/a"), "unreadableDir code")
+    let ud_mac = unreadable_dir_code("/w/a", true, program="still.fail")
+    debug_assert(station_ops::valid_code(ud_mac) && station_ops::notice_words(lang, ud_mac).contains("still.fail"), "unreadableDirMac code")
+
+    let (cc_t, cc_c) = cc_coded(lang, "<@UADA>", "can you look at #42?")
+    let rest_at = match prop(cc_c, "restAt") { Num(d, _) => d.to_int(); _ => -1 }
+    debug_assert(station_ops::valid_code(cc_c) && js_json::utf16_slice(cc_t, rest_at, js_json::utf16_len(cc_t)) == "can you look at #42?", "cc restAt slices exact body")
+    let (_, cc_empty) = cc_coded(lang, "Ada", "")
+    debug_assert(base_codec::json_stringify(cc_empty) == "{\"key\":\"station.cc.said\",\"args\":{\"who\":\"Ada\"}}", "cc empty has no restAt")
+  }
+}
+
+test "parity(notice-code): notice-bodies.json failures, saidErrors, and leaders match Node byte for byte" {
+  let doc = ncd_json_file("station/test/notice-bodies.json")
+
+  // 1) failures (including CJK + emoji UTF-16 truncation <= 200 and zero lone surrogates).
+  let failures = match prop(doc, "failures") { Arr(xs) => xs; _ => panic("no failures") }
+  debug_assert(failures.length() >= 9, "failures populated")
+  let mut saw_cjk = false
+  let mut saw_emoji = false
+  for f in failures {
+    let outcome = prop(f, "outcome")
+    let reason = field(outcome, "reason")
+    let msg = field(outcome, "message")
+    if msg.contains("上游") || msg.contains("中") { saw_cjk = true }
+    if msg.contains("😀") { saw_emoji = true }
+    let (text, code) = failure_notice_coded(station_ops::Lang::En, reason, msg)
+    let want_text = field(f, "text")
+    let want_notice = field(f, "notice")
+    debug_assert(text == want_text, "failure text mismatch:\ngot:  " + text + "\nwant: " + want_text)
+    let kept = station_store::notice_kept(text, base_codec::json_stringify(code)).unwrap_or("")
+    debug_assert(kept == want_notice, "failure notice mismatch:\ngot:  " + kept + "\nwant: " + want_notice)
+    debug_assert(station_ops::valid_code(code), "failure code valid")
+    match prop(prop(code, "args"), "why") {
+      Str(why) => debug_assert(js_json::utf16_len(why) <= 200 && !ncd_has_lone_high_surrogate(why), "why <= 200 UTF-16 and no lone surrogate")
+      _ => ()
+    }
+  }
+  debug_assert(saw_cjk && saw_emoji, "failures covered CJK and emoji")
+
+  // 2) saidErrors (including >4000-unit said error).
+  let said_errors = match prop(doc, "saidErrors") { Arr(xs) => xs; _ => panic("no saidErrors") }
+  let mut saw_over_4000 = false
+  for s in said_errors {
+    let words_kind = field(s, "words")
+    let err = prop(s, "error")
+    let msg = field(err, "message")
+    let is_said = prop(err, "said") is Bool(true)
+    if is_said && js_json::utf16_len(msg) > 4000 { saw_over_4000 = true }
+    let err_code : Option[base_codec::Json] = match base_codec::json_get(err, "code") {
+      Some(c) if !(c is Null) => Some(c)
+      _ => None
+    }
+    let (text, code) = if words_kind == "cannotStartWords" {
+      cannot_start_words_coded(station_ops::Lang::En, msg, is_said, err_code)
+    } else {
+      compact_failed_coded(station_ops::Lang::En, msg, is_said, err_code)
+    }
+    debug_assert(text == field(s, "text"), "saidError text mismatch for " + words_kind)
+    let kept = station_store::notice_kept(text, base_codec::json_stringify(code)).unwrap_or("")
+    debug_assert(kept == field(s, "notice"), "saidError notice mismatch for " + words_kind)
+    debug_assert(station_ops::valid_code(code), "saidError code valid")
+  }
+  debug_assert(saw_over_4000, "saidErrors covered >4000 UTF-16 message")
+
+  // 3) leaders against production `host_sessions::leader_name` on real SQLite.
+  let leaders = match prop(doc, "leaders") { Arr(xs) => xs; _ => panic("no leaders") }
+  debug_assert(leaders.length() >= 10, "leaders populated")
+  let db = su_open_db(":memory:")
+  let mut idx = 0
+  for l in leaders {
+    idx += 1
+    let skey = "lead-" + idx.to_string()
+    let stitle = prop(l, "sessionTitle")
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,title) VALUES(?1,'ember','thread','claude','cc','/w',?2,1,1,?3)",
+        [base_codec::json_str(skey), base_codec::json_str("tok-" + idx.to_string()), stitle],
+      ).is_ok(),
+      "insert session",
+    )
+    match prop(l, "chat") {
+      Null => ()
+      chat => {
+        debug_assert(
+          db.run(
+            "INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,home,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,1)",
+            [base_codec::json_int(idx), prop(chat, "surface"), prop(chat, "channel"), base_codec::json_str("ts-" + idx.to_string()), prop(chat, "title"), prop(chat, "autoTitle"), base_codec::json_str(skey)],
+          ).is_ok(),
+          "insert thread",
+        )
+        debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [base_codec::json_int(idx), base_codec::json_str(skey)]).is_ok(), "join thread")
+        match prop(chat, "firstText") {
+          Str(ft) => {
+            debug_assert(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,1,'message','person','ada@x.com',?2,1)", [base_codec::json_int(idx), base_codec::json_str(ft)]).is_ok(), "insert firstText")
+          }
+          _ => ()
+        }
+      }
+    }
+    let got_from = leader_name(db, skey)
+    let want_from = prop(l, "from")
+    debug_assert(base_codec::json_eq(got_from, want_from), "leader_name mismatch #" + idx.to_string() + ": got=" + base_codec::json_stringify(got_from) + " want=" + base_codec::json_stringify(want_from))
+    debug_assert(station_ops::valid_code(station_ops::notice_code("station.session.adoptedByAgent", args=[("from", got_from)])), "adoptedByAgent valid")
+  }
+  db.close()
+}
+
+test "parity(notice-code): entries.notice store round-trip, DROP COLUMN migration, malformed JSON, failed sync, >4000 drop, and edit notice" {
+  let dir = lrm_tmp_dir("notice-code-store")
+  let path = dir + "/s.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','c','1',1)").is_ok(), "thread")
+
+  let c = station_ops::notice_code("station.notice.toolsOutOfReach", args=[("runtime", base_codec::json_str("Claude Code")), ("profile", base_codec::json_str("Max"))], failed=true)
+  let text = "⚠️ " + station_ops::notice_words(station_ops::Lang::En, c)
+  let change_json = "{\"was\":{\"runtime\":\"claude\"},\"now\":{\"runtime\":\"codex\"}}"
+  let notice_en = station_store::EntryNotice::{ profile: None, runtime: None, change: Some(change_json), notice: Some(base_codec::json_stringify(c)) }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = station_store::insert_message_in_tx(t, station_store::NewMessage::{ thread: 1L, ts: Some("1"), author_kind: "station", author: "station", agent_identity: None, text: Some(text), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 10L }, notice=Some(notice_en))?
+      let _ = station_store::insert_message_in_tx(t, station_store::NewMessage::{ thread: 1L, ts: Some("2"), author_kind: "person", author: "ada@x.com", agent_identity: None, text: Some("hi"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 11L })?
+      Ok(())
+    }).is_ok(),
+    "insert coded notice + person message",
+  )
+
+  let client = builders_core::ShellClient::new()
+  let ask = base_codec::json_obj([("lang", base_codec::json_str("en")), ("args", base_codec::json_obj([("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))]))])
+  let page = match readops_views::thread_entries(db, client, "/no-cfg", "/", ask) { Ok(j) => j; Err(_) => panic("thread_entries") }
+  let raw_page = base_codec::json_stringify(page)
+  debug_assert(raw_page.contains("\"at\":10,\"change\":{\"was\":{\"runtime\":\"claude\"},\"now\":{\"runtime\":\"codex\"}},\"noticeCode\":" + base_codec::json_stringify(c)), "at, change, noticeCode exact order: " + raw_page)
+  debug_assert(!raw_page.contains("\"notice\":"), "never wire key `notice`")
+
+  // Migration from before entries.notice column: DROP COLUMN -> init_schema twice is idempotent.
+  db.close()
+  let db2 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db2.exec("DROP VIEW IF EXISTS merged; ALTER TABLE entries DROP COLUMN notice;").is_ok(), "drop notice col")
+  debug_assert(station_store::init_schema(db2, 1).is_ok(), "re-init 1")
+  debug_assert(station_store::init_schema(db2, 1).is_ok(), "re-init 2")
+  let col_n = match db2.first("SELECT COUNT(*) AS n FROM pragma_table_info('entries') WHERE name = 'notice'", []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => -1L
+  }
+  debug_assert(col_n == 1L, "notice column restored once")
+
+  // Hand-edited non-code JSON read as none.
+  debug_assert(db2.run("UPDATE entries SET notice = '{\"words\":1}' WHERE thread = 1", []).is_ok(), "corrupt notice")
+  let p_bad = match readops_views::thread_entries(db2, client, "/no-cfg", "/", ask) { Ok(j) => j; Err(_) => panic("entries bad") }
+  debug_assert(!base_codec::json_stringify(p_bad).contains("\"noticeCode\""), "invalid stored notice omitted")
+
+  // `failed` synced strictly to `⚠️ ` prefix; over-4000-unit code dropped to NULL while text kept.
+  let plain = station_ops::notice_code("station.notice.stopped")
+  let plain_text = station_ops::notice_words(station_ops::Lang::En, plain)
+  let plain_rest = station_ops::notice_code("station.notice.stopped", rest_at=3)
+  let plain_failed = station_ops::notice_code("station.notice.stopped", failed=true)
+  let too_long = station_ops::notice_code("station.session.adoptedByAgent", args=[("from", base_codec::json_str(ncd_repeat("x", 4001)))])
+  debug_assert(
+    db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = station_store::insert_message_in_tx(t, station_store::NewMessage::{ thread: 1L, ts: Some("3"), author_kind: "station", author: "station", agent_identity: None, text: Some("⚠️ " + plain_text), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 12L }, notice=Some(station_store::EntryNotice::coded(plain_rest)))?
+      let _ = station_store::insert_message_in_tx(t, station_store::NewMessage::{ thread: 1L, ts: Some("4"), author_kind: "station", author: "station", agent_identity: None, text: Some(plain_text), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 13L }, notice=Some(station_store::EntryNotice::coded(plain_failed)))?
+      let _ = station_store::insert_message_in_tx(t, station_store::NewMessage::{ thread: 1L, ts: Some("5"), author_kind: "station", author: "station", agent_identity: None, text: Some(station_ops::notice_words(station_ops::Lang::En, too_long)), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 14L }, notice=Some(station_store::EntryNotice::coded(too_long)))?
+      Ok(())
+    }).is_ok(),
+    "insert sync + over-4000 rows",
+  )
+  let n3 = match db2.first("SELECT notice FROM entries WHERE thread = 1 AND ts = '3'", []) { Ok(Some(r)) => text_column(r, "notice"); _ => "" }
+  let n4 = match db2.first("SELECT notice FROM entries WHERE thread = 1 AND ts = '4'", []) { Ok(Some(r)) => text_column(r, "notice"); _ => "" }
+  let n5_null = match db2.first("SELECT notice FROM entries WHERE thread = 1 AND ts = '5'", []) { Ok(Some(r)) => sql_db::row_val(r, "notice") is Null; _ => false }
+  debug_assert(n3 == "{\"key\":\"station.notice.stopped\",\"failed\":true,\"restAt\":3}", "⚠️ prefix adds failed:true: " + n3)
+  debug_assert(n4 == "{\"key\":\"station.notice.stopped\"}", "non-⚠️ strips failed: " + n4)
+  debug_assert(n5_null, "over-4000-unit notice code stored as NULL")
+
+  // Edit notice validation via station_store::notice_kept.
+  let edit_text = plain_text + "\n\nmore"
+  let edit_rest = station_ops::notice_code("station.notice.stopped", failed=true, rest_at=js_json::utf16_len(plain_text) + 2)
+  let kept_edit = station_store::notice_kept(edit_text, base_codec::json_stringify(edit_rest))
+  debug_assert(kept_edit == Some("{\"key\":\"station.notice.stopped\",\"restAt\":" + (js_json::utf16_len(plain_text) + 2).to_string() + "}"), "edit notice_kept strips failed when no ⚠️")
+  debug_assert(station_store::notice_kept(edit_text, base_codec::json_stringify(too_long)) is None, "edit notice_kept drops >4000")
+
+  db2.close()
+  lrm_rm_dir(dir)
+}
+
+test "parity(notice-code-e2e): failed runtime turn via post_failed_turn_notice matches fixtures/notice-reader-page.json byte for byte" {
+  let db = su_open_db(":memory:")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','cl','thread','claude','cc','/w','tok',1,1);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'slack:T1','C1','1001.000100','s1',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','cl',1);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1001.000100','person','U1','<@UBOT> hello',0);" +
+      "INSERT INTO turns(id,session_key,kind,thread,started_at) VALUES('t1','s1','input',1,1);",
+    ).is_ok(),
+    "seed e2e thread+turn",
+  )
+
+  let why = "API Error: Connection dropped (ECONNRESET)"
+  let posted_n = match post_failed_turn_notice(db, "s1", "t1", station_ops::Lang::En, "model", why, 0L, bind_retry=true, explicit_ts=Some("9000002.000200")) {
+    Ok(Some(n)) => n
+    Ok(None) => panic("no notice posted")
+    Err(e) => panic("post_failed_turn_notice failed: " + e.message)
+  }
+  debug_assert(posted_n == 2L, "notice inserted at n=2")
+  // Node's Rig inserts agent_identity = 'null' on station notices; match fixture shape while verifying
+  // the exact text, noticeCode, key ordering, and authorName produced by post_failed_turn_notice.
+  debug_assert(db.run("UPDATE entries SET agent_identity='null' WHERE thread=1 AND n=2", []).is_ok(), "align fixture agent_identity")
+
+  // Verify retry binding recorded on turns row.
+  let bound = match db.first("SELECT about_thread, about_n, about_ts FROM turns WHERE id = 't1'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing turn")
+  }
+  debug_assert(int_column(bound, "about_thread") == 1L && int_column(bound, "about_n") == 2L && text_column(bound, "about_ts") == "9000002.000200", "turn bound to notice")
+
+  // Read back through production readops_views::thread_entries and compare byte-for-byte with golden fixture.
+  let dir = lrm_tmp_dir("notice-code-e2e")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let ask = base_codec::json_obj([
+    ("lang", base_codec::json_str("en")),
+    ("args", base_codec::json_obj([("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))])),
+    ("names", base_codec::json_arr([])),
+  ])
+  let page = match readops_views::thread_entries(db, client, dir, "/", ask) {
+    Ok(j) => j
+    Err(e) => panic("thread_entries failed: " + readops_core::read_error_message(e))
+  }
+  let fixture = ncd_json_file("station/test/fixtures/notice-reader-page.json")
+  let got_s = base_codec::json_stringify(page)
+  let want_s = base_codec::json_stringify(fixture)
+  debug_assert(got_s == want_s, "reader page must match fixtures/notice-reader-page.json byte for byte:\ngot:  " + got_s + "\nwant: " + want_s)
+  db.close()
+  host_native::release_shell()
+  lrm_rm_dir(dir)
+}

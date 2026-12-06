@@ -1,0 +1,335 @@
+// Deep parity tests for `station/test/notice-last-bounded.test.ts` (lines 167-277) and
+// `station/test/notice-legacy-edits-bounded.test.ts` (lines 139-150, 180-215) against production
+// `readops_chats::{last_message,turn_notices,archive_last_key,archive_last_read}`,
+// `builders_stateful::Archive`, `ReadIndexBuilder::{prepare_archive_last,register_waiter,prune_cancelled_key,step_one,release_handover}`,
+// `LegacyEditsCoordinator`, `station_store::{init_schema,install_legacy_edits}`, and `turn_notices_with_bring_on`.
+
+import "base_codec"
+import "builders_core"
+import "builders_stateful"
+import "host_native"
+import "host_runtime"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "station_store"
+
+fn nb_eqp(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(xs) => xs
+    Err(e) => panic("EXPLAIN QUERY PLAN failed: " + e.message)
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<rows.length() {
+    if i > 0 { sb.write_string("\n") }
+    sb.write_string(text_column(rows[i], "detail"))
+  }
+  sb.to_string()
+}
+
+fn nb_finish_archive_last(db : sql_db::Db, tid : Int64) -> Unit {
+  let arch = builders_stateful::Archive::new(db)
+  for _ in 0..<100 {
+    match arch.step(tid, limit=64) {
+      Ok(true) => return
+      Ok(false) => ()
+      Err(e) => panic("Archive::step failed: " + step_err(e))
+    }
+  }
+  panic("Archive::step did not converge")
+}
+
+// ── notice-last-bounded.test.ts (lines 167-277) ──────────────────────────────
+
+test "parity(notice-last-bounded): old writer INSERT OR REPLACE invalidates prepared key and re-prepares cleanly with zero SCAN entries" {
+  let dir = lrm_tmp_dir("notice-last-replace")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+  let old = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','notice-replace',1)", []).is_ok(), "thread")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES (1,1,'message','agent','worker','first',1),(1,2,'message','agent','worker','second',2)")?
+      for n in 3..<100 {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,at) VALUES(1,?1,'edit','agent','worker',?1)", [base_codec::json_int(n)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed entries",
+  )
+  debug_assert(db.exec("DROP INDEX entries_letters").is_ok(), "drop entries_letters")
+  nb_finish_archive_last(db, 1L)
+  let k1 = match db.first(readops_chats::ARCHIVE_LAST_GUARD_SQL, [base_codec::json_int(1)]) { Ok(Some(r)) => text_column(r, "n"); _ => panic("guard 1") }
+  debug_assert(k1 == "2", "prepared key == 2, got: " + k1)
+
+  // Old writer replaces entry n=2 (message -> edit): trigger invalidates archive_last_guard.
+  debug_assert(old.run("INSERT OR REPLACE INTO entries(thread,n,kind,author_kind,author,at) VALUES(1,2,'edit','agent','worker',2)", []).is_ok(), "old INSERT OR REPLACE")
+  match readops_chats::last_message(db, base_codec::json_int(1)) {
+    Err(readops_core::ReadError::Refused(503, m)) => debug_assert(m.starts_with(readops_chats::LAST_MESSAGE_PENDING), "expected LAST_MESSAGE_PENDING, got: " + m)
+    _ => panic("expected 503 LAST_MESSAGE_PENDING after INSERT OR REPLACE")
+  }
+  nb_finish_archive_last(db, 1L)
+  let k2 = match db.first(readops_chats::ARCHIVE_LAST_GUARD_SQL, [base_codec::json_int(1)]) { Ok(Some(r)) => text_column(r, "n"); _ => panic("guard 2") }
+  debug_assert(k2 == "1", "re-prepared key == 1, got: " + k2)
+  let last = match readops_chats::last_message(db, base_codec::json_int(1)) { Ok(v) => v; Err(e) => panic(readops_core::read_error_message(e)) }
+  debug_assert(field(last, "text") == "first", "re-prepared last_message == first")
+
+  // Verify EXPLAIN QUERY PLAN on ARCHIVE_LAST_GUARD_SQL and ARCHIVE_LAST_TAIL_SQL: zero full-table SCAN entries.
+  let plan_guard = nb_eqp(db, readops_chats::ARCHIVE_LAST_GUARD_SQL, [base_codec::json_int(1)])
+  debug_assert(!plan_guard.contains("SCAN entries"), "guard query never scans entries: " + plan_guard)
+  let plan_tail = nb_eqp(db, readops_chats::ARCHIVE_LAST_TAIL_SQL, [base_codec::json_int(1)])
+  debug_assert(!plan_tail.contains("SCAN entries"), "tail query seeks entries PK: " + plan_tail)
+
+  old.close()
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "parity(notice-last-bounded): message key and merged text share a snapshot under concurrent writer" {
+  let dir = lrm_tmp_dir("notice-last-snapshot")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+  let writer = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','notice-snap',1); INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','agent','worker','before',1);").is_ok(), "seed")
+  let arch_init = builders_stateful::Archive::new(db)
+  debug_assert(arch_init.step(99L, limit=64).is_ok(), "install archive_last_meta")
+
+  let snap = db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Bool, String] {
+      let m1 = match readops_chats::last_message(db, base_codec::json_int(1)) {
+        Ok(v) => v
+        Err(e) => return Err(readops_core::read_error_message(e))
+      }
+      debug_assert(writer.run("UPDATE entries SET text='after' WHERE thread=1 AND n=1", []).is_ok(), "concurrent write")
+      let m2 = match readops_chats::last_message(db, base_codec::json_int(1)) {
+        Ok(v) => v
+        Err(e) => return Err(readops_core::read_error_message(e))
+      }
+      debug_assert(field(m1, "text") == "before" && field(m2, "text") == "before", "snapshot sees before")
+      Ok(true)
+    },
+  )
+  match snap {
+    Ok(true) => ()
+    Ok(false) => panic("snapshot returned false")
+    Err(e) => panic("snapshot isolation error: " + e)
+  }
+  let after = match readops_chats::last_message(db, base_codec::json_int(1)) { Ok(v) => v; Err(e) => panic(readops_core::read_error_message(e)) }
+  debug_assert(field(after, "text") == "after", "post-snapshot sees after")
+
+  writer.close()
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "parity(notice-last-bounded): turn_notices waits for handover, prepares multiple chats together, and per-caller cancel does not cancel sibling waiter" {
+  let dir = lrm_tmp_dir("notice-last-handover")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES('k','ember','all','claude','cc','/w','t',1,1,'ada@x.com');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at,home) VALUES(1,'chat','CHAT','nw-0','ada@x.com',1,'k'),(2,'chat','CHAT','nw-1','ada@x.com',1,'k');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'k','ember',1),(2,'k','ember',1);" +
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('turn','k','input',1,500,'completed','final');" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.1','message','agent','k','before',2),(2,1,'1.1','message','agent','k','before',2);",
+    ).is_ok(),
+    "seed multi-thread session",
+  )
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for tid in [1, 2] {
+        for n in 2..<151 {
+          let _ = t.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(?1,?2,'edit',1,'agent','k',?3,?2)", [base_codec::json_int(tid), base_codec::json_int(n), base_codec::json_str("edit-" + (tid - 1).to_string() + "-" + n.to_string())])?
+        }
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 150 edits per thread",
+  )
+  debug_assert(db.exec("DROP INDEX entries_letters").is_ok(), "drop entries_letters")
+
+  let client = builders_core::ShellClient::new()
+  let mk_ask = fn(skey : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("args", base_codec::json_obj([("key", base_codec::json_str(skey)), ("since", base_codec::json_int(0)), ("ended", base_codec::json_null()), ("lang", base_codec::json_str("zh"))])),
+      ("names", base_codec::json_arr([])),
+      ("processes", base_codec::json_arr([])),
+      ("clientKeys", base_codec::json_arr([])),
+    ])
+  }
+
+  // Unrelated missing session answers immediately without touching archive_last_guard.
+  let miss = match readops_chats::turn_notices(db, client, dir, "/", mk_ask("missing")) { Ok(v) => v; Err(e) => panic(readops_core::read_error_message(e)) }
+  debug_assert(match prop(miss, "notices") { Arr(xs) => xs.length() == 0; _ => false }, "missing session immediate empty")
+
+  // Session k refuses with BOTH thread ids batched together in LAST_MESSAGE_PENDING.
+  match readops_chats::turn_notices(db, client, dir, "/", mk_ask("k")) {
+    Err(readops_core::ReadError::Refused(503, m)) => {
+      debug_assert(m.starts_with(readops_chats::LAST_MESSAGE_PENDING) && m.contains("1") && m.contains("2"), "batched missing threads [1,2]: " + m)
+    }
+    _ => panic("expected 503 LAST_MESSAGE_PENDING for [1,2]")
+  }
+
+  // Handover-gated ReadIndexBuilder: register abandoned + kept waiters for threads 1 & 2.
+  let stop = host_runtime::CancelToken::new()
+  let builder = ReadIndexBuilder::new(path, stop, handover_open=false)
+  let c_abandoned = host_runtime::CancelToken::new()
+  let c_kept = host_runtime::CancelToken::new()
+  let w_ab1 = builder.register_waiter(KEY_ARCHIVE_LAST_PREFIX + "1", c_abandoned)
+  let w_k1 = builder.register_waiter(KEY_ARCHIVE_LAST_PREFIX + "1", c_kept)
+  let w_k2 = builder.register_waiter(KEY_ARCHIVE_LAST_PREFIX + "2", c_kept)
+
+  // While handover is closed, step_one does zero work and archive_last_guard stays absent/empty.
+  match builder.step_one(db) {
+    Ok(false) => ()
+    _ => panic("no work while handover closed")
+  }
+  debug_assert(db.has_schema("table", "archive_last_guard").unwrap_or(false) == false, "archive_last_guard not created before handover")
+
+  // Cancel abandoned waiter and prune: kept waiter MUST remain registered!
+  host_runtime::cancel(c_abandoned)
+  builder.prune_cancelled_key(KEY_ARCHIVE_LAST_PREFIX + "1")
+  let _ = w_ab1
+
+  // Release handover and step builder to convergence for both threads.
+  builder.release_handover()
+  let mut steps = 0
+  while steps < 100 {
+    steps += 1
+    match builder.step_one(db) {
+      Ok(true) => ()
+      Ok(false) => break
+      Err(e) => panic("builder.step_one failed: " + step_err(e))
+    }
+  }
+  debug_assert(w_k1.try_recv() == Ok(Some(Ok(()))), "kept waiter for thread 1 notified Ok")
+  debug_assert(w_k2.try_recv() == Ok(Some(Ok(()))), "kept waiter for thread 2 notified Ok")
+
+  // Now turn_notices_with_bring_on succeeds with both edited texts!
+  let res = match turn_notices_with_bring_on(db, client, dir, "/", mk_ask("k"), cancel=Some(c_kept)) {
+    Ok(v) => v
+    Err(e) => panic("turn_notices_with_bring_on failed: " + readops_core::read_error_message(e))
+  }
+  let notices = match prop(res, "notices") { Arr(xs) => xs; _ => panic("notices arr") }
+  debug_assert(notices.length() == 2, "both thread notices returned")
+  let texts : Array[String] = [field(notices[0], "text"), field(notices[1], "text")]
+  debug_assert(texts.contains("edit-0-150") && texts.contains("edit-1-150"), "both edited texts preserved")
+
+  // Pre-cancelled token fails immediately with "read cancelled".
+  match turn_notices_with_bring_on(db, client, dir, "/", mk_ask("k"), cancel=Some(c_abandoned)) {
+    Err(readops_core::ReadError::App(m)) => debug_assert(m == "read cancelled", "cancelled token returns read cancelled")
+    _ => panic("expected read cancelled")
+  }
+
+  builder.stop()
+  db.close()
+  host_native::release_shell()
+  lrm_rm_dir(dir)
+}
+
+// ── notice-legacy-edits-bounded.test.ts (lines 139-150, 180-215) ─────────────
+
+test "parity(notice-legacy-edits-bounded): new native entries_edits index does not make legacy view safe until view rebuilt" {
+  let (db, tid) = lp_old_notice_store(":memory:", 80, false, false)
+  lp_assert_503(readops_chats::last_message(db, sql_db::int64_to_json(tid)), "legacy edit lookup pending", "before native index")
+  lp_exec(db, "CREATE INDEX entries_edits ON entries(thread,target,n) WHERE target IS NOT NULL;")
+  lp_assert_503(readops_chats::last_message(db, sql_db::int64_to_json(tid)), "legacy edit lookup pending", "still 503 after index until view rebuilt")
+  // Rebuilding schema/view upgrades merged view to native entries_edits while legacy_edit_meta.scanned stays 0.
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "rebuild merged view via init_schema")
+  let m = match readops_chats::last_message(db, sql_db::int64_to_json(tid)) {
+    Ok(v) => v
+    Err(e) => panic("last_message after view rebuild: " + readops_core::read_error_message(e))
+  }
+  debug_assert(field(m, "text") == "original", "readable after view rebuild")
+  debug_assert(lp_i64(db, "SELECT scanned AS n FROM legacy_edit_meta WHERE id=1", []) == 0L, "legacy_edit_meta.scanned stays 0")
+  db.close()
+}
+
+test "parity(notice-legacy-edits-bounded): turn_notices shares LegacyEditsCoordinator across handover and independent cancellation" {
+  let dir = lrm_tmp_dir("notice-edit-coord")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES('k','ember','all','claude','cc','/w','t',1,1,'ada@x.com');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at,home) VALUES(1,'chat','CHAT','ne-coord','ada@x.com',1,'k');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'k','ember',1);" +
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('turn','k','input',1,500,'completed','final');" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.1','message','agent','k','before',2);",
+    ).is_ok(),
+    "seed session",
+  )
+  debug_assert(db.exec("DROP INDEX entries_edits; DROP INDEX IF EXISTS entries_target;").is_ok(), "drop edit indexes")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,2,'edit',1,'agent','k','edited',2)", [])?
+      for n in 3..<151 {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,?1,'edit',?2,'agent','k',?3,?1)", [base_codec::json_int(n), base_codec::json_int(n + 1000), base_codec::json_str("other-" + n.to_string())])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed edits",
+  )
+  debug_assert(station_store::install_legacy_edits(db, prefer_native=false).is_ok(), "install_legacy_edits")
+
+  let client = builders_core::ShellClient::new()
+  let mk_ask = fn(skey : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("args", base_codec::json_obj([("key", base_codec::json_str(skey)), ("since", base_codec::json_int(0)), ("ended", base_codec::json_null()), ("lang", base_codec::json_str("zh"))])),
+      ("names", base_codec::json_arr([])),
+      ("processes", base_codec::json_arr([])),
+      ("clientKeys", base_codec::json_arr([])),
+    ])
+  }
+
+  // Gate handover closed: LegacyEditsCoordinator refuses to scan while closed.
+  let stop = host_runtime::CancelToken::new()
+  let coord = LegacyEditsCoordinator::new(path, stop)
+  set_legacy_edits_handover_ready(false)
+  set_active_legacy_edits_coordinator(Some(coord))
+  coord.request_background()
+  debug_assert(!coord.step_once(), "coordinator does not scan before handover")
+  debug_assert(lp_i64(db, "SELECT scanned AS n FROM legacy_edit_meta WHERE id=1", []) == 0L, "scanned stays 0 before handover")
+
+  // Unrelated missing session succeeds immediately.
+  let miss = match turn_notices_with_bring_on(db, client, dir, "/", mk_ask("missing")) { Ok(v) => v; Err(e) => panic(readops_core::read_error_message(e)) }
+  debug_assert(match prop(miss, "notices") { Arr(xs) => xs.length() == 0; _ => false }, "missing session unaffected")
+
+  // Pre-cancelled reader returns "read cancelled" without disturbing coordinator.
+  let c_abandoned = host_runtime::CancelToken::new()
+  host_runtime::cancel(c_abandoned)
+  match turn_notices_with_bring_on(db, client, dir, "/", mk_ask("k"), cancel=Some(c_abandoned)) {
+    Err(readops_core::ReadError::App(m)) => debug_assert(m == "read cancelled", "abandoned reader cancelled")
+    _ => panic("expected read cancelled")
+  }
+  debug_assert(lp_i64(db, "SELECT scanned AS n FROM legacy_edit_meta WHERE id=1", []) == 0L, "scanned still 0 after cancel")
+
+  // Open handover -> coordinator runs one shared pass -> kept reader succeeds with edited text!
+  set_legacy_edits_handover_ready(true)
+  debug_assert(coord.step_once(), "coordinator prepares once handover opens")
+  clear_active_legacy_edits_coordinator(path)
+  let c_kept = host_runtime::CancelToken::new()
+  let kept = match turn_notices_with_bring_on(db, client, dir, "/", mk_ask("k"), cancel=Some(c_kept)) {
+    Ok(v) => v
+    Err(e) => panic("kept reader failed: " + readops_core::read_error_message(e))
+  }
+  let notices = match prop(kept, "notices") { Arr(xs) => xs; _ => panic("notices arr") }
+  debug_assert(notices.length() == 1 && field(notices[0], "text") == "edited", "kept reader sees edited text")
+  debug_assert(match prop(notices[0], "seq") { Num(d, _) => d.to_int() == 1; _ => false }, "kept reader seq == 1")
+
+  coord.stop()
+  db.close()
+  host_native::release_shell()
+  lrm_rm_dir(dir)
+}

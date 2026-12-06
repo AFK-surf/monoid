@@ -8,6 +8,7 @@ import "http"
 import "builders_index"
 import "builders_legacy"
 import "builders_requested"
+import "builders_stateful"
 import "readops_chats"
 import "readops_local"
 import "readops_views"
@@ -497,6 +498,43 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
       for tid in threads {
         for _ in 0..<4096 {
           match builders_core::card_posts_step(db, tid, limit=128) {
+            Ok(true) => break
+            Ok(false) => ()
+            Err(e) => return Err(step_err(e))
+          }
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
+  match listed(readops_chats::LAST_MESSAGE_PENDING) {
+    Some(ts) => {
+      let tids : Array[Int64] = []
+      for t in ts { tids.push(thread(t)) }
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => {
+          let tok = match cancel {
+            Some(t) => t
+            None => return Ok(false)
+          }
+          b.prepare_archive_last(tids, tok)?
+          return Ok(true)
+        }
+        None => ()
+      }
+      if !legacy_edits_handover_ready() {
+        return Err(refused)
+      }
+      let arch = builders_stateful::Archive::new(db)
+      for tid in tids {
+        for _ in 0..<4096 {
+          match cancel {
+            Some(tok) if host_runtime::cancelled(tok) => return Err("read cancelled")
+            _ => ()
+          }
+          match arch.step(tid, limit=64) {
             Ok(true) => break
             Ok(false) => ()
             Err(e) => return Err(step_err(e))

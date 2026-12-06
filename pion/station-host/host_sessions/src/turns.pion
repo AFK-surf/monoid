@@ -2,9 +2,12 @@ import "host_runtime"
 import "host_http"
 import "host_connects"
 import "host_shim"
+import "host_upkeep"
 import "base_codec"
+import "parse_claude"
 import "sql_db"
 import "station_drivers"
+import "station_ops"
 import "station_sessions"
 import "station_store"
 
@@ -127,7 +130,7 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
     Ok(None) => return Ok(())
     Err(err) => return Err(err.message)
   }
-  match error { Some(msg) => { let _ = turn_notice(w,db,key,turn,msg) }; None => () }
+  match error { Some(msg) => { let _ = turn_notice(w,db,key,turn,msg,data=data) }; None => () }
   let detail = match error { Some(msg) => base_codec::json_str(msg); None => base_codec::json_null() }
   e.store("endTurn",[id,base_codec::json_str(if error.is_none() { "completed" } else { "failed" }),detail,sql_db::row_val(row,"declared"),sql_db::row_val(row,"wait_seconds")])?
   if keep_running { return Ok(()) }
@@ -405,19 +408,11 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   }
 }
 
-fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true) -> Result[Unit,sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
-    let tid = row_id(row,"thread")?
-    let at = clock_now_ms(w)
-    let msg = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
-    let (n, _) = station_store::insert_message_in_tx(t,msg)?
-    if bind_retry {
-      let ts = station_store::format_message_ts(at, n)
-      let _ = t.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)])?
-    }
-    Ok(())
-  })
+fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true, data : String = "", reason : String = "") -> Result[Unit,sql_db::SqlError] {
+  let lang = if data != "" { host_upkeep::config_lang(w, data).lang } else { station_ops::Lang::En }
+  let eff_reason = if reason != "" { reason } else { parse_claude::failure_of(text) }
+  let _ = post_failed_turn_notice(db, key, turn, lang, eff_reason, text, clock_now_ms(w), bind_retry=bind_retry)?
+  Ok(())
 }
 
 // `since`: when the first of the turns it ended without a state started; an agent's post since then is its reply.

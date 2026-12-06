@@ -166,3 +166,64 @@ fn ReadIndexBuilder::prepare_card_posts(
   }
   Ok(())
 }
+
+/// Coalesced, handover-gated preparation of `archive_last` guards for `threads` (matching Node `Readers.prepareArchiveLast`).
+fn ReadIndexBuilder::prepare_archive_last(
+  self : ReadIndexBuilder,
+  threads : Array[Int64],
+  cancel : host_runtime::CancelToken,
+) -> Result[Unit, String] {
+  if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
+    return Err("station stopping")
+  }
+  if host_runtime::cancelled(cancel) {
+    return Err("read cancelled")
+  }
+  let keys : Array[String] = []
+  let seen : Map[Int64, Bool] = Map::new()
+  let chans : Array[Channel[Result[Unit, String]]] = []
+  for tid in threads {
+    if seen.contains(tid) { continue }
+    seen.set(tid, true)
+    let k = KEY_ARCHIVE_LAST_PREFIX + tid.to_string()
+    match self.try_register_waiter(k, cancel) {
+      Some(ch) => {
+        keys.push(k)
+        chans.push(ch)
+      }
+      None => {
+        for prev in keys { self.prune_cancelled_key(prev) }
+        if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
+          return Err("station stopping")
+        }
+        return Err("read cancelled")
+      }
+    }
+  }
+  for ch in chans {
+    let mut done = false
+    while !done {
+      if host_runtime::cancelled(cancel) {
+        for k in keys { self.prune_cancelled_key(k) }
+        return Err("read cancelled")
+      }
+      // timer: short poll slice to observe caller cancellation while awaiting archive_last builder channel
+      match ch.recv_timeout(10L) {
+        Ok(Some(Ok(_))) => done = true
+        Ok(Some(Err(e))) => {
+          for k in keys { self.prune_cancelled_key(k) }
+          return Err(e)
+        }
+        Ok(None) => {
+          for k in keys { self.prune_cancelled_key(k) }
+          if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
+            return Err("station stopping")
+          }
+          return Err("read cancelled")
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  Ok(())
+}

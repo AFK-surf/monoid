@@ -97,6 +97,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
+    let cloud_notifier = CloudNotifier::new(started)
     let waits = WaitPool::new(4,16)
     let previews = PreviewPool::new(32)
     // (a grant's command may run an hour: these are kept apart from the short waits above)
@@ -997,6 +998,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 comma_bridge.nudge_index(false)
                 if error.is_some() { let _ = owner.nudging.remove(key) } else if nudge_undeclared(w,s,engine,db,owner,key,run) { continue }
                 match finish(w,engine,db,key,turn,error,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener,remote_live=owner.remote_live) { Err(e) => io_eprintln(w,e); _ => () }
+                let notify_words = host_upkeep::config_lang(w,data)
+                let notify_lang = match notify_words.lang { Zh => "zh"; ZhTw => "zh-TW"; En => "en"; Ja => "ja"; Ko => "ko" }
+                let _ = cloud_notifier.on_turn_ended(db,builders_core::ShellClient::new(),data,peer_path_sep(),key,notify_lang,notify_words,clock_now_ms(w),fn(_id : String) -> Option[Int64] { None })
                 surface_asked(db,owner,key)
                 cmft_turn_ended(w,db,owner,key,turn,usage_gen)
                 if error.is_none() { arm_waiting_after_turn(db,owner,key,turn,clock_monotonic_us()/1000L) }
@@ -1016,6 +1020,21 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(ev) => engine.app.host.dispatch_event(ev)
         }
         upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
+        match cloud_notifier.gather_deadline_ms {
+          Some(dl) if clock_now_ms(w) >= dl => {
+            match fs_read(w, data + "/mesh/cloud.json") {
+              Ok(raw_cloud) => match base_codec::json_parse(raw_cloud) {
+                Ok(cj) => {
+                  let batches = cloud_notifier.flush_due(db, cj, clock_now_ms(w))
+                  if batches.length() > 0 { let _ = profiles.submit(PushCloudNotices(batches), None) }
+                }
+                Err(_) => ()
+              }
+              Err(_) => ()
+            }
+          }
+          _ => ()
+        }
       }
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)

@@ -1,0 +1,253 @@
+// Deep parity tests for `station/test/notify.test.ts` (lines 129-311) against production
+// `CloudNotifier`, `BilledCooldown`, `apply_login_deadline`, `station_cloud::{stillfail_spec,signed_post_headers,StationKey}`.
+
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "host_upkeep"
+import "sql_db"
+import "station_cloud"
+import "station_ops"
+import "station_store"
+
+fn cn_test_cloud() -> base_codec::Json {
+  base_codec::json_obj([
+    ("origin", base_codec::json_str("http://127.0.0.1:9999")),
+    ("station", base_codec::json_str("s")),
+    ("workspace", base_codec::json_str("ws")),
+    ("workspace_name", base_codec::json_str("ws")),
+    ("name", base_codec::json_str("s")),
+    ("joined", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("w2")),
+        ("workspace_name", base_codec::json_str("W2")),
+        ("name", base_codec::json_str("s")),
+      ]),
+    ])),
+  ])
+}
+
+test "parity(notify): CloudNotifier gathers turns + person + station notices over 1s window, routes home vs joined vs gone, and produces signed_post_headers" {
+  let dir = lrm_tmp_dir("cloud-notify-gather")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = su_open_db(":memory:")
+  let client = builders_core::ShellClient::new()
+  let cloud = cn_test_cloud()
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+  let no_deadline = fn(_id : String) -> Option[Int64] { None }
+
+  let notifier = CloudNotifier::new(1000L)
+
+  // Seed home workspace session k + chat + person message + completed final turn.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES('k','ember','all','claude','cc','/w','t',1,1,'ada@x.com');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at,home) VALUES(1,'chat','CHAT','1.1','ada@x.com',1,'k');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'k','ember',1);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.2','message','person','bob@x.com','看一下',1001);" +
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('t1','k','input',1002,1004,'completed','final');" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,declared,at) VALUES(1,2,'1.3','message','agent','k','好了','final',1003);",
+    ).is_ok(),
+    "seed home chat",
+  )
+
+  let t0 = 2000L
+  debug_assert(
+    notifier.on_entries(
+      db, client, dir, "/", 1L,
+      [base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("bob@x.com")), ("text", base_codec::json_str("看一下")), ("at", base_codec::json_int(1001))])],
+      "zh", words, t0, no_deadline,
+    ) == Ok(1),
+    "on_entries queued person message",
+  )
+  debug_assert(notifier.on_turn_ended(db, client, dir, "/", "k", "zh", words, t0 + 100L, no_deadline) == Ok(1), "on_turn_ended queued 1")
+  // Same turn noticed again -> deduped via notifier.ended map!
+  debug_assert(notifier.on_turn_ended(db, client, dir, "/", "k", "zh", words, t0 + 200L, no_deadline) == Ok(0), "duplicate turn ended ignored")
+  // Station warning inserted after the turn ended.
+  debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,3,'1.4','message','station','station','⚠️ 没能启动',1005)").is_ok(), "insert station warning")
+  debug_assert(
+    notifier.on_entries(
+      db, client, dir, "/", 1L,
+      [base_codec::json_obj([("n", base_codec::json_int(3)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("station")), ("author", base_codec::json_str("station")), ("text", base_codec::json_str("⚠️ 没能启动")), ("at", base_codec::json_int(1005))])],
+      "zh", words, t0 + 250L, no_deadline,
+    ) == Ok(1),
+    "on_entries queued station warning",
+  )
+
+  // Nothing flushed before 1s window elapses.
+  debug_assert(notifier.flush_due(db, cloud, t0 + 999L).length() == 0, "nothing before 1s")
+
+  // At +1s, all 3 notices are gathered into ONE home batch (target=None).
+  let batches1 = notifier.flush_due(db, cloud, t0 + 1000L)
+  debug_assert(batches1.length() == 1, "gathered into 1 batch")
+  debug_assert(batches1[0].0 is None, "home workspace target is None")
+  let home_notices = batches1[0].1
+  debug_assert(home_notices.length() == 3, "3 notices in home batch")
+  let mut saw_done = false
+  let mut saw_failed = false
+  let mut saw_msg = false
+  for n in home_notices {
+    let k = field(n, "kind")
+    let txt = field(n, "text")
+    let seq = match prop(n, "seq") { Num(d, _) => d.to_int(); _ => -1 }
+    if k == "done" && txt == "好了" && seq == 2 { saw_done = true }
+    if k == "failed" && txt == "没能启动" && seq == 3 { saw_failed = true }
+    if k == "message" && txt == "看一下" && seq == 1 { saw_msg = true }
+  }
+  debug_assert(saw_done && saw_failed && saw_msg, "home batch has done(2), failed(3), message(1)")
+
+  // Joined workspace `w2` gets its own batch naming `"w2"`; removed/unknown workspace `gone` is dropped.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('j','ember','all','claude','cc','/j','tj',1,1,'cy@x.com','w2'),('g','ember','all','claude','cc','/g','tg',1,1,'dee@x.com','gone');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at,home) VALUES(2,'chat','CHAT','2.1','cy@x.com',1,'j'),(3,'chat','CHAT','3.1','dee@x.com',1,'g');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'j','ember',1),(3,'g','ember',1);",
+    ).is_ok(),
+    "seed joined + gone chats",
+  )
+  let t1 = t0 + 2000L
+  let _ = notifier.on_entries(db, client, dir, "/", 2L, [base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("eve@x.com")), ("text", base_codec::json_str("在吗")), ("at", base_codec::json_int(2001))])], "zh", words, t1, no_deadline)
+  let _ = notifier.on_entries(db, client, dir, "/", 3L, [base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("fay@x.com")), ("text", base_codec::json_str("在吗")), ("at", base_codec::json_int(2002))])], "zh", words, t1, no_deadline)
+  let batches2 = notifier.flush_due(db, cloud, t1 + 1000L)
+  debug_assert(batches2.length() == 1, "only joined w2 batch emitted (gone dropped)")
+  debug_assert(batches2[0].0 == Some("w2"), "explicit joined workspace w2")
+  debug_assert(batches2[0].1.length() == 1 && field(batches2[0].1[0], "session") == "j" && field(batches2[0].1[0], "text") == "在吗", "joined notice payload")
+
+  // Verify signed cloud wire contract matches `station_cloud::stillfail_spec()` notify_path + notify_tag.
+  let spec = station_cloud::stillfail_spec()
+  debug_assert(spec.notify_path == "/v1/stations/notify", "notify_path")
+  let seed = Bytes::new(32)
+  let skey = match station_cloud::StationKey::from_seed(seed) { Ok(k) => k; Err(e) => panic(e) }
+  let wire_body = base_codec::json_stringify(base_codec::json_obj([("notices", base_codec::json_arr(batches2[0].1)), ("workspace", base_codec::json_str("w2"))]))
+  let hdrs = match station_cloud::signed_post_headers("http://127.0.0.1:9999", "s", spec.notify_tag, wire_body, 1700000L, skey) {
+    Ok(h) => h
+    Err(e) => panic(e)
+  }
+  debug_assert(hdrs.length() >= 3, "signed_post_headers produced Ed25519 signature headers")
+
+  db.close()
+  host_native::release_shell()
+  lrm_rm_dir(dir)
+}
+
+test "parity(notify): login card deadline suffix annotates local active login cards only" {
+  let db = su_open_db(":memory:")
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+  let now = 1000000L
+  let deadline = fn(login : String) -> Option[Int64] {
+    if login == "L1" {
+      Some(now + 14L * 60000L + 5000L)
+    } else if login == "L2" {
+      Some(now + 20000L)
+    } else {
+      None
+    }
+  }
+  let cards : Array[(Int64, String)] = [
+    (1L, "{\"type\":\"login\",\"login\":\"L1\"}"),
+    (2L, "{\"type\":\"login\",\"login\":\"L1\",\"station\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}"),
+    (3L, "{\"type\":\"options\",\"options\":[{\"label\":\"好\"}]}"),
+    (4L, "{\"type\":\"login\",\"login\":\"gone\"}"),
+    (5L, "{\"type\":\"login\",\"login\":\"L2\"}"),
+  ]
+  for pair in cards {
+    let (tid, card_json) = pair
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(?1,'chat','CHAT',?2,1)", [sql_db::int64_to_json(tid), base_codec::json_str("c-" + tid.to_string())]).is_ok(), "thread")
+    debug_assert(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = station_store::insert_message_in_tx(t, station_store::NewMessage::{
+          thread: tid, ts: Some("1.2"), author_kind: "agent", author: "k", agent_identity: None,
+          text: Some("要你登录 gh"), attachments: None, quotes: None, declared: None, client: None,
+          card: Some(card_json), options: None, proposal: None, at: 1L,
+        })?
+        Ok(())
+      }).is_ok(),
+      "insert card message",
+    )
+  }
+
+  let mk_notice = fn(tid : Int64) -> base_codec::Json {
+    base_codec::json_obj([
+      ("to", base_codec::json_arr([base_codec::json_str("ada@x.com")])),
+      ("kind", base_codec::json_str("block")),
+      ("session", base_codec::json_str("s" + tid.to_string())),
+      ("thread", sql_db::int64_to_json(tid)),
+      ("seq", base_codec::json_int(1)),
+      ("title", base_codec::json_str("部署")),
+      ("by", base_codec::json_str("k")),
+      ("text", base_codec::json_str("要你登录 gh")),
+      ("at", base_codec::json_int(1)),
+    ])
+  }
+
+  let t1 = field(apply_login_deadline(db, mk_notice(1L), words, now, deadline), "text")
+  let t2 = field(apply_login_deadline(db, mk_notice(2L), words, now, deadline), "text")
+  let t3 = field(apply_login_deadline(db, mk_notice(3L), words, now, deadline), "text")
+  let t4 = field(apply_login_deadline(db, mk_notice(4L), words, now, deadline), "text")
+  let t5 = field(apply_login_deadline(db, mk_notice(5L), words, now, deadline), "text")
+  debug_assert(t1 == "要你登录 gh（15 分钟内完成登录）", "L1 14m5s -> 15m: " + t1)
+  debug_assert(t2 == "要你登录 gh", "remote station login untouched: " + t2)
+  debug_assert(t3 == "要你登录 gh", "options card untouched: " + t3)
+  debug_assert(t4 == "要你登录 gh", "ended/gone login untouched: " + t4)
+  debug_assert(t5 == "要你登录 gh（1 分钟内完成登录）", "L2 20s -> 1m: " + t5)
+  db.close()
+}
+
+test "parity(notify): billed-fallback notices enforce 4h per-(workspace,runtime) cooldown and strip internal ws on wire" {
+  let db = su_open_db(":memory:")
+  let cloud = base_codec::json_obj([
+    ("origin", base_codec::json_str("http://x")),
+    ("station", base_codec::json_str("s")),
+    ("workspace", base_codec::json_str("ws-home")),
+    ("workspace_name", base_codec::json_str("Home")),
+    ("name", base_codec::json_str("willow")),
+    ("joined", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-joined")),
+        ("workspace_name", base_codec::json_str("Joined")),
+        ("name", base_codec::json_str("willow-joined")),
+      ]),
+    ])),
+  ])
+  let notifier = CloudNotifier::new(0L)
+  let t0 = 1790000000000L
+
+  // First fallback in home workspace for claude -> accepted.
+  debug_assert(notifier.notify_billed_fallback(cloud, None, "claude", "Claude Code", "OpenRouter", t0, t0), "first home claude accepted")
+  // Second within 4h for same (ws-home, claude) -> suppressed.
+  debug_assert(!notifier.notify_billed_fallback(cloud, Some("ws-home"), "claude", "Claude Code", "OpenRouter", t0 + 3L * 3600000L, t0 + 100L), "repeat within 4h suppressed")
+  // Different runtime in same workspace -> accepted.
+  debug_assert(notifier.notify_billed_fallback(cloud, Some("ws-home"), "codex", "Codex", "API Key", t0 + 1000L, t0 + 100L), "different runtime accepted")
+  // Different workspace (joined) for claude -> accepted.
+  debug_assert(notifier.notify_billed_fallback(cloud, Some("ws-joined"), "claude", "Claude Code", "OpenRouter", t0 + 2000L, t0 + 100L), "joined workspace accepted")
+  // After 4 hours -> accepted again.
+  debug_assert(notifier.notify_billed_fallback(cloud, Some("ws-home"), "claude", "Claude Code", "OpenRouter", t0 + 4L * 3600000L, t0 + 100L), "after 4h accepted again")
+
+  let batches = notifier.flush_due(db, cloud, t0 + 1000L)
+  debug_assert(batches.length() == 2, "2 workspace batches (home + joined)")
+  let mut home_arr : Array[base_codec::Json] = []
+  let mut joined_arr : Array[base_codec::Json] = []
+  for b in batches {
+    match b.0 {
+      None => home_arr = b.1
+      Some("ws-joined") => joined_arr = b.1
+      _ => panic("unexpected workspace batch")
+    }
+  }
+  debug_assert(home_arr.length() == 3, "3 notices in home batch")
+  debug_assert(joined_arr.length() == 1, "1 notice in joined batch")
+  let n0 = home_arr[0]
+  debug_assert(
+    field(n0, "audience") == "managers" &&
+    field(n0, "kind") == "billed" &&
+    field(n0, "session") == "billed:claude" &&
+    field(n0, "title") == "willow" &&
+    field(n0, "by") == "Claude Code" &&
+    field(n0, "text") == "OpenRouter",
+    "exact billed notice fields",
+  )
+  debug_assert(base_codec::json_get(n0, "ws") is None, "internal ws field stripped on wire")
+  debug_assert(field(joined_arr[0], "title") == "willow-joined", "joined batch uses joined station name")
+  debug_assert(base_codec::json_get(joined_arr[0], "ws") is None, "joined internal ws stripped on wire")
+  db.close()
+}

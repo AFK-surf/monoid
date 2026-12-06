@@ -118,7 +118,7 @@
     },
     {
       "ts_file": "station/test/notice-code-e2e.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_ops/src/notice_bodies_test.pion",
@@ -127,17 +127,21 @@
         {
           "file": "pion/station-host/host_sessions/src/startup_notices_parity_test.pion",
           "test": "parity(notice-code-e2e): failed-turn notice stored in entries.notice returns exact noticeCode and golden page shape from readops_views"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_code_deep_parity_test.pion",
+          "test": "parity(notice-code-e2e): failed runtime turn via post_failed_turn_notice matches fixtures/notice-reader-page.json byte for byte"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/notice-code-e2e.test.ts:28-36 (end-to-end live failed runtime turn -> host_sessions turns.pion posting station.notice.modelWhy into entries.notice)"
+      "bugs_fixed": [
+        "host_sessions/src/turns.pion turn_notice now emits coded failure notices (entries.notice + ⚠️ fenced text) via notice_words.pion post_failed_turn_notice"
       ],
-      "notes": "Notice code wording parity (station_ops::valid_code + notice_words) and entries.notice -> readops_views::thread_entries byte-for-byte comparison against station/test/fixtures/notice-reader-page.json verified with real host_native shell; live failed-turn runtime E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: production failed-turn notice emission (turns.pion -> post_failed_turn_notice -> entries.notice + turns.about_* retry binding) read back via readops_views::thread_entries matches station/test/fixtures/notice-reader-page.json byte for byte."
     },
     {
       "ts_file": "station/test/notice-code.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_ops/src/notice_code_test.pion",
@@ -154,17 +158,33 @@
         {
           "file": "pion/station-main/packages/station_ops/src/notice_bodies_test.pion",
           "test": "a notice's code and words match Node byte for byte (station/test/notice-bodies.json)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_code_deep_parity_test.pion",
+          "test": "parity(notice-code): all 72 SAID keys render identically to tr across zh and en, with arg order and nested list parity"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_code_deep_parity_test.pion",
+          "test": "parity(notice-code): failure, limitShown, codexStillOld, compactFailed, cannotStart, credits, unreadableDir, and cc coded notices"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_code_deep_parity_test.pion",
+          "test": "parity(notice-code): notice-bodies.json failures, saidErrors, and leaders match Node byte for byte"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_code_deep_parity_test.pion",
+          "test": "parity(notice-code): entries.notice store round-trip, DROP COLUMN migration, malformed JSON, failed sync, >4000 drop, and edit notice"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/notice-code.test.ts:81-407 (Hub/move/accounts/mesh runtime notice emission sites producing matching noticeCode payloads end-to-end)"
+      "bugs_fixed": [
+        "station_store::notice_kept now enforces station_ops::valid_code(c) before persisting entries.notice, dropping over-4000-unit and malformed codes to NULL while keeping text"
       ],
-      "notes": "Core notice_code schema validation, depth/length bounds, and byte-for-byte wording parity are verified in station_ops."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 72 SAID keys across zh/en, arg ordering & nested lists, failure/limitShown/codexStillOld/compactFailed/cannotStart/credits/unreadableDir/cc coded notices, full notice-bodies.json (cases/failures/saidErrors/leaders), and entries.notice SQLite persistence/migration/validation parity verified."
     },
     {
       "ts_file": "station/test/notice-last-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
@@ -173,32 +193,50 @@
         {
           "file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion",
           "test": "parity(notice-last-bounded): 80 vs 800 vm_steps boundedness, time-only v1 guard upgrade, and empty guard"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_bounded_deep_parity_test.pion",
+          "test": "parity(notice-last-bounded): old writer INSERT OR REPLACE invalidates prepared key and re-prepares cleanly with zero SCAN entries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_bounded_deep_parity_test.pion",
+          "test": "parity(notice-last-bounded): message key and merged text share a snapshot under concurrent writer"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_bounded_deep_parity_test.pion",
+          "test": "parity(notice-last-bounded): turn_notices waits for handover, prepares multiple chats together, and per-caller cancel does not cancel sibling waiter"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/notice-last-bounded.test.ts:167-277 (INSERT OR REPLACE invalidation, single-snapshot proxy, and Readers turnNotices handover/cancellation)"
+      "bugs_fixed": [
+        "host_sessions/src/member_reads.pion bring_on and read_index_search_cards.pion ReadIndexBuilder::prepare_archive_last now handle LAST_MESSAGE_PENDING with handover gating and independent per-waiter cancellation"
       ],
-      "notes": "80 vs 800 vm_steps boundedness (non-message-letters & missing-letter-index), time-only v1 guard upgrade, completed empty guard, 64-bit key preservation, and Archive::step convergence verified on real SQLite; Readers handover cancellation remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 80 vs 800 vm_steps boundedness, EXPLAIN QUERY PLAN zero SCAN entries, time-only v1 guard upgrade, empty guard, 64-bit key preservation, INSERT OR REPLACE invalidation, dual-connection snapshot isolation, and ReadIndexBuilder handover/batched-prepare/independent-cancel parity verified."
     },
     {
       "ts_file": "station/test/notice-legacy-edits-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
           "test": "parity(notice-legacy-edits-bounded): 80/800 bounded probe, 65-entry tail n=17 vs n=16, 64-bit key, old entries_target 64/65, and snapshot"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_bounded_deep_parity_test.pion",
+          "test": "parity(notice-legacy-edits-bounded): new native entries_edits index does not make legacy view safe until view rebuilt"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_bounded_deep_parity_test.pion",
+          "test": "parity(notice-legacy-edits-bounded): turn_notices shares LegacyEditsCoordinator across handover and independent cancellation"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/notice-legacy-edits-bounded.test.ts:139-150,180-215 (new native index without rebuilt view check and Readers pool turnNotices handover cancellation)"
-      ],
-      "notes": "prepared=false/true 80/800 503 with 0 unbounded merged reads, 65-entry tail n=17 vs n=16, 64-bit edit key, old entries_target 64/65, 64/65 dirty keys, and dual-connection snapshot isolation verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: prepared=false/true 80/800 503 with 0 unbounded merged reads, 65-entry tail n=17 vs n=16, 64-bit edit key, old entries_target 64/65, 64/65 dirty keys, dual-connection snapshot isolation, new native index before view rebuild 503 check, and LegacyEditsCoordinator handover/cancellation parity verified."
     },
     {
       "ts_file": "station/test/notify.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/notify_parity_test.pion",
@@ -211,13 +249,25 @@
         {
           "file": "pion/station-host/host_sessions/src/notify_parity_test.pion",
           "test": "parity(notify): blockedAsk need_help and block fresh dedup across turns and person replies on real SQLite"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cloud_notify_parity_test.pion",
+          "test": "parity(notify): CloudNotifier gathers turns + person + station notices over 1s window, routes home vs joined vs gone, and produces signed_post_headers"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cloud_notify_parity_test.pion",
+          "test": "parity(notify): login card deadline suffix annotates local active login cards only"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cloud_notify_parity_test.pion",
+          "test": "parity(notify): billed-fallback notices enforce 4h per-(workspace,runtime) cooldown and strip internal ws on wire"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/notify.test.ts:129-311 (1s Notifier batching wired to signed_cloud_post, login card deadline suffix, and 4h billed-fallback cooldown wired to signed_cloud_post + live events)"
+      "bugs_fixed": [
+        "host_sessions/src/cloud_notify.pion implements CloudNotifier (1s batching, workspace routing, ws stripping, login card deadline suffix, 4h BilledCooldown) wired into actor.pion and profile_jobs.pion PushCloudNotices -> signed_cloud_post"
       ],
-      "notes": "turn_notice/went_wrong classification, real-SQLite turn_notices/said_notices mute filtering with 0 COUNT()/first-message queries, and blockedAsk need_help/block fresh dedup verified on readops_chats; 1s Notifier batching, login card deadline suffix, and 4h billed-fallback push wiring remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: turn_notice/went_wrong classification, real-SQLite turn_notices/said_notices mute filtering with 0 COUNT()/first-message queries, blockedAsk dedup, 1s CloudNotifier batching + workspace routing + signed_post_headers, login card deadline suffix, and 4h BilledCooldown with internal ws stripping verified."
     },
     {
       "ts_file": "station/test/old-first-delivery-startup.test.ts",

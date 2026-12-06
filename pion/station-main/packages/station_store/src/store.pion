@@ -10,6 +10,7 @@ import "jscase"
 import "sql_db"
 import "station_common"
 import "station_conv"
+import "station_ops"
 
 pub struct Store {
   pub db : sql_db::Db
@@ -122,13 +123,16 @@ pub fn EntryNotice::coded(code : base_codec::Json) -> EntryNotice {
   EntryNotice::{ profile: None, runtime: None, change: None, notice: Some(base_codec::json_stringify(code)) }
 }
 
-/// A notice's code as `entries.notice` keeps it beside `text` (Node `ops/notice-code.ts` `asNotice`): `failed` exactly
-/// when `text` begins with `⚠️ `, whatever the code said, in the contract's member order (`key`, `args`, `failed`,
-/// `restAt`). None where `code` is no object with a string `key`.
+/// A notice's code as `entries.notice` keeps it beside `text` (Node `ops/notice-code.ts` `asNotice`): valid whole
+/// (`station_ops::valid_code`), with `failed` exactly when `text` begins with `⚠️ `, whatever the code said, in the
+/// contract's member order (`key`, `args`, `failed`, `restAt`). None where `code` is not a valid notice code.
 pub fn notice_kept(text : String, code : String) -> Option[String] {
   let c = match base_codec::json_parse(code) {
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(_) => return None
+  }
+  if !station_ops::valid_code(c) {
+    return None
   }
   let key = match base_codec::json_get(c, "key") {
     Some(base_codec::Json::Str(k)) => k

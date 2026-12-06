@@ -37,6 +37,8 @@ enum ProfileWork {
   MoveProfile(String,String,String)
   // Manager push notifications for expired/restricted profile logins (posted off-actor to `/v1/stations/notify`).
   PushLoginNotices(Array[(Option[String],base_codec::Json)])
+  // Gathered turn/entry/billed push notification batches (posted off-actor to `/v1/stations/notify`).
+  PushCloudNotices(Array[(Option[String],Array[base_codec::Json])])
   // Periodic Kimi Code OAuth scan + renewal (off-actor on `WaitPool`: never reads disk on sessions actor).
   ScanRenewKimis(Int64,String)
   // Interactive HTTP/OAuth device-code login steps (Console, Kimi, Copilot, Cursor).
@@ -205,6 +207,12 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       match post_profile_login_notices(w,self.stop,self.data,batches) {
         Ok(_) => ()
         Err(e) => io_eprintln(w,"notify: profile login notices dropped: " + e)
+      }
+    }
+    PushCloudNotices(batches) => {
+      match post_notice_batches(w,self.stop,self.data,batches) {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w,"notify: cloud notices dropped: " + e)
       }
     }
     ScanRenewKimis(now_ms,skip_json) => {
