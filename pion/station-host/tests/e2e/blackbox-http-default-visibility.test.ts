@@ -148,7 +148,7 @@ test("blackbox HTTP: threads.default_hidden and per-viewer shown_chats / hidden_
     assert.equal(await isHidden(s.memberB), false);
 
     // Mark thread as default_hidden = 1 (as a hide connect does).
-    const db = new DatabaseSync(join(s.a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
     try {
       db.prepare("UPDATE threads SET default_hidden = 1 WHERE id = ?").run(threadId);
     } finally {
@@ -171,7 +171,7 @@ test("blackbox HTTP: threads.default_hidden and per-viewer shown_chats / hidden_
     assert.equal(await isHidden(s.memberA), true, "expected re-hidden for memberA");
 
     // When default_hidden is cleared (e.g. surfaced), memberB sees it, while memberA (who hid by hand) keeps it hidden.
-    const db2 = new DatabaseSync(join(s.a.data, "stillfail.db"));
+    const db2 = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
     try {
       const shownCount = (db2.prepare("SELECT COUNT(*) AS n FROM shown_chats WHERE thread = ?").get(threadId) as any).n;
       assert.equal(shownCount, 0, "hiding by hand drops shown_chats row");

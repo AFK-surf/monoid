@@ -11,7 +11,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   host_upkeep         station-host-upkeep (host_upkeep/tests/contract + integration.mjs)
   host_portable_x64   station-host-portable (linux-x64) + pion-station-real-e2e-linux
   host_portable_arm64 station-host-portable (linux-arm64)
-  host_e2e            station-host-e2e shards (faults, moves, copies, live-peers)
+  host_e2e            station-host-e2e shards (faults, moves, copies, live-peers, blackbox-0, blackbox-1)
   host_token          station-host-token (claude-token-e2e + 12 workspace member suites)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   portable_targets    JSON array of targets for station-host-portable matrix

@@ -79,7 +79,7 @@ test("blackbox HTTP: AgentsDoor serves /health, /mcp auth & JSON-RPC, /jobs/noti
     assert.equal(created.status, 200, created.body.toString("utf8"));
     const sessionKey = JSON.parse(created.body.toString("utf8")).key as string;
 
-    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     let sessionToken = "";
     try {
       const row = db.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey) as { token?: string } | undefined;
@@ -137,7 +137,7 @@ test("blackbox HTTP: AgentsDoor serves /health, /mcp auth & JSON-RPC, /jobs/noti
     assert.ok(startedJob.id, JSON.stringify(startJobJson));
 
     let jobToken = "";
-    const db2 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const db2 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
       const row = db2.prepare("SELECT token FROM jobs WHERE id = ?").get(startedJob.id) as { token?: string } | undefined;
       assert.ok(row?.token, `expected job token for ${startedJob.id}`);
@@ -165,7 +165,7 @@ test("blackbox HTTP: AgentsDoor serves /health, /mcp auth & JSON-RPC, /jobs/noti
     assert.deepEqual(await bigNotify.json(), { error: "length limit exceeded" });
 
     // Verify the valid notice persisted in job_notices.
-    const db3 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const db3 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
       const notices = db3.prepare("SELECT text FROM job_notices WHERE job_id = ?").all(startedJob.id) as Array<{ text: string }>;
       assert.deepEqual(notices.map((n) => n.text), ["built-ok"]);
