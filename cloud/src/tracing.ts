@@ -125,13 +125,14 @@ const isOverloaded = (error: unknown) => Boolean((error as { overloaded?: unknow
 
 /**
  * A call to a Durable Object that changes nothing it may not change twice, made once more when it failed (Cloudflare
- * moved or restarted the object), unless it is overloaded. `call` gets its stub itself: one whose call failed stays broken.
+ * moved or restarted the object), unless it is overloaded or `skip` names an application refusal. `call` gets its stub
+ * itself: one whose call failed stays broken.
  */
-export async function onceMore<T>(call: () => Promise<T>): Promise<T> {
+export async function onceMore<T>(call: () => Promise<T>, skip?: (error: unknown) => boolean): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (isOverloaded(error)) throw error;
+    if (isOverloaded(error) || skip?.(error)) throw error;
     return call();
   }
 }

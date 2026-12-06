@@ -161,6 +161,26 @@ export class Directory extends ProductionDirectory {
     this.#losing.call();
     return super.isStation(station);
   }
+  #readLosing = new Losing();
+  /** The next calls of `workspace`, `credentialDevice` and `me` fail. */
+  loseRead(times: number, overloaded?: boolean) {
+    this.#readLosing.lose(times, overloaded);
+  }
+  readAskedSince() {
+    return this.#readLosing.askedSince();
+  }
+  override workspace(...args: Parameters<ProductionDirectory["workspace"]>) {
+    this.#readLosing.call();
+    return super.workspace(...args);
+  }
+  override credentialDevice(...args: Parameters<ProductionDirectory["credentialDevice"]>) {
+    this.#readLosing.call();
+    return super.credentialDevice(...args);
+  }
+  override me(...args: Parameters<ProductionDirectory["me"]>) {
+    this.#readLosing.call();
+    return super.me(...args);
+  }
   /** The console's made-up cloud in use (console-seed.ts), its admin the account given. */
   seedConsole(admin: { sub: string; email: string }) {
     this.ctx.storage.transactionSync(() => seedConsole(this.ctx.storage.sql, nowSeconds(), admin));
@@ -533,6 +553,18 @@ export class Station extends ProductionStation {
     this.#losing.call();
     return super.isStation(station);
   }
+  #connectLosing = new Losing();
+  /** The next calls of `fetch` (station presence socket opening) fail. */
+  loseConnect(times: number, overloaded?: boolean) {
+    this.#connectLosing.lose(times, overloaded);
+  }
+  connectAskedSince() {
+    return this.#connectLosing.askedSince();
+  }
+  override async fetch(request: Request): Promise<Response> {
+    this.#connectLosing.call();
+    return super.fetch(request);
+  }
   /** The presence alarm's check, as if it ran at `ms`. */
   sweepAt(ms: number) {
     return this.sweep(ms);
@@ -608,9 +640,20 @@ export class Account extends ProductionAccount {
   losePersonLock(times: number, overloaded = false) {
     this.#personLockLosing.lose(times, overloaded);
   }
+  personLockAskedSince() {
+    return this.#personLockLosing.askedSince();
+  }
   override personalLockState(root?: string, genesis?: string, after?: number) {
     this.#personLockLosing.call();
     return super.personalLockState(root, genesis, after);
+  }
+  #eventsLosing = new Losing();
+  /** The next calls of `fetch` (device events socket opening) fail. */
+  loseEvents(times: number, overloaded?: boolean) {
+    this.#eventsLosing.lose(times, overloaded);
+  }
+  eventsAskedSince() {
+    return this.#eventsLosing.askedSince();
   }
   #authLosing = new Losing();
   #authLate = false;
@@ -660,6 +703,7 @@ export class Account extends ProductionAccount {
   }
   override fetch(request: Request) {
     if (new URL(request.url).pathname === "/events") {
+      this.#eventsLosing.call();
       this.#asked++;
       for (const w of this.#askedWaiting.filter((w) => w.n <= this.#asked)) w.resolve();
       this.#askedWaiting = this.#askedWaiting.filter((w) => w.n > this.#asked);

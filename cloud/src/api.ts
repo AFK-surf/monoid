@@ -11,7 +11,7 @@ import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMe
 import { guestOf, guests } from "./guests";
 import { productOf } from "../../client/i18n/brand.ts";
 import type { Live } from "./account";
-import { EVENTS_PROTOCOLS, ROLES, sockets, type AddedMail, type Role } from "./directory";
+import { DirectoryError, EVENTS_PROTOCOLS, ROLES, sockets, type AddedMail, type Directory, type Role } from "./directory";
 import { PROVISION_KEY_PREFIX } from "./directory/stations";
 import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
@@ -89,6 +89,14 @@ async function mailAdded(env: Env, lang: Lang, workspace: string, mail: AddedMai
   return failed;
 }
 
+/** Whether an error from a Directory call is an application refusal rather than a lost Durable Object/connection. */
+const isDirectoryRefusal = (error: unknown): boolean =>
+  error instanceof Unavailable || error instanceof DirectoryError || (error instanceof Error && Object.hasOwn(STATUS, error.message));
+
+/** One idempotent call to the Directory, asked once more on a fresh stub when the object moved or restarted. */
+const readDirectory = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => Promise<T> | T): Promise<T> =>
+  onceMore(async () => call(env.DIRECTORY.getByName("primary")), isDirectoryRefusal);
+
 export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
   try {
     const value = await run();
@@ -97,7 +105,7 @@ export async function directory<T>(run: () => Promise<T> | T, status = 200): Pro
   } catch (error) {
     if (error instanceof Unavailable) return unavailable(error.file, error.cause);
     const code = error instanceof Error ? error.message : "";
-    if (code in STATUS) return reply({ error: code }, STATUS[code]);
+    if (Object.hasOwn(STATUS, code)) return reply({ error: code }, STATUS[code]);
     throw error;
   }
 }
@@ -123,7 +131,7 @@ export function liveOf(request: Request, env: Env, claims: Claims): Promise<Live
   if (!live) {
     const pathname = new URL(request.url).pathname;
     const quota = request.method === "POST" && CREDENTIAL_ROUTE.test(pathname) ? "credential" : LOCK_ROUTE.test(pathname);
-    said.set(request, (live = env.ACCOUNTS.getByName(claims.sub).live(claims, onTestChannel.has(request), quota)));
+    said.set(request, (live = onceMore<Live>(() => env.ACCOUNTS.getByName(claims.sub).live(claims, onTestChannel.has(request), quota))));
   }
   return live;
 }
@@ -155,7 +163,7 @@ const EVENTS_REFUSED: Record<number, string> = { 401: "session_denied", 429: "ra
 async function primaryEvents(request: Request, env: Env, claims: Claims, protocol: string): Promise<Response> {
   const live = await liveOf(request, env, claims);
   if (live !== true) return live === "limited" ? limited() : live === "not_beta" ? notBetaReply(env, request) : denied();
-  return env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/events", { headers: { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": protocol } }));
+  return onceMore(() => env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/events", { headers: { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": protocol } })));
 }
 
 /**
@@ -201,7 +209,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   const method = request.method;
   if (path === "/.well-known/stillfail-grant-keys" && method === "GET") return reply(grantKeys(env), 200, { "cache-control": "public, max-age=300" });
   if (path === "/.well-known/monoid-hub-keys" && method === "GET") {
-    return reply(await env.DIRECTORY.getByName("primary").hubKeys(), 200, { "cache-control": "public, max-age=60" });
+    return reply(await readDirectory(env, (d) => d.hubKeys()), 200, { "cache-control": "public, max-age=60" });
   }
 
   if (path === "/v1/hub/load" && method === "POST") return receiveHubLoad(request, env);
@@ -219,7 +227,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     }));
   }
   if (path === "/v1/relays/mesh" && method === "GET") {
-    return directory(async () => ({ relays: await env.DIRECTORY.getByName("primary").meshRelays() }));
+    return directory(async () => ({ relays: await readDirectory(env, (d) => d.meshRelays()) }));
   }
   if ((path === "/v1/relays/mesh/enroll" || path === "/v1/relays/mesh/address") && method === "POST") {
     const input = await jsonBody(request, 20_480);
@@ -279,9 +287,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     // On a guest's origin (guests.ts): its state frames name that origin, so the station stays on it.
     if (guestOf(env, env.PUBLIC_ORIGIN)) headers.set("x-stillfail-origin", env.PUBLIC_ORIGIN);
     if (version) headers.set("x-stillfail-version", version.slice(0, 40));
-    const answer = sockets.where(env) === "primary"
-      ? await env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/stations/connect", { headers }))
-      : await env.STATIONS.getByName(station).fetch(new Request("https://station/connect", { headers }));
+    const answer = await onceMore(() =>
+      sockets.where(env) === "primary"
+        ? env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/stations/connect", { headers }))
+        : env.STATIONS.getByName(station).fetch(new Request("https://station/connect", { headers })),
+    );
     return answer.status === 404 ? noted(answer, by("station_removed", shortStation)) : answer;
   }
 
@@ -350,7 +360,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (!validKeyHex(parsed.pk_sha256)) return reply({ error: "invalid_pk_sha256" }, 400);
     const pkSha256 = parsed.pk_sha256 as string;
     return directory(async () => {
-      const ctx = await env.DIRECTORY.getByName("primary").hubTokenContextForStation(station);
+      const ctx = await readDirectory(env, (d) => d.hubTokenContextForStation(station));
       const signed = signHubJwtWithSeed(ctx.seed, {
         role: "station",
         sub: station,
@@ -375,10 +385,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (!socket) return noted(denied(), { "stillfail.ws.reason": "missing_token" });
     const claims = await verifyToken(env, socket.token, "access");
     if (!claims) return noted(denied(), { "stillfail.ws.reason": "invalid_token" });
+    const eventHeaders = { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": socket.protocol, ...(onTestChannel.has(request) ? { "x-stillfail-channel": "beta" } : {}) };
     const answer = sockets.where(env) === "primary"
       ? await primaryEvents(request, env, claims, socket.protocol)
       // On the account's object, which checks the session itself (and, on the test channel, that it is let in).
-      : await env.ACCOUNTS.getByName(claims.sub).fetch(new Request("https://account/events", { headers: { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": socket.protocol, ...(onTestChannel.has(request) ? { "x-stillfail-channel": "beta" } : {}) } }));
+      : await onceMore(() => env.ACCOUNTS.getByName(claims.sub).fetch(new Request("https://account/events", { headers: eventHeaders })));
     if (answer.status === 403) return noted(notBetaReply(env, request), { "stillfail.ws.reason": "not_beta" });
     const reason = EVENTS_REFUSED[answer.status];
     return reason ? noted(answer, { "stillfail.ws.reason": reason }) : answer;
@@ -401,7 +412,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const dir = env.DIRECTORY.getByName("primary");
     const hash = await digest(supplied);
     if (path === "/v1/provision/verify" && method === "GET") {
-      const found = await dir.verifyProvisionKey(hash);
+      const found = await readDirectory(env, (d) => d.verifyProvisionKey(hash));
       return found ? reply(found) : unauthorized();
     }
     if (path === "/v1/provision/enrollments" && method === "POST") {
@@ -447,8 +458,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const onConsole = adminOrigins(env).includes(new URL(request.url).origin);
     const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
     return directory(async () => {
-      const note = operator ? dir.noteOperator(sub, claims.email) : undefined;
-      const [me, invitations] = await Promise.all([dir.me(sub), dir.invitationsFor(claims.email), note]);
+      const note = operator ? readDirectory(env, (d) => d.noteOperator(sub, claims.email)) : undefined;
+      const [me, invitations] = await Promise.all([
+        readDirectory(env, (d) => d.me(sub)),
+        readDirectory(env, (d) => d.invitationsFor(claims.email)),
+        note,
+      ]);
       return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}) };
     });
   }
@@ -458,7 +473,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const requestedWs = typeof input.workspace === "string" && input.workspace !== "" ? input.workspace : null;
     const pkSha256 = input.pk_sha256 as string;
     return directory(async () => {
-      const ctx = await dir.hubTokenContextForUser(sub, requestedWs);
+      const ctx = await readDirectory(env, (d) => d.hubTokenContextForUser(sub, requestedWs));
       const clientId = `cli-${pkSha256.slice(0, 16)}`;
       const signed = signHubJwtWithSeed(ctx.seed, {
         role: "client",
@@ -474,12 +489,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   // The person's own lock, coordinated on the account's DO (personal-lock.ts).
   if (path === "/v1/me/personal-lock") {
-    const lock = env.ACCOUNTS.getByName(sub);
     if (method === "GET") {
       const root = url.searchParams.get("root") ?? undefined;
-      return reply(await lock.personalLockState(root));
+      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).personalLockState(root)));
     }
     if (method === "POST") {
+      const lock = env.ACCOUNTS.getByName(sub);
       const replace = typeof input.replace === "string" ? input.replace : undefined;
       const root = typeof input.root === "string" ? input.root : undefined;
       const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
@@ -545,12 +560,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return keptIcon(env, input.icon);
   };
   if (!kind) {
-    if (method === "GET") return directory(() => dir.workspace(sub, ws));
+    if (method === "GET") return directory(() => readDirectory(env, (d) => d.workspace(sub, ws)));
     if (method === "PATCH") return directory(async () => dir.updateWorkspace(sub, ws, { name: input.name, emoji: input.emoji, icon: await icon() }));
     if (method === "DELETE") return directory(() => dir.deleteWorkspace(sub, ws));
   }
   if (kind === "l4es" && parts.length === 2) {
-    if (method === "GET") return directory(() => dir.workspaceL4es(sub, ws));
+    if (method === "GET") return directory(() => readDirectory(env, (d) => d.workspaceL4es(sub, ws)));
     if (method === "DELETE") return directory(() => dir.deleteWorkspaceL4es(sub, ws));
     if (method === "PUT") return directory(async () => {
       await dir.manages(sub, ws);
@@ -569,7 +584,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   // The bug reports from the workspace's chats the team replied on, with the replies, for its members' apps to show in
   // those chats; a member's answer on one: { text }.
-  if (kind === "feedback" && !target && method === "GET") return directory(() => dir.feedbackOf(sub, ws));
+  if (kind === "feedback" && !target && method === "GET") return directory(() => readDirectory(env, (d) => d.feedbackOf(sub, ws)));
   if (kind === "feedback" && target && action === "reply" && method === "POST") {
     const said = text("text").trim().slice(0, FEEDBACK_LIMITS.reply);
     if (!said || !/^[0-9A-Z]{26}$/.test(target)) return reply({ error: "invalid_request" }, 400);
@@ -597,7 +612,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   // The workspace's provisioning keys (directory/stations.ts), its owners' and admins': listed, one made ({ name,
   // days? }, the key in this answer alone), one revoked.
-  if (kind === "provision-keys" && !target && method === "GET") return directory(async () => ({ keys: await dir.provisionKeys(sub, ws) }));
+  if (kind === "provision-keys" && !target && method === "GET") return directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(sub, ws)) }));
   if (kind === "provision-keys" && !target && method === "POST") return directory(() => dir.createProvisionKey(sub, ws, input.name, input.days));
   if (kind === "provision-keys" && target && !action && method === "DELETE") return directory(() => dir.revokeProvisionKey(sub, ws, target));
   // A rig's enrollment (a station that only runs tasks): the same commands, to which the app adds that it is one with its person's own lock
@@ -619,7 +634,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return directory(async () => {
       // (one call of the Directory, not two: every ask of every device waits its turn there)
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
-      const { role, ...told } = await dir.credentialDevice(sub, ws, input.device as string, said);
+      const { role, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said));
       const signed = await signCredential(env, { sub, email: claims.email, name: claims.name ?? "", ws, role, device: input.device as string, sid: claims.sid });
       // The device's relay token (grants.ts signRelayToken), renewed with its credential.
       const relay = await signRelayToken(env, input.device as string, { acc: sub });
@@ -629,7 +644,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // The workspace lock, coordinated via linear CAS on Directory (directory.ts, lock.ts).
   if (kind === "lock" && !target) {
     const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : -1;
-    if (method === "GET") return directory(() => dir.lock(sub, ws, Number.isSafeInteger(after) ? after : -1));
+    if (method === "GET") return directory(() => readDirectory(env, (d) => d.lock(sub, ws, Number.isSafeInteger(after) ? after : -1)));
     if (method === "POST") {
       return directory(async () => {
         const said = await dir.appendLock(sub, ws, input.entries, input.keep === true, input.cas === true);
@@ -658,11 +673,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     }
   }
   if (kind === "lock" && target === "requests") {
-    if (!action && method === "GET") return directory(() => dir.lockRequests(sub, ws));
+    if (!action && method === "GET") return directory(() => readDirectory(env, (d) => d.lockRequests(sub, ws)));
     if (!action && method === "POST") return directory(() => dir.requestLock(sub, ws, input));
     if (action && method === "DELETE") return directory(() => dir.dropLockRequest(sub, ws, action));
   }
-  if (kind === "devices" && !target && method === "GET") return directory(() => dir.devices(sub, ws));
+  if (kind === "devices" && !target && method === "GET") return directory(() => readDirectory(env, (d) => d.devices(sub, ws)));
   if (kind === "stations" && target && validKeyHex(target)) {
     // (what it is, a whole station or one that only runs tasks: asked alone)
     if (!action && method === "PATCH" && input.mode !== undefined) return directory(() => dir.setStationMode(sub, ws, target, input.mode));
