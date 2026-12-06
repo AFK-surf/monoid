@@ -927,3 +927,52 @@ test "小屏同页 panel_reshaped_node 浮岛↔全宽形变期间居中标题�
   }
   if !(t.audit() == []) { panic("unexpected audit faults after same-page grow morph") }
 }
+
+///|
+test "小屏浮岛↔全宽二级页 push/pop 期间离场页正文宽度全程保持静止宽度" {
+  let p1_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let p2_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = presenting_tester(phone, fn(_) {
+    panel_nodes("首页", from=.Unanchored, grows=true, fn(v, close) {
+      v.box(fn(b) {
+        b.height(.Is(Some(120.0)), loc="src/controls/sheet_drag_motion_wbtest.pion:push_p1_h@ui") |> ignore
+        p1_ref.v = Some(b)
+      }, loc="src/controls/sheet_drag_motion_wbtest.pion:push_p1_box@ui") |> ignore
+      button_node(v, fn() { "下一步" }, fn() {
+        close()
+        panel_nodes("二级页", from=.Unanchored, fn(v2, _) {
+          v2.box(fn(b) {
+            b.height(.Is(Some(720.0)), loc="src/controls/sheet_drag_motion_wbtest.pion:push_p2_h@ui") |> ignore
+            p2_ref.v = Some(b)
+          }, loc="src/controls/sheet_drag_motion_wbtest.pion:push_p2_box@ui") |> ignore
+        })
+      }, loc="src/controls/sheet_drag_motion_wbtest.pion:push_next@ui") |> ignore
+    })
+  })
+  open_it(t)
+  t.run_for(ui::move_most_ms)
+  let p1_rest_w = collections::opt_unwrap(p1_ref.v).placed_window_now().2
+  t.tap_text("下一步")
+  for _ in 0..<20 {
+    t.run_for(16.0)
+    let w = collections::opt_unwrap(p1_ref.v).placed_window_now().2
+    if (w - p1_rest_w).abs() > 0.5 {
+      panic("leaving floating page p1 changed width during push: \{dmath::format_double_shortest(p1_rest_w)} -> \{dmath::format_double_shortest(w)}")
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  let p2_rest_w = collections::opt_unwrap(p2_ref.v).placed_window_now().2
+  if !((p2_rest_w - p1_rest_w - 2.0 * sheet_float_inset).abs() < 0.5) {
+    panic("expected docked p2 wider than floating p1 by 2*sheet_float_inset: p1=\{dmath::format_double_shortest(p1_rest_w)} p2=\{dmath::format_double_shortest(p2_rest_w)}")
+  }
+  t.key(ui::key_escape)
+  for _ in 0..<20 {
+    t.run_for(16.0)
+    let w = collections::opt_unwrap(p2_ref.v).placed_window_now().2
+    if (w - p2_rest_w).abs() > 0.5 {
+      panic("leaving docked page p2 changed width during pop: \{dmath::format_double_shortest(p2_rest_w)} -> \{dmath::format_double_shortest(w)}")
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.audit() == []) { panic("unexpected audit faults after push/pop width invariance test") }
+}

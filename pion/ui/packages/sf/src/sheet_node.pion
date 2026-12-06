@@ -1336,6 +1336,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 let page_across = fn() -> Double {
                   if bare {
                     0.0
+                  } else if !shows() {
+                    collections::ordered_map_get_mapkey(page_floats, k).unwrap_or(sheet_declared_float_t(pg))
                   } else if tall_held.get() is Some(_) || sized.get() {
                     sheet_float_t(page)
                   } else {
