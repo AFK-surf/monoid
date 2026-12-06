@@ -264,7 +264,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
-        if store_watch.look(copies) { comma_bridge.nudge_index(true) }
+        if store_watch.look(copies) {
+          comma_bridge.nudge_index(true)
+          if store_watch.legacy_said { enqueue_legacy_said() }
+        }
         engine.tr.drain()
         remoting.fire(remote_now())
         if profile_logins.tick(remote_now()) {

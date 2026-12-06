@@ -150,6 +150,12 @@ jobs:
           pionc run pion/station-host/host_connects/tests & p_hc=$!
           pionc run pion/station-host/host_devices/tests/integration & p_hd=$!
           pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
+          (
+            rebox_db="$RUNNER_TEMP/vault-rebox-contract.db"
+            rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
+            pionc run pion/station-host/host_vault/tests -- "$rebox_db" rebox
+            rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
+          ) & p_vr=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           wait "$p_rt" || rc=1
@@ -158,6 +164,7 @@ jobs:
           wait "$p_hc" || rc=1
           wait "$p_hd" || rc=1
           wait "$p_pt" || rc=1
+          wait "$p_vr" || rc=1
           wait "$p_bin" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # Phase 3: host_main ELF smoke tests and CLI/lifecycle tests in parallel.

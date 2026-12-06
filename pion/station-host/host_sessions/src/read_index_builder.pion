@@ -17,6 +17,8 @@ import "station_store"
 let KEY_JOB_ENDS : String = "\u{0}job_ends"
 let KEY_WORKSPACE_ACTIVITY : String = "\u{0}workspace_activity"
 let KEY_ARCHIVE_POLICY : String = "\u{0}archive_policy"
+let KEY_LEGACY_SAID : String = "\u{0}legacy_said"
+let KEY_LEGACY_LOGIN : String = "\u{0}legacy_login"
 let KEY_WORKSPACE_UP : String = "\u{0}workspace_up"
 let KEY_SESSION_BINDINGS : String = "\u{0}session_bindings"
 let KEY_SESSION_LIST : String = "\u{0}session_list"
@@ -227,7 +229,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_JOB_ENDS, KEY_WORKSPACE_ACTIVITY, KEY_ARCHIVE_POLICY]
+  [KEY_JOB_ENDS, KEY_WORKSPACE_ACTIVITY, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_LOGIN]
 }
 
 pub fn ReadIndexBuilder::start_with_gate(
@@ -417,6 +419,13 @@ pub fn enqueue_archive_policy() -> Unit {
   }
 }
 
+fn enqueue_legacy_said() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_LEGACY_SAID])
+    None => ()
+  }
+}
+
 pub fn enqueue_session_bindings() -> Unit {
   match active_read_index_builder() {
     Some(b) => b.enqueue_keys([KEY_SESSION_BINDINGS])
@@ -475,6 +484,8 @@ enum ReadIndexWork {
   JobEnds
   WorkspaceActivity
   ArchivePolicy
+  LegacySaid
+  LegacyLogin
 }
 
 fn work_key(work : ReadIndexWork) -> String {
@@ -488,6 +499,8 @@ fn work_key(work : ReadIndexWork) -> String {
     JobEnds => KEY_JOB_ENDS
     WorkspaceActivity => KEY_WORKSPACE_ACTIVITY
     ArchivePolicy => KEY_ARCHIVE_POLICY
+    LegacySaid => KEY_LEGACY_SAID
+    LegacyLogin => KEY_LEGACY_LOGIN
     NoneWork => ""
   }
 }
@@ -571,6 +584,10 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
             ReadIndexWork::WorkspaceActivity
           } else if p.contains(KEY_ARCHIVE_POLICY) {
             ReadIndexWork::ArchivePolicy
+          } else if p.contains(KEY_LEGACY_SAID) {
+            ReadIndexWork::LegacySaid
+          } else if p.contains(KEY_LEGACY_LOGIN) {
+            ReadIndexWork::LegacyLogin
           } else {
             ReadIndexWork::NoneWork
           }
@@ -634,11 +651,50 @@ fn step_error_text(e : builders_core::StepError) -> String {
   }
 }
 
-fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  self.step_one_with(db, builders_requested::Cc::new())
+fn step_legacy_said(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  match db.has_schema("view", "legacy_said") {
+    Ok(false) => return Ok(true)
+    Ok(true) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  match db.first("SELECT version,scanned FROM legacy_said_meta WHERE id=1", []) {
+    Ok(Some(r)) if sql_db::row_int(r, "version") == 1 && sql_db::row_int(r, "scanned") == 1 => {
+      match db.first("SELECT 1 FROM legacy_said_dirty LIMIT 1", []) {
+        Ok(None) => return Ok(true)
+        Ok(Some(_)) => ()
+        Err(e) => return Err(builders_core::StepError::Sql(e))
+      }
+    }
+    Ok(_) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  builders_legacy::said_maintenance(db)
 }
 
-fn ReadIndexBuilder::step_one_with(self : ReadIndexBuilder, db : sql_db::Db, cc : builders_requested::Cc) -> Result[Bool, builders_core::StepError] {
+fn step_legacy_login(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  match db.has_schema("table", "login_card_meta") {
+    Ok(false) => return Ok(true)
+    Ok(true) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  match db.first("SELECT version,scanned FROM login_card_meta WHERE id=1", []) {
+    Ok(Some(r)) if sql_db::row_int(r, "version") == 1 && sql_db::row_int(r, "scanned") == 1 => return Ok(true)
+    Ok(_) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  builders_legacy::login_cards_maintenance(db)
+}
+
+fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  self.step_one_with(db, builders_requested::Cc::new(), on_err=None)
+}
+
+fn ReadIndexBuilder::step_one_with(
+  self : ReadIndexBuilder,
+  db : sql_db::Db,
+  cc : builders_requested::Cc,
+  on_err : Option[(String, String) -> Unit] = None,
+) -> Result[Bool, builders_core::StepError] {
   let work = self.next_work()
   match work {
     NoneWork => return Ok(false)
@@ -677,6 +733,8 @@ fn ReadIndexBuilder::step_one_with(self : ReadIndexBuilder, db : sql_db::Db, cc 
         Err(e) => Err(builders_core::StepError::Sql(e))
       }
     }
+    LegacySaid => step_legacy_said(db)
+    LegacyLogin => step_legacy_login(db)
     NoneWork => Ok(true)
   }
   match stepped {
@@ -689,7 +747,12 @@ fn ReadIndexBuilder::step_one_with(self : ReadIndexBuilder, db : sql_db::Db, cc 
       if is_step_busy(e) {
         Err(e)
       } else {
-        self.finish_work_with(work, Err(step_error_text(e)))
+        let msg = step_error_text(e)
+        match on_err {
+          Some(log_err) => log_err(work_key(work), msg)
+          None => ()
+        }
+        self.finish_work_with(work, Err(msg))
         Ok(true)
       }
     }
@@ -739,7 +802,10 @@ fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {
         }
       }
     }
-    match self.step_one_with(db, cc) {
+    let log_err = fn(k : String, msg : String) -> Unit {
+      io_eprintln(w, "read_index_builder: " + k + " failed: " + msg)
+    }
+    match self.step_one_with(db, cc, on_err=Some(log_err)) {
       Ok(_) => ()
       Err(e) => {
         if is_step_busy(e) {
