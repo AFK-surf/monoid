@@ -361,51 +361,38 @@ pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Resul
 /// Recompute and commit one dirty session without holding `BEGIN IMMEDIATE` across its call scan:
 /// 1. Compute `rows` inside a deferred read snapshot (`read_snapshot_err`) and record `PRAGMA main.data_version`.
 /// 2. Acquire `BEGIN IMMEDIATE` and re-check `PRAGMA main.data_version`. When unchanged, commit `rows` directly.
-/// 3. If another connection committed during the read, release the write lock immediately and retry once on the warm
-///    page cache; if still racing on the second attempt, recompute this single session inside `BEGIN IMMEDIATE` so
-///    forward progress is always guaranteed without livelock.
+/// 3. If another connection committed during the read, check whether the session is still dirty and recompute this
+///    single session inside `BEGIN IMMEDIATE` so at most one session ever runs under the write lock without livelock.
 fn uc_step_session(db : sql_db::Db, session : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   let from_ms = usage_cache_kept_from(now_ms) * USAGE_CACHE_QUARTER_MS
-  for attempt in 0..<2 {
-    let snap = db.read_snapshot_err(
-      fn(e : sql_db::SqlError) { e },
-      fn() -> Result[Option[(Int64, Array[UsageCacheRow])], sql_db::SqlError] {
-        if !uc_is_dirty(db, session)? {
-          return Ok(None)
-        }
-        let rows = usage_cache_of_session(db, session, from_ms)?
-        let ver = uc_data_version(db)?
-        Ok(Some((ver, rows)))
-      },
-    )?
-    let (read_ver, rows) = match snap {
-      Some(pair) => pair
-      None => return Ok(())
-    }
-    let last_try = attempt == 1
-    let done = db.tx_err(
-      fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-        let cur_ver = uc_data_version(t)?
-        if cur_ver == read_ver {
-          uc_write_precomputed_in(t, session, rows)?
-          return Ok(true)
-        }
-        if !uc_is_dirty(t, session)? {
-          return Ok(true)
-        }
-        if last_try {
-          usage_cache_write_session(t, session, now_ms)?
-          return Ok(true)
-        }
-        Ok(false)
-      },
-      fn(e : sql_db::SqlError) { e },
-    )?
-    if done {
-      return Ok(())
-    }
+  let snap = db.read_snapshot_err(
+    fn(e : sql_db::SqlError) { e },
+    fn() -> Result[Option[(Int64, Array[UsageCacheRow])], sql_db::SqlError] {
+      if !uc_is_dirty(db, session)? {
+        return Ok(None)
+      }
+      let rows = usage_cache_of_session(db, session, from_ms)?
+      let ver = uc_data_version(db)?
+      Ok(Some((ver, rows)))
+    },
+  )?
+  let (read_ver, rows) = match snap {
+    Some(pair) => pair
+    None => return Ok(())
   }
-  Ok(())
+  db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let cur_ver = uc_data_version(t)?
+      if cur_ver == read_ver {
+        return uc_write_precomputed_in(t, session, rows)
+      }
+      if !uc_is_dirty(t, session)? {
+        return Ok(())
+      }
+      usage_cache_write_session(t, session, now_ms)
+    },
+    fn(e : sql_db::SqlError) { e },
+  )
 }
 
 /// `usage-cache.ts` `STEP_OWED`: whether a step has anything to do. None: no step takes the writer's lock for nothing

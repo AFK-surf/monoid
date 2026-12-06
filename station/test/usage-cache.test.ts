@@ -786,7 +786,7 @@ test("calls of one time come in id order however they were written", () => {
   same(d, calls, "one time, written backwards");
 });
 
-test("the reader's builder handles NULL fields, multi-bucket switching, and concurrent WAL writes without losing calls", async () => {
+test("the reader's builder handles NULL fields, multi-bucket switching, and interleaved WAL writes without losing calls", async () => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
