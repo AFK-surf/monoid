@@ -506,7 +506,7 @@ pub fn Mesh::link_k(
   theirs : Option[Array[String]] = None,
   off : Option[Array[String]] = None,
   asker : String = "",
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
 ) -> Unit {
   let place = Place::{ link_scope: link_scope, peer: peer }
   if theirs.is_some() || off.is_some() {
@@ -637,7 +637,7 @@ fn Mesh::dial(
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
   fresh : Bool,
   asker : String = "",
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
 ) -> Opening {
   let pk = place.map_key()
   let rebound = self.rebound_for.contains(pk)
@@ -654,8 +654,7 @@ fn Mesh::dial(
   }
   let opening = Opening::new(place, credentials, fresh)
   opening.round = Some(self.start_dial_round(place))
-  let parent_tp : Option[String] = if traceparent != "" { Some(traceparent) } else { None }
-  let sp = self.span("mesh.connect", place.peer, parent=parent_tp)
+  let sp = self.span("mesh.connect", place.peer, parent=traceparent())
   let own = sp.own_fn
   if asker != "" {
     own("asker", SpanValue::Str(asker))

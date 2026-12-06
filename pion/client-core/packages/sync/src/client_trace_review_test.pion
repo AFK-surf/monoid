@@ -211,3 +211,57 @@ test "client telemetry starts a resumed snapshot when lists are owed and cancels
   dl_must(cancelled && core.client_reports.station_traces.get(DL_ST).is_none(), "detaching closes the incomplete snapshot as cancelled")
   core.stop()
 }
+
+test "client telemetry dial after a Mesh rebind keeps the original reporting generation" {
+  let relay = "https://relay.example.test/"
+  let net = lf_net(relays=[relay])
+  let core = dp_core(net.rt, HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let sm = StationMesh::new(net.sh, sm_store(), trace=core.client_mesh_trace())
+  sm.retune([relay], [])
+  sm.warm()
+  net.settle()
+  dl_must(sm.now().is_some(), "the first endpoint is bound")
+  net.hold_ops.push("iroh.bind")
+  sm.retune(["https://other-relay.example.test/"], [])
+  net.settle()
+  dl_must(net.held_ops.length() == 1, "the new endpoint bind is pending")
+
+  let cfg = MeshStationConfig::new(LF_WS, LF_B, [relay],
+    fn(_, _, _, k) { k(effect::Exit::Succeeded("member")) },
+    link_scope=LF_WS, relay_only=true,
+    get_mesh_k=Some(fn(k) { sm.get_k(k) }))
+  let (ctrl, tr) = shell_mesh_transport(net.sh, cfg)
+  core.bind_mesh_reporting(ctrl)
+  let parent = "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01"
+  let replies : Array[effect::Exit[HttpReply]] = []
+  let _ = net.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/memory", [("traceparent", parent)], Bytes::new(0), fn(reply) {
+      replies.push(reply)
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle()
+  dl_must(net.hellos.length() == 0 && replies.length() == 0, "the station request waits for the rebind")
+  let _ = dl_call(core, 2, "client.reports", "{\"on\":false}")
+  let _ = dl_call(core, 3, "client.reports", "{\"on\":true}")
+  net.hold_ops.clear()
+  net.sh.answer(net.held_ops[0].0, base_codec::json_obj([("id", base_codec::json_int(91))]))
+  net.held_ops.clear()
+  net.settle()
+  dl_must(net.hellos.length() == 1 && net.reqs.length() == 1, "the rebound endpoint admits the request")
+  let hello = match base_codec::json_parse(net.hellos[0]) {
+    base_codec::JsonParseResult::Ok(j) => j_str(j, "traceparent")
+    _ => ""
+  }
+  dl_must(hello.length() == 55 && hello.slice(3, 35) == parent.slice(3, 35) && hello.ends_with("-00"),
+    "the rebound hello keeps the trace and clears sampling")
+  net.answer(net.reqs[0], 200, "{}")
+  net.settle()
+  dl_must(replies.length() == 1 && replies[0] is effect::Exit::Succeeded(_), "the request completes after rebinding")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { sm.close_k(k) })
+  net.settle()
+  core.stop()
+}

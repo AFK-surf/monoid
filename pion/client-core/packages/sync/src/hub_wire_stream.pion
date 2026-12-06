@@ -474,11 +474,7 @@ fn SharedHubLink::exchange_k(
   self.streams.set(st.sid, st)
   self.send_binary_made_k(fn() -> Result[HubFrame, effect::EffectError] {
     let headers : Array[base_codec::Json] = []
-    let outgoing = match station_headers_at_send(req.headers, req.trace) {
-      Some(at_send) => at_send()
-      None => req.headers
-    }
-    for pair in outgoing {
+    for pair in req.headers_now() {
       headers.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
     }
     let fields = base_codec::json_obj([

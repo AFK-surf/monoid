@@ -80,6 +80,7 @@ struct FakeHub {
   credentials : Array[Bool]
   signed : Array[String]
   fallback : Array[String]
+  fallback_parents : Array[String]
   allowed : Array[Bool]
   mut scanned : Int
   mut receive : Int64
@@ -123,22 +124,26 @@ fn FakeHub::new(
   routes.set(workspace, "wss://hub.example.com/v1/hub/ws")
   pool.configure(routes)
   let fallback : Array[String] = []
+  let fallback_parents : Array[String] = []
   let credentials : Array[Bool] = []
   let allowed = [true]
   let tr = StationTransport::{
-    request_k: fn(_method : String, path : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    request_k: fn(_method : String, path : String, headers : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       fallback.push(path)
+      fallback_parents.push(header_said(headers, "traceparent").unwrap_or(""))
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "mesh".to_bytes() }))
     },
-    stream_k: fn(path : String, _h : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    stream_k: fn(path : String, headers : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       fallback.push(path)
+      fallback_parents.push(header_said(headers, "traceparent").unwrap_or(""))
       k(effect::Exit::Succeeded(()))
     },
   }
   let events = StationEventStream::{
     open_live_k: None,
-    open_k: fn(path : String, _h : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    open_k: fn(path : String, headers : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       fallback.push(path)
+      fallback_parents.push(header_said(headers, "traceparent").unwrap_or(""))
       k(effect::Exit::Succeeded(()))
     },
   }
@@ -149,7 +154,7 @@ fn FakeHub::new(
     }, tr, streams_over(tr), events, trace_fence=trace_fence)
   FakeHub::{
     rt: rt, sh: sh, pool: pool, station: station, calls: calls, sent: [], text: [],
-    credentials: credentials, signed: signed, fallback: fallback, allowed: allowed,
+    credentials: credentials, signed: signed, fallback: fallback, fallback_parents: fallback_parents, allowed: allowed,
     scanned: 0, receive: 0L, opened: 0, closed: 0, unpack_most: 0, held_unpack: 0L,
   }
 }
@@ -344,7 +349,7 @@ test "hub wire retries 401 once and respects RST fallback and revocation" {
   h.stop()
 }
 
-test "hub wire downgrades a queued OPEN and its retry after report opt-out" {
+fn hub_reporting_fixture() -> (ClientCore, FakeHub) {
   let net = lf_net()
   let core = dp_core(net.rt, HeldStation::new())
   let cfg = MeshStationConfig::new(LF_WS, LF_B, [], fn(_, _, _, k) { k(effect::Exit::Succeeded("unused")) })
@@ -353,6 +358,11 @@ test "hub wire downgrades a queued OPEN and its retry after report opt-out" {
   core.init_client_reporting(base_codec::json_obj([]))
   let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
   let h = FakeHub::new(trace_fence=fn(headers) { ctrl.trace_fence(headers) })
+  (core, h)
+}
+
+test "hub wire downgrades a queued OPEN and its retry after report opt-out" {
+  let (core, h) = hub_reporting_fixture()
   let parent = "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01"
   let out : Array[effect::Exit[HttpReply]] = []
   h.request("GET", "/overview", out, headers=[("traceparent", parent)])
@@ -374,6 +384,22 @@ test "hub wire downgrades a queued OPEN and its retry after report opt-out" {
   check(1)
   h.frame(hub_test_res(h.sent[1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
   hub_must(hub_test_status(out, 0) == 200 && h.fallback.length() == 0, "the request completes through the Hub")
+  h.stop()
+  core.stop()
+}
+
+test "hub wire preserves opt-out when a queued request falls back to Mesh" {
+  let (core, h) = hub_reporting_fixture()
+  let parent = "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01"
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("GET", "/overview", out, headers=[("traceparent", parent)])
+  h.handshake()
+  hub_must(h.sent.length() == 0 && h.fallback.length() == 0, "the request waits for the roster")
+  let _ = dl_call(core, 2, "client.reports", "{\"on\":false}")
+  let _ = dl_call(core, 3, "client.reports", "{\"on\":true}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[]}")
+  hub_must(h.fallback == ["/overview"] && hub_test_status(out, 0) == 200, "Mesh answers the fallback")
+  hub_must(h.fallback_parents == [parent.slice(0, 53) + "00"], "Mesh receives the original IDs with sampling cleared")
   h.stop()
   core.stop()
 }

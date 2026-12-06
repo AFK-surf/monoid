@@ -1085,7 +1085,10 @@ pub fn MeshStationTransport::connect_k(
                 }
               },
               link_scope=self.config.link_scope,
-              traceparent=match trace_fence { Some(current) => current(traceparent); None => traceparent },
+              traceparent=fn() -> Option[String] {
+                if traceparent == "" { return None }
+                Some(match trace_fence { Some(current) => current(traceparent); None => traceparent })
+              },
               theirs=self.theirs,
               off=self.off,
             )
