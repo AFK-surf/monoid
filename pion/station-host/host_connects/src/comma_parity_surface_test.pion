@@ -8,7 +8,7 @@ test "comma-adaptive-surface: rate_limited retains page for 1s retry and ACK adv
   let bridge = CommaBridge::new()
   let page1 = "{\"epoch\":\"ep1\",\"reset\":true,\"since\":0,\"through\":3,\"rows\":[{\"key\":\"k1\",\"rev\":1}]}"
   let follows = [
-    IndexFollow::{ method: "stats.index", token: 1L, pending_follow: None, pending_next: None, page: page1, held_epoch: None, held_through: 0L, step: IndexStep::Asked("st-1", 31000L), seen: 0, last_refusal: "" },
+    IndexFollow::{ method: "stats.index", token: 1L, pending_follow: None, pending_next: None, page: page1, held_epoch: None, held_through: 0L, step: IndexStep::Asked("st-1", 31000L), seen: 0, last_refusal: "", busy_tries: 0 },
   ]
   // 1. rate_limited schedules retry of the exact same page at now + INDEX_RATE_LIMITED_MS without advancing held.
   let rl = base_codec::json_obj([("id", base_codec::json_str("st-1")), ("error", base_codec::json_str("rate_limited"))])
@@ -49,7 +49,7 @@ test "comma-index-refusal: non-rate_limited refusals redact private errors safel
   ] {
     let (method, reason, reported) = tc
     let follows = [
-      IndexFollow::{ method: method, token: 5L, pending_follow: None, pending_next: None, page: "{}", held_epoch: None, held_through: 0L, step: IndexStep::Asked("st-9", 31000L), seen: 0, last_refusal: "" },
+      IndexFollow::{ method: method, token: 5L, pending_follow: None, pending_next: None, page: "{}", held_epoch: None, held_through: 0L, step: IndexStep::Asked("st-9", 31000L), seen: 0, last_refusal: "", busy_tries: 0 },
     ]
     let err_msg = base_codec::json_obj([("id", base_codec::json_str("st-9")), ("error", base_codec::json_str(reason))])
     debug_assert(index_answered(bridge, "w1", "cm", follows, "error", err_msg, 1000L, wait_ms=5L), "refusal taken")
