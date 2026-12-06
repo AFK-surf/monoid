@@ -260,7 +260,7 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // core's waited for)
     .Projects => reads_of([("projects", ({ let __mbt_pairs_251_40 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_251_40) }))])
     .Project(name) => reads_of([("project", ({ let __mbt_pairs_252_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("name", mbt_compat::MbtJson::String(name))]; mbt_compat::ordered_map_from_array(__mbt_pairs_252_44) }))])
-    .Appearance | .Experimental | .Security | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Permissions => reads_of([])
+    .Appearance | .General | .Experimental | .Security | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Permissions => reads_of([])
   }
 }
 

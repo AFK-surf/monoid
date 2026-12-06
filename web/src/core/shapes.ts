@@ -2169,6 +2169,8 @@ export interface PrefsView {
 	cpuDial?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
+	/** Where external http(s) links open on this device when an in-app browser is available: `system` for the system browser, or `app` / (none) for the built-in browser. */
+	openLinks?: string;
 	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.

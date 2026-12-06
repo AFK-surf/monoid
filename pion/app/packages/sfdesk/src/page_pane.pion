@@ -375,6 +375,8 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("shortcuts", fn(a, core, _here, stint, frame, width) {
       sfpages::shortcuts_node(a, core, on_back=core.pop, frame=frame, active=fn() { sfbase::app.nav.top_stay().1 == stint() }, width=width)
     })
+    .Setting(.General) =>
+    made("general", fn(a, core, _here, _stint, frame, width) { sfpages::general_node(a, core, on_back=core.pop, frame=frame, width=width) })
     .Setting(settings::Route::Network) =>
     made("network", fn(a, core, _here, _stint, frame, width) { sfpages::network_node(a, core, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Notifications) =>

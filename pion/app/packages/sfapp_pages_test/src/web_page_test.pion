@@ -749,3 +749,43 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     wpt_check(wpt_view_id() == id && !t.views().contains("close \{id}"), at + ": the same view")
   }
 }
+
+///|
+test "web page: prefs openLinks=system routes tapped links to system browser while open_link_in_app still uses built-in browser (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
+    guard wpt_src.v is Some(src) else { panic("missing src") }
+    (src.call)(
+      "prefs.set",
+      mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("openLinks", mbt_compat::MbtJson::String("system"))])),
+      fn(_) { },
+    )
+    wpt_settle(t)
+    wpt_check(sfbase::web_open_in_system_default(), at + ": default is system browser")
+    // tapping an external http(s) link goes straight to the system browser
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_check(t.opened() == [wpt_url], at + ": opened in system browser")
+    wpt_check(wpt_opened(t) == 0 && sfbase::web_sessions_held() == 0, at + ": no built-in browser opened")
+    // explicit in-app open still opens the built-in browser page
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    wpt_check(wpt_opened(t) == 1 && sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": explicit open_link_in_app opened WebPage")
+    // switching back to default (null) restores built-in browser on tap
+    sfbase::app.nav.pop() |> ignore
+    wpt_settle(t)
+    (src.call)(
+      "prefs.set",
+      mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("openLinks", mbt_compat::MbtJson::Null)])),
+      fn(_) { },
+    )
+    wpt_settle(t)
+    wpt_check(!sfbase::web_open_in_system_default(), at + ": back to built-in browser default")
+    sfbase::open_link("https://example.com/after-reset")
+    wpt_settle(t)
+    wpt_took()
+    wpt_check(wpt_at().url == "https://example.com/after-reset" && t.opened() == [wpt_url], at + ": tapped link opens in built-in browser again")
+  }
+}
