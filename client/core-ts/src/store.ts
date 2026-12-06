@@ -682,7 +682,10 @@ export class Store {
     for (const entry of this.#topics.values()) {
       if (!entry.unseen) continue;
       entry.unseen = false;
-      if (entry.subscribers.length === 0 && entry.watchers.length === 0) continue;
+      if (entry.subscribers.length === 0 && entry.watchers.length === 0) {
+        entry.outputDirty = true;
+        continue;
+      }
       if (entry.emitScheduled) continue;
       entry.emitScheduled = true;
       this.#scheduleEmit(entry.topic);
@@ -1356,6 +1359,7 @@ export class Store {
     if (!this.#inView && now.sent !== undefined && !UNSEEN.has(topic.topic)) {
       // No page in view: what changed goes out once one is (inView), not shaped till then.
       now.unseen = true;
+      if (isHeld || !this.#sentHolds(now)) now.outputDirty = true;
       for (const w of changed) w();
       return;
     }

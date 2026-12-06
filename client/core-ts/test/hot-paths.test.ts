@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { merge } from "../src/entries.ts";
+import { KEPT } from "../src/db/kept.ts";
 import { holdLanguage, t as words } from "../src/i18n.ts";
 import { spent, spentClock } from "../src/spent.ts";
 import { work } from "../src/work.ts";
@@ -286,4 +287,34 @@ test("volatile_overview_updates_do_not_rebuild_chat_list_rows_while_move_and_sla
   } finally {
     spentClock(() => 0);
   }
+});
+
+test("untracked_list_row_key_reuses_same_overviewPart_without_rescanning_slackUsers", () => {
+  const t = setup();
+  const st = "ws/a";
+  const wPrefs = t.store.watch({ topic: "prefs" }, () => {});
+  t.set(workspace(), { id: "ws", stations: [{ id: "a", name: "a", last_seen: t.nowS(), version: "0.4.0" }] });
+  t.set(overview(st), { slackUsers: ["U1", "U2"] });
+  const orig = t.data.overviewPart(st) as Record<string, unknown>;
+  let filters = 0;
+  const users = Object.assign([...(orig.slackUsers as string[])], {
+    filter(...args: Parameters<string[]["filter"]>) {
+      filters++;
+      return Array.prototype.filter.apply(this, args);
+    },
+  });
+  const part = { ...orig, slackUsers: users };
+  const origRead = t.data.overviewPart.bind(t.data);
+  t.data.overviewPart = ((station: string) => (station === st ? part : origRead(station))) as typeof t.data.overviewPart;
+  const maker = t.data.of(st)?.kept.maker(KEPT.listRow);
+  assert.ok(maker, "listRow maker must exist");
+  const firstKey = maker.key([st, "0"]);
+  assert.ok(firstKey, "listRow key must be produced");
+  assert.equal(filters, 1, "initial overviewPart read scans slackUsers once");
+  filters = 0;
+  for (let i = 0; i < 100; i++) {
+    assert.equal(maker.key([st, String(i)]), firstKey, "unchanged overviewPart keeps exact same listRow key");
+  }
+  assert.equal(filters, 0, "repeated untracked maker.key on same overviewPart must not re-filter slackUsers");
+  wPrefs.drop();
 });

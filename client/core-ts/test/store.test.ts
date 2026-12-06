@@ -1835,3 +1835,46 @@ test("inView_false_defers_recomputation_until_inView_true_while_keeping_unseen_a
   wChats.drop();
   wDep.drop();
 });
+
+test("hidden_watched_topic_released_before_inView_delivers_fresh_value_on_resubscribe", async () => {
+  const { host, store, pass } = setup();
+  const topic: Topic = { topic: "link", station: "ws/a" };
+
+  // Subscribed + watched topic emits 1, updates to 2 while hidden, then both subscriber and watcher leave before inView(true).
+  store.subscribe(1, 1, topic);
+  const watcher = store.watch(topic, () => {});
+  store.set(topic, { ok: { n: 1 } });
+  await pass(COALESCE_MS * 2);
+  assert.deepEqual(host.takeEmitted(), [[1, value(1, { n: 1 })]]);
+
+  store.inView(false);
+  store.set(topic, { ok: { n: 2 } });
+  await pass(COALESCE_MS * 2);
+  assert.deepEqual(host.takeEmitted(), [], "hidden update is withheld from UI");
+  assert.deepEqual(store.get(topic), { n: 2 }, "internal watcher path still updates value");
+
+  store.unsubscribe(1, 1);
+  watcher.drop();
+  store.inView(true);
+  await pass(COALESCE_MS * 2);
+  assert.deepEqual(host.takeEmitted(), [], "idle unsubscribed topic does not emit on inView(true)");
+
+  // Resubscribing before eviction must NOT emit stale 1 and must emit fresh 2.
+  store.subscribe(1, 2, topic);
+  assert.deepEqual(host.takeEmitted(), [], "stale pre-hide sent value is not emitted");
+  await pass(COALESCE_MS * 2);
+  assert.deepEqual(host.takeEmitted(), [[1, value(2, { n: 2 })]]);
+
+  // Same check when resubscribing while still hidden after the previous subscriber left.
+  const watcher2 = store.watch(topic, () => {});
+  store.inView(false);
+  store.set(topic, { ok: { n: 3 } });
+  await pass(COALESCE_MS * 2);
+  assert.deepEqual(host.takeEmitted(), []);
+  store.unsubscribe(1, 2);
+  store.subscribe(1, 3, topic);
+  assert.deepEqual(host.takeEmitted(), [], "stale pre-hide sent value is not emitted on hidden resubscribe");
+  await pass(COALESCE_MS * 2);
+  assert.deepEqual(host.takeEmitted(), [[1, value(3, { n: 3 })]]);
+  watcher2.drop();
+});

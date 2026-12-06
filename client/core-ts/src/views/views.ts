@@ -3764,9 +3764,12 @@ export class Views implements Owner {
     let d = this.#listParts.get(station);
     if (d === undefined) {
       let made = false;
+      let prevPart: unknown;
       let prev: { slackUsers: string[]; move: J };
       d = computed(() => {
         const part = this.#core.data.overviewPart(station);
+        if (made && part === prevPart) return prev;
+        prevPart = part;
         const rawSlack = arr(get(part, "slackUsers")).filter((u): u is string => typeof u === "string");
         const move = get(part, "move");
         const slackUsers = made && equal(prev.slackUsers, rawSlack) ? prev.slackUsers : rawSlack;
