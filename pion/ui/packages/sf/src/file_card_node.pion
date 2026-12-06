@@ -146,23 +146,8 @@ pub fn card_presses_node(v : view::View, press : () -> Unit, on : () -> Bool) ->
 /// most, its dot with it).
 
 pub fn file_name_node(parent : view::View, name : () -> String, loc~ : String = "") -> Unit {
-  let split = fn() -> (String, String) {
-    let n = name()
-    match utf16::rev_find(n, ".") {
-      Option::Some(i) if i > 0 && utf16::len(n) - i <= name_ext_most =>
-      (utf16::exact_view(n, end=i), utf16::exact_view(n, start=i))
-      _ => (n, "")
-    }
-  }
-  parent.box(made_for=loc, fn(row) {
-    style_node(row, fn() { name_row }, loc="src/controls/file_card_node.mbt:175:5-175:39@ui")
-    row.box(fn(stem) {
-      style_node(stem, fn() { name_stem_cut }, in_row=true, loc="src/controls/file_card_node.mbt:177:7-177:60@ui")
-      words_node(stem, fn() { split().0 }, fn() { card_name }, loc="src/controls/file_card_node.mbt:178:7-178:63@ui") |> ignore
-    }, loc="src/controls/file_card_node.mbt:176:5-179:7@ui")
-    |> ignore
-    row.show(fn() { split().1 != "" }, fn(e) { words_node(e, fn() { split().1 }, fn() { card_name }, loc="src/controls/file_card_node.mbt:181:48-181:101@ui") |> ignore }, loc="src/controls/file_card_node.mbt:181:5-181:114@ui")
-  }, loc="src/controls/file_card_node.mbt:174:3-182:5@ui")
+  words_node(parent, name, fn() { card_name_cut }, loc=loc)
+  .cut_middle(.Is(true))
   |> ignore
 }
 

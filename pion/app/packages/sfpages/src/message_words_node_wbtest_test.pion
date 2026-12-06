@@ -524,8 +524,8 @@ test "what a person wrote with files, made once as nodes: the viewer's between w
       let t = said_new_row(w, fn() { m })
       t.run_for(ui::move_most_ms)
       let now = head_drawn(t)
-      // (a file's card says its name's stem and its kind apart: message_file_card_node's)
-      { let __mbt_aa_88 = now.contains("notes@") && now.contains(".pdf@"); let __mbt_aa_89 : String = at + ": draws its file"; if !(__mbt_aa_88) { panic("assertion failed at message_words_node_wbtest.mbt:573: " + __mbt_aa_89) } }
+      // (a file's card draws its name as one middle-truncating node: file_name_node)
+      { let __mbt_aa_88 = now.contains("notes.pdf@"); let __mbt_aa_89 : String = at + ": draws its file"; if !(__mbt_aa_88) { panic("assertion failed at message_words_node_wbtest.mbt:573: " + __mbt_aa_89) } }
       let faults = said_audit(t, 0)
       { let __mbt_aa_90 = faults.is_empty(); let __mbt_aa_91 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_90) { panic("assertion failed at message_words_node_wbtest.mbt:575: " + __mbt_aa_91) } }
     }

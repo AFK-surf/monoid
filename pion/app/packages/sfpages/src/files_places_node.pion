@@ -294,7 +294,7 @@ fn favorite_row_node(parent : view::View, src : sfbase::Source, ws : String, at 
         sf::icon_node(r, "folder", nav_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/files_places_node.mbt:337:11-337:81@stillfail") |> ignore
         r.box(fn(w) {
           w.grow(.Is(1.0), loc="src/sfpages/files_places_node.mbt:339:13-339:28@stillfail").shrink(.Is(1.0), loc="src/sfpages/files_places_node.mbt:339:13-339:44@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/files_places_node.mbt:339:13-339:69@stillfail") |> ignore
-          sf::nav_words_node(w, fn() { f.name }, faint=fn() { !st().online }, loc="src/sfpages/files_places_node.mbt:340:13-340:80@stillfail")
+          sf::nav_words_node(w, fn() { f.name }, faint=fn() { !st().online }, cut_middle=true, loc="src/sfpages/files_places_node.mbt:340:13-340:80@stillfail")
         }, loc="src/sfpages/files_places_node.mbt:338:11-341:13@stillfail")
         |> ignore
         sf::words_node(r, fn() { st().name }, fn() { sf::nav_meta().then(meta_cut) }, loc="src/sfpages/files_places_node.mbt:343:11-343:88@stillfail") |> ignore

@@ -111,13 +111,10 @@ test "a message's file as a card: its capsule as wide as what it says, its name 
   let (cx, cy, cw) = caps[0]
   { let __mbt_aa_3 = cx; let __mbt_aa_4 = 0.0; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at message_files_node_wbtest.mbt:120") } }
   { let __mbt_aa_5 = cw < sf::file_card_w; if !(__mbt_aa_5) { panic("assertion failed at message_files_node_wbtest.mbt:121: expected true") } }
-  let (sx, sy, sw, _) = collections::opt_unwrap(t.rect_of("report"))
-  let (ex, ey, _, _) = collections::opt_unwrap(t.rect_of(".pdf"))
+  let (sx, sy, sw, _) = collections::opt_unwrap(t.rect_of("report.pdf"))
   let (mx, my, _, _) = collections::opt_unwrap(t.rect_of(sf::file_size(12345.0)))
-  // (its mark before its words, the extension right after the stem, the size under the name from the same start)
+  // (its mark before its words, one single middle-truncating node for name+ext, the size under the name from the same start)
   { let __mbt_aa_6 = sx > cx + 24.0; if !(__mbt_aa_6) { panic("assertion failed at message_files_node_wbtest.mbt:126: expected true") } }
-  { let __mbt_aa_7 = ex; let __mbt_aa_8 = sx + sw; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at message_files_node_wbtest.mbt:127") } }
-  { let __mbt_aa_9 = ey; let __mbt_aa_10 = sy; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at message_files_node_wbtest.mbt:128") } }
   { let __mbt_aa_11 = mx; let __mbt_aa_12 = sx; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at message_files_node_wbtest.mbt:129") } }
   { let __mbt_aa_13 = my > sy; if !(__mbt_aa_13) { panic("assertion failed at message_files_node_wbtest.mbt:130: expected true") } }
   { let __mbt_aa_14 = sx + sw < cx + cw; if !(__mbt_aa_14) { panic("assertion failed at message_files_node_wbtest.mbt:131: expected true") } }
@@ -268,20 +265,23 @@ test "a file in the place of another, its key another: what is drawn there is th
 }
 
 ///|
-test "a long name in a card at its widest: its stem cut short, its extension whole right after it, all of it in the card" {
+test "a long name in a card at its widest: middle-truncated in one node keeping prefix, suffix and extension, all inside the card" {
   for w in [760.0, 390.0] {
     let long = "a-very-long-file-name-that-is-certainly-cut-short-in-its-middle-somewhere.tar.gz"
     let t = files_new(w, files_src(), [files_one(long), files_one("a-longer-design-document.docx")], false)
     let caps = files_capsules(t)
     { let __mbt_aa_95 = caps.length(); let __mbt_aa_96 = 2; let __mbt_aa_97 : String = "\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_95 == __mbt_aa_96) { panic("assert_eq failed at message_files_node_wbtest.mbt:317" + ": " + __mbt_aa_97) } }
-    for i, pair in [("a-very-long-file-name-that-is-certainly-cut-short-in-its-middle-somewhere.tar", ".gz"), ("a-longer-design-document", ".docx")] {
-      let (stem, ext) = pair
+    let runs = t.text_runs()
+    for i, expected in [(long, "a-", ".gz"), ("a-longer-design-document.docx", "a-", ".docx")] {
+      let (full, pref, ext) = expected
       let (cx, _, cw) = caps[i]
       { let __mbt_aa_98 = cw; let __mbt_aa_99 = sf::file_card_w; let __mbt_aa_100 : String = "\{dmath::format_double_shortest(w)} \{ext}"; if !(__mbt_aa_98 == __mbt_aa_99) { panic("assert_eq failed at message_files_node_wbtest.mbt:321" + ": " + __mbt_aa_100) } }
-      let (sx, _, sw, _) = collections::opt_unwrap(t.rect_of(stem))
-      let (ex, _, ew, _) = collections::opt_unwrap(t.rect_of(ext))
-      { let __mbt_aa_101 = ex; let __mbt_aa_102 = sx + sw; let __mbt_aa_103 : String = "\{dmath::format_double_shortest(w)} \{ext}: right after the stem"; if !(__mbt_aa_101 == __mbt_aa_102) { panic("assert_eq failed at message_files_node_wbtest.mbt:324" + ": " + __mbt_aa_103) } }
-      { let __mbt_aa_104 = sx > cx && ex + ew <= cx + cw; let __mbt_aa_105 : String = "\{dmath::format_double_shortest(w)} \{ext}: \{dmath::format_double_shortest(sx)}..\{dmath::format_double_shortest(ex + ew)} in \{dmath::format_double_shortest(cx)}..\{dmath::format_double_shortest(cx + cw)}"; if !(__mbt_aa_104) { panic("assertion failed at message_files_node_wbtest.mbt:325: " + __mbt_aa_105) } }
+      let matched = collections::arr_filter(runs, fn(r) { r.text.starts_with(pref) && r.text.ends_with(ext) })
+      if !(matched.length() == 1) { panic("expected 1 middle-truncated name run for \{full}, got \{matched.length()}") }
+      let shown = matched[0].text
+      if !(shown.contains("…")) { panic("expected ellipsis in middle-truncated card name: " + shown) }
+      let (sx, _, sw, _) = collections::opt_unwrap(t.rect_of(full))
+      if !(sx > cx && sx + sw <= cx + cw) { panic("card name run outside capsule") }
     }
     { let __mbt_aa_106 = audit_but_card_marks(t); let __mbt_aa_107 : String = "\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_106 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:327" + ": " + __mbt_aa_107) } }
   }

@@ -105,3 +105,60 @@ test "a file's card with nothing to open: its ↻ and ✕ at its end still press
   t.run_for(upload_tapped_ms)
   if !(pressed.length() == 2 && pressed[0] is .Retry && pressed[1] is .Remove) { panic("assertion failed at file_card_upload_node_wbtest.mbt:131: \{pressed.length()}") }
 }
+
+
+///|
+test "file_name_node: versioned long file names middle-truncate distinctly preserving suffix + extension, plus extensionless and CJK" {
+  let names = [
+    "Q4-board-deck-final-v3.pdf",
+    "Q4-board-deck-final-v4.pdf",
+    "Q4-board-deck-final-v4-notes.pdf",
+    "Q4-board-deck-final-v5-legal.pdf",
+  ]
+  let shown : Array[String] = []
+  for name in names {
+    let t = ui::Tester::new(fn(_) { }, w=200.0, h=120.0, loc="src/controls/file_card_upload_node_wbtest.pion:cut_middle_ver")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      root.box(fn(box) {
+        box.width(.Is(Some(110.0))) |> ignore
+        file_name_node(box, fn() { name })
+      }) |> ignore
+    })
+    t.draw()
+    let runs = t.text_runs()
+    if !(runs.length() == 1) { panic("expected single text run for " + name) }
+    let s = runs[0].text
+    if !(s.contains("…") && s.starts_with("Q4-") && s.ends_with(".pdf")) {
+      panic("expected middle truncation preserving prefix and .pdf, got: " + s)
+    }
+    shown.push(s)
+  }
+  for i in 0..<shown.length() {
+    for j in (i + 1)..<shown.length() {
+      if shown[i] == shown[j] {
+        panic("versioned file names collided under middle truncation: " + shown[i])
+      }
+    }
+  }
+  // Extensionless long folder & CJK versioned filename
+  for pair in [
+    ("engineering-design-system-components-2026-v3", "eng", "v3"),
+    ("2026年第四季度产品发布清单-最终评审稿-v3.pdf", "2026", "v3.pdf"),
+  ] {
+    let (fname, pref, suf) = pair
+    let t = ui::Tester::new(fn(_) { }, w=200.0, h=120.0, loc="src/controls/file_card_upload_node_wbtest.pion:cut_middle_extless")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      root.box(fn(box) {
+        box.width(.Is(Some(110.0))) |> ignore
+        file_name_node(box, fn() { fname })
+      }) |> ignore
+    })
+    t.draw()
+    let s = t.text_runs()[0].text
+    if !(s.contains("…") && s.starts_with(pref) && s.ends_with(suf)) {
+      panic("expected middle truncation preserving prefix/suffix for " + fname + ", got: " + s)
+    }
+  }
+}

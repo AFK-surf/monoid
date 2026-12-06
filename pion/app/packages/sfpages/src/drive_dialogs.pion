@@ -397,7 +397,9 @@ fn picker_row_node(v : view::View, e : PickerEntry, name : () -> String, note : 
     }
     r.box(fn(w) {
       w.grow(.Is(1.0), loc="src/sfpages/drive_dialogs.mbt:428:7-428:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/drive_dialogs.mbt:428:7-428:38@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:428:7-428:59@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:428:7-428:84@stillfail") |> ignore
-      sf::words_node(w, name, fn() { picker_row_name }, loc="src/sfpages/drive_dialogs.mbt:429:7-429:56@stillfail") |> ignore
+      sf::words_node(w, name, fn() { picker_row_name }, loc="src/sfpages/drive_dialogs.mbt:429:7-429:56@stillfail")
+      .cut_middle(.Is(true))
+      |> ignore
       w.show(fn() { note() != "" }, fn(n) { sf::words_node(n, note, fn() { pick_meta }, loc="src/sfpages/drive_dialogs.mbt:430:45-430:88@stillfail") |> ignore }, loc="src/sfpages/drive_dialogs.mbt:430:7-430:101@stillfail")
     }, loc="src/sfpages/drive_dialogs.mbt:427:5-431:7@stillfail")
     |> ignore

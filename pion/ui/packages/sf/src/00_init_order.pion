@@ -795,7 +795,6 @@ let field_lead_gap : Double = 8.0
 let field_disabled_alpha : Double = 0.55
 
 // origin: file_card_node.mbt:223:1:33:33
-let name_stem_cut : ui::Style = ui::css("w=Cut")
 
 // origin: file_card_node.mbt:227:1:34:34
 let card_box_round : ui::Style = ui::css("radius=Full")
@@ -816,7 +815,6 @@ let tile_outline : String = "M6 1.75H19L26.25 9V31Q26.25 34.25 23 34.25H6Q2.75 3
 let tile_h : Double = 36.0
 
 // origin: files.mbt:94:1:27:27
-let name_ext_most : Int = 8
 
 // origin: files.mbt:127:1:35:35
 let corner_remove_side : Double = 20.0
@@ -847,6 +845,8 @@ let card_words_hug : ui::Style = ui::css("w=Cut")
 
 // origin: files.mbt:209:5:37:37
 pub let card_name : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, leading=.L6, wrap=false)
+
+let card_name_cut : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, leading=.L6, wrap=false, w=.Cut)
 
 // origin: files.mbt:213:5:37:37
 pub let card_meta : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4, wrap=false)
