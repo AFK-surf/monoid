@@ -647,3 +647,67 @@ test "client telemetry keeps another account's Cloud span outside the mounted ba
   ct_must(call_header(upload, "authorization") == "Bearer acc-ref-a" && !body.contains(traceparent.slice(36, 52)),
     "the background account's HTTP span is absent from the mounted export")
 }
+
+test "client telemetry refresh wake retry clears sampling and keeps its request ID" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  send(h, sess, "{\"id\":1,\"call\":\"auth.refresh\",\"params\":{}}")
+  let url = IT_ORIGIN + "/v1/auth/refresh"
+  let first = ct_take(h, url)
+  let parent = call_header(first, "traceparent")
+  ct_must(parent.length() == 55 && parent.ends_with("-01"), "the first physical request is sampled")
+  ct_reports(h, sess, false)
+  ct_reports(h, sess, true)
+  send(h, sess, "{\"id\":2,\"call\":\"client.wake\",\"params\":{\"retry\":true}}")
+  let second = ct_take(h, url)
+  ct_must(first.bytes == second.bytes && call_header(second, "authorization") == call_header(first, "authorization"), "wake resends the same refresh")
+  ct_must(call_header(second, "traceparent") == parent.slice(0, 53) + "00", "the wake retry clears sampling for the original generation")
+  h.reply(second, 503, "{}")
+  ct_pass(h, sess, 0)
+}
+
+test "client telemetry Shell GET and HEAD recalculate sampling on wake" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  for method in ["GET", "HEAD"] {
+    ct_reports(h, sess, true)
+    let trace = sess.core.client_start_trace("test.HTTP", h.rt.now())
+    let url = IT_ORIGIN + "/v1/" + method
+    let _ = h.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      h.sh.fetch_k(method, url, [], None, fn(_) { done(effect::Exit::Succeeded(())) }, traceparent_at_send=trace.traceparent_at_send)
+    })
+    let _ = h.rt.run_ready()
+    let first = call_header(ct_take(h, url), "traceparent")
+    ct_must(first.length() == 55 && first.ends_with("-01"), "the first read is sampled")
+    ct_reports(h, sess, false)
+    send(h, sess, "{\"id\":2,\"call\":\"client.wake\",\"params\":{\"retry\":true}}")
+    let second = ct_take(h, url)
+    ct_must(call_header(second, "traceparent") == first.slice(0, 53) + "00", "the physical read retry clears sampling")
+    h.reply(second, 200, "{}")
+    let _ = h.rt.run_ready()
+  }
+}
+
+test "client telemetry starts a new flush window after dropping the only oversized span" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  let mut text = "x"
+  for _ in 0..<20 { text = text + text }
+  let big = sess.core.client_start_trace("oversized", h.rt.now())
+  (big.own_fn)("size-fixture", mesh::SpanValue::Str(text))
+  (big.end_fn)()
+  ct_pass(h, sess, 0)
+  ct_pass(h, sess, 3000)
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "the oversized span never reaches the Cloud")
+  send(h, sess, "{\"id\":2,\"call\":\"client.wake\",\"params\":{\"away\":14}}")
+  ct_pass(h, sess, 2999)
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "a later span gets a fresh three-second window")
+  ct_pass(h, sess, 1)
+  let batch = ct_body(ct_take(h, CT_EXPORT))
+  ct_must(ct_array(ct_get(ct_scope(batch), "spans")).length() == 1, "only the later span is exported")
+}

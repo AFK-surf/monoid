@@ -28,13 +28,9 @@ pub fn refresh_token_k(
   let body = base_codec::json_stringify(base_codec::json_obj([("request_id", base_codec::json_str(req_id))])).to_bytes()
   let headers = cloud_auth_headers(refresh_token, json_body=true, channel=false)
   headers.push((shell::REQUEST_HEDGE_HEADER, "1"))
-  match (trace.traceparent_at_send)() {
-    Some(parent) => headers.push(("traceparent", parent))
-    None => ()
-  }
   // timer: the server may leave a refresh unanswered; release all joined callers after 60 seconds.
   effect::timeout_k(60000, fn(done : (effect::Exit[shell::FetchResponse]) -> Unit) -> Unit {
-    sh.fetch_k("POST", url, headers, Some(body), done)
+    sh.fetch_k("POST", url, headers, Some(body), done, traceparent_at_send=trace.traceparent_at_send)
   }, fn(ex : effect::Exit[Option[shell::FetchResponse]]) -> Unit {
     match ex {
       effect::Exit::Interrupted => {

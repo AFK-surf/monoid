@@ -10,6 +10,7 @@ struct HubRequest {
   method_name : String
   path : String
   headers : Array[(String, String)]
+  trace : Option[(String) -> String]
   body : Bytes
   sse : Bool
 }
@@ -21,6 +22,7 @@ pub struct HubWrappedStation {
   eligible : () -> Bool
   get_credential_k : (Bool, (effect::Exit[String]) -> Unit) -> Unit
   mesh_transport : StationTransport
+  trace_fence : (Array[(String, String)]) -> Option[(String) -> String]
   mesh_streams : StationStreams
   mesh_events : StationEventStream
   mesh_way : Option[() -> Option[(Option[String], Option[String])]]
@@ -53,6 +55,7 @@ pub fn HubWrappedStation::new(
   mesh_on_demand : Option[(Bool) -> Unit] = None,
   mesh_standby : Option[() -> Bool] = None,
   mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
 ) -> HubWrappedStation {
   let wrapped = HubWrappedStation::{
     pool: pool, workspace: workspace, station: station, eligible: eligible,
@@ -61,7 +64,7 @@ pub fn HubWrappedStation::new(
     mesh_way: mesh_way, mesh_net: mesh_net, mesh_warm_k: mesh_warm_k,
     mesh_measure_k: mesh_measure_k,
     mesh_on_demand: mesh_on_demand, mesh_standby: mesh_standby, mesh_hold_k: mesh_hold_k,
-    hub_serves: false, fallen_back: [],
+    trace_fence, hub_serves: false, fallen_back: [],
   }
   // (told as the Hub's presence of it moves: its socket up or down, its roster, its routes)
   pool.watch(workspace + "/" + station, fn() -> Unit { wrapped.sync_on_demand() })
@@ -298,7 +301,7 @@ fn HubWrappedStation::request_of(
   HubRequest::{
     workspace: self.workspace, station: self.station, method_name: method_name,
     path: admin_api_path(if sse { hub_events_path(path) } else { path }),
-    headers: headers, body: body, sse: sse,
+    headers: headers, trace: (self.trace_fence)(headers), body: body, sse: sse,
   }
 }
 

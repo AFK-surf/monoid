@@ -213,7 +213,10 @@ fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64]) -> Option[
     if count == 0 {
       // A single span larger than the Cloud limit cannot be sent in any batch.
       t.advance(1)
-      return Some(now)
+      t.retry = 0L
+      let more = t.unsent.length() > 0 || sess.core.client_span_count() > 0
+      t.due = if more { Some(now) } else { None }
+      return if more { Some(now) } else { next }
     }
     t.due = None
     export_client_traces(sess, origin, auth, current, body, count)

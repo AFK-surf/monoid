@@ -8,9 +8,11 @@ test "download exchange spans end once at cancellation before head, during body,
   let core = dl_core(rt, station, KeptSim::new(rt))
   let streams = SxStation::new()
   core.attach_station_transport(DL_ST, station.transport(), workspace=OPS_WS, streams=Some(streams.streams()))
-  core.set_station_way_reader(DL_ST, fn() -> Option[(Option[String], Option[String])] { Some((Some("relay"), Some("relay.example.com"))) })
+  let via = ["192.0.2.10"]
+  core.set_station_way_reader(DL_ST, fn() -> Option[(Option[String], Option[String])] { Some((Some("relay"), Some(via[0]))) })
 
   for mode in 0..<4 {
+    if mode == 2 { via[0] = "relay.example.com" }
     let file = "private-" + mode.to_string() + ".mp4"
     let id = chat_kept_id(DL_ST, "k1", file)
     let _ = dl_call(core, mode * 2 + 1, "download.start", b6e2a_chat_download(file, 16384L))
@@ -43,7 +45,7 @@ test "download exchange spans end once at cancellation before head, during body,
     let bytes = if mode == 1 { Some(8192.0) } else if mode == 2 { Some(16384.0) } else { None }
     dl_must(present::hw_num(attrs, "http.response.body.size") == bytes, "body size matches the received bytes")
     if mode == 1 || mode == 2 {
-      dl_must(present::hw_num(attrs, "stillfail.head_ms") == Some(35.0) && j_str(attrs, "stillfail.via") == "relay.example.com", "header timing and relay")
+      dl_must(present::hw_num(attrs, "stillfail.head_ms") == Some(35.0) && j_str(attrs, "stillfail.via") == "relay", "header timing and only the relay category")
     }
     if mode == 3 {
       dl_must(present::hw_num(span, "status_code") == Some(2.0), "typed transport failure sets error status")

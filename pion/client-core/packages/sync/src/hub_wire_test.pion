@@ -89,7 +89,10 @@ struct FakeHub {
   mut held_unpack : Int64
 }
 
-fn FakeHub::new(workspace : String = "a") -> FakeHub {
+fn FakeHub::new(
+  workspace : String = "a",
+  trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
+) -> FakeHub {
   let calls : Array[FakeHubCall] = []
   let signed : Array[String] = []
   let rt = effect::Runtime::new()
@@ -143,7 +146,7 @@ fn FakeHub::new(workspace : String = "a") -> FakeHub {
     fn(fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
       credentials.push(fresh)
       k(effect::Exit::Succeeded(if fresh { "fresh-credential" } else { "credential" }))
-    }, tr, streams_over(tr), events)
+    }, tr, streams_over(tr), events, trace_fence=trace_fence)
   FakeHub::{
     rt: rt, sh: sh, pool: pool, station: station, calls: calls, sent: [], text: [],
     credentials: credentials, signed: signed, fallback: fallback, allowed: allowed,
@@ -339,6 +342,40 @@ test "hub wire retries 401 once and respects RST fallback and revocation" {
   h.get("/overview", out)
   hub_must(h.sent.length() == sent + 1 && h.fallback.length() == 9, "iroh-only paths and locked workspaces use mesh directly")
   h.stop()
+}
+
+test "hub wire downgrades a queued OPEN and its retry after report opt-out" {
+  let net = lf_net()
+  let core = dp_core(net.rt, HeldStation::new())
+  let cfg = MeshStationConfig::new(LF_WS, LF_B, [], fn(_, _, _, k) { k(effect::Exit::Succeeded("unused")) })
+  let ctrl = MeshStationTransport::new(net.sh, cfg)
+  core.bind_mesh_reporting(ctrl)
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let h = FakeHub::new(trace_fence=fn(headers) { ctrl.trace_fence(headers) })
+  let parent = "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01"
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("GET", "/overview", out, headers=[("traceparent", parent)])
+  h.handshake()
+  let link = match h.pool.link("a") { Some(link) => link; None => panic("missing Hub link") }
+  hub_must(link.outgoing.try_acquire(), "hold the Hub writer")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  hub_must(h.credentials == [false] && h.sent.length() == 0, "the credentialed OPEN is waiting for the writer")
+  let _ = dl_call(core, 2, "client.reports", "{\"on\":false}")
+  let _ = dl_call(core, 3, "client.reports", "{\"on\":true}")
+  link.outgoing.release()
+  h.drain()
+  let check = fn(i : Int) -> Unit {
+    hub_must(h.sent[i].kind == HUB_OPEN && base_codec::json_stringify(h.meta(i)).contains(parent.slice(0, 53) + "00"),
+      "the physical OPEN preserves the IDs and clears sampling")
+  }
+  check(0)
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":401,\"headers\":[]}", Bytes::new(0)))
+  check(1)
+  h.frame(hub_test_res(h.sent[1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+  hub_must(hub_test_status(out, 0) == 200 && h.fallback.length() == 0, "the request completes through the Hub")
+  h.stop()
+  core.stop()
 }
 
 test "hub wire compressed response and decompression limit" {

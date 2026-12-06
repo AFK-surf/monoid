@@ -221,6 +221,13 @@ fn mesh_trace_value(value : mesh::SpanValue) -> base_codec::Json {
   }
 }
 
+fn client_path_category(path : String) -> String {
+  match path {
+    "direct" | "main" | "unpinned" | "lan" | "tailnet" | "hub" => path
+    _ => "relay"
+  }
+}
+
 pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
   let reports = self.client_reports
   if !reports.enabled { return mesh::Trace::none() }
@@ -241,11 +248,7 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
               s.put("stillfail.station", base_codec::json_str(send_station_id(peer)))
             }
             "from" | "to" | "way" | "path" => if value is mesh::SpanValue::Str(path) {
-              let category = match path {
-                "direct" | "main" | "unpinned" | "lan" | "tailnet" => path
-                _ => "relay"
-              }
-              s.put("stillfail." + key, base_codec::json_str(category))
+              s.put("stillfail." + key, base_codec::json_str(client_path_category(path)))
             }
             "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
             "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" =>

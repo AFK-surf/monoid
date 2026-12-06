@@ -152,10 +152,6 @@ fn cloud_op_send_k(
     None => None
   }
   let span = match span_factory { Some(start) => start(); None => mesh::Span::none() }
-  match (span.traceparent_at_send)() {
-    Some(parent) => headers.push(("traceparent", parent))
-    None => ()
-  }
   sh.fetch_k(method, join_base_url(origin, path), headers, bytes, fn(ex) {
     match ex {
       effect::Exit::Succeeded(resp) => {
@@ -168,7 +164,7 @@ fn cloud_op_send_k(
     }
     (span.end_fn)()
     k(ex)
-  })
+  }, traceparent_at_send=span.traceparent_at_send)
 }
 
 /// One cloud request as an account (`cloud.ts` `request`), answered as it came (`CloudReply`, any status): the

@@ -1209,7 +1209,7 @@ pub fn ClientCore::bind_mesh_reporting(self : ClientCore, transport : MeshStatio
   transport.trace_reports = Some(self.client_reports)
 }
 
-fn MeshStationTransport::trace_fence(self : MeshStationTransport, headers : Array[(String, String)]) -> Option[(String) -> String] {
+pub fn MeshStationTransport::trace_fence(self : MeshStationTransport, headers : Array[(String, String)]) -> Option[(String) -> String] {
   match self.trace_reports {
     Some(reports) if header_said(headers, "traceparent").is_some() => {
       let generation = reports.generation

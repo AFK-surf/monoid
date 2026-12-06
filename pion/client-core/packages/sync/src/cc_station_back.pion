@@ -113,8 +113,8 @@ fn StationEvents::back_opened(self : StationEvents, now : Int64, resumed : Bool,
       }
       match way {
         Some((path, via)) => {
-          match path { Some(p) => t.attrs.push(("stillfail.back.path", base_codec::json_str(p))); None => () }
-          match via { Some(v) => t.attrs.push(("stillfail.back.via", base_codec::json_str(v))); None => () }
+          match path { Some(p) => t.attrs.push(("stillfail.back.path", base_codec::json_str(client_path_category(p)))); None => () }
+          match via { Some(v) => t.attrs.push(("stillfail.back.via", base_codec::json_str(client_path_category(path.unwrap_or(v))))); None => () }
         }
         None => ()
       }

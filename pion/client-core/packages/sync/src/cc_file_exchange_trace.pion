@@ -41,8 +41,8 @@ fn ClientCore::file_exchange_head(self : ClientCore, trace : FileExchangeTrace, 
   match reader {
     Some(way) => match way() {
       Some((path, relay)) => {
-        match path { Some(p) => trace.span.put("stillfail.path", base_codec::json_str(p)); None => () }
-        match relay { Some(r) => trace.span.put("stillfail.via", base_codec::json_str(r)); None => () }
+        match path { Some(p) => trace.span.put("stillfail.path", base_codec::json_str(client_path_category(p))); None => () }
+        match relay { Some(r) => trace.span.put("stillfail.via", base_codec::json_str(client_path_category(path.unwrap_or(r)))); None => () }
       }
       None => ()
     }
