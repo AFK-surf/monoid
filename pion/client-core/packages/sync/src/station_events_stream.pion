@@ -704,8 +704,16 @@ fn StationEvents::schedule_reconnect_k(
   }
   // (a stream that took over and did not open is opened as any other: what it may have missed is read)
   self.clear_handover()
-  let delay = self.compute_reconnect_delay_ms(tried_at)
   let wait_from = rt.now()
+  // The SSE open watchdog may end the stream while a bounded lock retry is still due.
+  let retry_at = match self.woke.mesh_lock_retry_at {
+    Some(at) => at()
+    None => None
+  }
+  let delay = match retry_at {
+    Some(at) => if at > wait_from { (at - wait_from).to_int() } else { 0 }
+    None => self.compute_reconnect_delay_ms(tried_at)
+  }
   if self.is_recording() {
     let reason = self.reconnect_wait_reason(tried_at)
     let misses = self.attempts
@@ -862,6 +870,17 @@ fn StationEvents::process_sse_chunk_with_cap(
       match flush_segment() {
         Ok(_) => ()
         Err(e) => return Err(e)
+      }
+      // A lock control frame queues its own read. Keep the in-run cursor, with its durable checkpoint left to a
+      // normal batch, and never move past a data segment the old capability could not commit.
+      if !need_reconnect && !is_stale() {
+        match ev.id {
+          Some(id) if id.length() > 0 => {
+            self.cursor.heard(id)
+            self.last_event_id = Some(id)
+          }
+          _ => ()
+        }
       }
       self.dispatch_lock_sse_event(ev)
     } else if need_reconnect {

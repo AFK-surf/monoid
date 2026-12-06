@@ -2,6 +2,7 @@ import "base_codec"
 import "host_shim"
 import "station_drivers"
 import "station_jobs"
+import "station_ops"
 import "station_sys"
 
 // What each ACP runtime does its own way in a turn (acp.ts's driver hooks: agy.ts, devin.ts, hermes.ts, kiro.ts,
@@ -119,7 +120,12 @@ fn kiro_mac_fs() -> station_drivers::KiroMacFs {
     unlink: fn(p : String) -> Bool { station_sys::unlink(p) },
     remove_dir_all: fn(p : String) -> Bool { (station_jobs::sys_fs().remove_dir_all)(p) },
     rename: fn(from : String, to : String) -> Bool { station_sys::rename(from, to) },
-    symlink: fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=true) },
+    symlink: fn(src : String, dst : String) -> Bool {
+      match station_ops::link_os(src, dst, station_ops::StandIns::junction_only()) {
+        Ok(station_ops::Made::Link) | Ok(station_ops::Made::Junction) => true
+        _ => false
+      }
+    },
   }
 }
 

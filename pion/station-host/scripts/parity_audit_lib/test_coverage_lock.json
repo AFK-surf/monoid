@@ -195,7 +195,7 @@
   },
   {
     "ts_file": "station/test/lock-moved-pin.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
@@ -220,13 +220,25 @@
       {
         "file": "pion/station-host/host_mesh/src/lock_phase3_extra_parity_test.pion",
         "test": "phase3 lock-moved-pin: home pending lock hash accepts only matching moved chain; non-owner/unlisted station refused"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_pin_test.pion",
+        "test": "joined pinMoved: plane offers moved chain -> ways_roster exposes moved_offered -> peer fetch pins joined lock without touching home lock"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_pin_test.pion",
+        "test": "joined pinMoved: P1-3 transport boundaries (M4 has_bytes, M5 lock.*-only, M12 inflight revoke, M13 left_joined) and adversarial cases"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_pin_test.pion",
+        "test": "joined pinMoved: unmoved chain offers nothing, replay to unnamed station s3 pins nothing, and made-up moved chain matches pre-move TOFU"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "joined-workspace pinMoved peer-fetch flow after plane offers moved chain (presence.pion:465 sets store.moved_offered, but host_mesh/src/ways_relays.pion:83 hardcodes moved_offered: Map::new() and no pinMoved peer-fetch driver exists in host_mesh)"
+    "bugs_fixed": [
+      "Verified ways_relays.pion CloudRoster.moved_offered + host_mesh joined-workspace pinMoved peer-fetch driver and completed unmoved-chain, replay-to-s3, and made-up TOFU parity cases in lock_moved_pin_test.pion"
     ],
-    "notes": "Phase 3 incremental parity test covers home pending lock hash accepting only matching moved chain; real production gap remains for joined-workspace pinMoved peer-fetch (host_mesh/src/ways_relays.pion:83 leaves moved_offered empty and host_mesh lacks pinMoved peer-fetch driver)."
+    "missing_assertions": [],
+    "notes": "Full parity with lock-moved-pin.test.ts: joined-workspace moved_offered exposure in ways_relays.pion, pinMoved peer-fetch driver, unprotected/member-signed/forged/already-pinned/replayed-s3/unmoved-chain refusals, made-up TOFU parity, home pending lock hash, and home POST /lock pinBrought invariants."
   },
   {
     "ts_file": "station/test/lock-moved.test.ts",

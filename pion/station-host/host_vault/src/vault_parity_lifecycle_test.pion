@@ -133,6 +133,7 @@ test "parity(vault-restore-startup): restore_plain keyset batching removes expir
   let db = lc_db()
   let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s_live','w1','t1','a@x',NULL)", [])
   let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s_arch','w1','t2','a@x',100)", [])
+  let _ = db.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','i1','a@x',0,?)", [text("{\"id\":\"i1\",\"owner\":\"a@x\",\"kind\":\"token\",\"name\":\"API\",\"fields\":{\"value\":\"sk_live\"},\"listing\":{\"name\":\"API\",\"kind\":\"token\",\"modes\":[\"env\"],\"hosts\":[]}}")])
   // Seed expired, archived, missing-session, live-future, and non-plain grants (>32 to exercise keyset batching)
   let far_future = 4102444800L // year 2100
   for i in 0..<40 {

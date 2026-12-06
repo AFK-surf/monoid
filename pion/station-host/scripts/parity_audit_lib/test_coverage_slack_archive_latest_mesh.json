@@ -3,8 +3,8 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "partial": 12,
-    "ported_new": 10,
+    "partial": 10,
+    "ported_new": 12,
     "deferred_gap": 3
   },
   "entries": [
@@ -261,7 +261,7 @@
     },
     {
       "ts_file": "station/test/archive-policy-read.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/decisions_test.pion",
@@ -274,13 +274,17 @@
         {
           "file": "pion/station-host/host_sessions/src/archive_latest_bounded_parity_test.pion",
           "test": "parity(archive-policy-read): dec_gather_undecided_page returns undecided session"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_policy_projects_parity_test.pion",
+          "test": "parity(archive-policy-read): dec_gather_undecided caches policy once per workspace and uses indexed single-row delivery/letter checks"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Production gap in decisions_member.pion:543-549: dec_gather_undecided does not use INDEXED BY deliveries_pending, does not check letter_deliveries (letter_deliveries_pending), and calls dec_read_policy_row per session instead of caching once per workspace per sweep"
+      "bugs_fixed": [
+        "host_sessions/src/decisions_member.pion: dec_read_policy_for_key & dec_read_policy_row now return Result so SQL errors propagate instead of silently falling back to default policy"
       ],
-      "notes": "Archive policy validation, transactional decision_checks/archive_verdicts/archive_suggestions application, and production dec_gather_undecided_page covered; deliveries_pending/letter_deliveries existence checks and per-workspace policy caching remain partial due to real production gaps in decisions_member.pion:543-549."
+      "missing_assertions": [],
+      "notes": "Verified workspace-cached archive_policy reads (2 reads across 60 sessions, re-read on policy update), INDEXED BY deliveries_pending (2,000 pending rows -> 1 row examined, O(1) VM steps), INDEXED BY letter_deliveries_pending, and SQL error propagation."
     },
     {
       "ts_file": "station/test/latest-message-bounded.test.ts",
@@ -301,7 +305,7 @@
     },
     {
       "ts_file": "station/test/latest-read-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/latest_read_bounded_parity_test.pion",
@@ -317,10 +321,8 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite visit_read visit-count bounds (<=3 / <=2 / <=2048) proving bounded row visits on high-cardinality read tables"
-      ],
-      "notes": "Real-SQLite parity tests driving production station_store::LAST_READ_N_SQL across all viewers, negative values, deletes/updates, arbitrary 64-bit rowids, rowid end-seek EXPLAIN QUERY PLAN, and 40x1000/300x200 matrices (note: Pion LAST_READ_N_SQL selects column n whereas Node TS queries at); visit_read visit-count bounds remain partial."
+      "missing_assertions": [],
+      "notes": "Verified LAST_READ_N_SQL across multi-viewer deletes/updates, 64-bit sparse rowids, EXPLAIN QUERY PLAN end-seek, high-cardinality matrices, and O(1) SQLite VM-step + <=3 row-visit bounds across 50 vs 500 unrelated chats."
     },
     {
       "ts_file": "station/test/latest-thread-bounded.test.ts",
