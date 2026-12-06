@@ -103,6 +103,11 @@ fn pulse_stop_feed(feed : Option[LinuxMicFeed]) -> Unit {
   if let Some(feed) = feed { host_runtime::cancel(feed.stop) }
 }
 
+fn pulse_mic_next_epoch(previous : String, current : String, epoch : Int64) -> Int64 {
+  if current == previous { return epoch }
+  epoch + if current != "" && previous != "" { 2L } else { 1L }
+}
+
 fn pulse_serve_mic(w : World, stop : host_runtime::CancelToken, state : Mutex[LinuxMicFlow]) -> Unit {
   let ids : Array[String] = []
   // Let each load return its module id so cleanup can undo it even if the view closes during the command.
@@ -125,7 +130,7 @@ fn pulse_serve_mic(w : World, stop : host_runtime::CancelToken, state : Mutex[Li
           let current = recording.unwrap_or("")
           if current != previous || recording.is_ok() != available {
             pulse_stop_feed(feed)
-            if current != previous { epoch += if current != "" && previous != "" { 2L } else { 1L } }
+            epoch = pulse_mic_next_epoch(previous,current,epoch)
             available = recording.is_ok()
             previous = current
             feed = if current == "" { None } else { pulse_new_feed(w,writers,state,epoch) }
@@ -163,6 +168,9 @@ fn linux_mic_port(w : World, children : Scope, seat : Mutex[Option[LinuxMicLease
     } else {
       if let Some(old) = lease { host_runtime::cancel(old.stop) }
       lease = None
+      let _ = flow.lock()
+      flow.set(empty_linux_mic())
+      flow.unlock()
     }
   }
   let packet = fn(kind : Int, payload : String) -> Unit {

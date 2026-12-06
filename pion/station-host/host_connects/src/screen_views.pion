@@ -269,9 +269,14 @@ pub fn ScreenViews::changed_by(self : ScreenViews, id : String) -> String {
   by
 }
 
-pub fn ScreenViews::screen(self : ScreenViews, id : String, kind : String, title : String) -> base_codec::Json {
+pub fn ScreenViews::screen(self : ScreenViews, id : String, kind : String, title : String, clipboard : Array[String] = []) -> base_codec::Json {
   let fields = [("id",base_codec::json_str(id)),("kind",base_codec::json_str(kind)),("title",base_codec::json_str(title))]
   for pair in self.people(id) { fields.push(pair) }
+  if clipboard.length() > 0 {
+    let types : Array[base_codec::Json] = []
+    for item in clipboard { types.push(base_codec::json_str(item)) }
+    fields.push(("clipboard",base_codec::json_arr(types)))
+  }
   base_codec::json_obj(fields)
 }
 

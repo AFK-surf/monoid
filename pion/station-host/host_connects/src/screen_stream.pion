@@ -364,7 +364,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
   let allowed = if asked {
     if device.is_some() { true } else { match helper {
       Some(helper) => desktop_grant_state(helper.status(w,link.stop).unwrap_or(base_codec::json_null()),"control") == "granted"
-      None => station_sys::os_name() == "linux"
+      None => station_sys::os_name() == "linux" || station_sys::os_name() == "win32"
     } }
   } else { false }
   let title = match device { Some(sim) => sim.title; None => station_sys::hostname() }
