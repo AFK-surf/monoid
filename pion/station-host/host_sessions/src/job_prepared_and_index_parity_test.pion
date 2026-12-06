@@ -23,6 +23,7 @@ fn jpi_open_file(path : String) -> station_store::Store {
     Ok(s) => s
     Err(e) => panic("Store::open failed: " + e.message)
   }
+  let _ = st.db.exec("PRAGMA synchronous = OFF;")
   match read_indexes(st.db) {
     Ok(_) => st
     Err(e) => panic("read_indexes failed: " + e)
