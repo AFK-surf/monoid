@@ -68,11 +68,20 @@ test "secret_cancel withdraws pending vault_requests row for its session and ref
   let caller = Caller::{ token: "tok1", workspace: "w1" }
   let other_caller = Caller::{ token: "tok2", workspace: "w1" }
   let req_id = "r_" + ulid(1700000000000L)
-  let q = UseRequest::{ id: req_id, item: "i_1", mode: "env", hosts: [], reason: "deploy", command: "" }
+  let q = UseRequest::{ id: req_id, item: "i_1", mode: "env", hosts: [], reason: "deploy", command: "", timeout: ("fixed", 7200) }
   match request_plain(db, caller, "w1", q, 1700000000L, fn() -> Bool { true }) {
     Ok(_) => ()
     Err(e) => panic("request_plain failed: " + grant_error(e))
   }
+  // Persisted vault_requests.body carries the exact same normalized timeout JSON as the card.
+  let row = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(req_id)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing persisted request")
+  }
+  let saved = match from_row(row, "body") { Ok(doc) => doc; Err(e) => panic(grant_error(e)) }
+  let saved_t = base_codec::json_get(saved, "timeout").unwrap_or(base_codec::json_null())
+  debug_assert(base_codec::json_stringify(saved_t) == base_codec::json_stringify(timeout_json(q.timeout)), "persisted timeout must match card timeout")
+  debug_assert(field(saved_t, "kind") == "fixed" && integer(saved_t, "seconds") == Some(7200L), "persisted timeout kind/seconds")
   // Another session cannot cancel s1's request; missing request returns Err
   debug_assert(cancel_request_in_db(db, other_caller, "w1", req_id).is_err(), "other session cannot cancel request")
   debug_assert(cancel_request_in_db(db, caller, "w1", "r_missing").is_err(), "missing request returns Err")
