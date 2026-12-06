@@ -925,6 +925,39 @@ function signedIn(dataDir, server) {
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
 
+test("live contract: a signed-in startup reports its completed local reads", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-startup-trace-"));
+  signedIn(dataDir, cloud);
+  const core = new Core(dataDir, cloud.origin);
+  const state = { step: "startup telemetry" };
+  onAbort(t, core, cloud, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    const reports = await core.call(1, "client.reports", { on: true });
+    assert.ok(reports.ok !== undefined, JSON.stringify(reports));
+    const startupSpans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) =>
+      r.scopeSpans.flatMap((s) => s.spans.filter((span) => span.name === "core.start")));
+    const report = await cloud.heard((e) => e.path === "/v1/telemetry/traces" && startupSpans(e).length > 0);
+    const spans = startupSpans(report);
+    assert.equal(spans.length, 1);
+    const span = spans[0];
+    assert.equal(span.parentSpanId, undefined);
+    const attrs = Object.fromEntries(span.attributes.map(({ key, value }) => [key, Object.values(value)[0]]));
+    assert.equal(attrs["stillfail.own_lock_read"], true);
+    assert.equal(Number(attrs["stillfail.accounts"]), 1);
+    for (const key of ["ms.accounts", "ms.db", "ms.install", "ms.attend", "ms.rest", "own_lock_ms", "signer_ms", "box_ms", "start_ms"]) {
+      assert.ok(Number(attrs[`stillfail.${key}`]) >= 0, key);
+    }
+    assert.ok(!JSON.stringify(span).includes("lin@example.com"));
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("live contract: a station's stream, chats, lock and a message sent, each saying the build both ways", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();
   station.cloudDown = true;

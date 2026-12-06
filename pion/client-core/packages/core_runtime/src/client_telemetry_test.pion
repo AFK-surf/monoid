@@ -124,7 +124,59 @@ test "client telemetry retry preserves the batch and opt-out clears it" {
   ct_pass(h, sess, 3000)
   let active = ct_named(ct_body(ct_take(h, CT_EXPORT)), "client.wake")
   ct_must(ct_get(ct_attribute(active, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("23"), "only new spans go out after reports resume")
+}
 
+test "client telemetry flushes a full batch before its timer" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  for id in 1..<1000 {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"client.wake\",\"params\":{\"away\":1}}")
+  }
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "a partial batch waits for its timer")
+  send(h, sess, "{\"id\":1000,\"call\":\"client.wake\",\"params\":{\"away\":1}}")
+  ct_pass(h, sess, 0)
+  let full = h.take_fetch(CT_EXPORT)
+  ct_must(full.is_some(), "a full batch flushes before its timer")
+  match full {
+    Some(batch) => ct_must(ct_array(ct_get(ct_scope(ct_body(batch)), "spans")).length() == 1000, "the batch carries the full bound")
+    None => ()
+  }
+}
+
+test "client telemetry retries with new spans and returns to its ordinary cadence" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  send(h, sess, "{\"id\":1,\"call\":\"client.wake\",\"params\":{\"away\":19}}")
+  ct_pass(h, sess, 3000)
+  let first = ct_take(h, CT_EXPORT)
+  let old = ct_named(ct_body(first), "client.wake")
+  h.reply(first, 503, "{}")
+  ct_pass(h, sess, 0)
+  send(h, sess, "{\"id\":2,\"call\":\"client.wake\",\"params\":{\"away\":21}}")
+  ct_pass(h, sess, 6000)
+  h.reply(ct_take(h, CT_EXPORT), 429, "{}")
+  ct_pass(h, sess, 0)
+  ct_pass(h, sess, 11999)
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "the second retry waits twelve seconds")
+  ct_pass(h, sess, 1)
+  let retry = ct_take(h, CT_EXPORT)
+  let spans = ct_array(ct_get(ct_scope(ct_body(retry)), "spans"))
+  ct_must(spans.length() == 2, "a retry includes the spans collected meanwhile")
+  ct_must(opt_str_param(spans[0], "spanId") == opt_str_param(old, "spanId"), "the oldest span goes first with its original identity")
+  h.reply(retry, 200, "{}")
+  ct_pass(h, sess, 0)
+  send(h, sess, "{\"id\":3,\"call\":\"client.wake\",\"params\":{\"away\":22}}")
+  ct_pass(h, sess, 3000)
+  let fresh = ct_take(h, CT_EXPORT)
+  let span = ct_named(ct_body(fresh), "client.wake")
+  ct_must(ct_get(ct_attribute(span, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("22"), "success resumes the ordinary three-second cadence")
+  h.reply(fresh, 400, "{}")
+  ct_pass(h, sess, 60001)
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "a permanent client error is dropped")
 }
 
 test "client telemetry startup includes the completion of local reads" {
@@ -149,20 +201,14 @@ test "client telemetry refresh sends traceparent and reports fixed errors" {
   let sess = signed_in_session(h)
   sess.core.init_client_reporting(base_codec::json_obj([]))
   ct_reports(h, sess, true)
-  let refresh = fn() -> Unit {
-    let _ = h.rt.fork_quiet_named("refresh", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      runtime_refresh_account_token(sess, "u-a", fn(_) { k(effect::Exit::Succeeded(())) })
-    })
-    let _ = h.rt.run_ready()
-  }
-  refresh()
+  send(h, sess, "{\"id\":1,\"call\":\"auth.refresh\",\"params\":{}}")
   let first = ct_take(h, IT_ORIGIN + "/v1/auth/refresh")
   let parent = call_header(first, "traceparent")
   ct_must(parent.length() == 55 && parent.starts_with("00-") && parent.ends_with("-01"), "refresh carries W3C traceparent")
   h.sh.refuse(first.id, "private host diagnostic")
   ct_pass(h, sess, 0)
   ct_pass(h, sess, 10)
-  refresh()
+  send(h, sess, "{\"id\":2,\"call\":\"auth.refresh\",\"params\":{}}")
   let second = ct_take(h, IT_ORIGIN + "/v1/auth/refresh")
   ct_must(call_header(second, "traceparent") != "", "retry carries traceparent too")
   h.reply(second, 503, "{\"error\":\"server_error\"}")
