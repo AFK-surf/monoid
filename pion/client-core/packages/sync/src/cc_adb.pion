@@ -611,7 +611,7 @@ fn ClientCore::adb_apply_revokes(self : ClientCore, sub : String, items : Array[
       Some(d) => d
       None => continue
     }
-    match adb_revoke_holds(signed, sub, ds, now) {
+    match adb_revoke_holds(signed, sub, ds, now, cache=Some(self.lock_writes.verified)) {
       Some((request, exp)) => {
         let had = match self.adb.revoked.get(request) { Some(x) => x; None => 0L }
         if had >= exp {

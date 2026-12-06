@@ -605,7 +605,7 @@ fn ClientCore::personal_refresh_with_pin_k(
   self.personal_refresh_k(fence, at, once)
 }
 
-/// A reply after its request's wait can still extend the verified pin. It cannot decide absence or a different root.
+/// A reply after its request's wait can still advance the verified pin or bring a fork of it.
 fn ClientCore::personal_late_read(
   self : ClientCore,
   fence : PersonalFence,
@@ -614,10 +614,16 @@ fn ClientCore::personal_late_read(
   number : Int,
 ) -> Unit {
   let root = self.personal_root()
-  if root.is_none() {
+  let same_root = match root { Some(r) => r; None => return }
+  let chains : Array[Array[form::Json]] = []
+  for chain in person_chains_of(reply) {
+    if personal_root_of(chain) == same_root {
+      chains.push(chain)
+    }
+  }
+  if chains.length() == 0 {
     return
   }
-  let chains = person_chains_of(reply)
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
     let rd = self.lock_writes.personal.read
     if self.personal_fence_broken(fence).is_some() ||
@@ -628,13 +634,14 @@ fn ClientCore::personal_late_read(
       return
     }
     let pinned = self.personal_pinned()
-    let (chain, _) = self.personal_best(chains)
-    if chain.length() <= pinned.length() || !personal_same_prefix(chain, pinned, pinned.length()) {
+    let (chain, more) = self.personal_best(chains, self.verified_person_crypto())
+    if chain.length() == 0 || (more.length() == 0 && chain.length() < pinned.length() && personal_same_prefix(chain, pinned, chain.length())) {
       done()
       return
     }
     self.personal_kept_word(address, reply, number)
-    self.personal_pin_k(fence, chain, None, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { done() })
+    let from = PersonalHeardFrom::{ chains: Some(chains), n: self.personal_next_heard(), no: None }
+    self.personal_heard_now_k(fence, chain, more, from, done, fn(_) { () })
   })
 }
 

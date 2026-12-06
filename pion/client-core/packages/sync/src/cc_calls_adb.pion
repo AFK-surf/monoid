@@ -386,14 +386,22 @@ fn ClientCore::adb_signed_grant_k(
       Some(e) => { k(Err(e)); return }
       None => ()
     }
-    if self.adb_grant_of(st, request).is_none() || self.personal_standing() == "member" {
+    if self.adb_grant_of(st, request).is_none() {
       sign(None)
       return
     }
-    self.personal_refresh_k(self.personal_fence(), None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+    let fence = self.personal_fence()
+    let finish = fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
       match r {
         Ok(read) => sign(read)
-        Err(_) => sign(None)
+        Err(e) => if self.personal_standing() == "none" { k(Err(e)) } else { sign(None) }
+      }
+    }
+    self.personal_refresh_with_pin_k(fence, Some(st), fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+      if r is Ok(_) && self.personal_standing() != "member" && self.personal_fence_broken(fence).is_none() {
+        self.personal_refresh_with_pin_k(fence, None, finish)
+      } else {
+        finish(r)
       }
     })
   }

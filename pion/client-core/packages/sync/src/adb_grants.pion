@@ -343,6 +343,7 @@ fn adb_revoke_holds(
   sub : String,
   devices : form::OrderedMap[lock::PersonDevice],
   now : Int64,
+  cache : Option[vault_core::VerifiedCache] = None,
 ) -> Option[(String, Int64)] {
   let b = match base_codec::json_get(s, "body") {
     Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
@@ -371,7 +372,7 @@ fn adb_revoke_holds(
     return None
   }
   match adb_signed_bytes(ADB_REVOKE_TAG, b) {
-    Some(bytes) => if verify_ed25519_key_id(key, bytes, signature) { Some((request, exp)) } else { None }
+    Some(bytes) => if vault_core::ed25519_key_ok(key, bytes, signature, cache=cache) { Some((request, exp)) } else { None }
     None => None
   }
 }

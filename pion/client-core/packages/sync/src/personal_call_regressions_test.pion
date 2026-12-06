@@ -378,6 +378,7 @@ test "personal call: grant signing after a ten-second prompt starts the signer C
   host.hold_unseal = true
   let _ = lw_call(core, 715, "adb.decide", "{\"station\":\"" + addr + "\",\"request\":\"delayed\",\"scope\":\"hour\"}")
   let _ = rt.run_ready()
+  let _ = rg_answer(station, "GET /lock/person", 200, pr_chains([core.personal_pinned()]))
   pr_must(host.unseal_held.length() == 1 && host.asked.length() == 1, "one prompt is active")
   rt.advance(10000)
   pr_must(cloud.asked.length() == 0, "the Cloud deadline does not run during the prompt")
@@ -388,8 +389,8 @@ test "personal call: grant signing after a ten-second prompt starts the signer C
   pr_must(cloud.asked.length() == 1 && cloud.asked[0].1 == "POST", "the signer is restated after the prompt")
   let entry = pl_last_post(cloud)[0]
   cloud.reply(200, base_codec::json_obj([]))
-  pr_must(station.seen[0].starts_with("POST /lock/person ") && station.seen[0].contains(base_codec::json_stringify(form_to_codec(entry))), "the Cloud-committed signer entry is sent to the station")
-  station.reply_any(200, "{}")
+  let brought = rg_answer(station, "POST /lock/person", 200, "{}")
+  pr_must(brought.contains(base_codec::json_stringify(form_to_codec(entry))), "the Cloud-committed signer entry is sent to the station")
   let grant = ad_last_ask(station)
   pr_must(adb_str(grant, "op") == Some("decide") && base_codec::json_get(grant, "signed").is_some(), "the grant uses the same key after the restate")
   ad_answer(station, 200, "{}")
@@ -424,6 +425,7 @@ test "personal call: during a Cloud outage grants still sign while both lock mut
   core.station_memory_told(addr, "adb-grant", ad_grant("offline", addr + "/chat", "pending", 1, []))
   let _ = lw_call(core, 718, "adb.decide", "{\"station\":\"" + addr + "\",\"request\":\"offline\",\"scope\":\"hour\"}")
   let _ = rt.run_ready()
+  let _ = rg_answer(station, "GET /lock/person", 200, pr_chains([[genesis, added]]))
   let grant = ad_last_ask(station)
   let signed = ad_j(base_codec::json_get(grant, "signed"))
   let approved = ad_grant("offline", addr + "/chat", "granted", 1, [("scope", base_codec::json_str("hour")), ("signed", signed)])

@@ -231,6 +231,7 @@ test "personal fork replay: a station read stays silent and the next grant resto
   w.s1.answer("POST /adb", 200, "{}")
   pr_must(lw_ok(lw_frame(lw_frames(w.core), 761)) && w.s1.count("POST /adb") == 1, "the first signed grant succeeds after replay")
   let delivered = w.s1.count("POST /lock/person")
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([current])))
   signed_grant("second", 762)
   w.s1.answer("POST /adb", 200, "{}")
   pr_must(lw_ok(lw_frame(lw_frames(w.core), 762)) && w.s1.count("POST /adb") == 2, "the second grant succeeds")
