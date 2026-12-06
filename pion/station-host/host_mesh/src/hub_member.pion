@@ -190,7 +190,7 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
     self.hub_res(id, priority, 426, "application/json", "{\"error\":\"Update the app to connect to this station.\",\"update\":true}".to_bytes(), true, early=true)
     return
   }
-  match self.members.builds.check_floor_and_record(store, viewer, request_head, secs, lock_id=None) {
+  match self.members.builds.check_floor_and_record(store, viewer, request_head, secs, lock_id=None, now_ms=clock_monotonic_us() / 1000L) {
     Some((status, answer)) => { self.hub_res(id, priority, status, "application/json", answer.to_bytes(), true, early=true); return }
     None => ()
   }
