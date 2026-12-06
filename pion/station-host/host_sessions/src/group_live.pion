@@ -210,6 +210,7 @@ fn apply_connect_stop_in_db(
   w : World,
   db : sql_db::Db,
   owner : TurnOwner,
+  jobs : station_jobs::JobManager,
   connect_id : String,
   base_surf : String,
   scoped_surf : String,
@@ -280,7 +281,7 @@ fn apply_connect_stop_in_db(
         let trig_ok = !mts_is_entry || run.trigger_ts == "" || run.trigger_ts == mts
         if trig_ok {
           stopped.set(sk, true)
-          let _ = stop_session(w, db, owner, sk)
+          let _ = stop_session(w, db, owner, sk, jobs)
         }
       }
       _ => ()
@@ -648,7 +649,7 @@ fn handle_group_rpc(
             let tws = target_ws.unwrap_or("")
             let base_surf = "group:" + rpc.connect_id
             let scoped_surf = base_surf + "@" + (if tws != "" { tws } else { rpc.connect_id })
-            apply_connect_stop_in_db(w, db, owner, rpc.connect_id, base_surf, scoped_surf, channel, thread_ts, mts, tws, home_ws)
+            apply_connect_stop_in_db(w, db, owner, remoting.jobs, rpc.connect_id, base_surf, scoped_surf, channel, thread_ts, mts, tws, home_ws)
             Ok("ok")
           }
         }

@@ -379,15 +379,15 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       return
     }
     if kind == "stop" {
-      let keys = self.db.all("SELECT m.session FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(s.ws,?4)=?4 AND m.left_at IS NULL LIMIT 200",args)
-      match keys {
-        Ok(rows) => { for row in rows { let _ = stop_session(w,self.db,owner,text_column(row,"session")) } }
-        Err(e) => {
-          if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
-          return
+      match stop_remote_connect_sessions(self.db, owner, self.jobs, local, channel, thread, req.workspace, clock_now_ms(w), fn(key : String) -> Result[Unit, (Int, String)] {
+        match post_session_notice(w, self.db, owner.data, key, "station.notice.stopped") {
+          Err(e) => Err((500, e.message))
+          Ok(_) => Ok(())
         }
+      }) {
+        Ok(()) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
+        Err((busy, msg)) => if from_hub && busy { req.retry_hub_event(msg) } else { req.answer(Err(msg)) }
       }
-      req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
       return
     }
     if kind == "loginCode" {
@@ -413,7 +413,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Err(e) => { req.answer(Err(e)); return }
       }
       let scoped_surf = surface + "@" + (if req.workspace != "" { req.workspace } else { local })
-      apply_connect_stop_in_db(w, self.db, owner, local, surface, scoped_surf, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), req.workspace, home_ws)
+      apply_connect_stop_in_db(w, self.db, owner, self.jobs, local, surface, scoped_surf, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), req.workspace, home_ws)
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
       return
     }
