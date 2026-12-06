@@ -3814,7 +3814,15 @@ test("a connect links each session to its newest listed thread, including Slack 
       sessions: [{ session: "another", thread: id, joinedAt: at }, { session: session.key, thread: id, joinedAt: at + 1 }],
     });
     sql.run("INSERT OR IGNORE INTO list(station,list) VALUES (?,'sessions')", [station]);
-    await call("budget.snapshot", { sessions: [session], threads: [thread(101, now - 2000), thread(102, now - 1000)] });
+    await call("budget.snapshot", {
+      sessions: [session],
+      threads: [
+        thread(101, now - 1000),
+        thread(102, now - 1000),
+        { ...thread(103, now - 2000), sortAt: now - 1000 },
+        thread(104, now - 2000),
+      ],
+    });
     await call("budget.stationEvent", { station, event: "overview", body: { id: "maple", name: "Maple", connects: [connect] } });
     const { ok } = await pion.call(sql, "core.wire", { msg: { id: 91, subscribe: { topic: "connect", scope: workspace, station, id: connect.id } } });
     assert.ok(ok.value, JSON.stringify(ok));
