@@ -475,6 +475,23 @@ test "the Hub page shows its link once, only the stations it reaches and the con
   require(scene_roundtrip(Surface::Configuration(gone), 140, 42).contains("No Monoid Hub"), "a workspace without a Hub said nothing")
 }
 
+test "the stations list reads the Hub and links to it only while the workspace has one" {
+  let ctx = test_context(140, 42).settings
+  let mut reads_hub = false
+  for effect in Route::Stations.reads(ctx) {
+    if effect is SurfaceEffect::Subscribe("hub", _) { reads_hub = true }
+  }
+  require(reads_hub, "the stations list never hears of the Hub")
+  let with_hub = Settings::new(Route::Stations, ctx)
+  settings_samples(with_hub)
+  with_hub.receive("hub", decode("{\"host\":\"hub.example.com\",\"online\":true}")) |> ignore
+  require(scene_roundtrip(Surface::Configuration(with_hub), 140, 42).contains("Monoid Hub"), "no Hub link while there is a Hub")
+  let without = Settings::new(Route::Stations, ctx)
+  settings_samples(without)
+  without.receive("hub", decode("null")) |> ignore
+  require(!scene_roundtrip(Surface::Configuration(without), 140, 42).contains("Monoid Hub"), "a Hub link without a Hub")
+}
+
 test "screen and job links use Core routes and stop requires a second key" {
   let ctx = test_context(140, 42)
   let screen = Handoff::new(HandoffKind::Screen, ctx.settings.station, "desktop", "", "", Graphics::Text, app_url=ctx.settings.app_url)

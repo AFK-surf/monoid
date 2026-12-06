@@ -280,7 +280,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("vaultItems", [("workspace", str(ws)), ("vault", str(vault))]),
       topic("vaultUses", [("workspace", str(ws)), ("vault", str(vault)), ("item", str(item))]),
     ]
-    Route::Stations => [area_topic("stations", ws), area_topic("stationUpdates", ws)]
+    Route::Stations => [area_topic("stations", ws), area_topic("stationUpdates", ws), area_topic("hub", ws)]
     Route::StationsOverview => [area_topic("stations", ws), area_topic("fleet", ws), topic("usage", [("scope", str(ws)), ("days", num(7))])]
     Route::Hub => [area_topic("hub", ws), area_topic("stations", ws), topic("connects", [("scope", str(ws)), ("mine", yes(false))])]
     Route::Station(station) => [
