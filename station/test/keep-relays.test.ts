@@ -974,12 +974,19 @@ test("sequential fallback keeps earlier connected relay in probe pool even when 
 });
 
 test("concurrent RTT ranking uses relay_entries over real HTTP fetch without aborting the winning response body", async (t) => {
-  let loserSignalAborted = false;
-  let winnerSignalAborted = false;
   let hangSocketClosed = false;
+  let entryHits = 0;
+  let hangArrivedResolve!: () => void;
+  const hangArrived = new Promise<void>((resolve) => {
+    hangArrivedResolve = resolve;
+  });
   let hangClosedResolve!: () => void;
   const hangClosed = new Promise<void>((resolve) => {
     hangClosedResolve = resolve;
+  });
+  let rankedDoneResolve!: () => void;
+  const rankedDone = new Promise<void>((resolve) => {
+    rankedDoneResolve = resolve;
   });
   const pendingRes: ServerResponse[] = [];
   const server = createServer((req, res) => {
@@ -991,11 +998,16 @@ test("concurrent RTT ranking uses relay_entries over real HTTP fetch without abo
           hangClosedResolve();
         }
       });
+      hangArrivedResolve();
       return;
     }
     if (req.url === "/entry/ping") {
-      res.writeHead(200, { "content-type": "text/plain" });
-      res.end("pong");
+      entryHits++;
+      void hangArrived.then(() => {
+        if (res.destroyed || res.writableEnded) return;
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("pong");
+      });
       return;
     }
     res.writeHead(503);
@@ -1003,6 +1015,7 @@ test("concurrent RTT ranking uses relay_entries over real HTTP fetch without abo
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
+    hangArrivedResolve();
     for (const r of pendingRes) r.destroy();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -1014,20 +1027,9 @@ test("concurrent RTT ranking uses relay_entries over real HTTP fetch without abo
   const rawRelay = `${base}/hang`;
   const entryRelay = `${base}/entry`;
 
-  // Thin passthrough spy over real undici fetch (saved at module load, immune to earlier multi-watch mocks).
+  // Use real undici fetch saved at module load (earlier multi-watch tests may leave a stub on globalThis.fetch).
   const prevFetch = globalThis.fetch;
-  globalThis.fetch = ((url: string | URL | Request, init?: RequestInit) => {
-    const s = String(url);
-    const sig = init?.signal;
-    if (s === `${rawRelay}/ping` && sig) {
-      if (sig.aborted) loserSignalAborted = true;
-      else sig.addEventListener("abort", () => { loserSignalAborted = true; }, { once: true });
-    } else if (s === `${entryRelay}/ping` && sig) {
-      if (sig.aborted) winnerSignalAborted = true;
-      else sig.addEventListener("abort", () => { winnerSignalAborted = true; }, { once: true });
-    }
-    return REAL_FETCH(url, init);
-  }) as typeof fetch;
+  globalThis.fetch = REAL_FETCH;
   t.after(() => void (globalThis.fetch = prevFetch));
 
   const publicCalls: boolean[] = [];
@@ -1038,6 +1040,7 @@ test("concurrent RTT ranking uses relay_entries over real HTTP fetch without abo
     removeRelay: async () => {},
     publicRelays: async (on: boolean) => {
       publicCalls.push(on);
+      rankedDoneResolve();
     },
     keep: () => {},
     setRelayEntries: async () => {},
@@ -1056,14 +1059,10 @@ test("concurrent RTT ranking uses relay_entries over real HTTP fetch without abo
   const fiber = Effect.runFork(keepRelays(endpoint, net).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)));
   t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
 
-  const deadline = Date.now() + 5_000;
-  while ((net.seen()?.ping === undefined || publicCalls.length === 0) && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  await Promise.race([hangClosed, new Promise((r) => setTimeout(r, 2_000))]);
-  assert.equal(winnerSignalAborted, false, "winning entry request signal must stay un-aborted while body is read");
-  assert.equal(loserSignalAborted, true, "losing hanging raw-IP request signal was aborted");
+  await Promise.all([rankedDone, hangClosed]);
   assert.equal(hangSocketClosed, true, "server observed losing hanging request aborted before response ended");
   assert.deepEqual(publicCalls, [false], "relay reachable through its forwarding entry keeps public relays off");
   assert.equal(net.seen()?.ping?.relay, rawRelay, "RTT ranking reports canonical relay URL after reading real response body");
+  assert.equal(typeof net.seen()?.ping?.ms, "number", "RTT measurement completed after reading real response body");
+  assert.equal(entryHits, 2, "entry served both initial probe and follow-up RTT ping");
 });
