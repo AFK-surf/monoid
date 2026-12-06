@@ -566,14 +566,20 @@ pub fn Store::get_thread(self : Store, id : Int64) -> Result[Option[ThreadRow], 
   }
 }
 
-pub fn Store::join_thread(
-  self : Store,
+pub fn join_thread(
+  db : sql_db::Db,
   thread_id : Int64,
   session_key : String,
   connect : String,
   joined_at : Int64,
   born : Option[String] = None,
-) -> Result[Unit, sql_db::SqlError] {
+) -> Result[Bool, sql_db::SqlError] {
+  if db.first(
+    "SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL LIMIT 1",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(session_key)],
+  )?.is_some() {
+    return Ok(false)
+  }
   let join_sql = "INSERT INTO thread_sessions (thread, session, connect, joined_at)" +
   " SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL)" +
   " ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL WHERE thread_sessions.left_at IS NOT NULL"
@@ -583,32 +589,55 @@ pub fn Store::join_thread(
     base_codec::json_str(own_name(connect)),
     sql_db::int64_to_json(joined_at),
   ]
-  let is_thread_scope = match self.db.first("SELECT scope FROM sessions WHERE key = ?1", [base_codec::json_str(session_key)])? {
+  let is_thread_scope = match db.first("SELECT scope FROM sessions WHERE key = ?1", [base_codec::json_str(session_key)])? {
     Some(r) => row_str(r, "scope", "") == "thread"
     None => false
   }
   if !is_thread_scope {
-    let _ = self.db.run(join_sql, join_args)?
-    return Ok(())
+    let n = db.run(join_sql, join_args)?
+    return Ok(n > 0)
   }
-  let is_birth = match self.db.first("SELECT channel, thread_ts FROM threads WHERE id = ?1", [sql_db::int64_to_json(thread_id)])? {
+  let is_birth = match db.first("SELECT channel, thread_ts FROM threads WHERE id = ?1", [sql_db::int64_to_json(thread_id)])? {
     Some(r) => {
-      let suffix = ":" + row_str(r, "channel", "") + ":" + row_str(r, "thread_ts", "")
-      session_key.ends_with(suffix)
+      let ch = row_str(r, "channel", "")
+      let ts = row_str(r, "thread_ts", "")
+      ch != "" && ts != "" && session_key.ends_with(":" + ch + ":" + ts)
     }
     None => false
   }
   if !is_birth {
-    let _ = self.db.run(join_sql, join_args)?
-    return Ok(())
+    let n = db.run(join_sql, join_args)?
+    return Ok(n > 0)
   }
-  with_write_tx(self.db, "st_join_thread", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run(join_sql, join_args)?
-    match settle_conversation_in_tx(t, thread_id, joined_at, born=born) {
-      Ok(_) => Ok(())
-      Err(e) => Err(e)
+  with_write_tx(db, "st_join_thread", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let eff_born = match born {
+      Some(b) => Some(b)
+      None => {
+        let sk = base_codec::json_str(session_key)
+        let is_born = t.first("SELECT 1 FROM thread_sessions WHERE session = ?1 LIMIT 1", [sk])?.is_none() &&
+        t.first("SELECT 1 FROM turns WHERE session_key = ?1 LIMIT 1", [sk])?.is_none() &&
+        t.first("SELECT 1 FROM chat_shares WHERE session = ?1 LIMIT 1", [sk])?.is_none()
+        if is_born { Some(session_key) } else { None }
+      }
     }
+    let n = t.run(join_sql, join_args)?
+    if n > 0 {
+      let _ = settle_conversation_in_tx(t, thread_id, joined_at, born=eff_born)?
+    }
+    Ok(n > 0)
   })
+}
+
+pub fn Store::join_thread(
+  self : Store,
+  thread_id : Int64,
+  session_key : String,
+  connect : String,
+  joined_at : Int64,
+  born : Option[String] = None,
+) -> Result[Unit, sql_db::SqlError] {
+  let _ = join_thread(self.db, thread_id, session_key, connect, joined_at, born=born)?
+  Ok(())
 }
 
 pub fn Store::update_thread_metadata(

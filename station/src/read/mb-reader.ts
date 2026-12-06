@@ -6,6 +6,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { accessSync, constants, statSync } from "node:fs";
+import { access as accessAsync, stat as statAsync } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -33,6 +34,16 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
+async function isExecutableFileAsync(path: string): Promise<boolean> {
+  try {
+    if (!(await statAsync(path)).isFile()) return false;
+    if (platform.os !== "windows") await accessAsync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const foundPionBinary = new Map<string, string | null>();
 /// Cooldown before re-checking disk when non-explicit `pionBinary()` lookup missed (avoids repeated `statSync`
 /// on hot paths while still discovering binaries installed or built while the station is running).
@@ -42,6 +53,8 @@ let pionBinaryMissUntil = 0;
 export function invalidatePionBinaryCache(): void {
   foundPionBinary.clear();
   pionBinaryMissUntil = 0;
+  foundStationPionBinary.clear();
+  stationPionBinaryMissUntil = 0;
 }
 
 /// The reader/builder binary (`stillfail-pion`):
@@ -73,6 +86,76 @@ export function pionBinary(): string | null {
   const found = candidates.find((p) => p !== undefined && p !== "" && isExecutableFile(p)) ?? null;
   foundPionBinary.set("", found);
   pionBinaryMissUntil = found === null ? wall.now() + PION_BINARY_MISS_COOLDOWN_MS : 0;
+  return found;
+}
+
+const foundStationPionBinary = new Map<string, string | null>();
+let stationPionBinaryMissUntil = 0;
+
+/// The Pion station binary (`stillfail-station-pion`), shipped beside `stillfail-pion` in every station bundle
+/// and reused by the Node station for `stillfail-station-pion agy-upstream-proxy` (zero JS duplicate):
+/// 1. Explicit `STILLFAIL_STATION_PION` env override
+/// 2. Bundled beside the station's code (`stillfail-station-pion` / `stillfail-station-pion.exe`)
+/// 3. Checkout dev build (`pion/station-host/_build/stillfail-station-pion-<host>`)
+export function stationPionBinary(): string | null {
+  const explicitRaw = (process.env.STILLFAIL_STATION_PION?.trim() || process.env.STILLFAIL_MB_STATION_BIN?.trim()) ?? "";
+  if (explicitRaw !== "") {
+    const resolved = resolve(explicitRaw);
+    const cacheKey = `explicit:${resolved}`;
+    const had = foundStationPionBinary.get(cacheKey);
+    if (had !== undefined && had !== null) return had;
+    if (!isExecutableFile(resolved)) return null;
+    foundStationPionBinary.set(cacheKey, resolved);
+    return resolved;
+  }
+  const had = foundStationPionBinary.get("");
+  if (had !== undefined && had !== null) return had;
+  if (had === null && wall.now() < stationPionBinaryMissUntil) return null;
+  const hostBuild = import.meta.url.endsWith(".ts") && platform.buildOs !== null
+    ? fileURLToPath(new URL(`../../../pion/station-host/_build/${platform.exe(`stillfail-station-pion-${platform.buildOs}-${process.arch}`)}`, import.meta.url))
+    : undefined;
+  const candidates = [
+    fileURLToPath(new URL(`./${platform.exe("stillfail-station-pion")}`, import.meta.url)),
+    hostBuild,
+  ];
+  const found = candidates.find((p) => p !== undefined && p !== "" && isExecutableFile(p)) ?? null;
+  foundStationPionBinary.set("", found);
+  stationPionBinaryMissUntil = found === null ? wall.now() + PION_BINARY_MISS_COOLDOWN_MS : 0;
+  return found;
+}
+
+/// Async equivalent of `stationPionBinary()` for runtime paths (such as session opening) that must never perform
+/// synchronous filesystem I/O on the main thread. Shares the same lookup cache.
+export async function findStationPionBinary(): Promise<string | null> {
+  const explicitRaw = (process.env.STILLFAIL_STATION_PION?.trim() || process.env.STILLFAIL_MB_STATION_BIN?.trim()) ?? "";
+  if (explicitRaw !== "") {
+    const resolved = resolve(explicitRaw);
+    const cacheKey = `explicit:${resolved}`;
+    const had = foundStationPionBinary.get(cacheKey);
+    if (had !== undefined && had !== null) return had;
+    if (!(await isExecutableFileAsync(resolved))) return null;
+    foundStationPionBinary.set(cacheKey, resolved);
+    return resolved;
+  }
+  const had = foundStationPionBinary.get("");
+  if (had !== undefined && had !== null) return had;
+  if (had === null && wall.now() < stationPionBinaryMissUntil) return null;
+  const hostBuild = import.meta.url.endsWith(".ts") && platform.buildOs !== null
+    ? fileURLToPath(new URL(`../../../pion/station-host/_build/${platform.exe(`stillfail-station-pion-${platform.buildOs}-${process.arch}`)}`, import.meta.url))
+    : undefined;
+  const candidates = [
+    fileURLToPath(new URL(`./${platform.exe("stillfail-station-pion")}`, import.meta.url)),
+    hostBuild,
+  ];
+  let found: string | null = null;
+  for (const p of candidates) {
+    if (p !== undefined && p !== "" && (await isExecutableFileAsync(p))) {
+      found = p;
+      break;
+    }
+  }
+  foundStationPionBinary.set("", found);
+  stationPionBinaryMissUntil = found === null ? wall.now() + PION_BINARY_MISS_COOLDOWN_MS : 0;
   return found;
 }
 

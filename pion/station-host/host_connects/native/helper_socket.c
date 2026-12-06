@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <stddef.h>
 
 #ifdef __APPLE__
@@ -88,7 +91,68 @@ int hc_helper_lan(void) {
     if (allowed) return 1;
     return seen != 0 && seen == denied ? -1 : 0;
 }
+#elif defined(__linux__)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+int hc_helper_dial(const char *path) {
+    struct sockaddr_un address = {0};
+    size_t length = strlen(path);
+    if (!length || length >= sizeof(address.sun_path)) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path, path, length + 1);
+    socklen_t addrlen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + length + 1);
+    if (connect(fd, (struct sockaddr *)&address, addrlen) != 0 && errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    struct ucred cred = {0};
+    socklen_t cred_len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 || cred.uid != geteuid()) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int hc_helper_lan(void) { return 0; }
 #else
 int hc_helper_dial(const char *path) { (void)path; return -1; }
 int hc_helper_lan(void) { return 0; }
+#endif
+
+#ifndef _WIN32
+#include <limits.h>
+#include <sys/stat.h>
+
+int hc_helper_copy_symlink(const char *src, const char *dst) {
+    char target[PATH_MAX];
+    ssize_t n = readlink(src, target, sizeof(target) - 1);
+    if (n < 0) return -1;
+    target[n] = '\0';
+    return symlink(target, dst) == 0 ? 0 : -1;
+}
+
+int hc_helper_symlink(const char *target, const char *link_path) {
+    return symlink(target, link_path) == 0 ? 0 : -1;
+}
+
+int hc_helper_file_mode(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return -1;
+    return (int)(st.st_mode & 0777);
+}
+#else
+int hc_helper_copy_symlink(const char *src, const char *dst) { (void)src; (void)dst; return -1; }
+int hc_helper_symlink(const char *target, const char *link_path) { (void)target; (void)link_path; return -1; }
+int hc_helper_file_mode(const char *path) { (void)path; return -1; }
 #endif

@@ -38,6 +38,8 @@ export type Profile = RuntimeProfile & {
   claudeArtifacts?: boolean;
   /// An Antigravity CLI subscription's quota: false, asked of its CLI alone, never of Google's API beside it (absent: on).
   directQuota?: boolean;
+  /// An Antigravity CLI subscription's opt-in local proxy to cut stalled Google upstream streams early (absent/false: off).
+  agyFastReset?: boolean;
   /// A stopped profile keeps its credentials and models but cannot be chosen for work.
   enabled?: boolean;
   /// The workspaces kept from it (home or joined): every workspace the station is in runs on it but these.

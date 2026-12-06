@@ -88,6 +88,10 @@ pub enum PlaneMessage {
   // station_rescue's asks (rescue_dial.pion): a workspace's station's rescue; a frame sent to one (addr, frame, ms).
   RescueTarget(String,String,Reply)
   RescueDial(String,String,Int64,Reply)
+  // Off-actor presence-socket device tool result, off-actor `process.start` completion, and internal admin-API session ask.
+  ToolResult(String,Int64,String)
+  ToolProcessStarted(String,Int64,Int64,String)
+  ToolMemberAsk(Viewer,String,String,String,Channel[(Int,String)])
 }
 
 pub struct PlaneInbox {
@@ -429,6 +433,7 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.reading=0L
   self.sending=0L
   self.queued=[]
+  self.tools.ws_gen = self.tools.ws_gen + 1L
   self.synced_person_roots=Map::new()
   self.person_lock_retries.clear()
   self.client.store.reached=false
@@ -508,6 +513,7 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
       Err(e) => self.disconnect(None,e.message,now,secs)
       Ok(id) => {
         self.opening=0L
+        self.tools.ws_gen = self.tools.ws_gen + 1L
         self.client.on_open(id,secs)
         // (each workspace's record told anew on each socket, presence.ts `waysTeller`)
         self.ways_sync.told=Map::new()
@@ -577,12 +583,14 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
         }
         match applied.tool_call {
           Some((call_id, req_j)) => {
-            let resp = self.tools.handle(w, self.client.store, req_j)
-            self.queued.push(base_codec::json_stringify(base_codec::json_obj([
-              ("type", base_codec::json_str("tool_result")),
-              ("id", base_codec::json_str(call_id)),
-              ("response", resp),
-            ])))
+            match self.tools.handle_async(w, self.client.store, req_j, call_id, self.tools.ws_gen, self.inbox, self.members.sink.is_some(), self.client.key.id) {
+              Some(resp) => self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+                ("type", base_codec::json_str("tool_result")),
+                ("id", base_codec::json_str(call_id)),
+                ("response", resp),
+              ])))
+              None => ()
+            }
           }
           None => ()
         }
@@ -593,6 +601,28 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
       _ => ()
     }
     self.reading=self.call("ws.next",socket_arg(id))
+  }
+}
+
+fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, resp_json : String, now : Int64, secs : Int64) -> Bool {
+  if req_ws_gen != self.tools.ws_gen {
+    return false
+  }
+  match self.client.ws_handle {
+    Some(ws_id) => {
+      self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+        ("type", base_codec::json_str("tool_result")),
+        ("id", base_codec::json_str(call_id)),
+        ("response", decoded(resp_json)),
+      ])))
+      if self.queued.length() > 256 {
+        self.disconnect(None, "presence send queue full", now, secs)
+      } else {
+        self.send_next(ws_id)
+      }
+      true
+    }
+    None => false
   }
 }
 
@@ -764,6 +794,54 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         let res = p.handle_switch_origin(origin, now, secs)
         let _ = reply.send(res)
       }
+      Ok(Some(ToolResult(call_id, req_ws_gen, resp_json))) => {
+        let _ = p.take_tool_result(call_id, req_ws_gen, resp_json, now, secs)
+      }
+      Ok(Some(ToolProcessStarted(call_id, req_ws_gen, tok, err_json))) => {
+        let kept_opt = p.tools.take_pending_proc(tok)
+        if req_ws_gen != p.tools.ws_gen || p.client.ws_handle.is_none() {
+          match kept_opt {
+            Some(kept) => stop_kept_proc(kept)
+            None => ()
+          }
+        } else {
+          let resp_json = match kept_opt {
+            Some(kept) => base_codec::json_stringify(p.tools.register_started_proc(kept))
+            None => if err_json.length() > 0 { err_json } else { base_codec::json_stringify(station_devices::dt_err("failed", "process failed to start")) }
+          }
+          let _ = p.take_tool_result(call_id, req_ws_gen, resp_json, now, secs)
+        }
+      }
+      Ok(Some(ToolMemberAsk(viewer, method, path, body, reply))) => {
+        match p.members.sink {
+          None => { let _ = reply.send((0, "")) }
+          Some((queue, wake)) => {
+            if queue.full() {
+              let _ = reply.send((503, "{\"error\":\"the station is busy; try again shortly\"}"))
+            } else {
+              p.serial -= 1L
+              let token = p.serial
+              p.members.tool_asks.set(token, reply)
+              let ask = MemberAsk::{
+                viewer: viewer,
+                method: method,
+                path: path,
+                headers: "{\"content-type\":\"application/json\"}",
+                body: body,
+                token: token,
+                inbox: p.inbox,
+                once: None,
+              }
+              if queue.put(MemberNote::Asked(ask)) {
+                if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+              } else {
+                let _ = p.members.tool_asks.remove(token)
+                let _ = reply.send((503, "{\"error\":\"the station is stopping\"}"))
+              }
+            }
+          }
+        }
+      }
       Ok(Some(ReloadCloud(reply))) => {
         if store.reload_state_if_changed() {
           p.members_changed(secs); p.hub_on_change(clock_monotonic_us()/1000L,secs); p.rosters_changed(); p.mark_lock_sync_dirty(); p.ways_cloud_changed(now, secs)
@@ -809,6 +887,13 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   for line in p.said { io_eprintln(w,line) }
   p.said.clear()
   p.tools.stop_all(w)
+  for token in p.members.tool_asks.keys() {
+    match p.members.tool_asks.get(token) {
+      Some(ch) => { let _ = ch.send((503, "{\"error\":\"station stopping\"}")) }
+      None => ()
+    }
+  }
+  p.members.tool_asks.clear()
   for local in p.forwards.by_local.keys() { p.shut(local) }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }

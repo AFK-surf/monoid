@@ -320,7 +320,7 @@ fn runtime_attach_mesh_station(
     off=Some(off),
     on_admission=Some(fn(adm : sync::MeshAdmission) -> Unit { runtime_mesh_admitted(sess, target_ws, target_st, adm) }),
     get_lock_carry=Some(fn() -> sync::MeshLockCarry {
-      sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws)
+      sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws, station=target_st)
     }),
     get_cred_epoch=Some(fn() -> Int64 {
       core_ref.membership.cred_epoch_of(target_ws)

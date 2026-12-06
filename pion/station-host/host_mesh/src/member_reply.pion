@@ -54,6 +54,14 @@ fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, kin
 
 // An answer of the part that serves members' requests: its type, or the JSON text of its headers (`told_headers`).
 fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, body : String) -> Unit {
+  match self.members.tool_asks.get(token) {
+    Some(ch) => {
+      let _ = self.members.tool_asks.remove(token)
+      let _ = ch.send((status, body))
+      return
+    }
+    None => ()
+  }
   match self.hub.members.get(token) {
     Some(id) => {
       self.hub_result(self.hub.streams[id], status, kind, body, true, true)

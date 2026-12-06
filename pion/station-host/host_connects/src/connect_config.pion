@@ -8,6 +8,7 @@ import "station_connects"
 pub struct LiveConnectConfig {
   pub id : String
   pub name : String
+  pub bot_name : String
   pub kind : String
   pub workspace : String
   pub enabled : Bool
@@ -108,6 +109,7 @@ pub fn read_connects_config_path(data : String, include_empty_id : Bool = false)
     let display_name = if name != "" { name } else if bot_display != "" { bot_display } else { id }
     let comma = match base_codec::json_get(item, "comma") { Some(v) => v; None => base_codec::json_null() }
     let group_obj = match base_codec::json_get(item, "group") { Some(v) => v; None => base_codec::json_null() }
+    let platform_bot_name = if kind == "group" { j_str(group_obj, "botName").trim() } else { bot_display }
     let g_relays : Array[String] = []
     match base_codec::json_get(group_obj, "relays") {
       Some(Arr(xs)) => {
@@ -146,6 +148,7 @@ pub fn read_connects_config_path(data : String, include_empty_id : Bool = false)
     out.push(LiveConnectConfig::{
       id: id,
       name: display_name,
+      bot_name: platform_bot_name,
       kind: kind,
       workspace: connect_ws,
       enabled: enabled,

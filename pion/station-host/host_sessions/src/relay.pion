@@ -421,7 +421,7 @@ fn keep_relay(w : World, db : sql_db::Db, owner : TurnOwner, home : String, r : 
       }
     }
     let _ = t.run("INSERT INTO relayed_to (connect, channel, at) VALUES (?1, ?2, ?3) ON CONFLICT (connect, channel) DO UPDATE SET at = ?3",[base_codec::json_str(r.connect),base_codec::json_str(r.channel),sql_db::int64_to_json(now)])?
-    let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,session) DO UPDATE SET left_at=NULL",[sql_db::int64_to_json(tid),base_codec::json_str(r.session),base_codec::json_str(r.connect),sql_db::int64_to_json(now)])?
+    let _ = station_store::join_thread(t,tid,r.session,r.connect,now)?
     let opening = station_store::NewMessage::{thread:tid,ts:Some(r.begun_ts),author_kind:"station",author:"station",agent_identity:None,text:Some(r.opening),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     let _ = station_store::insert_message_in_tx(t,opening,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(r.opening,r.opening_code)}))?
     if r.from_thread > 0L && r.from_posted {

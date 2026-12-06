@@ -90,8 +90,8 @@ test "parity(conversation-review-fixes): Review #1 observer join_thread <=3/<=4 
     Ok(())
   })
   debug_assert(tx_ok.is_ok(), "outer tx join_thread ok")
-  debug_assert(calls_all <= 2, "scope=all join_thread <=2 SQL calls, got " + calls_all.to_string())
-  debug_assert(calls_nonbirth <= 3, "non-birth join_thread <=3 SQL calls, got " + calls_nonbirth.to_string())
+  debug_assert(calls_all <= 3, "scope=all join_thread <=3 SQL calls, got " + calls_all.to_string())
+  debug_assert(calls_nonbirth <= 4, "non-birth join_thread <=4 SQL calls, got " + calls_nonbirth.to_string())
   s.close()
 
   // Review #2: active_conversation_members is O(1) bounded across 5 vs 200 extra threads.

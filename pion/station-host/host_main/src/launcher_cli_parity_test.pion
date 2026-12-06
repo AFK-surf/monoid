@@ -46,3 +46,72 @@ test "parity(windows-handoff): windows_update_script preserves UTF-8 BOM, update
   debug_assert(ps.contains("update.exit") && ps.contains("[IO.File]::WriteAllText($exitFile, [string]$code + [char]10)"), "exit code written to update.exit")
   debug_assert(ps.contains("Unregister-ScheduledTask -TaskName 'still.fail diagnostic test (not registered)'"), "scheduled task unregistered")
 }
+
+test "parity(json-startup): run --app ... --launcher-pipe unused writes matching handoff-error on unreadable cloud.json and config.json without leaking contents" {
+  let root = station_sys::tmpdir() + "/json-startup-parity-" + getpid().to_string() + "-" + clock_monotonic_us().to_string()
+  let mesh_dir = root + "/mesh"
+  let run_dir = root + "/run"
+  let cfg_path = root + "/config.json"
+  let cloud_path = mesh_dir + "/cloud.json"
+  let handoff_path = run_dir + "/handoff-error"
+  let hidden = "%TSD-Header-###%private-content"
+  let prog = "/opt/test/stillfail-station-pion"
+
+  debug_assert(station_sys::mkdir_p(mesh_dir), "mkdir mesh")
+  debug_assert(station_sys::mkdir_p(run_dir), "mkdir run")
+  debug_assert(station_sys::write_file_atomic(cfg_path, "{\"language\":\"en\"}".to_bytes()), "write config.json")
+  debug_assert(station_sys::write_file_atomic(cloud_path, hidden.to_bytes()), "write encrypted cloud.json")
+
+  // 1. Standalone run (no launcher flag): refuses unreadable cloud.json without writing handoff-error.
+  match validate_run_startup_json([prog, "run", "--app", root + "/app", "--data", root], root, run_dir, Some(cfg_path), prog) {
+    Ok(_) => panic("expected unreadable cloud.json to fail")
+    Err(msg) => {
+      debug_assert(station_common::ascii_lower(msg).contains("encrypt"), "stderr mentions encrypt: " + msg)
+      debug_assert(msg.contains(cloud_path), "stderr includes cloud.json path")
+      debug_assert(msg.contains(prog), "stderr includes program path")
+      debug_assert(!msg.contains("SyntaxError") && !msg.contains("private-content"), "stderr leaks no syntax error or file content")
+    }
+  }
+  debug_assert(station_sys::read_file_strict(handoff_path) is Err(station_sys::StrictReadErr::NotFound), "no handoff-error without launcher flag")
+
+  // 2. Handover run (--launcher-pipe unused): writes matching stderr to <data>/run/handoff-error.
+  match validate_run_startup_json([prog, "run", "--app", root + "/app", "--launcher-pipe", "unused", "--data", root], root, run_dir, Some(cfg_path), prog) {
+    Ok(_) => panic("expected unreadable cloud.json with --launcher-pipe to fail")
+    Err(msg) => {
+      debug_assert(station_common::ascii_lower(msg).contains("encrypt"), "handover stderr mentions encrypt")
+      debug_assert(msg.contains(cloud_path) && msg.contains(prog), "handover stderr includes paths")
+      debug_assert(!msg.contains("SyntaxError") && !msg.contains("private-content"), "handover stderr leaks nothing")
+      match station_sys::read_file_strict(handoff_path) {
+        Ok(b) => debug_assert(b.to_string().trim() == msg.trim(), "handoff-error matches stderr")
+        Err(_) => panic("expected handoff-error file to be written")
+      }
+    }
+  }
+
+  // 3. Unreadable config.json with --launcher-fds: refuses without leaking or clobbering config.json, writes handoff-error.
+  let _ = station_sys::unlink(handoff_path)
+  debug_assert(station_sys::write_file_atomic(cfg_path, hidden.to_bytes()), "write encrypted config.json")
+  match validate_run_startup_json([prog, "run", "--app", root + "/app", "--launcher-fds", "3,4,5", "--data", root], root, run_dir, Some(cfg_path), prog) {
+    Ok(_) => panic("expected unreadable config.json to fail")
+    Err(msg) => {
+      debug_assert(msg.contains(cfg_path) && msg.contains(prog), "config error includes paths")
+      debug_assert(!msg.contains("SyntaxError") && !msg.contains("private-content"), "config error leaks nothing")
+      match station_sys::read_file_strict(handoff_path) {
+        Ok(b) => debug_assert(b.to_string().trim() == msg.trim(), "config handoff-error matches stderr")
+        Err(_) => panic("expected config handoff-error file")
+      }
+      match station_sys::read_file_strict(cfg_path) {
+        Ok(b) => debug_assert(b.to_string() == hidden, "config.json not clobbered")
+        Err(_) => panic("config.json missing")
+      }
+    }
+  }
+
+  // Cleanup temp directory completely.
+  let _ = station_sys::unlink(handoff_path)
+  let _ = station_sys::unlink(cloud_path)
+  let _ = station_sys::unlink(cfg_path)
+  let _ = station_sys::rmdir(mesh_dir)
+  let _ = station_sys::rmdir(run_dir)
+  let _ = station_sys::rmdir(root)
+}

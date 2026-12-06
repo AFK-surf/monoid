@@ -106,6 +106,8 @@ struct TurnOwner {
   // Store changes told to members' streams as the sessions program's are (MemberEvents `changed`): a chat its connect
   // hid or showed again (default_hidden.pion).
   told : Option[(Array[base_codec::Json]) -> Unit]
+  // Cached connect bot identities (id -> (botName, botUserId)) refreshed on startup / overview updates (no per-turn disk reads).
+  connect_bots : Map[String, (String, String)]
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {

@@ -90,11 +90,11 @@ test("blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sess
     assert.equal((await ask(homeOwner, "POST", "/threads/999999/archive", {})).status, 404);
     assert.equal((await ask(homeOwner, "DELETE", "/sessions/chat%3Ano-such")).status, 404);
 
-    // Delete active (unarchived) session is refused 409; archive then delete succeeds and subsequent GET returns 404.
-    assert.equal((await ask(homeOwner, "DELETE", `/sessions/${ek}`)).status, 409);
+    // Archive then delete succeeds and subsequent GET/DELETE return 404.
     assert.equal((await ask(homeOwner, "POST", `/sessions/${ek}/archive`, {})).status, 200);
     assert.equal((await ask(homeOwner, "DELETE", `/sessions/${ek}`)).status, 200);
     assert.equal((await ask(homeOwner, "GET", `/sessions/${ek}`)).status, 404);
+    assert.equal((await ask(homeOwner, "DELETE", `/sessions/${ek}`)).status, 404);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

@@ -4,7 +4,9 @@ import "builders_legacy"
 import "host_runtime"
 import "readops_core"
 import "sql_db"
+import "station_drivers"
 import "station_store"
+import "station_sys"
 import "host_connects"
 
 struct InputMark {
@@ -133,7 +135,87 @@ fn format_incoming_message(text : String, attachments_json : String, quotes_json
   if parts.length() == 0 { text } else { parts.join("\n\n") }
 }
 
-fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json], before_ts : Option[String] = None) -> Unit {
+fn refresh_connect_bots_from(
+  out : Map[String, (String, String)],
+  configs : Array[host_connects::LiveConnectConfig],
+  live_ids : Map[String, String],
+) -> Unit {
+  out.clear()
+  for c in configs {
+    if c.id == "" || c.bot_name == "" { continue }
+    let uid = match live_ids.get(c.id) {
+      Some(id) if id != "" => id
+      _ => c.feishu_bot_open_id
+    }
+    out.set(c.id, (c.bot_name, uid))
+  }
+}
+
+fn refresh_connect_bots(
+  owner : TurnOwner,
+  data : String,
+  connects : Option[host_connects::ConnectsHandle],
+) -> Unit {
+  if data == "" { return }
+  let configs = host_connects::read_connects_config_path(data)
+  let live_ids = live_bot_ids_by_connect(connects)
+  refresh_connect_bots_from(owner.connect_bots, configs, live_ids)
+}
+
+fn is_internal_connect(c : String) -> Bool {
+  c == "" || c == "ember" || c == "chat" || c == "stillfail"
+}
+
+fn agent_prompt_name(
+  db : sql_db::Db,
+  thread_id : base_codec::Json,
+  key : String,
+  bots : Map[String, (String, String)],
+) -> String {
+  if key == "" { return "another agent" }
+  let via = match db.first("SELECT connect FROM thread_sessions WHERE thread=?1 AND session=?2 ORDER BY left_at IS NOT NULL, rowid LIMIT 1", [thread_id, base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "connect")
+    _ => ""
+  }
+  let row = match db.first("SELECT connect, runtime, COALESCE(model,'') AS model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(r) => r
+    Err(_) => None
+  }
+  let external_via = if !is_internal_connect(via) { Some(via) } else { None }
+  let connect = match external_via {
+    Some(c) => Some(c)
+    None => match row {
+      Some(r) => {
+        let c = text_column(r, "connect")
+        if !is_internal_connect(c) { Some(c) } else { None }
+      }
+      None => None
+    }
+  }
+  match connect {
+    Some(c) => match bots.get(c) {
+      Some((name, uid)) if name != "" => {
+        if external_via.is_some() && uid != "" {
+          return name + " (<@" + uid + ">)"
+        }
+        return name
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  match row {
+    Some(r) => {
+      let rt = station_drivers::runtime_kind_from_str(text_column(r, "runtime")).unwrap_or(station_drivers::RuntimeKind::Claude)
+      let label = station_drivers::runtime_label(rt)
+      let model = text_column(r, "model")
+      if model != "" { label + " " + model } else { label }
+    }
+    None => "another agent"
+  }
+}
+
+fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json], before_ts : Option[String] = None, bots : Map[String, (String, String)] = Map::new()) -> Unit {
   let mark = InputMark::{
     letter:sql_db::row_val(row,"letter") is Num(n,_) && n==1.0,
     thread:sql_db::row_val(row,"thread"),n:sql_db::row_val(row,"n"),
@@ -168,7 +250,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   let from_attr = if author_kind == "person" && raw_author != "" {
     " from=\"" + raw_author.replace("\"", "&quot;") + "\""
   } else if author_kind == "agent" {
-    let who = if raw_author != "" { raw_author.replace("\"", "&quot;") } else { "another agent" }
+    let who = agent_prompt_name(db, mark.thread, raw_author, bots).replace("\"", "&quot;")
     " from=\"" + who + "\" bot"
   } else {
     ""
@@ -234,6 +316,7 @@ fn pending_batches_read(
   db : sql_db::Db,
   notices : InboxNotices,
   on_said : Option[() -> Unit] = None,
+  bots : Map[String, (String, String)] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   db.savepoint_swallow_err(
     "pending_batches_read",
@@ -345,7 +428,7 @@ fn pending_batches_read(
               b
             }
           }
-          batch.add_delivery(sp_db, row, before_ts=before_ts)
+          batch.add_delivery(sp_db, row, before_ts=before_ts, bots=bots)
         }
       }
       for key in notices.pending.keys() {
@@ -369,8 +452,8 @@ fn pending_batches_read(
   )
 }
 
-fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let (batches, _) = pending_batches_read(db, notices)?
+fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
+  let (batches, _) = pending_batches_read(db, notices, bots=bots)?
   Ok(batches)
 }
 
@@ -495,7 +578,7 @@ fn deliver_pending_prepare(
   start_prep : (String, host_runtime::CancelToken, host_runtime::Mailbox[Request]) -> Unit,
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices) {
+  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, bots=owner.connect_bots) {
     Ok(v) => v
     Err(err) => return Err(err.message)
   }

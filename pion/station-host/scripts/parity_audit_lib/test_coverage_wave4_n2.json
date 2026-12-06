@@ -60,13 +60,17 @@
         {
           "file": "pion/station/packages/front/src/front_test.pion",
           "test": "G1 golden fixture: front_wire decodes and re-encodes all 32 ops byte-for-byte with station/test/front-wire-golden.json"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_wire_parity_test.pion",
+          "test": "parity(front-wire-golden): live Plane front_issue emits exact bind, connect, conn.close, and close wire frames"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live client FrontEndpoint/FrontConnection conn.close vs close wire byte emission assertions"
+        "station/test/front-wire-golden.test.ts:50-84 Full 32-op live client Front.ask NDJSON byte-for-byte emission against shared front-wire-golden.json (front_test.pion verifies all 32 ops at the front_wire codec layer and host_mesh/src/front_wire_parity_test.pion verifies bind, connect, conn.close, and close on Plane::front_issue)"
       ],
-      "notes": "All 32 front wire ops verified byte-for-byte against front-wire-golden.json in front_test.pion; live client FrontEndpoint/FrontConnection wire emission checks remain partial."
+      "notes": "All 32 front wire ops verified byte-for-byte against front-wire-golden.json in front_test.pion, and live Plane::front_issue wire emission for bind, connect, conn.close (never close), and close (never carrying conn) verified in host_mesh/src/front_wire_parity_test.pion; full 32-op live client NDJSON emission (lines 50-84) remains partial."
     },
     {
       "ts_file": "station/test/gamepad-desktop.test.ts",
@@ -339,13 +343,21 @@
         {
           "file": "pion/station-host/host_sessions/src/claude_launch_test.pion",
           "test": "a terminal session gets fresh station instructions after its runtime context is cleared"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/instructions_parity_test.pion",
+          "test": "parity(instructions): project directory toggle, stillfail-move conditional inclusion, and site instructions placement"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/instructions_parity_test.pion",
+          "test": "parity(instructions): overgrown bounds, file-by-file formatting, person_tag, four-layer paths, and Comma overlay"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full 23-case instructions matrix (stillfail-move conditional inclusion, overgrown file-by-file warning formatting, site instructions override)"
+        "station/test/instructions.test.ts:79-97,110-146,296-330,332-380,454-493 (openOptions/linkSkills including ownName forwarding, fixed prompt helpers, parseThreadAddress, formatInbound/formatHistory/formatCardChoices, personTag reserved names/80-char boundary/collision disambiguation, and personOf)"
       ],
-      "notes": "MEMORY.md truncation, nofollow/0600 guards, migrations 121-203, session_instructions template, and Claude launch instructions covered."
+      "notes": "Project directory toggle, stillfail-move conditional inclusion, overgrown file-by-file bounds, site instructions trimming/cap/placement, person_tag, four-layer memory paths, Comma overlay, MEMORY.md 16 KB truncation, nofollow/0600 guards, migrations 121-203, and Claude launch instructions covered; prompt/inbound/card-choice formatting and openOptions/linkSkills helpers remain partial."
     },
     {
       "ts_file": "station/test/json-startup.test.ts",
@@ -362,13 +374,19 @@
         {
           "file": "pion/station-main/packages/station_cli/src/cli_status_parity_test.pion",
           "test": "parity(json-startup): status, channel, and update refuse unreadable cloud.json and config.json without leaking contents or clobbering config"
+        },
+        {
+          "file": "pion/station-host/host_main/src/launcher_cli_parity_test.pion",
+          "test": "parity(json-startup): run --app ... --launcher-pipe unused writes matching handoff-error on unreadable cloud.json and config.json without leaking contents"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/json-startup.test.ts:27-30 Subprocess `run --app ... --launcher-pipe unused` writing matching stderr to <data>/run/handoff-error"
+      "bugs_fixed": [
+        "pion/station-host/host_main/src/main.pion: added validate_run_startup_json() before launcher pipe open to reject unreadable/encrypted config.json and mesh/cloud.json via station_ops::parse_json_text without leaking contents and atomically write <data>/run/handoff-error (mode 0600) when --launcher-pipe or --launcher-fds is set."
       ],
-      "notes": "CLI dispatch_cli status/channel/update refusal on encrypted cloud.json and config.json without leaking contents or clobbering config verified; launcher-pipe handoff-error subprocess (lines 27-30) remains partial."
+      "missing_assertions": [
+        "station/test/json-startup.test.ts:27-30 Real compiled stillfail-station-pion subprocess execution for `run --app ... --launcher-pipe unused` (unit test verifies validate_run_startup_json and handoff-error write directly, not main() dispatch wiring at host_main/src/main.pion:177)"
+      ],
+      "notes": "CLI dispatch_cli status/channel/update refusal and host_main validate_run_startup_json + <data>/run/handoff-error write on unreadable cloud.json and config.json verified without leaking contents or clobbering config; real compiled subprocess invocation of run --launcher-pipe unused (lines 27-30) remains partial."
     },
     {
       "ts_file": "station/test/keep-relays.test.ts",

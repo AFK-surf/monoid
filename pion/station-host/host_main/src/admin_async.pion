@@ -287,7 +287,7 @@ fn run_admin_task(
     Drive(viewer, action, params_imm, body_raw, done) => {
       let pmap : Map[String, String] = Map::new()
       for kv in params_imm.to_array() { pmap.set(kv.0, kv.1) }
-      host_connects::execute_drive_http(w, data, viewer, drive_state, action, pmap, body_raw, done, stage_into=Some(fn(name : String) -> Result[(String, String), String] { host_sessions::upload_place(data, name, clock_now_ms(w)) }))
+      host_connects::execute_drive_http(w, data, viewer, drive_state, action, pmap, body_raw, done, stage_into=Some(fn(name : String) -> Result[(String, String), String] { host_sessions::upload_place(data, name, clock_now_ms(w)) }), stop=stop)
     }
     UiAsk(raw, done) => {
       let _ = done.send(execute_ui_ask(w, s, ui_ctx, raw))
