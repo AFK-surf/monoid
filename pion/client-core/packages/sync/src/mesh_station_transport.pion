@@ -110,6 +110,7 @@ pub fn MeshStationTransport::hold_socket(self : MeshStationTransport) -> () -> U
 struct OrdinaryLockRefusal {
   error : effect::EffectError
   retry_at : Option[Int64]
+  different_lock_at : Option[String]
 }
 
 pub struct MeshStationTransport {
@@ -438,15 +439,22 @@ fn MeshStationTransport::note_ordinary_lock_refusal(self : MeshStationTransport,
   }
   match (self.last_admission, policy) {
     (Some(adm), Some((root, live))) if adm.lock_unconfirmed => {
-      let head = lock_head_said_of(base_codec::json_get(adm.raw, "lock").unwrap_or(base_codec::json_null()))
-      let same_root = match head { Some(h) => h.genesis == root; None => true }
-      let retry_at = if live && same_root && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
+      let different_lock_at = match adopt_refusal_head(adm.raw) {
+        Some(h) if root.length() > 0 && h.genesis != root => {
+          let id = adm.station_id.unwrap_or(self.config.peer_id)
+          let short = if id.length() > 8 { id.slice(0, 8) } else { id }
+          let name = adm.station_name.unwrap_or("")
+          Some(if name.length() > 0 { name } else { short })
+        }
+        _ => None
+      }
+      let retry_at = if live && different_lock_at.is_none() && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
         self.ordinary_lock_tries += 1
         Some(self.sh.rt.now() + 3000L * self.ordinary_lock_tries.to_int64())
       } else {
         None
       }
-      self.ordinary_lock_refusal = Some(OrdinaryLockRefusal::{ error: e, retry_at })
+      self.ordinary_lock_refusal = Some(OrdinaryLockRefusal::{ error: e, retry_at, different_lock_at })
     }
     _ => ()
   }
@@ -490,6 +498,8 @@ fn MeshStationTransport::events_dial_k(self : MeshStationTransport, k : (effect:
   self.connect_k(fn(result : effect::Exit[mesh::Link]) -> Unit {
     match result {
       effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.retry_at.is_some() => self.events_link_k(k)
+      effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.different_lock_at is Some(name) =>
+      k(effect::Exit::Failed(lock_link_other(name)))
       effect::Exit::Failed(err) if effect_error_text(err).starts_with("lock_unconfirmed:") => {
         let context = match self.config.get_lock_carry {
           Some(carry) => (carry()).refusal_context

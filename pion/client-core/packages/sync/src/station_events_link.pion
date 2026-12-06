@@ -83,10 +83,16 @@ fn lock_link_unconfirmed(name : String, code : String) -> effect::EffectError {
   effect::EffectError::Custom(LINK_UNCONFIRMED + base_codec::json_stringify(context))
 }
 
+let LINK_OTHER_LOCK : String = "lock_other_local:"
+
+fn lock_link_other(name : String) -> effect::EffectError {
+  effect::EffectError::Custom(LINK_OTHER_LOCK + name)
+}
+
 /// Whether a stream's failure is a station's refusal for its lock (`link.ts` `lockRefusal`).
 pub fn link_lock_refusal(e : effect::EffectError) -> Bool {
   match e {
-    effect::EffectError::Custom(m) => m.starts_with("lock_unconfirmed:") || m.starts_with(LINK_UNCONFIRMED) || m.starts_with("lock_station:")
+    effect::EffectError::Custom(m) => m.starts_with("lock_unconfirmed:") || m.starts_with(LINK_UNCONFIRMED) || m.starts_with(LINK_OTHER_LOCK) || m.starts_with("lock_station:")
     effect::EffectError::BothFailed(a, _) => link_lock_refusal(a)
     _ => false
   }
@@ -132,6 +138,10 @@ pub fn StreamLink::ended(self : StreamLink, opened : Bool, silent : Bool, replac
       }
     }
     self.put("reconnecting", why, false)
+    return
+  }
+  // A stream parked on lock admission can time out before it opens. Its last refusal still explains the wait.
+  if silent && self.lock {
     return
   }
   self.misses += 1
@@ -196,6 +206,9 @@ pub fn link_failure_words(e : effect::EffectError, lang : String) -> String {
   }
   if text.starts_with("events stream status 426: ") {
     return after("events stream status 426: ")
+  }
+  if text.starts_with(LINK_OTHER_LOCK) {
+    return i18n::tr_branded(lang, "core-misc.lock.otherLock", "", [("name", after(LINK_OTHER_LOCK))])
   }
   if text.starts_with(LINK_UNCONFIRMED) {
     match base_codec::json_parse(after(LINK_UNCONFIRMED)) {

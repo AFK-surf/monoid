@@ -381,3 +381,49 @@ test "b6b1b2 lock-prompts: a direct disable waits for Cloud rate limiting" {
   b6b1b2_cloud_must(lw_ok(b6b1b2_cloud_result(w, 1)), "the foreground disable must succeed")
   w.core.stop()
 }
+
+test "b6b1b2 lock-calls-answer: a slow biometric prompt followed by an unavailable Cloud cannot disable the lock" {
+  let w = b6b1b2_cloud_world("b6b1b2-slow-biometric-disable", 0)
+  let prompts : Array[String] = []
+  w.core.set_lock_ask_person(fn(reason : String, answer : (Result[Unit, String]) -> Unit) -> Unit {
+    prompts.push(reason)
+    let _ = w.rt.fork_quiet_named("fixture biometric response", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      effect::sleep_k(10000, fn(result : effect::Exit[Unit]) -> Unit {
+        match result {
+          effect::Exit::Succeeded(_) => answer(Ok(()))
+          _ => answer(Err("user_cancelled"))
+        }
+        done(result)
+      })
+    })
+  })
+  let _ = b6b1b2_cloud_call(w, 1, "lock.disable")
+  w.rt.advance(9999)
+  b6b1b2_cloud_must(prompts.length() == 1 && w.cloud.asked.length() == 0 && b6b1b2_cloud_result(w, 1).is_none(),
+    "the mutation must wait until the biometric prompt completes")
+  w.rt.advance(1)
+  b6b1b2_cloud_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "POST", "CAS begins after biometric approval")
+  w.rt.advance(CLOUD_WRITE_MS)
+  let reply = b6b1b2_cloud_result(w, 1)
+  b6b1b2_cloud_must(lw_err(reply).length() > 0, "a timed-out Cloud write must answer with a refusal")
+  b6b1b2_cloud_must(w.station.posts() == 0 && lw_seq(w.core) == 0 && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0,
+    "the failed write must leave the held lock and the pending queue untouched")
+  w.core.stop()
+}
+
+test "b6b1b2 lock-calls-answer: an app cannot be renewed on an unmoved chain" {
+  let w = b6b1b2_cloud_world("b6b1b2-app-cannot-renew", 1)
+  let app = crypto::sha256_hex("fixture-device-1".to_bytes())
+  let signatures : Array[Bytes] = []
+  w.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
+    signatures.push(bytes)
+    let (_, signature) = mesh::ed25519_sign(w.keys.a1_sign, bytes)
+    Some(signature)
+  }))
+  let once = b6b1b2_cloud_call(w, 1, "lock.renew", device=app)
+  let result = if once.is_some() { once } else { b6b1b2_cloud_result(w, 1) }
+  b6b1b2_cloud_must(lw_err(result) == "invalid_params", "renew must refuse an app device before signing")
+  b6b1b2_cloud_must(signatures.length() == 0 && w.cloud.asked.length() == 0 && w.station.posts() == 0 && lw_seq(w.core) == 1,
+    "the invalid request must not sign, send, or change the chain")
+  w.core.stop()
+}

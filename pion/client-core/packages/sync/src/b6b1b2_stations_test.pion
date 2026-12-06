@@ -29,7 +29,11 @@ fn B6b1b2ReadStation::transport(self : B6b1b2ReadStation) -> StationTransport {
     request_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, reply : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       if method == "GET" && (path == "/lock" || path.starts_with("/lock?")) {
         self.reads.push(path)
-        let answer = effect::Exit::Succeeded(HttpReply::{ status: self.lock_status, headers: [], body: self.lock_reply.to_bytes() })
+        let answer = if self.lock_status == 0 {
+          effect::Exit::Failed(effect::EffectError::IoError("link lost"))
+        } else {
+          effect::Exit::Succeeded(HttpReply::{ status: self.lock_status, headers: [], body: self.lock_reply.to_bytes() })
+        }
         if self.delay_ms == 0 { reply(answer) } else { sleep_reply_k(self.delay_ms, answer, reply) }
         return
       }
@@ -84,7 +88,7 @@ fn B6b1b2ReadStation::person_reads(self : B6b1b2ReadStation) -> Int {
   count
 }
 
-fn b6b1b2_read_core(rt : effect::Runtime, name : String, first : B6b1b2ReadStation, other : Option[B6b1b2ReadStation] = None, second_first : Bool = false, cloud_genesis : Option[String] = None) -> ClientCore {
+fn b6b1b2_read_core(rt : effect::Runtime, name : String, first : B6b1b2ReadStation, other : Option[B6b1b2ReadStation] = None, second_first : Bool = false, cloud_genesis : Option[String] = None, start : Bool = true) -> ClientCore {
   let db = rs_open_db(rt, name)
   let address = LW_WS + "/" + LW_ST
   let core = ClientCore::new(LW_WS, address, rt, db, first.transport(), fn() -> Unit {})
@@ -112,8 +116,10 @@ fn b6b1b2_read_core(rt : effect::Runtime, name : String, first : B6b1b2ReadStati
     Some(station) => core.attach_station_transport(LW_WS + "/" + LW_ST2, station.transport(), workspace=LW_WS, event_stream=Some(station.stream.event_stream()))
     None => ()
   }
-  core.start()
-  let _ = rt.run_ready()
+  if start {
+    core.start()
+    let _ = rt.run_ready()
+  }
   core
 }
 
@@ -625,5 +631,179 @@ test "b6b1b2 lock-stations: an older reply cannot make a newer canceled read sta
   b6b1b2_stream_hello(next, 4, resumed=true)
   let _ = rt.run_ready()
   b6b1b2_cloud_must(station.lock_reads() == 3 && core.lock_station_read_stands(address), "the resumed stream must read again and establish standing")
+  core.stop()
+}
+
+fn b6b1b2_roster_entry(seed : Bytes, chain : Array[form::Json], sub : String) -> form::Json {
+  lw_entry(seed, LW_WS, chain.length(), Some(lw_hash(chain[chain.length() - 1])), 1.0, "member", form::Json::Obj([
+    ("sub", lw_s(sub)), ("email", lw_s(sub + "@example.com")), ("role", lw_s("member")),
+  ]))
+}
+
+fn b6b1b2_station_matrix_case(state : String, how : String, second_first : Bool, pinned : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let station_keys = if state.starts_with("unnamed-") { [LW_ST] } else { [LW_ST, LW_ST2] }
+  let genesis = mv_genesis(keys, station_keys)
+  let add = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "device", b6b1b2_device(lw_pub_hex(lw_seed(199)), "u-alice", "Fixture tablet", signer=Some(keys.a2_sign)))
+  let parent = [genesis, add]
+  let remove = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(add)), 2.0, "device.remove", form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(199))))]))
+  let leader = [genesis, add, remove]
+  let next = b6b1b2_roster_entry(keys.a1_sign, leader, "u-next")
+  let fork = b6b1b2_roster_entry(keys.a2_sign, parent, "u-fork")
+  let alternate_keys = LwKeys::{ a1_base: keys.a1_base, a1_sign: lw_seed(65), a2_sign: keys.a2_sign, b_sign: keys.b_sign, web_id: keys.web_id }
+  let alternate = mv_genesis(alternate_keys, [LW_ST2])
+  let a = B6b1b2ReadStation::new(rd_chain_answer(leader))
+  let s = B6b1b2ReadStation::new(if pinned && station_keys.length() == 2 { rd_chain_answer(leader) } else { rd_none(None, true) })
+  let change_secondary = fn() -> Unit {
+    s.lock_reply = match state {
+      "named-ahead" => rd_chain_answer([genesis, add, remove, next])
+      "named-behind" => rd_chain_answer(parent)
+      "named-forked" => rd_chain_answer([genesis, add, fork])
+      "named-other" | "unnamed-other" => rd_chain_answer([alternate])
+      "old" => "{\"takes\":[\"person\"]}"
+      _ => rd_none(None, true)
+    }
+    if state == "refuses" { s.lock_status = 403 }
+    if state == "silent" { s.delay_ms = LOCK_TAKEN_MS + 1 }
+  }
+  if !pinned { change_secondary() }
+  let label = state + "-" + how + "-" + second_first.to_string()
+  let core = b6b1b2_read_core(rt, "b6b1b2-matrix-" + label, a, other=Some(s), second_first=second_first, cloud_genesis=Some(lw_hash(genesis)), start=pinned)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  if pinned {
+    b6b1b2_stream_hello(a.stream.streams[0], 1)
+    b6b1b2_stream_hello(s.stream.streams[0], 1)
+    let _ = rt.run_ready()
+    b6b1b2_cloud_must(lw_seq(core) == 2 && core.pinned_lock_root() == Some(lw_hash(genesis)), label + ": initial lock was not held")
+  }
+  if pinned { change_secondary() }
+  let a_before = if pinned { a.lock_reads() } else { 0 }
+  let cloud_before = cloud.asked.length()
+  if !pinned {
+    b6b1b2_cloud_must(core.pinned_lock_root().is_none(), label + ": start with no lock held")
+    core.start()
+    let _ = rt.run_ready()
+  }
+  let expected = if state == "named-ahead" { 3 } else { 2 }
+  let tell = fn(station : B6b1b2ReadStation) -> Unit {
+    let reply = match base_codec::json_parse(station.lock_reply) {
+      base_codec::JsonParseResult::Ok(json) => json
+      _ => panic("invalid station reply")
+    }
+    let event = base_codec::json_obj([
+      ("workspace", base_codec::json_str(LW_WS)),
+      ("head", base_codec::json_get(reply, "head").unwrap_or(base_codec::json_null())),
+    ])
+    (station.stream.streams[0].on_chunk)(("id: abcdef.2\nevent: lock\ndata: " + base_codec::json_stringify(event) + "\n\n").to_bytes())
+  }
+  match how {
+    "all" => {
+      if second_first {
+        tell(s)
+        tell(a)
+      } else {
+        tell(a)
+        tell(s)
+      }
+      let _ = rt.run_ready()
+    }
+    "all-cold" => {
+      b6b1b2_stream_hello(a.stream.streams[0], 1)
+      b6b1b2_stream_hello(s.stream.streams[0], 1)
+      pt_call(core, 801, "lock.state", "{\"workspace\":\"" + LW_WS + "\"}")
+      let _ = rt.run_ready()
+    }
+    "only-s" => {
+      tell(s)
+      let _ = rt.run_ready()
+    }
+    "s-reopens" => {
+      (s.stream.streams[0].k)(effect::Exit::Succeeded(()))
+      let _ = rt.run_ready()
+      rt.advance(BRIEF_MAX_MS)
+      b6b1b2_stream_hello(s.stream.streams[1], 2)
+      let _ = rt.run_ready()
+    }
+    _ => {
+      b6b1b2_stream_hello(s.stream.streams[0], 1)
+      let _ = rt.run_ready()
+      rt.advance(LOCK_TAKEN_MS)
+      b6b1b2_cloud_must(lw_seq(core) == expected && a.lock_reads() > a_before, label + ": S opening alone must read A, seq " + lw_seq(core).to_string() + ", A reads " + a.lock_reads().to_string() + ", S reads " + s.lock_reads().to_string())
+      b6b1b2_stream_hello(a.stream.streams[0], 1)
+      let _ = rt.run_ready()
+    }
+  }
+  rt.advance(LOCK_TAKEN_MS)
+  let head = if state == "named-ahead" { next } else { remove }
+  let confirmed = core.pinned_lock_root() == Some(lw_hash(genesis)) && lw_seq(core) == expected
+  b6b1b2_cloud_must(confirmed && mv_pref(core, "lock").contains(lw_hash(head)),
+    label + ": incorrect lock, seq " + lw_seq(core).to_string() + ", A reads " + a.reads.join(", ") + ", S reads " + s.reads.join(", "))
+  if how == "only-s" || how == "s-reopens" {
+    b6b1b2_cloud_must((a.lock_reads() > a_before) == (state == "named-none"), label + ": only a named empty station requires checking A")
+  }
+  if how == "all" || how == "all-cold" { b6b1b2_cloud_must(cloud.asked.length() == cloud_before, label + ": the Cloud was asked despite A answering") }
+  core.stop()
+}
+
+test "b6b1b2 lock-station-states: station states choose the verified root and branch in each reading order" {
+  for state in ["unnamed-none", "named-none", "named-other", "unnamed-other", "old", "silent", "refuses", "named-behind", "named-ahead", "named-forked"] {
+    for second_first in [false, true] {
+      b6b1b2_station_matrix_case(state, "all", second_first, true)
+      b6b1b2_station_matrix_case(state, "all-cold", second_first, false)
+    }
+    b6b1b2_station_matrix_case(state, "only-s", false, true)
+    b6b1b2_station_matrix_case(state, "s-reopens", false, true)
+    b6b1b2_station_matrix_case(state, "opens-s-then-a", false, false)
+  }
+}
+
+test "b6b1b2 lock-stations: seeing devices before safe mode does not create a lock record" {
+  let rt = effect::Runtime::new()
+  let station = B6b1b2ReadStation::new(rd_none(None, true))
+  let core = b6b1b2_read_core(rt, "b6b1b2-no-record-for-devices", station)
+  station.devices_reply = Some(ls_devices("Fixture Mac", 1000))
+  b6b1b2_cloud_must(!mv_pref(core, "lock").contains("head"), "the workspace has no lock record before any read")
+  let _ = b6b1_work_sub(core, 970, "lock")
+  let _ = rt.run_ready()
+  b6b1b2_cloud_must(station.reads.contains("/lock/devices"), "opening Security must read devices from the station")
+  b6b1b2_cloud_must(mv_pref(core, "lock").length() == 0 && core.pinned_lock_root().is_none(), "the device list must not create a lock record")
+  core.stop()
+}
+
+test "b6b1b2 lock-stations: a failed link stays silent until the station itself answers" {
+  let rt = effect::Runtime::new()
+  let a = B6b1b2ReadStation::new(rd_none(None, true))
+  let s = B6b1b2ReadStation::new(rd_none(None, true), delay_ms=LOCK_OTHERS_MS + 20)
+  s.lock_status = 0
+  let core = b6b1b2_read_core(rt, "b6b1b2-sticky-silent", a, other=Some(s))
+  let address = LW_WS + "/" + LW_ST
+  b6b1b2_stream_hello(a.stream.streams[0], 1)
+  let _ = rt.run_ready()
+  b6b1b2_cloud_must(s.lock_reads() == 1 && !core.lock_station_read_stands(address), "the first try waits on both stations")
+  rt.advance(LOCK_OTHERS_MS)
+  b6b1b2_cloud_must(core.lock_station_read_stands(address), "the first read completes after the other station's window")
+  rt.advance(20)
+
+  let tell = fn(seq : Int) -> Unit {
+    (a.stream.streams[0].on_chunk)(("id: abcdef." + seq.to_string() + "\nevent: lock\ndata: {\"head\":null}\n\n").to_bytes())
+    let _ = rt.run_ready()
+  }
+  tell(2)
+  b6b1b2_cloud_must(s.lock_reads() == 2 && core.lock_station_read_stands(address), "a late link failure must leave the station skipped but still asked: " + s.lock_reads().to_string())
+  rt.advance(LOCK_OTHERS_MS + 20)
+  s.lock_status = 403
+  s.lock_reply = "{\"code\":\"lock_unconfirmed\"}"
+  s.delay_ms = 0
+  tell(3)
+  b6b1b2_cloud_must(s.lock_reads() == 3, "the station must have answered with its refusal")
+
+  s.lock_status = 0
+  s.delay_ms = LOCK_OTHERS_MS + 20
+  tell(4)
+  b6b1b2_cloud_must(s.lock_reads() == 4 && !core.lock_station_read_stands(address), "an HTTP refusal makes the station waited on again")
+  rt.advance(LOCK_OTHERS_MS)
+  b6b1b2_cloud_must(core.lock_station_read_stands(address), "the healthy station must stand after the bounded wait")
   core.stop()
 }

@@ -1011,6 +1011,7 @@ pub fn project_safe_mode(
   now_secs : Double = 0.0,
   metadata : Option[Array[base_codec::Json]] = None,
   station_too_old : (String) -> Bool = fn(_ : String) -> Bool { false },
+  station_keeps : (String) -> Bool = fn(_ : String) -> Bool { true },
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1252,6 +1253,7 @@ pub fn project_safe_mode(
       // Build station list & pending rows
       let station_keys = st.stations.keys()
       let stations_json : Array[base_codec::Json] = []
+      let mut protected_count = 0
       let waiting_station_names : Array[String] = []
       for i in 0..<station_keys.length() {
         let sk = station_keys[i]
@@ -1264,11 +1266,13 @@ pub fn project_safe_mode(
         }
         waiting_station_names.push(sname)
         let is_online = inp.online_stations.get(sk).is_some()
+        let protected = station_keeps(sk)
+        if protected { protected_count += 1 }
         stations_json.push(base_codec::json_obj([
           ("id", base_codec::json_str(sk)),
           ("name", base_codec::json_str(sname)),
           ("online", base_codec::json_bool(is_online)),
-          ("protected", base_codec::json_bool(true)),
+          ("protected", base_codec::json_bool(protected)),
         ]))
       }
       for sk in inp.station_names.keys() {
@@ -1344,7 +1348,7 @@ pub fn project_safe_mode(
           rebound_text: rebound_text,
         },
         signers: if waiting_for_settings { 0 } else { signers_cnt },
-        protected_stations: if waiting_for_settings { 0 } else { station_keys.length() },
+        protected_stations: if waiting_for_settings { 0 } else { protected_count },
         pending_rows: pending_rows,
         pending_text: if pending_rows.length() > 0 { Some(i18n::tr(lang, "core-misc.lock.pending.header")) } else { None },
         root_text: root_text,

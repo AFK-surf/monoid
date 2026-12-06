@@ -164,3 +164,30 @@ test "b6b1b2 lock-prompts: the station link tells unapproved and expired devices
     core.stop()
   }
 }
+
+test "b6b1b2 lock-prompts: a station refusing with another root stays parked and is shown unprotected" {
+  let (h, core) = b6b1b2_fixture_mesh("b6b1b2-different-lock")
+  let keys = lw_keys()
+  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+  let genesis = b6b1b2_mesh_genesis(keys)
+  let enrolled = lw_entry(keys.a1_sign, DA_WS1, 1, Some(lw_hash(genesis)), 1.0, "station",
+    form::Json::Obj([("key", lw_s("st-da-1")), ("name", lw_s("Fixture studio"))]))
+  match core.apply_lock_chain([genesis, enrolled], lw_hash(genesis)) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let other = lw_hash(b6b1b2_mesh_genesis(LwKeys::{ a1_base: keys.a1_base, a1_sign: lw_seed(298), a2_sign: keys.a2_sign, b_sign: keys.b_sign, web_id: keys.web_id }))
+  h.reject_extra_json[0] = "\"lock\":" + base_codec::json_stringify(lock_head_json(0, other, other)) + ",\"station\":{\"name\":\"Fixture studio\"}"
+  let transport = b6b1b2_attach_mesh(h, core)
+  core.start()
+  let _ = h.rt.run_ready()
+  h.rt.advance(50000)
+  b6b1b2_cloud_must(h.dial_count[0] == 1 && transport.is_admission_blocked_by_lock(), "another root must not be retried as a behind station")
+  let events = match core.station_events(DA_ST1) { Some(e) => e; None => panic("missing station stream") }
+  let link = match events.link_said() { Some(l) => l; None => panic("missing station link state") }
+  let words = link.message("en").unwrap_or("")
+  b6b1b2_cloud_must(words.contains("Fixture studio") && words.contains("stillfail lock reset"), "a different root must explain the station reset: " + words)
+  b6b1b2_cloud_must(core.safe_mode_view_for(DA_WS1).protected_stations == 0 && core.pinned_lock_root() == Some(lw_hash(genesis)),
+    "the other root must not count as a protected station or replace the workspace root")
+  core.stop()
+}

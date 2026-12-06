@@ -401,9 +401,19 @@ fn ClientCore::project_lock_with_refusals(
   } else {
     None
   }
+  let station_keeps = fn(id : String) -> Bool {
+    match (effective, self.lock_writes.reads.get(ws)) {
+      (Some(lock), Some(reads)) => match reads.heads.get(id) {
+        Some(Some(head)) => head.genesis == lock.state.genesis
+        Some(None) => false
+        None => true
+      }
+      _ => true
+    }
+  }
   let view = views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin,
     station_waiting=self.lock_station_waiting(ws) && !left, station_left=left, station_needs_app=left && self.lock_left_needs_app(ws),
-    removed_out_text=self.lock_out_text(ws), now_secs=self.pair_now_secs(), metadata=metadata, station_too_old=too_old)
+    removed_out_text=self.lock_out_text(ws), now_secs=self.pair_now_secs(), metadata=metadata, station_too_old=too_old, station_keeps=station_keeps)
   if !corrupt && view.locked && view.me.confirmed && !view.signs && inp.device_kind == "app" {
     self.recover_held_lock_signer(ws, effective)
   }

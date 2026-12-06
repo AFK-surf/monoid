@@ -200,3 +200,87 @@ test "b6b1b2 lock-signs-again: opposite station decisions remain ordered when a 
     }
   }
 }
+
+fn b6b1b2_replay_stream(core : ClientCore, station : CrowdStation) -> ResumedStation {
+  let events = ResumedStation::new()
+  core.attach_station_transport(LW_WS + "/" + station.id, station.transport(), workspace=LW_WS, event_stream=Some(events.event_stream()))
+  events
+}
+
+fn b6b1b2_replay_station_event(stream : ResumedStreamOpen, seq : Int, chain : Array[form::Json]) -> Unit {
+  let tip = chain[chain.length() - 1]
+  let event = base_codec::json_obj([
+    ("workspace", base_codec::json_str(LW_WS)), ("head", lock_head_json(chain.length() - 1, lw_hash(tip), lw_hash(chain[0]))),
+  ])
+  (stream.on_chunk)(("id: abcdef." + seq.to_string() + "\nevent: lock\ndata: " + base_codec::json_stringify(event) + "\n\n").to_bytes())
+}
+
+test "b6b1b2 lock-signs-again: a station read replays a displaced act once even across a client restart" {
+  for restarted in [false, true] {
+    let w = b6b1b2_cloud_world("b6b1b2-station-replay-" + restarted.to_string(), 0)
+    let rt = w.rt
+    let a = CrowdStation::new(rt, LW_ST, "Station A")
+    let s = CrowdStation::new(rt, LW_ST2, "Station S")
+    let genesis = w.chain[0]
+    let station = lw_entry(w.keys.a2_sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "station",
+      form::Json::Obj([("key", lw_s(s.id)), ("name", lw_s("Station S"))]))
+    let prefix = [genesis, station]
+    let root = lw_hash(genesis)
+    let view = mt_make_ws(LW_WS, "Workshop", "owner", [a.id, s.id])
+    let _ = w.core.commit_cloud_workspace(view, req_seq=3L)
+    let _ = w.core.apply_lock_chain(prefix, root)
+    a.take_lock(prefix)
+    s.take_lock(prefix)
+    let a_first = b6b1b2_replay_stream(w.core, a)
+    let s_first = b6b1b2_replay_stream(w.core, s)
+    let ops = b6b1b2_roster_ops(w)
+    s.down = true
+    let original = b6b1b2_replay_roster_call(w, ops, 1, lw_hash(station), false)
+    b6b1b2_cloud_must(lw_hash(a.chain[2]) == lw_hash(original) && s.chain.length() == 2, "only A must receive the original act")
+    a.down = true
+    let fork = lw_entry(w.keys.a2_sign, LW_WS, 2, Some(lw_hash(station)), 2.0, "device.remove", form::Json::Obj([
+      ("id", lw_s(lw_pub_hex(lw_seed(29)))),
+    ]))
+    let winning = [genesis, station, fork]
+    s.take_lock(winning)
+    s.down = false
+    let core = if restarted {
+      w.core.stop()
+      let restored = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, w.db, a.transport(), fn() -> Unit {})
+      let _ = restored.set_db_account_sub("u-alice")
+      restored.set_viewer("alice@example.com", sub="u-alice", role="owner")
+      let _ = restored.set_device_identity(lw_pub_hex(w.keys.a1_base), Some(ed25519_key_id(w.keys.a1_sign)))
+      restored.set_lock_signer(Some(b6b1_signer(w.keys.a1_sign)))
+      restored
+    } else {
+      w.core
+    }
+    let a_stream = if restarted { b6b1b2_replay_stream(core, a) } else { a_first }
+    let s_stream = if restarted { b6b1b2_replay_stream(core, s) } else { s_first }
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+    core.start()
+    let _ = rt.run_ready()
+    b6b1b2_cloud_must(b6b1b2_flag(b6b1b2_view(core, 810, "lock"), "locked"), "Security must show the held lock with A down")
+    b6b1b2_stream_hello(s_stream.streams[0], 1)
+    let _ = rt.run_ready()
+    rt.advance(LOCK_OTHERS_MS)
+    b6b1b2_cloud_must(cloud.asked.length() == 1 && cloud.asked[0].1 == "POST", "the verified station read must re-sign once")
+    let replayed = lw_posted_entries(cloud.asked[0].3)
+    b6b1b2_cloud_must(replayed.length() == 1 && lw_hash(replayed[0]) != lw_hash(original) &&
+      form_str(replayed[0], "prev") == Some(lw_hash(fork)), "the new act must follow the winning station head")
+    a.take_lock(winning)
+    a.down = false
+    cloud.reply(200, base_codec::json_obj([]))
+    rt.advance(LOCK_ASKED_MS)
+    b6b1b2_cloud_must(a.chain.length() == 4 && s.chain.length() == 4 &&
+      lw_hash(a.chain[3]) == lw_hash(replayed[0]) && lw_hash(s.chain[3]) == lw_hash(replayed[0]), "both stations must accept the re-signed act")
+    b6b1b2_stream_hello(a_stream.streams[0], 1)
+    b6b1b2_replay_station_event(s_stream.streams[0], 2, s.chain)
+    let _ = rt.run_ready()
+    rt.advance(LOCK_OTHERS_MS)
+    b6b1b2_cloud_must(cloud.asked.length() == 1 && lw_seq(core) == 3 &&
+      b6b1b2_flag(b6b1b2_view(core, 811, "lock"), "locked"), "the next read must stay on the same head without a third signature")
+    core.stop()
+  }
+}

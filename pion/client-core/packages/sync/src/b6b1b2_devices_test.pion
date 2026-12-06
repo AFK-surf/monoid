@@ -158,3 +158,62 @@ test "b6b1b2 lock-prompts: an expired browser returns to the approval state" {
   b6b1b2_cloud_must(w.cloud.asked.length() == 0 && w.station.posts() == 0, "expiration alone should not send a request")
   w.core.stop()
 }
+
+test "b6b1b2 lock-prompts: an unmoved lock has no upgrade prompt for browser-only members" {
+  let keys = lw_keys()
+  let other_browser = lw_pub_hex(lw_seed(212))
+  let web = fn(id : String, sub : String) -> form::Json {
+    form::Json::Obj([
+      ("id", lw_s(id)), ("sub", lw_s(sub)), ("label", lw_s("Chrome")),
+      ("kind", lw_s("web")), ("exp", form::Json::Num(4000000000.0)),
+    ])
+  }
+  let genesis = lw_entry(keys.a1_sign, LW_WS, 0, None, 0.0, "genesis", form::Json::Obj([
+    ("owner", lw_s("u-root")), ("origins", form::Json::Arr([lw_s("https://app.still.fail")])),
+    ("rp_id", lw_s("app.still.fail")), ("cloud_keys", form::Json::Obj([])),
+    ("members", form::Json::Arr([
+      form::Json::Obj([("sub", lw_s("u-root")), ("email", lw_s("lin@example.com")), ("role", lw_s("owner"))]),
+      form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))]),
+      form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("member"))]),
+    ])),
+    ("devices", form::Json::Arr([
+      b6b1b2_device(lw_pub_hex(keys.a1_base), "u-root", "Signing computer", signer=Some(keys.a1_sign)),
+      web(keys.web_id, "u-alice"), web(other_browser, "u-bob"),
+    ])),
+    ("passkeys", form::Json::Arr([])), ("stations", form::Json::Arr([])), ("gateways", form::Json::Arr([])),
+  ]))
+  for viewer in [("u-alice", "alice@example.com", "owner", keys.web_id), ("u-bob", "bob@example.com", "member", other_browser)] {
+    let rt = effect::Runtime::new()
+    let (_, db) = r2_sim_db(rt, "b6b1b2-no-browser-upgrade-" + viewer.0)
+    let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, core_offline_transport(), fn() -> Unit {})
+    let _ = core.set_db_account_sub(viewer.0)
+    core.set_viewer(viewer.1, sub=viewer.0, role=viewer.2)
+    core.device_kind = "web"
+    let _ = core.set_device_identity(viewer.3, None)
+    let _ = core.commit_cloud_me(mt_make_me(viewer.0, viewer.1, [(LW_WS, "Workshop", viewer.2)]), req_seq=1L)
+    let _ = core.commit_cloud_workspace(mt_make_ws(LW_WS, "Workshop", viewer.2, [], sub=viewer.0), req_seq=2L)
+    match core.apply_lock_chain([genesis], lw_hash(genesis)) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    let lock = b6b1b2_view(core, 1, "lock")
+    let me = base_codec::json_get(lock, "me").unwrap_or(base_codec::json_null())
+    b6b1b2_cloud_must(b6b1b2_flag(lock, "locked") && b6b1b2_flag(me, "confirmed"), "each viewer must be an approved browser")
+    b6b1b2_cloud_must(cj_string(lock, "appText").is_none(), "the browser must not be prompted to upgrade")
+    let members = match base_codec::json_get(lock, "members") {
+      Some(base_codec::Json::Arr(rows)) => rows
+      _ => panic("missing members")
+    }
+    for sub in ["u-alice", "u-bob"] {
+      let mut found = false
+      for member in members {
+        if cj_string(member, "sub") == Some(sub) {
+          b6b1b2_cloud_must(cj_string(member, "appText").is_none(), "the member must not be flagged for an upgrade")
+          found = true
+        }
+      }
+      b6b1b2_cloud_must(found, "a browser-only member is absent")
+    }
+    core.stop()
+  }
+}
