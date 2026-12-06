@@ -544,6 +544,8 @@ pub fn dispatch_cli(
         run_update_command(clean_argv, data, env, i18n, as_json, ports)
       } else if cmd == "heap" {
         run_heap_command(data, as_json, ports)
+      } else if cmd == "cpu-profile" {
+        run_cpu_profile_command(argv)
       } else {
         CliResult::err(2, cli_usage() + "\n")
       }

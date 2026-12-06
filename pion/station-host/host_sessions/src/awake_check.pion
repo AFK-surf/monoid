@@ -11,8 +11,37 @@ let AWAKE_CHECK_EVERY_MS : Int64 = 20000L
 let AWAKE_LINGER_MS : Int64 = 60000L
 let AWAKE_JOB_SPAN_MS : Int64 = 7200000L
 
-let AWAKE_LAST_TURN_SQL : String = "SELECT t.started_at, t.ended_at, t.declared, t.wait_seconds FROM turns t" +
-" WHERE t.rowid = (SELECT rowid FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1)"
+let AWAKE_LAST_TURN_SQL : String = "SELECT s.key AS session_key, t.id, t.started_at, t.ended_at, t.outcome, t.detail, t.declared, t.wait_seconds FROM sessions s" +
+" LEFT JOIN turns t ON t.rowid = (SELECT rowid FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1)" +
+" WHERE s.key = ?1"
+
+/// Batch lookup of latest turn per session (`station/src/store/store.ts` `lastTurnsOf`):
+/// - Deduplicates input `keys` while preserving first-seen order;
+/// - Sessions present in `sessions` with at least one turn map to `Some(row)`;
+/// - Sessions present in `sessions` with no turns map to `None`;
+/// - Sessions absent from `sessions` are omitted from the returned map (even if orphan rows exist in `turns`).
+fn last_turns_of(
+  db : sql_db::Db,
+  keys : Array[String],
+) -> Result[Map[String, Option[Map[String, base_codec::Json]]], sql_db::SqlError] {
+  let out : Map[String, Option[Map[String, base_codec::Json]]] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    match db.first(AWAKE_LAST_TURN_SQL, [base_codec::json_str(k)])? {
+      Some(row) => {
+        if sql_db::is_json_null(sql_db::row_val(row, "id")) {
+          out.set(k, None)
+        } else {
+          out.set(k, Some(row))
+        }
+      }
+      None => ()
+    }
+  }
+  Ok(out)
+}
 
 fn awake_any_running_db(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
   match db.first("SELECT 1 FROM sessions INDEXED BY sessions_running WHERE running = 1 LIMIT 1", [])? {
@@ -39,13 +68,12 @@ fn awake_fallback_live_waiting(db : sql_db::Db, now_ms : Int64) -> Result[Bool, 
   Ok(false)
 }
 
-fn awake_job_holds(
-  db : sql_db::Db,
-  session : String,
+fn awake_job_turn_holds(
+  turn : Option[Map[String, base_codec::Json]],
   fallback_started_at : Int64,
   now_ms : Int64,
-) -> Result[Bool, sql_db::SqlError] {
-  match db.first(AWAKE_LAST_TURN_SQL, [base_codec::json_str(session)])? {
+) -> Bool {
+  match turn {
     Some(row) => {
       let declared_waiting = match sql_db::row_val(row, "declared") {
         Str("waiting") => true
@@ -54,7 +82,7 @@ fn awake_job_holds(
       let ended_v = sql_db::row_val(row, "ended_at")
       if declared_waiting && !sql_db::is_json_null(ended_v) {
         if station_store::awake_wait_row_active(ended_v, sql_db::row_val(row, "wait_seconds"), now_ms, AWAKE_LINGER_MS) {
-          return Ok(true)
+          return true
         }
       }
       let since = if sql_db::is_json_null(sql_db::row_val(row, "started_at")) {
@@ -67,9 +95,9 @@ fn awake_job_holds(
           _ => fallback_started_at
         }
       }
-      Ok(now_ms - since < AWAKE_JOB_SPAN_MS)
+      now_ms - since < AWAKE_JOB_SPAN_MS
     }
-    None => Ok(now_ms - fallback_started_at < AWAKE_JOB_SPAN_MS)
+    None => now_ms - fallback_started_at < AWAKE_JOB_SPAN_MS
   }
 }
 
@@ -77,8 +105,8 @@ fn awake_job_holds(
 /// 1. Any running turn (in-memory `active_count > 0` or `sessions_running` index) holds immediately.
 /// 2. Live waiting turns via `station_store::awake_wait` (`session_awake_deadlines` / `AWAKE_WAIT_STATUS_SQL`);
 ///    an unexpired wait short-circuits before reading jobs.
-/// 3. Running jobs that are watched or port-less: checks their session's latest turn (including
-///    archived sessions' unexpired waiting turns) and 2-hour `AWAKE_JOB_SPAN_MS`.
+/// 3. Running jobs that are watched or port-less: batch-reads their sessions' latest turns via `last_turns_of`
+///    (missing sessions fall back to job `started_at`) and checks unexpired waits + 2-hour `AWAKE_JOB_SPAN_MS`.
 fn awake_needs_hold_on_db(
   db : sql_db::Db,
   active_count : Int,
@@ -100,8 +128,16 @@ fn awake_needs_hold_on_db(
       return Ok(true)
     }
   }
+  if active_jobs.length() == 0 { return Ok(false) }
+  let job_keys : Array[String] = []
+  for j in active_jobs { job_keys.push(j.session) }
+  let turns = last_turns_of(db, job_keys)?
   for j in active_jobs {
-    if awake_job_holds(db, j.session, j.started_at, now_ms)? {
+    let turn_opt = match turns.get(j.session) {
+      Some(t) => t
+      None => None
+    }
+    if awake_job_turn_holds(turn_opt, j.started_at, now_ms) {
       return Ok(true)
     }
   }
