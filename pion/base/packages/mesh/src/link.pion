@@ -331,6 +331,7 @@ pub struct Link {
   mut answer : Option[base_codec::Json]
   answered : effect::Deferred[Unit]
   gone : effect::Deferred[Closed]
+  mut close_sent : Bool
   mut came : Int
   mut missed : Int
   mut pinging : Bool
@@ -1260,6 +1261,10 @@ pub fn Link::closed_k(self : Link, k : (effect::Exit[Closed]) -> Unit) -> Unit {
 }
 
 pub fn Link::close(self : Link, reason : String = "closed") -> Unit {
+  if self.close_sent || self.gone.is_done() {
+    return
+  }
+  self.close_sent = true
   self.sh.tell(
     "conn.close",
     base_codec::json_obj([("id", self.conn), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str(reason))]),
@@ -1432,6 +1437,13 @@ fn Link::chosen_path(self : Link) -> Option[base_codec::Json] {
   if ps.length() == 1 || pinned_direct || all_direct { Some(ps[0]) } else { None }
 }
 
+fn Link::relay_entrance(self : Link, relay : String) -> String {
+  match self.endpoint {
+    base_codec::Json::Num(_, _) => self.sh.relay_access(int_of(Some(self.endpoint)), [Some(relay)], relay_key)[0].unwrap_or(relay)
+    _ => relay
+  }
+}
+
 /// How this link reaches its peer now, without its counts (`Link.way` of the TypeScript mesh): its path (`relay`,
 /// `direct`, or `tailnet` for a link pinned to the tailnet; none before iroh chose one and the link is pinned to no
 /// direct way) and the relay's host where it goes by one.
@@ -1447,7 +1459,10 @@ pub fn Link::way(self : Link) -> (Option[String], Option[String]) {
     None => (pinned_path, None)
     Some(p) =>
     match json_get_str(p, "relay") {
-      Some(r) => (Some("relay"), if r.length() > 0 { Some(url_host(r).unwrap_or(r)) } else { None })
+      Some(r) => {
+        let entrance = self.relay_entrance(r)
+        (Some("relay"), if entrance != "" { Some(url_host(entrance).unwrap_or(entrance)) } else { None })
+      }
       None => (Some(if self.pin == Some(tailnet_name) { tailnet_name } else { direct_name }), None)
     }
   }

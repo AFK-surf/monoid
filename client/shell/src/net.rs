@@ -89,6 +89,12 @@ pub(crate) const DEFAULT_WS_BOUNDS: WsBounds = WsBounds {
     max_bytes: 16 * 1024 * 1024,
 };
 
+const DUPLEX_WS_INCOMING: WsBounds = WsBounds {
+    max_frames: 1024,
+    max_bytes: 8 * 1024 * 1024,
+};
+const WS_INCOMING_OVERFLOW: &str = "websocket incoming queue overflow";
+
 /// Signals `SocketClose` when the last `Handle::Ws` reference is dropped (e.g. on `Shell` teardown)
 /// so the WebSocket background task always exits promptly without leaking.
 pub(crate) struct WsCloseGuard(Arc<SocketClose>);
@@ -1251,29 +1257,48 @@ impl Inner {
         // `control`: incoming Ping/Pong frames given too (`{ping: true}` / `{pong: true}`), so callers that ping can
         // track liveness; else control frames stay internal to tungstenite without surfacing on `ws.next`.
         let control = a.get("control").and_then(Value::as_bool).unwrap_or(false);
-        let (id, _task) = self.spawn_ws_stream(
+        let close_on_overflow = binary && a.get("closeOnOverflow").and_then(Value::as_bool).unwrap_or(false);
+        let (id, _task) = self.spawn_ws(
             socket,
             binary,
             control,
             bounds,
+            close_on_overflow,
             #[cfg(test)]
             parked,
         );
         Ok(Answer::json(json!({ "id": id })))
     }
 
+    #[cfg(test)]
     pub(crate) fn spawn_ws_stream<S>(
         self: &Arc<Self>,
         socket: tokio_tungstenite::WebSocketStream<S>,
         binary: bool,
         control: bool,
         bounds: WsBounds,
+        parked: Option<Arc<tokio::sync::Notify>>,
+    ) -> (u64, tokio::task::JoinHandle<()>)
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        self.spawn_ws(socket, binary, control, bounds, false, parked)
+    }
+
+    fn spawn_ws<S>(
+        self: &Arc<Self>,
+        socket: tokio_tungstenite::WebSocketStream<S>,
+        binary: bool,
+        control: bool,
+        bounds: WsBounds,
+        close_on_overflow: bool,
         #[cfg(test)] parked: Option<Arc<tokio::sync::Notify>>,
     ) -> (u64, tokio::task::JoinHandle<()>)
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let (incoming_tx, incoming) = tokio::sync::mpsc::channel::<Result<WsFrame, String>>(bounds.max_frames.max(1));
+        let incoming_bounds = if close_on_overflow { DUPLEX_WS_INCOMING } else { bounds };
+        let (incoming_tx, incoming) = tokio::sync::mpsc::channel::<Result<WsFrame, String>>(incoming_bounds.max_frames.max(1));
         let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::channel::<WsFrame>(bounds.max_frames.max(1));
         let incoming_bytes = Arc::new(AtomicUsize::new(0));
         let outgoing_bytes = Arc::new(AtomicUsize::new(0));
@@ -1297,8 +1322,27 @@ impl Inner {
                     return;
                 }
                 if pending_in.is_some() {
-                    match try_push_incoming(&incoming_tx, &in_bytes_task, bounds.max_bytes, &mut pending_in) {
-                        Ok(true) | Ok(false) => {}
+                    match try_push_incoming(&incoming_tx, &in_bytes_task, incoming_bounds.max_bytes, &mut pending_in) {
+                        Ok(true) => {}
+                        Ok(false) if close_on_overflow => {
+                            outgoing_rx.close();
+                            // timer: bound the peer's close handshake before draining local frames.
+                            let _ = tokio::time::timeout(WS_CLOSE_WITHIN, socket.close(None)).await;
+                            drop(socket);
+                            deliver_terminal(
+                                &incoming_tx,
+                                &in_bytes_task,
+                                incoming_bounds.max_bytes,
+                                &in_space_task,
+                                &close_task,
+                                Err(WS_INCOMING_OVERFLOW.into()),
+                                #[cfg(test)]
+                                parked.as_deref(),
+                            )
+                            .await;
+                            return;
+                        }
+                        Ok(false) => {}
                         Err(()) => {
                             drain_outgoing_and_close(&mut socket, &mut outgoing_rx, &out_bytes_task).await;
                             return;
@@ -1310,7 +1354,7 @@ impl Inner {
                     tokio::pin!(space_notified);
                     space_notified.as_mut().enable();
                     // Re-check after registering waiter so a concurrent `ws.next` cannot lose a wakeup.
-                    match try_push_incoming(&incoming_tx, &in_bytes_task, bounds.max_bytes, &mut pending_in) {
+                    match try_push_incoming(&incoming_tx, &in_bytes_task, incoming_bounds.max_bytes, &mut pending_in) {
                         Ok(true) => continue,
                         Ok(false) => {}
                         Err(()) => {
@@ -1340,7 +1384,7 @@ impl Inner {
                                     flush_pending_incoming(
                                         &incoming_tx,
                                         &in_bytes_task,
-                                        bounds.max_bytes,
+                                        incoming_bounds.max_bytes,
                                         &in_space_task,
                                         &close_task,
                                         &mut pending_in,
@@ -1351,7 +1395,7 @@ impl Inner {
                                     deliver_terminal(
                                         &incoming_tx,
                                         &in_bytes_task,
-                                        bounds.max_bytes,
+                                        incoming_bounds.max_bytes,
                                         &in_space_task,
                                         &close_task,
                                         Err(write_err),
@@ -1385,7 +1429,7 @@ impl Inner {
                                     deliver_terminal(
                                         &incoming_tx,
                                         &in_bytes_task,
-                                        bounds.max_bytes,
+                                        incoming_bounds.max_bytes,
                                         &in_space_task,
                                         &close_task,
                                         Err(write_err),
@@ -1404,16 +1448,16 @@ impl Inner {
                         message = socket.next() => match message {
                             Some(Ok(Message::Text(text))) => {
                                 let s = text.as_str().to_owned();
-                                if s.len() > bounds.max_bytes {
+                                if s.len() > incoming_bounds.max_bytes {
                                     outgoing_rx.close();
                                     drop(socket);
                                     deliver_terminal(
                                         &incoming_tx,
                                         &in_bytes_task,
-                                        bounds.max_bytes,
+                                        incoming_bounds.max_bytes,
                                         &in_space_task,
                                         &close_task,
-                                        Err(format!("websocket: incoming frame exceeds buffer limit ({} bytes)", bounds.max_bytes)),
+                                        Err(format!("websocket: incoming frame exceeds buffer limit ({} bytes)", incoming_bounds.max_bytes)),
                                         #[cfg(test)]
                                         parked.as_deref(),
                                     )
@@ -1424,16 +1468,16 @@ impl Inner {
                             }
                             Some(Ok(Message::Binary(b))) if binary => {
                                 let v = b.to_vec();
-                                if v.len() > bounds.max_bytes {
+                                if v.len() > incoming_bounds.max_bytes {
                                     outgoing_rx.close();
                                     drop(socket);
                                     deliver_terminal(
                                         &incoming_tx,
                                         &in_bytes_task,
-                                        bounds.max_bytes,
+                                        incoming_bounds.max_bytes,
                                         &in_space_task,
                                         &close_task,
-                                        Err(format!("websocket: incoming frame exceeds buffer limit ({} bytes)", bounds.max_bytes)),
+                                        Err(format!("websocket: incoming frame exceeds buffer limit ({} bytes)", incoming_bounds.max_bytes)),
                                         #[cfg(test)]
                                         parked.as_deref(),
                                     )
@@ -1464,7 +1508,7 @@ impl Inner {
                                 deliver_terminal(
                                     &incoming_tx,
                                     &in_bytes_task,
-                                    bounds.max_bytes,
+                                    incoming_bounds.max_bytes,
                                     &in_space_task,
                                     &close_task,
                                     Ok(close_frame),
@@ -1485,7 +1529,7 @@ impl Inner {
                                 deliver_terminal(
                                     &incoming_tx,
                                     &in_bytes_task,
-                                    bounds.max_bytes,
+                                    incoming_bounds.max_bytes,
                                     &in_space_task,
                                     &close_task,
                                     Err(ws_error(e)),

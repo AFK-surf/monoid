@@ -8,6 +8,7 @@ struct HubStream {
   sid : Int64
   lane : Int
   inbox : effect::Queue[(HubFrame, Int64)]
+  mut remote_ended : Bool
   mut error : Option[effect::EffectError]
   mut queued_bytes : Int
   mut send_credit : Int
@@ -26,6 +27,15 @@ fn HubStream::stop(self : HubStream, why : effect::EffectError) -> Unit {
   }
   self.inbox.shutdown()
   let _ = self.send_wakeup.fail(why)
+}
+
+fn HubStream::eof(self : HubStream) -> Unit {
+  if self.error.is_none() {
+    self.remote_ended = true
+    // Keep all received frames ahead of the terminal event, even while zstd is pending.
+    self.inbox.shutdown()
+    let _ = self.send_wakeup.succeed(())
+  }
 }
 
 fn hub_reset_error(code : Int) -> effect::EffectError {
@@ -267,7 +277,7 @@ fn HubRead::body_k(
         if (flags & HUB_FIN) != 0 {
           st.received_fin = true
           k(effect::Exit::Succeeded(()))
-        } else if st.lane == 0 && consumed > 0L {
+        } else if !st.remote_ended && st.lane == 0 && consumed > 0L {
           self.link.send_binary_k(HubFrame::{
             kind: HUB_WIN, flags: 0, sid: st.sid, payload: hub_number(consumed, 4),
           }, fn() -> Bool {
@@ -279,9 +289,13 @@ fn HubRead::body_k(
             st.read_wire_credit += body.length()
             true
           }, fn(sent : effect::Exit[Unit]) -> Unit {
-            match sent {
-              effect::Exit::Succeeded(_) => self.next_k(k)
-              other => k(other)
+            if st.remote_ended {
+              self.next_k(k)
+            } else {
+              match sent {
+                effect::Exit::Succeeded(_) => self.next_k(k)
+                other => k(other)
+              }
             }
           })
         } else {
@@ -345,6 +359,7 @@ fn HubRead::next_k(self : HubRead, k : (effect::Exit[Unit]) -> Unit) -> Unit {
         self.link.reject_stream(st, HUB_PROTOCOL_ERROR)
         k(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)))
       }
+      effect::Exit::Failed(_) if st.remote_ended => k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
@@ -370,6 +385,10 @@ fn HubUpload::step_k(self : HubUpload, offset : Int, k : (effect::Exit[Unit]) ->
       return
     }
     None => ()
+  }
+  if st.remote_ended {
+    k(effect::Exit::Succeeded(()))
+    return
   }
   let credit = if st.lane != 0 { HUB_CHUNK } else { st.send_credit }
   if credit == 0 {
@@ -451,6 +470,7 @@ fn SharedHubLink::exchange_k(
     sid: self.next_sid,
     lane: if req.sse { HUB_SSE_PRIO } else { 0 },
     inbox: effect::Queue::bounded(1024),
+    remote_ended: false,
     error: None,
     queued_bytes: 0,
     send_credit: HUB_WINDOW - (if all_sent { req.body.length() } else { 0 }),
@@ -482,7 +502,7 @@ fn SharedHubLink::exchange_k(
           Some(self.sh.rt.fork_quiet_named("hub-upload", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             run.step_k(0, fn(sent : effect::Exit[Unit]) -> Unit {
               match sent {
-                effect::Exit::Failed(e) => st.stop(e)
+                effect::Exit::Failed(e) if !st.remote_ended => st.stop(e)
                 _ => ()
               }
               done(sent)
@@ -492,6 +512,8 @@ fn SharedHubLink::exchange_k(
         let read = HubRead::{ link: self, stream: st, may_send: may_send, on_head: on_head, on_piece: on_piece, headed: false }
         read.next_k(fn(end : effect::Exit[Unit]) -> Unit {
           self.streams.remove(st.sid)
+          self.stream_ended()
+          st.inbox.shutdown()
           match upload {
             Some(f) => f.interrupt()
             None => ()
@@ -504,6 +526,8 @@ fn SharedHubLink::exchange_k(
       }
       other => {
         self.streams.remove(st.sid)
+        self.stream_ended()
+        st.inbox.shutdown()
         self.reset_stream(st, HUB_CANCEL)
         k(other)
       }

@@ -275,6 +275,7 @@ fn Mesh::open_in_k(
                                     answer: None,
                                     answered: effect::Deferred::new(),
                                     gone: effect::Deferred::new(),
+                                    close_sent: false,
                                     came: 0,
                                     missed: 0,
                                     pinging: false,

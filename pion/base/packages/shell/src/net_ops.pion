@@ -316,6 +316,7 @@ pub fn Shell::ws_open_k(
     ("headers", headers_to_json(headers)),
     ("protocols", str_array_to_json(protocols)),
     ("binary", base_codec::json_bool(binary)),
+    ("closeOnOverflow", base_codec::json_bool(binary)),
     ("control", base_codec::json_bool(control)),
   ]
   match timeout_ms {
