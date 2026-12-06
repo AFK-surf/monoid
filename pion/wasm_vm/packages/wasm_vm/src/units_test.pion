@@ -503,3 +503,60 @@ test "units: a call that cannot pay its entry runs nothing" {
     panic("locals not zero")
   }
 }
+
+test "units: nested host entries are bounded along a cross-instance chain" {
+  let cfg = WasmConfig::default()
+  let a = inst_of(unit("ping_a", cfg), HostLinker::new(), cfg)
+  let l = HostLinker::new()
+  l.define_instance("a", a)
+  let b = inst_of(unit("ping_b", cfg), l, cfg)
+  // Each step a -> b -> a enters an instance twice; 64 entries end the chain.
+  if ret(a, "f", [10L]) != 10L {
+    panic("short ping-pong")
+  }
+  if trap_of(a, "f", [1000L]) != TRAP_STACK_OVERFLOW {
+    panic("ping-pong ran past 64 nested entries")
+  }
+  if ret(a, "f", [20L]) != 20L {
+    panic("a after the overflow")
+  }
+  let _ = b
+}
+
+test "units: released owners free their table slots for reuse" {
+  let cfg = WasmConfig::default()
+  let owner = inst_of(unit("table_owner", cfg), HostLinker::new(), cfg)
+  let l = HostLinker::new()
+  l.define_instance("owner", owner)
+  for _ in 0..<10 {
+    let user = inst_of(unit("table_user", cfg), l, cfg)
+    if ret(user, "call", [1L]) != 2L {
+      panic("user")
+    }
+    match user.release_memory() {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+  }
+  let t = owner.tables[0]
+  if t.owners.length() > 1 {
+    panic("owners grew to \{t.owners.length()}")
+  }
+}
+
+test "units: locals over the sandbox limit are invalid, unless the body is malformed" {
+  let cfg = WasmConfig::default()
+  match compile(big_locals_module(60000), cfg) {
+    Ok(_) => panic("60000 locals compiled")
+    Err(e) => if !e.starts_with("invalid:") { panic(e) }
+  }
+  // Same module with an illegal opcode before the final end.
+  let b = big_locals_module(60000)
+  let bad = Bytes::new(b.length())
+  b.blit_to(bad, 0, 0, b.length())
+  bad[b.length() - 2] = 0xff.to_byte()
+  match compile(bad, cfg) {
+    Ok(_) => panic("malformed body compiled")
+    Err(e) => if !e.starts_with("malformed:") { panic(e) }
+  }
+}

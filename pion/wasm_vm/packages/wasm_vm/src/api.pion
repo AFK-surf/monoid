@@ -188,11 +188,12 @@ pub fn GlobalRef::set(self : GlobalRef, v : Int64) -> Unit {
 
 ///| Funcref table. Entries: -1 null, else `(slot << 32) | func index` where slot 0 is
 ///| the instance that created the table (`creator_id`, `home` once shared) and slot
-///| k > 0 is `owners[k - 1]`.
+///| k > 0 is `owners[k - 1]` (None once that instance released its memory: its
+///| entries are cleared then, and the slot is reused).
 pub struct Table {
   elems : Array[Int64]
   max : Int64
-  owners : Array[WasmInstance]
+  owners : Array[Option[WasmInstance]]
   mut creator_id : Int
   mut home : Option[WasmInstance]
 }
@@ -259,6 +260,9 @@ pub fn HostLinker::define_instance(self : HostLinker, module : String, inst : Wa
 
 let NEXT_INSTANCE_ID : AtomicInt = AtomicInt::new(1)
 
+///| Nested host entries (`invoke_index`) allowed along one call chain.
+let MAX_REENTRY : Int = 64
+
 pub struct WasmInstance {
   module : WasmModule
   config : WasmConfig
@@ -279,6 +283,8 @@ pub struct WasmInstance {
   mut fuel : Int64
   ///| Wasm frames (and host re-entries) left before `call stack exhausted`.
   mut depth_left : Int
+  ///| Nested host entries left along the whole cross-instance chain (each takes native stack).
+  mut reentry_left : Int
   mut trap_code : Int
   mut trap_msg : String
   mut released : Bool
@@ -337,6 +343,7 @@ pub fn instantiate(module : WasmModule, linker : HostLinker, cfg : WasmConfig) -
     regs_end: 0L,
     fuel: cfg.initial_fuel,
     depth_left: cfg.max_call_depth,
+    reentry_left: MAX_REENTRY,
     trap_code: 0,
     trap_msg: "",
     released: false,
@@ -508,12 +515,18 @@ fn WasmInstance::funcref_for(self : WasmInstance, t : Table, f : Int) -> Int64 {
   if t.creator_id == self.id {
     return f.to_int64()
   }
+  let mut free = -1
   for k in 0..<t.owners.length() {
-    if physical_equal(t.owners[k], self) {
-      return ((k + 1).to_int64() << 32) | f.to_int64()
+    match t.owners[k] {
+      Some(o) => if physical_equal(o, self) { return ((k + 1).to_int64() << 32) | f.to_int64() }
+      None => if free < 0 { free = k }
     }
   }
-  t.owners.push(self)
+  if free >= 0 {
+    t.owners[free] = Some(self)
+    return ((free + 1).to_int64() << 32) | f.to_int64()
+  }
+  t.owners.push(Some(self))
   (t.owners.length().to_int64() << 32) | f.to_int64()
 }
 
@@ -551,6 +564,13 @@ pub fn WasmInstance::export_extern(self : WasmInstance, name : String) -> Option
   }
 }
 
+fn owner_is(t : Table, slot : Int, inst : WasmInstance) -> Bool {
+  match t.owners[slot - 1] {
+    Some(o) => physical_equal(o, inst)
+    None => false
+  }
+}
+
 ///| A call from `caller` into function `f` of another instance: it runs on the
 ///| caller's fuel and within the caller's call depth, and the callee's own budget is
 ///| left as it was. A metered caller never runs unmetered code.
@@ -563,14 +583,19 @@ fn cross_call(caller : WasmInstance, callee : WasmInstance, f : Int, args : Arra
   }
   let saved_fuel = callee.fuel
   let saved_dl = callee.depth_left
+  let saved_re = callee.reentry_left
   callee.fuel = caller.fuel
   if caller.depth_left < saved_dl {
     callee.depth_left = caller.depth_left
+  }
+  if caller.reentry_left < saved_re {
+    callee.reentry_left = caller.reentry_left
   }
   let r = callee.invoke_index(f, args)
   caller.fuel = callee.fuel
   callee.fuel = saved_fuel
   callee.depth_left = saved_dl
+  callee.reentry_left = saved_re
   r
 }
 
@@ -625,15 +650,18 @@ pub fn WasmInstance::invoke_index(self : WasmInstance, f : Int, args : Array[Int
   }
   // Host re-entries are bounded twice: by the call depth, and at 64 nested
   // entries since each one also takes native stack.
-  if self.depth_left <= 0 || self.depth >= 64 {
+  if self.depth_left <= 0 || self.reentry_left <= 0 {
     return Err(WasmTrap::{ code: TRAP_STACK_OVERFLOW, msg: "" })
   }
   if f < m.num_imported_funcs {
     self.depth += 1
     let saved = self.depth_left
+    let saved_re = self.reentry_left
     self.depth_left = saved - 1
+    self.reentry_left = saved_re - 1
     let r = (self.imports[f].call)(self, args)
     self.depth_left = saved
+    self.reentry_left = saved_re
     self.depth -= 1
     return r
   }
@@ -658,9 +686,12 @@ pub fn WasmInstance::invoke_index(self : WasmInstance, f : Int, args : Array[Int
   wr(rp, link + 8L, base_fp)
   self.depth += 1
   let saved_left = self.depth_left
+  let saved_re = self.reentry_left
   self.depth_left = saved_left - 1
+  self.reentry_left = saved_re - 1
   let code = run(self, (m.func_entry[f - m.num_imported_funcs] * 8).to_int64(), self.regs_base() + base_fp)
   self.depth_left = saved_left
+  self.reentry_left = saved_re
   self.depth -= 1
   self.reg_top = base_fp
   if code != 0 {
@@ -780,10 +811,16 @@ pub fn WasmInstance::release_memory(self : WasmInstance) -> Result[Unit, String]
       let e = t.elems[k]
       if e >= 0L {
         let slot = (e >> 32).to_int()
-        let mine = if slot == 0 { t.creator_id == self.id } else { physical_equal(t.owners[slot - 1], self) }
+        let mine = if slot == 0 { t.creator_id == self.id } else { owner_is(t, slot, self) }
         if mine {
           t.elems[k] = -1L
         }
+      }
+    }
+    // Let go of the instance (no table -> instance cycle stays behind).
+    for k in 0..<t.owners.length() {
+      if owner_is(t, k + 1, self) {
+        t.owners[k] = None
       }
     }
   }
@@ -799,6 +836,7 @@ pub fn WasmInstance::reset(self : WasmInstance) -> Result[Unit, String] {
   }
   self.reg_top = 0L
   self.depth_left = self.config.max_call_depth
+  self.reentry_left = MAX_REENTRY
   self.trap_code = 0
   self.trap_msg = ""
   self.fuel = self.config.initial_fuel

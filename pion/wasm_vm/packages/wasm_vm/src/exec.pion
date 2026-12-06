@@ -2008,7 +2008,7 @@ fn indirect_target(inst : WasmInstance, w1 : Int64, idx : Int64) -> Int64 {
     return -TRAP_UNINIT_ELEM.to_int64()
   }
   let slot = (e >> 32).to_int()
-  let mine = if slot == 0 { tbl.creator_id == inst.id } else { physical_equal(tbl.owners[slot - 1], inst) }
+  let mine = if slot == 0 { tbl.creator_id == inst.id } else { owner_is(tbl, slot, inst) }
   if !mine {
     return -100L
   }
@@ -2043,7 +2043,13 @@ fn indirect_call_slow(inst : WasmInstance, w1 : Int64, idx : Int64, frame : Int6
       }
     }
   } else {
-    tbl.owners[slot - 1]
+    match tbl.owners[slot - 1] {
+      Some(o) => o
+      None => {
+        inst.trap_msg = "table entry of a released instance"
+        return TRAP_UNINIT_ELEM
+      }
+    }
   }
   let ft = owner.module.func_type(f)
   if !func_type_eq(ft.params, ft.results, want) {

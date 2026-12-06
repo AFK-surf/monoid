@@ -28,6 +28,7 @@ fn FnState::new(m : WasmModule) -> FnState {
     vv: [],
     sp: 0,
     lazy_hi: 0,
+    lazy_cnt: [],
     max_depth: 0,
     ck: [],
     ch: [],
@@ -144,6 +145,17 @@ fn FnState::temp_reg(self : FnState, depth : Int) -> Int {
   self.nlocals + 2 + depth
 }
 
+///| The local a register holds, or -1 for a temp.
+fn FnState::local_of_reg(self : FnState, r : Int) -> Int {
+  if r < self.nparams {
+    r
+  } else if r >= self.nparams + 2 && r < self.nlocals + 2 {
+    r - 2
+  } else {
+    -1
+  }
+}
+
 fn FnState::local_reg(self : FnState, x : Int) -> Int {
   if x < self.nparams {
     x
@@ -212,6 +224,10 @@ fn FnState::flush_locals(self : FnState) -> Unit {
   let hi = if self.lazy_hi < self.sp { self.lazy_hi } else { self.sp }
   for i in 0..<hi {
     if self.vk[i] == K_LOCAL || (self.vk[i] == K_SEXT && self.vv[i] < first_temp) {
+      let x = if self.vk[i] == K_LOCAL { self.vv[i].to_int() } else { self.local_of_reg(self.vv[i].to_int()) }
+      if x >= 0 && x < self.lazy_cnt.length() {
+        self.lazy_cnt[x] = 0
+      }
       self.materialize_at(i)
     }
   }
@@ -227,6 +243,10 @@ fn FnState::reads_local(self : FnState, i : Int, x : Int) -> Bool {
 ///| Materializes every lazy read of local `x` in one scan (bounded by `lazy_hi`,
 ///| so nothing is scanned when no lazy local read is pending); true if any was.
 fn FnState::flush_local(self : FnState, x : Int) -> Bool {
+  if x < 0 || x >= self.lazy_cnt.length() || self.lazy_cnt[x] == 0 {
+    return false
+  }
+  self.lazy_cnt[x] = 0
   let hi = if self.lazy_hi < self.sp { self.lazy_hi } else { self.sp }
   let first_temp = self.temp_reg(0).to_int64()
   let mut found = false
@@ -662,7 +682,8 @@ fn compile_function(s : FnState, func_idx : Int, r : Reader) -> Result[Unit, Str
     let _ = read_valtype(r)?
   }
   if total > MAX_LOCALS.to_int64() {
-    return Err("invalid: too many locals (sandbox limit \{MAX_LOCALS})")
+    // Still decode the body: a malformed encoding further on wins.
+    return Err(skip_rest(r, 1, "invalid: too many locals (sandbox limit \{MAX_LOCALS})"))
   }
   r.pos = gstart
   for _ in 0..<ngroups {
@@ -681,6 +702,10 @@ fn compile_function(s : FnState, func_idx : Int, r : Reader) -> Result[Unit, Str
   s.results = ft.results
   s.sp = 0
   s.lazy_hi = 0
+  s.lazy_cnt.clear()
+  for _ in 0..<s.nlocals {
+    s.lazy_cnt.push(0)
+  }
   s.max_depth = 0
   s.ck.clear()
   s.ch.clear()

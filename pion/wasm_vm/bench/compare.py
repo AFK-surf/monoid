@@ -9,6 +9,7 @@ prints the speedup tables as Markdown.
 """
 import math, os, statistics, subprocess, sys
 
+REQUIRED = ['fib_rec', 'sieve_100k', 'sha256_64kb', 'json_filter_1k', 'sched_score_100', 'cold_instantiate']
 wasm, vm, viz, wasmi = sys.argv[1:5]
 rounds = int(sys.argv[5]) if len(sys.argv) > 5 else 5
 runs = {
@@ -27,13 +28,19 @@ for r in range(rounds):
         if k == 'viz_wasm_vm' and (r >= 2 or os.environ.get('NOVIZ')):
             continue  # the old VM is ~30x slower; two rounds bound the run time
         out = subprocess.run(runs[k], capture_output=True, text=True, check=True).stdout
+        seen = {}
         for line in out.splitlines():
             name, med, _mn, cs = line.split('\t')
+            seen[name] = seen.get(name, 0) + 1
             res[k].setdefault(name, []).append(float(med))
             sums[k].setdefault(name, set()).add(cs)
+        # Every round of every runner reports each required workload exactly once.
+        bad = {n: seen.get(n, 0) for n in REQUIRED if seen.get(n, 0) != 1}
+        if bad:
+            print(f'FAILED: {k} round {r + 1} reported {bad}', file=sys.stderr)
+            sys.exit(1)
     print(f'round {r + 1}/{rounds} done', file=sys.stderr)
 
-REQUIRED = ['fib_rec', 'sieve_100k', 'sha256_64kb', 'json_filter_1k', 'sched_score_100', 'cold_instantiate']
 names = list(res['wasmi (fuel)'])
 for k in runs:
     if k == 'viz_wasm_vm' and os.environ.get('NOVIZ'):
