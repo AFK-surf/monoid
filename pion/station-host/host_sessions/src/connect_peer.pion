@@ -645,7 +645,7 @@ fn execute_connect_call(
           let skey = "slack-work:\n" + local + "\n" + ch + "\n" + tts
           stands_set(stands, skey, host_connects::slack_call_working(w, data, local, workspace, home_str, ch, tts, mts, status_text, stands_get(stands, skey)))
           // (it works again: where it stood is no longer so)
-          if status_text != "" && stands_get(stands, slack_stands_key(local, ch, tts)).contains("\n") {
+          if status_text != "" && stands_get(stands, slack_stands_key(local, ch, tts)) != "" {
             let _ = slack_call_stands_at(w, data, local, workspace, home_str, stands, ch, tts, base_codec::json_null())
           }
         }

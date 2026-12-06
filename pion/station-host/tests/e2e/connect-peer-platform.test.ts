@@ -508,12 +508,25 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   // Nothing of the bot's in the thread: nothing is said.
   await standsAt({ kind: "done", words: "Finished" });
   assert.ok(!(await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "post", args: [standsThread, "Built", [], null] })).error);
-  for (const st of [{ kind: "need", words: "Please review" }, { kind: "done", words: "Finished" }, null]) await standsAt(st);
+  const call = async (op: string, args: unknown[]) => assert.ok(!(await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op, args })).error);
+  const blocksOf = (c: { form: URLSearchParams }) => c.form.get("blocks") ?? "";
+  await standsAt({ kind: "need", words: "Please review" });
+  // The bot's message edited keeps the line under it; working again takes the line back.
+  const builtTs = plat.calls.slice(beforeStands).find((c) => c.path === "/api/chat.update")!.form.get("ts")!;
+  await call("edit", [standsThread, builtTs, "Built again"]);
+  await call("working", [standsThread, "17700.1", "Thinking", null]);
+  await standsAt({ kind: "done", words: "Finished" });
+  await standsAt(null);
   const standsCalls = plat.calls.slice(beforeStands).filter((c) => ["/api/chat.postMessage", "/api/chat.update", "/api/chat.delete"].includes(c.path));
-  assert.deepEqual(standsCalls.map((c) => c.path.slice(5)), ["chat.postMessage", "chat.update", "chat.update", "chat.update", "chat.update"]);
-  assert.match(standsCalls[1]!.form.get("blocks") ?? "", /Please review/);
-  assert.match(standsCalls[3]!.form.get("blocks") ?? "", /Finished/);
-  assert.doesNotMatch(standsCalls[4]!.form.get("blocks") ?? "", /Finished|Please review/);
+  assert.deepEqual(standsCalls.map((c) => c.path.slice(5)), ["chat.postMessage", "chat.update", "chat.update", "chat.update", "chat.update", "chat.update"]);
+  assert.ok(standsCalls.slice(1).every((c) => c.form.get("ts") === builtTs), "all in place on the bot's message");
+  assert.match(blocksOf(standsCalls[1]!), /Please review/);
+  assert.match(blocksOf(standsCalls[2]!), /Built again/);
+  assert.match(blocksOf(standsCalls[2]!), /Please review/, "the edit keeps the line under it");
+  assert.match(blocksOf(standsCalls[3]!), /Built again/);
+  assert.doesNotMatch(blocksOf(standsCalls[3]!), /Please review/, "working again takes the line back");
+  assert.match(blocksOf(standsCalls[4]!), /Finished/);
+  assert.doesNotMatch(blocksOf(standsCalls[5]!), /Finished|Please review/);
   // R9 P1-6: Feishu flat DM follow-up options card sends single POST keeping established thread_ts (no PATCH override).
   const flatBegun = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "begin", args: ["ou_flat", "First", "", [], null] });
   const flatThread = flatBegun.result.result.thread;

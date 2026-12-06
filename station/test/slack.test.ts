@@ -1275,6 +1275,35 @@ describe("slack", { concurrency: true }, () => {
     );
   });
 
+  test("an eyes reaction there already, or one already gone, still comes off as the work ends", async (t) => {
+    const { run, adjust, close } = fibers();
+    t.after(close);
+    const calls: Calls = [];
+    const call = async (method: string, params: [string, string][]) => {
+      calls.push([method, Object.fromEntries(params)]);
+      if (method.endsWith(".setStatus")) throw new Error(`slack ${method}: missing_scope`);
+      if (method === "reactions.add") throw new Error("slack reactions.add: already_reacted");
+      if (method === "reactions.remove" && Object.fromEntries(params).timestamp === "1.2") throw new Error("slack reactions.remove: message_not_found");
+    };
+    const line = new ThreadStatus(call, run, "C1", "1.1");
+    line.say("正在思考…", "1.2");
+    await settle();
+    line.say("正在运行命令…", "1.3");
+    await adjust(2_000);
+    await settle();
+    line.say("", null);
+    await settle();
+    assert.deepEqual(
+      calls.filter(([m]) => m.startsWith("reactions.")).map(([m, p]) => [m, p.timestamp]),
+      [
+        ["reactions.add", "1.2"],
+        ["reactions.remove", "1.2"],
+        ["reactions.add", "1.3"],
+        ["reactions.remove", "1.3"],
+      ],
+    );
+  });
+
   test("tool calls in words, by either runtime's names", () => {
     const words = ["Read", "Bash", "exec_command", "apply_patch", "WebSearch", "mcp__ember__chat_post", "mcp__stillfail__slack_api", "something"].map(toolStatus);
     assert.deepEqual(words, ["正在查看文件…", "正在运行命令…", "正在运行命令…", "正在修改文件…", "正在搜索网页…", "正在读取对话…", "正在读取 Slack…", "正在处理…"]);
