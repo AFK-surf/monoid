@@ -261,6 +261,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let legacy_edits = LegacyEditsCoordinator::start(s, data + "/stillfail.db", stop, handover_ready=false, on_ready=Some(prep_ready))
       let post_blocks = PostBlockCoordinator::start(s, data + "/stillfail.db", stop, on_ready=Some(prep_ready))
       let mut card_outcomes_ready = false
+      let mut expire_next_at = -1L
+      let expire_cursor = ExpireArchivedCursor::new()
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
@@ -304,6 +306,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           seen_bindings_fail_gen = cur_bfail
           auto_timer.on_bindings_failed()
         }
+        if serving && expire_next_at >= 0L && now_tick >= expire_next_at {
+          expire_next_at = next_expire_archived_at(
+            now_tick,
+            expire_archived_workspaces(w, db, jobs, owner, data, now_tick, expire_cursor),
+          )
+        }
         let auto_iv = autoarchive_interval_ms(w, data)
         if auto_iv > 0L && now_tick >= auto_next_at {
           let (auto_days, auto_reviewed) = autoarchive_config(w, data)
@@ -336,6 +344,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let base_due = if due>=0L && (warm<0L || due<warm) { due } else { warm }
         let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due })
         if remoting.has_active_rig_jobs() && (wait_ms < 0L || 250L < wait_ms) { wait_ms = 250L }
+        if serving && expire_next_at >= 0L {
+          let expire_due = if expire_next_at > now_tick { expire_next_at - now_tick } else { 0L }
+          if wait_ms < 0L || expire_due < wait_ms { wait_ms = expire_due }
+        }
         if auto_iv > 0L {
           let auto_due = if auto_next_at > now_tick { auto_next_at - now_tick } else { 0L }
           if wait_ms < 0L || auto_due < wait_ms { wait_ms = auto_due }
@@ -504,7 +516,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(Serving) => {
               serving = true
               remoting.start(s)
-              expire_archived_workspaces(w, db, jobs, owner, data, clock_now_ms(w))
+              let now_serve = clock_now_ms(w)
+              expire_next_at = next_expire_archived_at(
+                now_serve,
+                expire_archived_workspaces(w, db, jobs, owner, data, now_serve, expire_cursor),
+              )
               publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)
               maybe_trigger_decisions_sweep(w, db, owner, waits, ops.decisions_sweep)
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
