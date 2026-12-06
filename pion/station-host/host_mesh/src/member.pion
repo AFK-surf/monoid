@@ -704,41 +704,10 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
       if d.error != "" { self.drop_frame(sid); door.state.finish_request_stream(sid); return true }
       match d.bytes {
         Some(b) => {
-          let before = frame.size
-          let fed = frame.feed(b)
-          self.members.buffered += frame.size - before
-          if fed.is_err() || frame.size > MEMBER_BODY || self.members.buffered > MEMBERS_BUFFERED {
-            self.member_reject_early(door,sid,413,"{\"error\":\"request too large, or too many large ones at once: send it again shortly\"}")
-            return true
-          }
-          match frame.head {
-            Some(head) => {
-              let rpath = match base_codec::json_get(head,"path") { Some(Str(p)) => p; _ => "" }
-              if (rpath == "/admin/api/lock/device-keys" || rpath == "/lock/device-keys") && frame.body().length() > 8192 {
-                self.member_reject_early(door,sid,413,"{\"error\":\"pre-registration payload is too large\"}")
-                return true
-              }
-              if !frame.floor_checked {
-                frame.floor_checked = true
-                match door.viewer {
-                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs,lock_id=door.lock_id,now_ms=now) {
-                    Some((status,answer)) => { self.member_reject_early(door,sid,status,answer); return true }
-                    None => ()
-                  }
-                  None => ()
-                }
-              }
-              match classify_member_duplex(head) {
-                Some(kind) => {
-                  self.member_duplex_open(w,door,sid,kind,head,frame,false,secs)
-                  return true
-                }
-                None => ()
-              }
-            }
+          match self.member_ask_read_chunk(door,sid,frame,b,secs,now) {
+            Some((kind,head)) => self.member_duplex_open(w,door,sid,kind,head,frame,false,secs)
             None => ()
           }
-          self.member_issue(door.conn,AskRead(sid),mesh_door::direct_istream_read(sid))
         }
         None => {
           match frame.head {
@@ -819,6 +788,43 @@ fn Plane::drop_frame(self : Plane, sid : Int64) -> Unit {
   match self.members.frames.get(sid) { Some(f) => { self.members.buffered -= f.size; if self.members.buffered < 0 { self.members.buffered = 0 } }; None => () }
   let _ = self.members.frames.remove(sid)
   let _ = self.members.frame_conns.remove(sid)
+}
+
+// Feeds one inbound request chunk on `sid`, enforcing streaming body/device-keys/floor caps before EOF.
+fn Plane::member_ask_read_chunk(self : Plane, door : Door, sid : Int64, frame : Frame, b : Bytes, secs : Int64, now : Int64 = 0L) -> Option[(MemberDuplexKind, base_codec::Json)] {
+  let before = frame.size
+  let fed = frame.feed(b)
+  self.members.buffered += frame.size - before
+  if fed.is_err() || frame.size > MEMBER_BODY || self.members.buffered > MEMBERS_BUFFERED {
+    self.member_reject_early(door,sid,413,"{\"error\":\"request too large, or too many large ones at once: send it again shortly\"}")
+    return None
+  }
+  match frame.head {
+    Some(head) => {
+      let rpath = match base_codec::json_get(head,"path") { Some(Str(p)) => p; _ => "" }
+      if (rpath == "/admin/api/lock/device-keys" || rpath == "/lock/device-keys") && frame.body().length() > 8192 {
+        self.member_reject_early(door,sid,413,"{\"error\":\"pre-registration payload is too large\"}")
+        return None
+      }
+      if !frame.floor_checked {
+        frame.floor_checked = true
+        match door.viewer {
+          Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs,lock_id=door.lock_id,now_ms=now) {
+            Some((status,answer)) => { self.member_reject_early(door,sid,status,answer); return None }
+            None => ()
+          }
+          None => ()
+        }
+      }
+      match classify_member_duplex(head) {
+        Some(kind) => return Some((kind,head))
+        None => ()
+      }
+    }
+    None => ()
+  }
+  self.member_issue(door.conn,AskRead(sid),mesh_door::direct_istream_read(sid))
+  None
 }
 
 // Rejects an inbound request stream before EOF (413 body limit / build floor): frees the buffered frame at once,

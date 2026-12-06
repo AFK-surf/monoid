@@ -33,6 +33,55 @@ fn opt(args : Array[String], key : String) -> Option[String] {
   None
 }
 
+fn validate_run_startup_json(
+  args : Array[String],
+  data : String,
+  dir : String,
+  env_config : Option[String],
+  program : String,
+) -> Result[Unit, String] {
+  let has_launcher = opt(args, "--launcher-pipe") != None || opt(args, "--launcher-fds") != None
+  let write_handoff = fn(msg : String) -> Unit {
+    if has_launcher {
+      let _ = station_sys::write_file_atomic(dir + "/handoff-error", (msg + "\n").to_bytes())
+    }
+  }
+  let cfg_path = match env_config {
+    Some(p) if p != "" => p
+    _ => data + "/config.json"
+  }
+  let mut lang = station_ops::lang_of(None)
+  match station_sys::read_file_strict(cfg_path) {
+    Ok(b) => match station_ops::parse_json_text(cfg_path, b.to_string(), lang, station_ops::stillfail_product(), program) {
+      Ok(doc) => {
+        match base_codec::json_get(doc, "language") {
+          Some(Str(s)) if s != "" => lang = station_ops::lang_of(Some(s))
+          _ => ()
+        }
+      }
+      Err(inv) => {
+        write_handoff(inv.message)
+        return Err(inv.message)
+      }
+    }
+    Err(station_sys::StrictReadErr::NotFound) => ()
+    Err(_) => ()
+  }
+  let cloud_path = data + "/mesh/cloud.json"
+  match station_sys::read_file_strict(cloud_path) {
+    Ok(b) => match station_ops::parse_json_text(cloud_path, b.to_string(), lang, station_ops::stillfail_product(), program) {
+      Ok(_) => ()
+      Err(inv) => {
+        write_handoff(inv.message)
+        return Err(inv.message)
+      }
+    }
+    Err(station_sys::StrictReadErr::NotFound) => ()
+    Err(_) => ()
+  }
+  Ok(())
+}
+
 fn error(w : World, msg : String) -> Int { io_eprintln(w, msg); 1 }
 
 let g_process_start_ms : Mutex[Int64] = Mutex::new(0L)
@@ -124,6 +173,13 @@ pub fn main(w : World) -> Int {
         reports.report("cannot create run directory", None)
         reports.shutdown()
         return error(w, "cannot create run directory")
+      }
+      match validate_run_startup_json(args, data, dir, env.get("STILLFAIL_CONFIG"), args[0]) {
+        Ok(_) => ()
+        Err(msg) => {
+          reports.shutdown()
+          return error(w, msg)
+        }
       }
       let code = match run(w, args, data, dir) {
         Ok(c) => c
