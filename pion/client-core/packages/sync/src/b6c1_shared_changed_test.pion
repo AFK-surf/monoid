@@ -547,6 +547,8 @@ test "shared marks notify the row observer after whole and scoped commits" {
   b6c1_seed_baseline(ev, [b6c1_sc_row("c", "Held", 10.0)])
   let notices : Array[RowTold] = []
   ev.set_on_rows_changed(fn(_st, changes, _first) -> Unit { for change in changes { notices.push(change) } })
+  let rows_at_refresh : Array[Int] = []
+  ev.woke.on_chats_changed = Some(fn(_st, _ids) -> Unit { rows_at_refresh.push(notices.length()) })
   let send = fn(hidden : Bool, whole : Bool) -> Unit {
     let marks = base_codec::json_obj([
       ("reads", base_codec::json_obj([])),
@@ -564,6 +566,7 @@ test "shared marks notify the row observer after whole and scoped commits" {
   send(false, false)
   b6c1_sc_must(notices.length() == 2 && notices[1].id == "c", "scoped mark commit notifies the changed row")
   b6c1_sc_must(!j_bool(notices[1].after.unwrap_or(base_codec::json_null()), "hidden"), "the committed row is visible")
+  b6c1_sc_must(rows_at_refresh == [1, 2], "whole and scoped marks deliver rows before refreshing chats")
 }
 
 test "b6c1 shared-changed r3-review: stale staged delta cannot confirm chats across serving link change" {
