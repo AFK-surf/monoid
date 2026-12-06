@@ -26,7 +26,7 @@ fn farview_sources(w : World) -> Array[String] {
     if source != "" { sources.push(source) }
   }
   if sources.length() != 0 { return sources }
-  let store = env_get(w,"STILLFAIL_NATIVE_STORE").unwrap_or("https://app.still.fail/releases/natives")
+  let store = env_get(w,"STILLFAIL_NATIVE_STORE").unwrap_or("https://app.monoid.build/releases/natives")
   let repo = env_get(w,"STILLFAIL_NATIVE_REPO").unwrap_or("AFK-surf/monoid")
   let release = env_get(w,"STILLFAIL_NATIVE_RELEASE").unwrap_or("native-artifacts")
   ["gh:AFK-surf/farview-legacy@builds",store,"https://github.com/"+repo+"/releases/download/"+release]
