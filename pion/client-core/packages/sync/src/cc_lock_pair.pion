@@ -221,6 +221,13 @@ pub fn ClientCore::pair_relays(self : ClientCore, extra : Array[String] = [], tr
       for i in 0..<y.workspaces.length() {
         waits.push(y.workspaces[i])
       }
+      if y.bound_personal.is_some() {
+        for ws in self.membership.known_workspaces() {
+          if self.workspace_owner(ws) == Some(y.sub) {
+            waits.push(ws)
+          }
+        }
+      }
     }
     None => ()
   }
@@ -686,7 +693,7 @@ fn ClientCore::pair_covers_workspace(self : ClientCore, places : Array[String], 
 }
 
 /// This device's try as the page of workspace `ws` shows it (`mine`): None where no try of this account waits there.
-fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::Json] {
+fn ClientCore::pair_mine(self : ClientCore, ws : String, display_ws : Option[String] = None) -> Option[base_codec::Json] {
   let y = match self.pair.trying {
     Some(y) => y
     None => return None
@@ -781,30 +788,35 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::J
     Some(a) => a
     None => []
   }
-  let st = self.held_effective_lock(ws)
+  let here = display_ws.unwrap_or(ws)
+  let st = self.held_effective_lock(here)
+  let seen = views::lock_device_uses(if st.is_some() { vj_arr(self.lock_was(here).seen) } else { [] }, fn(_) { true })
   let personal_labels : Map[String, String] = Map::new()
   if ws.starts_with("person:") {
     for device in self.personal_dialled() {
       personal_labels.set(device.id, device.label)
     }
   }
-  let showing : Array[base_codec::Json] = []
-  let rest : Array[base_codec::Json] = []
+  let rows : Array[(Bool, Double, base_codec::Json)] = []
   for i in 0..<ids.length() {
     let id = ids[i]
     let shows = match y.met.get(id) {
       Some(m) => self.pair_covers_workspace(m.workspaces, ws)
       None => false
     }
-    let (kind, label, older) = match st {
+    let device = match st {
       Some(s) => match moved_device_for(s.state, y.sub, id) {
-        Some(d) => (d.kind, d.label, d.endpoints.is_some())
-        None => match s.state.devices.get(id) {
-          Some(d) => (d.kind, d.label, d.endpoints.is_some())
-          None => ("app", personal_labels.get(id).unwrap_or(""), false)
-        }
+        Some(d) => Some(d)
+        None => s.state.devices.get(id)
       }
-      None => ("app", personal_labels.get(id).unwrap_or(""), false)
+      None => None
+    }
+    let (kind, label, older, at) = match device {
+      Some(d) => {
+        let use = views::lock_device_last_used(d, seen)
+        (d.kind, if use.label.length() > 0 { use.label } else { d.label }, d.endpoints.is_some(), use.at)
+      }
+      None => ("app", personal_labels.get(id).unwrap_or(""), false, None)
     }
     let (_, app, name, phone) = views::lock_device_display(kind, label, older, self.lang, self.cloud_origin)
     let fields = [
@@ -812,22 +824,35 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::J
       ("showing", base_codec::json_bool(shows)),
       ("kind", base_codec::json_str(if phone { "phone" } else { "computer" })),
       ("nameText", base_codec::json_str(name)),
-      ("lastSeen", base_codec::json_null()),
+      ("lastSeen", match at { Some(t) => base_codec::json_num(t); None => base_codec::json_null() }),
     ]
     if app.length() > 0 {
       fields.push(("appText", base_codec::json_str(app)))
     }
-    let row = base_codec::json_obj(fields)
-    if shows {
-      showing.push(row)
-    } else {
-      rest.push(row)
+    match (device, st) {
+      (Some(d), Some(s)) if d.sub != y.sub => match s.state.members.get(d.sub) {
+        Some(m) if m.email.length() > 0 => fields.push(("ownerText", base_codec::json_str(m.email)))
+        _ => ()
+      }
+      _ => ()
     }
+    rows.push((shows, at.unwrap_or(-1.0), base_codec::json_obj(fields)))
   }
-  for i in 0..<rest.length() {
-    showing.push(rest[i])
+  let approver_rows : Array[base_codec::Json] = []
+  for row in views::js_sort(rows, fn(a, b) {
+    if a.0 != b.0 {
+      if a.0 { -1 } else { 1 }
+    } else if a.1 > b.1 {
+      -1
+    } else if a.1 < b.1 {
+      1
+    } else {
+      0
+    }
+  }) {
+    approver_rows.push(row.2)
   }
-  fs.push(("approvers", base_codec::json_arr(showing)))
+  fs.push(("approvers", base_codec::json_arr(approver_rows)))
   Some(with_self(fs))
 }
 
@@ -895,10 +920,11 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
       base_codec::json_obj_set(fields, "confirmed", base_codec::json_bool(false))
       base_codec::json_obj_set(fields, "waiting", base_codec::json_bool(true))
     }
-    match self.personal_pair_state() {
+    match self.personal_pair_state(display_ws=Some(ws)) {
       Some(p) => {
         base_codec::json_obj_set(fields, "pair", self.pair_with_unverified_text(ws, p))
-        if proto_str(p, "state") == Some("none") {
+        let state = proto_str(p, "state")
+        if state == Some("none") || state == Some("failed") {
           base_codec::json_obj_set(fields, "restartText", base_codec::json_str(i18n::tr(self.lang, "android-misc.personal.restart")))
           base_codec::json_obj_set(fields, "restartNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartNote")))
         }

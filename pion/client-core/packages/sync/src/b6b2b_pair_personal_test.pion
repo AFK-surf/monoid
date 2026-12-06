@@ -1,6 +1,83 @@
 import "base_codec"
 import "form"
 
+test "b6b2b pair find: approvers show their owner and most recent visit within each code group" {
+  let keys = pt_keys()
+  let genesis = pt_genesis(keys, PT_WS, [("u-carol", "carol@example.com", "member")])
+  let w = pt_world("b6b2b-approver-owner", "u-carol", "carol@example.com", "member", [genesis], keys)
+  let first = lw_pub_hex(keys.a1_base)
+  let recent = lw_pub_hex(keys.a2_base)
+  let other = pt_core(w.rt, "b6b2b-approver-phone", "u-alice", "alice@example.com", "owner", [genesis], keys.a2_base, Some(keys.a2_sign), LwStation::new(w.rt))
+  let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
+  let other_end : Array[PairDuplex] = []
+  w.fresh.set_pair_host(PairHost::new(host.credential_k, fn(id, relays, reply) -> Unit {
+    if id != recent {
+      (host.dial_k)(id, relays, reply)
+      return
+    }
+    let (_, _, here, there) = pt_link(w.rt, 1)
+    other_end.push(there)
+    other.pair_serve(lw_pub_hex(keys.n_base), there)
+    reply(Ok(here))
+  }))
+  let _ = w.fresh.keep_lock_seen(PT_WS, [
+    base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("base", base_codec::json_str(first)), ("last_seen", base_codec::json_int(42))]),
+    base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("base", base_codec::json_str(recent)), ("last_seen", base_codec::json_int(57))]),
+  ])
+  let approvers = fn() -> Array[base_codec::Json] {
+    let me = pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me"))
+    vj_arr(base_codec::json_get(pt_or_null(base_codec::json_get(me, "pair")), "approvers"))
+  }
+  pt_call(w.fresh, 941, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  let both = approvers()
+  lw_must(both.length() == 2 && pair_jtrue(both[0], "showing") && pair_jtrue(both[1], "showing"), "both owner devices show a code")
+  lw_must(pair_jstr(both[0], "ownerText") == Some("alice@example.com") && pair_jstr(both[1], "ownerText") == Some("alice@example.com"), "approvers name the signed workspace owner")
+  lw_must(pair_jstr(both[0], "id") == Some(recent) && pt_js(both[0], "lastSeen") == "57" && pt_js(both[1], "lastSeen") == "42", "approvers with a code are sorted by most recent visit")
+  other_end[0].close()
+  pt_settle(w.rt)
+  let one = approvers()
+  lw_must(one.length() == 2 && pair_jstr(one[0], "id") == Some(first) && pair_jtrue(one[0], "showing") && !pair_jtrue(one[1], "showing"), "a displayed code comes before a more recent device without a code")
+}
+
+test "b6b2b pair find: a confirmed workspace can share personal approval only for the mounted account" {
+  for owned in [true, false] {
+    let keys = pt_keys()
+    let personal_seed = lw_seed(973)
+    let person = pp_genesis(personal_seed, keys.a1_base, keys.a1_sign)
+    let (w, _, _) = pp_world("b6b2b-confirmed-scope-" + owned.to_string(), [person], personal_seed, lw_seed(974))
+    pl_pin(w.fresh, [person])
+    let first = w.fresh.lock_kept_entries()[0]
+    let device = lw_entry(keys.a1_sign, PT_WS, 1, Some(lw_hash(first)), 1.0, "device", form::Json::Obj([
+      ("id", lw_s(lw_pub_hex(keys.n_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")),
+      ("label", lw_s("Phone")), ("sign_key", lw_s(ed25519_key_id(keys.n_sign))),
+    ]))
+    match w.fresh.apply_lock_chain([device], lw_hash(first)) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    let second = pt_genesis(keys, PT_WS2, [], named_station=false)
+    for core in [w.fresh, w.trusted] {
+      core.membership.set_role(PT_WS2, "owner")
+      match core.apply_lock_chain_for_workspace(PT_WS2, [second], lw_hash(second)) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+    }
+    if !owned {
+      w.fresh.set_workspace_owner_reader(fn(ws) { if ws == PT_WS { Some("u-bob") } else { Some("u-alice") } })
+    }
+    let confirmed = pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me"))
+    lw_must(pair_jtrue(confirmed, "confirmed") && pair_jtrue(confirmed, "ownLock"), "the first workspace is confirmed and awaits personal approval")
+    pt_call(w.fresh, 949, "lock.pair", pt_ws_param(PT_WS2))
+    pt_settle(w.rt)
+    lw_must(pt_ok(pt_answer(w.fresh, 949)) && w.ends.length() == 1, "the other workspace starts its ordinary pairing")
+    let hello = b6b1_json_line(w.ends[0].0.sent[0])
+    lw_must(pair_hello_workspace_ids(hello) == [PT_WS2] && base_codec::json_get(hello, "personal").is_some() == owned, "personal approval is added only for the workspace owned by the mounted account")
+    lw_must(pt_pair_state(w.fresh, PT_WS2) == "code" && (pt_pair_state(w.fresh, PT_WS) == "code") == owned, "the same code appears in both eligible workspaces")
+  }
+}
+
 // lock-pair-find.test.ts:871, :900 and :934. The station suggests another root, then the device proves its code.
 test "b6b2b pair find: joining a personal lock elsewhere replaces the pin only when the approver is on it" {
   for pinned in [true, false] {
@@ -366,15 +443,10 @@ test "b6b2b pair find: a workspace's bound personal root determines its approval
       pt_call(w.fresh, 993, "lock.pair", pt_ws_param(PT_WS2))
       pt_settle(w.rt)
       lw_must(pt_ok(pt_answer(w.fresh, 993)) && w.ends.length() == 1, "the unbound workspace opens a pairing connection")
-      let ordinary = b6b1_json_line(w.ends[0].0.sent[0])
-      lw_must(pair_hello_workspace_ids(ordinary) == [PT_WS2] && base_codec::json_get(ordinary, "personal").is_none(), "the unbound workspace requests only its own approval")
-      pt_call(w.fresh, 994, "lock.pair", pt_ws_param(PT_WS))
-      pt_settle(w.rt)
-      lw_must(pt_ok(pt_answer(w.fresh, 994)) && w.ends.length() == 2, "the bound workspace opens its own pairing connection")
-      let combined = b6b1_json_line(w.ends[1].0.sent[0])
+      let combined = b6b1_json_line(w.ends[0].0.sent[0])
       let personal = base_codec::json_get(combined, "personal").unwrap_or(base_codec::json_null())
-      lw_must(pair_hello_workspace_ids(combined) == [PT_WS2] && pt_js(personal, "subs") == "[\"u-alice\"]" && pt_pair_state(w.fresh, PT_WS) == "code", "the bound workspace asks for personal approval on the same code as the unbound workspace: " + pair_hello_workspace_ids(combined).join(", ") + " / " + pt_js(personal, "subs") + " / " + pt_pair_state(w.fresh, PT_WS))
-      lw_must(workspace_hellos.length() == 2 && pair_hello_workspace_ids(workspace_hellos[1]) == [PT_WS2] && base_codec::json_get(workspace_hellos[1], "personal").is_none(), "a peer trusted only for the unbound workspace sees no personal request")
+      lw_must(pair_hello_workspace_ids(combined) == [PT_WS2] && pt_js(personal, "subs") == "[\"u-alice\"]" && pt_pair_state(w.fresh, PT_WS) == "code", "the unbound workspace call shares its code with the bound workspace's personal approval: " + pair_hello_workspace_ids(combined).join(", ") + " / " + pt_js(personal, "subs") + " / " + pt_pair_state(w.fresh, PT_WS))
+      lw_must(workspace_hellos.length() == 1 && pair_hello_workspace_ids(workspace_hellos[0]) == [PT_WS2] && base_codec::json_get(workspace_hellos[0], "personal").is_none(), "a peer trusted only for the unbound workspace sees no personal request")
       match w.fresh.apply_lock_chain([in_workspace], lw_hash(genesis)) {
         Ok(_) => ()
         Err(e) => panic(e)

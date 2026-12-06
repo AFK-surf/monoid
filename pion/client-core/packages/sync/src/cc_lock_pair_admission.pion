@@ -108,10 +108,11 @@ fn ClientCore::pair_begin_as_k(
       if ws == requested {
         workspaces.push(ws)
       }
-    } else if !was_first_mode && !self.lock_left_first(ws) {
+    } else if !was_first_mode && !self.lock_left_first(ws) && !self.lock_outside_own(ws) {
       workspaces.push(ws)
     }
   }
+  let bound_personal = if was_first_mode { None } else { self.pair_personal_scope(requested, workspaces) }
   if ((was_first_mode && still_first_here) || (!was_first_mode && workspaces.length() == 0)) &&
   (self.lock_outside_own(requested) || (!was_first_mode && self.pair_confirmed_outside(requested))) {
     let fence = self.personal_fence()
@@ -129,19 +130,17 @@ fn ClientCore::pair_begin_as_k(
     })
     return
   }
-  if was_first_mode && !checked {
-    k(Ok(base_codec::json_null()))
-    return
-  }
-  if !workspaces.contains(requested) && self.lock_left_needs_app(requested) {
+  if !(was_first_mode && !checked) && !workspaces.contains(requested) && self.lock_left_needs_app(requested) {
     k(Err(lock_err("lock_needs_app", i18n::tr(self.lang, "core-misc.lock.needsApp"))))
     return
   }
-  if workspaces.length() == 0 {
-    if after_left_read {
-      k(Ok(base_codec::json_null()))
-      return
-    }
+  let no_targets = workspaces.length() == 0 && bound_personal.is_none()
+  if (was_first_mode && !checked) || (no_targets && after_left_read) {
+    self.pair_cancel()
+    k(Ok(base_codec::json_null()))
+    return
+  }
+  if no_targets {
     k(Err(protocol::CoreError::{ code: "invalid_params", message: "this device waits in no workspace" }))
     return
   }
@@ -151,7 +150,6 @@ fn ClientCore::pair_begin_as_k(
   }
   self.pair.moved_hook = None
   self.pair.runs += 1
-  let bound_personal = if was_first_mode { None } else { self.pair_bound_personal(requested) }
   if bound_personal.is_some() {
     workspaces.push(lock::person_ws(self.membership.effective_sub()))
   }
@@ -266,33 +264,58 @@ fn ClientCore::pair_start_credentials(self : ClientCore, y : PairTry, host : Pai
   }
 }
 
-/// The verified personal root that admits this person in the workspace they asked from.
-fn ClientCore::pair_bound_personal(self : ClientCore, ws : String) -> Option[(String, String)] {
-  match self.pair_workspace_binding(ws) {
-    Some(root) if self.lock_outside_own(ws) && self.pair_bound_root_stands(ws, root) => Some((ws, root))
+/// The mounted account can ask for personal approval beside the workspace approvals on the same code.
+fn ClientCore::pair_personal_scope(self : ClientCore, requested : String, workspaces : Array[String]) -> Option[(String, String)] {
+  match self.pair_bound_personal(requested, workspaces) {
+    Some(approval) => return Some(approval)
+    None => ()
+  }
+  for ws in self.membership.known_workspaces() {
+    if ws != requested {
+      match self.pair_bound_personal(ws, workspaces) {
+        Some(approval) => return Some(approval)
+        None => ()
+      }
+    }
+  }
+  None
+}
+
+/// The root that can approve the mounted account here, from a workspace binding or a verified personal chain.
+fn ClientCore::pair_bound_personal(self : ClientCore, ws : String, workspaces : Array[String]) -> Option[(String, String)] {
+  if self.workspace_owner(ws) != Some(self.membership.effective_sub()) || !self.can_read_workspace(ws) ||
+  !(self.lock_outside_own(ws) || (!workspaces.contains(ws) && self.pair_confirmed_outside(ws))) {
+    return None
+  }
+  match self.pair_personal_approval_root() {
+    Some(root) if self.pair_personal_root_stands(ws, root) => Some((ws, root))
     _ => None
   }
+}
+
+fn ClientCore::pair_personal_approval_root(self : ClientCore) -> Option[String] {
+  match self.personal_root() {
+    Some(pinned) => Some(pinned)
+    None => {
+      let st = self.lock_writes.personal
+      if st.seen.length() == 0 || self.personal_approvers_unverified() {
+        return None
+      }
+      let seen = personal_root_of([codec_to_form(st.seen[0])])
+      if st.read.not_mine.contains(seen) { None } else { Some(seen) }
+    }
+  }
+}
+
+fn ClientCore::pair_personal_root_stands(self : ClientCore, ws : String, root : String) -> Bool {
+  self.can_read_workspace(ws) && self.workspace_owner(ws) == Some(self.membership.effective_sub()) &&
+  self.pair_workspace_binding(ws).unwrap_or(root) == root && self.pair_personal_approval_root() == Some(root)
 }
 
 fn ClientCore::pair_workspace_binding(self : ClientCore, ws : String) -> Option[String] {
   match self.held_effective_lock(ws) {
     Some(e) if e.safe_mode => e.state.persons.get(self.membership.effective_sub())
     _ => None
-  }
-}
-
-/// Keep the approval on the workspace's verified root. A new device may have read that chain before pinning it.
-fn ClientCore::pair_bound_root_stands(self : ClientCore, ws : String, root : String) -> Bool {
-  if !self.can_read_workspace(ws) || self.pair_workspace_binding(ws) != Some(root) {
-    return false
-  }
-  match self.personal_root() {
-    Some(pinned) => pinned == root
-    None => {
-      let st = self.lock_writes.personal
-      st.seen.length() > 0 && !st.read.not_mine.contains(root) &&
-      personal_root_of([codec_to_form(st.seen[0])]) == root && !self.personal_approvers_unverified()
-    }
   }
 }
 
@@ -316,7 +339,7 @@ fn ClientCore::pair_admission_matches(self : ClientCore, y : PairTry) -> Bool {
     return true
   }
   match y.bound_personal {
-    Some((ws, root)) => if self.pair_bound_personal(ws) != Some((ws, root)) { return false }
+    Some((ws, root)) => if self.pair_bound_personal(ws, y.workspaces) != Some((ws, root)) { return false }
     None => ()
   }
   for ws in pair_credential_workspaces(y) {

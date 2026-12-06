@@ -348,7 +348,7 @@ fn ClientCore::personal_begin_as_k(
 
 /// How far this device's try to join the person's own lock got (`personalPairState`, `adbShare`'s `personal.pair`):
 /// None where none is under way, or it was let in to the others on this code and not this one.
-fn ClientCore::personal_pair_state(self : ClientCore) -> Option[base_codec::Json] {
+fn ClientCore::personal_pair_state(self : ClientCore, display_ws : Option[String] = None) -> Option[base_codec::Json] {
   let sub = self.membership.effective_sub()
   let person = lock::person_ws(sub)
   match self.pair.trying {
@@ -358,7 +358,7 @@ fn ClientCore::personal_pair_state(self : ClientCore) -> Option[base_codec::Json
     }
     None => return None
   }
-  let at = match self.pair_mine(person) {
+  let at = match self.pair_mine(person, display_ws=display_ws) {
     Some(j) => j
     None => return None
   }
@@ -436,7 +436,7 @@ fn ClientCore::personal_approved_now_k(
   match y.bound_personal {
     Some((ws, root)) => {
       self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-        if !self.pair_current(y) || !self.pair_bound_root_stands(ws, root) || personal_root_of(chain) != root {
+        if !self.pair_current(y) || !self.pair_personal_root_stands(ws, root) || personal_root_of(chain) != root {
           done()
           k(Err(self.personal_outside_err()))
           return
@@ -733,7 +733,7 @@ fn ClientCore::personal_signed_look_k(
   // (only while that try is the one going and still waits for it: a look landing after its wait ended pins nothing)
   let still = fn() -> Bool {
     waited() && self.pair_current(y) && match y.bound_personal {
-      Some((ws, root)) => self.pair_bound_root_stands(ws, root)
+      Some((ws, root)) => self.pair_personal_root_stands(ws, root)
       None => true
     }
   }

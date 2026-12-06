@@ -1,6 +1,6 @@
 import "base_codec"
-import "form"
 import "i18n"
+import "lock"
 
 // lock-own-outside.test.ts:19. Workspace signing survives while the personal lock awaits approval.
 test "b6b2b own outside: a workspace signer can join their personal lock from Security" {
@@ -10,19 +10,35 @@ test "b6b2b own outside: a workspace signer can join their personal lock from Se
   let person = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
   let (w, trusted_host, _) = pp_world("b6b2b-own-outside", [person], trusted_seed, fresh_seed)
   let genesis = pt_genesis(keys, PT_WS, [])
-  let admission = lw_entry(keys.a1_sign, PT_WS, 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj([
-    ("id", lw_s(lw_pub_hex(keys.n_base))),
-    ("sub", lw_s("u-alice")),
-    ("kind", lw_s("app")),
-    ("label", lw_s("New Phone")),
-    ("sign_key", lw_s(ed25519_key_id(keys.n_sign))),
-  ]))
-  match w.fresh.apply_lock_chain([genesis, admission], lw_hash(genesis)) {
-    Ok(_) => ()
-    Err(e) => panic(e)
-  }
+  let device = lw_pub_hex(keys.n_base)
   pl_pin(w.fresh, [person])
   let ws = pt_ws_param(PT_WS)
+  pt_call(w.fresh, 909, "lock.pair", ws)
+  pt_settle(w.rt)
+  lw_must(pt_ok(pt_answer(w.fresh, 909)), "the new device requests workspace approval")
+  pt_call(w.fresh, 910, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+  pt_settle(w.rt)
+  lw_must(w.t_cloud.waiting() == 1, "workspace approval reaches the cloud")
+  w.t_cloud.reply(200, base_codec::json_obj([]))
+  pt_settle(w.rt)
+  let posts : Array[String] = []
+  for line in w.t_station.seen {
+    if line.starts_with("POST /lock ") { posts.push(line) }
+  }
+  lw_must(posts.length() == 1, "the station receives the approved workspace entry")
+  let received = lw_posted_entries(posts[0].slice("POST /lock ".length(), posts[0].length()))
+  let chain = if received.length() == 1 && lock_entry_seq(received[0]) == 1 { [genesis, received[0]] } else { received }
+  let station_state = match lock::fold(chain, Some(1.0), native_lock_crypto()) {
+    Ok(st) => st
+    Err(_) => panic("the station was not sent a valid workspace chain")
+  }
+  lw_must(lock::admit(station_state, "u-alice", device, None, None, 1.0, native_lock_crypto()).is_ok(), "the station admits this device from the signed workspace write")
+  w.t_station.reply(200, "{\"head\":{\"seq\":1,\"hash\":\"" + station_state.head + "\"}}")
+  pt_new_reads(w)
+  lw_must(pt_ok(pt_answer(w.fresh, 910)), "workspace approval completes on the public code call")
+  lw_must(w.fresh.personal_standing() == "outside", "workspace approval leaves personal standing outside")
+  lw_must(pair_jtrue(pt_topic(w.fresh, "vaults", PT_WS), "canSign"), "Vault can sign while the device is outside its personal lock")
+  let workspace_chain = w.trusted.lock_kept_entries()
   let mode = "{\"workspace\":\"" + PT_WS + "\",\"station\":\"" + PT_ST + "\",\"mode\":\"tasks\"}"
   let station_view = "{\"id\":\"" + PT_WS + "\",\"name\":\"Workspace\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"name\":\"Station\",\"last_seen\":0}]}"
   let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(station_view), base_codec::json_int64(1000L)])
@@ -42,20 +58,34 @@ test "b6b2b own outside: a workspace signer can join their personal lock from Se
   lw_must(proto_str(error, "code") == Some("personal_outside") && proto_str(error, "message") == Some(i18n::tr(w.fresh.lang, "core-misc.personal.outsideSafe")), "mode change points back to Security")
   lw_must(rg_held(w.fresh_station, "POST /mode") == 0, "no mode change before personal approval")
 
+  let dials_before = w.dials.length()
   pt_call(w.fresh, 913, "lock.pair", ws)
   pt_settle(w.rt)
   let _ = rg_person_reads(w.fresh_station, [person])
   pp_cloud_says(w, [person])
   lw_must(pt_ok(pt_answer(w.fresh, 913)), "Security starts personal pairing")
-  lw_must(w.dials == [lw_pub_hex(keys.a1_base)], "only the personal approver is dialed")
+  lw_must(w.dials.length() == dials_before + 1 && w.dials[dials_before] == lw_pub_hex(keys.a1_base), "only the personal approver is dialed")
+  pt_call(w.trusted, 940, "lockPrompt.deny", "{\"device\":\"" + device + "\"}")
+  pt_settle(w.rt)
+  let denied = pt_topic(w.fresh, "lock", PT_WS)
+  let failed = pt_or_null(base_codec::json_get(denied, "me"))
+  lw_must(pt_pair_state(w.fresh, PT_WS) == "failed" && pair_jtrue(failed, "confirmed") && pair_jtrue(failed, "ownLock"), "a denied personal request leaves the workspace device confirmed")
+  lw_must(pair_jstr(failed, "restartText") == Some(i18n::tr(w.fresh.lang, "android-misc.personal.restart")) &&
+    pair_jstr(failed, "restartNoteText") == Some(i18n::tr(w.fresh.lang, "core-misc.lock.restartNote")), "failed personal pairing offers both restart texts")
+  pt_call(w.fresh, 941, "lock.pair", ws)
+  pt_settle(w.rt)
+  let _ = rg_person_reads(w.fresh_station, [person])
+  pp_cloud_says(w, [person])
+  lw_must(pt_ok(pt_answer(w.fresh, 941)), "Security can request another personal code")
   let code = pt_code(w.trusted)
+  let asks = trusted_host.asked.length()
   pt_call(w.fresh, 914, "lock.pairCode", pt_code_param(PT_WS, code))
   pt_settle(w.rt)
-  lw_must(trusted_host.asked.length() == 1 && w.t_cloud.waiting() == 1, "the approver confirms once and commits to the cloud")
+  lw_must(trusted_host.asked.length() == asks + 1 && w.t_cloud.waiting() == 1, "the approver confirms once and commits to the cloud")
   w.t_cloud.reply(200, base_codec::json_obj([]))
   pt_settle(w.rt)
   while w.n_cloud.waiting() > 0 {
-    w.n_cloud.reply(200, lw_chain_json([genesis, admission]))
+    w.n_cloud.reply(200, lw_chain_json(workspace_chain))
     pt_settle(w.rt)
   }
   lw_must(pt_ok(pt_answer(w.fresh, 914)), "the workspace call completes personal pairing: " + pt_err(pt_answer(w.fresh, 914)))

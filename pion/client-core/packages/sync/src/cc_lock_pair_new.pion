@@ -155,7 +155,7 @@ struct PairTry {
   mut on_signed : Option[(String) -> Unit]
   // a try into the person's own lock (`personalBegin`), None for one into workspaces' locks
   mut personal : Option[PairTryPersonal]
-  // The workspace that requested approval on its bound personal root, alongside ordinary workspace credentials.
+  // A workspace that needs this person's verified root, alongside ordinary workspace credentials.
   bound_personal : Option[(String, String)]
   // a try of a workspace root's confirmation (`lock.adoptNewRoot`, `cc_lock_adopt.pion`)
   mut adopt : Option[PairAdopt]

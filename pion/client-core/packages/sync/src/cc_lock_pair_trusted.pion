@@ -470,8 +470,21 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     self.pair_serve_over(s)
     return
   }
+  let has_adopt = base_codec::json_get(hello, "adoptRoot").is_some()
+  let keys_loading_now = self.pair.keys_loading && self.device_sign_key.is_none()
+  if keys_loading_now && (has_adopt || arr_len("workspaces") > 0 || fallback > 0) {
+    // Keep the original listener. Its end can arrive while the signer is read.
+    s.phase = 4
+    self.pair.waiting_for_signer.set(s.id, (s, hello))
+    self.pair_after(PAIR_ANSWER_MS, "pair signer read", fn() -> Unit {
+      if self.pair.waiting_for_signer.contains(s.id) {
+        self.pair_serve_over(s)
+      }
+    })
+    return
+  }
   // A root's confirmation (`adoptRootAsked`): nothing else of the hello taken; one this device cannot confirm said so.
-  let adopt = if base_codec::json_get(hello, "adoptRoot").is_some() {
+  let adopt = if has_adopt {
     match self.adopt_root_asked(hello, s.me) {
       Some(x) => Some(x)
       None => {
@@ -482,18 +495,6 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     }
   } else {
     None
-  }
-  let keys_loading_now = self.pair.keys_loading && self.device_sign_key.is_none()
-  if adopt.is_none() && keys_loading_now && (arr_len("workspaces") > 0 || fallback > 0) {
-    // Keep the original listener. Its end can arrive while the signer is read.
-    s.phase = 4
-    self.pair.waiting_for_signer.set(s.id, (s, hello))
-    self.pair_after(PAIR_ANSWER_MS, "pair signer read", fn() -> Unit {
-      if self.pair.waiting_for_signer.contains(s.id) {
-        self.pair_serve_over(s)
-      }
-    })
-    return
   }
   let stale = if adopt.is_some() { [] } else { self.pair_locks_to_read(hello) }
   let (all_places, who, off) = if adopt.is_some() { ([], Some(PairWho::{ sub: "", email: "", name: "" }), []) } else if keys_loading_now { ([], None, []) } else { self.pair_places_for(hello, s.peer, s.me, stale) }
