@@ -166,13 +166,24 @@
   },
   {
     "ts_file": "station/test/remote-username-resilience.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "host_sessions/src/remote_connects.pion:444 lacks RemoteSurface metadata lookup cache (userName/userEmail/userOf/channelName), NameBook pre-check, PeerGone degradation to null without negative caching, and formatDelivery/handedWithChoices author ID fallback (remote-username-resilience.test.ts:33,108)"
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
+        "test": "remote-username-resilience parity: RemoteMetaSurface reuses NameBook, degrades to None on PeerGone without negative caching, and caches hits on recovery"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
+        "test": "remote-username-resilience parity: card choices and author helper fall back to raw author id when userName lookup fails"
+      }
     ],
-    "notes": "Real production gap: host_sessions/src/connect_peer.pion:563-660 serves inbound metadata RPCs on the origin station, but host_sessions/src/remote_connects.pion does not yet implement outbound RemoteSurface metadata caching/PeerGone resilience."
+    "bugs_fixed": [
+      "Added outbound RemoteMetaSurface metadata lookup cache (userName/userEmail/userOf/channelName) with NameBook pre-check, bounded FIFO cache, PeerGone degradation without negative caching, cache invalidation on connect learn/forget, and safe author ID fallback in choices"
+    ],
+    "missing_assertions": [
+      "live plane wiring off the sessions actor (WaitPool async userName lookup) and full formatInbound person/agent+bot from formatting in pending_turns.pion"
+    ],
+    "notes": "RemoteMetaSurface NameBook zero-RPC hits, PeerGone degradation without negative caching, case-insensitive userOf cache, non-negative-cached flaky channelName recovery, and choices author ID fallback are verified; live WaitPool plane lookup and formatInbound person/agent+bot from formatting remain partial."
   },
   {
     "ts_file": "station/test/remote-windows-paths.test.ts",

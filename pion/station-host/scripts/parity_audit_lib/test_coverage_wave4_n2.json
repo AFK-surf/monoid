@@ -607,13 +607,30 @@
     },
     {
       "ts_file": "station/test/links.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Windows EPERM symlink fallback to directory junction or file copy when caller allows, refusal when disallowed, and EEXIST propagation"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_ops/src/links_test.pion",
+          "test": "links parity: refused, a directory is linked as a junction to it and a file is copied, as the caller allows, and said so"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/links_test.pion",
+          "test": "links parity: a stand-in the caller does not allow is not made and refusal is said"
+        },
+        {
+          "file": "pion/station-main/packages/station_ops/src/links_test.pion",
+          "test": "links parity: anything but LinkErr::Refused propagates without fallback (EEXIST, ENOENT, EACCES)"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/links_os_test.pion",
+          "test": "links os parity: link_with refusing maker falls back to real junction/copy and link_os propagates EEXIST/ENOENT"
+        }
       ],
-      "notes": "Windows symlink-refusal junction/copy fallback (station/src/ops/links.ts) has no dedicated Pion unit test yet."
+      "bugs_fixed": [
+        "Ported station/src/ops/links.ts (StandIns/Made/LinkErr/TargetKind/link_with_fs/link_with/link_os) and sts_symlink_err (Windows ERROR_PRIVILEGE_NOT_HELD-only LinkRefused + NTFS junction) and wired production callers in acp_runtimes, cursor/rules-folder, agent_transcripts, unarchive, and share_skill_copies"
+      ],
+      "missing_assertions": [],
+      "notes": "1:1 parity for Windows EPERM/LinkRefused junction and file-copy stand-ins, dangling target Missing, disallowed stand-in Refused without creating files, and direct propagation of non-Refused errors (AlreadyExists/NotFound/PermissionDenied) across link_with and link_os."
     },
     {
       "ts_file": "station/test/linux-gpu.test.ts",

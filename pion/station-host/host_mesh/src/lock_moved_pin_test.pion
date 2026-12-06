@@ -616,3 +616,96 @@ test "joined pinMoved: P1-3 transport boundaries (M4 has_bytes, M5 lock.*-only, 
   }
   debug_assert(saw_bad && saw_good && s2_m.chain(ws=Some(ws)).is_some(), "failover pinned via second peer")
 }
+
+test "joined pinMoved: unmoved chain offers nothing, replay to unnamed station s3 pins nothing, and made-up moved chain matches pre-move TOFU" {
+  let ws = "ws-mp-extra"
+  let ws_home = "ws-mp-extra-home"
+  let now = 3000L
+  let secs = 1700001000L
+
+  // 1. A chain from the plane that did not move: nothing offered, nothing pinned.
+  let (_, p0_nm, _, s2_nm, p2_nm, g_nm, _, _, _, _) = lmp2_setup(ws, ws_home, "alice", false)
+  let unmoved_frame = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("lock")),
+    ("workspace", base_codec::json_str(ws)),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(g_nm)])),
+  ]))
+  let _ = p2_nm.client.on_text_frame(unmoved_frame, secs)
+  debug_assert(!s2_nm.moved_offered.contains(ws), "unmoved chain from plane is never offered")
+  let asked_nm : Array[String] = []
+  p2_nm.mark_lock_sync_dirty()
+  p2_nm.sync_moved_pin_tick(now, secs)
+  lmp2_settle(p2_nm, p0_nm, now + 10L, secs, asked_nm)
+  debug_assert(s2_nm.chain(ws=Some(ws)) is None && asked_nm.length() == 0, "unmoved chain pins nothing and issues no peer fetch")
+
+  // 2. Real moved chain replayed to a different station s3 it does not name: nothing pinned.
+  let (_, p0_r, _, _, _, g_r, mv_r, s0_r_id, _, _) = lmp2_setup(ws, ws_home, "alice", false)
+  let s3_id = lp_pub_hex(lp_seed(2295))
+  let fs3 = FaultFs::new()
+  let s3_cloud = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("station", base_codec::json_str(s3_id)),
+    ("workspace", base_codec::json_str(ws_home)),
+    ("workspace_name", base_codec::json_str("Other")),
+    ("name", base_codec::json_str("s3")),
+    ("relay_url", base_codec::json_str("")),
+    ("relay_urls", base_codec::json_arr([])),
+    ("grant_keys", base_codec::json_obj([("keys", base_codec::json_arr([]))])),
+    ("peers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(s3_id))])])),
+    ("revocations", base_codec::json_arr([])),
+    ("joined", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("workspace_name", base_codec::json_str("Team")),
+        ("name", base_codec::json_str("s3")),
+        ("peers", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str(s0_r_id)), ("name", base_codec::json_str("s0"))]),
+          base_codec::json_obj([("id", base_codec::json_str(s3_id)), ("name", base_codec::json_str("s3"))]),
+        ])),
+        ("revocations", base_codec::json_arr([])),
+        ("locked", base_codec::json_bool(true)),
+      ]),
+    ])),
+  ])
+  fs3.files.set("/s3/mesh/cloud.json", base_codec::json_stringify(s3_cloud))
+  let s3 = station_cloud::CloudStore::open("/s3", fs3.as_fs())
+  s3.peers_current = true
+  let p3 = lo_plane(s3, 2295, s3_id, true)
+  let replay_frame = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("lock")),
+    ("workspace", base_codec::json_str(ws)),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(g_r), station_rules_bridge::form_to_base(mv_r)])),
+  ]))
+  let _ = p3.client.on_text_frame(replay_frame, secs)
+  let asked_r : Array[String] = []
+  p3.mark_lock_sync_dirty()
+  p3.sync_moved_pin_tick(now, secs)
+  lmp2_settle(p3, p0_r, now + 10L, secs, asked_r)
+  debug_assert(s3.chain(ws=Some(ws)) is None && s3.left_out(ws, secs.to_double()) == Some("unpinned"), "replayed chain naming s2 pins nothing on s3")
+
+  // 3. Made-up moved chain (keys of its own making naming s2) pins on unprotected s2 just as a pre-move chain naming s2 does.
+  let (_, _, _, s2_pre, p2_pre, _, _, _, s2_pre_id, _) = lmp2_setup(ws, ws_home, "", false)
+  let fake_s = lp_seed(2297)
+  let fake_pk = lp_pub_hex(fake_s)
+  let fake_pre_g = lrp_genesis(ws, [lrp_member_j("alice", "owner")], [lrp_device_j(fake_pk, "alice", "ed25519:" + fake_pk)], [s2_pre_id], fake_s)
+  let pre_frame = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("lock")),
+    ("workspace", base_codec::json_str(ws)),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(fake_pre_g)])),
+  ]))
+  let _ = p2_pre.client.on_text_frame(pre_frame, secs)
+  let pre_pinned = s2_pre.chain(ws=Some(ws)).is_some()
+  let (_, p0_mk, _, s2_mk, p2_mk, g_mk, mv_mk, _, _, _) = lmp2_setup(ws, ws_home, "alice", false)
+  let mk_frame = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("lock")),
+    ("workspace", base_codec::json_str(ws)),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(g_mk), station_rules_bridge::form_to_base(mv_mk)])),
+  ]))
+  let _ = p2_mk.client.on_text_frame(mk_frame, secs)
+  let asked_mk : Array[String] = []
+  p2_mk.mark_lock_sync_dirty()
+  p2_mk.sync_moved_pin_tick(now, secs)
+  lmp2_settle(p2_mk, p0_mk, now + 10L, secs, asked_mk)
+  let post_pinned = s2_mk.chain(ws=Some(ws)).is_some()
+  debug_assert(post_pinned == pre_pinned && post_pinned, "made-up moved chain TOFU matches pre-move TOFU")
+}

@@ -598,7 +598,7 @@
   },
   {
     "ts_file": "station/test/station-i18n-cards.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
@@ -614,12 +614,11 @@
       }
     ],
     "bugs_fixed": [
-      "reader_serve/src/proto.pion & serve.pion: wired localized default_author into quotes_of via quotes_for_say using request lang and words.quoteAuthor"
+      "reader_serve/src/proto.pion & serve.pion: wired localized default_author into quotes_of via quotes_for_say using request lang and words.quoteAuthor",
+      "Shared pure model_key/model_name/sidekick_name logic in base_codec/src/model_names.pion (single source reused by client-core/present and station_ops/src/model_name.pion) and wired station_ops::model_name into dec_models_list"
     ],
-    "missing_assertions": [
-      "modelName fusion sidekick English wording (requires wiring client-core/present/model_names.pion without duplicating in station_ops)"
-    ],
-    "notes": "English archive policy defaults/errors, render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, monoid branding, and localized quotes_for_say fallback author are verified; modelName fusion sidekick English wording awaits client-core/present/model_names.pion wiring."
+    "missing_assertions": [],
+    "notes": "English archive policy defaults/errors, localized quotes_for_say/quotes_of fallback author (Message/消息), shared base_codec/station_ops model_name fusion sidekick effort (English/Chinese + format_dec_models/dec_models_list production path), render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, and monoid branding are all verified."
   },
   {
     "ts_file": "station/test/station-marks.test.ts",
