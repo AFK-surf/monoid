@@ -450,6 +450,7 @@ pub fn project_chat_by_params(
           chat_agents_out.push(chat_agent_shown(row_agents_raw[ai], row_connect, reads, lang=lang))
         }
       }
+      eff_archived = eff_archived || j_bool(chat_doc, "archived")
       // Check optimistic `changing` archive overlay for unchatted session/anchor (`views.ts:6238-6240`).
       match store::list_changing_for_station(db, eff_station) {
         sql::SqlResult::Ok(chs) => {
@@ -478,9 +479,8 @@ pub fn project_chat_by_params(
         Some(t) => t
         None => i18n::tr(lang, "core-views.new_chat")
       }
-      let is_archived = eff_archived || j_bool(chat_doc, "archived")
       let out : Array[(String, base_codec::Json)] = [
-        ("archived", base_codec::json_bool(is_archived)),
+        ("archived", base_codec::json_bool(eff_archived)),
         ("me", base_codec::json_obj([("email", base_codec::json_str(viewer_email))])),
         ("title", base_codec::json_str(title)),
         ("cc", base_codec::json_arr([])),

@@ -594,10 +594,13 @@ test "r2_extra 18/20: chatThings PR card re-reads after NotAnswered/reconnect an
   for i in 1..<32 {
     let p = "/link-preview?url=" + encode_uri_component("https://github.com/acme/app/pull/" + (100 + i).to_string())
     if st.count("GET", p) > 0 {
+      rt.advance(10)
       st.answer("GET", p, 200, "{\"kind\":\"github_pull_request\",\"title\":\"PR " + (100 + i).to_string() + "\",\"state\":\"open\"}")
+      let _ = rt.run_ready()
     }
   }
   let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
   // Subscribing again after eviction must re-fetch PR 100 (count becomes >= 3)!
   let _ = b6e1a_ct_wire(core, "{\"id\":82,\"subscribe\":{\"topic\":\"chatThings\",\"station\":\"" + station + "\",\"thread\":7}}")
   let _ = rt.run_ready()

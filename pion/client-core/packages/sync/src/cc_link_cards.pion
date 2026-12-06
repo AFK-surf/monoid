@@ -340,6 +340,12 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
       None => ()
     }
   }
+  let clear_unanswered = fn() -> Unit {
+    clear_flight()
+    if self.link_cards.seqs.get(key) == Some(seq) {
+      self.chat_page_reads.forget_card_key(key)
+    }
+  }
   let sent = self.station_get_k(st, path, "card", fn(got : StationGot) -> Unit {
     clear_flight()
     if self.link_cards.seqs.get(key) != Some(seq) {
@@ -357,6 +363,7 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
           self.link_cards.put(st, kept, said, gen)
         }
       } else if topic.name == "filePeek" || self.card_now(st, kept).is_none() {
+        self.chat_page_reads.forget_card_key(key)
         // (a path may no longer be there, or readable: what it said before must not hide what it says now)
         if topic.name == "filePeek" {
           self.link_cards.forget(st, kept)
@@ -365,7 +372,10 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
       } else {
         return
       }
-      StationGot::NotAnswered(_) => return
+      StationGot::NotAnswered(_) => {
+        self.chat_page_reads.forget_card_key(key)
+        return
+      }
     }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       protocol::topic_key(t) == key || (topic.name == "linkPreview" && t.name == "chatThings" && topic_text(t, "station") == st)
@@ -373,9 +383,9 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     if topic.name == "linkPreview" {
       self.device_touch("chatThings")
     }
-  }, on_drop=clear_flight, require_json=true)
+  }, on_drop=clear_unanswered, require_json=true)
   if !sent {
-    clear_flight()
+    clear_unanswered()
   }
 }
 

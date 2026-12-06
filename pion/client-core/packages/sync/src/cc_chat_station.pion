@@ -459,7 +459,10 @@ fn ClientCore::auto_read_due(
     self.attend_read_tokens.get(tkey) == Some(req_token)
   }
   if !fence_ok() {
-    if self.account_epoch == req_account_ep && self.run_epoch == req_run_ep && self.station_is_accounts(station) {
+    if self.account_epoch == req_account_ep &&
+    self.run_epoch == req_run_ep &&
+    self.station_is_accounts(station) &&
+    self.attend_read_tokens.get(tkey) == Some(req_token) {
       self.attend.failed(station, due)
     }
     return
@@ -514,9 +517,13 @@ fn ClientCore::auto_read_due(
         k(effect::Exit::Succeeded(()))
         return
       }
+      let token_current = self.attend_read_tokens.get(tkey) == Some(req_token)
       match ex {
         effect::Exit::Succeeded(reply) =>
         if reply.status >= 200 && reply.status < 300 {
+          if token_current {
+            self.attend_read_tokens.remove(tkey)
+          }
           match self.attend_held_reads.get(tkey) {
             Some((_, h)) => if h <= due.seq { self.attend_held_reads.remove(tkey) }
             None => ()
@@ -537,10 +544,12 @@ fn ClientCore::auto_read_due(
               sql::SqlResult::Err(_) => ()
             }
           }
-        } else {
+        } else if token_current {
           self.attend.failed(station, due)
         }
-        _ => self.attend.failed(station, due)
+        _ => if token_current {
+          self.attend.failed(station, due)
+        }
       }
       k(effect::Exit::Succeeded(()))
     })
@@ -679,17 +688,39 @@ pub fn ClientCore::check_restores(
                 self.local_outbox.guard_restore(st, op_id)
               }
             } else {
-              let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-                let _ = b.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(row_id)])
-                let _ = b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(row_id)])
-                sql::SqlResult::Ok(())
-              })
-              self.local_outbox.restore_settled(st, op_id)
-              self.forget_drawn_chats(st, [row_id])
-              self.rows_memo.begin_rows_told()
-              self.rows_memo.row_told(st, row_id, None, None)
-              self.outbox.tell(CoreEvent::ChatsChanged(st, [row_id]))
-              self.refresh_chat_rows_and_fleet_for_station(st, false, [(st, row_id)])
+              match self.local_outbox.plan_restore_settled(st, op_id) {
+                Some((cur_ov, drop_ids, kept_ovs)) => {
+                  let tx_res = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                    match b.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(row_id)]) {
+                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                      sql::SqlResult::Ok(_) => ()
+                    }
+                    match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(row_id)]) {
+                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                      sql::SqlResult::Ok(_) => ()
+                    }
+                    for did in drop_ids {
+                      match b.run(sql_changing_delete(), params=[base_codec::json_str(st), base_codec::json_int(did)]) {
+                        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                        sql::SqlResult::Ok(_) => ()
+                      }
+                    }
+                    sql::SqlResult::Ok(())
+                  })
+                  match tx_res {
+                    sql::SqlResult::Ok(_) => {
+                      self.local_outbox.apply_restore_settled(st, cur_ov, kept_ovs)
+                      self.forget_drawn_chats(st, [row_id])
+                      self.rows_memo.begin_rows_told()
+                      self.rows_memo.row_told(st, row_id, None, None)
+                      self.outbox.tell(CoreEvent::ChatsChanged(st, [row_id]))
+                      self.refresh_chat_rows_and_fleet_for_station(st, false, [(st, row_id)])
+                    }
+                    sql::SqlResult::Err(_) => ()
+                  }
+                }
+                None => ()
+              }
             }
           }
           _ => ()

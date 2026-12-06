@@ -367,7 +367,11 @@ pub fn LocalOutbox::guard_restore(self : LocalOutbox, st : String, op_id : Int) 
   (self.on_overlay_changed)(st)
 }
 
-pub fn LocalOutbox::restore_settled(self : LocalOutbox, st : String, op_id : Int) -> Unit {
+pub fn LocalOutbox::plan_restore_settled(
+  self : LocalOutbox,
+  st : String,
+  op_id : Int,
+) -> Option[(ChangingOverlay, Array[Int], Array[ChangingOverlay])] {
   let mut target : Option[ChangingOverlay] = None
   for ov in self.queued_overlays {
     if ov.station == st && ov.op_id == op_id && ov.is_restore && ov.done_rev.is_some() {
@@ -377,7 +381,7 @@ pub fn LocalOutbox::restore_settled(self : LocalOutbox, st : String, op_id : Int
   }
   let cur = match target {
     Some(c) => c
-    None => return
+    None => return None
   }
   let drop_ids : Array[Int] = [cur.op_id]
   let kept : Array[ChangingOverlay] = []
@@ -394,19 +398,44 @@ pub fn LocalOutbox::restore_settled(self : LocalOutbox, st : String, op_id : Int
       kept.push(ov)
     }
   }
+  Some((cur, drop_ids, kept))
+}
+
+pub fn LocalOutbox::apply_restore_settled(
+  self : LocalOutbox,
+  st : String,
+  cur : ChangingOverlay,
+  kept : Array[ChangingOverlay],
+) -> Unit {
   self.queued_overlays.clear()
   for ov in kept {
     self.queued_overlays.push(ov)
   }
   self.remove_archive_row(archive_row_key(st, cur.resolved_thread, cur.resolved_session, cur.chat_id))
+  (self.on_overlay_changed)(st)
+}
+
+pub fn LocalOutbox::restore_settled(self : LocalOutbox, st : String, op_id : Int) -> Bool {
+  let (cur, drop_ids, kept) = match self.plan_restore_settled(st, op_id) {
+    Some(p) => p
+    None => return false
+  }
   let burst = sql::Burst::new(self.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for did in drop_ids {
-      let _ = b.run(sql_changing_delete(), params=[base_codec::json_str(st), base_codec::json_int(did)])
+      match b.run(sql_changing_delete(), params=[base_codec::json_str(st), base_codec::json_int(did)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
     }
     sql::SqlResult::Ok(())
-  })
-  (self.on_overlay_changed)(st)
+  }) {
+    sql::SqlResult::Ok(_) => {
+      self.apply_restore_settled(st, cur, kept)
+      true
+    }
+    sql::SqlResult::Err(_) => false
+  }
 }
 
 fn LocalOutbox::build_changing_row_json(

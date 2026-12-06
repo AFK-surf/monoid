@@ -695,7 +695,7 @@ test "b6e1a slack-thread-conv 7/8: pin incremental event uses anchor key and @ m
   let ranked_items = present::cj_arr(ranked_j, "items")
   b6e1a_cc_must(ranked_items.length() >= 1 && cj_string(ranked_items[0], "id") == Some("k1"), "recently opened by non-anchor k2 ranks anchor row k1 first: " + base_codec::json_stringify(ranked_j))
 
-  let excl_j = match views::project_chat_search(core.db, CH_WS, briefs, "", limit=10, station=Some(station), exclude=Some("k2")) {
+  let excl_j = match views::project_chat_search(core.db, CH_WS, briefs, "", limit=10, station=Some(station), exclude="k2") {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(_) => base_codec::Json::Null
   }

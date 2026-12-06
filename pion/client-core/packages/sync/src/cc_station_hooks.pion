@@ -285,12 +285,13 @@ fn ClientCore::wire_station_hooks(
     }
     self.refresh_chat_rows_and_fleet_for_station(st, ids.length() == 0, changed)
     let ep = self.account_epoch
+    let run_ep = self.run_epoch
     self.rt.after(0, fn() -> Unit {
-      if self.account_epoch != ep {
+      if self.account_epoch != ep || self.run_epoch != run_ep {
         return
       }
       self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-        t.name == "chat" || t.name == "chatRow" || t.name == "chatSubchats" || t.name == "chatSearch" || t.name == "search"
+        t.name == "chat" || t.name == "chatSubchats"
       })
     })
   })

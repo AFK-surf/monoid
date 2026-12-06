@@ -19,19 +19,52 @@ import "views"
 /// (`topics.ts` `#wholes`), by `station \u{1} thread` (and `\u{1}letters`); whether what they show changed.
 pub struct ChatPagesState {
   wholes : Map[String, Int]
+  things_cards : Map[Int64, Map[String, Int]]
   mut touched : Bool
   mut outline_midnight_at : Int64
   mut outline_midnight_turn : Int
 }
 
 pub fn ChatPagesState::new() -> ChatPagesState {
-  ChatPagesState::{ wholes: Map::new(), touched: false, outline_midnight_at: 0L, outline_midnight_turn: 0 }
+  ChatPagesState::{ wholes: Map::new(), things_cards: Map::new(), touched: false, outline_midnight_at: 0L, outline_midnight_turn: 0 }
 }
 
 fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
   self.wholes.clear()
+  self.things_cards.clear()
   self.outline_midnight_at = 0L
   self.outline_midnight_turn += 1
+}
+
+fn ChatPagesState::drop_sub(self : ChatPagesState, id : Int64) -> Unit {
+  self.things_cards.remove(id)
+}
+
+fn ChatPagesState::saw_things_card(self : ChatPagesState, id : Int64, lp_tkey : String, gen : Int) -> Bool {
+  match self.things_cards.get(id) {
+    Some(m) => m.get(lp_tkey) == Some(gen)
+    None => false
+  }
+}
+
+fn ChatPagesState::mark_things_card(self : ChatPagesState, id : Int64, lp_tkey : String, gen : Int) -> Unit {
+  match self.things_cards.get(id) {
+    Some(m) => m.set(lp_tkey, gen)
+    None => {
+      let m : Map[String, Int] = Map::new()
+      m.set(lp_tkey, gen)
+      self.things_cards.set(id, m)
+    }
+  }
+}
+
+fn ChatPagesState::forget_card_key(self : ChatPagesState, lp_tkey : String) -> Unit {
+  for id in self.things_cards.keys() {
+    match self.things_cards.get(id) {
+      Some(m) => m.remove(lp_tkey)
+      None => ()
+    }
+  }
 }
 
 fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]) -> Unit {
@@ -45,6 +78,21 @@ fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]
   }
   for k in gone {
     self.wholes.remove(k)
+  }
+  for id in self.things_cards.keys() {
+    match self.things_cards.get(id) {
+      Some(m) => {
+        for tk in m.keys() {
+          for st in stations {
+            if tk.contains("\"station\":" + base_codec::json_stringify(base_codec::json_str(st))) {
+              m.remove(tk)
+              break
+            }
+          }
+        }
+      }
+      None => ()
+    }
   }
 }
 
@@ -516,8 +564,14 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
       params: [("station", base_codec::json_str(st)), ("url", base_codec::json_str(url))],
     }
     let lp_tkey = protocol::topic_key(lp_topic)
+    let gen = self.station_gen(st)
     let card_opt = self.card_now(st, kept_key)
-    if card_opt.is_none() && !self.card_in_flight_now(st, lp_tkey) && !self.card_error_now(st, lp_tkey) {
+    if card_opt.is_some() {
+      self.chat_page_reads.mark_things_card(id, lp_tkey, gen)
+    } else if !self.card_in_flight_now(st, lp_tkey) &&
+    !self.card_error_now(st, lp_tkey) &&
+    !self.chat_page_reads.saw_things_card(id, lp_tkey, gen) {
+      self.chat_page_reads.mark_things_card(id, lp_tkey, gen)
       self.card_shown(lp_topic)
     }
     let card = match card_opt {

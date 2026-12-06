@@ -286,6 +286,22 @@ pub fn AttendState::drop_workspace(self : AttendState, ws : String, stations : A
   let is_dropped_st = fn(st : String) -> Bool {
     stations.contains(st) || attend_of_address(st) == ws
   }
+  let fks = self.focus_map.keys()
+  for i in 0..<fks.length() {
+    let k = fks[i]
+    match self.focus_map.get(k) {
+      Some(f) => {
+        match f.chat {
+          Some(c) if is_dropped_st(c.station) => f.chat = None
+          _ => ()
+        }
+        if f.workspace == Some(ws) {
+          f.workspace = None
+        }
+      }
+      None => ()
+    }
+  }
   let vks = self.visits.keys()
   for i in 0..<vks.length() {
     let k = vks[i]
