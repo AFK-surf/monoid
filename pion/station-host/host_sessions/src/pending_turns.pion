@@ -17,6 +17,7 @@ struct PendingInput {
   deliveries : Array[InputMark]
   notices_upto : Int64
   choices : Array[Map[String,base_codec::Json]]
+  widgets : Array[(String,String)]
   newest : String
 }
 
@@ -185,7 +186,7 @@ fn acknowledge(w : World, db : sql_db::Db, notices : InboxNotices, key : String,
 fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
-  if pending.deliveries.length()>0 || pending.choices.length()>0 { db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 { db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for item in pending.deliveries {
       let table = if item.letter { "letter_deliveries" } else { "deliveries" }
       let _ = t.run("UPDATE "+table+" SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
@@ -193,6 +194,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     for choice in pending.choices {
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
+    station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     Ok(())
   })? }
   notices.ack(key,pending.notices_upto)
@@ -515,8 +517,25 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }
     let keyarg = base_codec::json_str(key)
     let (prefix,told) = choices(db,keyarg)?
-    let prompt = user_line(prefix+batch.messages.join("\n"))
-    let pending = PendingInput::{deliveries:batch.deliveries,notices_upto:batch.notices_upto,choices:told,newest:newest}
+    let mut widget_suffix = ""
+    let widget_pairs : Array[(String,String)] = []
+    match station_store::untold_widget_models(db, key) {
+      Ok(station_store::UntoldWidgets::Missing(tids)) => {
+        if owner.data != "" {
+          start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box)
+        }
+        continue
+      }
+      Ok(station_store::UntoldWidgets::Ready(models)) => {
+        if models.length() > 0 {
+          widget_suffix = "\n\n" + station_store::format_widget_models(models)
+          for m in models { widget_pairs.push((m.path, m.model)) }
+        }
+      }
+      Err(_) => ()
+    }
+    let prompt = user_line(prefix+batch.messages.join("\n")+widget_suffix)
+    let pending = PendingInput::{deliveries:batch.deliveries,notices_upto:batch.notices_upto,choices:told,widgets:widget_pairs,newest:newest}
     match running {
       Some(r) => {
         cancel_waiting(owner,key)

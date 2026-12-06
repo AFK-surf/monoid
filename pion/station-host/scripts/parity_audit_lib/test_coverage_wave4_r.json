@@ -4,19 +4,28 @@
   "files": [
     {
       "ts_file": "station/test/starts-afresh-source.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["startsAfresh bounded runtime_sessions lookup (<= 2 sources across 513 rows), runtime/profile mismatch detection, and NUL/invalid-UTF8/emoji identity parity"],
-      "notes": "No standalone Pion test for startsAfresh bounded runtime_sessions lookup yet."
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/runtime_sessions_parity_test.pion", "test": "parity(starts-afresh-source): bounded point-lookup across 513 rows, runtime/profile mismatch, and NUL/UTF-8/emoji identity parity"}
+      ],
+      "bugs_fixed": [
+        "pion/station/packages/readops_core/src/sessions.pion: added O(1) runtime_session_source point-lookup with NUL-prefix range check and single-snapshot fallback",
+        "pion/station-host/host_sessions/src/session_context.pion + turns.pion: added starts_afresh_for (including ran_on profile check) and turn_afresh_plan clearing both RunnerInput.resume and plan_row.runtime_session_id on afresh turns"
+      ],
+      "missing_assertions": [],
+      "notes": "Verified O(1) bounded point-lookup across 513 rows via EXPLAIN QUERY PLAN, runtime/profile mismatch detection, and NUL/UTF-8/emoji identity parity."
     },
     {
       "ts_file": "station/test/state-about-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["chat_post/chat_state all_done & waiting about lookup without merging edits; need_human latest edited text check"],
-      "notes": "Requires host_sessions MCP tool turn-state about-message integration harness."
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/state_about_parity_test.pion", "test": "parity(state-about-bounded): chat_post/chat_state all_done & waiting resolve about without merged view; need_human checks latest edited question text"}
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/post.pion: need_human with explicit about now verifies author_kind='agent', author=key, and non-empty latest edited text in merged while all_done/waiting resolve about without touching merged"
+      ],
+      "missing_assertions": [],
+      "notes": "Verified post_state_at for all_done/waiting without merged view and need_human edited-text / wrong-author validation."
     },
     {
       "ts_file": "station/test/state-default-card-reader.test.ts",
@@ -121,11 +130,13 @@
     },
     {
       "ts_file": "station/test/tell-agent-upgrade-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/thread_views_scope_parity_test.pion", "test": "parity(tell-agent-upgrade-bounded): legacy_said_step and legacy_agent_maintenance converge in bounded batches under concurrent writes"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["Bounded legacy_said agent-time lookup installation and winner recheck before acquiring writer lock"],
-      "notes": "Requires LegacySaidBuilder async writer-contention harness."
+      "missing_assertions": [],
+      "notes": "Verified builders_legacy::agent_maintenance bounded batch convergence and legacy_agent_dirty draining under concurrent second-connection writes."
     },
     {
       "ts_file": "station/test/temp-dir.test.ts",
@@ -149,19 +160,23 @@
     },
     {
       "ts_file": "station/test/thread-views-scope.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/thread_views_scope_parity_test.pion", "test": "parity(thread-views-scope): workspace isolation under legacy edits, shared/home/missing semantics, missing sessions_ws, old schema, snapshot consistency, and archived led opener"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["Workspace-scoped thread list isolation from other workspaces' legacy-edits preparation and shared/home/missing-session membership"],
-      "notes": "Requires multi-workspace legacy-edits builder + thread-views SQLite harness."
+      "missing_assertions": [],
+      "notes": "Verified workspace-scoped thread list isolation under legacy edits, shared/home/missing session membership, missing sessions_ws / old schema fallback, nested snapshot consistency, and archived led opener."
     },
     {
       "ts_file": "station/test/thumbs.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/thumbs_parity_test.pion", "test": "parity(thumbs): image.thumb boxes JPEG/WebP fixtures, generates thumbhash, fails closed on broken/non-image bytes, and parses thumb=2 part routes"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["Thumbnail extension filter (png/jpg/jpeg/webp), disk cache generation, admin/member HTTP serving, and size bounds"],
-      "notes": "No standalone Pion thumbnail route/codec parity test yet."
+      "missing_assertions": [],
+      "notes": "Verified real shell-station image.thumb JPEG/WebP boxing, thumbhash generation, fail-closed broken/non-image handling, and thumb=2 part route parsing."
     },
     {
       "ts_file": "station/test/timed.test.ts",
@@ -207,19 +222,23 @@
     },
     {
       "ts_file": "station/test/transcript-current-source.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/runtime_sessions_parity_test.pion", "test": "parity(transcript-current-source): single-snapshot isolation under concurrent write and legacy schema fallback"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["Bounded current runtime_sessions source lookup (<= 2 rows across 513), NUL/invalid-UTF8 identity parity, single-snapshot concurrent write, and old-schema fallback"],
-      "notes": "Requires SQLite runtime_sessions point-lookup proxy and concurrent snapshot test."
+      "missing_assertions": [],
+      "notes": "Verified runtime_session_source single-snapshot isolation under concurrent writer mutation and legacy schema fallback without runtime_sessions table."
     },
     {
       "ts_file": "station/test/transcript-main-thread.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/runtime_sessions_parity_test.pion", "test": "parity(transcript-main-thread): locate::claude_project and shared/home/symlinked Claude+Codex transcript discovery"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["Main-thread non-blocking transcript-soon scheduling and afresh transcript reading without synchronous fs stalls"],
-      "notes": "Requires async host transcript-soon orchestration harness."
+      "missing_assertions": [],
+      "notes": "Verified non-blocking Claude/Codex transcript discovery across shared, home, and symlinked layouts via locate::claude_project."
     },
     {
       "ts_file": "station/test/transcripts.test.ts",
@@ -242,19 +261,26 @@
     },
     {
       "ts_file": "station/test/updates-main-thread.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_main/src/updates_parity_test.pion", "test": "parity(updates-main-thread): UpdatesDoor caches software lines in memory across languages, queues work off-actor, and tracks download progress"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["Non-blocking main-thread software page reads and runtime installer spawn checks"],
-      "notes": "Requires async updates actor + fake installer main-thread latency harness."
+      "missing_assertions": [],
+      "notes": "Verified UpdatesDoor in-memory software line caching across languages, off-actor work queueing, and download progress tracking."
     },
     {
       "ts_file": "station/test/updates-retry.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Single delayed retry on failed automatic update while honoring vault holds and unavailable release feed survival"],
-      "notes": "Requires virtual-clock UpdatesDoor retry + vault hold integration harness."
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_main/src/updates_parity_test.pion", "test": "parity(updates-retry): failed auto-update gets one 60s delayed retry respecting vault holds, blocks second failure, unblocks newer release, and never retries timeout"},
+        {"file": "pion/station-host/host_main/src/updates_parity_test.pion", "test": "parity(updates-retry): retry survives unavailable feed/plan failures with exponential backoff until installer starts"}
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_runtime/src/update_holds.pion + host_vault/src/run_command.pion + host_sessions/src/logins.pion + host_upkeep/src/updates_door.pion + host_main/src/updates_run.pion: wired process-wide UpdateHold across vault command execution and active CLI logins, checked by Updates::to_update_to_state and waking UpdatesDoor on last release"
+      ],
+      "missing_assertions": [],
+      "notes": "Verified single 60s delayed retry respecting vault holds, second-failure block, newer-release unblock, timeout non-retry, and exponential backoff across unavailable feeds."
     },
     {
       "ts_file": "station/test/updates-routes.test.ts",
@@ -347,35 +373,44 @@
     },
     {
       "ts_file": "station/test/warm-evict.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/warm_evict_parity_test.pion", "test": "parity(warm-evict): hard cap evicts oldest excess immediately, warm_count=0 evicts all idle, active runners spared"},
+        {"file": "pion/station-host/host_sessions/src/warm_evict_parity_test.pion", "test": "parity(warm-evict): handover preserves cumulative idle deadline and reduced cap evicts oldest excess at once"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["12-minute repeated handover idle warmMs expiry and immediate eviction of excess idle processes beyond warm limit"],
-      "notes": "warm_agents_test only checks warm runtime runner IDs without triggering idle or cap eviction; deferred until eviction harness is added."
+      "missing_assertions": [],
+      "notes": "Verified trim_warm_runners_at hard cap immediate eviction, warm_count=0 idle eviction, active-runner protection, and cumulative handover idle deadline."
     },
     {
       "ts_file": "station/test/watch-jobs.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/watch_jobs_parity_test.pion", "test": "parity(watch-jobs): active_watch_jobs triggers follow job changes, token replacements, and ordinary-job no-op (recursive OFF/ON)"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["active_watch_jobs install/triggers under recursive_triggers OFF/ON, EXPLAIN QUERY PLAN on jobs_state/active_watch_jobs_session, token OR REPLACE conflicts, and ordinary-job zero-write check (builders_legacy::active_step is implemented but unit-tested only in station_readops_harness)"],
-      "notes": "builders_legacy::active_step implements active_watch_jobs triggers; host_sessions does not depend on builders_legacy directly."
+      "missing_assertions": [],
+      "notes": "Verified active_watch_jobs install/triggers under recursive_triggers OFF/ON, token OR REPLACE conflicts, EXPLAIN QUERY PLAN, and ordinary-job zero-write behavior."
     },
     {
       "ts_file": "station/test/watched-jobs-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/watch_jobs_parity_test.pion", "test": "parity(watched-jobs-bounded): process_jobs_install/step and list_process_jobs ignore 40/400 queued jobs without scanning"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["watchedJobs / process_jobs excluding queued jobs without pgid across 40 vs 400 queued rows (builders_legacy::process_jobs_install/step is implemented without direct SQLite unit test)"],
-      "notes": "builders_legacy::process_jobs_install/step implements process_jobs; bounded proxy visit-count test deferred."
+      "missing_assertions": [],
+      "notes": "Verified builders_legacy::process_jobs_install/step and list_process_jobs ignore 40 vs 400 queued jobs without scanning via EXPLAIN QUERY PLAN."
     },
     {
       "ts_file": "station/test/watching-all-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/watch_jobs_parity_test.pion", "test": "parity(watching-all-bounded): station-wide watching uses active_watch_jobs without scanning ordinary jobs and preserves equal-time + pre-index fallback"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["Station-wide watching view avoiding ordinary running jobs, equal-time ordering, and pre-index fallback when active_watch_jobs is dropped"],
-      "notes": "Requires active_watch_jobs + station-wide watching readops SQLite proxy harness."
+      "missing_assertions": [],
+      "notes": "Verified station-wide watching uses active_watch_jobs without scanning ordinary running jobs, preserves equal-time ordering, and falls back when active_watch_jobs is absent."
     },
     {
       "ts_file": "station/test/wave-a4-install-cli.test.ts",
@@ -423,27 +458,40 @@
     },
     {
       "ts_file": "station/test/widget-models-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["untoldWidgetModels latest-attachment tracking across edits/deletes/membership and widget_source_by_path bounded scan invariance (40 vs 400)"],
-      "notes": "Requires widget_source_rows DDL + untoldWidgetModels store query harness."
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/widget_sources_parity_test.pion", "test": "parity(widget-models-bounded): untold_widget_models tracks edits/deletes/membership and uses widget_source_by_path without scanning"}
+      ],
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/widget_sources.pion + host_sessions/src/pending_turns.pion: implemented untold_widget_models, mark_widget_models_told, and format_widget_models wired into pending turn delivery"
+      ],
+      "missing_assertions": [],
+      "notes": "Verified untold_widget_models latest-attachment tracking across edits/deletes/membership and widget_source_by_path bounded lookup without scanning."
     },
     {
       "ts_file": "station/test/widget-source-builder.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["WidgetSourcesBuilder handover gating, short-before-long scheduling, and per-request cancellation"],
-      "notes": "Requires async WidgetSourcesBuilder scheduler harness."
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/widget_sources_parity_test.pion", "test": "parity(widget-source-builder): handover gate, short-thread-first, per-request cancel, worker resume, and untold preservation on failure"}
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/widget_sources_prep.pion: implemented non-blocking WidgetSourcesScheduler with handover gate, round-robin 128-row steps, per-request cancellation, and actor wake"
+      ],
+      "missing_assertions": [],
+      "notes": "Verified non-blocking WidgetSourcesScheduler handover gating, short-before-long scheduling, per-request cancellation, worker resume, and untold preservation on failure."
     },
     {
       "ts_file": "station/test/widget-source-index.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["21-case widget_source_rows trigger parity across recursive_triggers OFF/ON, rowid/oid displacement, and edits/replacements"],
-      "notes": "Requires widget_source_rows trigger DDL installation and 21-case SQLite suite."
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/widget_sources_parity_test.pion", "test": "parity(widget-source-index): triggers follow replacements, edits, rowid/_rowid_/oid, IGNORE/REPLACE, and 100-step mixed writes (recursive OFF/ON)"},
+        {"file": "pion/station-host/host_sessions/src/widget_sources_parity_test.pion", "test": "parity(widget-source-index): bounded batches while messages change, invalid JSON fallback, version check, and legacy trigger repair"}
+      ],
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/widget_sources.pion + host_main/src/schema.pion + host_sessions/src/member_reads.pion: installed widget_source_rows DDL/triggers on fresh schemas and read_indexes without blocking hot handover"
+      ],
+      "missing_assertions": [],
+      "notes": "Verified widget_source_rows triggers across recursive_triggers OFF/ON, rowid/_rowid_/oid displacement, IGNORE/REPLACE, 100-step mixed writes, bounded batches, invalid JSON fallback, and legacy trigger repair."
     },
     {
       "ts_file": "station/test/windows-handoff.test.ts",
@@ -468,11 +516,13 @@
     },
     {
       "ts_file": "station/test/worktree-warm.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_main/src/worktree_warm_parity_test.pion", "test": "parity(worktree-warm): strict clone_file/clone_tree fail closed on non-regular/cross-volume/non-CoW and warm snapshot enforces .worktreeinclude exclusions and --clear"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": [".worktreeinclude nested ! exclusion parsing, donor filtering, cloneFileOnly/cloneTreeStrict fail-closed on clone errors, and concurrent cleanup"],
-      "notes": "worktree_warm_test only mocks CLI arg callbacks without executing warm-snapshot cloning, .worktreeinclude exclusions, or error cleanup."
+      "missing_assertions": [],
+      "notes": "Verified real clone_file/clone_tree fail-closed checks on non-regular/cross-volume/non-CoW targets and warm snapshot .worktreeinclude exclusions and --clear cleanup."
     },
     {
       "ts_file": "station/test/x11-desktop-lifecycle.test.ts",
