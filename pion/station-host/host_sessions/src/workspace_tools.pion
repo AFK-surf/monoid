@@ -167,15 +167,15 @@ fn settle_cut_off_open_turn_in_db(db : sql_db::Db, key : String, now_ms : Int64)
 }
 
 // Rejoined-workspace recovery plan (`hub.ts:1167` `backIn`): reads active sessions of `ws` in one snapshot
-// via `station_store::returning_sessions_in` (ordered by `last_active_at DESC`), filtering out sessions whose
-// latest thread's connect is offline (`hub.ts:2939` `online(row)`).
+// via `station_store::returning_sessions_in_with` (ordered by `last_active_at DESC`) using `has_pending_db` inside
+// the same SAVEPOINT read snapshot, filtering out sessions whose latest thread's connect is offline (`hub.ts:2939`).
 // Returns `Ok(None)` when `workspace_activity` backfill is not yet complete so the caller awaits it.
 fn back_in_workspace_plan(
   db : sql_db::Db,
   ws : String,
   is_connect_online : (String) -> Bool,
 ) -> Result[Option[(Array[String], Array[String])], String] {
-  let rows = match station_store::returning_sessions_in(db, ws) {
+  let rows = match station_store::returning_sessions_in_with(db, ws, station_store::has_pending_db) {
     Ok(Some(rs)) => rs
     Ok(None) => return Ok(None)
     Err(e) => return Err(e.message)
@@ -189,7 +189,11 @@ fn back_in_workspace_plan(
     let via = session_latest_connect(db, key, text_column(r, "connect"))
     if !is_connect_online(via) { continue }
     let running = match sql_db::row_val(r, "running") { Num(d, _) => d != 0.0; _ => false }
-    if running { to_recover.push(key) } else { to_kick.push(key) }
+    if running {
+      to_recover.push(key)
+    } else {
+      to_kick.push(key)
+    }
   }
   Ok(Some((to_recover, to_kick)))
 }
