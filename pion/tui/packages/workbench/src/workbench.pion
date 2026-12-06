@@ -74,7 +74,7 @@ pub struct Workbench {
   mut skills : codec::Json
   mut stations : codec::Json
   mut login : Map[String, codec::Json]
-  mut login_leases : Map[String, String]
+  mut login_leases : Map[String, codec::Json]
   mut qr : Map[String, widgets::QrView]
   mut auth_url : String
   mut auth_listening : Bool

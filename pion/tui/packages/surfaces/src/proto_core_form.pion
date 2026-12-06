@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 import "qrcode"
@@ -9,7 +9,7 @@ pub struct FormField {
   pub path : Array[String]
   pub label : String
   pub kind : FieldType
-  pub value : base_codec::Json
+  pub value : codec::Json
   pub required : Bool
   pub error : String
 }
@@ -22,7 +22,7 @@ pub struct FormAction {
 
 pub struct FormCommand {
   pub call : String
-  pub params : Array[(String, base_codec::Json)]
+  pub params : Array[(String, codec::Json)]
   /// Where to put changed fields. Empty means top-level call arguments.
   pub container : String
 }
@@ -38,7 +38,7 @@ pub struct CoreForm {
   pub mut pending : Bool
   pub mut message : String
   pub mut qr : Array[String]
-  mut changes : base_codec::Json
+  mut changes : codec::Json
   mut selected : Int
   mut active : Option[String]
 }
@@ -46,37 +46,37 @@ pub struct CoreForm {
 pub fn CoreForm::new(title : String) -> CoreForm {
   CoreForm::{
     title, note: "", fields: [], actions: [], edit: None, submit: None, valid: true, pending: false, message: "",
-    qr: [], changes: base_codec::Json::Null, selected: 0, active: None,
+    qr: [], changes: codec::Json::Null, selected: 0, active: None,
   }
 }
 
-fn nested_value(value : base_codec::Json, path : Array[String]) -> base_codec::Json {
+fn nested_value(value : codec::Json, path : Array[String]) -> codec::Json {
   let mut result = value
   for name in path { result = get(result, name) }
   result
 }
 
-fn assign_nested(value : base_codec::Json, path : Array[String], at : Int, next : base_codec::Json) -> base_codec::Json {
+fn assign_nested(value : codec::Json, path : Array[String], at : Int, next : codec::Json) -> codec::Json {
   if at == path.length() { return next }
   let entries = fields(value).copy()
   let field_name = path[at]
-  base_codec::json_obj_set(entries, field_name, assign_nested(get(value, field_name), path, at + 1, next))
+  put(entries, field_name, assign_nested(get(value, field_name), path, at + 1, next))
   obj(entries)
 }
 
-fn FormCommand::effect(self : FormCommand, patch : base_codec::Json) -> SurfaceEffect {
+fn FormCommand::effect(self : FormCommand, patch : codec::Json) -> SurfaceEffect {
   let params = self.params.copy()
   if self.container != "" {
-    base_codec::json_obj_set(params, self.container, if patch is base_codec::Json::Null { obj([]) } else { patch })
+    put(params, self.container, if patch is codec::Json::Null { obj([]) } else { patch })
   } else {
-    for pair in fields(patch) { base_codec::json_obj_set(params, pair.0, pair.1) }
+    for pair in fields(patch) { put(params, pair.0, pair.1) }
   }
   SurfaceEffect::Call(self.call, obj(params))
 }
 
-fn CoreForm::value(self : CoreForm, item : FormField) -> base_codec::Json {
+fn CoreForm::value(self : CoreForm, item : FormField) -> codec::Json {
   let changed = nested_value(self.changes, item.path)
-  if changed is base_codec::Json::Null { item.value } else { changed }
+  if changed is codec::Json::Null { item.value } else { changed }
 }
 
 pub fn CoreForm::set_fields(self : CoreForm, next : Array[FormField], actions : Array[FormAction]) -> Unit {
@@ -94,20 +94,20 @@ pub fn CoreForm::set_fields(self : CoreForm, next : Array[FormField], actions : 
 
 pub fn CoreForm::clear(self : CoreForm) -> Unit {
   self.active = None
-  self.changes = base_codec::Json::Null
+  self.changes = codec::Json::Null
   self.message = ""
 }
 
 pub fn CoreForm::finish(self : CoreForm, error : String) -> Unit {
   self.pending = false
   self.message = error
-  if error == "" { self.changes = base_codec::Json::Null }
+  if error == "" { self.changes = codec::Json::Null }
 }
 
-fn CoreForm::put(self : CoreForm, item : FormField, value : base_codec::Json) -> Array[SurfaceEffect] {
+fn CoreForm::put(self : CoreForm, item : FormField, value : codec::Json) -> Array[SurfaceEffect] {
   self.message = ""
   if self.edit is Some(command) {
-    return [command.effect(assign_nested(base_codec::Json::Null, item.path, 0, value))]
+    return [command.effect(assign_nested(codec::Json::Null, item.path, 0, value))]
   }
   self.changes = assign_nested(self.changes, item.path, 0, value)
   []
@@ -133,7 +133,7 @@ fn CoreForm::save(self : CoreForm) -> Array[SurfaceEffect] {
 fn CoreForm::activate(self : CoreForm, item : FormField, sideways : Int) -> Array[SurfaceEffect] {
   let now = self.value(item)
   match item.kind {
-    FieldType::Toggle => self.put(item, yes(!(now is base_codec::Json::Bool(true))))
+    FieldType::Toggle => self.put(item, yes(!(now is codec::Json::True)))
     FieldType::Choice(options) => {
       if options.is_empty() { return [] }
       let mut at = -1
@@ -148,28 +148,28 @@ fn CoreForm::activate(self : CoreForm, item : FormField, sideways : Int) -> Arra
   }
 }
 
-fn multi_text(value : base_codec::Json) -> String {
+fn multi_text(value : codec::Json) -> String {
   let names : Array[String] = []
   for entry in array(value) { names.push(text(entry)) }
   names.join(",")
 }
 
-fn parse_input(kind : FieldType, raw : String) -> Option[base_codec::Json] {
+fn parse_input(kind : FieldType, raw : String) -> Option[codec::Json] {
   match kind {
     FieldType::Number => match decimal(raw) { Some(n) => Some(num(n)); None => None }
     FieldType::Multiple(options) => {
-      let next : Array[base_codec::Json] = []
-      if raw == "" { return Some(base_codec::Json::Arr(next)) }
+      let next : Array[codec::Json] = []
+      if raw == "" { return Some(codec::Json::Array(next)) }
       let seen : Array[String] = []
       for option in raw.split(",") {
         if !options.contains(option) || seen.contains(option) { return None }
         seen.push(option)
         next.push(str(option))
       }
-      Some(base_codec::Json::Arr(next))
+      Some(codec::Json::Array(next))
     }
-    FieldType::JsonValue => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(value) => Some(value)
+    FieldType::JsonValue => match codec::parse_json(raw) {
+      Ok(value) => Some(value)
       _ => None
     }
     _ => Some(str(raw))
@@ -220,10 +220,10 @@ fn masked(value : String) -> String {
   out.to_string()
 }
 
-fn display_field(kind : FieldType, value : base_codec::Json) -> String {
+fn display_field(kind : FieldType, value : codec::Json) -> String {
   match kind {
     FieldType::Secret | FieldType::MultilineSecret => masked(text(value))
-    FieldType::Toggle => if value is base_codec::Json::Bool(true) { "[x] On" } else { "[ ] Off" }
+    FieldType::Toggle => if value is codec::Json::True { "[x] On" } else { "[ ] Off" }
     FieldType::Multiple(_) => multi_text(value)
     _ => words(value)
   }
@@ -231,7 +231,7 @@ fn display_field(kind : FieldType, value : base_codec::Json) -> String {
 
 /// QR projected by Core contains the same modules for every client.
 /// For a raw link, use the standard encoder with medium error correction.
-pub fn qr_modules(value : base_codec::Json, link : String) -> Array[String] {
+pub fn qr_modules(value : codec::Json, link : String) -> Array[String] {
   let rows = array(get(value, "rows"))
   let modules : Array[String] = []
   if !rows.is_empty() {

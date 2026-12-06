@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "surfaces"
 import "workbench"
@@ -26,8 +26,8 @@ test "CLI has long and short version flags" {
 test "surface stack keeps the previous page and releases the popped owner" {
   let app = App::new(test_options(["monoid-tui", "--demo"]), "test", "https://example.com")
   let _ = app.start_demo("abc\ndef\n")
-  let _ = app.open("Route:Usage", base_codec::json_obj([]))
-  let hidden = app.open("Route:Vault", base_codec::json_obj([]))
+  let _ = app.open("Route:Usage", json("{}"))
+  let hidden = app.open("Route:Vault", json("{}"))
   if hidden.length() == 0 || !(hidden[0] is HostEffect::Release(1)) || app.mounted(1) is Some(_) { panic("hidden page kept its lease") }
   let closed = app.handle(input::Event::Key(91, 2, 1))
   if closed.length() == 0 || !(closed[0] is HostEffect::Release(2)) { panic("right page owner was not released") }
@@ -39,8 +39,8 @@ test "surface stack keeps the previous page and releases the popped owner" {
 test "rendering a protected workspace never paints a previous surface" {
   let app = App::new(test_options(["monoid-tui", "--demo"]), "test", "https://example.com")
   let _ = app.start_demo("")
-  let _ = app.open("Route:Vault", base_codec::json_obj([]))
-  let effects = app.topic(0, "lock", json("{\"workspace\":\"team\"}"), to_wire(json("{\"locked\":true,\"me\":{\"waiting\":true}}")))
+  let _ = app.open("Route:Vault", json("{}"))
+  let effects = app.topic(0, "lock", json("{\"workspace\":\"team\"}"), json("{\"locked\":true,\"me\":{\"waiting\":true}}"))
   if app.front() is Some(_) || app.workbench.ready() { panic("protected workspace kept a stale surface") }
   if effects.length() == 0 || !(effects[0] is HostEffect::Release(_)) { panic("protected workspace kept a stale lease") }
 }
@@ -88,7 +88,7 @@ test "Ctrl+C dismisses the front surface and composer before quitting, close sav
   let cleared_draft = editing.close()
   let mut cleared = false
   for effect in cleared_draft {
-    if effect is HostEffect::SaveDraft(params) && field(params, "text") is base_codec::Json::Str("") { cleared = true }
+    if effect is HostEffect::SaveDraft(params) && field(params, "text") is codec::Json::String("") { cleared = true }
   }
   if !cleared { panic("cleared draft would reappear after reopening") }
   let quit = editing.handle(interrupt)
@@ -121,7 +121,7 @@ test "all offered commands and navigation effects resolve in App" {
   let mut offered = []
   for effect in effects {
     if let HostEffect::Call(0, "commands.find", _, query, _) = effect {
-      if field(query, "offered") is base_codec::Json::Arr(items) { offered = items }
+      if field(query, "offered") is codec::Json::Array(items) { offered = items }
     }
   }
   if offered.length() < 50 { panic("command inventory was not read") }
@@ -155,9 +155,9 @@ test "message anchor requests a missing page and paints the selected message" {
   if !(effects.length() == 1 && effects[0] is HostEffect::Call(0, "chat.around", _, params, _) && chat_seq(params) == Some(17L)) {
     panic("message anchor did not request the missing page")
   }
-  let _ = app.topic(0, "chat", json("{\"station\":\"team/maple\",\"thread\":42}"), to_wire(json(
+  let _ = app.topic(0, "chat", json("{\"station\":\"team/maple\",\"thread\":42}"), json(
     "{\"thread\":{\"id\":42},\"messages\":[{\"seq\":17,\"by\":{\"name\":\"Anchor\"},\"text\":\"Selected message\"}]}",
-  )))
+  ))
   let screen = cellbuf::ScreenBuf::new(80, 24)
   app.render(screen)
   let mut shown = false
@@ -233,9 +233,9 @@ test "all five request cards have a visible destination" {
     ("vaultAsk", "vaults"), ("passwordAsk", "vaults"), ("rigAsk", "stations"), ("signinAsk", ""), ("phoneAsk", ""),
   ] {
     let app = demo_app()
-    let _ = app.topic(0, "chat", json("{\"station\":\"team/maple\",\"thread\":42}"), to_wire(json(
+    let _ = app.topic(0, "chat", json("{\"station\":\"team/maple\",\"thread\":42}"), json(
       "{\"thread\":{\"id\":42},\"messages\":[{\"seq\":23,\"thread\":42,\"text\":\"Approve request\",\"card\":{\"" + item.0 + "\":{}}}]}",
-    )))
+    ))
     let _ = app.handle(input::Event::Key(9, 0, 1))
     let opened = app.handle(input::Event::Key(13, 0, 1))
     if !app.has_surface() { panic("request card did not open a surface for " + item.0) }
@@ -273,4 +273,23 @@ test "resize after passthrough drops the raw view and paints the retained remote
   let screen = cellbuf::ScreenBuf::new(80, 24)
   app.render(screen)
   if screen.cell(0, 3).0 != "r" { panic("resume lost the retained VT screen") }
+}
+
+test "workbench calls, topics and Core answers pass their codec::Json on unchanged" {
+  let app = App::new(test_options(["monoid-tui", "--demo"]), "test", "https://example.com")
+  let params = json("{\"station\":\"team/maple\",\"thread\":9007199254740993,\"text\":\"中文 \\\"quoted\\\"\\n\"}")
+  let effects = app.work([workbench::Action::CallOp("chat.send", params), workbench::Action::Subscribe("chat", params)])
+  match effects[0] {
+    HostEffect::Call(0, "chat.send", "", sent, None) => if !physical_equal(sent, params) { panic("chat.send params were copied") }
+    _ => panic("chat.send did not reach the host")
+  }
+  match effects[1] {
+    HostEffect::Subscribe(0, "chat", sent) => if !physical_equal(sent, params) { panic("topic params were copied") }
+    _ => panic("subscribe did not reach the host")
+  }
+  let (target, _) = chat_target(params)
+  if target.thread != 9007199254740993L { panic("thread past 2^53 lost its digits") }
+  if params.stringify() != "{\"station\":\"team/maple\",\"thread\":9007199254740993,\"text\":\"中文 \\\"quoted\\\"\\n\"}" {
+    panic("wire text changed: " + params.stringify())
+  }
 }

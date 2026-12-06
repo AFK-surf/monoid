@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 
@@ -60,7 +60,7 @@ pub struct SurfaceContext {
 /// An exhaustive binding for navigation. The workbench owns chat, new chat,
 /// and the board. It mounts the professional variants below.
 pub enum PageBinding {
-  Workbench(Page, base_codec::Json)
+  Workbench(Page, codec::Json)
   Professional(Surface)
 }
 
@@ -79,28 +79,28 @@ pub enum Surface {
   Terminal(RemoteTerminal)
 }
 
-fn int64(value : base_codec::Json, fallback : Int64) -> Int64 {
+fn int64(value : codec::Json, fallback : Int64) -> Int64 {
   match value {
-    base_codec::Json::Num(n, raw) => {
-      if base_codec::parse_int64_str(raw) is Some(exact) { exact }
+    codec::Json::Number(n, _) => {
+      if exact_int64(value) is Some(exact) { exact }
       else if n >= 0.0 && n <= 9007199254740991.0 { n.to_int64() } else { fallback }
     }
     _ => fallback
   }
 }
 
-fn page_drive(params : base_codec::Json, station : String) -> DrivePlace {
+fn page_drive(params : codec::Json, station : String) -> DrivePlace {
   DrivePlace::{ station, root: field(params, "root"), path: field(params, "path") }
 }
 
-fn handoff(kind : HandoffKind, station : String, id : String, params : base_codec::Json, ctx : SurfaceContext) -> Surface {
+fn handoff(kind : HandoffKind, station : String, id : String, params : codec::Json, ctx : SurfaceContext) -> Surface {
   let media = Handoff::new(kind, station, id, first(params, ["name", "title", "url", "path"]), first(params, ["url", "link"]), ctx.graphics, app_url=ctx.settings.app_url)
   media.params = params
   media.update(params)
   Surface::Media(media)
 }
 
-pub fn bind_page(page : Page, params : base_codec::Json, ctx : SurfaceContext) -> PageBinding {
+pub fn bind_page(page : Page, params : codec::Json, ctx : SurfaceContext) -> PageBinding {
   let st = fallback_station(field(params, "station"), ctx.settings)
   let path = field(params, "path")
   let session = first(params, ["session", "key"])
@@ -188,7 +188,7 @@ pub fn Surface::close(self : Surface) -> Array[SurfaceEffect] {
 }
 
 /// Call from the activated lease. Drop callbacks once its owner goes away.
-pub fn Surface::receive(self : Surface, topic_name : String, params : base_codec::Json, value : base_codec::Json) -> Array[SurfaceEffect] {
+pub fn Surface::receive(self : Surface, topic_name : String, params : codec::Json, value : codec::Json) -> Array[SurfaceEffect] {
   match self {
     Surface::Configuration(view) => view.receive(topic_name, value)
     Surface::Finder(view) => { view.receive(field(params, "station"), value); [] }
@@ -212,7 +212,7 @@ pub fn Surface::receive(self : Surface, topic_name : String, params : base_codec
   }
 }
 
-pub fn Surface::answered(self : Surface, call : String, ticket : String, value : base_codec::Json, bytes : Option[Bytes], error : String) -> Array[SurfaceEffect] {
+pub fn Surface::answered(self : Surface, call : String, ticket : String, value : codec::Json, bytes : Option[Bytes], error : String) -> Array[SurfaceEffect] {
   match self {
     Surface::Configuration(view) => view.answered(call, value, error)
     Surface::Timeline(view) => { if call == "history.tool" && error == "" { view.receive_tool(ticket, value) }; [] }
@@ -283,7 +283,7 @@ pub fn Surface::render(self : Surface, buf : cellbuf::ScreenBuf, rect : cellbuf:
 
 /// Resolve a professional command or navigation effect. Here the host supplies
 /// its current page parameters and the workspace's online station addresses.
-pub fn open_surface(id : String, params : base_codec::Json, ctx : SurfaceContext, stations : Array[String]) -> Option[PageBinding] {
+pub fn open_surface(id : String, params : codec::Json, ctx : SurfaceContext, stations : Array[String]) -> Option[PageBinding] {
   let name = if id.starts_with("Page:") { slice(id, 5, id.length()) } else { id }
   if name == "Home" || (name == "Chat" && !id.starts_with("Route:")) || name == "NewChat" {
     let page = match name { "Home" => Page::Home; "Chat" => Page::Chat; _ => Page::NewChat }
@@ -337,7 +337,7 @@ pub fn open_surface(id : String, params : base_codec::Json, ctx : SurfaceContext
       }
       if page is Some(page) { return Some(bind_page(page, params, ctx)) }
       let route_name = if name.starts_with("Route:") { slice(name, 6, name.length()) } else { name }
-      let args : Array[(String, base_codec::Json)] = [("route", str(route_name))]
+      let args : Array[(String, codec::Json)] = [("route", str(route_name))]
       for entry in fields(params) { if entry.0 != "route" { args.push(entry) } }
       let args = obj(args)
       if route_from_params(args) is Some(_) { return Some(bind_page(Page::Setting, args, ctx)) }
