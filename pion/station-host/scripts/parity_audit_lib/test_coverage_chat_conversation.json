@@ -41,17 +41,16 @@
     },
     {
       "ts_file": "station/test/chat-create-opener.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-create-opener): chat_create opens for latest non-automated turn person, falling back to starter"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-create-opener): chat_create opens for latest non-automated turn person, falling back to starter"},
+        {"file": "pion/station-host/host_sessions/src/chat_wave7b_deep_parity_test.pion", "test": "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local chat_create + create_peer_chat_with -> background -> job -> legacy NULL -> starter fallback"}
       ],
       "bugs_fixed": [
-        "host_sessions/src/pending_turns.pion, chats.pion & peer_chat_send.pion: pending_batches propagates incoming person author into startTurnFor; resolve_chat_opener resolves latest_turn_person -> thread.created_by -> session.created_by -> local for both local and remote chat_create"
+        "host_sessions/src/pending_turns.pion, chats.pion & peer_chat_send.pion: pending_batches propagates incoming person author into startTurnFor; resolve_chat_opener resolves latest_turn_person -> thread.created_by -> session.created_by -> local for both local chat_create and remote create_peer_chat_with"
       ],
-      "notes": "pending_batches person extraction, latest_turn_person filtering, thread.created_by/local fallbacks, and local create_chat creator verified.",
-      "missing_assertions": [
-        "Full multi-turn live runner lifecycle from U1 message -> turn completion -> U2 message -> background/job turn -> remote chat_create."
-      ]
+      "notes": "Full multi-turn lifecycle verified via pending_batches, sessions_actors::ActorsGen::local_store_with_db (startTurnFor/endTurn/startTurn), create_chat_in_db, and top-level peer_chat_send::create_peer_chat_with: U1 -> finish -> U2 -> local/remote chat_create -> background -> job (system:auto) -> legacy NULL -> starter fallback.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-handover-back.test.ts",
@@ -70,29 +69,28 @@
       "ts_file": "station/test/chat-handover-flush.test.ts",
       "status": "partial",
       "pion_tests": [
-        {"file": "pion/station-host/host_upkeep/src/chat_handover_upkeep_parity_test.pion", "test": "parity(chat-handover-flush): flush_once marker, coming->dropped rollback, and parse_in_meta step transitions"}
+        {"file": "pion/station-host/host_upkeep/src/chat_handover_upkeep_parity_test.pion", "test": "parity(chat-handover-flush): flush_once marker, coming->dropped rollback, and parse_in_meta step transitions"},
+        {"file": "pion/station-host/host_upkeep/tests/integration.mjs", "test": "handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole"}
       ],
       "bugs_fixed": [],
-      "notes": "flush_once filesystem marker & missing-dir failure, parse_in_meta 5-step transitions & unknown-step rejection, and staged coming: rollback via drop_import_in_tx + forget_import verified.",
+      "notes": "Two-station HandOut <-> HandIns contract test verified: both placings execute real flush_once (marker cleared between first & held), flush failure rolls back leaving chat active on A and dropped on B, and mid-handover receiver restart HandIns::settle drops and retries whole.",
       "missing_assertions": [
-        "Lines 24-55: two-station HandOut pack sending and move.told place:first/place:held flush ordering.",
-        "Lines 57-80: live sender refusal and say() continuation on receiver flush failure.",
-        "Lines 82-120: live two-station receiver reboot mid-flush and retry move."
+        "Lines 24-55, 82-104: async move.told place:first/place:held flush ordering (Pion handover.place is synchronous RPC) and mid-flush-syscall receiver reboot."
       ]
     },
     {
       "ts_file": "station/test/chat-handover-history.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {"file": "pion/station-host/host_upkeep/src/chat_handover_upkeep_parity_test.pion", "test": "parity(chat-handover-history): MoveSizes::history_of and history_asked threshold gating, with/without flags, and growth re-check"}
+        {"file": "pion/station-host/host_upkeep/src/chat_handover_upkeep_parity_test.pion", "test": "parity(chat-handover-history): MoveSizes::history_of and history_asked threshold gating, with/without flags, and growth re-check"},
+        {"file": "pion/station-host/host_sessions/src/chat_wave7b_deep_parity_test.pion", "test": "parity(chat-handover-history): MoveHandle::move_chat_group_with gates askHistory and threads no_history=true for history=without"},
+        {"file": "pion/station-host/host_upkeep/tests/integration.mjs", "test": "handover: history=without skips transcripts on both move and move.back while history=with carries them"}
       ],
       "bugs_fixed": [
-        "host_upkeep/src/move_sizes.pion & host_sessions/src/move.pion: added workspace-scoped HISTORY_ASK_BYTES (1 GiB), MoveSizes::history_of (with fresh=true unconditional re-measurement), and fail-closed history_asked wired after movable() ownership check in MoveHandle::turn_loop Go/Back/Asked (move.back)"
+        "host_upkeep/src/{move_sizes,handover_out,handover_files}.pion & host_sessions/src/{move,move_scheduler_wire}.pion: wired HandOut.no_history and send_files(history=!o.no_history) into builders_replica::carry_gather(history=...) + empty runtimeSessions, enabled history=\"without\" in history_asked, and threaded no_history through MoveHandle::move_chat_group_with (forward) and MoveHandle::asked_chat_back_with (move.back Asked)"
       ],
-      "notes": "Production workspace-scoped HISTORY_ASK_BYTES threshold gating, station.move.askHistory refusal, history=\"without\" fail-closed refusal (never silently carries transcripts), history=\"with\" and app-press bypass, cross-workspace no-leak guard, and fresh=true same-stamp disk growth re-measurement verified.",
-      "missing_assertions": [
-        "Lines 34-45, 81-104: actual history=\"without\" transcript-skipping in handover_out.pion (fail-closed until PR #10574 lands) and live two-station move.back transport."
-      ]
+      "notes": "All 5 cases of chat-handover-history.test.ts verified across top-level MoveHandle::move_chat_group_with, MoveHandle::asked_chat_back_with (move.back Asked), and two-station HandOut <-> HandIns: HISTORY_ASK_BYTES refusal, history=\"without\" skipping transcripts on both forward move and move.back while preserving source transcripts, history=\"with\" and app-press carrying transcripts, and fresh=true disk-growth re-check.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-handover-moves.test.ts",
@@ -340,18 +338,17 @@
     },
     {
       "ts_file": "station/test/chat-list-index.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_schema_index_test.pion", "test": "parity(chat-list-index): 64-bit timestamps/ids, edit/letter non-delay, append/replace/unresolved, replacement matrix, and 300-write fuzz"},
         {"file": "pion/station-host/host_sessions/src/chat_list_bounded_parity_test.pion", "test": "parity(chat-list-index): failed install retry, two-conn single-snapshot read, and timestamp/thread UPDATE OR REPLACE matrix"},
-        {"file": "pion/station-host/host_sessions/src/chat_conversation_deep_parity_test.pion", "test": "parity(chat-list-index): re-install skips transaction, unread page is Unprepared, and busy tx-start leaves index uninstalled"}
+        {"file": "pion/station-host/host_sessions/src/chat_conversation_deep_parity_test.pion", "test": "parity(chat-list-index): re-install skips transaction, unread page is Unprepared, and busy tx-start leaves index uninstalled"},
+        {"file": "pion/station-host/host_sessions/src/chat_wave7b_deep_parity_test.pion", "test": "parity(chat-list-index): install_global reads zero historical tables across every SQL statement and keeps O(1) vm_steps"}
       ],
       "bugs_fixed": [],
-      "notes": "Global ordering, dirty invalidation, rowid eviction, 64-bit timestamps/ids, edit/letter non-delay, append/replace/unresolved, 300-write fuzz, failed install rollback+retry, two-connection WAL single-snapshot read, UPDATE OR REPLACE entries/threads matrix (recursive OFF/ON), re-install skipping tx, unread page Unprepared, and busy tx-start leaving index uninstalled verified.",
-      "missing_assertions": [
-        "station/test/chat-list-index.test.ts:22-27: SQLite authorizer-enforced install prohibition on reading historical tables (sql_db does not expose sqlite3_set_authorizer)."
-      ]
+      "notes": "All assertions of chat-list-index.test.ts verified including Db::set_query_observer + real SQLite EXPLAIN QUERY PLAN + SQLITE_STMTSTATUS_VM_STEP proof that install_global reads 0 historical tables (entries/thread_state/sessions/thread_sessions, catching even schema-qualified main.entries) with exact O(1) vm_steps across 50 vs 500 historical rows, re-install skips transaction, unread page Unprepared, failed install rollback+retry, 64-bit timestamps/ids, and 300-write fuzz.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-list-prepare.test.ts",
@@ -571,16 +568,18 @@
     },
     {
       "ts_file": "station/test/conversation-handover.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-handover): chat_page preserves conv; tolerant import drops conv on old schema and regroup restores it"},
-        {"file": "pion/station-host/host_sessions/src/chat_handover_deep_parity_test.pion", "test": "parity(conversation-handover): two-agent conversation A -> B -> A round-trip preserves conv anchor and members_of"}
+        {"file": "pion/station-host/host_sessions/src/chat_handover_deep_parity_test.pion", "test": "parity(conversation-handover): two-agent conversation A -> B -> A round-trip preserves conv anchor and members_of"},
+        {"file": "pion/station-host/host_sessions/src/chat_wave7b_deep_parity_test.pion", "test": "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_with move group together, follow all member jobs, and deduplicate chats_in"},
+        {"file": "pion/station-host/host_upkeep/tests/integration.mjs", "test": "handover: two-agent conversation moves together A -> B -> A preserving conv anchor and members_of"}
       ],
-      "bugs_fixed": [],
-      "notes": "chat_page conv export, tolerant import (exact COUNT=2) into old schema without conv, post-upgrade regrouping, and two-agent Slack conversation A->B->A round-trip preserving conv anchor and members_of verified.",
-      "missing_assertions": [
-        "Lines 14-46: live two-station move scheduler together()/chatOf() multi-session handover (MoveHandle::hand currently restricts to 1-session chats)."
-      ]
+      "bugs_fixed": [
+        "host_upkeep/src/handover_out.pion & host_sessions/src/{move,move_scheduler_wire,move_tool_items,move_tool_plan}.pion: added handover_together, unified forward/job+withNeeds/back/Asked group handover on a single together_keys snapshot (including reverse-order undo_lend rollback on partial lend failure, explicit refusal when arriveStopped group members miss different accounts, group-wide lent_back & follow_jobs_out/follow_jobs_back, and whole-station chats_in dedup)"
+      ],
+      "notes": "All 3 tests of conversation-handover.test.ts verified: MoveHandle::hand_with + move_chat_group_with + finish_chat_back_with + follow_jobs_back_with group handover, return-leg job/lend restore, job+withNeeds sibling follow, reverse-order lend rollback, arriveStopped conflicting-account refusal, chats_in dedup, two-station HandOut <-> HandIns A -> B -> A round-trip preserving conv anchor and members_of, tolerant import into old schema without conv + backfill regrouping, and connectHere internal connect preservation.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/conversation-list-marks.test.ts",

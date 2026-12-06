@@ -75,7 +75,7 @@ fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result
   let mut saw_active_hold = false
   let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new())}
   let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
-  let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-contract",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:""}
+  let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-contract",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
   let r = host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
     if host_runtime::update_holds_count() > base_holds { saw_active_hold = true }
     let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
@@ -101,6 +101,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   station_dir(w,b,false)?
   if case.starts_with("lend-") { return lend_case(w,a,case) }
   if case.starts_with("connect-") { return connect_case(w,a,b,case) }
+  if case == "w7b-handover-history" { return w7b_handover_history_case(w,root) }
+  if case == "w7b-handover-conversation" { return w7b_handover_conversation_case(w,root) }
+  if case == "w7b-handover-flush" { return w7b_handover_flush_case(w,root) }
   if case == "move-accounts-machines" {
     // (a plan asking after this machine's Claude Code and Codex logins at once: one reading of both, both mapped)
     fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"mc\",\"runtime\":\"claude\",\"machine\":true},{\"id\":\"mx\",\"runtime\":\"codex\",\"machine\":true}]}")?
@@ -392,7 +395,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   if case == "letter-race" {
     // (the other takes no letters; one comes as it goes, after its rows were sent: it stays here, nothing of it there)
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
-    let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-race",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:""}
+    let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-race",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
     let r = host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
       let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
       if method == "handover.counts" {
@@ -474,7 +477,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     fs_write(w,b + "/sessions/chat/c-1/workspace/new.md","made there\n")?
     let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new())}
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
-    let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b),stopped_for:""}
+    let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b),stopped_for:"",no_history:false}
     host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes) },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
       ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),None,spool=spooled(a,f))
     })?
@@ -540,7 +543,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
       changed:fn(_ : Array[String]) -> Unit { () },
     }
     // Phase 1: handover reaches `gone` (commits handed_over), then `handover.show` fails.
-    let o_show_fail = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-show-fail",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:""}
+    let o_show_fail = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-show-fail",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
     let fail_res = host_upkeep::hand_over(w,o_show_fail,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
       match base_codec::json_get(req,"method") { Some(Str("handover.show")) => return Err("peer dropped before show"); _ => () }
       ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes)
@@ -562,7 +565,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(host_upkeep::arrived_stopped(a).length() == 1,"stopped.log STILL intact after rollback")
     // Phase 3: drop B's partial import from Phase 1 and succeed a full handover; only now are stopped.log and stopped-hold cleared.
     let _ = ins.answer_from(w,"A","w1",ask_b("h-show-fail","\"method\":\"handover.drop\""),None)
-    let o_ok = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-held-ok",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:""}
+    let o_ok = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-held-ok",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
     host_upkeep::hand_over(w,o_ok,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
       ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes)
     },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
