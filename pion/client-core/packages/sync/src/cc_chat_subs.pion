@@ -248,14 +248,39 @@ pub fn ClientCore::chat_windows_let_go(self : ClientCore, topic : protocol::Topi
       self.chat_windows.remove(key)
     }
   }
+  if topic.name == "chat" {
+    let raw_st = match topic.param("station") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+      _ => self.station
+    }
+    let st = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
+    match topic.param("thread") {
+      Some(base_codec::Json::Num(n, _)) => {
+        let th = n.to_int()
+        if !self.chat_window_in_use(raw_st + ":t:" + th.to_string()) && !self.chat_window_in_use(st + ":t:" + th.to_string()) {
+          self.close_chat_open_slot(st, th)
+          if raw_st != st {
+            self.close_chat_open_slot(raw_st, th)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
 }
 
 /// Release the prior page on unsubscribe, subscription id reuse, or a change of destination.
 pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
+  let prev_target = self.chat_sub_targets.get(id)
   self.chat_sub_targets.remove(id)
   self.chat_row_dest_ws.remove(id)
   match self.chat_sub_snapshots.get(id) {
-    None => ()
+    None => match prev_target {
+      Some((res_st, Some(res_th))) => if !self.has_open_chat_sub_for_thread(res_st, res_th) {
+        self.close_chat_open_slot(res_st, res_th)
+      }
+      _ => ()
+    }
     Some(snap) => {
       self.chat_sub_snapshots.remove(id)
       let rem_ids = self.chat_sub_snapshots.keys()
@@ -280,6 +305,7 @@ pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit
               self.chat_windows.remove(snap.station + ":t:" + th.to_string())
             }
             self.chat_pages.remove(chat_page_key(snap.station, th))
+            self.close_chat_open_slot(snap.station, th)
           }
         }
         None => ()

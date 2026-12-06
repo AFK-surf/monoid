@@ -792,6 +792,7 @@ pub fn ClientCore::commit_cloud_workspace(
   self.personal_stations_changed()
   // (its stations known now: those to wait behind the workspace in view said to wait before anything reads them)
   self.stations_known(ws.id)
+  self.sync_workspace_station_online(ws.id, ws.stations)
   // (the view saying how far the cloud's lock went: read as `read` reads it, `readSaid`, the stations then the cloud)
   match base_codec::json_get(ws.raw, "lock") {
     // (`cloudSays`: any `lock` the view has, `null` too, says how far: its hash, else none)
