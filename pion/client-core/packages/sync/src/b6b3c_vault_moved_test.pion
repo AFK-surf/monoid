@@ -378,6 +378,61 @@ test "vault B6b-3c R4: a compatible admission keeps a queued or in-flight grant"
   b6b3c_vault_actual_handover("in-flight")
 }
 
+test "vault B6b-3c R5: recheck a grant at its own station after rekey failover" {
+  b6b3c_readmission_case("next-admission")
+}
+
+fn b6b3c_check_grant_after_rekey(
+  core : ClientCore, first : VtStation, fallback : VtStation, vid : String,
+  rekey : base_codec::Json, admitted_chain : Array[form::Json],
+) -> Unit {
+  let rt = core.rt
+  let put = "PUT /vault/vaults"
+  let get = "GET /vault/vaults"
+  // The first station has the replicated rekey by the time the fallback's receipt arrives.
+  first.vaults.set(vid, rekey)
+  first.routes.remove(put)
+  first.hold_request = Some(put)
+  fallback.routes.set(get, (503, "{}"))
+  fallback.hold_before_request = None
+  let fallback_puts = fallback.count(put)
+  vr_release(rt, fallback.held)
+  let _ = rt.run_ready()
+  vt_must(first.held.length() == 1 && fallback.count(put) == fallback_puts &&
+    vault_keyed_to(vk_station_vault(first, vid), vs_phone_device(), vs_box_of(63)),
+    "only the first station commits the phone's grant, with its receipt still pending")
+  vt_must(core.vault_write_hosts(LW_WS, vid).contains(LW_ST2), "the fallback remains an eligible station")
+
+  let tablet_sign = lw_seed(171)
+  let tablet_id = lw_pub_hex(lw_seed(172))
+  let chain = admitted_chain.copy()
+  let seq = chain.length()
+  chain.push(lw_entry(lw_keys().a1_sign, LW_WS, seq, Some(lw_hash(chain[seq - 1])), seq.to_double(), "device", form::Json::Obj([
+    ("id", lw_s(tablet_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")),
+    ("sign_key", lw_s(ed25519_key_id(tablet_sign))),
+  ])))
+  let cap = core.vault_cap(LW_WS, vid)
+  r2_apply(core, chain)
+  let _ = rt.run_ready()
+  vt_must(!core.vault_cap_ok(cap, core.account_epoch), "the tablet admission invalidates the phone grant's capability")
+  fallback.routes.remove(get)
+  fallback.hold_request = Some(get)
+  let first_reads = first.count(get)
+  let fallback_reads = fallback.count(get)
+  first.hold_request = None
+  vr_release(rt, first.held)
+  let _ = rt.run_ready()
+  vt_must(first.count(get) == first_reads + 1 && fallback.count(get) == fallback_reads,
+    "grant verification reads the first station directly")
+  let cert = vs_cert(tablet_sign, tablet_id, 66, 5001)
+  first.boxes.push(cert)
+  core.station_memory_told(vt_addr(), "vault-box", cert)
+  let _ = rt.run_ready()
+  let updated = vk_station_vault(first, vid)
+  vt_must(vault_keyed_to(updated, tablet_id, vs_box_of(66)) && vault_keyed_to(updated, vs_phone_device(), vs_box_of(63)),
+    "both admitted devices receive the rotated key")
+}
+
 fn b6b3c_vault_actual_handover(when : String) -> Unit {
   let w = hf_setup("b6b3c-vault-across-handover-" + when, early=true, build="0.2.9300")
   let core = w.core

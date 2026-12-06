@@ -263,6 +263,7 @@ fn ClientCore::vault_read_rekey_commit(self : ClientCore, p : VaultRosterKey) ->
   self.vault_read_roster_header_at(p, p.cap, p.header, p.attempted.length() - 1, fn(found : Bool) -> Unit {
     if found && self.vault_roster_key_live(p) {
       p.awaiting_commit = false
+      p.attempted.clear()
       self.vault_give_roster_key(p)
     } else {
       self.vault_drop_roster_key(p)

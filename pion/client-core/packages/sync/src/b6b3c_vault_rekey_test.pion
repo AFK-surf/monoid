@@ -379,7 +379,7 @@ fn b6b3c_readmission_case(mode : String) -> Unit {
   let _ = rt.run_ready()
   vt_must(vt_topic(phone, 2, "vaults", "").contains("\"keyed\":true"), "the phone begins with the old key")
   let root = lw_genesis(keys, LW_WS)
-  let failover = mode == "failover"
+  let failover = mode == "failover" || mode == "next-admission"
   let prefix = [root]
   let st = if failover {
     let second = VtStation::new()
@@ -439,6 +439,10 @@ fn b6b3c_readmission_case(mode : String) -> Unit {
   let current = core.vault_cap(LW_WS, vid)
   vt_must(!core.vault_cap_ok(stale, core.account_epoch) && current.auth_gen > stale.auth_gen &&
     current.vault_gen > stale.vault_gen, "readmission advances both generations and invalidates the in-flight capability")
+  if mode == "next-admission" {
+    b6b3c_check_grant_after_rekey(core, first, st, vid, next, admitted_chain)
+    return
+  }
   if mode == "admitted" {
     let writes = st.count("PUT /vault/items")
     let auth = "{\"conn\":" + core.auth.conn_seq().to_string() + "," + vt_ws() + ",\"vault\":\"" + vid +
