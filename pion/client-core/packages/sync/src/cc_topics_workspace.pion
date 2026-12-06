@@ -218,7 +218,6 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
   // (each window's refill said of now, `windowShown`: a window refilling later says it again each minute)
-  let mut refills = false
   let items : Array[base_codec::Json] = []
   for item in present::cj_arr(listed, "items") {
     let profile = present::cj_at(item, "profile")
@@ -230,17 +229,9 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     }
     let shown : Array[base_codec::Json] = []
     for w in windows {
-      if present::cj_num(w, "resetsAt").unwrap_or(0.0) > clock.now.to_double() { refills = true }
       shown.push(present::kept_window_refills(w, clock))
     }
     items.push(present::cj_with(item, "profile", present::cj_with(profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr(shown)))))
-  }
-  let key = protocol::topic_key(topic)
-  if refills {
-    self.search_stamps.profiles.set(key, true)
-    self.topic_clock_follow(showing=true)
-  } else {
-    self.search_stamps.profiles.remove(key)
   }
   let machine_logins : Array[base_codec::Json] = []
   for s in stations {

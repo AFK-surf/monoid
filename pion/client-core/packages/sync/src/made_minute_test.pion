@@ -282,3 +282,44 @@ test "made: longJobs, its words of when its view was made, made again of now as 
   ws("[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\"},{\"sub\":\"u-bo\",\"email\":\"bo@example.com\"}]")
   ch_must(page() != again, "its members changed: of now")
 }
+
+test "a workspace dropped lets go of what was made for its clocks, its agents' attention, its chats' tellings and the threads its frame touched" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let mine = ch_st("st1")
+  let other = "01BX5ZZKBKACTAV9WEVGEMMVRZ/st9"
+  let _ = core.made_now("card", mine + "\u{1}k", "of", MM_MINUTE)
+  core.attention_made.set(mine + "\u{1}s-1", ("raw", MM_MINUTE))
+  core.attention_made.set(other + "\u{1}s-2", ("raw", MM_MINUTE))
+  core.chat_rows_moved.set(mine, 3L)
+  core.chat_rows_moved.set(other, 4L)
+  core.frame_touched.threads.set(frame_thread_key(mine, 1), true)
+  core.frame_touched.threads.set(frame_thread_key(other, 2), true)
+  core.purge_workspace_memory(CH_WS, [mine])
+  mm_must(core.made.entries.length() == 0, "what was made let go of")
+  mm_must(core.attention_made.get(mine + "\u{1}s-1").is_none() && core.attention_made.get(other + "\u{1}s-2").is_some(), "its agents' attention let go of, another's kept")
+  mm_must(core.chat_rows_moved.get(mine).is_none() && core.chat_rows_moved.get(other) == Some(4L), "its chats' tellings let go of, another's kept")
+  mm_must(!core.frame_touched.threads.contains(frame_thread_key(mine, 1)) && core.frame_touched.threads.contains(frame_thread_key(other, 2)), "its touched threads let go of, another's kept")
+}
+
+test "the core stopped or the account gone lets go of its chats' tellings and the threads its frame touched" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  for step in [0, 1] {
+    core.chat_rows_moved.set(ch_st("st1"), 3L)
+    core.frame_touched.threads.set(frame_thread_key(ch_st("st1"), 1), true)
+    core.frame_touched.jobs = true
+    if step == 0 { core.stop() } else { core.clear_account_scoped_runtime_state() }
+    mm_must(core.chat_rows_moved.length() == 0 && core.frame_touched.threads.length() == 0 && !core.frame_touched.jobs, "let go of (" + step.to_string() + ")")
+  }
+}
+
+test "what is made is kept to `MADE_MOST`, a chat page's attention among it" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  for i in 0..<MADE_MOST {
+    core.made.keep("k" + i.to_string(), MadeEntry::{ of: "", holds: "", at: 0L, ticks: false })
+  }
+  mm_must(core.made.entries.length() == MADE_MOST, "full")
+  core.made.keep("k0", MadeEntry::{ of: "again", holds: "", at: 0L, ticks: false })
+  mm_must(core.made.entries.length() == MADE_MOST, "one kept again is no more")
+  core.made.keep("past", MadeEntry::{ of: "", holds: "", at: 0L, ticks: false })
+  mm_must(core.made.entries.length() == 1, "past it all let go of first")
+}

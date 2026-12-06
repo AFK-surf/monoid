@@ -122,7 +122,9 @@ fn com_answer_chat(core : ClientCore, st : String, lang : String) -> base_codec:
     viewer_email: "alice@example.com",
     is_online: None,
   }
-  match core.answer_chat_topic(1L, topic, host) {
+  // (the chat's view as made, before it is shaped to go out (`chat_shown_out`, `output.ts` `shape`, which makes the
+  // value sent anew and keeps what is equal by its keys): its `#opened` is what this holds)
+  match core.answer_chat_view(1L, topic, host) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     other => panic("expected chat value, got " + (match other { Some(_) => "non-value"; None => "none" }))
   }

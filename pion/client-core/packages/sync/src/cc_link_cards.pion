@@ -528,14 +528,6 @@ fn CardShown::is_current(self : CardShown, c : present::PresentClock) -> Bool {
   self.clock.now <= c.now && c.now < self.until.unwrap_or(9223372036854775807L)
 }
 
-fn ClientCore::card_words_due(self : ClientCore, topic : protocol::Topic) -> Bool {
-  let st = topic_text(topic, "station")
-  let kept = match card_of(topic) { Some((_, k)) => k; None => return false }
-  // The evaluator checks access when this work is due. Checking the deadline alone needs no database read.
-  let held = match self.link_cards.held.get(st + "\n" + kept) { Some(v) => v; None => return false }
-  match held.shown { Some(v) if held.gen == self.station_gen(st) => !v.is_current(self.station_clock()); _ => false }
-}
-
 /// The `linkPreview` and `filePeek` topics: as the station said it last in this authorization, shown as the clients
 /// show it; else a station down said; else its refusal; else nothing yet (`Waiting`). Nothing of a station that may not
 /// be read; `Waiting` while its workspace's permissions are confirmed again.

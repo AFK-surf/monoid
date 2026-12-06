@@ -805,6 +805,8 @@ test "core-flows: times in words go out fresh a second past each minute, as the 
   let rt = effect::Runtime::new()
   let st = ChStation::new()
   let core = ch_core(rt, st)
+  // (the host's clock the words are made of, and the minute of: the runtime's)
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st2") }, fn() -> Int64 { rt.now() })
   let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\",\"last_seen\":0}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)])
   core.note_station_link(ch_st("st2"), ConnectionState::Disconnected("offline"))

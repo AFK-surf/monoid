@@ -19,6 +19,20 @@ pub fn FrameTouched::new() -> FrameTouched {
   FrameTouched::{ threads: Map::new(), jobs: false }
 }
 
+/// What the frame's events touched let go of (the core stopped, the account gone): nothing of it is read again.
+fn FrameTouched::let_go(self : FrameTouched) -> Unit {
+  self.threads = Map::new()
+  self.jobs = false
+}
+
+/// The threads the frame's events touched on the stations `gone` says let go of (their workspace dropped). Whether a
+/// job moved is not told by station, so it stays: what it reads again of a station gone reads nothing.
+fn ClientCore::frame_touched_forget(self : ClientCore, gone : (String) -> Bool) -> Unit {
+  for tk in self.frame_touched.threads.keys() {
+    if gone(made_station_of(tk)) { self.frame_touched.threads.remove(tk) }
+  }
+}
+
 fn frame_thread_key(st : String, th : Int) -> String {
   st + "\u{01}" + th.to_string()
 }

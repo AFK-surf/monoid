@@ -738,6 +738,8 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
   }
   sess.core.note_station_link(sess.core.station, sync::ConnectionState::Connected)
+  // (times in words kept fresh as every host keeps them as it makes the core: `core.ts` `keepTime`)
+  sess.core.keep_time()
   // (started as the runtime starts it once signed in, `core_runtime`'s `sess.core.start()`: the core is live)
   sess.live = j_b(args, "live")
   if sess.live {

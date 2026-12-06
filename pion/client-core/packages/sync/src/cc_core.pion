@@ -543,7 +543,7 @@ pub fn ClientCore::new(
     attention_asked: Map::new(),
     chat_rows_moved: Map::new(),
     search_stamps: SearchStamps::new(),
-    minute_clock: MinuteClock::{ on: false, armed: false, run: 0L, minute: -1L, remaking: false },
+    minute_clock: MinuteClock::new(),
     workspace_marks: views::MarksMemo::new(),
     profile_pace_reads: Map::new(),
     link_cards: LinkCards::new(),
@@ -712,7 +712,7 @@ pub fn ClientCore::new(
     sql::SqlResult::Err(_) => ()
   }
   router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-    core.minute_clock_made()
+    core.minute_clock_made(topic.name)
     core.evaluate_view_topic(id, topic)
   })
   // (what a subscription's value went under, so a `from` held under another is not taken: `store.ts` `#firstFrom`)

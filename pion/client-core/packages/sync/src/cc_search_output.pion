@@ -1,6 +1,5 @@
 // Search sends ChatItem rows, with the chat's menu and relative time. The sidebar still sends ListedChat.
 import "base_codec"
-import "effect"
 import "present"
 import "protocol"
 import "sql"
@@ -30,17 +29,15 @@ struct SearchTimeList {
 struct SearchStamps {
   items : Map[Int64, Array[SearchTimeList]]
   times : Map[Int64, SearchStamp]
-  profiles : Map[String, Bool]
   /// What each subscription sent last and the minute its words of time were said for (as made, or as the minute said
   /// them again).
   last : Map[Int64, (Int64, String, base_codec::Json)]
   mut offset : Int
   mut now : Int64
-  mut wake : Option[effect::Fiber[Unit]]
 }
 
 fn SearchStamps::new() -> SearchStamps {
-  SearchStamps::{ items: Map::new(), times: Map::new(), profiles: Map::new(), last: Map::new(), offset: 0, now: 0L, wake: None }
+  SearchStamps::{ items: Map::new(), times: Map::new(), last: Map::new(), offset: 0, now: 0L }
 }
 
 fn SearchStamps::clear(self : SearchStamps) -> Unit {
@@ -49,89 +46,25 @@ fn SearchStamps::clear(self : SearchStamps) -> Unit {
   self.last.clear()
 }
 
-fn SearchStamps::cancel_wake(self : SearchStamps) -> Unit {
-  match self.wake {
-    Some(fiber) => {
-      self.wake = None
-      fiber.interrupt()
-    }
-    None => ()
-  }
-}
-
-fn topic_has_minute_words(t : protocol::Topic) -> Bool {
-  t.name == "search" || t.name == "chatSearch" || t.name == "profilesOverview" ||
-  t.name == "linkPreview" || t.name == "filePeek"
-}
-
-/// Update words about time while a page shows them.
-fn ClientCore::topic_clock_follow(self : ClientCore, showing : Bool = false) -> Unit {
-  if !showing {
-    let gone : Array[Int64] = []
-    for id in self.search_stamps.items.keys() {
-      match self.router.active_sub_topic(id) {
-        Some(t) if t.name == "search" || t.name == "chatSearch" => ()
-        _ => gone.push(id)
-      }
-    }
-    for id in gone { self.search_stamps.items.remove(id) }
-    let left : Array[Int64] = []
-    for id in self.search_stamps.last.keys() {
-      match self.router.active_sub_topic(id) {
-        Some(t) if t.name == "search" || t.name == "chatSearch" => ()
-        _ => left.push(id)
-      }
-    }
-    for id in left { self.search_stamps.last.remove(id) }
-    let mut active = false
-    let profiles_shown : Map[String, Bool] = Map::new()
-    for t in self.all_active_topics() {
-      if t.name == "profiles" {
-        let key = protocol::topic_key(t)
-        if self.search_stamps.profiles.get(key).is_some() {
-          profiles_shown.set(key, true)
-          active = true
-        }
-      } else if topic_has_minute_words(t) {
-        active = true
-      }
-    }
-    for key in self.search_stamps.profiles.keys() {
-      if profiles_shown.get(key).is_none() { self.search_stamps.profiles.remove(key) }
-    }
-    if !active {
-      self.search_stamps.cancel_wake()
-      return
+/// What is kept of the searches shown no more let go of (their words of time are said again by the one minute clock,
+/// `cc_minute_clock.pion`).
+fn ClientCore::topic_clock_follow(self : ClientCore) -> Unit {
+  let gone : Array[Int64] = []
+  for id in self.search_stamps.items.keys() {
+    match self.router.active_sub_topic(id) {
+      Some(t) if t.name == "search" || t.name == "chatSearch" => ()
+      _ => gone.push(id)
     }
   }
-  if self.search_stamps.wake.is_some() { return }
-  let now = self.station_clock().now
-  // (a second past the minute, as the TypeScript core's clock ticks: `store.ts` `#tick`)
-  let delay = (60000L - now % 60000L + 1000L).to_int()
-  self.search_stamps.wake = Some(self.rt.fork_quiet_named("views:minute", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    // timer: the minute changes the times in words of search results, peek cards and account quota refills.
-    effect::sleep_later_k(delay, true, fn(slept : effect::Exit[Unit]) -> Unit {
-      if slept is effect::Exit::Succeeded(_) {
-        self.search_stamps.wake = None
-        self.refresh_search_times()
-        for name in ["linkPreview", "filePeek"] {
-          for pair in self.refresh_topic_with_topics(name, include=fn(t : protocol::Topic) -> Bool { self.card_words_due(t) }) {
-            let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-            self.emit_wire_out(json, bytes=bytes)
-          }
-        }
-        for pair in self.refresh_topic_with_topics("profiles", include=fn(t : protocol::Topic) -> Bool {
-          self.search_stamps.profiles.get(protocol::topic_key(t)).is_some()
-        }) {
-          let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-          self.emit_wire_out(json, bytes=bytes)
-        }
-        self.push_topic_changes("profilesOverview")
-        self.topic_clock_follow()
-      }
-      done(slept)
-    })
-  }))
+  for id in gone { self.search_stamps.items.remove(id) }
+  let left : Array[Int64] = []
+  for id in self.search_stamps.last.keys() {
+    match self.router.active_sub_topic(id) {
+      Some(t) if t.name == "search" || t.name == "chatSearch" => ()
+      _ => left.push(id)
+    }
+  }
+  for id in left { self.search_stamps.last.remove(id) }
 }
 
 fn SearchStamps::note_clock(self : SearchStamps, c : present::PresentClock) -> Unit {

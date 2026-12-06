@@ -22,6 +22,14 @@ pub struct MadeKept {
   mut minute : Int64
 }
 
+/// The station a key `<station>\u{1}<rest>` is of (an agent's attention made, a thread its frame touched).
+fn made_station_of(key : String) -> String {
+  match key.index_of("\u{1}") {
+    i if i >= 0 => key.slice(0, i)
+    _ => key
+  }
+}
+
 /// The most kept at once: the topics shown and their stations' parts are far fewer; past it, all are let go (each made
 /// again of now, as it would be in the next minute).
 let MADE_MOST : Int = 1024
@@ -44,6 +52,12 @@ pub fn MadeKept::topic_gone(self : MadeKept, key : String) -> Unit {
     if k.ends_with(tail) { gone.push(k) }
   }
   for k in gone { self.entries.remove(k) }
+}
+
+/// Keeps `e` as what was made under `at`, at most `MADE_MOST` in all (past it, all are let go first).
+fn MadeKept::keep(self : MadeKept, at : String, e : MadeEntry) -> Unit {
+  if self.entries.get(at).is_none() && self.entries.length() >= MADE_MOST { self.entries.clear() }
+  self.entries.set(at, e)
 }
 
 /// The minute moved on to `minute`: what held for another goes.
@@ -71,9 +85,9 @@ fn MadeKept::made(self : MadeKept, at : String, of : String, holds : String, tic
   if ticks { self.minute_at(now / 60000L) }
   match self.entries.get(at) {
     Some(e) => if e.holds == holds && e.of == of { return e.at }
-    None => if self.entries.length() >= MADE_MOST { self.entries.clear() }
+    None => ()
   }
-  self.entries.set(at, MadeEntry::{ of, holds, at: now, ticks })
+  self.keep(at, MadeEntry::{ of, holds, at: now, ticks })
   now
 }
 

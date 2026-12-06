@@ -214,7 +214,18 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   }
   let hub_flags = self.hub_connect_flags(ws)
   let can_resume = j_bool(connect, "hubTransferPending") && self.hub_can_manage(ws)
-  let chat_of = fn(key : String) -> Option[Int] { store::listed_thread_for_session(self.db, st, key) }
+  // (each session's thread read once as the page is made, however often `made_value` makes it)
+  let threads_read : Map[String, Option[Int]] = Map::new()
+  let chat_of = fn(key : String) -> Option[Int] {
+    match threads_read.get(key) {
+      Some(th) => th
+      None => {
+        let th = store::listed_thread_for_session(self.db, st, key)
+        threads_read.set(key, th)
+        th
+      }
+    }
+  }
   // (as it went out while it is made the same, its sessions' words of the moment it was made in this minute:
   // `output.ts` `kept`, the store keeping a page made again equal as it was, `collections.ts` `share`)
   let value = self.made_value(topic, self.station_clock(), fn(c : present::PresentClock) -> base_codec::Json {

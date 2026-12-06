@@ -64,6 +64,25 @@ fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
     }
   })
 }
+/// Whether one of this runtime's own subscriptions says times in words (`sync::topic_ticks`: `chat`, `stations`), what
+/// keeps the core's minute clock going (`store.ts` `#tick`).
+fn runtime_ticks_shown(sess : RuntimeSession) -> Bool {
+  for sub in sess.runtime_subs {
+    if sync::topic_ticks(sub.topic.name) { return true }
+  }
+  false
+}
+
+/// The minute moved on: each of this runtime's own subscriptions that says times in words made again, what changed of
+/// it going out, as the core does its router's (`minute_clock_remake`).
+fn runtime_ticks_remake(sess : RuntimeSession) -> Unit {
+  let names : Array[String] = []
+  for sub in sess.runtime_subs {
+    if sync::topic_ticks(sub.topic.name) && !names.contains(sub.topic.name) { names.push(sub.topic.name) }
+  }
+  for name in names { emit_topic_refresh(sess, name) }
+}
+
 fn clear_runtime_kept_tokens(sess : RuntimeSession, topic : protocol::Topic) -> Unit {
   let key = protocol::topic_key(topic)
   for other in sess.runtime_subs {
@@ -292,6 +311,8 @@ fn evaluate_runtime_topic(
   shown : Bool = false,
   chat_work : Option[sync::ChatListWork] = None,
 ) -> Option[protocol::CoreEvent] {
+  // (a value put together now: the minute the views are made for moves to its own, `cc_minute_clock.pion`)
+  sess.core.minute_clock_made(topic.name)
   match topic.name {
     "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work)
     "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess))

@@ -936,7 +936,9 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   }
   self.arm_earliest_long_jobs_wake(now_ms, keep_scope=Some(ws_scope))
 
-  let ran_from = fn(sess : String) -> Option[present::JobFrom] {
+  // (each session's chat read once as the view is made, however often `made_value` makes it: what it reads is the same)
+  let ran_from_read : Map[String, Option[present::JobFrom]] = Map::new()
+  let ran_from_of = fn(sess : String) -> Option[present::JobFrom] {
     let (owner_st, owner_sess) = match present::remote_owner(sess) {
       Some(p) => p
       None => return None
@@ -965,6 +967,16 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     }
     let mine = !multi || (match row { Some((_, _, _, m)) => m; None => false })
     Some(present::JobFrom::{ name: sname, chat: chat_j, mine: Some(mine) })
+  }
+  let ran_from = fn(sess : String) -> Option[present::JobFrom] {
+    match ran_from_read.get(sess) {
+      Some(f) => f
+      None => {
+        let f = ran_from_of(sess)
+        ran_from_read.set(sess, f)
+        f
+      }
+    }
   }
 
   let clock = present::PresentClock::{ now: now_ms, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }

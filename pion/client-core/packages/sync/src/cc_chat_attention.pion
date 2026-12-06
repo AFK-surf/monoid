@@ -35,7 +35,7 @@ fn ClientCore::chat_attention_again(self : ClientCore, topic : protocol::Topic, 
     Some(e) => e.of != of && !self.minute_clock.remaking
     None => false
   }
-  self.made.entries.set(key, MadeEntry::{ of, holds: "", at: host.now_ms, ticks: false })
+  self.made.keep(key, MadeEntry::{ of, holds: "", at: host.now_ms, ticks: false })
   if !again { return v }
   let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
   let agents : Array[base_codec::Json] = []
