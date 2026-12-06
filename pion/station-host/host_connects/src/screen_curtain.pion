@@ -1,0 +1,130 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+
+/// The Mac's privacy curtain to a person who drives it (station/src/screens/desktop.ts `setCurtain`, mesh/screens.ts
+/// `parseCurtain`; still.fail Helper's Curtain.swift): its displays black to whoever sits at it, its keyboard, mouse and
+/// speakers held. Only a view that drives puts it up or takes it away. The view that put it up holds it, by a serial
+/// of its own the helper keeps as its `owner` (ScreenViews' `curtain_holder` the same here): the helper, one at a time,
+/// takes away only its owner's, so a view only watching or ending (the screen locked first) never takes away one
+/// another view put up meanwhile.
+struct ScreenCurtain {
+  /// The helper asked: None reads it, Some sets it (`lock`: the screen locked before it goes; `owner`: a view's serial,
+  /// 0 none); what it says it is, None where it said nothing.
+  ask : (Option[Bool], Bool, Int) -> Option[Bool]
+  holder : AtomicInt
+  serial : AtomicInt
+  /// This view's serial while it holds it (0: it does not).
+  mut mine : Int
+}
+
+/// A helper whose `hello` says `curtain` among its capabilities: its curtain, the black saying `words`.
+fn helper_screen_curtain(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, words : host_upkeep::Words, views : ScreenViews) -> Option[ScreenCurtain] {
+  let hello = match helper.request(w,stop,[("op",base_codec::json_str("hello"))]) {
+    Ok(hello) => hello
+    Err(_) => return None
+  }
+  let mut has = false
+  if let Some(Arr(caps)) = base_codec::json_get(hello,"capabilities") {
+    for c in caps {
+      if c is Str("curtain") { has = true }
+    }
+  }
+  if !has { return None }
+  // (its going by itself comes on the helper's watch: woken as a view that may drive it opens)
+  views.wake_watch()
+  let said = words.tr("station.helper.curtain",[])
+  Some(ScreenCurtain::{holder:views.curtain_holder,serial:views.curtain_serial,mine:0,ask:fn(on : Option[Bool], lock : Bool, owner : Int) -> Option[Bool] {
+    let fields = [("op",base_codec::json_str("curtain"))]
+    if let Some(on) = on {
+      fields.push(("on",base_codec::json_bool(on)))
+      if on { fields.push(("words",base_codec::json_str(said))) }
+      if !on && lock { fields.push(("lock",base_codec::json_bool(true))) }
+      if owner != 0 { fields.push(("owner",base_codec::json_str("pion-"+owner.to_string()))) }
+    }
+    match helper.request(w,stop,fields) {
+      Ok(told) => station_common::json_bool_field(told,"on")
+      Err(_) => None
+    }
+  }})
+}
+
+/// What a client's input frame asks of the curtain (`{t: "curtain", on}`): up or not, None when it is not that.
+fn screen_curtain_request(raw : String) -> Option[Bool] {
+  let doc = match base_codec::json_parse(raw) {
+    Ok(doc) => doc
+    Err(_) => return None
+  }
+  if station_common::json_str_field(doc,"t") != Some("curtain") { return None }
+  match base_codec::json_get(doc,"on") {
+    Some(Bool(on)) => Some(on)
+    _ => None
+  }
+}
+
+/// The state that says it (`{curtain: {on, reason?}}`; none: `{curtain: null}`, to a view that only watches now).
+fn screen_curtain_state(on : Option[Bool], reason : String = "") -> String {
+  let said = match on {
+    Some(on) => {
+      let fields = [("on",base_codec::json_bool(on))]
+      if reason != "" { fields.push(("reason",base_codec::json_str(reason))) }
+      base_codec::json_obj(fields)
+    }
+    None => base_codec::json_null()
+  }
+  screen_packet(3,base_codec::json_stringify(base_codec::json_obj([("curtain",said)])))
+}
+
+/// Set as the driving view asks (taken away without a lock: its person asked; where another view holds it, theirs
+/// left up); what to tell it ("" where the helper said nothing). Up, it is held by a new serial; an answer lost is read
+/// back, and up after all it is this view's.
+fn ScreenCurtain::set(self : ScreenCurtain, on : Bool) -> String {
+  // (one this view does not hold: only read, never taken away)
+  if !on && self.mine == 0 {
+    return match (self.ask)(None,false,0) {
+      Some(now) => screen_curtain_state(Some(now))
+      None => ""
+    }
+  }
+  let serial = if on { self.serial.fetch_add(1)+1 } else { self.mine }
+  let now = match (self.ask)(Some(on),false,serial) {
+    Some(now) => Some(now)
+    None => (self.ask)(None,false,0)
+  }
+  match now {
+    Some(true) if on => {
+      self.mine = serial
+      self.holder.store(serial)
+      screen_curtain_state(Some(true))
+    }
+    Some(now) => {
+      if !now { self.let_go() }
+      screen_curtain_state(Some(now))
+    }
+    None => ""
+  }
+}
+
+/// Taken away, the screen locked first, where this view holds it (it only watches now, or ends); held on to where
+/// the helper did not answer or kept it up (the screen not locked), and let go of where it is another view's now.
+fn ScreenCurtain::down(self : ScreenCurtain) -> Unit {
+  if self.mine == 0 { return }
+  if self.holder.load() != self.mine {
+    self.mine = 0
+    return
+  }
+  match (self.ask)(Some(false),true,self.mine) {
+    Some(false) => self.let_go()
+    Some(true) => if self.holder.load() != self.mine { self.mine = 0 }
+    None => ()
+  }
+}
+
+fn ScreenCurtain::let_go(self : ScreenCurtain) -> Unit {
+  if self.mine != 0 && self.holder.load() == self.mine { self.holder.store(0) }
+  self.mine = 0
+}
+
+/// It went by itself (the helper's watch): nobody holds it now.
+fn ScreenCurtain::gone(self : ScreenCurtain) -> Unit { self.mine = 0 }
