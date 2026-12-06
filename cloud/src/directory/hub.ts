@@ -21,6 +21,13 @@ const HUB_IDENTITY_TTL_MS = 5 * 60 * 1000;
 const HUB_IDENTITY_REFRESH_COOLDOWN_MS = 10 * 1000;
 const HUB_WAKE_JTI_SKEW_SEC = 30;
 
+type HubKeyLookup =
+  | { status: "ok"; publicKey: string }
+  | { status: "unknown" }
+  | { status: "unavailable" };
+
+export type HubServiceVerifyResult = "ok" | "unauthorized" | "unavailable";
+
 const MODES: readonly AdminHubMode[] = ["off", "allowlist", "all"];
 
 type HubRow = {
@@ -183,6 +190,7 @@ export class DirectoryHub {
         nextUrl = "";
       } else {
         nextUrl = normalizeHubUrl(input.url, allowInsecure) ?? fail(400, "invalid_hub_url");
+        if (!hubIdentityOrigin(nextUrl, allowInsecure)) fail(400, "invalid_hub_url");
       }
     }
     let nextMode = row.mode;
@@ -244,24 +252,21 @@ export class DirectoryHub {
     return this.adminConfig(publicOrigin);
   }
 
-  async #hubPublicKey(origin: string, gen: number, kid: string): Promise<string | null> {
+  async #hubPublicKey(origin: string, gen: number, kid: string): Promise<HubKeyLookup> {
     const nowMs = clock.now();
     const cached =
       this.#identityCache && this.#identityCache.origin === origin && this.#identityCache.gen === gen
         ? this.#identityCache
         : null;
-    if (cached && nowMs - cached.fetchedAtMs < HUB_IDENTITY_TTL_MS) {
-      const hit = cached.keys.get(kid);
-      if (hit) return hit;
+    const fresh = cached && nowMs - cached.fetchedAtMs < HUB_IDENTITY_TTL_MS ? cached : null;
+    if (fresh) {
+      const hit = fresh.keys.get(kid);
+      if (hit) return { status: "ok", publicKey: hit };
     }
-    const stale = !cached || nowMs - cached.fetchedAtMs >= HUB_IDENTITY_TTL_MS;
     const canRefresh =
       this.#identityLastAttemptMs === 0 || nowMs - this.#identityLastAttemptMs >= HUB_IDENTITY_REFRESH_COOLDOWN_MS;
     if (!canRefresh && !this.#identityInFlight) {
-      return cached?.keys.get(kid) ?? null;
-    }
-    if (!stale && cached?.keys.has(kid)) {
-      return cached.keys.get(kid) ?? null;
+      return fresh ? { status: "unknown" } : { status: "unavailable" };
     }
     let inflight = this.#identityInFlight;
     if (!inflight || inflight.origin !== origin || inflight.gen !== gen) {
@@ -279,9 +284,21 @@ export class DirectoryHub {
       this.#identityInFlight = inflight;
     }
     const refreshed = await inflight.promise;
-    if (this.#identityGen !== gen) return null;
-    if (refreshed) return refreshed.get(kid) ?? null;
-    return cached?.keys.get(kid) ?? null;
+    if (this.#identityGen !== gen) return { status: "unknown" };
+    if (refreshed) {
+      const hit = refreshed.get(kid);
+      return hit ? { status: "ok", publicKey: hit } : { status: "unknown" };
+    }
+    // Never serve cached keys past HUB_IDENTITY_TTL_MS when discovery fails.
+    const stillFresh =
+      this.#identityCache &&
+      this.#identityCache.origin === origin &&
+      this.#identityCache.gen === gen &&
+      clock.now() - this.#identityCache.fetchedAtMs < HUB_IDENTITY_TTL_MS
+        ? this.#identityCache
+        : null;
+    const fallback = stillFresh?.keys.get(kid);
+    return fallback ? { status: "ok", publicKey: fallback } : { status: "unavailable" };
   }
 
   async #verifyServiceJwt(
@@ -291,24 +308,31 @@ export class DirectoryHub {
     path: string,
     bodySha256B64: string,
     allowInsecure: boolean,
-  ): Promise<{ jti: string; exp: number; gen: number } | null> {
+  ): Promise<
+    | { status: "ok"; jti: string; exp: number; gen: number }
+    | { status: "unauthorized" }
+    | { status: "unavailable" }
+  > {
     const hubUrl = this.#configuredUrl();
-    if (!hubUrl) return null;
+    if (!hubUrl) return { status: "unauthorized" };
     const identityOrigin = hubIdentityOrigin(hubUrl, allowInsecure);
-    if (!identityOrigin) return null;
+    if (!identityOrigin) return { status: "unauthorized" };
     const gen = this.#identityGen;
     const expectedAud = normalizeCloudOrigin(publicOrigin);
     const parsed = parseHubServiceJwt(jwt, expectedAud, method, path, bodySha256B64, nowSeconds());
-    if (!parsed) return null;
-    const pubKey = await this.#hubPublicKey(identityOrigin, gen, parsed.kid);
-    if (!pubKey || this.#identityGen !== gen) return null;
-    if (!verifyHubServiceJwtSignature(parsed, pubKey)) return null;
-    return { jti: parsed.jti, exp: parsed.exp, gen };
+    if (!parsed) return { status: "unauthorized" };
+    const lookup = await this.#hubPublicKey(identityOrigin, gen, parsed.kid);
+    if (lookup.status === "unavailable") return { status: "unavailable" };
+    if (lookup.status !== "ok" || this.#identityGen !== gen) return { status: "unauthorized" };
+    // Re-check expiry after async key discovery so a slow fetch cannot push an expired token past the window.
+    if (parsed.exp + HUB_WAKE_JTI_SKEW_SEC <= nowSeconds()) return { status: "unauthorized" };
+    if (!verifyHubServiceJwtSignature(parsed, lookup.publicKey)) return { status: "unauthorized" };
+    return { status: "ok", jti: parsed.jti, exp: parsed.exp, gen };
   }
 
-  async verifyHubLoad(jwt: string, bodySha256B64: string, publicOrigin: string, allowInsecure: boolean): Promise<boolean> {
+  async verifyHubLoad(jwt: string, bodySha256B64: string, publicOrigin: string, allowInsecure: boolean): Promise<HubServiceVerifyResult> {
     const verified = await this.#verifyServiceJwt(jwt, publicOrigin, "POST", "/v1/hub/load", bodySha256B64, allowInsecure);
-    return verified !== null;
+    return verified.status;
   }
 
   async wakeTarget(
@@ -320,9 +344,11 @@ export class DirectoryHub {
     allowInsecure: boolean,
   ) {
     const verified = await this.#verifyServiceJwt(jwt, publicOrigin, "POST", "/v1/hub/wake", bodySha256B64, allowInsecure);
-    if (!verified) return { error: "unauthorized" } as const;
+    if (verified.status === "unavailable") return { error: "identity_unavailable" } as const;
+    if (verified.status !== "ok") return { error: "unauthorized" } as const;
     // Atomic replay protection & authorization check inside Directory SQLite after signature verification.
     const now = nowSeconds();
+    if (verified.exp + HUB_WAKE_JTI_SKEW_SEC <= now) return { error: "unauthorized" } as const;
     this.#db.run("DELETE FROM hub_wake_jtis WHERE expires_at <= ?", now);
     const inserted = this.#db.ctx.storage.sql.exec(
       "INSERT OR IGNORE INTO hub_wake_jtis (jti, expires_at) VALUES (?, ?)",

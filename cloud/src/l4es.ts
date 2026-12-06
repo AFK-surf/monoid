@@ -98,6 +98,9 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
   const rawStation = input?.station;
   const station = validKeyHex(rawStation) ? rawStation : "";
   const found = await env.DIRECTORY.getByName("primary").hubWakeTarget(token, bsh, workspace, station);
+  if (found.error === "identity_unavailable") {
+    return reply({ status: "retry", code: "hub_identity_unavailable", retry_after_ms: 5_000 }, 503);
+  }
   if (found.error === "unauthorized") return unauthorized();
   if (!input || !workspace || !station) return refuse(400, "invalid_request", "workspace and station are required");
   if (found.error === "station_not_member") return refuse(403, found.error, "station is not a full member of a Hub-enabled workspace");

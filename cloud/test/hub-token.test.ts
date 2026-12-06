@@ -343,11 +343,13 @@ test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, 
   const hubKey1 = makeHubIdentityKey();
   const hubKey2 = makeHubIdentityKey();
   let publishedHubKeys = [hubKey1];
+  let hubIdentityUnavailable = false;
   const calls: { url: string; method: string; token: string | undefined; body: string }[] = [];
   let wakeAnswer = { status: 202, body: '{"status":"retry","code":"starting","retry_after_ms":1000}' };
   const h = await harness({
     hubIdentity: (request) => {
       if (request.url === "https://hub.example.test/.well-known/monoid-hub-identity") {
+        if (hubIdentityUnavailable) return { status: 503, body: '{"error":"unavailable"}' };
         return { status: 200, body: hubIdentityPayload(publishedHubKeys) };
       }
       return { status: 404, body: '{"error":"not_found"}' };
@@ -482,23 +484,31 @@ test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, 
   wakeAnswer = { status: 302, body: "{}" };
   await failure(await wake("22:34"), 502, "upstream_error");
 
-  // Hub key rotation: replace published key on Hub identity endpoint and advance clock past 10s cooldown.
+  // Hub key rotation: discovery outage returns retryable 503 (never terminal 401); once healthy, new key succeeds.
   publishedHubKeys = [hubKey2];
-  assert.equal((await h.fetch("/__test/later", {
+  hubIdentityUnavailable = true;
+  const nowRot1 = (await (await h.fetch("/__test/later", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ seconds: 11 }),
-  })).status, 200);
+  })).json() as { now: number }).now;
+  await failure(await wake("22:34", { key: hubKey2, overrides: { now: nowRot1 } }), 503, "hub_identity_unavailable");
+  hubIdentityUnavailable = false;
+  const nowRot2 = (await (await h.fetch("/__test/later", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ seconds: 11 }),
+  })).json() as { now: number }).now;
   wakeAnswer = { status: 202, body: JSON.stringify({ status: "retry", code: "starting", retry_after_ms: 1000 }) };
-  assert.equal((await wake("22:34", { key: hubKey2 })).status, 202);
-  await failure(await wake("22:34", { key: hubKey1 }), 401, "unauthorized");
+  assert.equal((await wake("22:34", { key: hubKey2, overrides: { now: nowRot2 } })).status, 202);
+  await failure(await wake("22:34", { key: hubKey1, overrides: { now: nowRot2 } }), 401, "unauthorized");
 
   // Mode "off" disables station wakes while keeping Hub identity verification intact.
   assert.equal((await admin("POST", "/v1/admin/hub", { mode: "off" })).status, 200);
-  await failure(await wake("22:34", { key: hubKey2 }), 403, "station_not_member");
+  await failure(await wake("22:34", { key: hubKey2, overrides: { now: nowRot2 } }), 403, "station_not_member");
   assert.equal((await admin("POST", "/v1/admin/hub", { mode: "all" })).status, 200);
 
   assert.deepEqual(await (await owner("DELETE", path)).json(), { l4es: null });
-  await failure(await wake("22:34", { key: hubKey2 }), 404, "l4es_not_bound");
+  await failure(await wake("22:34", { key: hubKey2, overrides: { now: nowRot2 } }), 404, "l4es_not_bound");
   assert.ok(!("l4es" in (await (await owner("GET", root)).json() as object)));
 });

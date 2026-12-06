@@ -713,7 +713,7 @@ export class Directory extends DurableObject<Env> {
     );
   }
 
-  verifyHubLoad(jwt: string, bodySha256B64: string): Promise<boolean> {
+  verifyHubLoad(jwt: string, bodySha256B64: string): Promise<"ok" | "unauthorized" | "unavailable"> {
     return this.#hub.verifyHubLoad(
       jwt,
       bodySha256B64,

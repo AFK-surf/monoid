@@ -41,7 +41,9 @@ export async function receiveHubLoad(request: Request, env: Env): Promise<Respon
   }
   const bsh = await sha256B64Url(rawBytes);
   const directory = env.DIRECTORY.getByName("primary");
-  if (!await directory.verifyHubLoad(token, bsh)) return reply({ error: "forbidden" }, 403);
+  const authResult = await directory.verifyHubLoad(token, bsh);
+  if (authResult === "unavailable") return reply({ error: "hub_identity_unavailable" }, 503);
+  if (authResult !== "ok") return reply({ error: "forbidden" }, 403);
   let input: unknown;
   try {
     input = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(rawBytes));
