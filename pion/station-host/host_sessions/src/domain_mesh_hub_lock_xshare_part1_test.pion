@@ -377,11 +377,12 @@ test "parity(remote-gone-sweep): <64hex>.gone-<8hex> tombstone is never double-s
 }
 
 test "parity(hub-recover-waits-bounded): restore_waiting_timers uses session_recover_waits when complete and falls back when incomplete" {
-  let run_case = fn(idle_n : Int) -> (Int, Int, String) {
+  let run_case = fn(idle_n : Int) -> (Int, Int, Int, String) {
     let db = match sql_db::Db::attach(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
     match db.exec(
       "CREATE TABLE sessions(key TEXT PRIMARY KEY, ws TEXT, runtime TEXT, archived_at INTEGER, running INTEGER);" +
       "CREATE TABLE turns(id TEXT PRIMARY KEY, session_key TEXT, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, ended_at INTEGER, started_at INTEGER, wait_watch INTEGER);" +
+      "CREATE INDEX turns_session ON turns(session_key, started_at);" +
       "CREATE TABLE handed_over(session TEXT PRIMARY KEY);" +
       "CREATE TABLE session_recover_waits(session TEXT PRIMARY KEY, awake_deadline INTEGER) WITHOUT ROWID;" +
       "CREATE TABLE session_recover_wait_meta(id INTEGER PRIMARY KEY CHECK(id=1), cursor TEXT, complete INTEGER NOT NULL) WITHOUT ROWID;" +
@@ -400,9 +401,15 @@ test "parity(hub-recover-waits-bounded): restore_waiting_timers uses session_rec
       db.run("INSERT INTO sessions(key,ws,runtime,archived_at,running) VALUES('w-due','w1','claude',NULL,0)", [])?
       db.run("INSERT INTO turns(id,session_key,outcome,detail,declared,wait_seconds,ended_at,started_at,wait_watch) VALUES('tw-due','w-due','completed','','waiting',5,10000,9000,NULL)", [])?
       db.run("INSERT INTO session_recover_waits(session,awake_deadline) VALUES('w-due',NULL)", [])?
-      // One waiting session NOT in session_recover_waits (proves complete=1 uses the index and complete=0 falls back).
+      // One rate_limit: failed session in session_recover_waits (test 2 parity: refill recovery).
+      db.run("INSERT INTO sessions(key,ws,runtime,archived_at,running) VALUES('w-refill','w1','claude',NULL,0)", [])?
+      db.run("INSERT INTO turns(id,session_key,outcome,detail,declared,wait_seconds,ended_at,started_at,wait_watch) VALUES('tw-refill','w-refill','failed','rate_limit:tomorrow',NULL,NULL,10000,9000,NULL)", [])?
+      db.run("INSERT INTO session_recover_waits(session,awake_deadline) VALUES('w-refill',NULL)", [])?
+      // One waiting session + one rate_limit: session NOT in session_recover_waits (proves complete=1 uses index and complete=0 falls back).
       db.run("INSERT INTO sessions(key,ws,runtime,archived_at,running) VALUES('w-unindexed','w1','claude',NULL,0)", [])?
       db.run("INSERT INTO turns(id,session_key,outcome,detail,declared,wait_seconds,ended_at,started_at,wait_watch) VALUES('tw-un','w-unindexed','completed','','waiting',15,10000,9000,NULL)", [])?
+      db.run("INSERT INTO sessions(key,ws,runtime,archived_at,running) VALUES('w-refill-unindexed','w1','claude',NULL,0)", [])?
+      db.run("INSERT INTO turns(id,session_key,outcome,detail,declared,wait_seconds,ended_at,started_at,wait_watch) VALUES('tw-refill-un','w-refill-unindexed','failed','rate_limit:tomorrow',NULL,NULL,10000,9000,NULL)", [])?
       Ok(())
     }) { Ok(_) => (); Err(e) => panic(e.message) }
 
@@ -411,28 +418,38 @@ test "parity(hub-recover-waits-bounded): restore_waiting_timers uses session_rec
     let mut plan = ""
     for r in plan_rows { plan = plan + text_column(r, "detail") + "\n" }
 
-    // 1. With complete=1: only the 2 indexed waiting sessions are restored (O(waiting), independent of idle_n).
+    // 1. With complete=1: only the 3 indexed sessions (w-live, w-due, w-refill) are restored (O(waiting), independent of idle_n).
+    let mut indexed_steps = 0
+    db.set_query_observer(
+      Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, steps : Int) -> Unit {
+        if sql == RECOVER_WAITS_INDEXED_SQL { indexed_steps = indexed_steps + steps }
+      }),
+    )
     let owner1 = wt_test_owner("")
     restore_waiting_timers(db, owner1, Map::new(), 20000L, 50000L)
+    db.set_query_observer(None)
     let c1 = owner1.waiting.length()
     debug_assert(owner1.waiting.contains("w-live") && owner1.waiting["w-live"].due_mono_ms == 70000L, "w-live remaining 20s")
     debug_assert(owner1.waiting.contains("w-due") && owner1.waiting["w-due"].due_mono_ms == 50000L, "w-due elapsed clamped to 0ms")
-    debug_assert(!owner1.waiting.contains("w-unindexed"), "complete=1 drives from session_recover_waits")
+    debug_assert(owner1.waiting.contains("w-refill") && owner1.waiting["w-refill"].due_mono_ms == 50000L, "w-refill recovered on indexed path")
+    debug_assert(!owner1.waiting.contains("w-unindexed") && !owner1.waiting.contains("w-refill-unindexed"), "complete=1 drives from session_recover_waits")
 
-    // 2. With complete=0: falls back to full sessions scan and recovers w-unindexed too.
+    // 2. With complete=0: falls back to full sessions scan and recovers both unindexed waiting & rate_limit: refill sessions.
     match db.run("UPDATE session_recover_wait_meta SET complete=0 WHERE id=1", []) { Ok(_) => (); Err(e) => panic(e.message) }
     let owner2 = wt_test_owner("")
     restore_waiting_timers(db, owner2, Map::new(), 20000L, 50000L)
     let c2 = owner2.waiting.length()
     debug_assert(owner2.waiting.contains("w-unindexed"), "complete=0 fallback recovers unindexed waiting session")
+    debug_assert(owner2.waiting.contains("w-refill-unindexed"), "complete=0 fallback recovers unindexed rate_limit: refill session")
     db.close()
-    (c1, c2, plan)
+    (c1, c2, indexed_steps, plan)
   }
 
-  let (c40, f40, plan40) = run_case(40)
-  let (c400, f400, plan400) = run_case(400)
-  debug_assert(c40 == 2 && c400 == 2, "indexed restore count invariant across 40 vs 400 idle sessions")
-  debug_assert(f40 == 3 && f400 == 3, "fallback restore recovers all 3 waiting sessions")
+  let (c40, f40, s40, plan40) = run_case(40)
+  let (c400, f400, s400, plan400) = run_case(400)
+  debug_assert(c40 == 3 && c400 == 3, "indexed restore count invariant across 40 vs 400 idle sessions")
+  debug_assert(f40 == 5 && f400 == 5, "fallback restore recovers all 5 waiting+refill sessions")
+  debug_assert(s40 > 0 && s400 == s40, "constant indexed vm_steps across 40 vs 400 idle sessions: " + s40.to_string() + " vs " + s400.to_string())
   debug_assert(plan40.contains("SCAN w") || plan40.contains("session_recover_waits"), "plan drives from session_recover_waits: " + plan40)
   debug_assert(plan40.contains("SEARCH s USING") && plan400.contains("SEARCH s USING"), "sessions joined by primary key, never full scanned")
 }

@@ -58,9 +58,46 @@
     {
       "ts_file": "station/test/cloud-state.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion", "test": "parity(cloud-state): cloud.json round-trips Hub settings and drops invalid Hub settings"}, {"file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion", "test": "parity(cloud-state): unreadable cloud.json fails without leaking secret contents"}, {"file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion", "test": "parity(cloud-state): workspace_emoji and workspace_icon persist for home and joined workspaces and clear when omitted"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(cloud-state): cloud.json round-trips valid hub, drops invalid hub, reloads without spurious change, and redacts corrupt file"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(cloud-state): apply_text_frame persists and clears workspace_emoji and workspace_icon for home and joined workspaces"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(cloud-state): membership(ws) matches memberships() across home, waiting, chosen, other, and missing, and removed_at empties memberships()"}, {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "route_incoming_peer fails closed when station has no home workspace"}, {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "route_incoming_peer fails closed when peer equals self station_id"}],
-      "bugs_fixed": ["station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents"],
-      "missing_assertions": ["Node fs.watch EMFILE error recovery (Pion reloads via reload_state_if_changed without fs.watch) and HTTP cloud routing config-document isolation"],
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
+          "test": "parity(cloud-state): cloud.json round-trips Hub settings and drops invalid Hub settings"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
+          "test": "parity(cloud-state): unreadable cloud.json fails without leaking secret contents"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
+          "test": "parity(cloud-state): workspace_emoji and workspace_icon persist for home and joined workspaces and clear when omitted"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion",
+          "test": "parity(cloud-state): cloud.json round-trips valid hub, drops invalid hub, reloads without spurious change, and redacts corrupt file"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion",
+          "test": "parity(cloud-state): apply_text_frame persists and clears workspace_emoji and workspace_icon for home and joined workspaces"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion",
+          "test": "parity(cloud-state): membership(ws) matches memberships() across home, waiting, chosen, other, and missing, and removed_at empties memberships()"
+        },
+        {
+          "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
+          "test": "route_incoming_peer fails closed when station has no home workspace"
+        },
+        {
+          "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
+          "test": "route_incoming_peer fails closed when peer equals self station_id"
+        }
+      ],
+      "bugs_fixed": [
+        "station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents"
+      ],
+      "missing_assertions": [
+        "Node fs.watch EMFILE error recovery (Pion reloads via reload_state_if_changed without fs.watch) and HTTP cloud routing config-document isolation"
+      ],
       "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency (home/waiting/chosen/other/missing + removed_at), workspace_emoji/icon persistence, and peer refusal paths verified in station_cloud and station_mesh; Node fs.watch EMFILE and HTTP cloud route config-document test remain partial."
     },
     {
@@ -126,18 +163,20 @@
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_main/src/updates_test.pion",
           "test": "codex repair checks features list, HOME directory restriction, and pre-swap file identity"
+        },
+        {
+          "file": "pion/station-host/host_main/src/updates_test.pion",
+          "test": "parity(codex-repair): native ELF vs shell wrapper detection, npm platform executable resolution, and missing companion diagnosis"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "npm launcher platform executable resolution, missing companion diagnosis, and rollback preserving post-switch user modifications"
-      ],
-      "notes": "Core codex repair feature check, HOME boundary, and pre-swap identity verified in host_main/src/updates_test.pion."
+      "missing_assertions": [],
+      "notes": "Verified all 4 test cases of codex-repair.test.ts: native ELF vs shell wrapper detection, codex_features_wants_host, npm platform executable resolution & missing companion check, HOME boundary, pre-swap identity refusal, and non-destructive rollback preserving post-switch user changes."
     },
     {
       "ts_file": "station/test/codex.test.ts",
@@ -250,13 +289,17 @@
         {
           "file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion",
           "test": "r3: config.pion detects sub-millisecond mtime change on same inode and equal length"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/config_parity_test.pion",
+          "test": "parity(config-file): corrupt config refused without clobbering, unknown fields kept, 0600 private write, and failed edit rollback"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Serialized updateSoon coalescing, corrupt config refusal without clobbering, and chmod 0600 enforcement on real disk"
+        "station/test/config-file.test.ts:65-196 Node ConfigFile.watch() async updateSoon coalescing, external edit notifications, and main-thread syncCalls==[] instrumentation"
       ],
-      "notes": "station_ops/src/r2_regression_test.pion verifies concurrent external edit detection and sub-ms mtime change detection."
+      "notes": "Corrupt/non-object config refusal without clobbering, unknown field preservation, private write_private, validation rollback/on_fail, and external edit/mtime detection verified; Node-specific ConfigFile.watch()/syncCalls (lines 65-196) remain partial."
     },
     {
       "ts_file": "station/test/config-rows.test.ts",
@@ -378,13 +421,17 @@
         {
           "file": "pion/station-host/host_main/src/copilot_door_test.pion",
           "test": "copilot_door (P0-2): hn_write_all_fd retries EAGAIN on non-blocking socket without truncating SSE and aborts on cancel"
+        },
+        {
+          "file": "pion/station-host/host_main/src/copilot_door_test.pion",
+          "test": "parity(copilot-door): auth gating, revoked share 503, 401 lease renewal + POST body replay, and GET zero-body forwarding"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live loopback HTTP proxy forwarding to mock upstream Copilot API with 401 lease renewal retry"
+        "station/test/copilot-door.test.ts:54-56,85-88: live loopback HTTP forwarding via hn_http_stream_to_fd observing both upstream Bearer Authorization headers, final response body, and GET /models content-length: 0"
       ],
-      "notes": "Path parsing, header filtering, strict session auth, and non-blocking SSE EAGAIN/cancel handling verified in copilot_door_test.pion."
+      "notes": "Verified session/profile/HMAC auth gating (403), revoked share (503), 401 lease renewal + POST body replay, double-slash rejection (404), GET zero-body forwarding on production run_copilot_door_request + socketpair, and non-blocking SSE EAGAIN/cancel handling; live loopback hn_http_stream_to_fd forwarding remains partial."
     },
     {
       "ts_file": "station/test/copilot.test.ts",
@@ -431,7 +478,20 @@
     {
       "ts_file": "station/test/cross-os-move-paths.test.ts",
       "status": "ported_new",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/move_paths_context_parity_test.pion", "test": "parity(cross-os-move-paths): moved_path rewrites Windows and POSIX data-directory prefixes across OSes"}, {"file": "pion/station/packages/builders_replica/src/builders_replica_test.pion", "test": "moved and carried_to path remapping"}, {"file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part1_test.pion", "test": "parity(cross-os-move-paths): carried_to, import_rows_tx, import_usage_in_tx, and carry_place rewrite Windows source paths"}],
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/move_paths_context_parity_test.pion",
+          "test": "parity(cross-os-move-paths): moved_path rewrites Windows and POSIX data-directory prefixes across OSes"
+        },
+        {
+          "file": "pion/station/packages/builders_replica/src/builders_replica_test.pion",
+          "test": "moved and carried_to path remapping"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part1_test.pion",
+          "test": "parity(cross-os-move-paths): carried_to, import_rows_tx, import_usage_in_tx, and carry_place rewrite Windows source paths"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "Verified moved_path, carried_to, import_rows_tx, import_usage_in_tx, and builders_replica::carry_place rewriting Windows-origin source paths onto local dataDir."

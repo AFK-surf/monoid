@@ -8,6 +8,7 @@ import "builders_core"
 import "builders_search"
 import "builders_usage"
 import "host_native"
+import "locate"
 import "station_sys"
 
 fn cr_tmp(tag : String) -> String {
@@ -201,4 +202,57 @@ test "parity(cold-readers): compressed history keeps usage offsets and subagent 
 
   host_native::release_shell()
   cr_rm(root)
+}
+
+test "parity(cold-readers): locate::Finder discovers home/projects/* compressed transcript and multi-frame seekable zstd.segments reads via tail_read and read_from" {
+  let home = cr_tmp("finder-seg")
+  let proj_x = home + "/projects/x"
+  debug_assert(station_sys::mkdir_p(proj_x), "mkdir projects/x")
+  let path = proj_x + "/archive-test.jsonl"
+  let content = cr_user_line("seg-one") + cr_user_line("seg-two")
+  cr_write(path, content)
+
+  debug_assert(host_native::acquire_shell(home), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  // Pack into real multi-frame seekable .jsonl.zst via `zstd.segments` (same engine as `packed`).
+  let seg_args = base_codec::json_obj([
+    ("path", base_codec::json_str(path)),
+    ("out", base_codec::json_str(path + ".zst")),
+    ("unzstd", base_codec::json_bool(false)),
+    ("segment", base_codec::json_int(32)),
+  ])
+  match client.shell_call_wait("zstd.segments", seg_args, None) {
+    Ok(_) => ()
+    Err(e) => { host_native::release_shell(); cr_rm(home); panic("zstd.segments failed: " + e.message) }
+  }
+  debug_assert(station_sys::unlink(path), "unlink plain after zstd.segments")
+  debug_assert(station_sys::lstat_raw(path + ".zst").is_some(), ".zst exists")
+
+  // Verify `locate::Finder::transcript_path` discovers the compressed transcript under `home/projects/*`.
+  let finder = locate::Finder::new(client, "/")
+  let found = finder.transcript_path("claude", home + "/data", [home], "archive-test", [], true)
+  debug_assert(found == Some(path), "Finder::transcript_path discovered compressed transcript")
+
+  // Verify `builders_search::tail_read` reads both entries from the multi-frame seekable .jsonl.zst.
+  let r1 = match builders_search::tail_read(client, "claude", base_codec::json_obj([("path", base_codec::json_str(path))])) {
+    Ok(v) => v
+    Err(e) => { host_native::release_shell(); cr_rm(home); panic("tail_read seg: " + e) }
+  }
+  let texts = cr_entry_texts(r1)
+  debug_assert(texts.length() == 2 && texts[0] == "seg-one" && texts[1] == "seg-two", "tail_read multi-frame seekable zst")
+
+  // Verify `builders_usage::read_from` seeks into the second line offset of the multi-frame seekable .jsonl.zst.
+  let off1 = cr_user_line("seg-one").length().to_int64()
+  let mut got = ""
+  match builders_usage::read_from(client, path, off1, fn(part : builders_usage::Part) -> Result[Bool, String] {
+    got = got + part.bytes.to_string()
+    Ok(true)
+  }) {
+    Ok(_) => ()
+    Err(e) => { host_native::release_shell(); cr_rm(home); panic("read_from seg: " + e) }
+  }
+  debug_assert(got == cr_user_line("seg-two"), "read_from seeks accurately in multi-frame zstd.segments")
+
+  host_native::release_shell()
+  cr_rm(home)
 }

@@ -261,3 +261,12 @@ pub fn find_said_in_threads(db : sql::Sql, targets : Array[(String, Int)], terms
 pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : String) -> sql::SqlResult[Int] {
   db.run("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(json), base_codec::json_str(station), base_codec::json_int(thread)])
 }
+
+/// The number of a held message whose timestamp a quote names (`logs.ts` `messageAt`).
+pub fn message_at(db : sql::Sql, station : String, thread : Int, ts : String) -> Option[Int] {
+  let params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(ts)]
+  match db.all("SELECT n FROM entry WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.ts') = ? ORDER BY n LIMIT 1", params=params) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(sql::col_int(rows[0], 0))
+    _ => None
+  }
+}

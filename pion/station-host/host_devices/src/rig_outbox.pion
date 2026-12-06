@@ -240,6 +240,17 @@ fn rig_outbox_drain_rows(
   ws : String,
   rig_id : String,
 ) -> Bool {
+  rig_outbox_drain_rows_with(store, ws, rig_id, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
+  })
+}
+
+fn rig_outbox_drain_rows_with(
+  store : DevicesStore,
+  ws : String,
+  rig_id : String,
+  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+) -> Bool {
   let rows = rig_outbox_rows(store.db, ws, rig_id)
   for row in rows {
     let (n, kind, body_str) = row
@@ -255,7 +266,7 @@ fn rig_outbox_drain_rows(
       }
       _ => ()
     }
-    match forward_rig_rpc_raw(store.rig_host_bridge, ws, rig_id, rpc_fields) {
+    match rpc_fn(ws, rig_id, rpc_fields) {
       Ok(_) => rig_outbox_delete(store.db, n)
       Err(msg) => {
         if is_transient_rig_rpc_err(msg) {
@@ -278,7 +289,21 @@ fn rig_outbox_flush_one(
   rig_id : String,
   now_ms : Int64,
 ) -> Bool {
-  let all_ok = rig_outbox_drain_rows(store, ws, rig_id)
+  rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rig_id, now_ms, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
+  })
+}
+
+fn rig_outbox_flush_one_with(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  outbox : RigOutboxState,
+  ws : String,
+  rig_id : String,
+  now_ms : Int64,
+  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+) -> Bool {
+  let all_ok = rig_outbox_drain_rows_with(store, ws, rig_id, rpc_fn)
   if all_ok {
     let undel = rig_reqs.reqs.undelivered(ws, rig_id)
     for u in undel {
@@ -388,6 +413,21 @@ fn handle_rig_heard_and_flush(
   describe_json : String,
   now_ms : Int64,
 ) -> Unit {
+  handle_rig_heard_and_flush_with(store, rig_reqs, outbox, ws, rig_id, describe_json, now_ms, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
+  })
+}
+
+fn handle_rig_heard_and_flush_with(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  outbox : RigOutboxState,
+  ws : String,
+  rig_id : String,
+  describe_json : String,
+  now_ms : Int64,
+  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+) -> Unit {
   if describe_json != "" {
     match base_codec::json_parse(describe_json) {
       Ok(snap) => {
@@ -403,7 +443,7 @@ fn handle_rig_heard_and_flush(
     Some(e) if e.over => { let _ = outbox.carry.remove(k) }
     _ => ()
   }
-  let _ = rig_outbox_flush_one(store, rig_reqs, outbox, ws, rig_id, now_ms)
+  let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rig_id, now_ms, rpc_fn)
 }
 
 fn handle_rig_outbox_enqueue_and_flush(
@@ -434,29 +474,48 @@ fn handle_rig_workspace_snapshot(
   now_ms : Int64,
   reply : Channel[Result[String, String]],
 ) -> Unit {
+  handle_rig_workspace_snapshot_with(store, rig_reqs, outbox, ws, rig_ids_csv, now_ms, reply, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
+  })
+}
+
+fn handle_rig_workspace_snapshot_with(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  outbox : RigOutboxState,
+  ws : String,
+  rig_ids_csv : String,
+  now_ms : Int64,
+  reply : Channel[Result[String, String]],
+  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+) -> Unit {
   let rig_ids = if rig_ids_csv == "" { [] } else { rig_ids_csv.split(",") }
   let out : Array[(String, base_codec::Json)] = []
   for rid in rig_ids {
     if rid == "" { continue }
     let k = rig_pair_key(ws, rid)
-    // On-demand `rig.describe` when not yet heard (and flush any queued outbox items).
+    // On-demand `rig.describe` when not yet heard (and flush any queued outbox items or undelivered grants).
     if !outbox.heard.contains(k) {
       let rpc_fields : Array[(String, base_codec::Json)] = [
         ("method", base_codec::json_str("rig.describe")),
         ("workspace", base_codec::json_str(ws)),
       ]
-      match forward_rig_rpc_raw(store.rig_host_bridge, ws, rid, rpc_fields) {
+      match rpc_fn(ws, rid, rpc_fields) {
         Ok(desc_j) => {
           if rig_snapshot_order_accept(outbox, ws, rid, desc_j) {
             record_rig_heard(outbox, ws, rid, true, base_codec::json_stringify(desc_j), now_ms)
             reconcile_rig_snapshot(store, rig_reqs, ws, rid, desc_j)
           }
-          let _ = rig_outbox_flush_one(store, rig_reqs, outbox, ws, rid, now_ms)
+          let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rid, now_ms, rpc_fn)
         }
         Err(_) => record_rig_heard(outbox, ws, rid, false, "", now_ms)
       }
-    } else if rig_outbox_rows(store.db, ws, rid).length() > 0 {
-      let _ = rig_outbox_flush_one(store, rig_reqs, outbox, ws, rid, now_ms)
+    } else if rig_outbox_rows(store.db, ws, rid).length() > 0 || rig_reqs.reqs.undelivered(ws, rid).length() > 0 {
+      match outbox.carry.get(k) {
+        Some(e) if e.over => { let _ = outbox.carry.remove(k) }
+        _ => ()
+      }
+      let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rid, now_ms, rpc_fn)
     }
     let h_opt = outbox.heard.get(k)
     let req_arr : Array[base_codec::Json] = []

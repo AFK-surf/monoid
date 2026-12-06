@@ -9,15 +9,17 @@
         {
           "file": "pion/station-host/host_sessions/src/search_parity_match_test.pion",
           "test": "parity(search-bounded): top-k pagination preserves title priority, timestamps, input order ties, limit/offset, and more"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/search_parity_bounded_handed_test.pion",
+          "test": "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream cancel, SEARCH_NEXT_MESSAGES EXPLAIN, and cross-workspace merged body skip"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "pickAsync mid-stream cancellation between batches",
-        "stationDocs EXPLAIN QUERY PLAN on SEARCH_NEXT_MESSAGES and cross-workspace merged body skip proxy assertion",
-        "datesRead bound and body release after scanning"
+        "station/test/search-bounded.test.ts:13-27,29-45: JS getter datesRead <= count+8 and body-only-read-while-scanning instrumentation (Pion Pages::add takes value struct Doc)"
       ],
-      "notes": "builders_search::Pages top-k bounded pagination, title priority, timestamp ordering, and input-order tie-breaking verified."
+      "notes": "Verified builders_search::Pages top-k pagination & excerpt retention, ActiveQuery mid-stream cancellation (<=257 rows), SEARCH_NEXT_MESSAGES EXPLAIN QUERY PLAN (incl. SEARCH m USING INDEX), and real SQLite observer cross-workspace merged body skip & in-flight snapshot bound; JS getter datesRead/body timing remains partial."
     },
     {
       "ts_file": "station/test/search-chat-only.test.ts",
@@ -34,19 +36,20 @@
     },
     {
       "ts_file": "station/test/search-handed.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/search_parity_match_test.pion",
           "test": "parity(search): CJK/Unicode case-insensitive matching, skill ranking, bigrams, partial fallback, and visibility"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/search_parity_bounded_handed_test.pion",
+          "test": "parity(search-handed): run_local_search_with and HistorySessionSnapshot exclude handed_over sessions before and after scope/session-list prep, and hand-off clears came_from while keeping began_on"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "End-to-end Search program + historySessionSnapshot exclusion of handed_over sessions before/after search_scope and session_list preparation",
-        "Store.handOff clearing came_from while keeping began_on"
-      ],
-      "notes": "builders_search::sees exclusion of handed:<ws> verified for both home and non-home askers."
+      "missing_assertions": [],
+      "notes": "Verified builders_search::sees, run_local_search_with (chat/job), and HistorySessionSnapshot exclusion of handed_over sessions before and after search_scope/session_list preparation for home=false/true, calling production handover_out::mark_sessions_handed to verify ws='handed:w', came_from=NULL, and began_on preservation."
     },
     {
       "ts_file": "station/test/search-history-bounded.test.ts",
@@ -59,14 +62,17 @@
         {
           "file": "pion/station/packages/builders_search/src/builders_search_test.pion",
           "test": "HistoriesStepper P11 interleaved A/B cancel + tail overlap + exact-once text.close across all 5 exit paths"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/search_parity_history_limits_test.pion",
+          "test": "parity(search-history-bounded): 16 MiB growing file budget stop, 3 MiB long-line pre-parse stop, mid-file cancel, and 12-step offset=3 limit=2 pagination"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "16 MiB growing file single-read budget stop and 3 MiB long-line pre-parse stop on real filesystem",
-        "12-step history pagination offset=3 limit=2 returning original step numbers [8, 7]"
+        "station/test/search-history-bounded.test.ts:43-59,61-77,79-91: exact fs.FileHandle.read() single-read count (reads.count() === 1) for 16 MiB growing file, 3 MiB long line, and mid-file cancel"
       ],
-      "notes": "Existing builders_search_test.pion covers HistoriesStepper deadline/cancel/handle-close state machine; real-file read-count instrumentation remains deferred."
+      "notes": "Verified 16 MiB growing file P11 budget stop (left:1, more:true), 3 MiB long-line budget stop, mid-file cancellation, and 12-step offset=3 limit=2 pagination returning original step numbers [8, 7] with exact left===0; exact OS read() syscall count remains partial."
     },
     {
       "ts_file": "station/test/search-history-candidates.test.ts",
@@ -113,19 +119,20 @@
     },
     {
       "ts_file": "station/test/search-history-sources-snapshot.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/search_parity_scope_test.pion",
           "test": "parity(search-history-sources-snapshot): runtime_session_sources preserves order and current source placement"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/search_parity_history_limits_test.pion",
+          "test": "parity(search-history-sources-snapshot): dual-connection temp-table isolation, query_only fallback, and embedded-NUL runtime source ids"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Temp-table history_runtime_snapshot_* isolation through concurrent deletes/updates and PRAGMA query_only fallback",
-        "Embedded-NUL runtime source id identity preservation"
-      ],
-      "notes": "readops_core::runtime_session_sources ordering and current-source-last placement verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Verified dual-connection 320-row history_runtime_snapshot_* isolation through concurrent deletes/updates, 0 leaked temp tables on close, deferred tx + PRAGMA query_only=ON fallback parity, and 141-source embedded-NUL identity preservation."
     },
     {
       "ts_file": "station/test/search-history-visibility.test.ts",
@@ -205,13 +212,17 @@
         {
           "file": "pion/station-host/host_sessions/src/search_parity_scope_test.pion",
           "test": "parity(search-scope-lifecycle): failed old-membership batch rolls cursor and candidates back together"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/search_parity_bounded_handed_test.pion",
+          "test": "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-connection snapshot visibility recheck, and old-writer replacements"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "600-thread scope page merge tie-order parity, worker scopePending signaling, SharedArrayBuffer priority handover, and two-connection old-writer repair"
+        "station/test/search-scope-lifecycle.test.ts:48-75,140-194: async worker_threads scopePending signaling and SharedArrayBuffer priority handover"
       ],
-      "notes": "Atomic rollback of search_scope_members and meta cursor on trigger abort verified; worker/multi-connection lifecycle remains deferred."
+      "notes": "Atomic rollback, 600-thread scope page merge tie-order parity, two-connection snapshot visibility recheck, and two-connection old-writer INSERT/UPDATE OR REPLACE repair under recursive_triggers OFF/ON verified; async worker_threads SAB handover remains partial."
     },
     {
       "ts_file": "station/test/search-tools.test.ts",
@@ -230,18 +241,20 @@
     },
     {
       "ts_file": "station/test/search-workspace-scope.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/search_parity_scope_test.pion",
           "test": "parity(search-scope-index): candidate scopes follow old rows, rowid replacements, non-ASCII ws, and missing sessions"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/search_parity_bounded_handed_test.pion",
+          "test": "parity(search-workspace-scope): prepared search_scope_threads visits only visible chats out of 400 away chats"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "400-away-chat proxy visit count proving stationDocs only visits visible chats when search_scope_threads is prepared"
-      ],
-      "notes": "Scope index candidate membership verified; ReadingStepper visit-count proxy assertion remains deferred."
+      "missing_assertions": [],
+      "notes": "Verified real SQLite query observer visit count on SELECT * FROM threads WHERE id = ? proving prepared search_scope_threads visits only 2 (home=false) / 5 (home=true) visible chats out of 400 away chats."
     },
     {
       "ts_file": "station/test/search.test.ts",
@@ -250,13 +263,17 @@
         {
           "file": "pion/station-host/host_sessions/src/search_parity_match_test.pion",
           "test": "parity(search): CJK/Unicode case-insensitive matching, skill ranking, bigrams, partial fallback, and visibility"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/search_parity_bounded_handed_test.pion",
+          "test": "parity(search): message runtime preservation after switch, edited/archived threadDocs, archive-only search, and local file walk"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Message runtime preservation after chat switch, edited/archived threadDocs, legacy search.db removal, compressed .jsonl.zst history search, and FileSearch Spotlight/walk/Helper grants"
+        "station/test/search.test.ts:194-212,243-246,253-477: legacy search.db removal, compressed .jsonl.zst history search, and FileSearch Spotlight/Helper grants + typing-debounce queue"
       ],
-      "notes": "Core matching, terms, excerpt, CJK/Unicode case folding, skill bigram/partial ranking, and workspace/scope visibility verified on builders_search."
+      "notes": "Core matching, CJK/Unicode, skill ranking, visibility, message runtime preservation after switch, edited/archived threadDocs, archive-only search, and skills/memory/jobs verified; legacy search.db removal, .jsonl.zst history, and macOS FileSearch Spotlight/Helper remain partial."
     }
   ]
 }

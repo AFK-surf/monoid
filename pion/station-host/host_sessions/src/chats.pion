@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
 import "station_jobs"
 import "station_store"
@@ -26,8 +27,8 @@ fn caller_thread_id(db : sql_db::Db, caller : String) -> Result[Option[Int64],sq
     Some(r) => return Ok(Some(row_id(r,"id")?))
     None => ()
   }
-  match db.first("SELECT m.thread AS id FROM thread_sessions m WHERE m.session=?1 ORDER BY COALESCE((SELECT d.rowid FROM deliveries d WHERE d.session=m.session AND d.thread=m.thread ORDER BY d.rowid DESC LIMIT 1),-1) DESC, m.joined_at DESC, m.rowid DESC LIMIT 1",[base_codec::json_str(caller)])? {
-    Some(r) => Ok(Some(row_id(r,"id")?))
+  match station_store::latest_thread_with_request(db, caller, request_latest_thread)? {
+    Some((t, _)) => Ok(Some(t.id))
     None => Ok(None)
   }
 }
@@ -298,6 +299,29 @@ fn format_unfetched_files_for_entry(
   sb.to_string()
 }
 
+fn format_card_labels(card_raw : String, options_raw : String) -> String {
+  let labels : Array[String] = []
+  let collect = fn(arr : base_codec::Json) -> Unit {
+    for item in values(arr) {
+      let lbl = field(item, "label")
+      if lbl != "" { labels.push(lbl) }
+    }
+  }
+  if card_raw != "" {
+    match base_codec::json_parse(card_raw) {
+      Ok(j) if j is Obj(_) => collect(prop(j, "options"))
+      _ => ()
+    }
+  }
+  if labels.length() == 0 && options_raw != "" {
+    match base_codec::json_parse(options_raw) {
+      Ok(j) if j is Arr(_) => collect(j)
+      _ => ()
+    }
+  }
+  labels.join(", ")
+}
+
 fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
   let lines = StringBuilder()
   let from = thread_before(db,th,before,reference)?
@@ -309,11 +333,30 @@ fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, referen
     }
     None => reference
   }
-  let rows = db.all("SELECT n,ts,author,text FROM (SELECT n,ts,author,text FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
+  let rows = db.all("SELECT n,ts,author,text,card,options FROM (SELECT n,ts,author,text,card,options FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
+  let mut has_card = false
+  for r in rows {
+    if text_column(r, "card") != "" || text_column(r, "options") != "" { has_card = true; break }
+  }
+  let pending_n : Option[Int64] = if has_card {
+    match readops_core::pending_card_number(db, th) {
+      Ok(Num(d, repr)) => Some(sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()))
+      _ => None
+    }
+  } else { None }
   for r in rows {
     let body = text_column(r,"text")
     let unfetched = format_unfetched_files_for_entry(db, th, sql_db::row_val(r, "n"), address)
-    let full = if unfetched == "" { body } else if body == "" { unfetched } else { body + "\n\n" + unfetched }
+    let card_raw = text_column(r, "card")
+    let opts_raw = text_column(r, "options")
+    let card_note = if card_raw != "" || opts_raw != "" {
+      let n_val = row_id(r, "n").unwrap_or(-1L)
+      let status = if pending_n == Some(n_val) { "Answer card: pending" } else { "Answer card: no longer pending" }
+      let lbls = format_card_labels(card_raw, opts_raw)
+      if lbls != "" { status + " (" + lbls + ")" } else { status }
+    } else { "" }
+    let mut full = if unfetched == "" { body } else if body == "" { unfetched } else { body + "\n\n" + unfetched }
+    if card_note != "" { full = if full == "" { card_note } else { full + "\n" + card_note } }
     lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+full+"\n")
   }
   Ok(lines.to_string())

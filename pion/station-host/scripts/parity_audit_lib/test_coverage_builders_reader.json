@@ -22,14 +22,17 @@
       {
         "file": "pion/station-host/host_sessions/src/builders_core_parity_test.pion",
         "test": "p3br: builders-core: usage-retire large float, post-blocks Int64 saturation, and 9-mode dispatch boundaries"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/builders_reader_w3_parity_test.pion",
+        "test": "w3 builders-core: two-wing concurrent writes on post-blocks, card-posts, closed-cards, people-since, and usage-retire drop-step"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live stillfail-pion subprocess runs across all 10 builders_core modes against Node golden fixtures (fixtures/golden/builders-core.json) and Node production wrapper spawn checks",
-      "two-wing concurrent write checks on post-blocks, card-posts, closed-cards, people-since, and usage-retire drop-step"
+      "live stillfail-pion subprocess runs across all 10 builders_core modes against Node golden fixtures (fixtures/golden/builders-core.json) and Node production wrapper spawn checks"
     ],
-    "notes": "In-process real-SQLite steps and bidirectional EXCEPT == 0 for 9 builders_core modes (with two-wing concurrent writes on archive-marks, session-bindings, session-counts, signin-save, and widget-sources), usage-retire large float (2e30/1e30), post-blocks Int64 saturation (2^63/1e400), and 9-mode dispatch boundaries are covered in builders_core_parity_test.pion; live subprocess golden-fixture snapshots and Node wrapper spawn checks remain partial."
+    "notes": "In-process real-SQLite steps, bidirectional EXCEPT == 0, and two-wing concurrent writes across all 10 builders_core modes (including post-blocks, card-posts, closed-cards, people-since, and usage-retire fill+drop steps), usage-retire large float (2e30/1e30), post-blocks Int64 saturation (2^63/1e400), and 9-mode dispatch boundaries are covered in builders_core_parity_test.pion and builders_reader_w3_parity_test.pion; live subprocess golden-fixture snapshots and Node wrapper spawn checks remain partial."
   },
   {
     "ts_file": "station/test/builders-front.test.ts",
@@ -119,13 +122,17 @@
       {
         "file": "pion/station/packages/locate/src/locate_test.pion",
         "test": "claude_project, runtime_kind, transcript_dir, Finder::use_hints/hints roundtrip"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/builders_locate_footprint_w3_test.pion",
+        "test": "w3 builders-locate: interleaved A/B ACK, accepted:false retry, cancel A while B finishes, snapshot isolation, Codex hints"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live stillfail-pion --builder live-locator protocol test (interleaved A/B ACK, accepted:false retry, cancel A while B finishes, multi-batch snapshot isolation, Codex hints golden parity)"
+      "live stillfail-pion --builder live-locator subprocess CLI golden fixture parity (builders-locate.test.ts)"
     ],
-    "notes": "Path/runtime helpers are unit-tested in locate_test.pion; live subprocess live-locator protocol parity against golden fixture remains partial."
+    "notes": "Path/runtime helpers and full in-process locate::Locator protocol (interleaved A/B ACK, accepted:false retry, cancel A while B finishes, multi-batch snapshot isolation, and Codex rollout hints) against real SQLite + libstillfail_shell are covered in locate_test.pion and builders_locate_footprint_w3_test.pion; live subprocess CLI golden parity remains partial."
   },
   {
     "ts_file": "station/test/builders-permit.test.ts",
@@ -142,15 +149,17 @@
       {
         "file": "pion/station-host/host_sessions/src/builders_legacy_req_permit_parity_test.pion",
         "test": "p3br: builders-permit: 3-way fresh-scan session_turns_guard creation (plain, lone surrogate, valid surrogate pair)"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/builders_reader_w3_parity_test.pion",
+        "test": "w3 builders-permit: cancellation guard DELETE and DB guard preservation on rejected permit requests"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live subprocess cancellation guard DELETE check (builders-permit.test.ts:179)",
-      "DB guard preservation on rejected permit requests",
-      "real subprocess exit code and stdout trailing-frame protocol checks"
+      "live subprocess cancellation exit code and stdout trailing-frame protocol checks (builders-permit.test.ts:179)"
     ],
-    "notes": "In-memory Permit state-machine interleaving, turn-counts/said mode-request classification, and 3-way fresh-scan session_turns_guard creation (plain, lone surrogate, valid surrogate pair) are covered in Pion; live cancellation guard DELETE, DB guard preservation on rejected permits, and subprocess exit-code/stdout-tail assertions remain partial."
+    "notes": "In-memory Permit state-machine interleaving, turn-counts/said mode-request classification, 3-way fresh-scan session_turns_guard creation, DB guard preservation on rejected permit requests, and guard deletion on completion are covered in Pion; live subprocess exit-code/stdout-tail protocol checks remain partial."
   },
   {
     "ts_file": "station/test/builders-recent.test.ts",
@@ -167,13 +176,17 @@
       {
         "file": "pion/station-host/host_sessions/src/builders_index_recent_parity_test.pion",
         "test": "p3br: builders-recent: savepoint_err rollback, Int64 >2^53 ordering, multi-scope stepping, >64 fanout, and restart"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/builders_reader_w3_parity_test.pion",
+        "test": "w3 builders-recent: recent_scope_rows and recent_home_rows bidirectional EXCEPT == 0"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live stillfail-pion --builder recent-chat multi-scope fair round-robin golden parity (fixtures/golden/builders-recent.json), recent_scope_rows/recent_home_rows bidirectional EXCEPT checks, SIGKILL restart, Node RecentChatBuilder wrapper checks, and static raw-tx guard mutation test"
+      "live stillfail-pion --builder recent-chat multi-scope fair round-robin golden parity (fixtures/golden/builders-recent.json), SIGKILL restart, Node RecentChatBuilder wrapper checks, and static raw-tx guard mutation test"
     ],
-    "notes": "Scope parsing, lone-surrogate rejection, nested savepoint_err partial rollback, Int64 >2^53 descending thread ordering & CAST(... AS TEXT) meta, multi-scope stepping, >64 connections scan_rowids=1, >64 workspace fanout dispatch drain, mid-run restart, and recent_chat_rows bidirectional EXCEPT == 0 are covered in builders_index_recent_parity_test.pion and builders_recent_test.pion; live subprocess SIGKILL/golden parity, recent_scope_rows/recent_home_rows EXCEPT, and static tx guard remain partial."
+    "notes": "Scope parsing, lone-surrogate rejection, nested savepoint_err partial rollback, Int64 >2^53 descending thread ordering & CAST(... AS TEXT) meta, multi-scope stepping, >64 connections scan_rowids=1, >64 workspace fanout dispatch drain, mid-run restart, and recent_chat_rows/recent_scope_rows/recent_home_rows bidirectional EXCEPT == 0 are covered; live subprocess SIGKILL/golden parity and static tx guard remain partial."
   },
   {
     "ts_file": "station/test/builders-replica.test.ts",
@@ -194,13 +207,21 @@
       {
         "file": "pion/station/packages/builders_replica/src/builders_replica_test.pion",
         "test": "utf16_compare orders as js_compare, ASCII fast and every other byte by code units"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_w3_chat_export_test.pion",
+        "test": "w3 replica-export: export, delete fold, incremental batch, head failure recovery, and take_back resume/refusal"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_w3_chat_export_test.pion",
+        "test": "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and oversized head.name + U+2028/U+2029"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "27 cross-process replica-export/restore/carry/chat integration tests (head failure rollback, FilesPending resume, corrupt head.json preservation, legacy upgrade)"
+      "cross-process stillfail-pion --builder replica-carry/corrupt head.json preservation/legacy upgrade CLI golden tests (builders-replica.test.ts)"
     ],
-    "notes": "Pure replica helpers, path/symlink guards, chunk_fate, and UTF-16 sorting are unit-tested in builders_replica_test.pion; multi-process export/restore/carry suites remain partial."
+    "notes": "Pure replica helpers, path/symlink guards, chunk_fate, UTF-16 sorting, and real-SQLite/shell replica-export/restore/take_back (head failure rollback, FilesPending resume, non-empty refusal) & replica-chat bounds are covered; cross-process carry/corrupt-head legacy upgrade CLI suites remain partial."
   },
   {
     "ts_file": "station/test/builders-requested.test.ts",
@@ -387,13 +408,17 @@
       {
         "file": "pion/station/packages/footprint/src/footprint_test.pion",
         "test": "mb-footprint: 18-kind rebuildable sweep, lookalikes, hardlink dedup, symlinks, depth-32 cap, EACCES strict vs non-strict, and maxEntries sweep"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/builders_locate_footprint_w3_test.pion",
+        "test": "w3 reader-contract-footprint: real-FS circular & dangling symlink loops and stopAfter/maxDurationMs:0 budget limits"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live subprocess footprint contract (stopAfter / maxDurationMs:0 budget limits, real-FS circular/dangling symlink loop, FIFO CACHEDIR.TAG/pyvenv.cfg refusal, non-UTF-8 POSIX filenames, SIGTERM zero-zombie exit, and Node sessions footprint wrapper parity)"
+      "live subprocess footprint contract (FIFO CACHEDIR.TAG/pyvenv.cfg refusal, non-UTF-8 POSIX filenames, SIGTERM zero-zombie exit, and Node sessions footprint wrapper parity)"
     ],
-    "notes": "In-memory footprint classification, 18-kind rebuildable sweep, hardlink dedup, symlinks, depth-32 cap, EACCES strict vs non-strict, maxEntries, mount-point guard, and ask validation are tested in footprint_test.pion; real-FS symlink loop, stopAfter/maxDurationMs:0, FIFO/SIGTERM subprocess contract, and Node wrapper parity remain partial."
+    "notes": "In-memory footprint classification, 18-kind rebuildable sweep, hardlink dedup, symlinks, depth-32 cap, EACCES strict vs non-strict, maxEntries, mount-point guard, real-FS circular/dangling symlink loops, Cargo rebuildable classification, and maxEntries/stopAfter budgets are covered; FIFO/non-UTF-8/SIGTERM subprocess contract and Node wrapper parity remain partial."
   },
   {
     "ts_file": "station/test/reader-contract-memory.test.ts",
@@ -479,13 +504,17 @@
       {
         "file": "pion/station-host/host_sessions/src/reader_data_parity_test.pion",
         "test": "p3br: reader-data: checkpoint(hard=true) busy=1 under contention, post-unlock PASSIVE completion, and external commit visibility"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/builders_reader_w3_parity_test.pion",
+        "test": "w3 reader-data: prepareUpJobs/prepareWorkspaceUpJobs reset on next read and non-leak on error"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "all 56 live data-reader ops vs Node reference, wire-level prepareWorkspaceUpJobs/prepareUpJobs reset on next read and non-leak on error, and Node Readers pool / OwnReader integration"
+      "all 56 live data-reader ops vs Node reference and Node Readers pool / OwnReader integration (reader-data.test.ts)"
     ],
-    "notes": "55 moved-op classification, exact JSON field checks on core ops (chats, session + 404 isolation, internalJobsEnds, openJobs), positive prepareUpJobs/prepareWorkspaceUpJobs signal emission, and real-file checkpoint(hard=true) busy=1 contention + post-unlock PASSIVE completion + external commit visibility are tested in reader_data_parity_test.pion and reader_data_test.pion; full 56-op golden matrix, wire signal reset/non-leak, and Node Readers pool remain partial."
+    "notes": "55 moved-op classification, exact JSON field checks on core ops, positive prepareUpJobs/prepareWorkspaceUpJobs emission + reset on next read + non-leak on 404 error, and real-file checkpoint(hard=true) busy=1 contention + post-unlock PASSIVE completion + external commit visibility are tested; full 56-op Node golden matrix and Node Readers pool remain partial."
   },
   {
     "ts_file": "station/test/reader-line.test.ts",

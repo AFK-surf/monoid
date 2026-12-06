@@ -262,3 +262,57 @@ test "claude-reset: mock upstream verifies headers, request body, 401 refresh re
   let (st7, _, _) = map_reset_outcome("unconfirmed", open_q, words)
   debug_assert(st4 == 409 && st5 == 409 && st6 == 409 && st7 == 502, "error status mapping")
 }
+
+test "parity(claude-reset): claude_resets_of kinds/filtering, parse_claude_usage with/without resets, and 401 on usage short-circuits claim" {
+  let grant_base = "\"id\":\"launch-2610-fable\",\"resets_total\":1,\"resets_left\":1,\"starts_at\":\"2026-11-09T18:00:00+00:00\",\"ends_at\":\"2027-03-09T07:59:00+00:00\",\"paused\":false,\"usable_now\":true,\"use_requires_limit\":false,\"type\":\"full\""
+  let not_wall = "{\"eligible\":false,\"ineligible_reason\":\"not_at_wall\",\"in_experiment\":false,\"arm\":null,\"available\":false}"
+  let at_wall = "{\"eligible\":true,\"ineligible_reason\":null,\"in_experiment\":true,\"arm\":\"reset\",\"available\":true,\"next_available_at\":null}"
+
+  // 1. Fable launch reset: gives_back_weekly -> kind=model, model="Fable".
+  let fable_body = pjson("{\"juniper_tide\":" + not_wall + ",\"cedar_ember\":{\"eligible\":true,\"grants\":[{" + grant_base + ",\"gives_back_weekly\":true,\"clears\":[\"seven_day_overage_included\"]}],\"next_grant_id\":\"launch-2610-fable\"}}")
+  let r_fable = claude_resets_of(fable_body, "Fable")
+  debug_assert(r_fable.length() == 1 && field(r_fable[0], "kind") == "model" && field(r_fable[0], "model") == "Fable", "fable model reset")
+
+  // 2. Weekly 5h reset + 5h unusable grant -> session(left:2, usable:true) + full(left:2, usable:true).
+  let r_both = claude_resets_of(pjson("{\"juniper_tide\":" + at_wall + ",\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"f\",\"resets_left\":2,\"ends_at\":\"2027-03-09T07:59:00+00:00\",\"paused\":false,\"usable_now\":true,\"type\":\"full\"},{\"id\":\"s\",\"resets_left\":1,\"ends_at\":\"2027-03-09T07:59:00+00:00\",\"paused\":false,\"usable_now\":false,\"type\":null,\"clears\":[\"five_hour\"]}]}}"), "")
+  debug_assert(r_both.length() == 2 && field(r_both[0], "kind") == "session" && field(r_both[1], "kind") == "full", "session + full kinds")
+  match (prop(r_both[0], "left"), prop(r_both[1], "left")) {
+    (Num(l0, _), Num(l1, _)) => debug_assert(l0.to_int() == 2 && l1.to_int() == 2, "session left=2, full left=2")
+    _ => panic("expected left counts")
+  }
+
+  // 3. Weekly grant, control arm, paused, used up, elsewhere, and empty.
+  let r_weekly = claude_resets_of(pjson("{\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"w\",\"resets_left\":1,\"ends_at\":\"2027-03-09T07:59:00+00:00\",\"paused\":false,\"usable_now\":true,\"type\":null,\"clears\":[\"seven_day\"]}]}}"), "")
+  debug_assert(r_weekly.length() == 1 && field(r_weekly[0], "kind") == "weekly", "weekly kind")
+  let r_ctrl = claude_resets_of(pjson("{\"juniper_tide\":{\"eligible\":true,\"arm\":\"control\",\"available\":true},\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"p\",\"resets_left\":1,\"paused\":true,\"usable_now\":true,\"type\":\"full\"},{\"id\":\"z\",\"resets_left\":0,\"paused\":false,\"usable_now\":true,\"type\":\"full\"}]}}"), "")
+  debug_assert(r_ctrl.length() == 0, "control arm / paused / zero left -> []")
+  debug_assert(claude_resets_of(pjson("{}"), "").length() == 0, "empty -> []")
+
+  // 4. claude_usage_of with_resets=true vs false.
+  let usage_body = pjson("{\"seven_day\":{\"utilization\":70,\"resets_at\":null},\"extra_usage\":{\"is_enabled\":true},\"juniper_tide\":" + not_wall + ",\"cedar_ember\":{\"eligible\":true,\"grants\":[{" + grant_base + "}],\"next_grant_id\":\"launch-2610-fable\"}}")
+  let q_with = claude_usage_of(usage_body, true, 1000L)
+  debug_assert(match prop(q_with, "resetCount") { Num(n, _) => n.to_int() == 1; _ => false }, "resetCount=1 with_resets=true")
+  match prop(q_with, "resetExpiries") {
+    Arr(es) => debug_assert(es.length() == 1 && (match es[0] { Num(t, _) => t.to_int64() == 1804579140000L; _ => false }), "resetExpiries exact ms == 1804579140000")
+    _ => panic("expected resetExpiries array")
+  }
+  match prop(q_with, "resets") {
+    Arr(rs) => debug_assert(rs.length() == 1 && field(rs[0], "kind") == "full", "resets kind == full")
+    _ => panic("expected resets array")
+  }
+  debug_assert(match prop(q_with, "extraUsage") { Bool(true) => true; _ => false }, "extraUsage=true")
+  let q_plain = claude_usage_of(usage_body, false, 1000L)
+  debug_assert((prop(q_plain, "resetCount") is Null) && (prop(q_plain, "resets") is Null), "plain usage omits resets")
+  debug_assert(match prop(q_plain, "extraUsage") { Bool(true) => true; _ => false }, "plain usage keeps extraUsage")
+
+  // 5. 401 on /api/oauth/usage short-circuits with 1 HTTP call (never calls /profile or /reset_rate_limits).
+  let mut calls401 = 0
+  let ask401 = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String) -> Result[(Int, String), String] {
+    calls401 = calls401 + 1
+    Ok((401, "{}"))
+  }
+  match claude_reset_with("https://api.example", "tok", "2.1.321", "k", "", ask401) {
+    ResetUnauthorized => debug_assert(calls401 == 1, "nothing claimed when usage returns 401")
+    _ => panic("expected ResetUnauthorized")
+  }
+}

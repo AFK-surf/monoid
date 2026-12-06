@@ -123,3 +123,95 @@ test "parity(live-follow-order): LiveHost briefed guard and stamp_posting_identi
   ])
   debug_assert(base_codec::json_get(stamp_posting_identity(read_call, Some(opus)), "agentIdentity").is_none(), "non-posting tool not stamped")
 }
+
+test "parity(live-follow-order,live-locate-lifecycle): LiveHost cancels in-flight locate on unfollow, watching=false, and close while ignoring late replies" {
+  let pending_replies : Array[(String, Bool, (Result[base_codec::Json, RpcError]) -> Unit)] = []
+  let mem_tr = InProcessMemTransport::new()
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { 1000L })
+  let ports = LiveHostPorts::{
+    locate: fn(k, fol, r) -> Unit { pending_replies.push((k, fol, r)) },
+    page: fn(_k, _b, _l, _br, _r) -> Unit { () },
+    state: fn(_k, _r) -> Unit { () },
+    tail_read: fn(_rt, _st, _r) -> Unit { () },
+    on_held_told: fn(_k, _m) -> Unit { () },
+    on_length: fn(_k, _n) -> Unit { () },
+    on_count: fn(_k) -> Unit { () },
+    on_log: fn(_k, _m, _d) -> Unit { () },
+    usage_of: fn(_k) -> Option[base_codec::Json] { None },
+    identity_of: fn(_k) -> Option[base_codec::Json] { None },
+  }
+  let fs_watch = FsWatchPort::{
+    exists: fn(_p) -> Bool { false },
+    open_watch: fn(_p, _cb) -> Option[Int64] { None },
+    close_watch: fn(_h) -> Bool { true },
+  }
+  let host = LiveHost::new(actors, ports, fs_watch)
+
+  // 1) `unfollow` cancels ONLY in-flight `following=true` locates for that key (leaves `following=false` untouched).
+  let init_outcomes : Array[String] = []
+  let fol_outcomes : Array[String] = []
+  host.handle_rpc(
+    "locate",
+    [base_codec::json_str("s1"), base_codec::json_bool(false)],
+    fn(res) {
+      match res {
+        Ok(_) => init_outcomes.push("ok")
+        Err(e) => init_outcomes.push("err:" + e.message)
+      }
+    },
+  )
+  host.handle_rpc(
+    "locate",
+    [base_codec::json_str("s1"), base_codec::json_bool(true)],
+    fn(res) {
+      match res {
+        Ok(_) => fol_outcomes.push("ok")
+        Err(e) => fol_outcomes.push("err:" + e.message)
+      }
+    },
+  )
+  debug_assert(pending_replies.length() == 2, "two locates queued")
+  host.handle_tell("unfollow", [base_codec::json_str("s1")])
+  debug_assert(host.unfollow_count == 1, "unfollow_count incremented")
+  debug_assert(fol_outcomes.length() == 1 && fol_outcomes[0] == "err:aborted", "following locate immediately receives aborted error")
+  debug_assert(init_outcomes.length() == 0, "initial locate (following=false) stays pending on unfollow")
+
+  // Late reply from the cancelled following locate is dropped (never double-replies).
+  (pending_replies[1].2)(Ok(base_codec::json_obj([("stale", base_codec::json_bool(true))])))
+  debug_assert(fol_outcomes.length() == 1, "late reply to cancelled locate is ignored")
+
+  // Initial locate can still complete normally.
+  (pending_replies[0].2)(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  debug_assert(init_outcomes.length() == 1 && init_outcomes[0] == "ok", "initial locate completed")
+
+  // 2) `watching` false cancels BOTH `following=false` and `following=true` in-flight locates for that key.
+  let w_init : Array[String] = []
+  let w_fol : Array[String] = []
+  let other_init : Array[String] = []
+  host.handle_tell("watching", [base_codec::json_str("s2"), base_codec::json_bool(true)])
+  host.handle_rpc("locate", [base_codec::json_str("s2"), base_codec::json_bool(false)], fn(res) {
+    match res { Ok(_) => w_init.push("ok"); Err(e) => w_init.push("err:" + e.message) }
+  })
+  host.handle_rpc("locate", [base_codec::json_str("s2"), base_codec::json_bool(true)], fn(res) {
+    match res { Ok(_) => w_fol.push("ok"); Err(e) => w_fol.push("err:" + e.message) }
+  })
+  host.handle_rpc("locate", [base_codec::json_str("s3"), base_codec::json_bool(false)], fn(res) {
+    match res { Ok(_) => other_init.push("ok"); Err(e) => other_init.push("err:" + e.message) }
+  })
+  host.handle_tell("watching", [base_codec::json_str("s2"), base_codec::json_bool(false)])
+  debug_assert(host.watching.get("s2").is_none(), "s2 removed from watching")
+  debug_assert(w_init.length() == 1 && w_init[0] == "err:aborted", "watching=false cancels initial locate")
+  debug_assert(w_fol.length() == 1 && w_fol[0] == "err:aborted", "watching=false cancels following locate")
+  debug_assert(other_init.length() == 0, "watching=false on s2 does not cancel s3")
+
+  // Late replies to s2 are ignored.
+  (pending_replies[2].2)(Ok(base_codec::json_null()))
+  (pending_replies[3].2)(Ok(base_codec::json_null()))
+  debug_assert(w_init.length() == 1 && w_fol.length() == 1, "late replies after watching=false ignored")
+
+  // 3) `close()` cancels remaining s3 locate.
+  host.close()
+  debug_assert(other_init.length() == 1 && other_init[0] == "err:aborted", "close cancels remaining in-flight locates")
+  (pending_replies[4].2)(Ok(base_codec::json_null()))
+  debug_assert(other_init.length() == 1, "late reply after close ignored")
+}

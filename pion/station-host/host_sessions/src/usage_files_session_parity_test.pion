@@ -222,3 +222,47 @@ test "usage-files-session-bounded: every SQLite write form keeps both lookup tab
   check("deleted")
   db.close()
 }
+
+test "usage-files-session-bounded: usage_maintenance_loop yields under handover lock and completes 64-row backfill after release" {
+  let dir = uc_tmp_dir("usage-files-session-maint")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  ufs_fill(db, 160)
+  ufs_drop_lookup(db)
+  debug_assert(station_store::install_usage_files_session(db).is_ok(), "reinstall on >64-row store")
+  debug_assert(match station_store::usage_files_session_ready(db) { Ok(false) => true; _ => false }, "starts unready on >64 rows")
+
+  // Hold handover write lock from a second connection: usage_maintenance_loop yields via on_busy without modifying meta.
+  let blocker = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA busy_timeout = 0")
+  let mut busy_hits = 0
+  let lock_tok = host_runtime::CancelToken::new()
+  match blocker.tx(fn(_bt : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    usage_maintenance_loop(
+      db,
+      lock_tok,
+      fn() -> Unit {
+        busy_hits += 1
+        if busy_hits >= 2 { host_runtime::cancel(lock_tok) }
+      },
+      fn() -> Unit { () },
+      now_ms=1000L,
+    )
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  blocker.close()
+  debug_assert(busy_hits >= 2, "maintenance yielded on busy handover lock")
+  debug_assert(match station_store::usage_files_session_ready(db) { Ok(false) => true; _ => false }, "still unready while locked")
+
+  // Once handover lock is released, usage_maintenance_loop finishes the bounded 64-row backfill.
+  let _ = db.exec("PRAGMA busy_timeout = 5000")
+  let run_tok = host_runtime::CancelToken::new()
+  usage_maintenance_loop(db, run_tok, fn() -> Unit { () }, fn() -> Unit { () }, now_ms=1000L)
+  debug_assert(match station_store::usage_files_session_ready(db) { Ok(true) => true; _ => false }, "ready after maintenance backfill")
+  let exp = ufs_pairs(db, "SELECT session, path FROM usage_files WHERE path IS NOT NULL AND session IS NOT NULL ORDER BY session, path")
+  ufs_assert_same(ufs_pairs(db, "SELECT session, path FROM usage_files_by_session ORDER BY session, path"), exp, "by_session matches after maintenance")
+  ufs_assert_same(ufs_pairs(db, "SELECT session, path FROM usage_files_session_by_path ORDER BY session, path"), exp, "by_path matches after maintenance")
+  db.close()
+  uc_rm_rf(dir)
+}

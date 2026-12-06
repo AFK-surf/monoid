@@ -149,3 +149,20 @@ test "runtime wake: a contact cadence schedules its own commit wake" {
   g_session[0] = None
   rw_must(h.ran.contains("COMMIT"), "the owner wake commits without another station reply")
 }
+
+test "runtime wake: a held public push.key read is hedged through the host and answered once" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  pion_rt_test_emitted_clear()
+  let url = IT_ORIGIN + "/v1/push/key"
+  send(h, sess, "{\"id\":91,\"call\":\"push.key\",\"params\":{}}")
+  rw_must(h.fetches_of(url) == 1, "the first request is held")
+  let first = match h.take_fetch(url) { Some(c) => c; None => panic("missing first request") }
+  send(h, sess, "{\"id\":92,\"call\":\"client.wake\",\"params\":{\"retry\":true}}")
+  rw_must(h.fetches_of(url) == 1, "the wake sends a hedge through the production host")
+  let hedge = match h.take_fetch(url) { Some(c) => c; None => panic("missing hedge") }
+  h.reply(hedge, 200, "{\"vapid\":\"from-hedge\"}")
+  h.reply(first, 200, "{\"vapid\":\"too-late\"}")
+  rw_must(emitted("\"id\":91,\"ok\":{\"vapid\":\"from-hedge\"}") == 1, "the first answer wins, once: " + emitted_text())
+  rw_must(emitted("too-late") == 0, "the losing answer is ignored")
+}

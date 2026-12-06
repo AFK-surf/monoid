@@ -308,9 +308,7 @@ fn ClientCore::notice_bring_thread(self : ClientCore, id : Int64, st : String, t
     match got {
       StationGot::Answered(status, view) =>
       if status >= 200 && status < 300 {
-        let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          put_thread_in_burst(b, st, view, None)
-        })
+        let _ = self.put_station_thread_summary(st, th, view)
       }
       StationGot::NotAnswered(_) => ()
     }

@@ -77,7 +77,7 @@ MOUNTS: list[dict[str, Any]] = [
             'if path.starts_with("/browser/sign-ins/")', "site_signin_member(w,db,owner,pool,connects,ask,path)"]),
         "chain": [("pion/station-host/host_sessions/src/site_signin_member.pion", [
             'if ask.method != "POST" || parts.length() != 5',
-            "site_signin_member_action(w,db,owner,pool,connects,id,parts[4],"])],
+            "db,owner,id,parts[4],ask.viewer.email,ask.viewer.workspace,"])],
     },
     {
         "fn": "DevicePairActor::route",

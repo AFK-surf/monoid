@@ -356,13 +356,17 @@
         {
           "file": "pion/station-host/host_sessions/src/connects_releases_test.pion",
           "test": "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted plain & preserves owner, keeps v2 on post-commit retry, and rejects corrupt JSON untouched"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/cli_status_parity_test.pion",
+          "test": "parity(json-startup): status, channel, and update refuse unreadable cloud.json and config.json without leaking contents or clobbering config"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "CLI subprocess exit-code/stderr assertions for `status`, `channel`, and `update` on encrypted/unreadable cloud.json and config.json without leaking contents"
+        "station/test/json-startup.test.ts:27-30 Subprocess `run --app ... --launcher-pipe unused` writing matching stderr to <data>/run/handoff-error"
       ],
-      "notes": "Corrupt JSON fail-closed behavior covered in host_main/host_sessions; CLI subprocess stderr redaction checks remain deferred."
+      "notes": "CLI dispatch_cli status/channel/update refusal on encrypted cloud.json and config.json without leaking contents or clobbering config verified; launcher-pipe handoff-error subprocess (lines 27-30) remains partial."
     },
     {
       "ts_file": "station/test/keep-relays.test.ts",
@@ -398,13 +402,17 @@
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
           "test": "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept marks and covering index plan"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/state_question_parity_test.pion",
+          "test": "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL uses covering index across 5000 rows and isolates viewer marks"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "SQLite UDF row-visit counter proxy assertion (visited == 2 across 5,000 rows) and null-viewer full-set enumeration"
+        "station/test/kept-viewer-bounded.test.ts:18-35,42-49 JS Proxy SQLite UDF visit_kept row-visit counter (visited == 2) and null-viewer full-set enumeration via keptChats dispatch"
       ],
-      "notes": "Covering index EXPLAIN QUERY PLAN (SEARCH kept_chats USING COVERING INDEX ... (viewer=?), no SCAN) and viewer filtering verified on real SQLite."
+      "notes": "Covering index EXPLAIN QUERY PLAN (SEARCH kept_chats USING COVERING INDEX ... (viewer=?)), 5000-row viewer isolation, and absent viewer verified on production KEPT_CHATS_BY_VIEWER_SQL; JS Proxy UDF visit counter and null-viewer keptChats dispatch (lines 18-35, 42-49) remain partial."
     },
     {
       "ts_file": "station/test/kiro.test.ts",

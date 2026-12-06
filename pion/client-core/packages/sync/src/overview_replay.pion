@@ -1,0 +1,97 @@
+// What a station says of its overview while GET /overview is out (sync.ts RETOLD).
+
+import "base_codec"
+
+struct OverviewRead {
+  epoch : Int64
+  auth : Int
+  account : Int64
+  mut whole : Option[Array[(String, base_codec::Json)]]
+  edits : Map[String, Option[base_codec::Json]]
+}
+
+fn overview_patch_edits(edits : Map[String, Option[base_codec::Json]], patch : base_codec::Json) -> Unit {
+  match base_codec::json_get(patch, "set") {
+    Some(base_codec::Json::Obj(fields)) => {
+      for field in fields { edits.set(field.0, Some(field.1)) }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(patch, "del") {
+    Some(base_codec::Json::Arr(fields)) => {
+      for field in fields {
+        if field is base_codec::Json::Str(key) { edits.set(key, None) }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn overview_with_edits(
+  base : Array[(String, base_codec::Json)],
+  edits : Map[String, Option[base_codec::Json]],
+) -> Array[(String, base_codec::Json)] {
+  let next : Array[(String, base_codec::Json)] = []
+  for field in base {
+    match edits.get(field.0) {
+      Some(None) => ()
+      Some(Some(value)) => next.push((field.0, value))
+      None => next.push(field)
+    }
+  }
+  for key in edits.keys() {
+    match edits.get(key) {
+      Some(Some(value)) if base_codec::json_obj_get(base, key).is_none() => next.push((key, value))
+      _ => ()
+    }
+  }
+  next
+}
+
+fn OverviewRead::heard(self : OverviewRead, name : String, payload : base_codec::Json) -> Unit {
+  if name == "overview" {
+    if payload is base_codec::Json::Obj(fields) {
+      self.whole = Some(fields)
+      self.edits.clear()
+    }
+  } else {
+    overview_patch_edits(self.edits, payload)
+  }
+}
+
+fn StationEvents::overview_auth(self : StationEvents) -> Int {
+  match self.auth {
+    Some(tracker) => tracker.workspace_auth_gen(self.workspace)
+    None => 0
+  }
+}
+
+fn OverviewRead::stands(self : OverviewRead, events : StationEvents) -> Bool {
+  !events.stopped && self.epoch == events.stream_epoch && self.auth == events.overview_auth() &&
+  self.account == events.current_account_epoch()
+}
+
+fn StationEvents::retell_overview(self : StationEvents, events : Array[(String, base_codec::Json)]) -> Unit {
+  let mut pace = false
+  for event in events {
+    match self.overview_fetch {
+      Some(read) if read.stands(self) => read.heard(event.0, event.1)
+      _ => ()
+    }
+    if event.0 == "overview" {
+      pace = true
+    } else {
+      match base_codec::json_get(event.1, "set") {
+        Some(base_codec::Json::Obj(fields)) => if base_codec::json_obj_get(fields, "profiles").is_some() { pace = true }
+        _ => ()
+      }
+      match base_codec::json_get(event.1, "del") {
+        Some(base_codec::Json::Arr(fields)) => {
+          for field in fields { if field is base_codec::Json::Str("profiles") { pace = true } }
+        }
+        _ => ()
+      }
+    }
+  }
+  if pace { (self.on_memory_event)("overview-pace", base_codec::json_null()) }
+}

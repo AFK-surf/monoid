@@ -122,6 +122,75 @@ test "codex repair checks features list, HOME directory restriction, and pre-swa
   debug_assert(restore_codex_backup_safe(sym_bak, sym_dest), "symlink restore succeeds when dest is absent")
   debug_assert(station_sys::readlink(sym_dest) == Some(empty_dest), "symlink target preserved")
   debug_assert(station_sys::lstat_raw(sym_bak).is_none(), "symlink backup unlinked after atomic restore")
+  let _ = host_upkeep::remove_tree_under_root("/tmp", root)
+}
+
+test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform executable resolution, and missing companion diagnosis" {
+  let root = station_sys::tmpdir() + "/stillfail-codex-npm-" + station_sys::random_hex(4).unwrap_or("0000")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  let elf = Bytes::new(8)
+  elf[0] = 0x7F.to_byte()
+  elf[1] = 0x45.to_byte()
+  elf[2] = 0x4C.to_byte()
+  elf[3] = 0x46.to_byte()
+  elf[4] = 0x01.to_byte()
+  elf[5] = 0x02.to_byte()
+  elf[6] = 0x03.to_byte()
+  elf[7] = 0x04.to_byte()
+
+  // 1. Direct native binary vs shell wrapper diagnosed through production codex_needs_repair_with.
+  let active = fn() -> Result[String, String] { Ok("other stable true\ncode_mode_host stable true\n") }
+  let disabled = fn() -> Result[String, String] { Ok("code_mode_host stable false\n") }
+  let removed = fn() -> Result[String, String] { Ok("code_mode_host removed true\n") }
+  let failed = fn() -> Result[String, String] { Err("enoent") }
+  let os = station_sys::os_name()
+  let bin_dir = root + "/bin"
+  debug_assert(station_sys::mkdir_p(bin_dir), "mkdir bin")
+  let native_bin = bin_dir + "/codex"
+  debug_assert(station_sys::write_file_atomic(native_bin, elf), "write native codex")
+  let wrapper = root + "/wrapper"
+  debug_assert(station_sys::write_file_atomic(wrapper, "#!/bin/sh\n".to_bytes()), "write wrapper")
+  let f_native = Found::{ on_path: native_bin, real: station_sys::realpath(native_bin).unwrap_or(native_bin) }
+  let f_wrap = Found::{ on_path: wrapper, real: station_sys::realpath(wrapper).unwrap_or(wrapper) }
+  debug_assert(codex_needs_repair_with(f_native, os, active), "native binary missing companion needs repair")
+  debug_assert(!codex_needs_repair_with(f_native, os, disabled), "disabled feature does not need repair")
+  debug_assert(!codex_needs_repair_with(f_native, os, removed), "removed feature does not need repair")
+  debug_assert(!codex_needs_repair_with(f_native, os, failed), "failed features list does not need repair")
+  debug_assert(!codex_needs_repair_with(f_wrap, os, active), "shell wrapper does not need repair")
+  let native_helper = dirname_of(f_native.real) + "/codex-code-mode-host"
+  debug_assert(station_sys::write_file_atomic(native_helper, elf), "install native companion")
+  debug_assert(!codex_needs_repair_with(f_native, os, active), "native binary with companion present does not need repair")
+
+  // 2. npm launcher resolves platform vendor executable and diagnoses missing vs present companion.
+  let target = os + "-" + station_sys::arch_name()
+  let triple = match target {
+    "linux-x64" => "x86_64-unknown-linux-musl"
+    "linux-arm64" => "aarch64-unknown-linux-musl"
+    "darwin-x64" => "x86_64-apple-darwin"
+    "darwin-arm64" => "aarch64-apple-darwin"
+    _ => ""
+  }
+  if triple != "" {
+    let npm_root = root + "/lib/node_modules/@openai/codex"
+    let entry = npm_root + "/bin/codex.js"
+    let pkg = npm_root + "/node_modules/@openai/codex-" + target
+    let vendor_bin = pkg + "/vendor/" + triple + "/bin/codex"
+    debug_assert(station_sys::mkdir_p(npm_root + "/bin"), "mkdir npm bin")
+    debug_assert(station_sys::mkdir_p(pkg + "/vendor/" + triple + "/bin"), "mkdir vendor bin")
+    debug_assert(station_sys::write_file_atomic(entry, "// npm launcher\n".to_bytes()), "write codex.js")
+    debug_assert(station_sys::write_file_atomic(pkg + "/package.json", "{}".to_bytes()), "write pkg.json")
+    debug_assert(station_sys::write_file_atomic(vendor_bin, elf), "write vendor codex")
+    let f_npm = Found::{ on_path: entry, real: station_sys::realpath(entry).unwrap_or(entry) }
+    let resolved = codex_binary_path(f_npm)
+    let want_bin = station_sys::realpath(vendor_bin)
+    debug_assert(resolved == want_bin, "npm launcher resolves platform vendor binary")
+    debug_assert(codex_needs_repair_with(f_npm, os, active), "npm launcher missing companion diagnosed by codex_needs_repair_with")
+    let helper = dirname_of(want_bin.unwrap_or(vendor_bin)) + "/codex-code-mode-host"
+    debug_assert(station_sys::write_file_atomic(helper, elf), "write companion")
+    debug_assert(!codex_needs_repair_with(f_npm, os, active), "npm launcher with companion present no longer needs repair")
+  }
+
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "host_native::lookup_all_timeout rejects expired deadline" {

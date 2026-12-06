@@ -745,7 +745,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   _ => reply(400,"invalid settings")
                 }
                 Message(id,body) => message(w,db,data,id,body,"local",events=Some(remoting.events))
-                SignInAction(sid,act,viewer_email,raw) => site_signin_member_action(w,db,owner,connect_pool,connects,sid,act,viewer_email,home_workspace(w,data).unwrap_or(""),signin_parse_json_or(raw,base_codec::json_null()))
+                SignInAction(sid,act,viewer_email,raw) => {
+                  let ws = home_workspace(w,data).unwrap_or("")
+                  site_signin_member_action(
+                    db,owner,sid,act,viewer_email,ws,signin_parse_json_or(raw,base_codec::json_null()),clock_now_ms(w),ws,
+                    fn(r : base_codec::Json, words : String) -> Unit { signin_say(w,db,owner,r,words) },
+                    fn(r : base_codec::Json, a : String, args : base_codec::Json) -> host_http::Reply { signin_fill_start(w,db,owner,connect_pool,connects,r,a,args) },
+                  )
+                }
                 PostLogin(body) => {
                   let rep = profile_logins.start_login(body)
                   if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }

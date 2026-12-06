@@ -580,3 +580,78 @@ test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running
     let _ = (station_jobs::sys_fs().remove_dir_all)(bdir)
   }
 }
+
+test "awake deadlines parity: mid-backfill behind-cursor mutation, NULL/failed/unended waits, and single-statement WAL snapshot" {
+  // 1. awake-waits-index.test.ts:26-43: seed pre-install DB, backfill in slices of 2, mutate behind-cursor ('a','aa') + ahead ('c','d')
+  let db1 = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic("create db1: " + e.message) }
+  debug_assert(station_store::init_schema(db1, wait_ms=5000, now_ms=1000L).is_ok(), "init db1")
+  for k in ["a", "b", "c", "d"] {
+    ad_seed_session(db1, k, "tok-" + k)
+    ad_seed_turn(db1, "turn-" + k, k, 1L, Some(10L), "completed", "waiting", Some(1L))
+  }
+  debug_assert(station_store::install_recover_waits(db1).is_ok(), "install_recover_waits on seeded db")
+  debug_assert(!ad_meta_complete(db1, "session_recover_wait_meta"), "recover starts unready")
+  while !ad_meta_complete(db1, "session_recover_wait_meta") {
+    debug_assert(builders_legacy::recovery_step(db1, limit=2).is_ok(), "recovery_step")
+  }
+  debug_assert(!ad_meta_complete(db1, "session_awake_wait_meta"), "awake still unready after recover")
+  debug_assert(builders_legacy::awake_step(db1, limit=2) is Ok(false), "first awake_step slice visits a,b")
+  // Mutate already-visited 'a', archive 'c', complete 'd', and insert new 'aa' behind cursor 'b'.
+  debug_assert(db1.exec("UPDATE turns SET wait_seconds=8 WHERE id='turn-a'").is_ok(), "update visited turn-a")
+  debug_assert(db1.exec("UPDATE sessions SET archived_at=1 WHERE key='c'").is_ok(), "archive c")
+  debug_assert(db1.exec("UPDATE turns SET declared='all_done' WHERE id='turn-d'").is_ok(), "done d")
+  ad_seed_session(db1, "aa", "tok-aa")
+  ad_seed_turn(db1, "turn-aa", "aa", 1L, Some(10L), "completed", "waiting", Some(7L))
+  debug_assert(station_store::install_recover_waits(db1).is_ok(), "re-install idempotent mid-backfill")
+  while !ad_meta_complete(db1, "session_awake_wait_meta") {
+    debug_assert(builders_legacy::awake_step(db1, limit=2).is_ok(), "awake_step resume")
+  }
+  debug_assert(ad_deadlines_actual(db1) == ad_deadlines_expected(db1), "behind-cursor mid-backfill exact agreement")
+  debug_assert(builders_legacy::awake_step(db1, limit=2) is Ok(true), "completed awake_step is idempotent")
+  db1.close()
+
+  // 2. awake-waits-bounded.test.ts:46-65: wait_seconds=NULL, failed turn with declared='waiting', ended_at=NULL, superseded by all_done
+  let db2 = ad_open_fresh(":memory:")
+  ad_seed_session(db2, "s", "tok-s")
+  ad_seed_turn(db2, "wait", "s", 0L, Some(100L), "completed", "waiting", None)
+  let no_jobs = fn() -> Array[station_jobs::JobRecord] { [] }
+  debug_assert(awake_needs_hold_on_db(db2, 0, no_jobs, 60099L) is Ok(true), "NULL wait_seconds holds at 60099")
+  debug_assert(awake_needs_hold_on_db(db2, 0, no_jobs, 60100L) is Ok(false), "NULL wait_seconds deadline is exclusive at 60100")
+  debug_assert(db2.exec("UPDATE turns SET outcome='failed', detail='other: interrupted' WHERE id='wait'").is_ok(), "failed waiting turn")
+  debug_assert(awake_needs_hold_on_db(db2, 0, no_jobs, 101L) is Ok(true), "failed turn with declared='waiting' still holds awake")
+  debug_assert(db2.exec("UPDATE turns SET ended_at=NULL WHERE id='wait'").is_ok(), "unended turn")
+  debug_assert(awake_needs_hold_on_db(db2, 0, no_jobs, 101L) is Ok(false), "unended turn is not a recorded wait")
+  debug_assert(db2.exec("UPDATE turns SET ended_at=100 WHERE id='wait'").is_ok(), "restore ended_at")
+  ad_seed_turn(db2, "done", "s", 1L, Some(100L), "completed", "all_done", None)
+  debug_assert(awake_needs_hold_on_db(db2, 0, no_jobs, 101L) is Ok(false), "wait in history superseded by all_done")
+  debug_assert(db2.exec("DELETE FROM turns WHERE id='done'").is_ok(), "delete done turn")
+  debug_assert(db2.exec("DELETE FROM session_recover_waits; UPDATE session_recover_wait_meta SET cursor=NULL, complete=0 WHERE id=1").is_ok(), "reset meta")
+  debug_assert(awake_needs_hold_on_db(db2, 0, no_jobs, 101L) is Ok(true), "old scan fallback holds while recover_waits unready")
+  db2.close()
+
+  // 3. awake-expired-waits-bounded.test.ts:55-84: single-statement snapshot for uncertain+awake under WAL concurrent writer
+  let dir = scratch("awake-wal-snapshot")
+  let wpath = dir + "/station.db"
+  let db3 = ad_open_fresh(wpath)
+  debug_assert(db3.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;").is_ok(), "wal")
+  let old3 = match sql_db::Db::attach(wpath, wait_ms=5000) { Ok(d) => d; Err(e) => panic("attach old3: " + e.message) }
+  ad_seed_session(db3, "s", "tok-s")
+  ad_seed_turn(db3, "t", "s", 0L, Some(100L), "completed", "waiting", Some(1L))
+  let mut deadline_queries = 0
+  let mut has_both_cols = false
+  db3.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _st : Int) -> Unit {
+    if sql.contains("session_awake_deadlines") {
+      deadline_queries += 1
+      if sql.contains("AS uncertain") && sql.contains("AS awake") { has_both_cols = true }
+    }
+  }))
+  debug_assert(station_store::awake_wait(db3, 60599L, 60000L) is Ok(Some(true)), "single-statement snapshot holds at 60599")
+  db3.set_query_observer(None)
+  debug_assert(deadline_queries == 1 && has_both_cols, "uncertain and awake must be read in one single SQL snapshot statement")
+  debug_assert(old3.exec("UPDATE turns SET wait_seconds=0.5 WHERE id='t'").is_ok(), "concurrent writer changes to 0.5")
+  debug_assert(station_store::awake_wait(db3, 60599L, 60000L) is Ok(Some(true)), "0.5 still holds at 60599")
+  debug_assert(station_store::awake_wait(db3, 60600L, 60000L) is Ok(Some(false)), "0.5 releases at 60600")
+  old3.close()
+  db3.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

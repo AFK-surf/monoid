@@ -2,9 +2,7 @@
 // are shown in and the names a change gives (`arrangementOf`, `arrangementKept`, `arrange` with its `collator`,
 // `freeName`, `keptName`), a drag's renames (`movesOf`), a folder typed by its path (`resolveTyped`), what is chosen in
 // a folder and where a press or a key takes it (`firstChosen`, `carried`, `rowsOf`, `press`, `key`, `typed`, `KEYS`).
-// What a device holds of it (`Browsing`) is `drive_browse_held.pion`'s. The host here has no collation of its own
-// (`core_api.h` gives none), so names are compared by hand as `collator` compares them, their letters' case folded in
-// ASCII.
+// The device's collation supplies name ranks when available. Otherwise names use the core's natural order.
 
 import "base_codec"
 
@@ -124,26 +122,26 @@ fn db_cmp_num(x : Double, y : Double) -> Int {
 }
 
 /// The order of two entries of a folder shown (`arrange`'s sort): folders first, then by what was chosen.
-fn db_order(a : Arrangement, x : BrowseEntry, y : BrowseEntry) -> Int {
+fn db_order(a : Arrangement, x : BrowseEntry, y : BrowseEntry, by_name : (BrowseEntry, BrowseEntry) -> Int) -> Int {
   if x.dir != y.dir {
     return if x.dir { -1 } else { 1 }
   }
   let by = fn(p : BrowseEntry, q : BrowseEntry) -> Int {
     if a.by == "time" {
       let c = db_cmp_num(q.mtime, p.mtime)
-      if c != 0 { c } else { browse_compare(p.name, q.name) }
+      if c != 0 { c } else { by_name(p, q) }
     } else if a.by == "size" {
       let c = db_cmp_num(q.size, p.size)
-      if c != 0 { c } else { browse_compare(p.name, q.name) }
+      if c != 0 { c } else { by_name(p, q) }
     } else if a.by == "kind" {
       let k = browse_compare(p.kind, q.kind)
       if k != 0 {
         return k
       }
       let e = browse_compare(db_ext_of(p.name), db_ext_of(q.name))
-      if e != 0 { e } else { browse_compare(p.name, q.name) }
+      if e != 0 { e } else { by_name(p, q) }
     } else {
-      browse_compare(p.name, q.name)
+      by_name(p, q)
     }
   }
   if a.down { by(y, x) } else { by(x, y) }
@@ -151,14 +149,32 @@ fn db_order(a : Arrangement, x : BrowseEntry, y : BrowseEntry) -> Int {
 
 /// `arrange`: a folder's entries as they are shown: hidden ones left out unless asked for, folders first, then by what
 /// was chosen (a stable sort, as JavaScript's is).
-pub fn browse_arrange(entries : Array[BrowseEntry], a : Arrangement) -> Array[BrowseEntry] {
+pub fn browse_arrange(entries : Array[BrowseEntry], a : Arrangement, collate : (Array[String]) -> Option[Array[Int]]) -> Array[BrowseEntry] {
   let shown : Array[BrowseEntry] = []
   for e in entries {
     if a.hidden || !e.name.starts_with(".") {
       shown.push(e)
     }
   }
-  db_merge_sort(shown, fn(x : BrowseEntry, y : BrowseEntry) -> Int { db_order(a, x, y) })
+  let names : Array[String] = []
+  for e in shown { names.push(e.name) }
+  let ranks : Map[String, Int] = Map::new()
+  match (collate)(names) {
+    Some(places) => {
+      for i in 0..<names.length() {
+        if i < places.length() { ranks.set(names[i], places[i]) }
+      }
+    }
+    None => ()
+  }
+  let by_name = fn(x : BrowseEntry, y : BrowseEntry) -> Int {
+    let a_rank = ranks.get(x.name).unwrap_or(0)
+    let b_rank = ranks.get(y.name).unwrap_or(0)
+    if a_rank == b_rank { browse_compare(x.name, y.name) }
+    else if a_rank < b_rank { -1 }
+    else { 1 }
+  }
+  db_merge_sort(shown, fn(x : BrowseEntry, y : BrowseEntry) -> Int { db_order(a, x, y, by_name) })
 }
 
 fn db_merge_sort(xs : Array[BrowseEntry], cmp : (BrowseEntry, BrowseEntry) -> Int) -> Array[BrowseEntry] {

@@ -54,6 +54,44 @@ test "comma-peer-incomplete: incomplete usage/chats/cursors are refused, legacy 
     Ok(if op == "outflowUsage" { "{\"rows\":[{\"day\":\"2026-11-08\",\"session\":\"s\",\"person\":null,\"account\":null,\"runtime\":\"claude\",\"model\":null,\"calls\":1}]}" } else { "{\"chats\":[]}" })
   }, Some("away"), 1000L, 2000L, true)
   debug_assert(nulls.is_ok(), "null person/account/model accepted")
+
+  // Full build-apply integration: incomplete peer preserves previous rows & task title; incomplete local fails;
+  // later complete peer answer tombstones previously held rows.
+  let idb = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let local_ok = fn(op : String, _args : base_codec::Json) -> Result[String, String] {
+    Ok(if op == "outflowUsage" { "{\"rows\":[],\"people\":{}}" } else { "{\"chats\":[],\"more\":false}" })
+  }
+  let peer_init = match comma_station_rows(fn(op : String, _args : base_codec::Json) -> Result[String, String] {
+    Ok(if op == "outflowUsage" { ok_usage } else { ok_chats })
+  }, Some("away"), 1000L, 2000L, true) { Ok(sr) => sr; Err(e) => panic(e) }
+  let (sc0, tc0) = match comma_apply_rows(idb, [peer_init], [], "2026-11-01", true) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sc0 == 2 && tc0 == 1, "initial peer apply wrote 2 stats (usage+chat) + 1 task row")
+  let task_title = fn(k : String) -> String {
+    match idb.first("SELECT json FROM task_index WHERE key = ?1 AND removed = 0 AND rev > 0", [base_codec::json_str(k)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "json") { Str(s) => match base_codec::json_parse(s) { Ok(j) => field(j, "title"); Err(_) => "" }; _ => "" }
+      _ => ""
+    }
+  }
+  debug_assert(task_title("7@away") == "kept", "peer task title present")
+
+  // Incomplete peer answer marks away unread -> apply changes (0, 0) and preserves taskTitle("7@away").
+  let mine_ok = match comma_station_rows(local_ok, None, 1000L, 2000L, true) { Ok(sr) => sr; Err(e) => panic(e) }
+  let (sc_inc, tc_inc) = match comma_apply_rows(idb, [mine_ok], ["away"], "2026-11-01", true) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sc_inc == 0 && tc_inc == 0, "incomplete peer must not tombstone held rows")
+  debug_assert(task_title("7@away") == "kept", "peer task title preserved on incomplete read")
+
+  // Incomplete local answer fails the build instead of reading as empty.
+  let local_bad = comma_station_rows(fn(op : String, _args : base_codec::Json) -> Result[String, String] {
+    Ok(if op == "outflowUsage" { ok_usage } else { "{\"chats\":null}" })
+  }, None, 1000L, 2000L, true)
+  debug_assert(local_bad.is_err(), "incomplete local answer fails build")
+
+  // Later complete peer answer (empty usage + chats) tombstones previously held rows.
+  let peer_empty = match comma_station_rows(local_ok, Some("away"), 1000L, 2000L, true) { Ok(sr) => sr; Err(e) => panic(e) }
+  let (sc_done, tc_done) = match comma_apply_rows(idb, [mine_ok, peer_empty], [], "2026-11-01", true) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sc_done == 1 && tc_done == 1, "complete empty peer answer removes held rows")
+  debug_assert(task_title("7@away") == "", "peer task title removed after complete empty answer")
+  idb.close()
 }
 
 test "comma-router-once: idempotent key, closeCard silent close, reply-action delivery, and expectedCardSeq CAS" {
@@ -173,4 +211,36 @@ test "comma-status-count: task.status pending counts only readable pending messa
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "comma: workspace_meta caps 120 stations to 100 while preserving self and omitting empty marks" {
+  let peers : Array[base_codec::Json] = []
+  for i in 0..<120 {
+    peers.push(base_codec::json_obj([
+      ("id", base_codec::json_str("peer-" + i.to_string())),
+      ("name", base_codec::json_str("Peer " + i.to_string())),
+    ]))
+  }
+  // Duplicate peer id and blank peer id must be deduplicated/skipped.
+  peers.push(base_codec::json_obj([("id", base_codec::json_str("peer-0")), ("name", base_codec::json_str("Dup"))]))
+  peers.push(base_codec::json_obj([("id", base_codec::json_str("   ")), ("name", base_codec::json_str("Blank"))]))
+  let cloud = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-home")),
+    ("workspace_name", base_codec::json_str("Home WS")),
+    ("workspace_emoji", base_codec::json_str("   ")),
+    ("workspace_icon", base_codec::json_str("")),
+    ("station", base_codec::json_str("self-st")),
+    ("name", base_codec::json_str("My Box")),
+    ("peers", base_codec::json_arr(peers)),
+  ])
+  let meta = match comma_workspace_meta_from_cloud(cloud, "", "fallback") { Some(m) => m; None => panic("expected meta") }
+  debug_assert(field(meta, "id") == "ws-home" && field(meta, "name") == "Home WS" && field(meta, "station") == "My Box", "meta header")
+  debug_assert(base_codec::json_get(meta, "emoji").is_none() && base_codec::json_get(meta, "icon").is_none(), "empty emoji/icon omitted")
+  let sts = match base_codec::json_get(meta, "stations") { Some(Arr(xs)) => xs; _ => [] }
+  debug_assert(sts.length() == 100, "120 stations capped to 100")
+  let mut saw_self = false
+  for st in sts {
+    if field(st, "id") == "self-st" && field(st, "name") == "My Box" { saw_self = true }
+  }
+  debug_assert(saw_self, "self station preserved within 100 cap")
 }

@@ -144,12 +144,7 @@ fn ClientCore::wire_station_hooks(
           self.ensure_confirmed_station_refresh(station, "chats:" + station)
         } else {
           self.schedule_marks_read(station, sync, [], [], true, at_once=true)
-          let _ = rt.fork_quiet_named("initial-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-            sync.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
-              events.heard_shared_snapshot(heard_epoch, ex is effect::Exit::Succeeded(_))
-              k(effect::Exit::Succeeded(()))
-            })
-          })
+          self.read_shared_list(sync, heard_epoch)
         }
       } else {
         events.heard_list_read("chats", heard_epoch, false)
@@ -182,12 +177,7 @@ fn ClientCore::wire_station_hooks(
     self.invalidate_all_chat_peeks_for_station(station)
     // (read afresh: where the device is written down again once its lists are, `snapshot`'s `reading`)
     let heard_epoch = events.heard_reading()
-    let _ = rt.fork_quiet_named("missed-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      sync.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
-        events.heard_shared_snapshot(heard_epoch, ex is effect::Exit::Succeeded(_))
-        k(effect::Exit::Succeeded(()))
-      })
-    })
+    self.read_shared_list(sync, heard_epoch)
     // (all its marks, as a reading afresh reads them: at once, `#marksWhole`)
     self.schedule_marks_read(station, sync, [], [], true, at_once=true)
     sync.schedule_lock_refresh(rt)
@@ -413,7 +403,6 @@ fn ClientCore::wire_station_hooks(
     if batch_updates.length() > 0 {
       self.software_batch_updates(st, batch_updates)
     }
-    self.read_profile_pace_if_shown(st)
     self.arm_station_updates_stale_wake()
     let include = fn(t : protocol::Topic) -> Bool {
       if t.name == "overview" || t.name == "stationPart" || t.name == "station" {
@@ -460,7 +449,7 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
     let (sid, t) = subs[i]
-    if t.name != "fleet" {
+    if t.name != "fleet" && t.name != "agentRates" {
       continue
     }
     let sc = topic_text(t, "scope")
@@ -1078,12 +1067,7 @@ fn ClientCore::drain_marks_wanted(
           }))
         }
         if !mw.gone && ex is effect::Exit::Succeeded(_) && ev.shared_refetch {
-          let _ = self.rt.fork_quiet_named("shared-identity:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-            sync.fetch_snapshot_k(effect::priority_shown(), fn(answer : effect::Exit[Int]) -> Unit {
-              ev.heard_shared_snapshot(heard_epoch, answer is effect::Exit::Succeeded(_))
-              done(effect::Exit::Succeeded(()))
-            })
-          })
+          self.read_shared_list(sync, heard_epoch)
         }
         if !mw.gone && (mw.whole || mw.sessions.length() > 0 || mw.threads.length() > 0) {
           self.drain_marks_wanted(station, sync, mw)
