@@ -461,7 +461,7 @@ fn Plane::hub_queue_output(self : Plane, item : HubPacked, size : Int) -> Unit {
 
 fn Plane::hub_output_next(self : Plane) -> Unit {
   let h = self.hub
-  while h.handle.is_some() && h.packing == 0L && h.output_at < h.output.length() && h.out_bytes < HUB_OUTBOX_MAX / 2 {
+  while h.handle.is_some() && h.reconfigure_by == 0L && h.packing == 0L && h.output_at < h.output.length() && h.out_bytes < HUB_OUTBOX_MAX / 2 {
     let item = h.output[h.output_at]
     h.output_at += 1
     let body = hub_out_body(item)

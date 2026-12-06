@@ -8,6 +8,7 @@ import "station_mesh"
 
 let HUB_OUTBOX_MAX : Int = 8388608
 let HUB_OUTBOX_FRAMES : Int = 2048
+let HUB_RECONFIGURE_DRAIN_MS : Int64 = 2000L
 let HUB_SEED_PREFIX : String = "3034020100300b060960864801650304031304228020"
 
 enum HubOut {
@@ -162,7 +163,7 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   if h.word == word { h.reconfigure_by = 0L; return }
   if h.sending != 0L || h.out_at < h.outbox.length() {
     // Finish sending the resets from hub_recheck before closing the socket.
-    if h.reconfigure_by == 0L { h.reconfigure_by = now + 250L }
+    if h.reconfigure_by == 0L { h.reconfigure_by = now + HUB_RECONFIGURE_DRAIN_MS }
     if now < h.reconfigure_by { return }
   }
   self.hub_disconnect(now, secs, "Hub configuration changed")
@@ -249,6 +250,7 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   let cfg = match h.settings { Some(s) => s; None => return }
   if h.workspaces.length() == 0 { return }
   if h.handle.is_some() {
+    if h.reconfigure_by != 0L { return }
     self.hub_input(h.machine.tick(now), now, secs)
     let generation = self.inbox.description_generation.load()
     if h.machine.welcomed && generation != h.description_generation {
@@ -438,7 +440,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
     else {
       self.hub_send_next()
       if h.reconfigure_by != 0L && h.sending == 0L { self.hub_on_change(now, secs) }
-      self.hub_output_next()
+      if h.reconfigure_by == 0L { self.hub_output_next() }
     }
     return true
   }
