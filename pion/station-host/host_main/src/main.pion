@@ -88,12 +88,52 @@ pub fn main(w : World) -> Int {
       let _ = host_local_mode()
       let env = collect_full_env()
       let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
+      let app = opt(args, "--app").unwrap_or(".")
+      let reports = host_upkeep::ErrorReports::new(
+        host_upkeep::built_key_for_app(app),
+        fn() -> Bool {
+          match station_sys::read_file_strict(data + "/config.json") {
+            Ok(b) => match base_codec::json_parse(b.to_string()) {
+              Ok(doc) => match base_codec::json_get(doc, "telemetry") {
+                Some(t) => base_codec::json_get(t, "errors") is Some(Bool(true))
+                None => false
+              }
+              Err(_) => false
+            }
+            Err(_) => false
+          }
+        },
+        fn() -> Option[String] {
+          match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+            Ok(b) => match base_codec::json_parse(b.to_string()) {
+              Ok(doc) => match base_codec::json_get(doc, "station") {
+                Some(Str(id)) if id != "" => Some(id)
+                _ => None
+              }
+              Err(_) => None
+            }
+            Err(_) => None
+          }
+        },
+        env.get("HOME").unwrap_or(""),
+        fn() -> Int64 { clock_now_ms(w) },
+        on_warn=fn(msg : String) -> Unit { io_eprintln(w, msg) },
+      )
       let dir = data + "/run"
-      if !fs_mkdir_p(w, dir) { return error(w, "cannot create run directory") }
-      match run(w, args, data, dir) {
-        Ok(code) => code
-        Err(e) => error(w, e)
+      if !fs_mkdir_p(w, dir) {
+        reports.report("cannot create run directory", None)
+        reports.shutdown()
+        return error(w, "cannot create run directory")
       }
+      let code = match run(w, args, data, dir) {
+        Ok(c) => c
+        Err(e) => {
+          reports.report("station run failed", Some(e))
+          error(w, e)
+        }
+      }
+      reports.shutdown()
+      code
     }
     Some(cmd) if is_cli_command(cmd) => run_station_cli(w, args, cmd, cli_args)
     _ => {
