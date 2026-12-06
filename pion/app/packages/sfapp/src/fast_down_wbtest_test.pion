@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -41,7 +41,7 @@ test "a video taken down fast (its finger's events 20 ms apart) and let go past 
       v.grow(.Is(1.0), loc="src/sfapp/fast_down_wbtest.mbt:34:9-34:24@stillfail") |> ignore
       v.box(fn(col) {
         col.over(.Is(true), loc="src/sfapp/fast_down_wbtest.mbt:36:11-36:29@stillfail").width(.Is(Some(300.0)), loc="src/sfapp/fast_down_wbtest.mbt:36:11-36:52@stillfail") |> ignore
-        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() { [a] }, false)
+        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
       }, loc="src/sfapp/fast_down_wbtest.mbt:35:9-38:11@stillfail")
       |> ignore
       sfbase::viewer_node(v, src, fn() { v.window() })

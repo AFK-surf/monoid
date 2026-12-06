@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -16,7 +16,7 @@ import "ui"
 
 ///|
 /// A quote as the core gives it.
-fn qt_quote(author? : String, text? : String, ts? : String, role? : String, comment? : String, file? : String) -> mbt_compat::MbtJson {
+fn qt_quote(author? : String, text? : String, ts? : String, role? : String, comment? : String, file? : String) -> codec::Json {
   let author = match author { Some(__mbt_v) => __mbt_v, None => "Ana" }
   let text = match text { Some(__mbt_v) => __mbt_v, None => "先把签名核对一遍" }
   let ts = match ts { Some(__mbt_v) => __mbt_v, None => "ts2" }
@@ -24,20 +24,20 @@ fn qt_quote(author? : String, text? : String, ts? : String, role? : String, comm
   let comment = match comment { Some(__mbt_v) => __mbt_v, None => "" }
   let file = match file { Some(__mbt_v) => __mbt_v, None => "" }
 
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String(author)), ("text", mbt_compat::MbtJson::String(text)), ("ts", mbt_compat::MbtJson::String(ts)), ("role", mbt_compat::MbtJson::String(role)), ("comment", mbt_compat::MbtJson::String(comment)), ("file", mbt_compat::MbtJson::String(file))]))
+  codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(author)), ("text", codec::Json::String(text)), ("ts", codec::Json::String(ts)), ("role", codec::Json::String(role)), ("comment", codec::Json::String(comment)), ("file", codec::Json::String(file))]))
 }
 
 ///|
 /// A message of `kind` (mine, person, agent) quoting `quotes`, its files `files` (cmp_picture's).
-fn qt_msg(kind : String, quotes : Array[mbt_compat::MbtJson], files : Array[sfbase::Attachment]) -> sfbase::Message {
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("ts5")), ("authorKind", mbt_compat::MbtJson::String(if kind == "agent" { "agent" } else { "person" })), ("author", mbt_compat::MbtJson::String("ana@example.com")), ("mine", (if (kind == "mine") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("text", mbt_compat::MbtJson::String("好，就这么办")), ("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("好，就这么办"))]))])), ("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Ana"))]))), ("quotes", mbt_compat::MbtJson::Array(quotes)), ("attachments", mbt_compat::MbtJson::Array(collections::arr_map(files, fn(a) {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(a.name)), ("path", mbt_compat::MbtJson::String(a.path)), ("size", mbt_compat::MbtJson::Number(a.size, Option::None)), ("owner", mbt_compat::MbtJson::String("ag")), ("width", mbt_compat::MbtJson::Number(a.width, Option::None)), ("height", mbt_compat::MbtJson::Number(a.height, Option::None)), ("thumbhash", mbt_compat::MbtJson::String(a.thumbhash)), ("duration", mbt_compat::MbtJson::Number(a.duration, Option::None))]))
-  }))), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("time", sffixture::ago("2 分钟前", "2026-11-11 21:06"))])
+fn qt_msg(kind : String, quotes : Array[codec::Json], files : Array[sfbase::Attachment]) -> sfbase::Message {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("ts5")), ("authorKind", codec::Json::String(if kind == "agent" { "agent" } else { "person" })), ("author", codec::Json::String("ana@example.com")), ("mine", (if (kind == "mine") { codec::Json::True } else { codec::Json::False })), ("text", codec::Json::String("好，就这么办")), ("words", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("好，就这么办"))]))])), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Ana"))]))), ("quotes", codec::Json::Array(quotes)), ("attachments", codec::Json::Array(collections::arr_map(files, fn(a) {
+    codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(a.name)), ("path", codec::Json::String(a.path)), ("size", codec::Json::Number(a.size, Option::None)), ("owner", codec::Json::String("ag")), ("width", codec::Json::Number(a.width, Option::None)), ("height", codec::Json::Number(a.height, Option::None)), ("thumbhash", codec::Json::String(a.thumbhash)), ("duration", codec::Json::Number(a.duration, Option::None))]))
+  }))), ("createdAt", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("time", sffixture::ago("2 分钟前", "2026-11-11 21:06"))])
   // (an agent's words as the core read their Markdown, one paragraph: asked of nothing, both views reading it)
   if kind == "agent" {
-    m.set("md", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("好，就这么办")])])]))
+    m.set("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("好，就这么办")])])]))
   }
-  sfbase::message_of(mbt_compat::MbtJson::Object(m))
+  sfbase::message_of(codec::Json::Object(m))
 }
 
 ///|
@@ -45,7 +45,7 @@ fn qt_msg(kind : String, quotes : Array[mbt_compat::MbtJson], files : Array[sfba
 struct QtState {
   name : String
   m : sfbase::Message
-  answer : Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]]
+  answer : Option[Result[(codec::Json, Option[Bytes]), codec::Json]]
   jumps : Bool
 }
 
@@ -215,7 +215,7 @@ test "what was sent from here quoting, as nodes: sending with a quote, a quote o
   let src = fn(o : sfbase::Outgoing) {
     match collections::arr_get(o.attachments, 0) {
       Some(a) => cmp_src(CmpState::{ name: "outbox", a: a, answer: Option::None, coming: Option::None, sent: "" }, [])
-      Option::None => dec_src(signals::signal(({ let __mbt_asc_8 : Option[mbt_compat::MbtJson] = Option::None; __mbt_asc_8 })), [])
+      Option::None => dec_src(signals::signal(({ let __mbt_asc_8 : Option[codec::Json] = Option::None; __mbt_asc_8 })), [])
     }
   }
   let differ = []

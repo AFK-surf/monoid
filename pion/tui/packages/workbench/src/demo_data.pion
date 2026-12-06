@@ -1,7 +1,7 @@
-import "mbt_compat"
+import "codec"
 
-fn demo_json(value : String) -> mbt_compat::MbtJson {
-  match mbt_compat::mbt_json_parse(value) {
+fn demo_json(value : String) -> codec::Json {
+  match codec::parse_json(value) {
     Ok(data) => data
     Err(error) => panic(error)
   }
@@ -29,7 +29,7 @@ pub fn demo_workbench() -> Workbench {
   ui
 }
 
-pub fn demo_new_chat() -> mbt_compat::MbtJson {
+pub fn demo_new_chat() -> codec::Json {
   demo_json(
     #|{"stations":[{"station":"team/maple","id":"maple","name":"Maple","summary":"","online":true,"overview":{"counts":{"running":2}}},{"station":"team/cedar","id":"cedar","name":"Cedar","summary":"正在重连","online":false}],"station":{"station":"team/maple","id":"maple","name":"Maple","online":true},"waiting":false,"any":true,"presets":[{"id":"review","name":"Review","station":"team/maple","stationName":"Maple"}]}
   )

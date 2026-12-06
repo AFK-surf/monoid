@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -37,11 +37,11 @@ fn tape_bar_in(mode : String, lang : signals::Signal[String], platform? : Int, w
             return got
           }
           let o = match got.value {
-            Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+            Some(codec::Json::Object(m)) => m.copy()
             _ => collections::ordered_map_new()
           }
-          o.set("lang", mbt_compat::MbtJson::String(lang.get()))
-          { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+          o.set("lang", codec::Json::String(lang.get()))
+          { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
         }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
         src.v = Some(s)
         s
@@ -140,7 +140,7 @@ test "on the tape 用量 made once: its bar the tree's, its title where a chat's
         let s : sfbase::Source = { let __mbt_su_b_25 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
           let got = base.topic(name, params).get().snapshot()
           if name == "workspaces" && !listed.get() {
-            return { let __mbt_su_b_26 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: __mbt_su_b_26.error, version: __mbt_su_b_26.version } }
+            return { let __mbt_su_b_26 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Array([])), error: __mbt_su_b_26.error, version: __mbt_su_b_26.version } }
           }
           got
         }, topic_key: __mbt_su_b_25.topic_key, topic_keyed: __mbt_su_b_25.topic_keyed, topic_scope: __mbt_su_b_25.topic_scope, topic_alive: __mbt_su_b_25.topic_alive, topic_lease_own: __mbt_su_b_25.topic_lease_own, waits: __mbt_su_b_25.waits, generation: __mbt_su_b_25.generation, call: __mbt_su_b_25.call, call_bytes: __mbt_su_b_25.call_bytes, read_bytes: __mbt_su_b_25.read_bytes, read_going: __mbt_su_b_25.read_going, stream: __mbt_su_b_25.stream, cancel: __mbt_su_b_25.cancel, sign_in: __mbt_su_b_25.sign_in, signing_in: __mbt_su_b_25.signing_in, sign_in_step: __mbt_su_b_25.sign_in_step, picture: __mbt_su_b_25.picture, picture_waits: __mbt_su_b_25.picture_waits, fatal: __mbt_su_b_25.fatal, file: __mbt_su_b_25.file, poster: __mbt_su_b_25.poster, draft_picture: __mbt_su_b_25.draft_picture, images: __mbt_su_b_25.images, now: __mbt_su_b_25.now, leave: __mbt_su_b_25.leave, release: __mbt_su_b_25.release, refresh: __mbt_su_b_25.refresh, read_only: __mbt_su_b_25.read_only, reads_ahead: __mbt_su_b_25.reads_ahead, asks_devices: __mbt_su_b_25.asks_devices, asks_outline: __mbt_su_b_25.asks_outline, switches_ahead: __mbt_su_b_25.switches_ahead, asks_station_updates: __mbt_su_b_25.asks_station_updates, asks_station_move: __mbt_su_b_25.asks_station_move, asks_station_workspaces: __mbt_su_b_25.asks_station_workspaces, asks_terminals: __mbt_su_b_25.asks_terminals, asks_agent_rates: __mbt_su_b_25.asks_agent_rates, swr_views: __mbt_su_b_25.swr_views, gates_opens: __mbt_su_b_25.gates_opens } }
@@ -496,22 +496,22 @@ fn station_named(base : sfbase::Source, name : signals::Signal[String]) -> sfbas
     let n = name.get()
     match (topic, r.value) {
       ("stations", Some(Array(a))) if n != "" =>
-      { let __mbt_su_b_148 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(collections::arr_map(a, fn(st) {
+      { let __mbt_su_b_148 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Array(collections::arr_map(a, fn(st) {
         match st {
-          .Object(m) if collections::ordered_map_get_mapkey(m, "station") == Some(mbt_compat::MbtJson::String("ws1/st1")) => {
+          .Object(m) if collections::ordered_map_get_mapkey(m, "station") == Some(codec::Json::String("ws1/st1")) => {
             let m2 = m.copy()
-            m2.set("name", mbt_compat::MbtJson::String(n))
-            mbt_compat::MbtJson::Object(m2)
+            m2.set("name", codec::Json::String(n))
+            codec::Json::Object(m2)
           }
           _ => st
         }
       })),), error: __mbt_su_b_148.error, version: __mbt_su_b_148.version } }
       // (its own page's, whole, as its archiving's title says it)
       // (its own page's, whole, as its archiving's title says it)
-      ("station", Some(.Object(m))) if n != "" && collections::ordered_map_get_mapkey(m, "station") == Some(mbt_compat::MbtJson::String("ws1/st1")) => {
+      ("station", Some(.Object(m))) if n != "" && collections::ordered_map_get_mapkey(m, "station") == Some(codec::Json::String("ws1/st1")) => {
         let m2 = m.copy()
-        m2.set("name", mbt_compat::MbtJson::String(n))
-        { let __mbt_su_b_149 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_149.error, version: __mbt_su_b_149.version } }
+        m2.set("name", codec::Json::String(n))
+        { let __mbt_su_b_149 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(m2)), error: __mbt_su_b_149.error, version: __mbt_su_b_149.version } }
       }
       _ => r
     }

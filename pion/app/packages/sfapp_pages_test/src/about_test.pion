@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -54,10 +54,10 @@ fn one_page_tester(route : settings::Route, w : Double, platform? : Int, regular
 ///|
 test "the update dialog with a newer build: what it brings (its first five, 还有 n 项); 下载 asks still.fail cloud now, then hands the newest to the host, how it comes under them, 关闭 beside it; ready, 重启更新 asks again, then puts it in place" {
   let t = one_page_tester(settings::Route::About, 1280.0)
-  let asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit] = []
+  let asked : Array[(Result[codec::Json, String]) -> Unit] = []
   sfbase::update_version.v = 2
   sfbase::set_update_source(Some(sfbase::UpdateSource::{ check: fn(_, now, done) { if now { asked.push(done) } }, url: fn(f) { f } }))
-  sfbase::update.available.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("versionCode", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.3")), ("file", mbt_compat::MbtJson::String("mac/stillfail-3.zip")), ("news", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("修复：一"), mbt_compat::MbtJson::String("修复：二"), mbt_compat::MbtJson::String("修复：三"), mbt_compat::MbtJson::String("改进：四"), mbt_compat::MbtJson::String("改进：五"), mbt_compat::MbtJson::String("新增：六"), mbt_compat::MbtJson::String("新增：七")]))]))))
+  sfbase::update.available.set(Some(codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.3")), ("file", codec::Json::String("mac/stillfail-3.zip")), ("news", codec::Json::Array([codec::Json::String("修复：一"), codec::Json::String("修复：二"), codec::Json::String("修复：三"), codec::Json::String("改进：四"), codec::Json::String("改进：五"), codec::Json::String("新增：六"), codec::Json::String("新增：七")]))]))))
   t.draw()
   t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
   t.draw()
@@ -100,10 +100,10 @@ test "the update dialog with a newer build: what it brings (its first five, 还�
 ///|
 test "the update dialog as tall in every stage of a newer build: offered, the person's check, coming (how far unknown, then known), ready, being put in place, failed" {
   let t = one_page_tester(settings::Route::About, 1280.0)
-  let asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit] = []
+  let asked : Array[(Result[codec::Json, String]) -> Unit] = []
   sfbase::update_version.v = 2
   sfbase::set_update_source(Some(sfbase::UpdateSource::{ check: fn(_, now, done) { if now { asked.push(done) } }, url: fn(f) { f } }))
-  sfbase::update.available.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("versionCode", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.3")), ("file", mbt_compat::MbtJson::String("mac/stillfail-3.zip")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4176E66390000000UL.reinterpret_as_int64()), Option::None)), ("news", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("修复：一"), mbt_compat::MbtJson::String("修复：二")]))]))))
+  sfbase::update.available.set(Some(codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.3")), ("file", codec::Json::String("mac/stillfail-3.zip")), ("size", codec::Json::Number(Double::from_bits(0x4176E66390000000UL.reinterpret_as_int64()), Option::None)), ("news", codec::Json::Array([codec::Json::String("修复：一"), codec::Json::String("修复：二")]))]))))
   t.draw()
   t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
   t.draw()
@@ -154,7 +154,7 @@ test "关于 on a phone: back goes to settings" {
 ///|
 /// 关于 on screen (`w`, `platform`), a newer build known (0.1.3 over this 0.1.2: two lines it brings, its size), what
 /// is asked now of still.fail cloud kept in `asked`; the update dialog put up from the menu bar's 检查更新, at rest.
-fn update_dialog_tester(w : Double, platform : Int, asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit], newer? : Bool) -> ui::Tester {
+fn update_dialog_tester(w : Double, platform : Int, asked : Array[(Result[codec::Json, String]) -> Unit], newer? : Bool) -> ui::Tester {
   let newer = match newer { Some(__mbt_v) => __mbt_v, None => true }
 
   sf::presenters_reset()
@@ -162,7 +162,7 @@ fn update_dialog_tester(w : Double, platform : Int, asked : Array[(Result[mbt_co
   sfbase::update_version.v = 2
   sfbase::set_update_source(Some(sfbase::UpdateSource::{ check: fn(_, now, done) { if now { asked.push(done) } }, url: fn(f) { f } }))
   if newer {
-    sfbase::update.available.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("versionCode", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.3")), ("file", mbt_compat::MbtJson::String("mac/stillfail-3.zip")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4176E66390000000UL.reinterpret_as_int64()), Option::None)), ("news", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("修复：一"), mbt_compat::MbtJson::String("修复：二")]))]))))
+    sfbase::update.available.set(Some(codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.3")), ("file", codec::Json::String("mac/stillfail-3.zip")), ("size", codec::Json::Number(Double::from_bits(0x4176E66390000000UL.reinterpret_as_int64()), Option::None)), ("news", codec::Json::Array([codec::Json::String("修复：一"), codec::Json::String("修复：二")]))]))))
   }
   t.draw()
   t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
@@ -187,7 +187,7 @@ test "the update dialog as tall in every stage of a newer build on every screen:
   for s in update_screens {
     let (w, platform) = s
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit] = []
+    let asked : Array[(Result[codec::Json, String]) -> Unit] = []
     let t = update_dialog_tester(w, platform, asked)
     // (its head where it was: a dialog in the middle as tall, a sheet from the foot as tall; its foot where it was)
     let head = fn() { collections::opt_unwrap(t.find("当前版本 0.1.2")).1 }
@@ -234,7 +234,7 @@ test "the update dialog asked again while it is open stays the one: no second ov
   for s in update_screens {
     let (w, platform) = s
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit] = []
+    let asked : Array[(Result[codec::Json, String]) -> Unit] = []
     let t = update_dialog_tester(w, platform, asked)
     let serial = sf::last_presented()
     // (its title, and 关于's row saying the same under it where it shows)
@@ -255,7 +255,7 @@ test "the update dialog while still.fail cloud is asked: its title, this build u
   for s in update_screens {
     let (w, platform) = s
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit] = []
+    let asked : Array[(Result[codec::Json, String]) -> Unit] = []
     let t = update_dialog_tester(w, platform, asked, newer=false)
     { let __mbt_aa_70 = asked.length(); let __mbt_aa_71 = 1; let __mbt_aa_72 : String = at; if !(__mbt_aa_70 == __mbt_aa_71) { panic("assert_eq failed at about_test.mbt:264" + ": " + __mbt_aa_72) } }
     match t.find("正在检查最新版本") {
@@ -269,9 +269,9 @@ test "the update dialog while still.fail cloud is asked: its title, this build u
             let asking_gap = t.get(.Button, label="取消").rect.1 - lead_y
             update_dialog_closed(t, "取消", at)
             // asked again: none newer
-            let asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit] = []
+            let asked : Array[(Result[codec::Json, String]) -> Unit] = []
             let t = update_dialog_tester(w, platform, asked, newer=false)
-            (asked[0])(Ok(mbt_compat::MbtJson::Null))
+            (asked[0])(Ok(codec::Json::Null))
             t.draw()
             t.run_for(ui::move_most_ms)
             { let __mbt_aa_77 = t.find("已是最新版本") is Some(_); let __mbt_aa_78 : String = at; if !(__mbt_aa_77) { panic("assertion failed at about_test.mbt:277: " + __mbt_aa_78) } }
@@ -283,7 +283,7 @@ test "the update dialog while still.fail cloud is asked: its title, this build u
                 { let __mbt_aa_80 = said_gap < asking_gap; let __mbt_aa_81 : String = "\{at}: none newer, \{dmath::format_double_shortest(said_gap)} under its lead, asking \{dmath::format_double_shortest(asking_gap)}"; if !(__mbt_aa_80) { panic("assertion failed at about_test.mbt:281: " + __mbt_aa_81) } }
                 update_dialog_closed(t, "好", at)
                 // could not ask: why, in place of this build; 重试 asks again
-                let asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit] = []
+                let asked : Array[(Result[codec::Json, String]) -> Unit] = []
                 let t = update_dialog_tester(w, platform, asked, newer=false)
                 (asked[0])(Err("无法获取最新版本：offline"))
                 t.draw()

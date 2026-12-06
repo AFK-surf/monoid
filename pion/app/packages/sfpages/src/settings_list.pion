@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -78,13 +78,13 @@ fn settings_row(route : settings::Route, key : String, icon : String, title : St
 fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String) -> Array[SettingsPart] {
   let w = settings::workspace_view(core, here).value
   let stations = match settings::stations_of(core, here).value {
-    Some(mbt_compat::MbtJson::Array(a)) => Some(a)
+    Some(codec::Json::Array(a)) => Some(a)
     _ => Option::None
   }
-  let connects = (core.topic)("connects", ({ let __mbt_pairs_74_43 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(here.workspace)), ("mine", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_74_43) })).get().value
-  let lock = (core.topic)("lock", ({ let __mbt_pairs_75_35 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_75_35) })).get().value
-  let vaults = (core.topic)("vaults", ({ let __mbt_pairs_76_39 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_76_39) })).get().value
-  let profiles = (core.topic)("profiles", ({ let __mbt_pairs_77_43 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_77_43) })).get().value
+  let connects = (core.topic)("connects", ({ let __mbt_pairs_74_43 : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_74_43) })).get().value
+  let lock = (core.topic)("lock", ({ let __mbt_pairs_75_35 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_75_35) })).get().value
+  let vaults = (core.topic)("vaults", ({ let __mbt_pairs_76_39 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_76_39) })).get().value
+  let profiles = (core.topic)("profiles", ({ let __mbt_pairs_77_43 : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_77_43) })).get().value
   let parts : Array[SettingsPart] = []
   // who is signed in, the workspace in view
   let me = if here.person != "" { here.person } else { here.email }
@@ -448,7 +448,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "workspace" =>
     [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("members", sf::t("android-settings.members.title"), .Workspace, "成员 邀请 角色 添加成员 移除 member invite role owner admin"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
     "security" => {
-      let lock = (core.topic)("lock", ({ let __mbt_pairs_547_39 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_547_39) })).get().value
+      let lock = (core.topic)("lock", ({ let __mbt_pairs_547_39 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_547_39) })).get().value
       if settings::flag(lock, "locked") {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
       } else {
@@ -461,7 +461,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       // (the workspace's stations by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []
       match settings::stations_of(core, here).value {
-        Some(mbt_compat::MbtJson::Array(list)) =>
+        Some(codec::Json::Array(list)) =>
         { for st in list {
           let address = settings::text(Some(st), "station")
           let name = settings::text(Some(st), "name")
@@ -485,7 +485,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "connects" => {
       // (the workspace's connects by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []
-      let connects = (core.topic)("connects", ({ let __mbt_pairs_593_47 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(here.workspace)), ("mine", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_593_47) })).get().value
+      let connects = (core.topic)("connects", ({ let __mbt_pairs_593_47 : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_593_47) })).get().value
       for x in settings::items(connects, "items") {
         let station = settings::text(Some(x), "station")
         let c = settings::field(Some(x), "connect")

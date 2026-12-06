@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -401,15 +401,15 @@ test "大屏切换会话时远程红点不闪烁：新会话 chat topic 未返�
   let driven = signals::signal(true)
   let b_ready = signals::signal(false)
   let base = fixture_app("chat")
-  let patch_screens = fn(v : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+  let patch_screens = fn(v : Option[codec::Json]) -> Option[codec::Json] {
     match v {
-      Some(mbt_compat::MbtJson::Object(o)) => {
-        let out : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+      Some(codec::Json::Object(o)) => {
+        let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
         { let __mbt_mit_397 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_397.next)() { Some((k, val_)) => {
           out.set(k, val_)
         }, None => break } } }
-        out.set("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:a1")), ("kind", mbt_compat::MbtJson::String("browser")), ("title", mbt_compat::MbtJson::String("Test Tab")), ("line", mbt_compat::MbtJson::String("")), ("agent", (if driven.get() { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))]))
-        Some(mbt_compat::MbtJson::Object(out))
+        out.set("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:a1")), ("kind", codec::Json::String("browser")), ("title", codec::Json::String("Test Tab")), ("line", codec::Json::String("")), ("agent", (if driven.get() { codec::Json::True } else { codec::Json::False }))]))]))
+        Some(codec::Json::Object(out))
       }
       other => other
     }
@@ -417,7 +417,7 @@ test "大屏切换会话时远程红点不闪烁：新会话 chat topic 未返�
   let src : sfbase::Source = { let __mbt_su_b_183 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "chat" {
-      let sess = settings::text(Some(mbt_compat::MbtJson::Object(params)), "session")
+      let sess = settings::text(Some(codec::Json::Object(params)), "session")
       if sess == "s-c2" && !b_ready.get() {
         return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
       }

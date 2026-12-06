@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -26,8 +26,8 @@ import "ui"
 // moved to 00_init_order_test.pion: probe_topic
 
 ///|
-fn probe_params() -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  ({ let __mbt_pairs_17_3 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("ws1/st1"))]; collections::ordered_map_from_array(__mbt_pairs_17_3) })
+fn probe_params() -> collections::OrderedMap[String, codec::Json] {
+  ({ let __mbt_pairs_17_3 : Array[(String, codec::Json)] = [("scope", codec::Json::String("ws1")), ("station", codec::Json::String("ws1/st1"))]; collections::ordered_map_from_array(__mbt_pairs_17_3) })
 }
 
 ///|
@@ -368,7 +368,7 @@ test "a station's page whose screens the core never answers opens open_hold_ms a
 /// A window (`wide`: 1280 × 800, else 390 × 844) at rest over the settings' fixture answered through the app's client,
 /// what `late` names `open_late_ms` late, each else at once, `gates` as open_whole_tester's, `before` put on the stack
 /// first; then `act` at a moment, and from it each display's frame till rest: the most bones any draws.
-fn late_act(wide : Bool, gates : Bool, late : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool, before : () -> Unit, act : (ui::Tester, sfbase::Source) -> Unit, mode? : String) -> (Int, ui::Tester) {
+fn late_act(wide : Bool, gates : Bool, late : (String, collections::OrderedMap[String, codec::Json]) -> Bool, before : () -> Unit, act : (ui::Tester, sfbase::Source) -> Unit, mode? : String) -> (Int, ui::Tester) {
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "settings" }
 
   new_run()
@@ -400,7 +400,7 @@ fn late_act(wide : Bool, gates : Bool, late : (String, collections::OrderedMap[S
 ///|
 /// Each of `cases` (what it is, `wide`, what is late, what is on the stack first, what is done) run with and without
 /// MBUI_OPEN_WHOLE: with it no frame from the press to rest draws bones, without it one does.
-fn late_cases(cases : Array[(String, Bool, (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool, () -> Unit, (ui::Tester, sfbase::Source) -> Unit)]) -> Unit {
+fn late_cases(cases : Array[(String, Bool, (String, collections::OrderedMap[String, codec::Json]) -> Bool, () -> Unit, (ui::Tester, sfbase::Source) -> Unit)]) -> Unit {
   let faults : Array[String] = []
   for case in cases {
     let (what, wide, late, before, act) = case
@@ -419,10 +419,10 @@ fn late_cases(cases : Array[(String, Bool, (String, collections::OrderedMap[Stri
 
 ///|
 test "a settings' page switched to from the settings' sidebar, the stations' place switched to another station, on 大屏, and a chat's 任务 sheet on 小屏, over a core 40 ms late: the screen as it was till what it shows is answered, then whole; before MBUI_OPEN_WHOLE, on its bones" {
-  let jobs_whole = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) { name == "chatJobs" && !collections::ordered_map_contains_mapkey(params, "summary") }
+  let jobs_whole = fn(name : String, params : collections::OrderedMap[String, codec::Json]) { name == "chatJobs" && !collections::ordered_map_contains_mapkey(params, "summary") }
   late_cases([("大屏 设置 › 用量", true, fn(name, _) { name == "usage" }, fn() { sfbase::app.nav.replace_above(0, [.Home, .Setting(settings::Route::Me)]) }, fn(t, _) {
     collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.replace_above(1, [sfbase::Page::Setting(settings::Route::Usage)]) })
-  }), ("大屏 Station › Maple", true, fn(name, params) { station_late(name) > 0.0 && collections::ordered_map_get_mapkey(params, "station") == Some(mbt_compat::MbtJson::String("ws1/st2")) }, fn() {
+  }), ("大屏 Station › Maple", true, fn(name, params) { station_late(name) > 0.0 && collections::ordered_map_get_mapkey(params, "station") == Some(codec::Json::String("ws1/st2")) }, fn() {
     sfbase::app.nav.replace(.Place("stations"))
     sfdesk::place_pick_station("ws1", "ws1/st1")
   }, fn(t, _) { t.tap_text("Maple") }), ("小屏 对话 › 任务", false, jobs_whole, fn() { sfbase::app.nav.replace_above(0, [.Home, .Chat(layer_chat)]) }, fn(t, src) { collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { open_chat_jobs(src, layer_chat) }) })])

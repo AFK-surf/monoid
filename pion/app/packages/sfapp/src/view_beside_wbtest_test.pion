@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
 import "hostapi"
-import "mbt_compat"
 import "player"
 import "settings"
 import "sf"
@@ -1604,16 +1604,16 @@ test "大屏: a picture's tab over the whole window steps by → there, still ov
 ///|
 /// A beside-chat Tester whose `station.file` for `target_name` is controlled asynchronously so tests can drive
 /// initial loading, progress updates, preview arrival, zoom upgrade, and whole image arrival.
-fn beside_preview_async(target_name : String, w : Double, h : Double) -> (ui::Tester, sfbase::Source, Array[Bool], signals::Ref[(mbt_compat::MbtJson) -> Unit], signals::Ref[(Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit], signals::Ref[Bytes], ) {
+fn beside_preview_async(target_name : String, w : Double, h : Double) -> (ui::Tester, sfbase::Source, Array[Bool], signals::Ref[(codec::Json) -> Unit], signals::Ref[(Result[(codec::Json, Bytes), codec::Json]) -> Unit], signals::Ref[Bytes], ) {
   new_run()
   let base = sffixture::fixture("chat")
   let asked : Array[Bool] = []
-  let on_progress : signals::Ref[(mbt_compat::MbtJson) -> Unit] = signals::ref_new(fn(_) { })
-  let on_done : signals::Ref[(Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit] = signals::ref_new(fn(_) { })
+  let on_progress : signals::Ref[(codec::Json) -> Unit] = signals::ref_new(fn(_) { })
+  let on_done : signals::Ref[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = signals::ref_new(fn(_) { })
   let sample_bytes : signals::Ref[Bytes] = signals::ref_new("".to_bytes())
   let src : sfbase::Source = { let __mbt_su_b_706 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_706.topic_read, topic_key: __mbt_su_b_706.topic_key, topic_keyed: __mbt_su_b_706.topic_keyed, topic_scope: __mbt_su_b_706.topic_scope, topic_alive: __mbt_su_b_706.topic_alive, topic_lease_own: __mbt_su_b_706.topic_lease_own, waits: __mbt_su_b_706.waits, generation: __mbt_su_b_706.generation, call: __mbt_su_b_706.call, call_bytes: __mbt_su_b_706.call_bytes, read_bytes: __mbt_su_b_706.read_bytes, read_going: fn(name, params, on_value, done) {
     if name == "station.file" && settings::text(Some(params), "name") == target_name {
-      let preview = settings::field(Some(params), "preview") is Some(mbt_compat::MbtJson::True)
+      let preview = settings::field(Some(params), "preview") is Some(codec::Json::True)
       asked.push(preview)
       on_progress.v = on_value
       on_done.v = done
@@ -1652,7 +1652,7 @@ test "大屏: beside sidebar (1280 and narrow 1100/360) and tab_full show loadin
     { let __mbt_aa_709 = asked; let __mbt_aa_710 = [true]; let __mbt_aa_711 : String = "preview asked first at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_709 == __mbt_aa_710) { panic("assert_eq failed at view_beside_wbtest.mbt:1661" + ": " + __mbt_aa_711) } }
     { let __mbt_aa_712 = vw.coming() && vw.image_loading(); let __mbt_aa_713 : String = "initial loading at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_712) { panic("assertion failed at view_beside_wbtest.mbt:1662: " + __mbt_aa_713) } }
     // Phase 1: progress in sidebar toolbar, no duplicate stage progress card
-    (on_progress.v)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x40FD4C0000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x4118894000000000UL.reinterpret_as_int64()), Option::None))])))
+    (on_progress.v)(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x40FD4C0000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x4118894000000000UL.reinterpret_as_int64()), Option::None))])))
     t.draw()
     let loaded1 = sf::file_size(120_000.0)
     let matches1 = collections::arr_filter(t.words(), fn(x) { x.0.contains(loaded1) })
@@ -1669,7 +1669,7 @@ test "大屏: beside sidebar (1280 and narrow 1100/360) and tab_full show loadin
     t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
     t.run_for(ui::move_most_ms)
     // Preview arrives
-    (on_done.v)(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("image/png")), ("preview", mbt_compat::MbtJson::True)])), preview_png)))
+    (on_done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png")), ("preview", codec::Json::True)])), preview_png)))
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_726 = vw.previewed.get(); let __mbt_aa_727 : String = "previewed at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_726) { panic("assertion failed at view_beside_wbtest.mbt:1683: " + __mbt_aa_727) } }
     { let __mbt_aa_728 = vw.image; let __mbt_aa_729 = "mem:preview-p/" + vw.id(); let __mbt_aa_730 : String = "preview key at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_728 == __mbt_aa_729) { panic("assert_eq failed at view_beside_wbtest.mbt:1684" + ": " + __mbt_aa_730) } }
@@ -1686,7 +1686,7 @@ test "大屏: beside sidebar (1280 and narrow 1100/360) and tab_full show loadin
     { let __mbt_aa_744 = vw.zoomed_in.get(); let __mbt_aa_745 : String = "zoomed_in set in tab_picture_node at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_744) { panic("assertion failed at view_beside_wbtest.mbt:1698: " + __mbt_aa_745) } }
     { let __mbt_aa_746 = asked; let __mbt_aa_747 = [true, false]; let __mbt_aa_748 : String = "zoom triggers whole fetch in tab at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_746 == __mbt_aa_747) { panic("assert_eq failed at view_beside_wbtest.mbt:1699" + ": " + __mbt_aa_748) } }
     { let __mbt_aa_749 = vw.upgrading() && vw.image_loading(); let __mbt_aa_750 : String = "upgrading at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_749) { panic("assertion failed at view_beside_wbtest.mbt:1700: " + __mbt_aa_750) } }
-    (on_progress.v)(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x410E848000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x4118894000000000UL.reinterpret_as_int64()), Option::None))])))
+    (on_progress.v)(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x410E848000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x4118894000000000UL.reinterpret_as_int64()), Option::None))])))
     t.draw()
     let loaded2 = sf::file_size(250_000.0)
     { let __mbt_aa_751 = collections::arr_filter(t.words(), fn(x) { x.0.contains(loaded2) }).length(); let __mbt_aa_752 = 1; let __mbt_aa_753 : String = "upgrade progress shown in sidebar at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_751 == __mbt_aa_752) { panic("assert_eq failed at view_beside_wbtest.mbt:1704" + ": " + __mbt_aa_753) } }
@@ -1697,7 +1697,7 @@ test "大屏: beside sidebar (1280 and narrow 1100/360) and tab_full show loadin
     { let __mbt_aa_763 = t.all(.Button, label=sf::t("web-main.preview.fullWindow")).length(); let __mbt_aa_764 = 1; let __mbt_aa_765 : String = "fullWindow kept during sidebar upgrade"; if !(__mbt_aa_763 == __mbt_aa_764) { panic("assert_eq failed at view_beside_wbtest.mbt:1709" + ": " + __mbt_aa_765) } }
     { let __mbt_aa_766 = clean_audit(t); let __mbt_aa_767 : String = "audit during sidebar upgrade at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_766 == []) { panic("assert_eq failed at view_beside_wbtest.mbt:1710" + ": " + __mbt_aa_767) } }
     // Whole image arrives -> key switches, preview stands in during decode, then preview dropped, progress gone, tools restored
-    (on_done.v)(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("image/png"))])), sample.v)))
+    (on_done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png"))])), sample.v)))
     { let __mbt_aa_768 = vw.image; let __mbt_aa_769 = "mem:preview/" + vw.id(); let __mbt_aa_770 : String = "whole key at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_768 == __mbt_aa_769) { panic("assert_eq failed at view_beside_wbtest.mbt:1713" + ": " + __mbt_aa_770) } }
     { let __mbt_aa_771 = vw.stand_in(src); let __mbt_aa_772 = "mem:preview-p/" + vw.id(); let __mbt_aa_773 : String = "preview stand-in at w=\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_771 == __mbt_aa_772) { panic("assert_eq failed at view_beside_wbtest.mbt:1714" + ": " + __mbt_aa_773) } }
     t.run_for(ui::move_most_ms)
@@ -1720,14 +1720,14 @@ test "大屏: beside tab copy and mark on previewed image trigger whole fetch an
   let (cx, cy) = chat_picture(t)
   press_held(t, cx, cy, ui::mod_cmd)
   let vw = tab_viewer_named(t, "compare.png")
-  (on_done.v)(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("image/png")), ("preview", mbt_compat::MbtJson::True)])), preview_png)))
+  (on_done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png")), ("preview", codec::Json::True)])), preview_png)))
   t.run_for(ui::move_most_ms)
   press_button(t, sf::t("common.copy"))
   t.draw()
   { let __mbt_aa_795 = asked; let __mbt_aa_796 = [true, false]; let __mbt_aa_797 : String = "tab copy triggers whole fetch"; if !(__mbt_aa_795 == __mbt_aa_796) { panic("assert_eq failed at view_beside_wbtest.mbt:1742" + ": " + __mbt_aa_797) } }
   { let __mbt_aa_798 = vw.copied; let __mbt_aa_799 = 0; let __mbt_aa_800 : String = "not copied from preview"; if !(__mbt_aa_798 == __mbt_aa_799) { panic("assert_eq failed at view_beside_wbtest.mbt:1743" + ": " + __mbt_aa_800) } }
   { let __mbt_aa_801 = vw.copy_after; let __mbt_aa_802 : String = "copy_after armed in tab"; if !(__mbt_aa_801) { panic("assertion failed at view_beside_wbtest.mbt:1744: " + __mbt_aa_802) } }
-  (on_done.v)(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("image/png"))])), sample.v)))
+  (on_done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png"))])), sample.v)))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_803 = vw.copied; let __mbt_aa_804 = 1; let __mbt_aa_805 : String = "copied once whole arrived in tab"; if !(__mbt_aa_803 == __mbt_aa_804) { panic("assert_eq failed at view_beside_wbtest.mbt:1747" + ": " + __mbt_aa_805) } }
   { let __mbt_aa_806 = !vw.copy_after; if !(__mbt_aa_806) { panic("assertion failed at view_beside_wbtest.mbt:1748: expected true") } }
@@ -1736,7 +1736,7 @@ test "大屏: beside tab copy and mark on previewed image trigger whole fetch an
   let (cx2, cy2) = chat_picture(t2)
   press_held(t2, cx2, cy2, ui::mod_cmd)
   let vw2 = tab_viewer_named(t2, "compare.png")
-  (on_done2.v)(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("image/png")), ("preview", mbt_compat::MbtJson::True)])), preview_png)))
+  (on_done2.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png")), ("preview", codec::Json::True)])), preview_png)))
   t2.run_for(ui::move_most_ms)
   press_button(t2, sf::t("web-main.annotate.image"))
   t2.draw()
@@ -1745,7 +1745,7 @@ test "大屏: beside tab copy and mark on previewed image trigger whole fetch an
   t2.draw()
   { let __mbt_aa_810 = sfbase::marking.busy && vw2.marks_after == Some(true); let __mbt_aa_811 : String = "tab finish_marks waits for whole"; if !(__mbt_aa_810) { panic("assertion failed at view_beside_wbtest.mbt:1761: " + __mbt_aa_811) } }
   { let __mbt_aa_812 = t2.marks_drawn().length(); let __mbt_aa_813 = 0; let __mbt_aa_814 : String = "never draws marks on preview in tab"; if !(__mbt_aa_812 == __mbt_aa_813) { panic("assert_eq failed at view_beside_wbtest.mbt:1762" + ": " + __mbt_aa_814) } }
-  (on_done2.v)(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("image/jpeg"))])), sample2.v)))
+  (on_done2.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/jpeg"))])), sample2.v)))
   t2.run_for(ui::move_most_ms)
   { let __mbt_aa_815 = vw2.marks_after is Option::None; if !(__mbt_aa_815) { panic("assertion failed at view_beside_wbtest.mbt:1765: expected true") } }
   { let __mbt_aa_816 = t2.marks_drawn().length(); let __mbt_aa_817 = 1; let __mbt_aa_818 : String = "tab marks drawn once whole arrived"; if !(__mbt_aa_816 == __mbt_aa_817) { panic("assert_eq failed at view_beside_wbtest.mbt:1766" + ": " + __mbt_aa_818) } }

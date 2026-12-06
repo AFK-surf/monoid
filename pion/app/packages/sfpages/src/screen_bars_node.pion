@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -111,8 +111,8 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   // (once what it reads as it is first made is answered, the screen as it was meanwhile: how its station is reached,
   // read while the screen is live (screen_net), comes with it, never changing its 连接 line after it came)
-  let asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = ({ let __mbt_sp_1 : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_1.push(("prefs", collections::ordered_map_new())); let __mbt_sps_3 : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = if signals::untracked(fn() { s.phase() == "live" }) {
-    [("stationNet", ({ let __mbt_pairs_111_23 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_111_23) }))]
+  let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = ({ let __mbt_sp_1 : Array[(String, collections::OrderedMap[String, codec::Json])] = []; __mbt_sp_1.push(("prefs", collections::ordered_map_new())); let __mbt_sps_3 : Array[(String, collections::OrderedMap[String, codec::Json])] = if signals::untracked(fn() { s.phase() == "live" }) {
+    [("stationNet", ({ let __mbt_pairs_111_23 : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_111_23) }))]
   } else {
     []
   }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
@@ -1059,7 +1059,7 @@ fn arrow_repeats(key : String) -> Bool {
 fn arrow_held(row : view::View, s : ScreenSess, u : ScreenUi, key : String, code : String, down : Bool) -> Unit {
   arrow_let_go(u)
   guard down && s.driving() else { return }
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   let mods = u.held.mods
   u.arrow_mods = mods
   stroke(send, key, code, mods)
@@ -1179,7 +1179,7 @@ fn left_pressed_on(s : ScreenSess, u : ScreenUi, took : signals::Ref[Bool]) -> U
 ///|
 /// 左键 held down where the pointer is, the modifiers the keys row holds round it till it is let go of.
 fn left_hold(s : ScreenSess, u : ScreenUi) -> Unit {
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   let at = button_at(s, u)
   let mods = u.held.take()
   u.lock_at = at
@@ -1196,7 +1196,7 @@ fn left_hold(s : ScreenSess, u : ScreenUi) -> Unit {
 /// while it is not held.
 fn left_let_go(s : ScreenSess, u : ScreenUi, at : Option[(Double, Double)]) -> Unit {
   guard u.left_locked.untracked() else { return }
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   u.left_locked.set(false)
   send(pointer_input("up", at.unwrap_or(u.lock_at), 0))
   mods_round(send, u.lock_mods, "up")
@@ -1308,7 +1308,7 @@ fn take_over_over_node(fill : view::View, pg : ScreenPage) -> Unit {
 fn drivers_of(s : ScreenSess) -> Array[String] {
   collections::arr_filter_map(settings::items(s.state, "controllers"), fn(j) {
     match j {
-      mbt_compat::MbtJson::String(n) => Some(n)
+      codec::Json::String(n) => Some(n)
       _ => Option::None
     }
   })
@@ -1406,8 +1406,8 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
   let s = pg.s
   let label = sf::t("web-pages.remote.switchSession")
   let scope_ = "screen-sw/" + s.station
-  let sub_t = sfbase::hold(s.src, scope_, "terminals", ({ let __mbt_pairs_1401_55 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(__mbt_pairs_1401_55) }))
-  let sub_s = sfbase::hold(s.src, scope_, "screens", ({ let __mbt_pairs_1402_53 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(__mbt_pairs_1402_53) }))
+  let sub_t = sfbase::hold(s.src, scope_, "terminals", ({ let __mbt_pairs_1401_55 : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(__mbt_pairs_1401_55) }))
+  let sub_s = sfbase::hold(s.src, scope_, "screens", ({ let __mbt_pairs_1402_53 : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(__mbt_pairs_1402_53) }))
   sfbase::press_wait(fn() {
     let ts = sub_t.get()
     let ss = sub_s.get()

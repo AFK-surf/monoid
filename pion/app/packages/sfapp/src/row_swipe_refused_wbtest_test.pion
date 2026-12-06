@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "ui"
@@ -16,7 +16,7 @@ test "a row swiped off and archived, the core refusing it: the row comes back to
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "chat.archive" {
-      done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("Willow 不在线"))]))))
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("Willow 不在线"))]))))
     } else {
       (base.call)(name, params, done)
     }

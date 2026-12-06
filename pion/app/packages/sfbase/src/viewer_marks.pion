@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "sf"
@@ -792,9 +792,9 @@ pub fn marks_quotes(made : String, original : String, nw : Double, nh : Double) 
 pub fn marks_json(nw : Double, nh : Double) -> String {
   let numbers = mark_numbers(marking.shapes)
   let list = collections::arr_map(marking.shapes, fn(s) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_849_18 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String(s.kind)), ("color", mbt_compat::MbtJson::Number(s.color.to_double(), Option::None)), ("halo", mbt_compat::MbtJson::Number(halo_of(s.color).to_double(), Option::None)), ("w", mbt_compat::MbtJson::Number(s.w, Option::None)), ("pts", mbt_compat::MbtJson::Array(collections::arr_map(s.pts, fn(v) { mbt_compat::MbtJson::Number(v, Option::None) }))), ("text", mbt_compat::MbtJson::String(s.text)), ("n", mbt_compat::MbtJson::Number(collections::ordered_map_get_mapkey(numbers, s.id).unwrap_or(0).to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_849_18) }))
+    codec::Json::Object(({ let __mbt_pairs_849_18 : Array[(String, codec::Json)] = [("kind", codec::Json::String(s.kind)), ("color", codec::Json::Number(s.color.to_double(), Option::None)), ("halo", codec::Json::Number(halo_of(s.color).to_double(), Option::None)), ("w", codec::Json::Number(s.w, Option::None)), ("pts", codec::Json::Array(collections::arr_map(s.pts, fn(v) { codec::Json::Number(v, Option::None) }))), ("text", codec::Json::String(s.text)), ("n", codec::Json::Number(collections::ordered_map_get_mapkey(numbers, s.id).unwrap_or(0).to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_849_18) }))
   })
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_859_16 : Array[(String, mbt_compat::MbtJson)] = [("w", mbt_compat::MbtJson::Number(nw, Option::None)), ("h", mbt_compat::MbtJson::Number(nh, Option::None)), ("marks", mbt_compat::MbtJson::Array(list))]; collections::ordered_map_from_array(__mbt_pairs_859_16) })).stringify()
+  codec::Json::Object(({ let __mbt_pairs_859_16 : Array[(String, codec::Json)] = [("w", codec::Json::Number(nw, Option::None)), ("h", codec::Json::Number(nh, Option::None)), ("marks", codec::Json::Array(list))]; collections::ordered_map_from_array(__mbt_pairs_859_16) })).stringify()
 }
 
 ///|

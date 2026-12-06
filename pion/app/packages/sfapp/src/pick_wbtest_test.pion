@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -338,14 +338,14 @@ test "a handle moves its end: the passage's end follows the finger" {
 /// The made-up chat with its last message (ts11) as long_answer's paragraphs, its Markdown tree with it.
 fn long_answer_core(calls : Array[Made]) -> ui::Tester {
   let sb = StringBuilder()
-  let tree : Array[mbt_compat::MbtJson] = []
+  let tree : Array[codec::Json] = []
   for k, p in long_answer {
     if k > 0 {
       sb.write_string("\n\n")
     }
     let start = utf16::len(sb.to_string())
     sb.write_string(p)
-    tree.push(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(start.to_double(), Option::None), mbt_compat::MbtJson::Number((start + utf16::len(p)).to_double(), Option::None)])])]))
+    tree.push(codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(start.to_double(), Option::None), codec::Json::Number((start + utf16::len(p)).to_double(), Option::None)])])]))
   }
   let text = sb.to_string()
   fake_core(calls, over=fn(name, tp) {
@@ -356,17 +356,17 @@ fn long_answer_core(calls : Array[Made]) -> ui::Tester {
           _ => []
         }
         match collections::arr_last(all) {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let m2 = m.copy()
-            m2.set("text", mbt_compat::MbtJson::String(text))
-            m2.set("md", mbt_compat::MbtJson::Array(tree))
-            all[all.length() - 1] = mbt_compat::MbtJson::Object(m2)
+            m2.set("text", codec::Json::String(text))
+            m2.set("md", codec::Json::Array(tree))
+            all[all.length() - 1] = codec::Json::Object(m2)
           }
           _ => ()
         }
         let o2 = o.copy()
-        o2.set("messages", mbt_compat::MbtJson::Array(all))
-        { let __mbt_su_b_98 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o2)), error: __mbt_su_b_98.error, version: __mbt_su_b_98.version } }
+        o2.set("messages", codec::Json::Array(all))
+        { let __mbt_su_b_98 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o2)), error: __mbt_su_b_98.error, version: __mbt_su_b_98.version } }
       }
       _ => tp
     }
@@ -584,7 +584,7 @@ test "多行触屏选区终点落在代码块裁剪容器内时，浮条外框�
   let p1 = "前面这段普通正文在代码块上方，触屏选区从这里开始"
   let code = "let clipped_code_line = 42 // very_long_horizontal_scroll_code_block_for_clipping_test_1234567890"
   let text = p1 + "\n\n```sh\n" + code + "\n```"
-  let tree : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(0.0, Option::None), mbt_compat::MbtJson::Number(utf16::len(p1).to_double(), Option::None)])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("pre"), mbt_compat::MbtJson::Array([]), mbt_compat::MbtJson::Object(({ let __mbt_pairs_569_20 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String(code)), ("lang", mbt_compat::MbtJson::String("sh")), ("ink", mbt_compat::MbtJson::String(""))]; collections::ordered_map_from_array(__mbt_pairs_569_20) }))])]
+  let tree : Array[codec::Json] = [codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(0.0, Option::None), codec::Json::Number(utf16::len(p1).to_double(), Option::None)])])]), codec::Json::Array([codec::Json::String("pre"), codec::Json::Array([]), codec::Json::Object(({ let __mbt_pairs_569_20 : Array[(String, codec::Json)] = [("code", codec::Json::String(code)), ("lang", codec::Json::String("sh")), ("ink", codec::Json::String(""))]; collections::ordered_map_from_array(__mbt_pairs_569_20) }))])]
   let calls : Array[Made] = []
   let t = fake_core(calls, platform=2, over=fn(name, tp) {
     match (name, tp.value) {
@@ -594,17 +594,17 @@ test "多行触屏选区终点落在代码块裁剪容器内时，浮条外框�
           _ => []
         }
         match collections::arr_last(all) {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let m2 = m.copy()
-            m2.set("text", mbt_compat::MbtJson::String(text))
-            m2.set("md", mbt_compat::MbtJson::Array(tree))
-            all[all.length() - 1] = mbt_compat::MbtJson::Object(m2)
+            m2.set("text", codec::Json::String(text))
+            m2.set("md", codec::Json::Array(tree))
+            all[all.length() - 1] = codec::Json::Object(m2)
           }
           _ => ()
         }
         let o2 = o.copy()
-        o2.set("messages", mbt_compat::MbtJson::Array(all))
-        { let __mbt_su_b_163 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o2)), error: __mbt_su_b_163.error, version: __mbt_su_b_163.version } }
+        o2.set("messages", codec::Json::Array(all))
+        { let __mbt_su_b_163 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o2)), error: __mbt_su_b_163.error, version: __mbt_su_b_163.version } }
       }
       _ => tp
     }

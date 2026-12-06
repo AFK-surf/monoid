@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "signals"
 
 // A kept conversation given again (replay.mbt): in its order, each message in once what came before it was sent
@@ -23,7 +23,7 @@ test "what came is given in its order, the ids of now in place of those of then"
   { let __mbt_aa_6 = r.waiting(); if !(__mbt_aa_6 == Some("{\"id\":9,\"call\":\"chat.send\",\"params\":{\"text\":\"hi\"}}")) { panic("assert_eq failed at replay_test.mbt:24") } }
   { let __mbt_aa_7 = r.deliver(); let __mbt_aa_8 = 0; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at replay_test.mbt:25") } }
   let answer : signals::Ref[String] = signals::ref_new("")
-  c.call("chat.send", params=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("hi"))])), on_done=fn(a) {
+  c.call("chat.send", params=codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("hi"))])), on_done=fn(a) {
     answer.v = match a {
       Ok(v) => v.stringify()
       Err(e) => "error " + e.stringify()
@@ -48,7 +48,7 @@ test "an ask made again with other params is matched by its kind and name, and s
   let c = r.client()
   let s = c.subscribe("accounts")
   let answer : signals::Ref[Bool] = signals::ref_new(false)
-  c.call("chat.send", params=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("hello"))])), on_done=fn(a) { answer.v = a is Ok(_) })
+  c.call("chat.send", params=codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("hello"))])), on_done=fn(a) { answer.v = a is Ok(_) })
   |> ignore
   { let __mbt_aa_25 = r.deliver(); let __mbt_aa_26 = 3; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at replay_test.mbt:54") } }
   { let __mbt_aa_27 = answer.v; if !(__mbt_aa_27) { panic("assertion failed at replay_test.mbt:55: expected true") } }
@@ -64,7 +64,7 @@ test "a chat recorded before compact views replays without a changed ask" {
     #|{"in":{"id":7,"value":{"title":"hello"}},"w":1}
   ))
   let c = r.client()
-  let s = c.subscribe("chat", params=({ let __mbt_pairs_68_38 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("w/s")), ("session", mbt_compat::MbtJson::String("k")), ("compact", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_68_38) }))
+  let s = c.subscribe("chat", params=({ let __mbt_pairs_68_38 : Array[(String, codec::Json)] = [("station", codec::Json::String("w/s")), ("session", codec::Json::String("k")), ("compact", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_68_38) }))
   { let __mbt_aa_33 = r.deliver(); let __mbt_aa_34 = 1; if !(__mbt_aa_33 == __mbt_aa_34) { panic("assert_eq failed at replay_test.mbt:69") } }
   { let __mbt_aa_35 = collections::opt_unwrap(s.value).stringify(); let __mbt_aa_36 = "{\"title\":\"hello\"}"; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at replay_test.mbt:70") } }
   { let __mbt_aa_37 = r.fuzzy().length(); let __mbt_aa_38 = 0; if !(__mbt_aa_37 == __mbt_aa_38) { panic("assert_eq failed at replay_test.mbt:71") } }
@@ -78,7 +78,7 @@ test "a jobs summary is answered by an older recording's full jobs view" {
     #|{"in":{"id":7,"value":{"jobs":[{"id":"j1"}]}},"w":1}
   ))
   let c = r.client()
-  let s = c.subscribe("chatJobs", params=({ let __mbt_pairs_82_42 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("w/s")), ("session", mbt_compat::MbtJson::String("k")), ("compact", mbt_compat::MbtJson::True), ("summary", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_82_42) }))
+  let s = c.subscribe("chatJobs", params=({ let __mbt_pairs_82_42 : Array[(String, codec::Json)] = [("station", codec::Json::String("w/s")), ("session", codec::Json::String("k")), ("compact", codec::Json::True), ("summary", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_82_42) }))
   { let __mbt_aa_41 = r.deliver(); let __mbt_aa_42 = 1; if !(__mbt_aa_41 == __mbt_aa_42) { panic("assert_eq failed at replay_test.mbt:83") } }
   { let __mbt_aa_43 = collections::opt_unwrap(s.value).stringify(); let __mbt_aa_44 = "{\"jobs\":[{\"id\":\"j1\"}]}"; if !(__mbt_aa_43 == __mbt_aa_44) { panic("assert_eq failed at replay_test.mbt:84") } }
   { let __mbt_aa_45 = r.fuzzy().length(); let __mbt_aa_46 = 0; if !(__mbt_aa_45 == __mbt_aa_46) { panic("assert_eq failed at replay_test.mbt:85") } }
@@ -122,8 +122,8 @@ test "an unsubscription matched by what it names" {
     #|{"in":{"id":3,"value":[1]},"w":5}
   ))
   let c = r.client()
-  let a = c.subscribe("threads", params=({ let __mbt_pairs_126_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("a"))]; collections::ordered_map_from_array(__mbt_pairs_126_41) }))
-  let b = c.subscribe("threads", params=({ let __mbt_pairs_127_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("b"))]; collections::ordered_map_from_array(__mbt_pairs_127_41) }))
+  let a = c.subscribe("threads", params=({ let __mbt_pairs_126_41 : Array[(String, codec::Json)] = [("station", codec::Json::String("a"))]; collections::ordered_map_from_array(__mbt_pairs_126_41) }))
+  let b = c.subscribe("threads", params=({ let __mbt_pairs_127_41 : Array[(String, codec::Json)] = [("station", codec::Json::String("b"))]; collections::ordered_map_from_array(__mbt_pairs_127_41) }))
   c.unsubscribe(b)
   { let __mbt_aa_65 = r.deliver(); let __mbt_aa_66 = 1; if !(__mbt_aa_65 == __mbt_aa_66) { panic("assert_eq failed at replay_test.mbt:129") } }
   { let __mbt_aa_67 = collections::opt_unwrap(a.value).stringify(); let __mbt_aa_68 = "[1]"; if !(__mbt_aa_67 == __mbt_aa_68) { panic("assert_eq failed at replay_test.mbt:130") } }
@@ -143,15 +143,15 @@ test "an unsubscription not made again yet holds back nothing after it; a subscr
     #|{"in":{"id":3,"value":[3]},"w":8}
   ))
   let c = r.client()
-  let a = c.subscribe("threads", params=({ let __mbt_pairs_147_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("a"))]; collections::ordered_map_from_array(__mbt_pairs_147_41) }))
-  let b = c.subscribe("threads", params=({ let __mbt_pairs_148_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("b"))]; collections::ordered_map_from_array(__mbt_pairs_148_41) }))
+  let a = c.subscribe("threads", params=({ let __mbt_pairs_147_41 : Array[(String, codec::Json)] = [("station", codec::Json::String("a"))]; collections::ordered_map_from_array(__mbt_pairs_147_41) }))
+  let b = c.subscribe("threads", params=({ let __mbt_pairs_148_41 : Array[(String, codec::Json)] = [("station", codec::Json::String("b"))]; collections::ordered_map_from_array(__mbt_pairs_148_41) }))
   // `b` still held here (let go of later than the run did): what came for `a` after the run let it go comes all the same
   { let __mbt_aa_73 = r.deliver(); let __mbt_aa_74 = 1; if !(__mbt_aa_73 == __mbt_aa_74) { panic("assert_eq failed at replay_test.mbt:150") } }
   { let __mbt_aa_75 = collections::opt_unwrap(a.value).stringify(); let __mbt_aa_76 = "[1]"; if !(__mbt_aa_75 == __mbt_aa_76) { panic("assert_eq failed at replay_test.mbt:151") } }
   // `c` not asked again: its own value waits, and what came after it with it
   { let __mbt_aa_77 = r.deliver(); let __mbt_aa_78 = 0; if !(__mbt_aa_77 == __mbt_aa_78) { panic("assert_eq failed at replay_test.mbt:153") } }
   { let __mbt_aa_79 = collections::opt_unwrap(r.waiting()).contains("unsubscribe") || collections::opt_unwrap(r.waiting()).contains("\"c\""); if !(__mbt_aa_79) { panic("assertion failed at replay_test.mbt:154: expected true") } }
-  let cs = c.subscribe("threads", params=({ let __mbt_pairs_155_42 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("c"))]; collections::ordered_map_from_array(__mbt_pairs_155_42) }))
+  let cs = c.subscribe("threads", params=({ let __mbt_pairs_155_42 : Array[(String, codec::Json)] = [("station", codec::Json::String("c"))]; collections::ordered_map_from_array(__mbt_pairs_155_42) }))
   { let __mbt_aa_80 = r.deliver(); let __mbt_aa_81 = 2; if !(__mbt_aa_80 == __mbt_aa_81) { panic("assert_eq failed at replay_test.mbt:156") } }
   { let __mbt_aa_82 = collections::opt_unwrap(cs.value).stringify(); let __mbt_aa_83 = "[2]"; if !(__mbt_aa_82 == __mbt_aa_83) { panic("assert_eq failed at replay_test.mbt:157") } }
   { let __mbt_aa_84 = collections::opt_unwrap(a.value).stringify(); let __mbt_aa_85 = "[3]"; if !(__mbt_aa_84 == __mbt_aa_85) { panic("assert_eq failed at replay_test.mbt:158") } }
@@ -173,7 +173,7 @@ test "bytes beside an answer, as they came" {
   ))
   let c = r.client()
   let got : signals::Ref[Bytes] = signals::ref_new("".to_bytes())
-  c.call_bytes("picture", params=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("url", mbt_compat::MbtJson::String("u"))])), on_done=fn(a) {
+  c.call_bytes("picture", params=codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String("u"))])), on_done=fn(a) {
     match a {
       Ok((_, Some(b))) => got.v = b
       _ => ()
@@ -403,7 +403,7 @@ test "at the run's pace: a call's answer measured from its ask made again, the n
   // the answer waits for the message: whenever it is sent, nothing is due before
   { let __mbt_aa_198 = r.next_due(); if !(__mbt_aa_198 == Option::None) { panic("assert_eq failed at replay_test.mbt:418") } }
   now.v = 500.0
-  c.call("chat.send", params=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("hi"))])), on_done=fn(_) { }) |> ignore
+  c.call("chat.send", params=codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("hi"))])), on_done=fn(_) { }) |> ignore
   // 50 ms after it was sent again, not 2 s after the value
   { let __mbt_aa_199 = r.next_due(); if !(__mbt_aa_199 == Some(550.0)) { panic("assert_eq failed at replay_test.mbt:422") } }
   { let __mbt_aa_200 = r.deliver(now=549.0); let __mbt_aa_201 = 0; if !(__mbt_aa_200 == __mbt_aa_201) { panic("assert_eq failed at replay_test.mbt:423") } }
@@ -461,7 +461,7 @@ test "at the run's pace, an older trace (no wall clock on its asks): each messag
   // the first: at once
   { let __mbt_aa_228 = r.deliver(now=0.0); let __mbt_aa_229 = 1; if !(__mbt_aa_228 == __mbt_aa_229) { panic("assert_eq failed at replay_test.mbt:476") } }
   now.v = 40.0
-  c.call("chat.send", params=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("hi"))])), on_done=fn(_) { }) |> ignore
+  c.call("chat.send", params=codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("hi"))])), on_done=fn(_) { }) |> ignore
   // the answer: 200 ms after the value was given (the run's gap between them)
   { let __mbt_aa_230 = r.next_due(); if !(__mbt_aa_230 == Some(200.0)) { panic("assert_eq failed at replay_test.mbt:480") } }
   { let __mbt_aa_231 = r.deliver(now=200.0); let __mbt_aa_232 = 1; if !(__mbt_aa_231 == __mbt_aa_232) { panic("assert_eq failed at replay_test.mbt:481") } }
@@ -510,7 +510,7 @@ test "at the run's pace, its steps taken when it took them: each from the event 
   now.v = 1100.0
   { let __mbt_aa_245 = r.step_taken("tap icon:arrow-up"); if !(__mbt_aa_245) { panic("assertion failed at replay_test.mbt:532: expected true") } }
   now.v = 1110.0
-  c.call("chat.send", params=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("你好"))])), on_done=fn(_) { }) |> ignore
+  c.call("chat.send", params=codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("你好"))])), on_done=fn(_) { }) |> ignore
   { let __mbt_aa_246 = r.next_due(); if !(__mbt_aa_246 == Some(1160.0)) { panic("assert_eq failed at replay_test.mbt:535") } }
   { let __mbt_aa_247 = r.deliver(now=1160.0); let __mbt_aa_248 = 1; if !(__mbt_aa_247 == __mbt_aa_248) { panic("assert_eq failed at replay_test.mbt:536") } }
   { let __mbt_aa_249 = r.left(); let __mbt_aa_250 = 0; if !(__mbt_aa_249 == __mbt_aa_250) { panic("assert_eq failed at replay_test.mbt:537") } }
@@ -593,15 +593,15 @@ test "the changelog asked for its news alone is answered by an older tape's whol
   ))
   let c = r.client()
   // (the chats' list's card: its news alone)
-  let news = c.subscribe("changelog", params=({ let __mbt_pairs_630_46 : Array[(String, mbt_compat::MbtJson)] = [("news", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_630_46) }))
+  let news = c.subscribe("changelog", params=({ let __mbt_pairs_630_46 : Array[(String, codec::Json)] = [("news", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_630_46) }))
   { let __mbt_aa_281 = r.deliver(); let __mbt_aa_282 = 1; if !(__mbt_aa_281 == __mbt_aa_282) { panic("assert_eq failed at replay_test.mbt:631") } }
   { let __mbt_aa_283 = collections::opt_unwrap(news.value).stringify(); let __mbt_aa_284 = "{\"tabs\":[{\"part\":\"android\"}],\"news\":{\"build\":\"0.1.1310\"}}"; if !(__mbt_aa_283 == __mbt_aa_284) { panic("assert_eq failed at replay_test.mbt:632") } }
   // (the changelog's page opened after, its tab in view's first changes: the whole, what came for the tape's one so far)
-  let whole = c.subscribe("changelog", params=({ let __mbt_pairs_634_47 : Array[(String, mbt_compat::MbtJson)] = [("limit", mbt_compat::MbtJson::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_634_47) }))
+  let whole = c.subscribe("changelog", params=({ let __mbt_pairs_634_47 : Array[(String, codec::Json)] = [("limit", codec::Json::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_634_47) }))
   r.deliver() |> ignore
   { let __mbt_aa_285 = collections::opt_unwrap(whole.value).stringify(); let __mbt_aa_286 = collections::opt_unwrap(news.value).stringify(); if !(__mbt_aa_285 == __mbt_aa_286) { panic("assert_eq failed at replay_test.mbt:636") } }
   // (another tab chosen: the same, every tab's days in it)
-  let tab = c.subscribe("changelog", params=({ let __mbt_pairs_638_45 : Array[(String, mbt_compat::MbtJson)] = [("part", mbt_compat::MbtJson::String("station")), ("limit", mbt_compat::MbtJson::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_638_45) }))
+  let tab = c.subscribe("changelog", params=({ let __mbt_pairs_638_45 : Array[(String, codec::Json)] = [("part", codec::Json::String("station")), ("limit", codec::Json::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_638_45) }))
   r.deliver() |> ignore
   { let __mbt_aa_287 = collections::opt_unwrap(tab.value).stringify(); let __mbt_aa_288 = collections::opt_unwrap(news.value).stringify(); if !(__mbt_aa_287 == __mbt_aa_288) { panic("assert_eq failed at replay_test.mbt:640") } }
   // (the page left: its asks let go of, no ask of the run's; the card's goes on)
@@ -624,14 +624,14 @@ test "a run from before the stations' rows: its stations the replay's own, the a
   // (the run's stations and their unsubscriptions made from the start: only its other asks are to be made again)
   { let __mbt_aa_292 = r.unmade().length(); let __mbt_aa_293 = 2; if !(__mbt_aa_292 == __mbt_aa_293) { panic("assert_eq failed at replay_test.mbt:673") } }
   let accounts = c.subscribe("accounts")
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w"))])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("w"))])
   // asked before any came: given the brief, as it comes; then the call holds back what came after it in the run
   let before = c.subscribe("stations", params=p)
   { let __mbt_aa_294 = r.deliver(); let __mbt_aa_295 = 2; if !(__mbt_aa_294 == __mbt_aa_295) { panic("assert_eq failed at replay_test.mbt:678") } }
   { let __mbt_aa_296 = collections::opt_unwrap(accounts.value).stringify(); let __mbt_aa_297 = "{\"a\":1}"; if !(__mbt_aa_296 == __mbt_aa_297) { panic("assert_eq failed at replay_test.mbt:679") } }
   { let __mbt_aa_298 = collections::opt_unwrap(before.value).stringify(); let __mbt_aa_299 = "[{\"station\":\"w/a\",\"name\":\"A\",\"online\":true}]"; if !(__mbt_aa_298 == __mbt_aa_299) { panic("assert_eq failed at replay_test.mbt:680") } }
   { let __mbt_aa_300 = r.waiting(); if !(__mbt_aa_300 == Some("{\"id\":3,\"call\":\"chat.send\",\"params\":{\"text\":\"hi\"}}")) { panic("assert_eq failed at replay_test.mbt:681") } }
-  c.call("chat.send", params=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("hi"))])), on_done=fn(_) { }) |> ignore
+  c.call("chat.send", params=codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("hi"))])), on_done=fn(_) { }) |> ignore
   // the answer, then the whole (richer than the brief): given whole
   { let __mbt_aa_301 = r.deliver(at_most=2); let __mbt_aa_302 = 2; if !(__mbt_aa_301 == __mbt_aa_302) { panic("assert_eq failed at replay_test.mbt:684") } }
   { let __mbt_aa_303 = collections::opt_unwrap(before.value).stringify(); if !(__mbt_aa_303 == "[{\"station\":\"w/a\",\"name\":\"A\",\"online\":true,\"overview\":{\"profiles\":[]}}]") { panic("assert_eq failed at replay_test.mbt:685") } }
@@ -666,9 +666,9 @@ test "a run with the stations' rows: its stations matched as any topic, a whole 
   ))
   let c = r.client()
   // asked as the run asked it: matched, answered
-  let one = c.subscribe("station", params=({ let __mbt_pairs_723_43 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a"))]; collections::ordered_map_from_array(__mbt_pairs_723_43) }))
+  let one = c.subscribe("station", params=({ let __mbt_pairs_723_43 : Array[(String, codec::Json)] = [("scope", codec::Json::String("w")), ("station", codec::Json::String("w/a"))]; collections::ordered_map_from_array(__mbt_pairs_723_43) }))
   // another way of asking the stations than the run's: the run's next of its name, said
-  let rows = c.subscribe("stations", params=({ let __mbt_pairs_725_45 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("w"))]; collections::ordered_map_from_array(__mbt_pairs_725_45) }))
+  let rows = c.subscribe("stations", params=({ let __mbt_pairs_725_45 : Array[(String, codec::Json)] = [("scope", codec::Json::String("w"))]; collections::ordered_map_from_array(__mbt_pairs_725_45) }))
   { let __mbt_aa_322 = r.fuzzy().length(); let __mbt_aa_323 = 1; if !(__mbt_aa_322 == __mbt_aa_323) { panic("assert_eq failed at replay_test.mbt:726") } }
   { let __mbt_aa_324 = r.fuzzy()[0].contains("\"scope\":\"w\"}"); if !(__mbt_aa_324) { panic("assertion failed at replay_test.mbt:727: expected true") } }
   { let __mbt_aa_325 = r.deliver(); let __mbt_aa_326 = 2; if !(__mbt_aa_325 == __mbt_aa_326) { panic("assert_eq failed at replay_test.mbt:728") } }
@@ -676,7 +676,7 @@ test "a run with the stations' rows: its stations matched as any topic, a whole 
   { let __mbt_aa_329 = collections::opt_unwrap(rows.value).stringify(); let __mbt_aa_330 = "[{\"station\":\"w/a\"}]"; if !(__mbt_aa_329 == __mbt_aa_330) { panic("assert_eq failed at replay_test.mbt:730") } }
   // let go of and asked again, neither of which the run did: no copy of the run's given, where it went apart
   c.unsubscribe(rows)
-  c.subscribe("stations", params=({ let __mbt_pairs_733_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("w")), ("x", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_733_34) })) |> ignore
+  c.subscribe("stations", params=({ let __mbt_pairs_733_34 : Array[(String, codec::Json)] = [("scope", codec::Json::String("w")), ("x", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_733_34) })) |> ignore
   { let __mbt_aa_331 = r.diverged().length(); let __mbt_aa_332 = 2; if !(__mbt_aa_331 == __mbt_aa_332) { panic("assert_eq failed at replay_test.mbt:734") } }
 }
 
@@ -730,7 +730,7 @@ test "tapxy measured on the current layout matches the recorded tapxy step" {
   { let __mbt_aa_341 = r.step_at("tapxy 231 749"); if !(__mbt_aa_341 == Some(202.0)) { panic("assert_eq failed at replay_test.mbt:791") } }
   { let __mbt_aa_342 = r.step_wall("tapxy 231 749"); if !(__mbt_aa_342 == Some(1102.0)) { panic("assert_eq failed at replay_test.mbt:792") } }
   now.v = 202.0
-  c.call("pick.save", params=mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("effort", mbt_compat::MbtJson::String("high"))])), on_done=fn(_) { }) |> ignore
+  c.call("pick.save", params=codec::Json::Object(collections::ordered_map_from_array([("effort", codec::Json::String("high"))])), on_done=fn(_) { }) |> ignore
   { let __mbt_aa_343 = r.step_taken("tapxy 231 749"); if !(__mbt_aa_343) { panic("assertion failed at replay_test.mbt:795: expected true") } }
   { let __mbt_aa_344 = r.deliver(now=220.0); let __mbt_aa_345 = 1; if !(__mbt_aa_344 == __mbt_aa_345) { panic("assert_eq failed at replay_test.mbt:796") } }
   { let __mbt_aa_346 = r.left(); let __mbt_aa_347 = 0; if !(__mbt_aa_346 == __mbt_aa_347) { panic("assert_eq failed at replay_test.mbt:797") } }

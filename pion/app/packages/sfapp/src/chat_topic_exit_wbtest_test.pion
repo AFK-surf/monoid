@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -15,7 +15,7 @@ test "leaving an unobserved chat does not subscribe again, and reopening reads i
   let after_leave = signals::ref_new(0)
   let after_reopen = signals::ref_new(0)
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == "s-c1" {
+    if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-c1" {
       changed.get() |> ignore
       if left.v {
         if reopening.v { after_reopen.v += 1 } else { after_leave.v += 1 }
@@ -23,7 +23,7 @@ test "leaving an unobserved chat does not subscribe again, and reopening reads i
     }
     base.topic(name, params).get().snapshot()
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: fn(name, params, __reason) {
-    if name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == "s-c1" {
+    if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-c1" {
       left.v = true
       changed.set(changed.get() + 1)
     }

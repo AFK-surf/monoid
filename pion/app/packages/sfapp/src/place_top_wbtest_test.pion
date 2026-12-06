@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -24,12 +24,12 @@ fn place_tester(place : String) -> ui::Tester {
       let r = base.topic(name, params).get().snapshot()
       if name == "stations" {
         match r.value {
-          Some(mbt_compat::MbtJson::Array(rows)) if rows.length() >= 2 => {
+          Some(codec::Json::Array(rows)) if rows.length() >= 2 => {
             let more = rows.copy()
             for i in 0..<6 {
-              more.push(mbt_compat::MbtJson::Object(({ let __mbt_pairs_23_32 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/extra-\{i}")), ("id", mbt_compat::MbtJson::String("extra-\{i}")), ("name", mbt_compat::MbtJson::String("Pine-\{i}")), ("summary", mbt_compat::MbtJson::String("离线 · 3 天前")), ("online", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_23_32) })))
+              more.push(codec::Json::Object(({ let __mbt_pairs_23_32 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/extra-\{i}")), ("id", codec::Json::String("extra-\{i}")), ("name", codec::Json::String("Pine-\{i}")), ("summary", codec::Json::String("离线 · 3 天前")), ("online", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_23_32) })))
             }
-            { let __mbt_su_b_2 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(more)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+            { let __mbt_su_b_2 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Array(more)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
           }
           _ => r
         }

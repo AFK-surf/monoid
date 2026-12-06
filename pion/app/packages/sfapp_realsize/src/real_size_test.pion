@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "sfapptest"
 import "sfrealsize"
 import "ui"
@@ -223,7 +223,7 @@ fn real_size_screen(mode : String, win : (String, Double, Double, Int, String), 
   let opening = real_size_most()
   real_size_change_said()
   let rows : Array[(String, (Int, Int, Int, Int, Int, Int, Int))] = []
-  let todo : Array[(Int, String, Array[mbt_compat::MbtJson])] = []
+  let todo : Array[(Int, String, Array[codec::Json])] = []
   for i, way in c.ways() {
     let name = sfrealsize::real_size_way(way.0, way.1)
     if !given(name) {

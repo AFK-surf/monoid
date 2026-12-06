@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "ui"
 
@@ -95,11 +95,11 @@ test "本机 Station made once: what the host says asked again every few seconds
 
 ///|
 test "本机 Station with existing data unattached or removed offers 添加这台 Mac" {
-  let cases : Array[(String, mbt_compat::MbtJson)] = [("unattached", mbt_compat::MbtJson::Null), ("removed", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("station", mbt_compat::MbtJson::String("st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("removed", mbt_compat::MbtJson::True)])))]
+  let cases : Array[(String, codec::Json)] = [("unattached", codec::Json::Null), ("removed", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("station", codec::Json::String("st1")), ("stationName", codec::Json::String("Willow")), ("removed", codec::Json::True)])))]
   for one in cases {
     let (label, ws) = one
     let t = setting_tester(.LocalStation, 1280.0, platform=0, host=fn(h) {
-      h.set_app_said("local_station", ({ let __mbt_asc_30 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String("none")), ("installed", mbt_compat::MbtJson::True), ("workspace", ws)])); __mbt_asc_30 }).stringify())
+      h.set_app_said("local_station", ({ let __mbt_asc_30 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("data", codec::Json::String("/Users/test/.stillfail")), ("runner", codec::Json::String("none")), ("installed", codec::Json::True), ("workspace", ws)])); __mbt_asc_30 }).stringify())
     })
     { let __mbt_aa_31 = t.query(.Button, label="添加这台 Mac") is Some(_); let __mbt_aa_32 : String = label; if !(__mbt_aa_31) { panic("assertion failed at local_station_wbtest.mbt:106: " + __mbt_aa_32) } }
   }

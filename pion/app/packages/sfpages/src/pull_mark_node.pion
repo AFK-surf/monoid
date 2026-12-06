@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "paint"
 import "settings"
 import "view"
@@ -9,7 +9,7 @@ import "view"
 /// A pull request's mark (pull_mark's, as a node) in `parent`, `side` square, as `pull` says it now: GitHub's octicon for
 /// how it stands, in its state's colour, grey until its card is read.
 
-pub fn pull_mark_node(parent : view::View, pull : () -> Option[mbt_compat::MbtJson], side : Double, loc~ : String = "") -> Unit {
+pub fn pull_mark_node(parent : view::View, pull : () -> Option[codec::Json], side : Double, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(g) {
     g
     .width(.Is(Some(side)), loc="src/sfpages/pull_mark_node.mbt:9:5-10:27@stillfail")

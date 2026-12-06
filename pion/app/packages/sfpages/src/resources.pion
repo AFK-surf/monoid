@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -17,8 +17,8 @@ import "ui"
 ///|
 /// What the core is asked for station `address`'s figures (its 进程's and its overview's line's): its
 /// `resources` view of the workspace in view.
-fn resources_ask(here : settings::Here, address : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
-  ("resources", ({ let __mbt_pairs_13_17 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here.workspace)), ("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_13_17) }))
+fn resources_ask(here : settings::Here, address : String) -> (String, collections::OrderedMap[String, codec::Json]) {
+  ("resources", ({ let __mbt_pairs_13_17 : Array[(String, codec::Json)] = [("scope", settings::str(here.workspace)), ("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_13_17) }))
 }
 
 ///|
@@ -28,7 +28,7 @@ fn resources_ask(here : settings::Here, address : String) -> (String, collection
 
 ///|
 /// The columns shown: the network's and the disk's only where some station reads them (columnsOf).
-fn rs_columns_of(v : Option[mbt_compat::MbtJson]) -> Array[(String, String)] {
+fn rs_columns_of(v : Option[codec::Json]) -> Array[(String, String)] {
   collections::arr_filter(rs_columns, fn(k) { (k.0 != "net" || settings::flag(v, "net")) && (k.0 != "disk" || settings::flag(v, "disk")) })
 }
 
@@ -56,7 +56,7 @@ fn rs_shown_of(address : String) -> RsShown {
 ///|
 /// Whether group `key` of `groups` (those shown, in the core's order) is open: the first alone till one is opened or
 /// shut.
-fn rs_open(shown : RsShown, groups : Array[mbt_compat::MbtJson], key : String) -> Bool {
+fn rs_open(shown : RsShown, groups : Array[codec::Json], key : String) -> Bool {
   if shown.opened {
     shown.open.contains(key)
   } else {
@@ -70,7 +70,7 @@ fn rs_open(shown : RsShown, groups : Array[mbt_compat::MbtJson], key : String) -
 
 ///|
 /// Group `key` opened or shut on station `address`'s 进程 (as it is pressed).
-fn rs_open_or_shut(address : String, groups : Array[mbt_compat::MbtJson], key : String) -> Unit {
+fn rs_open_or_shut(address : String, groups : Array[codec::Json], key : String) -> Unit {
   let shown = rs_shown_of(address)
   let open = if rs_open(shown, groups, key) {
     collections::arr_filter_map(groups, fn(g) {
@@ -88,21 +88,21 @@ fn rs_open_or_shut(address : String, groups : Array[mbt_compat::MbtJson], key : 
 
 ///|
 /// A use's figure by column key.
-fn rs_use(u : Option[mbt_compat::MbtJson], key : String) -> Double {
+fn rs_use(u : Option[codec::Json], key : String) -> Double {
   settings::number(u, key)
 }
 
 ///|
 /// The made-up machine rs_sample draws (and its node, resources_node's bones).
-fn rs_sample_view() -> mbt_compat::MbtJson {
-  let w = fn(n : Int) { mbt_compat::MbtJson::String(sf::sample_words(n)) }
-  let usage = fn(k : Double) -> mbt_compat::MbtJson { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cpu", mbt_compat::MbtJson::Number(k, Option::None)), ("memory", mbt_compat::MbtJson::Number(k * 2.0, Option::None))])) }
-  let group = fn(i : Int, n : Int, k : Double, processes : Array[Int]) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("sample" + i.to_string())), ("title", w(n)), ("kindText", w(2)), ("use", usage(k)), ("processes", mbt_compat::MbtJson::Array(collections::arr_mapi(processes, fn(j, m) {
-      mbt_compat::MbtJson::Object(({ let __mbt_pairs_104_24 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("sample" + i.to_string() + "/" + j.to_string())), ("name", w(m)), ("pid", mbt_compat::MbtJson::Number((j + 1).to_double(), Option::None)), ("use", usage(k / 2.0))]; collections::ordered_map_from_array(__mbt_pairs_104_24) }))
+fn rs_sample_view() -> codec::Json {
+  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
+  let usage = fn(k : Double) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("cpu", codec::Json::Number(k, Option::None)), ("memory", codec::Json::Number(k * 2.0, Option::None))])) }
+  let group = fn(i : Int, n : Int, k : Double, processes : Array[Int]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("sample" + i.to_string())), ("title", w(n)), ("kindText", w(2)), ("use", usage(k)), ("processes", codec::Json::Array(collections::arr_mapi(processes, fn(j, m) {
+      codec::Json::Object(({ let __mbt_pairs_104_24 : Array[(String, codec::Json)] = [("key", codec::Json::String("sample" + i.to_string() + "/" + j.to_string())), ("name", w(m)), ("pid", codec::Json::Number((j + 1).to_double(), Option::None)), ("use", usage(k / 2.0))]; collections::ordered_map_from_array(__mbt_pairs_104_24) }))
     })))]))
   }
-  let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("tiles", mbt_compat::MbtJson::Array(collections::arr_map(["cpu", "memory", "net", "disk"], fn(k) { mbt_compat::MbtJson::Object(({ let __mbt_pairs_115_84 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String(k)), ("label", w(2)), ("sub", w(4)), ("value", w(4))]; collections::ordered_map_from_array(__mbt_pairs_115_84) })) }))), ("kinds", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("a")), ("label", w(2))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("b")), ("label", w(2))]))])), ("groups", mbt_compat::MbtJson::Array([group(0, 8, 30.0, [6, 9, 5]), group(1, 6, 20.0, [7]), group(2, 10, 10.0, [8])]))]))
+  let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("tiles", codec::Json::Array(collections::arr_map(["cpu", "memory", "net", "disk"], fn(k) { codec::Json::Object(({ let __mbt_pairs_115_84 : Array[(String, codec::Json)] = [("key", codec::Json::String(k)), ("label", w(2)), ("sub", w(4)), ("value", w(4))]; collections::ordered_map_from_array(__mbt_pairs_115_84) })) }))), ("kinds", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a")), ("label", w(2))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("b")), ("label", w(2))]))])), ("groups", codec::Json::Array([group(0, 8, 30.0, [6, 9, 5]), group(1, 6, 20.0, [7]), group(2, 10, 10.0, [8])]))]))
   v
 }
 
@@ -121,10 +121,10 @@ fn rs_spark_ink(key : String) -> Int64 {
 
 ///|
 /// The figures of `key` of `v`, as numbers.
-fn number_list(v : Option[mbt_compat::MbtJson], key : String) -> Array[Double] {
+fn number_list(v : Option[codec::Json], key : String) -> Array[Double] {
   collections::arr_filter_map(settings::items(v, key), fn(x) {
     match x {
-      mbt_compat::MbtJson::Number(n, _) => Some(n)
+      codec::Json::Number(n, _) => Some(n)
       _ => Option::None
     }
   })
@@ -199,7 +199,7 @@ fn rs_col_min(col : String) -> String {
 /// (`head_w`) scales down to fit `room - share_reserve - S8` so floors stay invariant across live ticks and shrink
 /// before the share bar is dropped; if an outlier row widens one column beyond its scaled floor, any remaining floor
 /// slack on other columns yields before `share` is dropped.
-fn rs_layout_of(room : Double, head : Double, figure : Double, rows : Array[(Option[mbt_compat::MbtJson], Bool)], columns : Array[(String, String)], by : String, names : Int) -> RsLayout {
+fn rs_layout_of(room : Double, head : Double, figure : Double, rows : Array[(Option[codec::Json], Bool)], columns : Array[(String, String)], by : String, names : Int) -> RsLayout {
   let sp = fn(s : ui::Space) { s.px() }
   let pad = 2.0 * sp(.S2)
   let min_ws : Array[Double] = []
@@ -275,14 +275,14 @@ fn rs_column(lay : RsLayout, k : Int, under? : Bool, shared? : Bool) -> ui::Styl
 
 ///|
 /// Process `pid` (called `name`) of group `gv`'s chat ended (`process.end`), as its end is confirmed; said how it went.
-fn rs_end_now(core : settings::Core, gv : Option[mbt_compat::MbtJson], pid : Double, name : String) -> Unit {
+fn rs_end_now(core : settings::Core, gv : Option[codec::Json], pid : Double, name : String) -> Unit {
   let session = settings::text(gv, "session")
   if session == "" {
     return
   }
   (core.call)(
     "process.end",
-    settings::obj([("station", settings::str(settings::text(gv, "station"))), ("pid", mbt_compat::MbtJson::Number(pid, Option::None)), ("session", settings::str(session))]),
+    settings::obj([("station", settings::str(settings::text(gv, "station"))), ("pid", codec::Json::Number(pid, Option::None)), ("session", settings::str(session))]),
     fn(r) {
       match r {
         Ok(_) => (core.say)(sf::t("web-main.resources.ended", args=[("name", name)]))

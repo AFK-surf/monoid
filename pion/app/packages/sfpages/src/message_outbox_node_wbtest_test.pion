@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -17,7 +17,7 @@ import "ui"
 /// The fixture's entry of the outbox: `state` (sending, sent, failed); refused as it is (`refused`); why; what it waits
 /// on and how far; followed by the viewer's next; with a file, or a picture 800 × 600 (`picture`); quoting `quotes`
 /// (as the core gives them).
-fn out_entry(state : String, refused? : Bool, error? : String, waits? : String, progress? : Double, followed? : Bool, file? : Bool, picture? : Bool, quotes? : Array[mbt_compat::MbtJson]) -> sfbase::Outgoing {
+fn out_entry(state : String, refused? : Bool, error? : String, waits? : String, progress? : Double, followed? : Bool, file? : Bool, picture? : Bool, quotes? : Array[codec::Json]) -> sfbase::Outgoing {
   let refused = match refused { Some(__mbt_v) => __mbt_v, None => false }
   let error = match error { Some(__mbt_v) => __mbt_v, None => "" }
   let waits = match waits { Some(__mbt_v) => __mbt_v, None => "" }
@@ -26,39 +26,39 @@ fn out_entry(state : String, refused? : Bool, error? : String, waits? : String, 
   let picture = match picture { Some(__mbt_v) => __mbt_v, None => false }
   let quotes = match quotes { Some(__mbt_v) => __mbt_v, None => [] }
 
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("o-1")), ("text", mbt_compat::MbtJson::String("这条还在路上，晚点再看结果")), ("state", mbt_compat::MbtJson::String(state)), ("final", (if refused { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("error", mbt_compat::MbtJson::String(error)), ("waits", mbt_compat::MbtJson::String(waits)), ("followed", (if followed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("createdAt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String("刚刚")), ("full", mbt_compat::MbtJson::String("10/19 06:40:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("o-1")), ("text", codec::Json::String("这条还在路上，晚点再看结果")), ("state", codec::Json::String(state)), ("final", (if refused { codec::Json::True } else { codec::Json::False })), ("error", codec::Json::String(error)), ("waits", codec::Json::String(waits)), ("followed", (if followed { codec::Json::True } else { codec::Json::False })), ("createdAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("time", codec::Json::Object(collections::ordered_map_from_array([("createdAt", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String("刚刚")), ("full", codec::Json::String("10/19 06:40:00")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))])
   match progress {
-    Some(p) => o.set("progress", mbt_compat::MbtJson::Number(p, Option::None))
+    Some(p) => o.set("progress", codec::Json::Number(p, Option::None))
     Option::None => ()
   }
   if file {
-    o.set("attachments", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("发布说明.pdf")), ("path", mbt_compat::MbtJson::String("/tmp/发布说明.pdf")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40D81A0000000000UL.reinterpret_as_int64()), Option::None))]))]))
+    o.set("attachments", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("发布说明.pdf")), ("path", codec::Json::String("/tmp/发布说明.pdf")), ("size", codec::Json::Number(Double::from_bits(0x40D81A0000000000UL.reinterpret_as_int64()), Option::None))]))]))
   }
   if picture {
-    o.set("attachments", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("here.png")), ("path", mbt_compat::MbtJson::String("/tmp/here.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40D81A0000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None))]))]))
+    o.set("attachments", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("here.png")), ("path", codec::Json::String("/tmp/here.png")), ("size", codec::Json::Number(Double::from_bits(0x40D81A0000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None))]))]))
   }
   if quotes.length() > 0 {
-    o.set("quotes", mbt_compat::MbtJson::Array(quotes))
+    o.set("quotes", codec::Json::Array(quotes))
   }
-  let view = sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("发布")), ("messages", mbt_compat::MbtJson::Array([])), ("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(o)]))])))
+  let view = sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("outbox", codec::Json::Array([codec::Json::Object(o)]))])))
   view.outbox[0]
 }
 
 ///|
 /// The core's doing with `call` (chat.retry, chat.discard) for the fixture's entry under way, or failed saying why.
-fn out_doing(call : String, failed? : String) -> mbt_compat::MbtJson {
+fn out_doing(call : String, failed? : String) -> codec::Json {
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let d : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String(call)), ("stage", mbt_compat::MbtJson::String(if failed == "" { "running" } else { "failed" })), ("params", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String("o-1"))])))])
+  let d : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("call", codec::Json::String(call)), ("stage", codec::Json::String(if failed == "" { "running" } else { "failed" })), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("o-1"))])))])
   if failed != "" {
-    d.set("error", mbt_compat::MbtJson::String(failed))
+    d.set("error", codec::Json::String(failed))
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(d)]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(d)]))]))
 }
 
 ///|
 /// The fixture's states by name, each with what the core's doing says.
-fn out_cases() -> Array[(String, sfbase::Outgoing, Option[mbt_compat::MbtJson])] {
+fn out_cases() -> Array[(String, sfbase::Outgoing, Option[codec::Json])] {
   [("sending", out_entry("sending"), Option::None), ("waiting on its files", out_entry("sending", waits="正在上传 2 个文件", progress=0.4), Option::None), ("sent", out_entry("sent"), Option::None), ("followed", out_entry("sent", followed=true), Option::None), ("not sent", out_entry("failed", error="连不上 Willow"), Option::None), ("refused", out_entry("failed", refused=true, error="Willow 上没有这个文件"), Option::None), ("sent again", out_entry("failed", error="连不上 Willow"), Some(out_doing("chat.retry"))), ("failed again", out_entry("failed", error="连不上 Willow"), Some(out_doing("chat.retry", failed="还是连不上"))), ("with a file", out_entry("sent", file=true), Option::None)]
 }
 
@@ -117,8 +117,8 @@ test "under a mouse: 重试 on the hover ground in the text's ink" {
 
 ///|
 test "not sent: 重试 asks the core to send it again and 删除 to drop it, by the chat's thread, felt; while one is done none is pressed; the station not reached, 重试 is not pressed, 删除 is" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
-  let doing : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   let view = signals::signal(dec_view())
   let t = out_new(760.0, dec_src(doing, calls), fn() { out_entry("failed", error="连不上 Willow") }, view=fn() {
     view.get()
@@ -143,7 +143,7 @@ test "not sent: 重试 asks the core to send it again and 删除 to drop it, by 
   (match dec_audit(t, "being sent again") { Ok(__mbt_ok_98) => __mbt_ok_98, Err(__mbt_err_99) => panic((__mbt_err_99).to_string()) })
   // its station not reached
   doing.set(Option::None)
-  view.set(sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("发布")), ("messages", mbt_compat::MbtJson::Array([])), ("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))), ("offline", mbt_compat::MbtJson::True)]))))
+  view.set(sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))), ("offline", codec::Json::True)]))))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_18 = t.get(.Button, label=sf::t("common.retry")).disabled; if !(__mbt_aa_18) { panic("assertion failed at message_outbox_node_wbtest.mbt:160: expected true") } }
   { let __mbt_aa_19 = t.get(.Button, label=sf::t("common.delete")).disabled; if __mbt_aa_19 { panic("assertion failed at message_outbox_node_wbtest.mbt:161: expected false") } }
@@ -155,7 +155,7 @@ test "not sent: 重试 asks the core to send it again and 删除 to drop it, by 
 
 ///|
 test "refused as it is: 编辑 puts its words back in the composer and drops it" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src = dec_src(signals::signal(Option::None), calls)
   let t = out_new(760.0, src, fn() { out_entry("failed", refused=true, error="Willow 上没有这个文件") })
   t.run_for(ui::move_most_ms)

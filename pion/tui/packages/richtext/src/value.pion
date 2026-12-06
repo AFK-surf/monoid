@@ -1,27 +1,28 @@
-import "mbt_compat"
+import "codec"
+import "collections"
 
-pub fn field(value : mbt_compat::MbtJson, name : String) -> mbt_compat::MbtJson {
+pub fn field(value : codec::Json, name : String) -> codec::Json {
   match value {
-    mbt_compat::MbtJson::Object(fields) => mbt_compat::ordered_map_get_mapkey(fields, name).unwrap_or(mbt_compat::MbtJson::Null)
-    _ => mbt_compat::MbtJson::Null
+    codec::Json::Object(fields) => collections::ordered_map_get_mapkey(fields, name).unwrap_or(codec::Json::Null)
+    _ => codec::Json::Null
   }
 }
 
-pub fn string(value : mbt_compat::MbtJson) -> String {
-  match value { mbt_compat::MbtJson::String(text) => text; _ => "" }
+pub fn string(value : codec::Json) -> String {
+  match value { codec::Json::String(text) => text; _ => "" }
 }
 
-pub fn items(value : mbt_compat::MbtJson) -> Array[mbt_compat::MbtJson] {
-  match value { mbt_compat::MbtJson::Array(parts) => parts; _ => [] }
+pub fn items(value : codec::Json) -> Array[codec::Json] {
+  match value { codec::Json::Array(parts) => parts; _ => [] }
 }
 
-pub fn number(value : mbt_compat::MbtJson, fallback : Int64) -> Int64 {
+pub fn number(value : codec::Json, fallback : Int64) -> Int64 {
   match value {
-    mbt_compat::MbtJson::Number(n, _) if n >= -9007199254740991.0 && n <= 9007199254740991.0 => n.to_int64()
+    codec::Json::Number(n, _) if n >= -9007199254740991.0 && n <= 9007199254740991.0 => n.to_int64()
     _ => fallback
   }
 }
 
-pub fn flag(value : mbt_compat::MbtJson) -> Bool {
-  value is mbt_compat::MbtJson::True
+pub fn flag(value : codec::Json) -> Bool {
+  value is codec::Json::True
 }

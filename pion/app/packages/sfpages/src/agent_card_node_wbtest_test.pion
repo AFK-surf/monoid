@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -29,14 +29,14 @@ fn agent_ref() -> sfbase::ChatRef {
 
 ///|
 /// `v` an object with its fields `kv` said in place of its own.
-fn agent_said_as(v : mbt_compat::MbtJson, kv : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
+fn agent_said_as(v : codec::Json, kv : Array[(String, codec::Json)]) -> codec::Json {
   match v {
-    mbt_compat::MbtJson::Object(m) => {
+    codec::Json::Object(m) => {
       let o = m.copy()
       for p in kv {
         o.set(p.0, p.1)
       }
-      mbt_compat::MbtJson::Object(o)
+      codec::Json::Object(o)
     }
     _ => v
   }
@@ -45,21 +45,21 @@ fn agent_said_as(v : mbt_compat::MbtJson, kv : Array[(String, mbt_compat::MbtJso
 ///|
 /// The fixture's source (chat-agent-card), its agent as `agent` changes it (its session as `session` does), its card
 /// (`agentCard`) as `card` does.
-fn agent_src(agent : (mbt_compat::MbtJson) -> mbt_compat::MbtJson, session : (mbt_compat::MbtJson) -> mbt_compat::MbtJson, card : (Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson]) -> sfbase::Source {
+fn agent_src(agent : (codec::Json) -> codec::Json, session : (codec::Json) -> codec::Json, card : (Option[codec::Json]) -> Option[codec::Json]) -> sfbase::Source {
   let base = sffixture::fixture("chat-agent-card")
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
     let got = (base.topic_read)(topic, params)
     match (topic, got.value) {
-      ("chat", Some(.Object(m))) if collections::ordered_map_get_mapkey(params, "session") == Some(mbt_compat::MbtJson::String(agent_at)) => {
+      ("chat", Some(.Object(m))) if collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String(agent_at)) => {
         let o = m.copy()
-        o.set("agents", mbt_compat::MbtJson::Array(collections::arr_map(settings::items(got.value, "agents"), fn(a) {
+        o.set("agents", codec::Json::Array(collections::arr_map(settings::items(got.value, "agents"), fn(a) {
           let a = agent(a)
           match settings::field(Some(a), "session") {
             Some(s) => agent_said_as(a, [("session", session(s))])
             Option::None => a
           }
         })))
-        { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+        { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
       }
       ("agentCard", v) => { let __mbt_su_b_3 : sfbase::Topic = got; sfbase::Topic::{ value: card(v), error: __mbt_su_b_3.error, version: __mbt_su_b_3.version } }
       _ => got
@@ -69,26 +69,26 @@ fn agent_src(agent : (mbt_compat::MbtJson) -> mbt_compat::MbtJson, session : (mb
 
 ///|
 /// The fixture's card with its fields `kv` said in place of its own.
-fn agent_card_as(kv : Array[(String, mbt_compat::MbtJson)]) -> (Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+fn agent_card_as(kv : Array[(String, codec::Json)]) -> (Option[codec::Json]) -> Option[codec::Json] {
   fn(v) { collections::opt_map(v, fn(c) { agent_said_as(c, kv) }) }
 }
 
 ///|
 /// The states compared, by name: the source of each.
 fn agent_cases() -> Array[(String, sfbase::Source)] {
-  let same = fn(j : mbt_compat::MbtJson) { j }
-  let card_same = fn(v : Option[mbt_compat::MbtJson]) { v }
+  let same = fn(j : codec::Json) { j }
+  let card_same = fn(v : Option[codec::Json]) { v }
   let now = (sffixture::fixture("chat-agent-card").now)()
-  [("as the fixture", agent_src(same, same, card_same)), ("its card not said yet", agent_src(same, same, fn(_) { Option::None })), ("at work", agent_src(fn(a) { agent_said_as(a, [("status", mbt_compat::MbtJson::String("running")), ("since", mbt_compat::MbtJson::Number(now - 65000.0, Option::None)), ("badge", mbt_compat::MbtJson::String("run"))]) }, fn(s) { agent_said_as(s, [("statusText", mbt_compat::MbtJson::String("正在干活")), ("tone", mbt_compat::MbtJson::String("blue"))]) }, card_same)), ("waiting on a person", agent_src(fn(a) {
-    agent_said_as(a, [("status", mbt_compat::MbtJson::String("running")), ("wait", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("since", mbt_compat::MbtJson::Number(now - 30000.0, Option::None)), ("seconds", mbt_compat::MbtJson::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None))]))), ("badge", mbt_compat::MbtJson::String("block"))])
-  }, fn(s) { agent_said_as(s, [("statusText", mbt_compat::MbtJson::String("在等你回答")), ("tone", mbt_compat::MbtJson::String("amber"))]) }, card_same)), ("its account running out", agent_src(fn(a) {
-    agent_said_as(a, [("account", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("林的 Max")), ("quota", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("ok")), ("windows", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("5 小时")), ("mark", mbt_compat::MbtJson::String("5H")), ("left", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("level", mbt_compat::MbtJson::String("red")), ("refills", mbt_compat::MbtJson::String("20 分钟后刷新"))]))]))])))])))])
-  }, same, agent_card_as([("attention", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("account")), ("level", mbt_compat::MbtJson::String("red")), ("text", mbt_compat::MbtJson::String("林的 Max 快用完了，换一个账号"))]))]))]))), ("something wrong", agent_src(fn(a) { agent_said_as(a, [("badge", mbt_compat::MbtJson::String("failed"))]) }, fn(s) { agent_said_as(s, [("statusText", mbt_compat::MbtJson::String("失败了")), ("tone", mbt_compat::MbtJson::String("red"))]) }, agent_card_as([("attention", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("level", mbt_compat::MbtJson::String("red")), ("text", mbt_compat::MbtJson::String("上一轮失败：请求超时"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("level", mbt_compat::MbtJson::String("amber")), ("text", mbt_compat::MbtJson::String("上下文快满了"))]))]))]))), ("its context filling, compacted", agent_src(same, fn(s) { agent_said_as(s, [("canCompact", mbt_compat::MbtJson::True), ("canClear", mbt_compat::MbtJson::True)]) }, agent_card_as([("context", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("percent", mbt_compat::MbtJson::Number(Double::from_bits(0x4055800000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::String("86%")), ("level", mbt_compat::MbtJson::String("amber"))])))]))), ("its context full", agent_src(same, same, agent_card_as([("context", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("percent", mbt_compat::MbtJson::Number(Double::from_bits(0x4058400000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::String("97%")), ("level", mbt_compat::MbtJson::String("red"))])))]))), ("its context unknown", agent_src(same, same, agent_card_as([("context", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("unknown", mbt_compat::MbtJson::True), ("text", mbt_compat::MbtJson::String("不知道多少"))])))]))), ("no jobs, no figures", agent_src(same, same, agent_card_as([("jobs", mbt_compat::MbtJson::String("")), ("cost", mbt_compat::MbtJson::String("")), ("cache", mbt_compat::MbtJson::Null), ("context", mbt_compat::MbtJson::Null)]))), ("a long account's name", agent_src(fn(a) {
+  [("as the fixture", agent_src(same, same, card_same)), ("its card not said yet", agent_src(same, same, fn(_) { Option::None })), ("at work", agent_src(fn(a) { agent_said_as(a, [("status", codec::Json::String("running")), ("since", codec::Json::Number(now - 65000.0, Option::None)), ("badge", codec::Json::String("run"))]) }, fn(s) { agent_said_as(s, [("statusText", codec::Json::String("正在干活")), ("tone", codec::Json::String("blue"))]) }, card_same)), ("waiting on a person", agent_src(fn(a) {
+    agent_said_as(a, [("status", codec::Json::String("running")), ("wait", codec::Json::Object(collections::ordered_map_from_array([("since", codec::Json::Number(now - 30000.0, Option::None)), ("seconds", codec::Json::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None))]))), ("badge", codec::Json::String("block"))])
+  }, fn(s) { agent_said_as(s, [("statusText", codec::Json::String("在等你回答")), ("tone", codec::Json::String("amber"))]) }, card_same)), ("its account running out", agent_src(fn(a) {
+    agent_said_as(a, [("account", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("林的 Max")), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("red")), ("refills", codec::Json::String("20 分钟后刷新"))]))]))])))])))])
+  }, same, agent_card_as([("attention", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("account")), ("level", codec::Json::String("red")), ("text", codec::Json::String("林的 Max 快用完了，换一个账号"))]))]))]))), ("something wrong", agent_src(fn(a) { agent_said_as(a, [("badge", codec::Json::String("failed"))]) }, fn(s) { agent_said_as(s, [("statusText", codec::Json::String("失败了")), ("tone", codec::Json::String("red"))]) }, agent_card_as([("attention", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("red")), ("text", codec::Json::String("上一轮失败：请求超时"))])), codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("amber")), ("text", codec::Json::String("上下文快满了"))]))]))]))), ("its context filling, compacted", agent_src(same, fn(s) { agent_said_as(s, [("canCompact", codec::Json::True), ("canClear", codec::Json::True)]) }, agent_card_as([("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4055800000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("86%")), ("level", codec::Json::String("amber"))])))]))), ("its context full", agent_src(same, same, agent_card_as([("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4058400000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("97%")), ("level", codec::Json::String("red"))])))]))), ("its context unknown", agent_src(same, same, agent_card_as([("context", codec::Json::Object(collections::ordered_map_from_array([("unknown", codec::Json::True), ("text", codec::Json::String("不知道多少"))])))]))), ("no jobs, no figures", agent_src(same, same, agent_card_as([("jobs", codec::Json::String("")), ("cost", codec::Json::String("")), ("cache", codec::Json::Null), ("context", codec::Json::Null)]))), ("a long account's name", agent_src(fn(a) {
     match settings::field(Some(a), "account") {
-      Some(acc) => agent_said_as(a, [("account", agent_said_as(acc, [("name", mbt_compat::MbtJson::String("claude-team-account-5@example.com"))]))])
+      Some(acc) => agent_said_as(a, [("account", agent_said_as(acc, [("name", codec::Json::String("claude-team-account-5@example.com"))]))])
       Option::None => a
     }
-  }, same, card_same)), ("its work in a line", agent_src(same, same, agent_card_as([("workLine", mbt_compat::MbtJson::String("后台 2 · 清单 2/6：改列表的测试"))])))]
+  }, same, card_same)), ("its work in a line", agent_src(same, same, agent_card_as([("workLine", codec::Json::String("后台 2 · 清单 2/6：改列表的测试"))])))]
 }
 
 ///|
@@ -137,7 +137,7 @@ fn agent_new(src : sfbase::Source, body : (view::View, sfbase::Source, sf::TipLa
 ///|
 /// What a Tester draws as peek_drawn lists it, its figures' row (usage_tiles, `card` saying them: their grounds 55
 /// high, their figures and names) apart: the rest, then the figures' row.
-fn agent_tiles_apart(lines : Array[String], card : Option[mbt_compat::MbtJson]) -> (Array[String], Array[String]) {
+fn agent_tiles_apart(lines : Array[String], card : Option[codec::Json]) -> (Array[String], Array[String]) {
   let context = settings::field(card, "context")
   let words = collections::arr_filter([
     settings::text(card, "cost"),
@@ -186,7 +186,7 @@ fn agent_tile_widths(tiles : Array[String]) -> Array[String] {
 /// the card goes into the app, xfer/rc2-card-rooms.md), each by what it is: its latest lines (each 18 high, 2 apart:
 /// rooms 20 to 28 under 36), its stop (24 round: 36×34), its work's line (288×31), its jobs and an account that cannot
 /// run when one is under the other (288×28). Those of `faults` that are these, and the rest.
-fn agent_rooms_known(faults : Array[String], card : Option[mbt_compat::MbtJson]) -> (Array[String], Array[String]) {
+fn agent_rooms_known(faults : Array[String], card : Option[codec::Json]) -> (Array[String], Array[String]) {
   let names = collections::arr_map(settings::items(card, "latest"), fn(l) { "「" + settings::text(Some(l), "text") + "」" })
   names.push("「" + settings::text(card, "workLine") + "」")
   names.push("「" + settings::text(card, "jobs") + "」")
@@ -207,7 +207,7 @@ fn agent_rooms_known(faults : Array[String], card : Option[mbt_compat::MbtJson])
 /// with the head's ground, the label at 92), its latest lines and its work's line (their words at 70, in from the
 /// ground they light). Known as they are, each by what it is, till the card's lines are put under its mark or its
 /// label; those of `faults` that are these and how many `card` has, and the rest.
-fn agent_line_starts_known(faults : Array[String], card : Option[mbt_compat::MbtJson]) -> (Array[String], Int, Array[String]) {
+fn agent_line_starts_known(faults : Array[String], card : Option[codec::Json]) -> (Array[String], Int, Array[String]) {
   let known = collections::arr_filter(faults, fn(f) { f.starts_with("line start: ") && f.contains(" between the mark a box in 「Claude · Opus 5.5 ") })
   let expected = 1 +
   (if settings::items(card, "latest").length() > 0 { 1 } else { 0 }) +
@@ -252,7 +252,7 @@ test "the model and account row lights as the mouse enters it and clears as it r
 ///|
 test "an agent's card shows the localized mark for a single weekly quota" {
   let src = agent_src(fn(a) {
-    agent_said_as(a, [("account", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("example@example.com")), ("planText", mbt_compat::MbtJson::String("Pro 100")), ("quota", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("ok")), ("windows", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("每周")), ("mark", mbt_compat::MbtJson::String("W")), ("left", mbt_compat::MbtJson::Number(Double::from_bits(0x4056000000000000UL.reinterpret_as_int64()), Option::None)), ("level", mbt_compat::MbtJson::String("ok"))]))]))])))])))])
+    agent_said_as(a, [("account", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("example@example.com")), ("planText", codec::Json::String("Pro 100")), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(Double::from_bits(0x4056000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))])
   }, fn(s) { s }, fn(card) { card })
   let t = agent_new(src, fn(b, src, tips, card) { agent_card_node(b, src, agent_ref(), agent_at, tips, card) })
   for __mbt_for_16 in [("zh", "周"), ("en", "W")] { let (lang, mark) = __mbt_for_16;
@@ -283,7 +283,7 @@ test "an agent's card as nodes: in each state; its figures' row in three shares"
     let t = agent_new(src, fn(b, src, tips, card) { agent_card_node(b, src, agent_ref(), agent_at, tips, card) })
     let new = peek_drawn(t)
     { let __mbt_aa_17 = new.length() > 4; let __mbt_aa_18 : String = "\{name}: \{repr_array(collections::arr_map(new, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_17) { panic("assertion failed at agent_card_node_wbtest.mbt:371: " + __mbt_aa_18) } }
-    let card = (src.topic_read)("agentCard", ({ let __mbt_pairs_372_46 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String(agent_at))]; collections::ordered_map_from_array(__mbt_pairs_372_46) })).value
+    let card = (src.topic_read)("agentCard", ({ let __mbt_pairs_372_46 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String(agent_at))]; collections::ordered_map_from_array(__mbt_pairs_372_46) })).value
     let (_, new_tiles) = agent_tiles_apart(new, card)
     let widths = agent_tile_widths(new_tiles)
     if widths.length() > 0 && collections::arr_iter(widths).any(fn(w) { w != widths[0] }) {
@@ -327,7 +327,7 @@ test "an agent's card with its station's part in one tile (a finger's hold on th
       held.v
     })
     let new = peek_drawn(t)
-    let card = (src.topic_read)("agentCard", ({ let __mbt_pairs_416_46 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String(agent_at))]; collections::ordered_map_from_array(__mbt_pairs_416_46) })).value
+    let card = (src.topic_read)("agentCard", ({ let __mbt_pairs_416_46 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String(agent_at))]; collections::ordered_map_from_array(__mbt_pairs_416_46) })).value
     let (_, new_tiles) = agent_tiles_apart(new, card)
     let bottom = match t.rect_of("Claude · Opus 5.5") {
       Some((_, y, _, h)) => y + h
@@ -441,7 +441,7 @@ test "an activity row's avatar says neither: a finger's tap on it the row's (ope
   { let __mbt_aa_35 = collections::ordered_map_get_mapkey(pressed, "行").unwrap_or(0); let __mbt_aa_36 = 1; let __mbt_aa_37 : String = "held: the row not pressed again"; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at agent_card_node_wbtest.mbt:540" + ": " + __mbt_aa_37) } }
   { let __mbt_aa_38 = t.find("Claude · Opus 5.5") is Some(_); let __mbt_aa_39 : String = "held: what its card says"; if !(__mbt_aa_38) { panic("assertion failed at agent_card_node_wbtest.mbt:541: " + __mbt_aa_39) } }
   // (the card's rooms known as they are pinned in the comparison: agent_rooms_known)
-  let card = (sffixture::fixture("chat-agent-card").topic_read)("agentCard", ({ let __mbt_pairs_543_78 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String(agent_at))]; collections::ordered_map_from_array(__mbt_pairs_543_78) })).value
+  let card = (sffixture::fixture("chat-agent-card").topic_read)("agentCard", ({ let __mbt_pairs_543_78 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String(agent_at))]; collections::ordered_map_from_array(__mbt_pairs_543_78) })).value
   let (starts, starts_said, audit) = agent_line_starts_known(t.audit(), card)
   { let __mbt_aa_40 = starts.length(); let __mbt_aa_41 = starts_said; let __mbt_aa_42 : String = "held: \{repr_array(collections::arr_map(starts, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at agent_card_node_wbtest.mbt:548" + ": " + __mbt_aa_42) } }
   let (_, rest) = agent_rooms_known(audit, card)

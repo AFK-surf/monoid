@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -42,64 +42,64 @@ fn chat_bar_node_tester(title : String, extra_agents? : Int, archivable? : Bool,
       Option::None => has_jobs
     }
     if name == "chatJobs" && (jobs_now || jobs_on is Some(_)) {
-      let jobs : collections::OrderedMap[String, mbt_compat::MbtJson] = match got.value {
-        Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+      let jobs : collections::OrderedMap[String, codec::Json] = match got.value {
+        Some(codec::Json::Object(m)) => m.copy()
         _ => collections::ordered_map_new()
       }
-      jobs.set("hasJobs", (if jobs_now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-      jobs.set("hasServices", (if jobs_now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-      return { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(jobs)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+      jobs.set("hasJobs", (if jobs_now { codec::Json::True } else { codec::Json::False }))
+      jobs.set("hasServices", (if jobs_now { codec::Json::True } else { codec::Json::False }))
+      return { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(jobs)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
     }
-    guard name == "chat" && got.value is Some(mbt_compat::MbtJson::Object(chat)) else { return got }
+    guard name == "chat" && got.value is Some(codec::Json::Object(chat)) else { return got }
     let changed = chat.copy()
-    changed.set("title", mbt_compat::MbtJson::String(title_sig.get()))
+    changed.set("title", codec::Json::String(title_sig.get()))
     // (nothing left in it: all along, or while `archivable_on` says so)
     changed.set("archivable", (if (match archivable_on {
       Some(on) => on.get()
       Option::None => archivable
-    }) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+    }) { codec::Json::True } else { codec::Json::False }))
     if people > 0 {
-      changed.set("people", mbt_compat::MbtJson::Array(collections::arr_makei(people, fn(i) {
-        mbt_compat::MbtJson::Object(({ let __mbt_pairs_59_26 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String("u\{i}")), ("shown", mbt_compat::MbtJson::Object(({ let __mbt_pairs_61_37 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("人\{i}")), ("display", mbt_compat::MbtJson::String("Person \{i}"))]; collections::ordered_map_from_array(__mbt_pairs_61_37) })))]; collections::ordered_map_from_array(__mbt_pairs_59_26) }))
+      changed.set("people", codec::Json::Array(collections::arr_makei(people, fn(i) {
+        codec::Json::Object(({ let __mbt_pairs_59_26 : Array[(String, codec::Json)] = [("id", codec::Json::String("u\{i}")), ("shown", codec::Json::Object(({ let __mbt_pairs_61_37 : Array[(String, codec::Json)] = [("name", codec::Json::String("人\{i}")), ("display", codec::Json::String("Person \{i}"))]; collections::ordered_map_from_array(__mbt_pairs_61_37) })))]; collections::ordered_map_from_array(__mbt_pairs_59_26) }))
       })))
     }
-    changed.set("archived", mbt_compat::MbtJson::False)
+    changed.set("archived", codec::Json::False)
     if no_agents {
-      changed.set("agents", mbt_compat::MbtJson::Array([]))
+      changed.set("agents", codec::Json::Array([]))
     }
     if extra_agents > 0 {
       let agents = settings::items(got.value, "agents").copy()
       for idx in 0..<extra_agents {
-        agents.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-extra-\{idx}")), ("runtime", mbt_compat::MbtJson::String("codex")), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("openai")), ("name", mbt_compat::MbtJson::String("OpenAI"))]))), ("agentText", mbt_compat::MbtJson::String("Codex")), ("statusText", mbt_compat::MbtJson::String("未开始")), ("tone", mbt_compat::MbtJson::String("neutral"))]))), ("status", mbt_compat::MbtJson::String("idle"))])))
+        agents.push(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-extra-\{idx}")), ("runtime", codec::Json::String("codex")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai")), ("name", codec::Json::String("OpenAI"))]))), ("agentText", codec::Json::String("Codex")), ("statusText", codec::Json::String("未开始")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))])))
       }
-      changed.set("agents", mbt_compat::MbtJson::Array(agents))
+      changed.set("agents", codec::Json::Array(agents))
     }
     if msg_count > 0 {
       let msgs = settings::items(got.value, "messages")
-      if msgs.length() > 0 && msgs[msgs.length() - 1] is mbt_compat::MbtJson::Object(last) {
+      if msgs.length() > 0 && msgs[msgs.length() - 1] is codec::Json::Object(last) {
         let base_seq = settings::number(Some(msgs[msgs.length() - 1]), "seq")
-        let built : Array[mbt_compat::MbtJson] = []
+        let built : Array[codec::Json] = []
         for idx in 0..<msg_count {
           let m = last.copy()
           m.remove("attachments")
           m.remove("placed")
-          m.set("seq", mbt_compat::MbtJson::Number(base_seq + idx.to_double(), Option::None))
-          m.set("ts", mbt_compat::MbtJson::String("ts\{idx + 1}"))
-          m.set("id", mbt_compat::MbtJson::String("m-\{idx + 1}"))
+          m.set("seq", codec::Json::Number(base_seq + idx.to_double(), Option::None))
+          m.set("ts", codec::Json::String("ts\{idx + 1}"))
+          m.set("id", codec::Json::String("m-\{idx + 1}"))
           // (where the core says it was left: each its own words, to be found by)
           if at is Some(_) {
-            m.set("text", mbt_compat::MbtJson::String("第\{idx + 1}条：这一条讲清单里的一项，写得长一些，占两三行。"))
+            m.set("text", codec::Json::String("第\{idx + 1}条：这一条讲清单里的一项，写得长一些，占两三行。"))
           }
-          built.push(mbt_compat::MbtJson::Object(m))
+          built.push(codec::Json::Object(m))
         }
-        changed.set("messages", mbt_compat::MbtJson::Array(built))
+        changed.set("messages", codec::Json::Array(built))
       }
     }
     match at {
-      Some(a) => changed.set("at", mbt_compat::MbtJson::Number(a, Option::None))
+      Some(a) => changed.set("at", codec::Json::Number(a, Option::None))
       Option::None => ()
     }
-    { let __mbt_su_b_3 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(changed)), error: __mbt_su_b_3.error, version: __mbt_su_b_3.version } }
+    { let __mbt_su_b_3 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(changed)), error: __mbt_su_b_3.error, version: __mbt_su_b_3.version } }
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: title, station_name: "Willow" }
   sfbase::open_chat(r)
@@ -766,8 +766,8 @@ test "小屏输入框上方合并胶囊：单模型与多模型（390 与 320 �
     let tp = bar_station_named(station)(n, tp)
     guard n == "chat" && tp.value is Some(.Object(m)) else { return tp }
     let o = m.copy()
-    o.set("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1")), ("runtime", mbt_compat::MbtJson::String("agy")), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("google")), ("name", mbt_compat::MbtJson::String("Google"))]))), ("agentText", mbt_compat::MbtJson::String("Gemini 4 Neon")), ("statusText", mbt_compat::MbtJson::String("做完了")), ("tone", mbt_compat::MbtJson::String("green"))]))), ("status", mbt_compat::MbtJson::String("idle"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c2")), ("runtime", mbt_compat::MbtJson::String("claude")), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic")), ("name", mbt_compat::MbtJson::String("Anthropic"))]))), ("agentText", mbt_compat::MbtJson::String("Opus 5.5")), ("statusText", mbt_compat::MbtJson::String("空闲")), ("tone", mbt_compat::MbtJson::String("neutral"))]))), ("status", mbt_compat::MbtJson::String("idle"))]))]))
-    { let __mbt_su_b_266 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_266.error, version: __mbt_su_b_266.version } }
+    o.set("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1")), ("runtime", codec::Json::String("agy")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("google")), ("name", codec::Json::String("Google"))]))), ("agentText", codec::Json::String("Gemini 4 Neon")), ("statusText", codec::Json::String("做完了")), ("tone", codec::Json::String("green"))]))), ("status", codec::Json::String("idle"))])), codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c2")), ("runtime", codec::Json::String("claude")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))), ("agentText", codec::Json::String("Opus 5.5")), ("statusText", codec::Json::String("空闲")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))]))]))
+    { let __mbt_su_b_266 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_266.error, version: __mbt_su_b_266.version } }
   }
   // 1) 390 wide with 2 agents + jobs: single merged capsule, Office-Host-2 complete, tap opens station_agents sheet
   let (t, _) = chat_bar_node_tester("整理发布清单", has_jobs=true, over=two_agents, w=390.0)
@@ -834,34 +834,34 @@ fn small_neon_tester(w : Double, has_jobs? : Bool, has_subchats? : Bool, extra_a
   let src : sfbase::Source = { let __mbt_su_b_309 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name == "chatJobs" && has_jobs {
-      return { let __mbt_su_b_310 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("hasJobs", mbt_compat::MbtJson::True), ("hasServices", mbt_compat::MbtJson::True), ("jobs", mbt_compat::MbtJson::Array([])), ("alarm", mbt_compat::MbtJson::String("fail")), ("serviceAlarm", mbt_compat::MbtJson::String("fail"))]))), error: __mbt_su_b_310.error, version: __mbt_su_b_310.version } }
+      return { let __mbt_su_b_310 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::String("fail")), ("serviceAlarm", codec::Json::String("fail"))]))), error: __mbt_su_b_310.error, version: __mbt_su_b_310.version } }
     }
-    guard name == "chat" && got.value is Some(mbt_compat::MbtJson::Object(chat)) else { return got }
+    guard name == "chat" && got.value is Some(codec::Json::Object(chat)) else { return got }
     let changed = chat.copy()
     let agents = settings::items(got.value, "agents").copy()
-    if agents.length() > 0 && agents[0] is mbt_compat::MbtJson::Object(a0) {
+    if agents.length() > 0 && agents[0] is codec::Json::Object(a0) {
       let ao = a0.copy()
-      if collections::ordered_map_get_mapkey(a0, "session") is Some(mbt_compat::MbtJson::Object(s)) {
+      if collections::ordered_map_get_mapkey(a0, "session") is Some(codec::Json::Object(s)) {
         let ss = s.copy()
-        ss.set("runtime", mbt_compat::MbtJson::String("agy"))
-        ss.set("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("gemini")), ("name", mbt_compat::MbtJson::String("Google"))])))
-        ss.set("model", mbt_compat::MbtJson::String("gemini-4-neon"))
-        ss.set("modelName", mbt_compat::MbtJson::String("Gemini 4 Neon"))
-        ss.set("modelShort", mbt_compat::MbtJson::String("Neon"))
-        ss.set("effort", mbt_compat::MbtJson::String("high"))
-        ss.set("agentText", mbt_compat::MbtJson::String("Gemini 4 Neon · high"))
-        ao.set("session", mbt_compat::MbtJson::Object(ss))
+        ss.set("runtime", codec::Json::String("agy"))
+        ss.set("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("gemini")), ("name", codec::Json::String("Google"))])))
+        ss.set("model", codec::Json::String("gemini-4-neon"))
+        ss.set("modelName", codec::Json::String("Gemini 4 Neon"))
+        ss.set("modelShort", codec::Json::String("Neon"))
+        ss.set("effort", codec::Json::String("high"))
+        ss.set("agentText", codec::Json::String("Gemini 4 Neon · high"))
+        ao.set("session", codec::Json::Object(ss))
       }
-      agents[0] = mbt_compat::MbtJson::Object(ao)
+      agents[0] = codec::Json::Object(ao)
     }
     for idx in 0..<extra_agents {
-      agents.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-extra-\{idx}")), ("runtime", mbt_compat::MbtJson::String("agy")), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("gemini")), ("name", mbt_compat::MbtJson::String("Google"))]))), ("model", mbt_compat::MbtJson::String("gemini-4-neon")), ("modelName", mbt_compat::MbtJson::String("Gemini 4 Neon")), ("modelShort", mbt_compat::MbtJson::String("Neon")), ("effort", mbt_compat::MbtJson::String("high")), ("agentText", mbt_compat::MbtJson::String("Gemini 4 Neon · high")), ("statusText", mbt_compat::MbtJson::String("未开始")), ("tone", mbt_compat::MbtJson::String("neutral"))]))), ("status", mbt_compat::MbtJson::String("idle"))])))
+      agents.push(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-extra-\{idx}")), ("runtime", codec::Json::String("agy")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("gemini")), ("name", codec::Json::String("Google"))]))), ("model", codec::Json::String("gemini-4-neon")), ("modelName", codec::Json::String("Gemini 4 Neon")), ("modelShort", codec::Json::String("Neon")), ("effort", codec::Json::String("high")), ("agentText", codec::Json::String("Gemini 4 Neon · high")), ("statusText", codec::Json::String("未开始")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))])))
     }
-    changed.set("agents", mbt_compat::MbtJson::Array(agents))
+    changed.set("agents", codec::Json::Array(agents))
     if has_subchats {
-      changed.set("opened", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-sub-1")), ("title", mbt_compat::MbtJson::String("子会话一")), ("led", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("run"))]))]))
+      changed.set("opened", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-sub-1")), ("title", codec::Json::String("子会话一")), ("led", codec::Json::True), ("state", codec::Json::String("run"))]))]))
     }
-    { let __mbt_su_b_311 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(changed)), error: __mbt_su_b_311.error, version: __mbt_su_b_311.version } }
+    { let __mbt_su_b_311 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(changed)), error: __mbt_su_b_311.error, version: __mbt_su_b_311.version } }
   }, topic_key: __mbt_su_b_309.topic_key, topic_keyed: __mbt_su_b_309.topic_keyed, topic_scope: __mbt_su_b_309.topic_scope, topic_alive: __mbt_su_b_309.topic_alive, topic_lease_own: __mbt_su_b_309.topic_lease_own, waits: __mbt_su_b_309.waits, generation: __mbt_su_b_309.generation, call: __mbt_su_b_309.call, call_bytes: __mbt_su_b_309.call_bytes, read_bytes: __mbt_su_b_309.read_bytes, read_going: __mbt_su_b_309.read_going, stream: __mbt_su_b_309.stream, cancel: __mbt_su_b_309.cancel, sign_in: __mbt_su_b_309.sign_in, signing_in: __mbt_su_b_309.signing_in, sign_in_step: __mbt_su_b_309.sign_in_step, picture: __mbt_su_b_309.picture, picture_waits: __mbt_su_b_309.picture_waits, fatal: __mbt_su_b_309.fatal, file: __mbt_su_b_309.file, poster: __mbt_su_b_309.poster, draft_picture: __mbt_su_b_309.draft_picture, images: __mbt_su_b_309.images, now: __mbt_su_b_309.now, leave: __mbt_su_b_309.leave, release: __mbt_su_b_309.release, refresh: __mbt_su_b_309.refresh, read_only: __mbt_su_b_309.read_only, reads_ahead: __mbt_su_b_309.reads_ahead, asks_devices: __mbt_su_b_309.asks_devices, asks_outline: __mbt_su_b_309.asks_outline, switches_ahead: __mbt_su_b_309.switches_ahead, asks_station_updates: __mbt_su_b_309.asks_station_updates, asks_station_move: __mbt_su_b_309.asks_station_move, asks_station_workspaces: __mbt_su_b_309.asks_station_workspaces, asks_terminals: __mbt_su_b_309.asks_terminals, asks_agent_rates: __mbt_su_b_309.asks_agent_rates, swr_views: __mbt_su_b_309.swr_views, gates_opens: __mbt_su_b_309.gates_opens } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "短标题", station_name: "Willow" }
   sfbase::open_chat(r)
@@ -1055,7 +1055,7 @@ test "小屏聊天条：仅后台任务时不显示 web 胶囊，ⓘ 对话信�
     }
     let full = sffixture::fix_chat_jobs()
     let bg_jobs = collections::arr_filter(settings::items(Some(full), "jobs"), fn(j) { !settings::flag(Some(j), "service") })
-    { let __mbt_su_b_391 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("hasJobs", mbt_compat::MbtJson::True), ("hasServices", mbt_compat::MbtJson::False), ("backgroundCount", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("alarm", mbt_compat::MbtJson::Null), ("serviceAlarm", mbt_compat::MbtJson::Null), ("servicesNote", mbt_compat::MbtJson::String("")), ("jobsNote", mbt_compat::MbtJson::String("1 个运行中")), ("allText", mbt_compat::MbtJson::String("全部 1 个")), ("jobs", mbt_compat::MbtJson::Array(bg_jobs))]))), error: __mbt_su_b_391.error, version: __mbt_su_b_391.version } }
+    { let __mbt_su_b_391 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::False), ("backgroundCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("alarm", codec::Json::Null), ("serviceAlarm", codec::Json::Null), ("servicesNote", codec::Json::String("")), ("jobsNote", codec::Json::String("1 个运行中")), ("allText", codec::Json::String("全部 1 个")), ("jobs", codec::Json::Array(bg_jobs))]))), error: __mbt_su_b_391.error, version: __mbt_su_b_391.version } }
   }
   let (t_bg, _) = chat_bar_node_tester("整理发布清单", over=bg_only)
   { let __mbt_aa_392 = collections::arr_filter(t_bg.all(.Button), fn(b) { b.label == sfbase::tr("android-misc.jobs.services") || b.label == sfbase::tr("android-misc.jobs.title") }).length(); let __mbt_aa_393 = 0; let __mbt_aa_394 : String = "background-only chat must not show web services capsule"; if !(__mbt_aa_392 == __mbt_aa_393) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:1038" + ": " + __mbt_aa_394) } }
@@ -1075,15 +1075,15 @@ test "小屏聊天条：仅后台任务时不显示 web 胶囊，ⓘ 对话信�
     }
     let full = sffixture::fix_chat_jobs()
     let m = match full {
-      mbt_compat::MbtJson::Object(o) => o.copy()
+      codec::Json::Object(o) => o.copy()
       _ => collections::ordered_map_new()
     }
-    m.set("hasJobs", mbt_compat::MbtJson::True)
-    m.set("hasServices", mbt_compat::MbtJson::True)
-    m.set("backgroundCount", mbt_compat::MbtJson::Number(1.0, Option::None))
-    m.set("alarm", mbt_compat::MbtJson::String("fail"))
-    m.set("serviceAlarm", mbt_compat::MbtJson::String("fail"))
-    { let __mbt_su_b_402 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_402.error, version: __mbt_su_b_402.version } }
+    m.set("hasJobs", codec::Json::True)
+    m.set("hasServices", codec::Json::True)
+    m.set("backgroundCount", codec::Json::Number(1.0, Option::None))
+    m.set("alarm", codec::Json::String("fail"))
+    m.set("serviceAlarm", codec::Json::String("fail"))
+    { let __mbt_su_b_402 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_402.error, version: __mbt_su_b_402.version } }
   }
   let (t_svc, _) = chat_bar_node_tester("整理发布清单", over=mixed)
   let svc_btns = collections::arr_filter(t_svc.all(.Button), fn(b) { b.label == sfbase::tr("android-misc.jobs.services") })

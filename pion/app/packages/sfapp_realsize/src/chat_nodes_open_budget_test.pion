@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sfapp"
 import "sfapptest"
@@ -268,41 +268,41 @@ fn chat_nodes_window_words(n : Int) -> Array[String] {
 /// window `n` agents' answers of three paragraphs each (chat_nodes_window_words), the chat open at its end.
 fn chat_nodes_window_source(n : Int) -> sfbase::Source {
   let base = sffixture::fixture("chat")
-  let made : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
-  let list : signals::Ref[Option[signals::KeyedList[String, mbt_compat::MbtJson]]] = signals::ref_new(Option::None)
-  let value = fn(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+  let made : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let list : signals::Ref[Option[signals::KeyedList[String, codec::Json]]] = signals::ref_new(Option::None)
+  let value = fn(v : codec::Json) -> codec::Json {
     match made.v {
       Some(m) => return m
       Option::None => ()
     }
-    guard v is mbt_compat::MbtJson::Object(chat) else { return v }
+    guard v is codec::Json::Object(chat) else { return v }
 
     let template = collections::arr_iter(settings::items(Some(v), "messages"))
     .find_first(fn(m) { !settings::flag(Some(m), "system") && !settings::flag(Some(m), "mine") })
-    .unwrap_or(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+    .unwrap_or(codec::Json::Object(collections::ordered_map_new()))
     guard template is .Object(t) else { return v }
-    let messages : Array[mbt_compat::MbtJson] = []
+    let messages : Array[codec::Json] = []
     for i in 1..=n {
       let m = t.copy()
       let paras = chat_nodes_window_words(i)
       let words = paras.join("\n\n")
-      m.set("seq", mbt_compat::MbtJson::Number(i.to_double(), Option::None))
-      m.set("ts", mbt_compat::MbtJson::String("ts\{i}"))
-      m.set("text", mbt_compat::MbtJson::String(words))
-      m.set("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(words))]))]))
-      m.set("md", mbt_compat::MbtJson::Array(collections::arr_map(paras, fn(p) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(p)])]) })))
-      m.set("joined", (if (i % 4 != 1) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+      m.set("seq", codec::Json::Number(i.to_double(), Option::None))
+      m.set("ts", codec::Json::String("ts\{i}"))
+      m.set("text", codec::Json::String(words))
+      m.set("words", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words))]))]))
+      m.set("md", codec::Json::Array(collections::arr_map(paras, fn(p) { codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(p)])]) })))
+      m.set("joined", (if (i % 4 != 1) { codec::Json::True } else { codec::Json::False }))
       for k in ["said", "attachments", "card", "options", "quotes", "decision", "elsewhere"] {
         m.remove(k)
       }
-      messages.push(mbt_compat::MbtJson::Object(m))
+      messages.push(codec::Json::Object(m))
     }
     let c = chat.copy()
-    c.set("messages", mbt_compat::MbtJson::Array(messages))
+    c.set("messages", codec::Json::Array(messages))
     for k in ["more", "newer", "unreadLine", "at"] {
       c.remove(k)
     }
-    let out = mbt_compat::MbtJson::Object(c)
+    let out = codec::Json::Object(c)
     made.v = Some(out)
     out
   }
@@ -318,11 +318,11 @@ fn chat_nodes_window_source(n : Int) -> sfbase::Source {
         guard signals::untracked(fn() { base.topic(name, params).get().snapshot().value }) is Some(v) else {
           return Option::None
         }
-        let l : signals::KeyedList[String, mbt_compat::MbtJson] = signals::keyed_list()
+        let l : signals::KeyedList[String, codec::Json] = signals::keyed_list()
         let ks : Array[String] = []
-        let vals : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+        let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
         for m in settings::items(Some(value(v)), "messages") {
-          let k = mbt_compat::MbtJson::Array([field_or_null(m, "seq"), field_or_null(m, "outgoing")]).stringify()
+          let k = codec::Json::Array([field_or_null(m, "seq"), field_or_null(m, "outgoing")]).stringify()
           ks.push(k)
           vals.set(k, m)
         }
@@ -336,10 +336,10 @@ fn chat_nodes_window_source(n : Int) -> sfbase::Source {
 
 ///|
 /// Field `name` of `m`, null where it has none (a key's part as the core keys a message).
-fn field_or_null(m : mbt_compat::MbtJson, name : String) -> mbt_compat::MbtJson {
+fn field_or_null(m : codec::Json, name : String) -> codec::Json {
   match m {
-    mbt_compat::MbtJson::Object(o) => collections::ordered_map_get_mapkey(o, name).unwrap_or(mbt_compat::MbtJson::Null)
-    _ => mbt_compat::MbtJson::Null
+    codec::Json::Object(o) => collections::ordered_map_get_mapkey(o, name).unwrap_or(codec::Json::Null)
+    _ => codec::Json::Null
   }
 }
 
@@ -406,25 +406,25 @@ test "a chat opened cold reads as Messages only the messages round what shows: t
 /// `s-c1`'s topic and the prefs subscribed through it, so what holds that chat is the client's to say.
 fn chat_kept_left_source(client : core::Client, called : Array[String]) -> sfbase::Source {
   let base = sffixture::fixture("chat")
-  let which = fn(name : String, p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
-    name == "prefs" || (name == "chat" && p.get("session") == Some(mbt_compat::MbtJson::String("s-c1")))
+  let which = fn(name : String, p : collections::OrderedMap[String, codec::Json]) {
+    name == "prefs" || (name == "chat" && p.get("session") == Some(codec::Json::String("s-c1")))
   }
-  { let __mbt_su_b_19 = base; let __mbt_su_f_20 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, args, done) {
+  { let __mbt_su_b_19 = base; let __mbt_su_f_20 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, args, done) {
     called.push(name + " " + args.stringify())
     (base.call)(name, args, done)
-  }; let __mbt_su_f_21 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
+  }; let __mbt_su_f_21 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, p) {
     if !which(name, p) {
       return (base.topic_read)(name, p)
     }
     let sub = client.follow_topic(name, params=sfbase::core_topic_params(name, p))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_22 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
+  }; let __mbt_su_f_22 : (String, collections::OrderedMap[String, codec::Json]) -> Bool = fn(name, p) {
     if which(name, p) {
       client.follow_topic(name, params=sfbase::core_topic_params(name, p)).waiting
     } else {
       (base.waits)(name, p)
     }
-  }; let __mbt_su_f_23 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
+  }; let __mbt_su_f_23 : (String, collections::OrderedMap[String, codec::Json], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
     if reason is sfbase::TopicLeave::Owned(stop) {
       stop()
       return
@@ -434,13 +434,13 @@ fn chat_kept_left_source(client : core::Client, called : Array[String]) -> sfbas
     } else {
       (base.leave)(name, p, reason)
     }
-  }; let __mbt_su_f_24 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
+  }; let __mbt_su_f_24 : (String, collections::OrderedMap[String, codec::Json]) -> Unit = fn(name, p) {
     if which(name, p) {
       client.release_topic(name, params=sfbase::core_topic_params(name, p))
     } else {
       (base.release)(name, p)
     }
-  }; let __mbt_su_f_25 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(name, p, field, keys) {
+  }; let __mbt_su_f_25 : (String, collections::OrderedMap[String, codec::Json], String, Array[String]) -> Option[signals::KeyedList[String, codec::Json]] = fn(name, p, field, keys) {
     if !which(name, p) {
       return (base.topic_keyed)(name, p, field, keys)
     }
@@ -453,12 +453,12 @@ fn chat_kept_left_source(client : core::Client, called : Array[String]) -> sfbas
 ///|
 /// The core's answer to what `client` asks of the prefs and of chat `params` (core_topic_params'), from the fixture's:
 /// each subscription that waits answered with the fixture's value, as a core answers.
-fn chat_kept_left_answer(client : core::Client, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn chat_kept_left_answer(client : core::Client, params : collections::OrderedMap[String, codec::Json]) -> Unit {
   let base = sffixture::fixture("chat")
   for q in [("prefs", collections::ordered_map_new(), collections::ordered_map_new()), ("chat", sfbase::core_topic_params("chat", params), params)] {
     match (client.peek_topic(q.0, params=q.1), (base.topic_read)(q.0, q.2).value) {
       (Some(sub), Some(v)) if sub.value is Option::None =>
-      client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", v)])))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", v)])))
       _ => ()
     }
   }

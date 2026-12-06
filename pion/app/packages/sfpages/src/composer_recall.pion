@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -178,11 +178,11 @@ fn recall_tell(r : Recall, note? : RecallNote, since? : Double) -> Unit {
 ///|
 /// What is changed of the history told to the core, kept with the draft (`composer.recall`).
 fn recall_keep(src : sfbase::Source, w : sfbase::Writing, r : Recall) -> Unit {
-  let edits : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let edits : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   { let __mbt_mit_173 = collections::ordered_map_iter_lazy(r.edits); while true { match (__mbt_mit_173.next)() { Some((k, v)) => {
-    edits.set(k, mbt_compat::MbtJson::String(v))
+    edits.set(k, codec::Json::String(v))
   }, None => break } } }
-  (src.call)("composer.recall", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String(w.key)), ("edits", mbt_compat::MbtJson::Object(edits))])), sfbase::answer_unread)
+  (src.call)("composer.recall", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(w.key)), ("edits", codec::Json::Object(edits))])), sfbase::answer_unread)
 }
 
 ///|
@@ -263,10 +263,10 @@ fn recall_back(w : sfbase::Writing, r : Recall) -> Unit {
 ///|
 /// The answer to what was asked of the history (`chat.said.mine`) taken in: older messages before those read, a run of
 /// the same words where they meet one.
-fn recall_took(r : Recall, v : Option[mbt_compat::MbtJson]) -> Unit {
+fn recall_took(r : Recall, v : Option[codec::Json]) -> Unit {
   let came = collections::arr_map(settings::items(v, "items"), fn(m) {
     let o = Some(m)
-    RecallItem::{ key: settings::text(o, "key"), seq: if settings::field(o, "seq") is Some(mbt_compat::MbtJson::Number(_, _)) { settings::number(o, "seq").to_int() } else { -1 }, text: settings::text(o, "text"), when: settings::text(o, "when") }
+    RecallItem::{ key: settings::text(o, "key"), seq: if settings::field(o, "seq") is Some(codec::Json::Number(_, _)) { settings::number(o, "seq").to_int() } else { -1 }, text: settings::text(o, "text"), when: settings::text(o, "when") }
   })
   let had = collections::ordered_set_from_array(collections::arr_map(r.items, fn(x) { x.key }))
   let fresh = collections::arr_filter(came, fn(x) { !collections::ordered_set_contains_mapkey(had, x.key) })
@@ -307,16 +307,16 @@ fn recall_older(src : sfbase::Source, station : String, thread : () -> Option[Do
 fn recall_go_older(src : sfbase::Source, station : String, th : Double, w : sfbase::Writing, r : Recall, at : Double) -> Unit {
   if !r.edits_read && !r.edits_asking {
     r.edits_asking = true
-    (src.call)("composer.recall", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String(w.key))])), fn(res) {
+    (src.call)("composer.recall", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(w.key))])), fn(res) {
       r.edits_asking = false
       r.edits_read = true
       match res {
         Ok(v) =>
         match settings::field(Some(v), "edits") {
-          Some(mbt_compat::MbtJson::Object(o)) =>
+          Some(codec::Json::Object(o)) =>
           { { let __mbt_mit_309 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_309.next)() { Some((k, x)) => {
             match x {
-              mbt_compat::MbtJson::String(s) if !collections::ordered_map_contains_mapkey(r.edits, k) => r.edits.set(k, s)
+              codec::Json::String(s) if !collections::ordered_map_contains_mapkey(r.edits, k) => r.edits.set(k, s)
               _ => ()
             }
           }, None => break } } } }
@@ -350,18 +350,18 @@ fn recall_go_older(src : sfbase::Source, station : String, th : Double, w : sfba
   r.asking = true
   let gen = r.gen
   let round = r.round
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(th, Option::None))])
   // (older than the oldest it gave, one of a run left out too; it gave only what waits in the outbox: all the chat
   // held as the round began)
   if r.read {
     let before = if r.older_than >= 0 { r.older_than } else { r.ceiling + 1 }
-    params.set("before", mbt_compat::MbtJson::Number(before.to_double(), Option::None))
+    params.set("before", codec::Json::Number(before.to_double(), Option::None))
   }
   if r.ceiling >= 0 {
-    params.set("ceiling", mbt_compat::MbtJson::Number(r.ceiling.to_double(), Option::None))
+    params.set("ceiling", codec::Json::Number(r.ceiling.to_double(), Option::None))
   }
   recall_tell(r, note=RecallNote::Reading, since=at)
-  (src.call)("chat.said.mine", mbt_compat::MbtJson::Object(params), fn(res) {
+  (src.call)("chat.said.mine", codec::Json::Object(params), fn(res) {
     r.asking = false
     // (of a round over: nothing of it)
     guard r.round == round else { return }

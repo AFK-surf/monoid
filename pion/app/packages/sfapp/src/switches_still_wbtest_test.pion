@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -69,16 +69,16 @@ import "view"
 /// but for the answer of a call whose answer nobody reads.
 fn switch_heard_of(m : String) -> Unit {
   if m.starts_with("out ") {
-    let j = match mbt_compat::mbt_json_parse(utf16::substr(m, start=4, end=utf16::len(m))) { Ok(__mbt_ok_451) => __mbt_ok_451, Err(_) => return }
-    guard j is mbt_compat::MbtJson::Object(o) && collections::ordered_map_get_mapkey(o, "id") is Some(mbt_compat::MbtJson::Number(n, _)) else { return }
+    let j = match codec::parse_json(utf16::substr(m, start=4, end=utf16::len(m))) { Ok(__mbt_ok_451) => __mbt_ok_451, Err(_) => return }
+    guard j is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "id") is Some(codec::Json::Number(n, _)) else { return }
     if collections::ordered_map_contains_mapkey(o, "subscribe") || collections::ordered_map_contains_mapkey(o, "call") {
       switch_asked.push(n.to_int())
     }
     return
   }
   guard m.starts_with("in ") else { return }
-  let j = match mbt_compat::mbt_json_parse(utf16::substr(m, start=3, end=utf16::len(m))) { Ok(__mbt_ok_453) => __mbt_ok_453, Err(_) => return }
-  guard j is mbt_compat::MbtJson::Object(o) && collections::ordered_map_get_mapkey(o, "id") is Some(mbt_compat::MbtJson::Number(n, _)) else { return }
+  let j = match codec::parse_json(utf16::substr(m, start=3, end=utf16::len(m))) { Ok(__mbt_ok_453) => __mbt_ok_453, Err(_) => return }
+  guard j is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "id") is Some(codec::Json::Number(n, _)) else { return }
   // (the answer of a call nobody reads (@core.Client::call: no on_done) runs nothing and builds nothing: no answer
   // that changes what is seen, said or not)
   if (collections::ordered_map_contains_mapkey(o, "ok") || collections::ordered_map_contains_mapkey(o, "error")) && core::client.call_unread(n.to_int()) {

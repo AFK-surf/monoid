@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -147,17 +147,17 @@ test "cookies: several in one header apart (an Expires date's comma kept), each 
 ///|
 test "a size chosen: kept on the device (prefs), read as a page opens in a later run" {
   sfapp::fresh_app()
-  let kept : Array[mbt_compat::MbtJson] = []
+  let kept : Array[codec::Json] = []
   sfbase::svc_keep.v = fn(patch) { kept.push(patch) }
   sfbase::keep_size(sfbase::service_key("ws1/st1", "j-a"), Some(sfbase::Viewport::{ width: 390, height: Some(844) }))
   sfbase::keep_size(sfbase::service_key("ws1/st1", "j-b"), Some(sfbase::Viewport::{ width: 1280, height: Option::None }))
   sfbase::keep_size(sfbase::service_key("ws1/st1", "j-c"), Option::None)
   { let __mbt_aa_47 = settings::text(settings::field(Some(kept[0]), "previewSizes"), "ws1/st1\nj-a"); let __mbt_aa_48 = "390x844"; if !(__mbt_aa_47 == __mbt_aa_48) { panic("assert_eq failed at service_test.mbt:134") } }
   { let __mbt_aa_49 = settings::text(settings::field(Some(kept[1]), "previewSizes"), "ws1/st1\nj-b"); let __mbt_aa_50 = "1280"; if !(__mbt_aa_49 == __mbt_aa_50) { panic("assert_eq failed at service_test.mbt:135") } }
-  { let __mbt_aa_51 = settings::field(settings::field(Some(kept[2]), "previewSizes"), "ws1/st1\nj-c") == Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_51) { panic("assertion failed at service_test.mbt:136: expected true") } }
+  { let __mbt_aa_51 = settings::field(settings::field(Some(kept[2]), "previewSizes"), "ws1/st1\nj-c") == Some(codec::Json::Null); if !(__mbt_aa_51) { panic("assertion failed at service_test.mbt:136: expected true") } }
   // a later run: nothing chosen since it started, the pages open as the core kept them
   sfapp::fresh_app()
-  let prefs : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("previewSizes", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1/st1\nj-a", mbt_compat::MbtJson::String("390x844")), ("ws1/st1\nj-b", mbt_compat::MbtJson::String("1280")), ("ws1/st1\nj-d", mbt_compat::MbtJson::String("wide"))])))]))
+  let prefs : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("previewSizes", codec::Json::Object(collections::ordered_map_from_array([("ws1/st1\nj-a", codec::Json::String("390x844")), ("ws1/st1\nj-b", codec::Json::String("1280")), ("ws1/st1\nj-d", codec::Json::String("wide"))])))]))
   let a = sfbase::service_page_for("ws1/st1", "j-a", prefs=Some(prefs))
   { let __mbt_aa_52 = a.viewport.get() == Some({ width: 390, height: Some(844) }); if !(__mbt_aa_52) { panic("assertion failed at service_test.mbt:143: expected true") } }
   let b = sfbase::service_page_for("ws1/st1", "j-b", prefs=Some(prefs))

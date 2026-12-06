@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -54,14 +54,14 @@ test "a real client follows a chat still watched as its page leaves" {
   }, loc="src/sfapp/chat_topic_client_wbtest.mbt:43:11-50:5@stillfail")
   t.draw()
   let first = collections::opt_unwrap(client.peek_topic("chat", params=params))
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(first.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("first")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("first")), ("messages", codec::Json::Array([]))])))])))
   t.draw()
   { let __mbt_aa_2 = seen.v; let __mbt_aa_3 = "first"; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:55") } }
   sent.clear()
   chat_left(src, r)
   t.draw()
   { let __mbt_aa_4 = sent.length(); let __mbt_aa_5 = 0; let __mbt_aa_6 : String = "the remaining watcher keeps the same subscription"; if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:59" + ": " + __mbt_aa_6) } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(first.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("second")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("second")), ("messages", codec::Json::Array([]))])))])))
   t.draw()
   { let __mbt_aa_7 = seen.v; let __mbt_aa_8 = "second"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:62") } }
   watcher.stop()
@@ -84,7 +84,7 @@ test "a real client does not resubscribe after its last chat watcher stops" {
   chat_left(src, r)
   { let __mbt_aa_11 = collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_12 = 1; let __mbt_aa_13 : String = "the last reader releases the topic once"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:81" + ": " + __mbt_aa_13) } }
   let this_unsubscribe = collections::arr_filter(sent, fn(s) {
-    let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_30) => Some(__mbt_ok_30), Err(_) => None }
+    let message = match codec::parse_json(s) { Ok(__mbt_ok_30) => Some(__mbt_ok_30), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
   { let __mbt_aa_14 = this_unsubscribe.length(); let __mbt_aa_15 = 1; let __mbt_aa_16 : String = "that chat subscription was released"; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:86" + ": " + __mbt_aa_16) } }

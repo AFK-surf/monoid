@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -16,7 +16,7 @@ import "view"
 ///|
 /// A core over `base` whose `notify` (and, where set, `workspaceMarks`) is what `notify` (`marks`) holds, `notify`
 /// None while it is read the first time; its calls of `held` kept in `calls` unanswered, to be answered by the test.
-fn notify_over(base : sfbase::Source, notify : signals::Signal[Option[mbt_compat::MbtJson]], marks : signals::Signal[Option[mbt_compat::MbtJson]], calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)], held? : Array[String]) -> sfbase::Source {
+fn notify_over(base : sfbase::Source, notify : signals::Signal[Option[codec::Json]], marks : signals::Signal[Option[codec::Json]], calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], held? : Array[String]) -> sfbase::Source {
   let held = match held { Some(__mbt_v) => __mbt_v, None => ["notify.set", "prefs.set"] }
 
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
@@ -36,27 +36,27 @@ fn notify_over(base : sfbase::Source, notify : signals::Signal[Option[mbt_compat
 
 ///|
 /// The made-up core's `notify` (the settings' fixture's), its `field` set to `value`.
-fn notify_with(base : Option[mbt_compat::MbtJson], changes : Array[(String, mbt_compat::MbtJson)]) -> Option[mbt_compat::MbtJson] {
+fn notify_with(base : Option[codec::Json], changes : Array[(String, codec::Json)]) -> Option[codec::Json] {
   let o = match base {
-    Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+    Some(codec::Json::Object(m)) => m.copy()
     _ => collections::ordered_map_new()
   }
   for c in changes {
     o.set(c.0, c.1)
   }
-  Some(mbt_compat::MbtJson::Object(o))
+  Some(codec::Json::Object(o))
 }
 
 ///|
 /// `notify`'s kind `kind` set to `value` (the core saying a choice back).
-fn notify_kind_set(notify : signals::Signal[Option[mbt_compat::MbtJson]], kind : String, value : mbt_compat::MbtJson) -> Unit {
+fn notify_kind_set(notify : signals::Signal[Option[codec::Json]], kind : String, value : codec::Json) -> Unit {
   let now = notify.get()
   let kinds = match settings::field(now, "kinds") {
-    Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+    Some(codec::Json::Object(m)) => m.copy()
     _ => collections::ordered_map_new()
   }
   kinds.set(kind, value)
-  notify.set(notify_with(now, [("kinds", mbt_compat::MbtJson::Object(kinds))]))
+  notify.set(notify_with(now, [("kinds", codec::Json::Object(kinds))]))
 }
 
 ///|
@@ -74,8 +74,8 @@ test "通知 made once: a kind's banner turned shows at once, kept till the core
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let notify : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-    let marks : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let calls = []
     let t = setting_tester(.Notifications, w, platform=platform, h=2400.0, over=fn(base) {
       notify.set(base.topic("notify", collections::ordered_map_new()).get().value)
@@ -91,23 +91,23 @@ test "通知 made once: a kind's banner turned shows at once, kept till the core
     // shown at once, asked of the core once
     { let __mbt_aa_6 = switch_said(t, banner); let __mbt_aa_7 : String = at; if !(__mbt_aa_6 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:88" + ": " + __mbt_aa_7) } }
     { let __mbt_aa_8 = calls.length(); let __mbt_aa_9 = 1; let __mbt_aa_10 : String = at; if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at notify_node_wbtest.mbt:89" + ": " + __mbt_aa_10) } }
-    { let __mbt_aa_11 = settings::field(settings::field(Some(calls[0].1), "kinds"), "wait"); let __mbt_aa_12 = Some(mbt_compat::MbtJson::False); let __mbt_aa_13 : String = at; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at notify_node_wbtest.mbt:90" + ": " + __mbt_aa_13) } }
+    { let __mbt_aa_11 = settings::field(settings::field(Some(calls[0].1), "kinds"), "wait"); let __mbt_aa_12 = Some(codec::Json::False); let __mbt_aa_13 : String = at; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at notify_node_wbtest.mbt:90" + ": " + __mbt_aa_13) } }
     // answered, the core not yet saying it: still as chosen
-    (calls[0].2)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+    (calls[0].2)(Ok(codec::Json::Object(collections::ordered_map_new())))
     t.draw()
     { let __mbt_aa_14 = switch_said(t, banner); let __mbt_aa_15 : String = at; if !(__mbt_aa_14 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:94" + ": " + __mbt_aa_15) } }
     // the core says the same: its word from then on (another device turning it back on, shown)
-    notify_kind_set(notify, "wait", mbt_compat::MbtJson::False)
+    notify_kind_set(notify, "wait", codec::Json::False)
     t.draw()
     { let __mbt_aa_16 = kinds_chosen.get("wait"); let __mbt_aa_17 : String = at; if !(__mbt_aa_16 == Option::None) { panic("assert_eq failed at notify_node_wbtest.mbt:98" + ": " + __mbt_aa_17) } }
-    notify_kind_set(notify, "wait", mbt_compat::MbtJson::True)
+    notify_kind_set(notify, "wait", codec::Json::True)
     t.draw()
     { let __mbt_aa_18 = switch_said(t, banner); let __mbt_aa_19 : String = at; if !(__mbt_aa_18 == Some(view::Check::On)) { panic("assert_eq failed at notify_node_wbtest.mbt:101" + ": " + __mbt_aa_19) } }
     // failing: as the core has it again, and said
     t.click(.Switch, label=banner)
     t.draw()
     { let __mbt_aa_20 = switch_said(t, banner); let __mbt_aa_21 : String = at; if !(__mbt_aa_20 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:105" + ": " + __mbt_aa_21) } }
-    (calls[1].2)(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_106_35 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("boom"))]; collections::ordered_map_from_array(__mbt_pairs_106_35) }))))
+    (calls[1].2)(Err(codec::Json::Object(({ let __mbt_pairs_106_35 : Array[(String, codec::Json)] = [("message", codec::Json::String("boom"))]; collections::ordered_map_from_array(__mbt_pairs_106_35) }))))
     t.draw()
     { let __mbt_aa_22 = switch_said(t, banner); let __mbt_aa_23 : String = at; if !(__mbt_aa_22 == Some(view::Check::On)) { panic("assert_eq failed at notify_node_wbtest.mbt:108" + ": " + __mbt_aa_23) } }
     { let __mbt_aa_24 = sfbase::app.toast.get().words.contains("boom"); let __mbt_aa_25 : String = "\{at}: \{sfbase::app.toast.get().words}"; if !(__mbt_aa_24) { panic("assertion failed at notify_node_wbtest.mbt:109: " + __mbt_aa_25) } }
@@ -119,12 +119,12 @@ test "通知 made once: the badge's tile turned shows at once and its kinds' swi
   // (where the system shows the app's number: a Mac's Dock)
   for w in [390.0, 1000.0] {
     let at = "\{dmath::format_double_shortest(w)}"
-    let notify : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-    let marks : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let calls = []
     let t = setting_tester(.Notifications, w, platform=0, h=2400.0, over=fn(base) {
       notify.set(base.topic("notify", collections::ordered_map_new()).get().value)
-      marks.set(base.topic("workspaceMarks", ({ let __mbt_pairs_123_46 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String("ws1"))]; collections::ordered_map_from_array(__mbt_pairs_123_46) })).get().value)
+      marks.set(base.topic("workspaceMarks", ({ let __mbt_pairs_123_46 : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1"))]; collections::ordered_map_from_array(__mbt_pairs_123_46) })).get().value)
       notify_over(base, notify, marks, calls)
     })
     let badge = sf::t("web-pages.notifications.ways.badge")
@@ -143,11 +143,11 @@ test "通知 made once: the badge's tile turned shows at once and its kinds' swi
     { let __mbt_aa_38 = calls[0].0; let __mbt_aa_39 = "prefs.set"; let __mbt_aa_40 : String = at; if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at notify_node_wbtest.mbt:139" + ": " + __mbt_aa_40) } }
     // the core's marks say the same: its word from then on
     let kinds = match settings::field(marks.get(), "badgeKinds") {
-      Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+      Some(codec::Json::Object(m)) => m.copy()
       _ => collections::ordered_map_new()
     }
-    kinds.set("on", (if (first != Some(true)) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-    marks.set(notify_with(marks.get(), [("badgeKinds", mbt_compat::MbtJson::Object(kinds))]))
+    kinds.set("on", (if (first != Some(true)) { codec::Json::True } else { codec::Json::False }))
+    marks.set(notify_with(marks.get(), [("badgeKinds", codec::Json::Object(kinds))]))
     t.draw()
     { let __mbt_aa_41 = badge_chosen.get("on"); let __mbt_aa_42 : String = at; if !(__mbt_aa_41 == Option::None) { panic("assert_eq failed at notify_node_wbtest.mbt:148" + ": " + __mbt_aa_42) } }
     { let __mbt_aa_43 = tile_on(); let __mbt_aa_44 = Some(first != Some(true)); let __mbt_aa_45 : String = at; if !(__mbt_aa_43 == __mbt_aa_44) { panic("assert_eq failed at notify_node_wbtest.mbt:149" + ": " + __mbt_aa_45) } }
@@ -159,8 +159,8 @@ test "通知 made once: the banner's tile turned while that is on its way: a spi
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let notify : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-    let marks : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let calls = []
     let t = setting_tester(.Notifications, w, platform=platform, h=2400.0, over=fn(base) {
       notify.set(base.topic("notify", collections::ordered_map_new()).get().value)
@@ -171,7 +171,7 @@ test "通知 made once: the banner's tile turned while that is on its way: a spi
     t.click(.Button, label=banner)
     t.draw()
     { let __mbt_aa_48 = calls.length(); let __mbt_aa_49 = 1; let __mbt_aa_50 : String = at; if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at notify_node_wbtest.mbt:169" + ": " + __mbt_aa_50) } }
-    { let __mbt_aa_51 = settings::field(Some(calls[0].1), "on"); let __mbt_aa_52 = Some(mbt_compat::MbtJson::False); let __mbt_aa_53 : String = at; if !(__mbt_aa_51 == __mbt_aa_52) { panic("assert_eq failed at notify_node_wbtest.mbt:170" + ": " + __mbt_aa_53) } }
+    { let __mbt_aa_51 = settings::field(Some(calls[0].1), "on"); let __mbt_aa_52 = Some(codec::Json::False); let __mbt_aa_53 : String = at; if !(__mbt_aa_51 == __mbt_aa_52) { panic("assert_eq failed at notify_node_wbtest.mbt:170" + ": " + __mbt_aa_53) } }
     // (its state's words gone for the spinner)
     let tile = t.get(.Button, label=banner).rect
     let in_tile = fn(s : String) {
@@ -181,8 +181,8 @@ test "通知 made once: the banner's tile turned while that is on its way: a spi
     t.click(.Button, label=banner)
     t.draw()
     { let __mbt_aa_56 = calls.length(); let __mbt_aa_57 = 1; let __mbt_aa_58 : String = "\{at}: turned again while on its way"; if !(__mbt_aa_56 == __mbt_aa_57) { panic("assert_eq failed at notify_node_wbtest.mbt:179" + ": " + __mbt_aa_58) } }
-    notify.set(notify_with(notify.get(), [("on", mbt_compat::MbtJson::False)]))
-    (calls[0].2)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+    notify.set(notify_with(notify.get(), [("on", codec::Json::False)]))
+    (calls[0].2)(Ok(codec::Json::Object(collections::ordered_map_new())))
     t.draw()
     { let __mbt_aa_59 = t.get(.Button, label=banner).pressed; let __mbt_aa_60 : String = at; if !(__mbt_aa_59 == Some(false)) { panic("assert_eq failed at notify_node_wbtest.mbt:183" + ": " + __mbt_aa_60) } }
     { let __mbt_aa_61 = in_tile(sf::t("web-pages.notifications.off")); let __mbt_aa_62 : String = at; if !(__mbt_aa_61) { panic("assertion failed at notify_node_wbtest.mbt:184: " + __mbt_aa_62) } }
@@ -195,11 +195,11 @@ test "通知 made once, as the system has notifications: not asked yet, asked of
     let (w, platform) = case
     for state in ["default", "denied", "granted"] {
       let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{state}"
-      let notify : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-      let marks : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+      let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+      let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
       let calls = []
       let over = fn(base : sfbase::Source) {
-        notify.set(notify_with(base.topic("notify", collections::ordered_map_new()).get().value, [("permission", mbt_compat::MbtJson::String(state))]))
+        notify.set(notify_with(base.topic("notify", collections::ordered_map_new()).get().value, [("permission", codec::Json::String(state))]))
         notify_over(base, notify, marks, calls)
       }
       // (the device's system as the core says it: asked of it only where it has not been)
@@ -223,11 +223,11 @@ test "通知 on the web: never answered, 开启 asks the browser again; refused,
   for w in [390.0, 1280.0] {
     for state in ["default", "denied"] {
       let at = "\{dmath::format_double_shortest(w)} \{state}"
-      let notify : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-      let marks : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+      let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+      let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
       let calls = []
       let over = fn(base : sfbase::Source) {
-        notify.set(notify_with(base.topic("notify", collections::ordered_map_new()).get().value, [("permission", mbt_compat::MbtJson::String(state))]))
+        notify.set(notify_with(base.topic("notify", collections::ordered_map_new()).get().value, [("permission", codec::Json::String(state))]))
         notify_over(base, notify, marks, calls)
       }
       // (a browser's word: never answered, or refused; its page opens none of its settings)
@@ -254,10 +254,10 @@ test "通知 on the web: never answered, 开启 asks the browser again; refused,
 test "权限 on the web: refused, where to allow it in the browser said, and said again as its button is pressed" {
   for w in [390.0, 1280.0] {
     let at = "\{dmath::format_double_shortest(w)}"
-    let notify : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-    let marks : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let over = fn(base : sfbase::Source) {
-      notify.set(notify_with(base.topic("notify", collections::ordered_map_new()).get().value, [("permission", mbt_compat::MbtJson::String("denied"))]))
+      notify.set(notify_with(base.topic("notify", collections::ordered_map_new()).get().value, [("permission", codec::Json::String("denied"))]))
       notify_over(base, notify, marks, [])
     }
     let host = fn(t : ui::Tester) { t.set_notice_permission("denied") }
@@ -276,9 +276,9 @@ test "通知 made once, its settings read the first time: their cards in their b
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let notify : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-    let marks : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-    let kept : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let kept : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
     let t = setting_tester(.Notifications, w, platform=platform, over=fn(base) {
       kept.v = base.topic("notify", collections::ordered_map_new()).get().value
       notify_over(base, notify, marks, [])
@@ -297,8 +297,8 @@ test "通知 made once: each workspace's switch turns it; notifications off, the
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let notify : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-    let marks : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let calls = []
     let t = setting_tester(.Notifications, w, platform=platform, h=2400.0, over=fn(base) {
       notify.set(base.topic("notify", collections::ordered_map_new()).get().value)
@@ -308,8 +308,8 @@ test "通知 made once: each workspace's switch turns it; notifications off, the
     t.click(.Switch, label="个人")
     t.draw()
     { let __mbt_aa_113 = calls.length(); let __mbt_aa_114 = 1; let __mbt_aa_115 : String = at; if !(__mbt_aa_113 == __mbt_aa_114) { panic("assert_eq failed at notify_node_wbtest.mbt:310" + ": " + __mbt_aa_115) } }
-    { let __mbt_aa_116 = settings::field(settings::field(Some(calls[0].1), "workspaces"), "ws2"); let __mbt_aa_117 = Some(mbt_compat::MbtJson::True); let __mbt_aa_118 : String = at; if !(__mbt_aa_116 == __mbt_aa_117) { panic("assert_eq failed at notify_node_wbtest.mbt:311" + ": " + __mbt_aa_118) } }
-    notify.set(notify_with(notify.get(), [("on", mbt_compat::MbtJson::False)]))
+    { let __mbt_aa_116 = settings::field(settings::field(Some(calls[0].1), "workspaces"), "ws2"); let __mbt_aa_117 = Some(codec::Json::True); let __mbt_aa_118 : String = at; if !(__mbt_aa_116 == __mbt_aa_117) { panic("assert_eq failed at notify_node_wbtest.mbt:311" + ": " + __mbt_aa_118) } }
+    notify.set(notify_with(notify.get(), [("on", codec::Json::False)]))
     t.click(.Button, label=sf::t("web-pages.notifications.kinds.wait"))
     t.draw()
     for s in ["个人", "星火工作室", sf::t("web-pages.notifications.preview"), sf::t("web-pages.notifications.ways.banner")] {
@@ -348,7 +348,7 @@ test "通知 made once: the preview's banner says the last notice's words on two
     let t = setting_tester(.Notifications, w, platform=platform, h=2400.0, over=fn(base) {
       { let __mbt_su_b_132 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         if name == "notices" {
-          let said : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("failed")), ("title", mbt_compat::MbtJson::String("构建")), ("body", mbt_compat::MbtJson::String(long))]))]))]))
+          let said : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("failed")), ("title", codec::Json::String("构建")), ("body", codec::Json::String(long))]))]))]))
           sfbase::Topic::{ value: Some(said), error: Option::None, version: 1 }
         } else {
           base.topic(name, params).get().snapshot()

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -32,7 +32,7 @@ fn decide_core(calls : Array[Made], mode : String, wide? : Bool, pointing? : ui:
     if name == "history.tool" {
       (base.call)(name, params, done)
     } else {
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
   }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
   decide_src.v = Some(src)
@@ -334,16 +334,16 @@ test "接力到频道 on a phone: the pages' relay as a sheet, the places the bo
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("chat-actions")
-  let places : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("connects", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-1")), ("kind", mbt_compat::MbtJson::String("slack")), ("name", mbt_compat::MbtJson::String("星火助手")), ("team", mbt_compat::MbtJson::String("星火")), ("places", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("C1")), ("name", mbt_compat::MbtJson::String("dev")), ("kind", mbt_compat::MbtJson::String("channel")), ("used", mbt_compat::MbtJson::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("C2")), ("name", mbt_compat::MbtJson::String("ops")), ("kind", mbt_compat::MbtJson::String("channel")), ("private", mbt_compat::MbtJson::True)]))]))]))]))]))
+  let places : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("connects", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("slack-1")), ("kind", codec::Json::String("slack")), ("name", codec::Json::String("星火助手")), ("team", codec::Json::String("星火")), ("places", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("C1")), ("name", codec::Json::String("dev")), ("kind", codec::Json::String("channel")), ("used", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("C2")), ("name", codec::Json::String("ops")), ("kind", codec::Json::String("channel")), ("private", codec::Json::True)]))]))]))]))]))
   let src : sfbase::Source = { let __mbt_su_b_83 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_83.topic_read, topic_key: __mbt_su_b_83.topic_key, topic_keyed: __mbt_su_b_83.topic_keyed, topic_scope: __mbt_su_b_83.topic_scope, topic_alive: __mbt_su_b_83.topic_alive, topic_lease_own: __mbt_su_b_83.topic_lease_own, waits: __mbt_su_b_83.waits, generation: __mbt_su_b_83.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     match name {
       "chat.relayPlaces" => done(Ok(places))
-      "chat.relay" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("place", mbt_compat::MbtJson::String("#dev"))]))))
+      "chat.relay" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("place", codec::Json::String("#dev"))]))))
       // (what the sheet shows of them, the core's: kept, src/sfkept)
       // (what the sheet shows of them, the core's: kept, src/sfkept)
       "chat.relayView" => (base.call)(name, params, done)
-      _ => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      _ => done(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
   }, call_bytes: __mbt_su_b_83.call_bytes, read_bytes: __mbt_su_b_83.read_bytes, read_going: __mbt_su_b_83.read_going, stream: __mbt_su_b_83.stream, cancel: __mbt_su_b_83.cancel, sign_in: __mbt_su_b_83.sign_in, signing_in: __mbt_su_b_83.signing_in, sign_in_step: __mbt_su_b_83.sign_in_step, picture: __mbt_su_b_83.picture, picture_waits: __mbt_su_b_83.picture_waits, fatal: __mbt_su_b_83.fatal, file: __mbt_su_b_83.file, poster: __mbt_su_b_83.poster, draft_picture: __mbt_su_b_83.draft_picture, images: __mbt_su_b_83.images, now: __mbt_su_b_83.now, leave: __mbt_su_b_83.leave, release: __mbt_su_b_83.release, refresh: __mbt_su_b_83.refresh, read_only: __mbt_su_b_83.read_only, reads_ahead: __mbt_su_b_83.reads_ahead, asks_devices: __mbt_su_b_83.asks_devices, asks_outline: __mbt_su_b_83.asks_outline, switches_ahead: __mbt_su_b_83.switches_ahead, asks_station_updates: __mbt_su_b_83.asks_station_updates, asks_station_move: __mbt_su_b_83.asks_station_move, asks_station_workspaces: __mbt_su_b_83.asks_station_workspaces, asks_terminals: __mbt_su_b_83.asks_terminals, asks_agent_rates: __mbt_su_b_83.asks_agent_rates, swr_views: __mbt_su_b_83.swr_views, gates_opens: __mbt_su_b_83.gates_opens } }
   open_fixture_over("chat-actions", src)
@@ -640,7 +640,7 @@ test "小屏: the chat's sheet's 在对话中查找 closes it and opens the find
 fn info_late_things(late : signals::Signal[Bool]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat-letters-info")
-  let src : sfbase::Source = { let __mbt_su_b_201 = base; let __mbt_su_f_202 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new()))) }; let __mbt_su_f_203 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_201 = base; let __mbt_su_f_202 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(_, _, done) { done(Ok(codec::Json::Object(collections::ordered_map_new()))) }; let __mbt_su_f_203 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     if name == "chatThings" && late.get() {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     } else {
@@ -695,7 +695,7 @@ test "agent sheet working: 3-row header (mark + top-right compact stop, full-wid
     let base = sffixture::fixture("chat-agent-working")
     let src : sfbase::Source = { let __mbt_su_b_220 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_220.topic_read, topic_key: __mbt_su_b_220.topic_key, topic_keyed: __mbt_su_b_220.topic_keyed, topic_scope: __mbt_su_b_220.topic_scope, topic_alive: __mbt_su_b_220.topic_alive, topic_lease_own: __mbt_su_b_220.topic_lease_own, waits: __mbt_su_b_220.waits, generation: __mbt_su_b_220.generation, call: fn(name, params, done) {
       calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     }, call_bytes: __mbt_su_b_220.call_bytes, read_bytes: __mbt_su_b_220.read_bytes, read_going: __mbt_su_b_220.read_going, stream: __mbt_su_b_220.stream, cancel: __mbt_su_b_220.cancel, sign_in: __mbt_su_b_220.sign_in, signing_in: __mbt_su_b_220.signing_in, sign_in_step: __mbt_su_b_220.sign_in_step, picture: __mbt_su_b_220.picture, picture_waits: __mbt_su_b_220.picture_waits, fatal: __mbt_su_b_220.fatal, file: __mbt_su_b_220.file, poster: __mbt_su_b_220.poster, draft_picture: __mbt_su_b_220.draft_picture, images: __mbt_su_b_220.images, now: __mbt_su_b_220.now, leave: __mbt_su_b_220.leave, release: __mbt_su_b_220.release, refresh: __mbt_su_b_220.refresh, read_only: __mbt_su_b_220.read_only, reads_ahead: __mbt_su_b_220.reads_ahead, asks_devices: __mbt_su_b_220.asks_devices, asks_outline: __mbt_su_b_220.asks_outline, switches_ahead: __mbt_su_b_220.switches_ahead, asks_station_updates: __mbt_su_b_220.asks_station_updates, asks_station_move: __mbt_su_b_220.asks_station_move, asks_station_workspaces: __mbt_su_b_220.asks_station_workspaces, asks_terminals: __mbt_su_b_220.asks_terminals, asks_agent_rates: __mbt_su_b_220.asks_agent_rates, swr_views: __mbt_su_b_220.swr_views, gates_opens: __mbt_su_b_220.gates_opens } }
     decide_src.v = Some(src)
     open_fixture_over("chat-agent-working", src)

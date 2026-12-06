@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 // A subscription's keyed list (keyed.mbt): taken from the core's keyed ops by key, each reader told only as what it
@@ -8,7 +8,7 @@ import "signals"
 ///|
 test "a keyed op tells the item it changes, and the order only as an item comes, goes or moves" {
   let (c, _) = recorder()
-  let s = c.subscribe("chat", params=({ let __mbt_pairs_7_38 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_7_38) }))
+  let s = c.subscribe("chat", params=({ let __mbt_pairs_7_38 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_7_38) }))
   { let __mbt_aa_1 = c.receive("{\"id\":1,\"value\":{\"lastEntry\":2,\"messages\":[{\"seq\":1,\"outgoing\":\"\",\"text\":\"a\"},{\"seq\":2,\"outgoing\":\"\",\"text\":\"b\"}]}}"); if !(__mbt_aa_1) { panic("assertion failed at keyed_test.mbt:8: expected true") } }
   let l = s.keyed("messages", ["seq", "outgoing"])
   let k1 = "[1,\"\"]"
@@ -41,9 +41,9 @@ test "a keyed op tells the item it changes, and the order only as an item comes,
   { let __mbt_aa_19 = l.peek_keys(); let __mbt_aa_20 = [k2, k3]; if !(__mbt_aa_19 == __mbt_aa_20) { panic("assert_eq failed at keyed_test.mbt:51") } }
   // (what the value holds is what the list holds)
   match s.value {
-    Some(mbt_compat::MbtJson::Object(m)) =>
+    Some(codec::Json::Object(m)) =>
     match collections::ordered_map_get_mapkey(m, "messages") {
-      Some(mbt_compat::MbtJson::Array(a)) => { let __mbt_aa_21 = a.length(); let __mbt_aa_22 = l.count(); if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at keyed_test.mbt:56") } }
+      Some(codec::Json::Array(a)) => { let __mbt_aa_21 = a.length(); let __mbt_aa_22 = l.count(); if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at keyed_test.mbt:56") } }
       _ => { let __mbt_aa_23 = "no messages"; panic("abort: fail at keyed_test.mbt:57: " + __mbt_aa_23) }
     }
     _ => { let __mbt_aa_24 = "no value"; panic("abort: fail at keyed_test.mbt:59: " + __mbt_aa_24) }
@@ -53,7 +53,7 @@ test "a keyed op tells the item it changes, and the order only as an item comes,
 ///|
 test "a value come whole tells only the items that are not as they were" {
   let (c, _) = recorder()
-  let s = c.subscribe("chat", params=({ let __mbt_pairs_66_38 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_66_38) }))
+  let s = c.subscribe("chat", params=({ let __mbt_pairs_66_38 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_66_38) }))
   let first = "{\"id\":1,\"value\":{\"messages\":[{\"seq\":1,\"outgoing\":\"\",\"text\":\"a\"},{\"seq\":2,\"outgoing\":\"\",\"text\":\"b\"}]}}"
   { let __mbt_aa_25 = c.receive(first); if !(__mbt_aa_25) { panic("assertion failed at keyed_test.mbt:68: expected true") } }
   let l = s.keyed("messages", ["seq", "outgoing"])
@@ -70,7 +70,7 @@ test "a value come whole tells only the items that are not as they were" {
 ///|
 test "keyed list stays in sync with Sub.value on precision-rounded and repr-variant numeric keys" {
   let (c, _) = recorder()
-  let s = c.subscribe("chat", params=({ let __mbt_pairs_87_38 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_87_38) }))
+  let s = c.subscribe("chat", params=({ let __mbt_pairs_87_38 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_87_38) }))
   // 9007199254740993 rounds to 9007199254740992 in IEEE-754 Double; both Sub.value and KeyedList must agree
   { let __mbt_aa_29 = c.receive("{\"id\":1,\"value\":{\"messages\":[{\"seq\":9007199254740993,\"outgoing\":\"\",\"text\":\"big\"}]}}"); if !(__mbt_aa_29) { panic("assertion failed at keyed_test.mbt:89: expected true") } }
   let l = s.keyed("messages", ["seq", "outgoing"])

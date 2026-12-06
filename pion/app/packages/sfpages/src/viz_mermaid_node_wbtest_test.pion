@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -21,7 +21,7 @@ fn mm_src(answer : String, asked : signals::Ref[Int]) -> sfbase::Source {
     if name == "mermaid.chart" {
       asked.v += 1
       match answer {
-        "refused" => done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unsupported")), ("message", mbt_compat::MbtJson::String("Parse error on line 1"))]))))
+        "refused" => done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unsupported")), ("message", codec::Json::String("Parse error on line 1"))]))))
         "coming" => ()
         _ => (base.call)(name, params, done)
       }
@@ -33,9 +33,9 @@ fn mm_src(answer : String, asked : signals::Ref[Int]) -> sfbase::Source {
 
 ///|
 /// A message's words of `blocks` ```mermaid blocks of the same code, as the core read them.
-fn mm_tree(blocks : Int) -> mbt_compat::MbtJson {
-  let block : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("pre"), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("graph TD; A-->B")), ("lang", mbt_compat::MbtJson::String("mermaid"))]))])
-  mbt_compat::MbtJson::Array(Array::make(blocks, block))
+fn mm_tree(blocks : Int) -> codec::Json {
+  let block : codec::Json = codec::Json::Array([codec::Json::String("pre"), codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("graph TD; A-->B")), ("lang", codec::Json::String("mermaid"))]))])
+  codec::Json::Array(Array::make(blocks, block))
 }
 
 ///|

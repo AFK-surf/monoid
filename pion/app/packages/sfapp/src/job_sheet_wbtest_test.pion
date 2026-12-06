@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -143,9 +143,9 @@ test "小屏: a job's output as nodes follows its end as the old one's did (Ctx:
 ///|
 /// A line of a running test runner's output as the core's `jobLog` gives it (its number `k`, its runs): its time dim,
 /// its mark green, its words.
-fn job_long_line(k : Int) -> mbt_compat::MbtJson {
-  let mark : mbt_compat::MbtJson = if k % 17 == 5 { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(" ↻ ")), ("fg", mbt_compat::MbtJson::String("3"))])) } else { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(" ✔ ")), ("fg", mbt_compat::MbtJson::String("2"))])) }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(k.to_double(), Option::None)), ("runs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("12:\{k / 60 % 60}:\{k % 60}")), ("dim", mbt_compat::MbtJson::True)])), mark, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("src/views/chat-tabs.test.ts › keeps its place \{k}"))]))]))]))
+fn job_long_line(k : Int) -> codec::Json {
+  let mark : codec::Json = if k % 17 == 5 { codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" ↻ ")), ("fg", codec::Json::String("3"))])) } else { codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" ✔ ")), ("fg", codec::Json::String("2"))])) }
+  codec::Json::Object(collections::ordered_map_from_array([("n", codec::Json::Number(k.to_double(), Option::None)), ("runs", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("12:\{k / 60 % 60}:\{k % 60}")), ("dim", codec::Json::True)])), mark, codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("src/views/chat-tabs.test.ts › keeps its place \{k}"))]))]))]))
 }
 
 ///|
@@ -164,14 +164,14 @@ fn job_long_words(k : Int) -> String {
 /// A job's sheet on 小屏 (chat-job's 盯 CI) whose output is `log` as the core client holds it (`lines` of 300 asked:
 /// what the station says, the client's keyed ops applied, the lines they do not touch the same JSON), the rest the
 /// fixture's; its 输出 pressed, at its end.
-fn job_long_sheet(log : signals::Signal[mbt_compat::MbtJson]) -> ui::Tester {
+fn job_long_sheet(log : signals::Signal[codec::Json]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat-job")
   // (its version: one more each time it is another value)
   let version = signals::ref_new(0)
-  let seen : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+  let seen : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let src : sfbase::Source = { let __mbt_su_b_29 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "jobLog" && collections::ordered_map_get_mapkey(params, "lines") == Some(mbt_compat::MbtJson::Number(job_long_most.to_double(), Option::None)) {
+    if name == "jobLog" && collections::ordered_map_get_mapkey(params, "lines") == Some(codec::Json::Number(job_long_most.to_double(), Option::None)) {
       let value = log.get()
       if !(seen.v is Some(v) && physical_equal(v, value)) {
         seen.v = Some(value)
@@ -224,20 +224,20 @@ fn job_long_end(t : ui::Tester) -> (Bool, String) {
 ///|
 test "小屏: a job's output of 300 coloured lines: in the frame a line comes, what is made is that line's row alone (one line came, one row made; two, two), and its end is followed" {
   let lines = collections::arr_makei(job_long_most - 1, fn(k) { job_long_line(k) })
-  let log = signals::signal(({ let __mbt_asc_30 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("lines", mbt_compat::MbtJson::Array(lines)), ("said", mbt_compat::MbtJson::String("最后输出 · 刚刚")), ("last", mbt_compat::MbtJson::String("x"))])); __mbt_asc_30 }), same=fn(a, b) { physical_equal(a, b) })
+  let log = signals::signal(({ let __mbt_asc_30 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("lines", codec::Json::Array(lines)), ("said", codec::Json::String("最后输出 · 刚刚")), ("last", codec::Json::String("x"))])); __mbt_asc_30 }), same=fn(a, b) { physical_equal(a, b) })
   let t = job_long_sheet(log)
   { let __mbt_aa_31 = job_long_end(t); let __mbt_aa_32 = (true, job_long_words(job_long_most - 2)); let __mbt_aa_33 : String = "opened at its end"; if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at job_sheet_wbtest.mbt:254" + ": " + __mbt_aa_33) } }
   let next = signals::ref_new(job_long_most - 1)
   let first = signals::ref_new(0)
   // (the core's keyed ops for `come` lines more, the first gone past its 300: as the core client applies them)
   let more = fn(come : Int) {
-    let ops : Array[mbt_compat::MbtJson] = []
+    let ops : Array[codec::Json] = []
     for _ in 0..<come {
       if next.v - first.v >= job_long_most {
-        ops.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("lines")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("n")])), ("drop", mbt_compat::MbtJson::Number(first.v.to_double(), Option::None))])))
+        ops.push(codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("lines")])), ("key", codec::Json::Array([codec::Json::String("n")])), ("drop", codec::Json::Number(first.v.to_double(), Option::None))])))
         first.v += 1
       }
-      ops.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("lines")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("n")])), ("put", job_long_line(next.v)), ("before", mbt_compat::MbtJson::Null)])))
+      ops.push(codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("lines")])), ("key", codec::Json::Array([codec::Json::String("n")])), ("put", job_long_line(next.v)), ("before", codec::Json::Null)])))
       next.v += 1
     }
     log.set(core::apply_delta(log.get(), ops))

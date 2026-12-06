@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -21,21 +21,21 @@ import "view"
 ///|
 /// The fixture's chat's view: thread 7, its agent, the viewer lin@example.com (whose the rig is).
 fn card_view() -> sfbase::ChatView {
-  sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("修 CI")), ("messages", mbt_compat::MbtJson::Array([])), ("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1"))])))]))])), ("me", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("email", mbt_compat::MbtJson::String("lin@example.com"))])))])))
+  sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("修 CI")), ("messages", codec::Json::Array([])), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1"))])))]))])), ("me", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("lin@example.com"))])))])))
 }
 
 ///|
 /// The core's doing with `call` about `request` on the chat's station under way.
-fn card_doing(call : String, request? : String) -> mbt_compat::MbtJson {
+fn card_doing(call : String, request? : String) -> codec::Json {
   let request = match request { Some(__mbt_v) => __mbt_v, None => "r-1" }
 
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String(call)), ("stage", mbt_compat::MbtJson::String("sent")), ("params", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("request", mbt_compat::MbtJson::String(request))])))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(call)), ("stage", codec::Json::String("sent")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("request", codec::Json::String(request))])))]))]))]))
 }
 
 ///|
 /// The fixture `mode`'s source, its `doing` as `doing` says (none: the fixture's), its calls kept in `calls` and never
 /// answered (what was pressed stays under way).
-fn card_src(mode : String, doing? : Option[mbt_compat::MbtJson], calls? : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
+fn card_src(mode : String, doing? : Option[codec::Json], calls? : Array[(String, codec::Json)]) -> sfbase::Source {
   let doing = match doing { Some(__mbt_v) => __mbt_v, None => Option::None }
   let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
 
@@ -64,9 +64,9 @@ fn card_rig(state : String, mine? : Bool, device? : Bool) -> sfbase::Message {
 
 ///|
 /// Post `j` said 30 分钟前.
-fn card_said_then(j : mbt_compat::MbtJson) -> sfbase::Message {
+fn card_said_then(j : codec::Json) -> sfbase::Message {
   match j {
-    mbt_compat::MbtJson::Object(o) => o.set("time", sffixture::ago("30 分钟前", "2026-11-11 20:40"))
+    codec::Json::Object(o) => o.set("time", sffixture::ago("30 分钟前", "2026-11-11 20:40"))
     _ => ()
   }
   sfbase::message_of(j)
@@ -125,7 +125,7 @@ fn card_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platfor
 
 ///|
 /// The rig's request's states by name: the fixture's mode, the post, the core's doing.
-fn card_rig_cases() -> Array[(String, String, sfbase::Message, Option[mbt_compat::MbtJson])] {
+fn card_rig_cases() -> Array[(String, String, sfbase::Message, Option[codec::Json])] {
   [("waiting", "chat-rig", card_rig(""), Option::None), ("theirs", "chat-rig-other", card_rig("", mine=false), Option::None), ("web", "chat-rig-web", card_rig(""), Option::None), ("outside", "chat-rig-outside", card_rig(""), Option::None), ("device", "chat-rig-device", card_rig("", device=true), Option::None), ("under way", "chat-rig", card_rig(""), Some(card_doing("rig.decide"))), ("granted", "chat-rig", card_rig("granted"), Option::None), ("away", "chat-rig", card_rig("away"), Option::None), ("ended", "chat-rig", card_rig("ended"), Option::None), ("denied", "chat-rig", card_rig("denied"), Option::None)]
 }
 
@@ -134,7 +134,7 @@ fn card_rig_cases() -> Array[(String, String, sfbase::Message, Option[mbt_compat
 /// head's name and time, and the line saying how it went where it is short enough that its middle is under the time
 /// (「已批准，等它上线」 112 wide, 「已拒绝使用这台 station」 148, from 40; 「已允许使用这台 station · 8 小时后失效」 and an
 /// ended one's are longer).
-fn card_rig_rooms(_c : (String, String, sfbase::Message, Option[mbt_compat::MbtJson])) -> Int {
+fn card_rig_rooms(_c : (String, String, sfbase::Message, Option[codec::Json])) -> Int {
   0
 }
 
@@ -163,7 +163,7 @@ fn card_audit(t : ui::Tester, at : String, rooms : Int) -> Result[Unit, MbtFailu
 ///|
 /// The rig's request `c` (card_rig_cases') drawn by the nodes, `w` wide at `scale`, as a mouse is moved to the middle
 /// of `over` ("" none) or a finger presses `press` ("" none): what was drawn, and its Tester.
-fn card_rig_run(c : (String, String, sfbase::Message, Option[mbt_compat::MbtJson]), w : Double, scale? : Double, over? : String, press? : String) -> (String, ui::Tester) {
+fn card_rig_run(c : (String, String, sfbase::Message, Option[codec::Json]), w : Double, scale? : Double, over? : String, press? : String) -> (String, ui::Tester) {
   let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
   let over = match over { Some(__mbt_v) => __mbt_v, None => "" }
   let press = match press { Some(__mbt_v) => __mbt_v, None => "" }
@@ -232,7 +232,7 @@ test "a rig's request in place of its post's words, made once as nodes: waiting,
 
 ///|
 test "a rig's request allowed: rig.decide with what the card said of the chat and the time asked; the button turning, neither pressed again till the core has it; refused, asked with no time" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = card_new(760.0, card_src("chat-rig", calls=calls), fn() { card_rig("") })
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="允许")
@@ -259,7 +259,7 @@ test "a rig's request allowed: rig.decide with what the card said of the chat an
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_44 = collections::arr_filter(calls, fn(c) { c.0 == "rig.decide" }).length(); let __mbt_aa_45 = 1; if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at message_cards_node_wbtest.mbt:287") } }
   (match card_audit(t, "allowed", 0) { Ok(__mbt_ok_61) => __mbt_ok_61, Err(__mbt_err_62) => panic((__mbt_err_62).to_string()) })
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = card_new(390.0, card_src("chat-rig", calls=calls), fn() { card_rig("") })
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="拒绝")
@@ -274,7 +274,7 @@ test "a rig's request allowed: rig.decide with what the card said of the chat an
 ///|
 test "a rig's request's time chosen at its card's foot: its menu of every time, the one asked checked; 8 hours chosen, said so and allowed for them" {
   sf::presenters_reset()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = card_new(760.0, card_src("chat-rig", calls=calls), fn() { card_rig("") })
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="闲置 1 小时")
@@ -327,28 +327,28 @@ fn card_has(t : ui::Tester, words : String) -> Bool {
 
 ///|
 /// A login of the chat's station as the core says it (`state`, active or not), `more` over it.
-fn card_login(active : Bool, state : String, more? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+fn card_login(active : Bool, state : String, more? : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   let more = match more { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
 
-  let l : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("login-1")), ("title", mbt_compat::MbtJson::String("在 Willow 上登录 gh")), ("state", mbt_compat::MbtJson::String(state)), ("active", (if active { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("statusText", mbt_compat::MbtJson::String("等你在浏览器里登录")), ("domain", mbt_compat::MbtJson::String("github.com"))])
+  let l : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("title", codec::Json::String("在 Willow 上登录 gh")), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("statusText", codec::Json::String("等你在浏览器里登录")), ("domain", codec::Json::String("github.com"))])
   { let __mbt_mit_324 = collections::ordered_map_iter_lazy(more); while true { match (__mbt_mit_324.next)() { Some((k, v)) => {
     l.set(k, v)
   }, None => break } } }
-  mbt_compat::MbtJson::Object(l)
+  codec::Json::Object(l)
 }
 
 ///|
 /// The fixture's source, its station's login as `login` says (None: none it knows), finished here where `can`; its
 /// calls kept in `calls`, never answered.
-fn card_login_src(login : Option[mbt_compat::MbtJson], can? : Bool, calls? : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
+fn card_login_src(login : Option[codec::Json], can? : Bool, calls? : Array[(String, codec::Json)]) -> sfbase::Source {
   let can = match can { Some(__mbt_v) => __mbt_v, None => true }
   let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
 
   let base = sffixture::fixture("chat")
   { let __mbt_su_b_69 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
-      "machineLogin" => sfbase::Topic::{ value: Some(login.unwrap_or(mbt_compat::MbtJson::Null)), error: Option::None, version: 1 }
-      "machineLogins" => sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("canLogin", (if can { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("canRelay", mbt_compat::MbtJson::True)]))), error: Option::None, version: 1 }
+      "machineLogin" => sfbase::Topic::{ value: Some(login.unwrap_or(codec::Json::Null)), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", (if can { codec::Json::True } else { codec::Json::False })), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
   }, topic_key: __mbt_su_b_69.topic_key, topic_keyed: __mbt_su_b_69.topic_keyed, topic_scope: __mbt_su_b_69.topic_scope, topic_alive: __mbt_su_b_69.topic_alive, topic_lease_own: __mbt_su_b_69.topic_lease_own, waits: __mbt_su_b_69.waits, generation: __mbt_su_b_69.generation, call: fn(name, params, _) { calls.push((name, params)) }, call_bytes: __mbt_su_b_69.call_bytes, read_bytes: __mbt_su_b_69.read_bytes, read_going: __mbt_su_b_69.read_going, stream: __mbt_su_b_69.stream, cancel: __mbt_su_b_69.cancel, sign_in: __mbt_su_b_69.sign_in, signing_in: __mbt_su_b_69.signing_in, sign_in_step: __mbt_su_b_69.sign_in_step, picture: __mbt_su_b_69.picture, picture_waits: __mbt_su_b_69.picture_waits, fatal: __mbt_su_b_69.fatal, file: __mbt_su_b_69.file, poster: __mbt_su_b_69.poster, draft_picture: __mbt_su_b_69.draft_picture, images: __mbt_su_b_69.images, now: __mbt_su_b_69.now, leave: __mbt_su_b_69.leave, release: __mbt_su_b_69.release, refresh: __mbt_su_b_69.refresh, read_only: __mbt_su_b_69.read_only, reads_ahead: __mbt_su_b_69.reads_ahead, asks_devices: __mbt_su_b_69.asks_devices, asks_outline: __mbt_su_b_69.asks_outline, switches_ahead: __mbt_su_b_69.switches_ahead, asks_station_updates: __mbt_su_b_69.asks_station_updates, asks_station_move: __mbt_su_b_69.asks_station_move, asks_station_workspaces: __mbt_su_b_69.asks_station_workspaces, asks_terminals: __mbt_su_b_69.asks_terminals, asks_agent_rates: __mbt_su_b_69.asks_agent_rates, swr_views: __mbt_su_b_69.swr_views, gates_opens: __mbt_su_b_69.gates_opens } }
@@ -363,20 +363,20 @@ fn card_login_post(who? : String, asked? : Bool, settled? : Bool, station? : Str
   let settled = match settled { Some(__mbt_v) => __mbt_v, None => false }
   let station = match station { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let card : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("login")), ("login", mbt_compat::MbtJson::String("login-1"))])
+  let card : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("type", codec::Json::String("login")), ("login", codec::Json::String("login-1"))])
   if station != "" {
-    card.set("station", mbt_compat::MbtJson::String(station))
+    card.set("station", codec::Json::String(station))
   }
   if who != "" {
-    card.set("assigneeText", mbt_compat::MbtJson::String(who))
+    card.set("assigneeText", codec::Json::String(who))
   }
-  card_said_then(sffixture::msg(9, "agent", sffixture::by_agent("Anthropic", "claude", "s-c1"), "在 Willow 上登录一下 gh，我再接着推。", "", ({ let __mbt_pairs_402_142 : Array[(String, mbt_compat::MbtJson)] = [("card", mbt_compat::MbtJson::Object(card)), ("asked", (if asked { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("decision", if settled { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::True)])) } else { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::False)])) })]; collections::ordered_map_from_array(__mbt_pairs_402_142) })))
+  card_said_then(sffixture::msg(9, "agent", sffixture::by_agent("Anthropic", "claude", "s-c1"), "在 Willow 上登录一下 gh，我再接着推。", "", ({ let __mbt_pairs_402_142 : Array[(String, codec::Json)] = [("card", codec::Json::Object(card)), ("asked", (if asked { codec::Json::True } else { codec::Json::False })), ("decision", if settled { codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True)])) } else { codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])) })]; collections::ordered_map_from_array(__mbt_pairs_402_142) })))
 }
 
 ///|
 /// The login's states by name: its source, the post.
 fn card_login_cases() -> Array[(String, sfbase::Source, sfbase::Message)] {
-  [("under way", card_login_src(Some(card_login(true, "browser"))), card_login_post()), ("not here", card_login_src(Some(card_login(true, "browser")), can=false), card_login_post()), ("whose, asked", card_login_src(Some(card_login(true, "browser"))), card_login_post(who="等 林 完成", asked=true)), ("settled", card_login_src(Some(card_login(true, "browser"))), card_login_post(who="等 林 完成", asked=true, settled=true)), ("done", card_login_src(Some(card_login(false, "done", more=({ let __mbt_pairs_418_65 : Array[(String, mbt_compat::MbtJson)] = [("statusText", mbt_compat::MbtJson::String("已在 Willow 上登录 gh"))]; collections::ordered_map_from_array(__mbt_pairs_418_65) })))), card_login_post()), ("failed", card_login_src(Some(card_login(false, "failed", more=({ let __mbt_pairs_419_69 : Array[(String, mbt_compat::MbtJson)] = [("statusText", mbt_compat::MbtJson::String("登录失败"))]; collections::ordered_map_from_array(__mbt_pairs_419_69) })))), card_login_post()), ("unknown, asked", card_login_src(Option::None), card_login_post(asked=true))]
+  [("under way", card_login_src(Some(card_login(true, "browser"))), card_login_post()), ("not here", card_login_src(Some(card_login(true, "browser")), can=false), card_login_post()), ("whose, asked", card_login_src(Some(card_login(true, "browser"))), card_login_post(who="等 林 完成", asked=true)), ("settled", card_login_src(Some(card_login(true, "browser"))), card_login_post(who="等 林 完成", asked=true, settled=true)), ("done", card_login_src(Some(card_login(false, "done", more=({ let __mbt_pairs_418_65 : Array[(String, codec::Json)] = [("statusText", codec::Json::String("已在 Willow 上登录 gh"))]; collections::ordered_map_from_array(__mbt_pairs_418_65) })))), card_login_post()), ("failed", card_login_src(Some(card_login(false, "failed", more=({ let __mbt_pairs_419_69 : Array[(String, codec::Json)] = [("statusText", codec::Json::String("登录失败"))]; collections::ordered_map_from_array(__mbt_pairs_419_69) })))), card_login_post()), ("unknown, asked", card_login_src(Option::None), card_login_post(asked=true))]
 }
 
 ///|
@@ -433,7 +433,7 @@ test "a login's card ended while it shows: the card and who is to finish it go, 
   let src : sfbase::Source = { let __mbt_su_b_72 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login.get()), error: Option::None, version: 1 }
-      "machineLogins" => sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("canLogin", mbt_compat::MbtJson::True), ("canRelay", mbt_compat::MbtJson::True)]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
   }, topic_key: __mbt_su_b_72.topic_key, topic_keyed: __mbt_su_b_72.topic_keyed, topic_scope: __mbt_su_b_72.topic_scope, topic_alive: __mbt_su_b_72.topic_alive, topic_lease_own: __mbt_su_b_72.topic_lease_own, waits: __mbt_su_b_72.waits, generation: __mbt_su_b_72.generation, call: __mbt_su_b_72.call, call_bytes: __mbt_su_b_72.call_bytes, read_bytes: __mbt_su_b_72.read_bytes, read_going: __mbt_su_b_72.read_going, stream: __mbt_su_b_72.stream, cancel: __mbt_su_b_72.cancel, sign_in: __mbt_su_b_72.sign_in, signing_in: __mbt_su_b_72.signing_in, sign_in_step: __mbt_su_b_72.sign_in_step, picture: __mbt_su_b_72.picture, picture_waits: __mbt_su_b_72.picture_waits, fatal: __mbt_su_b_72.fatal, file: __mbt_su_b_72.file, poster: __mbt_su_b_72.poster, draft_picture: __mbt_su_b_72.draft_picture, images: __mbt_su_b_72.images, now: __mbt_su_b_72.now, leave: __mbt_su_b_72.leave, release: __mbt_su_b_72.release, refresh: __mbt_su_b_72.refresh, read_only: __mbt_su_b_72.read_only, reads_ahead: __mbt_su_b_72.reads_ahead, asks_devices: __mbt_su_b_72.asks_devices, asks_outline: __mbt_su_b_72.asks_outline, switches_ahead: __mbt_su_b_72.switches_ahead, asks_station_updates: __mbt_su_b_72.asks_station_updates, asks_station_move: __mbt_su_b_72.asks_station_move, asks_station_workspaces: __mbt_su_b_72.asks_station_workspaces, asks_terminals: __mbt_su_b_72.asks_terminals, asks_agent_rates: __mbt_su_b_72.asks_agent_rates, swr_views: __mbt_su_b_72.swr_views, gates_opens: __mbt_su_b_72.gates_opens } }
@@ -447,7 +447,7 @@ test "a login's card ended while it shows: the card and who is to finish it go, 
   { let __mbt_aa_73 = seen("在 Willow 上登录 gh"); let __mbt_aa_74 = 1.0; if !(__mbt_aa_73 == __mbt_aa_74) { panic("assert_eq failed at message_cards_node_wbtest.mbt:490") } }
   { let __mbt_aa_75 = seen("等 林 完成"); let __mbt_aa_76 = 1.0; if !(__mbt_aa_75 == __mbt_aa_76) { panic("assert_eq failed at message_cards_node_wbtest.mbt:491") } }
   { let __mbt_aa_77 = seen(line); let __mbt_aa_78 = 0.0; if !(__mbt_aa_77 == __mbt_aa_78) { panic("assert_eq failed at message_cards_node_wbtest.mbt:492") } }
-  login.set(card_login(false, "done", more=({ let __mbt_pairs_493_44 : Array[(String, mbt_compat::MbtJson)] = [("statusText", mbt_compat::MbtJson::String(line)), ("endedText", mbt_compat::MbtJson::String(line))]; collections::ordered_map_from_array(__mbt_pairs_493_44) })))
+  login.set(card_login(false, "done", more=({ let __mbt_pairs_493_44 : Array[(String, codec::Json)] = [("statusText", codec::Json::String(line)), ("endedText", codec::Json::String(line))]; collections::ordered_map_from_array(__mbt_pairs_493_44) })))
   // (gone, and the line come whole in its place)
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_79 = seen("在 Willow 上登录 gh"); let __mbt_aa_80 = 0.0; if !(__mbt_aa_79 == __mbt_aa_80) { panic("assert_eq failed at message_cards_node_wbtest.mbt:496") } }
@@ -459,7 +459,7 @@ test "a login's card ended while it shows: the card and who is to finish it go, 
 ///|
 test "a login's card under its post: its × cancels it on the card's station (another of the workspace's where the card says so), 忽略 lets the ask go" {
   for other in ["", "st2"] {
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let src = card_login_src(Some(card_login(true, "browser")), calls=calls)
     let t = card_login_new(760.0, src, fn() { card_login_post(asked=true, station=other) })
     t.run_for(ui::move_most_ms)
@@ -472,7 +472,7 @@ test "a login's card under its post: its × cancels it on the card's station (an
     (match dec_audit(t, "cancelled " + other) { Ok(__mbt_ok_73) => __mbt_ok_73, Err(__mbt_err_74) => panic((__mbt_err_74).to_string()) })
   }
   rows_reset()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src = card_login_src(Some(card_login(true, "browser")), calls=calls)
   let t = card_login_new(390.0, src, fn() { card_login_post(asked=true) })
   t.run_for(ui::move_most_ms)
@@ -502,20 +502,20 @@ fn card_phone(state : String, link? : String, lasts? : String, theirs? : Bool) -
   sffixture::fix_phone.v = ""
   sffixture::fix_phone_link.v = ""
   match j {
-    mbt_compat::MbtJson::Object(o) =>
+    codec::Json::Object(o) =>
     match collections::ordered_map_get_mapkey(o, "card") {
-      Some(mbt_compat::MbtJson::Object(card)) => {
+      Some(codec::Json::Object(card)) => {
         if theirs {
-          card.set("assignee", mbt_compat::MbtJson::String("chen@example.com"))
-          card.set("assigneeText", mbt_compat::MbtJson::String("等 陈 决定"))
+          card.set("assignee", codec::Json::String("chen@example.com"))
+          card.set("assigneeText", codec::Json::String("等 陈 决定"))
         }
         match collections::ordered_map_get_mapkey(card, "phoneAsk") {
-          Some(mbt_compat::MbtJson::Object(ask)) => {
+          Some(codec::Json::Object(ask)) => {
             if lasts != "" {
-              ask.set("lasts", mbt_compat::MbtJson::String(lasts))
+              ask.set("lasts", codec::Json::String(lasts))
             }
             if state == "ended" {
-              ask.set("why", mbt_compat::MbtJson::String("对话已归档"))
+              ask.set("why", codec::Json::String("对话已归档"))
             }
           }
           _ => ()
@@ -531,7 +531,7 @@ fn card_phone(state : String, link? : String, lasts? : String, theirs? : Bool) -
 ///|
 /// The fixture `mode`'s source for a phone's request (card_src's), its `adbShare` saying the request comes from a station
 /// from before signatures where `old`.
-fn card_phone_src(mode : String, doing? : Option[mbt_compat::MbtJson], old? : Bool, calls? : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
+fn card_phone_src(mode : String, doing? : Option[codec::Json], old? : Bool, calls? : Array[(String, codec::Json)]) -> sfbase::Source {
   let doing = match doing { Some(__mbt_v) => __mbt_v, None => Option::None }
   let old = match old { Some(__mbt_v) => __mbt_v, None => false }
   let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
@@ -542,7 +542,7 @@ fn card_phone_src(mode : String, doing? : Option[mbt_compat::MbtJson], old? : Bo
   }
   { let __mbt_su_b_101 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "adbShare" {
-      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("grants", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p-1")), ("status", mbt_compat::MbtJson::String("pending")), ("oldStation", mbt_compat::MbtJson::True)]))]))]))), error: Option::None, version: 1 }
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("grants", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("oldStation", codec::Json::True)]))]))]))), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
@@ -628,7 +628,7 @@ test "a phone's request in place of its post's words, made once as nodes: waitin
 ///|
 test "a phone's request allowed: adb.decide for its station and request, for the length chosen at its card's foot; refused, with none; this device not approved, 查看步骤 in 允许's place asks nothing" {
   sf::presenters_reset()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = card_new(760.0, card_phone_src("chat-phone", calls=calls), fn() { card_phone("") })
   t.run_for(ui::move_most_ms)
   let scope_ = fn(s : String) { sf::t("android-settings.vault.scope." + s) }
@@ -651,7 +651,7 @@ test "a phone's request allowed: adb.decide for its station and request, for the
   { let __mbt_aa_136 = t.get(.Button, label="允许").disabled; if !(__mbt_aa_136) { panic("assertion failed at message_cards_node_wbtest.mbt:700: expected true") } }
   { let __mbt_aa_137 = t.get(.Button, label="拒绝").disabled; if !(__mbt_aa_137) { panic("assertion failed at message_cards_node_wbtest.mbt:701: expected true") } }
   (match card_audit(t, "allowed", 0) { Ok(__mbt_ok_83) => __mbt_ok_83, Err(__mbt_err_84) => panic((__mbt_err_84).to_string()) })
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = card_new(390.0, card_phone_src("chat-phone", calls=calls), fn() { card_phone("") })
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="拒绝")
@@ -660,7 +660,7 @@ test "a phone's request allowed: adb.decide for its station and request, for the
   { let __mbt_aa_138 = made.length(); let __mbt_aa_139 = 1; if !(__mbt_aa_138 == __mbt_aa_139) { panic("assert_eq failed at message_cards_node_wbtest.mbt:709") } }
   { let __mbt_aa_140 = settings::text(Some(made[0].1), "scope"); let __mbt_aa_141 = ""; if !(__mbt_aa_140 == __mbt_aa_141) { panic("assert_eq failed at message_cards_node_wbtest.mbt:710") } }
   (match card_audit(t, "refused", 0) { Ok(__mbt_ok_85) => __mbt_ok_85, Err(__mbt_err_86) => panic((__mbt_err_86).to_string()) })
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = card_new(390.0, card_phone_src("chat-phone-outside", calls=calls), fn() { card_phone("") })
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_142 = card_has(t, "允许"); if __mbt_aa_142 { panic("assertion failed at message_cards_node_wbtest.mbt:715: expected false") } }
@@ -730,7 +730,7 @@ test "an agent's post whole in its row, made once as nodes: a rig's request in i
     ("rig", card_src("chat-rig"), card_rig(""), "允许"),
     ("rig granted", card_src("chat-rig"), card_rig("granted"), "已允许使用这台 station"),
     // (its words' Markdown as the core reads it: no word asked of a core this test does not keep)
-    ("login", card_login_src(Some(card_login(true, "browser"))), { let __mbt_su_b_151 : sfbase::Message = card_login_post(); sfbase::Message::{ seq: __mbt_su_b_151.seq, thread: __mbt_su_b_151.thread, ts: __mbt_su_b_151.ts, author_kind: __mbt_su_b_151.author_kind, author: __mbt_su_b_151.author, text: __mbt_su_b_151.text, md: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("在 Willow 上登录一下 gh，我再接着推。")])])])), words: __mbt_su_b_151.words, attachments: __mbt_su_b_151.attachments, quotes: __mbt_su_b_151.quotes, created_at: __mbt_su_b_151.created_at, mine: __mbt_su_b_151.mine, system: __mbt_su_b_151.system, profile: __mbt_su_b_151.profile, install: __mbt_su_b_151.install, blocked: __mbt_su_b_151.blocked, by: __mbt_su_b_151.by, waiting: __mbt_su_b_151.waiting, followed: __mbt_su_b_151.followed, joined: __mbt_su_b_151.joined, time: __mbt_su_b_151.time, options: __mbt_su_b_151.options, card: __mbt_su_b_151.card, decision: __mbt_su_b_151.decision, asked: __mbt_su_b_151.asked, ending: __mbt_su_b_151.ending, elsewhere: __mbt_su_b_151.elsewhere, placed: __mbt_su_b_151.placed, said: __mbt_su_b_151.said, outgoing: __mbt_su_b_151.outgoing, reportable: __mbt_su_b_151.reportable, notice_failed: __mbt_su_b_151.notice_failed, notice_words: __mbt_su_b_151.notice_words, notice_link: __mbt_su_b_151.notice_link, notice_profile_action: __mbt_su_b_151.notice_profile_action, notice_software: __mbt_su_b_151.notice_software, notice_md: __mbt_su_b_151.notice_md, notice_retry_session: __mbt_su_b_151.notice_retry_session, notice_again_session: __mbt_su_b_151.notice_again_session, notice_continue_session: __mbt_su_b_151.notice_continue_session, notice_reassign_session: __mbt_su_b_151.notice_reassign_session, notice_detail: __mbt_su_b_151.notice_detail, notice_count: __mbt_su_b_151.notice_count, notice_last_seq: __mbt_su_b_151.notice_last_seq, notice_short: __mbt_su_b_151.notice_short, notice_lines: __mbt_su_b_151.notice_lines, notice_sides: __mbt_su_b_151.notice_sides, chats: __mbt_su_b_151.chats, proposal: __mbt_su_b_151.proposal } }, "在 Willow 上登录 gh"),
+    ("login", card_login_src(Some(card_login(true, "browser"))), { let __mbt_su_b_151 : sfbase::Message = card_login_post(); sfbase::Message::{ seq: __mbt_su_b_151.seq, thread: __mbt_su_b_151.thread, ts: __mbt_su_b_151.ts, author_kind: __mbt_su_b_151.author_kind, author: __mbt_su_b_151.author, text: __mbt_su_b_151.text, md: Some(codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("在 Willow 上登录一下 gh，我再接着推。")])])])), words: __mbt_su_b_151.words, attachments: __mbt_su_b_151.attachments, quotes: __mbt_su_b_151.quotes, created_at: __mbt_su_b_151.created_at, mine: __mbt_su_b_151.mine, system: __mbt_su_b_151.system, profile: __mbt_su_b_151.profile, install: __mbt_su_b_151.install, blocked: __mbt_su_b_151.blocked, by: __mbt_su_b_151.by, waiting: __mbt_su_b_151.waiting, followed: __mbt_su_b_151.followed, joined: __mbt_su_b_151.joined, time: __mbt_su_b_151.time, options: __mbt_su_b_151.options, card: __mbt_su_b_151.card, decision: __mbt_su_b_151.decision, asked: __mbt_su_b_151.asked, ending: __mbt_su_b_151.ending, elsewhere: __mbt_su_b_151.elsewhere, placed: __mbt_su_b_151.placed, said: __mbt_su_b_151.said, outgoing: __mbt_su_b_151.outgoing, reportable: __mbt_su_b_151.reportable, notice_failed: __mbt_su_b_151.notice_failed, notice_words: __mbt_su_b_151.notice_words, notice_link: __mbt_su_b_151.notice_link, notice_profile_action: __mbt_su_b_151.notice_profile_action, notice_software: __mbt_su_b_151.notice_software, notice_md: __mbt_su_b_151.notice_md, notice_retry_session: __mbt_su_b_151.notice_retry_session, notice_again_session: __mbt_su_b_151.notice_again_session, notice_continue_session: __mbt_su_b_151.notice_continue_session, notice_reassign_session: __mbt_su_b_151.notice_reassign_session, notice_detail: __mbt_su_b_151.notice_detail, notice_count: __mbt_su_b_151.notice_count, notice_last_seq: __mbt_su_b_151.notice_last_seq, notice_short: __mbt_su_b_151.notice_short, notice_lines: __mbt_su_b_151.notice_lines, notice_sides: __mbt_su_b_151.notice_sides, chats: __mbt_su_b_151.chats, proposal: __mbt_su_b_151.proposal } }, "在 Willow 上登录 gh"),
   ]
   for c in cases {
     for w in [760.0, 390.0] {

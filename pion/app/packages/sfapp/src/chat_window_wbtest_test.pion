@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -54,12 +54,12 @@ fn long_words(n : Int) -> String {
 
 ///|
 /// The long chat as the core gives it, its window now, made of the fixture's chat `base` (its head, its agent).
-fn long_value(base : mbt_compat::MbtJson, l : LongChat) -> mbt_compat::MbtJson {
-  guard base is mbt_compat::MbtJson::Object(chat) else { return base }
-  let mut template = mbt_compat::MbtJson::Object(collections::ordered_map_new())
+fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
+  guard base is codec::Json::Object(chat) else { return base }
+  let mut template = codec::Json::Object(collections::ordered_map_new())
   for m in settings::items(Some(base), "messages") {
     let matched = if l.notices {
-      m is mbt_compat::MbtJson::Object(o) && collections::ordered_map_contains_mapkey(o, "notice")
+      m is codec::Json::Object(o) && collections::ordered_map_contains_mapkey(o, "notice")
     } else {
       !settings::flag(Some(m), "system") && !settings::flag(Some(m), "mine")
     }
@@ -68,51 +68,51 @@ fn long_value(base : mbt_compat::MbtJson, l : LongChat) -> mbt_compat::MbtJson {
       break
     }
   }
-  guard template is mbt_compat::MbtJson::Object(t) else { return base }
+  guard template is codec::Json::Object(t) else { return base }
   let first = l.first.get()
   let last = l.last.get()
-  let messages : Array[mbt_compat::MbtJson] = []
+  let messages : Array[codec::Json] = []
   for n in first..=last {
     let m = t.copy()
     let paras = if l.pieced.contains(n) { long_pieced_words(n) } else { [long_words(n)] }
     let words = paras.join("\n\n")
-    m.set("seq", mbt_compat::MbtJson::Number(n.to_double(), Option::None))
-    m.set("ts", mbt_compat::MbtJson::String("ts\{n}"))
-    m.set("text", mbt_compat::MbtJson::String(words))
-    m.set("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(words))]))]))
+    m.set("seq", codec::Json::Number(n.to_double(), Option::None))
+    m.set("ts", codec::Json::String("ts\{n}"))
+    m.set("text", codec::Json::String(words))
+    m.set("words", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words))]))]))
     // (its tree as the core gives it, a line of words a paragraph: nothing asked of the core's `markdown` for it)
-    let md : mbt_compat::MbtJson = if paras.length() == 1 {
-      mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(utf16::len(words).to_double(), Option::None)])])])])
+    let md : codec::Json = if paras.length() == 1 {
+      codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(utf16::len(words).to_double(), Option::None)])])])])
     } else {
-      mbt_compat::MbtJson::Array(collections::arr_map(paras, fn(p) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(p)])]) }))
+      codec::Json::Array(collections::arr_map(paras, fn(p) { codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(p)])]) }))
     }
     m.set("md", md)
     if l.notices {
-      m.set("notice", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("failed", mbt_compat::MbtJson::False), ("words", mbt_compat::MbtJson::String(words)), ("md", md)])))
+      m.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", md)])))
     }
-    m.set("joined", (if (n > first && (l.notices || n % 4 != 1)) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+    m.set("joined", (if (n > first && (l.notices || n % 4 != 1)) { codec::Json::True } else { codec::Json::False }))
     for k in ["said", "attachments", "card", "options", "quotes"] {
       m.remove(k)
     }
-    messages.push(mbt_compat::MbtJson::Object(m))
+    messages.push(codec::Json::Object(m))
   }
   let v = chat.copy()
-  v.set("messages", mbt_compat::MbtJson::Array(messages))
-  v.set("more", (if (first > 1) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-  v.set("newer", (if (last < long_count) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-  v.set("firstEntry", mbt_compat::MbtJson::Number(first.to_double(), Option::None))
-  v.set("lastEntry", mbt_compat::MbtJson::Number(last.to_double(), Option::None))
+  v.set("messages", codec::Json::Array(messages))
+  v.set("more", (if (first > 1) { codec::Json::True } else { codec::Json::False }))
+  v.set("newer", (if (last < long_count) { codec::Json::True } else { codec::Json::False }))
+  v.set("firstEntry", codec::Json::Number(first.to_double(), Option::None))
+  v.set("lastEntry", codec::Json::Number(last.to_double(), Option::None))
   v.remove("unreadLine")
   v.remove("at")
   if l.unread > 0 && l.unread >= first && l.unread <= last {
-    v.set("unreadLine", mbt_compat::MbtJson::Number(l.unread.to_double(), Option::None))
-    v.set("at", mbt_compat::MbtJson::Number(l.unread.to_double(), Option::None))
+    v.set("unreadLine", codec::Json::Number(l.unread.to_double(), Option::None))
+    v.set("at", codec::Json::Number(l.unread.to_double(), Option::None))
   }
-  v.set("asks", mbt_compat::MbtJson::Array(collections::arr_map(l.asks, fn(s) { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(s.to_double(), Option::None))])) })))
+  v.set("asks", codec::Json::Array(collections::arr_map(l.asks, fn(s) { codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(s.to_double(), Option::None))])) })))
   if l.asks.length() > 0 {
-    v.set("askClear", mbt_compat::MbtJson::True)
+    v.set("askClear", codec::Json::True)
   }
-  mbt_compat::MbtJson::Object(v)
+  codec::Json::Object(v)
 }
 
 ///|
@@ -131,13 +131,13 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chat" && !l.asked.contains("sub") {
       let topic = params.copy()
-      topic.set("topic", mbt_compat::MbtJson::String("chat"))
-      for told in sfbase::chats_told_before("chat", mbt_compat::MbtJson::Object(topic)) {
+      topic.set("topic", codec::Json::String("chat"))
+      for told in sfbase::chats_told_before("chat", codec::Json::Object(topic)) {
         (base.call)(told.0, told.1, sfbase::answer_unread)
         match told.1 {
-          mbt_compat::MbtJson::Object(p) =>
+          codec::Json::Object(p) =>
           match collections::ordered_map_get_mapkey(p, "rows") {
-            Some(mbt_compat::MbtJson::Number(r, _)) => {
+            Some(codec::Json::Number(r, _)) => {
               l.asked.push("window \{r.to_int()}")
               if l.unread == 0 {
                 l.first.set(long_count - r.to_int() + 1)
@@ -159,20 +159,20 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
       "chat.older" => {
         // (as many messages more as asked, else the core's page)
         let rows = match params {
-          mbt_compat::MbtJson::Object(p) if collections::ordered_map_get_mapkey(p, "rows") is Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+          codec::Json::Object(p) if collections::ordered_map_get_mapkey(p, "rows") is Some(codec::Json::Number(n, _)) => n.to_int()
           _ => long_page
         }
         l.asked.push("older \{rows}")
         answer(fn() {
           l.first.set(long_max(1, l.first.get() - rows))
-          done(Ok((if (l.first.get() > 1) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })))
+          done(Ok((if (l.first.get() > 1) { codec::Json::True } else { codec::Json::False })))
         })
       }
       "chat.newer" => {
         l.asked.push("newer")
         answer(fn() {
           l.last.set(long_min(long_count, l.last.get() + long_page))
-          done(Ok(mbt_compat::MbtJson::True))
+          done(Ok(codec::Json::True))
         })
       }
       // (by its number, or a quote's by its time, ts<n>: none past the chat's messages)
@@ -195,19 +195,19 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
         l.asked.push(if ts == "" { "around \{seq}" } else { "around \{ts}" })
         answer(fn() {
           if seq < 0 {
-            done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Null)]))))
+            done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
             return
           }
           l.first.set(long_max(1, seq - long_page))
           l.last.set(long_min(long_count, seq + long_page - 1))
-          done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(seq.to_double(), Option::None))]))))
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None))]))))
         })
       }
       // (what ⌘F finds: message 20's words, there alone)
       // (what ⌘F finds: message 20's words, there alone)
       "chat.find" =>
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("words", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("第20条")])), ("hits", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("held", mbt_compat::MbtJson::Number((long_count).to_double(), Option::None)), ("of", mbt_compat::MbtJson::Number((long_count).to_double(), Option::None)), ("whole", mbt_compat::MbtJson::True)]))))
-      "chat.find.go" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("k", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("position", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("words", codec::Json::Array([codec::Json::String("第20条")])), ("hits", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("held", codec::Json::Number((long_count).to_double(), Option::None)), ("of", codec::Json::Number((long_count).to_double(), Option::None)), ("whole", codec::Json::True)]))))
+      "chat.find.go" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("k", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("position", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))))
       _ => (base.call)(name, params, done)
     }
   }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
@@ -586,8 +586,8 @@ test "对话目录 of a chat opened on its told window: a row said before it pre
   let src : sfbase::Source = { let __mbt_su_b_37 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chat" && !asked.contains("sub") {
       let topic = params.copy()
-      topic.set("topic", mbt_compat::MbtJson::String("chat"))
-      for told in sfbase::chats_told_before("chat", mbt_compat::MbtJson::Object(topic)) {
+      topic.set("topic", codec::Json::String("chat"))
+      for told in sfbase::chats_told_before("chat", codec::Json::Object(topic)) {
         asked.push(told.0)
         (base.call)(told.0, told.1, sfbase::answer_unread)
       }

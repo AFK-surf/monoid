@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -23,7 +23,7 @@ pub enum ChatThrough {
 /// Where chat `chat` (its head, as the core's `chat` says it) came from: a Comma Task's (Comma alone, in no place),
 /// a Feishu chat's (its thread's surface, or a link to it), else Slack's where it is in a place; none where it is
 /// still.fail's own (no place, no surface of another).
-pub fn chat_through(chat : Option[mbt_compat::MbtJson]) -> Option[ChatThrough] {
+pub fn chat_through(chat : Option[codec::Json]) -> Option[ChatThrough] {
   let surface = settings::text(settings::field(chat, "thread"), "surface")
   let place = settings::text(chat, "place")
   if surface.starts_with("comma:") {
@@ -40,7 +40,7 @@ pub fn chat_through(chat : Option[mbt_compat::MbtJson]) -> Option[ChatThrough] {
 ///|
 /// Who started the chat whose thread is `thread`, as its info names them: the name they are shown by, else the one
 /// they have; "" where it is not said.
-pub fn chat_creator_said(thread : Option[mbt_compat::MbtJson]) -> String {
+pub fn chat_creator_said(thread : Option[codec::Json]) -> String {
   let creator = settings::field(thread, "creator")
   match settings::text(settings::field(creator, "shown"), "display") {
     "" => settings::text(creator, "name")
@@ -55,7 +55,7 @@ pub fn chat_creator_said(thread : Option[mbt_compat::MbtJson]) -> String {
 #derive(Eq)
 pub struct ChatHolds {
   pub thread : Option[Double]
-  pub pulls : Array[mbt_compat::MbtJson]
+  pub pulls : Array[codec::Json]
   pub said : Int
   pub files : Bool
   pub letters : Int
@@ -71,7 +71,7 @@ pub fn ChatHolds::any(self : ChatHolds) -> Bool {
 /// What is in chat `r` as its head `chat` says it (ChatHolds): what is in its thread (things_now; none before it has
 /// one), its letters (only once it has a thread), and the files of its workspace's stations (their rows, read as every
 /// list reads them: sfbase's dv_stations).
-pub fn chat_holds_said(src : sfbase::Source, r : sfbase::ChatRef, chat : Option[mbt_compat::MbtJson]) -> ChatHolds {
+pub fn chat_holds_said(src : sfbase::Source, r : sfbase::ChatRef, chat : Option[codec::Json]) -> ChatHolds {
   let thread = sfbase::opt_number(settings::field(chat, "thread"), "id")
   let (said, pulls) = match thread {
     Some(th) => things_now(src, r.station, th)
@@ -86,10 +86,10 @@ pub fn chat_holds_said(src : sfbase::Source, r : sfbase::ChatRef, chat : Option[
 /// Chat `station`/`session` (of thread `thread`, where it has one) renamed `title`: the core's `chat.rename`, as every
 /// way to rename it asks it (its info's ✎, a row's 重命名).
 pub fn chat_rename_call(src : sfbase::Source, station : String, session : String, thread : Option[Double], title : String) -> Unit {
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("session", mbt_compat::MbtJson::String(session)), ("title", mbt_compat::MbtJson::String(title))])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("session", codec::Json::String(session)), ("title", codec::Json::String(title))])
   match thread {
-    Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
+    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
     Option::None => ()
   }
-  sfbase::act(src, sf::t("android-chat.rename.verb"), "", "chat.rename", mbt_compat::MbtJson::Object(p))
+  sfbase::act(src, sf::t("android-chat.rename.verb"), "", "chat.rename", codec::Json::Object(p))
 }

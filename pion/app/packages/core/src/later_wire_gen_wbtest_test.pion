@@ -1,13 +1,13 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 // White-box unit, security, and seeded differential tests for O(1) wire-identity tail scanning in `Client::later_at`.
 
 ///|
-fn wire_test_client() -> (Client, Array[mbt_compat::MbtJson]) {
-  let sent : Array[mbt_compat::MbtJson] = []
-  let c = Client::new(fn(s) { sent.push(match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_31) => __mbt_ok_31, Err(_) => mbt_compat::MbtJson::Null }) })
+fn wire_test_client() -> (Client, Array[codec::Json]) {
+  let sent : Array[codec::Json] = []
+  let c = Client::new(fn(s) { sent.push(match codec::parse_json(s) { Ok(__mbt_ok_31) => __mbt_ok_31, Err(_) => codec::Json::Null }) })
   c.keep(fn(name, _) {
     match name {
       "chats" | "chatJobs" | "station" | "prefs" => 16
@@ -85,7 +85,7 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   { let __mbt_aa_34 = c.receive("{\"auth\":{\"conn\":" + prod_conn + ",\"global\":2,\"aggregate\":2,\"vaultGlobal\":3,\"scopes\":{\"wsA\":4},\"vaults\":{}}}"); if !(__mbt_aa_34) { panic("assertion failed at later_wire_gen_wbtest.mbt:90: expected true") } }
 
   // 1. Kept ending sub with realistic 16-digit production conn: unparseable body proves O(1) zero-parse fast path
-  let s = c.subscribe("station", params=({ let __mbt_pairs_97_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA")), ("station", mbt_compat::MbtJson::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_97_41) }))
+  let s = c.subscribe("station", params=({ let __mbt_pairs_97_41 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA")), ("station", codec::Json::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_97_41) }))
   { let __mbt_aa_35 = c.receive("{\"id\":1,\"value\":{\"n\":1},\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_35) { panic("assertion failed at later_wire_gen_wbtest.mbt:98: expected true") } }
   c.unsubscribe(s)
   let v_before = s.version
@@ -116,7 +116,7 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   { let __mbt_aa_55 = tail_wire_gen(fb_delta) is Option::None; let __mbt_aa_56 : String = "extra trailing field must exercise @json.parse fallback"; if !(__mbt_aa_55) { panic("assertion failed at later_wire_gen_wbtest.mbt:125: " + __mbt_aa_56) } }
   { let __mbt_aa_57 = c.later(fb_delta); if !(__mbt_aa_57) { panic("assertion failed at later_wire_gen_wbtest.mbt:126: expected true") } }
   { let __mbt_aa_58 = c.receive("{\"id\":1,\"v\":\"k:st1\",\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_58) { panic("assertion failed at later_wire_gen_wbtest.mbt:127: expected true") } }
-  let s2 = c.subscribe("station", params=({ let __mbt_pairs_128_42 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA")), ("station", mbt_compat::MbtJson::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_128_42) }))
+  let s2 = c.subscribe("station", params=({ let __mbt_pairs_128_42 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA")), ("station", codec::Json::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_128_42) }))
   { let __mbt_aa_59 = collections::opt_unwrap(s2.value).stringify(); let __mbt_aa_60 = "{\"n\":12}"; if !(__mbt_aa_59 == __mbt_aa_60) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:129") } }
 
   // 2. Fail-closed cache consistency (Codex R1 P1): if a queued whole frame fails `@json.parse` in `Later::now()`
@@ -127,7 +127,7 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   { let __mbt_aa_62 = c.later("{\"id\":2,\"delta\":[{\"path\":[\"n\"],\"set\":21}],\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_62) { panic("assertion failed at later_wire_gen_wbtest.mbt:136: expected true") } }
   { let __mbt_aa_63 = c.later("{\"id\":2,\"value\":{corrupt_whole},\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_63) { panic("assertion failed at later_wire_gen_wbtest.mbt:137: expected true") } }
   { let __mbt_aa_64 = c.receive("{\"id\":2,\"v\":\"k:st-corrupt\",\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_64) { panic("assertion failed at later_wire_gen_wbtest.mbt:138: expected true") } }
-  let s3 = c.subscribe("station", params=({ let __mbt_pairs_139_42 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA")), ("station", mbt_compat::MbtJson::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_139_42) }))
+  let s3 = c.subscribe("station", params=({ let __mbt_pairs_139_42 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA")), ("station", codec::Json::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_139_42) }))
   { let __mbt_aa_65 = s3.value is Option::None; let __mbt_aa_66 : String = "corrupt queued whole must fail closed instead of returning stale base"; if !(__mbt_aa_65) { panic("assertion failed at later_wire_gen_wbtest.mbt:140: " + __mbt_aa_66) } }
   { let __mbt_aa_67 = sent[sent.length() - 1].stringify().contains("have"); let __mbt_aa_68 : String = "must not send have token for corrupt kept entry"; if __mbt_aa_67 { panic("assertion failed at later_wire_gen_wbtest.mbt:141: " + __mbt_aa_68) } }
 
@@ -141,16 +141,16 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   { let __mbt_aa_70 = tail_wire_gen(corrupt_fb) is Option::None; if !(__mbt_aa_70) { panic("assertion failed at later_wire_gen_wbtest.mbt:150: expected true") } }
   { let __mbt_aa_71 = c.later(corrupt_fb); if !(__mbt_aa_71) { panic("assertion failed at later_wire_gen_wbtest.mbt:151: expected true") } }
   { let __mbt_aa_72 = c.receive("{\"id\":" + s3.id.to_string() + ",\"v\":\"k:st-fb-corrupt\",\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_72) { panic("assertion failed at later_wire_gen_wbtest.mbt:152: expected true") } }
-  let s4 = c.subscribe("station", params=({ let __mbt_pairs_153_42 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA")), ("station", mbt_compat::MbtJson::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_153_42) }))
+  let s4 = c.subscribe("station", params=({ let __mbt_pairs_153_42 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA")), ("station", codec::Json::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_153_42) }))
   { let __mbt_aa_73 = s4.value is Option::None; let __mbt_aa_74 : String = "fallback parse failure must invalidate stale base"; if !(__mbt_aa_73) { panic("assertion failed at later_wire_gen_wbtest.mbt:154: " + __mbt_aa_74) } }
   { let __mbt_aa_75 = sent[sent.length() - 1].stringify().contains("have"); let __mbt_aa_76 : String = "must not send have token after fallback parse failure"; if __mbt_aa_75 { panic("assertion failed at later_wire_gen_wbtest.mbt:155: " + __mbt_aa_76) } }
   // Verify lazy kept topic (`chats`) also drops base immediately on fallback parse failure and recovers on valid whole
-  let ch1 = c.subscribe("chats", params=({ let __mbt_pairs_157_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA"))]; collections::ordered_map_from_array(__mbt_pairs_157_41) }))
+  let ch1 = c.subscribe("chats", params=({ let __mbt_pairs_157_41 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA"))]; collections::ordered_map_from_array(__mbt_pairs_157_41) }))
   { let __mbt_aa_77 = c.receive("{\"id\":" + ch1.id.to_string() + ",\"value\":{\"n\":40},\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_77) { panic("assertion failed at later_wire_gen_wbtest.mbt:158: expected true") } }
   c.unsubscribe(ch1)
   { let __mbt_aa_78 = c.later("{\"id\":" + ch1.id.to_string() + ",\"value\":{corrupt_no_tail"); if !(__mbt_aa_78) { panic("assertion failed at later_wire_gen_wbtest.mbt:160: expected true") } }
   { let __mbt_aa_79 = c.receive("{\"id\":" + ch1.id.to_string() + ",\"v\":\"k:ch-corrupt\",\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_79) { panic("assertion failed at later_wire_gen_wbtest.mbt:161: expected true") } }
-  let ch2 = c.subscribe("chats", params=({ let __mbt_pairs_162_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA"))]; collections::ordered_map_from_array(__mbt_pairs_162_41) }))
+  let ch2 = c.subscribe("chats", params=({ let __mbt_pairs_162_41 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA"))]; collections::ordered_map_from_array(__mbt_pairs_162_41) }))
   { let __mbt_aa_80 = sent[sent.length() - 1].stringify().contains("have"); let __mbt_aa_81 : String = "lazy kept topic must not keep stale base after fallback parse failure"; if __mbt_aa_80 { panic("assertion failed at later_wire_gen_wbtest.mbt:163: " + __mbt_aa_81) } }
   // Recovery: valid whole value after fallback parse failure heals the ending sub before `v`
   { let __mbt_aa_82 = c.receive("{\"id\":" + ch2.id.to_string() + ",\"value\":{\"n\":41},\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_82) { panic("assertion failed at later_wire_gen_wbtest.mbt:165: expected true") } }
@@ -158,7 +158,7 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   { let __mbt_aa_83 = c.later("{\"id\":" + ch2.id.to_string() + ",\"value\":{corrupt_no_tail"); if !(__mbt_aa_83) { panic("assertion failed at later_wire_gen_wbtest.mbt:167: expected true") } }
   { let __mbt_aa_84 = c.later("{\"id\":" + ch2.id.to_string() + ",\"value\":{\"n\":42},\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_84) { panic("assertion failed at later_wire_gen_wbtest.mbt:168: expected true") } }
   { let __mbt_aa_85 = c.receive("{\"id\":" + ch2.id.to_string() + ",\"v\":\"k:ch-healed\",\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_85) { panic("assertion failed at later_wire_gen_wbtest.mbt:169: expected true") } }
-  let ch3 = c.subscribe("chats", params=({ let __mbt_pairs_170_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA"))]; collections::ordered_map_from_array(__mbt_pairs_170_41) }))
+  let ch3 = c.subscribe("chats", params=({ let __mbt_pairs_170_41 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA"))]; collections::ordered_map_from_array(__mbt_pairs_170_41) }))
   { let __mbt_aa_86 = sent[sent.length() - 1].stringify().contains("\"have\":\"k:ch-healed\""); if !(__mbt_aa_86) { panic("assertion failed at later_wire_gen_wbtest.mbt:171: expected true") } }
   { let __mbt_aa_87 = c.receive("{\"id\":" + ch3.id.to_string() + ",\"same\":true,\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_87) { panic("assertion failed at later_wire_gen_wbtest.mbt:172: expected true") } }
   { let __mbt_aa_88 = collections::opt_unwrap(ch3.value).stringify(); let __mbt_aa_89 = "{\"n\":42}"; if !(__mbt_aa_88 == __mbt_aa_89) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:173") } }
@@ -173,22 +173,22 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   { let __mbt_aa_91 = tail_wire_gen(trunc_stale); if !(__mbt_aa_91 == Some((Some(1795869167405122L), Some(3), Option::None))) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:182") } }
   { let __mbt_aa_92 = c.later(trunc_stale); if !(__mbt_aa_92) { panic("assertion failed at later_wire_gen_wbtest.mbt:183: expected true") } }
   { let __mbt_aa_93 = c.receive("{\"id\":" + s4.id.to_string() + ",\"v\":\"k:st-trunc-stale\",\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_93) { panic("assertion failed at later_wire_gen_wbtest.mbt:184: expected true") } }
-  let s5 = c.subscribe("station", params=({ let __mbt_pairs_185_42 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA")), ("station", mbt_compat::MbtJson::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_185_42) }))
+  let s5 = c.subscribe("station", params=({ let __mbt_pairs_185_42 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA")), ("station", codec::Json::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_185_42) }))
   { let __mbt_aa_94 = s5.value is Option::None; let __mbt_aa_95 : String = "truncated frame with surface-stale inner tail must invalidate base"; if !(__mbt_aa_94) { panic("assertion failed at later_wire_gen_wbtest.mbt:186: " + __mbt_aa_95) } }
   { let __mbt_aa_96 = sent[sent.length() - 1].stringify().contains("have"); let __mbt_aa_97 : String = "must not bind stale base after truncated surface-stale frame"; if __mbt_aa_96 { panic("assertion failed at later_wire_gen_wbtest.mbt:187: " + __mbt_aa_97) } }
   c.unsubscribe(s5)
 
   // 3. Discarded ending sub (!s.keeping && !has_from): drops immediately before any tail/JSON inspection
-  let r1 = c.subscribe("chatRows", params=({ let __mbt_pairs_191_43 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("wsA/st1")), ("limit", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_191_43) }))
+  let r1 = c.subscribe("chatRows", params=({ let __mbt_pairs_191_43 : Array[(String, codec::Json)] = [("station", codec::Json::String("wsA/st1")), ("limit", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_191_43) }))
   { let __mbt_aa_98 = c.receive("{\"id\":" + r1.id.to_string() + ",\"value\":{\"items\":[]},\"conn\":" + prod_conn + ",\"authGen\":4}"); if !(__mbt_aa_98) { panic("assertion failed at later_wire_gen_wbtest.mbt:192: expected true") } }
-  let r2 = c.subscribe("chatRows", params=({ let __mbt_pairs_193_43 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("wsA/st1")), ("limit", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_193_43) }))
+  let r2 = c.subscribe("chatRows", params=({ let __mbt_pairs_193_43 : Array[(String, codec::Json)] = [("station", codec::Json::String("wsA/st1")), ("limit", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_193_43) }))
   c.unsubscribe(r1)
   c.unsubscribe(r2)
   { let __mbt_aa_99 = c.later("{\"id\":" + r1.id.to_string() + ",\"value\":{never read"); if !(__mbt_aa_99) { panic("assertion failed at later_wire_gen_wbtest.mbt:196: expected true") } }
   { let __mbt_aa_100 = r1.later is Option::None; if !(__mbt_aa_100) { panic("assertion failed at later_wire_gen_wbtest.mbt:197: expected true") } }
 
   // 4. Ending kept sub with no value yet (!s.holds()): delta is discarded immediately before any parse
-  let k0 = c.subscribe("chatJobs", params=({ let __mbt_pairs_200_43 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA"))]; collections::ordered_map_from_array(__mbt_pairs_200_43) }))
+  let k0 = c.subscribe("chatJobs", params=({ let __mbt_pairs_200_43 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA"))]; collections::ordered_map_from_array(__mbt_pairs_200_43) }))
   c.unsubscribe(k0)
   let kv0 = k0.version
   { let __mbt_aa_101 = c.later("{\"id\":" + k0.id.to_string() + ",\"delta\":[never read"); if !(__mbt_aa_101) { panic("assertion failed at later_wire_gen_wbtest.mbt:203: expected true") } }
@@ -226,12 +226,12 @@ test "seeded differential test: text_wire_check == msg_stale_for across valid, s
   let conn_ok = "1795869167405123"
   let conn_bad = "1795869167405122"
   { let __mbt_aa_116 = c.receive("{\"auth\":{\"conn\":" + conn_ok + ",\"global\":2,\"aggregate\":3,\"vaultGlobal\":4,\"scopes\":{\"wsA\":3,\"wsB\":3},\"vaults\":{\"wsA/v1\":5,\"wsB/v1\":5}}}"); if !(__mbt_aa_116) { panic("assertion failed at later_wire_gen_wbtest.mbt:237: expected true") } }
-  let ws_sub = c.subscribe("station", params=({ let __mbt_pairs_242_46 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsA")), ("station", mbt_compat::MbtJson::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_242_46) }))
-  let vault_sub = c.subscribe("vaultItems", params=({ let __mbt_pairs_243_52 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String("wsA")), ("vault", mbt_compat::MbtJson::String("v1"))]; collections::ordered_map_from_array(__mbt_pairs_243_52) }))
+  let ws_sub = c.subscribe("station", params=({ let __mbt_pairs_242_46 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsA")), ("station", codec::Json::String("wsA/st1"))]; collections::ordered_map_from_array(__mbt_pairs_242_46) }))
+  let vault_sub = c.subscribe("vaultItems", params=({ let __mbt_pairs_243_52 : Array[(String, codec::Json)] = [("workspace", codec::Json::String("wsA")), ("vault", codec::Json::String("v1"))]; collections::ordered_map_from_array(__mbt_pairs_243_52) }))
   let dev_sub = c.subscribe("prefs")
   // Masked subscriptions (`s.masked == true` + active scope mask `is_topic_masked == true`)
-  let masked_ws = c.subscribe("station", params=({ let __mbt_pairs_246_49 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("wsB")), ("station", mbt_compat::MbtJson::String("wsB/st1"))]; collections::ordered_map_from_array(__mbt_pairs_246_49) }))
-  let masked_vault = c.subscribe("vaultItems", params=({ let __mbt_pairs_247_55 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String("wsB")), ("vault", mbt_compat::MbtJson::String("v1"))]; collections::ordered_map_from_array(__mbt_pairs_247_55) }))
+  let masked_ws = c.subscribe("station", params=({ let __mbt_pairs_246_49 : Array[(String, codec::Json)] = [("scope", codec::Json::String("wsB")), ("station", codec::Json::String("wsB/st1"))]; collections::ordered_map_from_array(__mbt_pairs_246_49) }))
+  let masked_vault = c.subscribe("vaultItems", params=({ let __mbt_pairs_247_55 : Array[(String, codec::Json)] = [("workspace", codec::Json::String("wsB")), ("vault", codec::Json::String("v1"))]; collections::ordered_map_from_array(__mbt_pairs_247_55) }))
   let undo_ws = c.mask_scope(.Workspace("wsB"))
   let undo_v = c.mask_scope(.Vault("wsB", "v1"))
 
@@ -264,7 +264,7 @@ test "seeded differential test: text_wire_check == msg_stale_for across valid, s
   ]
   for sub in subs {
     for text in curated {
-      let parsed = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_32) => __mbt_ok_32, Err(_) => { let __mbt_aa_117 = "case must be valid JSON: " + text; panic("abort: fail at later_wire_gen_wbtest.mbt:280: " + __mbt_aa_117) } }
+      let parsed = match codec::parse_json(text) { Ok(__mbt_ok_32) => __mbt_ok_32, Err(_) => { let __mbt_aa_117 = "case must be valid JSON: " + text; panic("abort: fail at later_wire_gen_wbtest.mbt:280: " + __mbt_aa_117) } }
       match parsed {
         .Object(m) => {
 
@@ -336,7 +336,7 @@ test "seeded differential test: text_wire_check == msg_stale_for across valid, s
     if tail_wire_gen(text) is Some(_) {
       fast_hits += 1
     }
-    let parsed = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_33) => __mbt_ok_33, Err(_) => { let __mbt_aa_124 = "generated invalid JSON: " + text; panic("abort: fail at later_wire_gen_wbtest.mbt:347: " + __mbt_aa_124) } }
+    let parsed = match codec::parse_json(text) { Ok(__mbt_ok_33) => __mbt_ok_33, Err(_) => { let __mbt_aa_124 = "generated invalid JSON: " + text; panic("abort: fail at later_wire_gen_wbtest.mbt:347: " + __mbt_aa_124) } }
     match parsed {
       .Object(m) => {
 

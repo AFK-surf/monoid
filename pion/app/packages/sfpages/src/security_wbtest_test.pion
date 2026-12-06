@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -16,20 +16,20 @@ import "utf16"
 ///|
 test "安全码: a wrong code keeps the keyboard for another try; approval puts it away" {
   let approved = signals::ref_new(false)
-  let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let t = setting_tester(.Security, 390.0, platform=2, mode="lock-upgrade", over=fn(base) {
-    { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+    { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
       if name == "lock.pairCode" {
         answers.push(done)
       } else {
         (base.call)(name, params, done)
       }
-    }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
       // (`approved` is the test's own: told by fixture_changed, which this read follows)
       settings::fixture_followed()
       let topic = base.topic(name, params).get().snapshot()
       if name == "lock" && approved.v {
-        { let __mbt_su_b_4 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("locked", mbt_compat::MbtJson::True), ("signs", mbt_compat::MbtJson::True), ("me", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("waiting", mbt_compat::MbtJson::False), ("unsigned", mbt_compat::MbtJson::False)])))]))), error: __mbt_su_b_4.error, version: topic.version + 1 } }
+        { let __mbt_su_b_4 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("signs", codec::Json::True), ("me", codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::False), ("unsigned", codec::Json::False)])))]))), error: __mbt_su_b_4.error, version: topic.version + 1 } }
       } else {
         topic
       }
@@ -39,7 +39,7 @@ test "安全码: a wrong code keeps the keyboard for another try; approval puts 
   { let __mbt_aa_6 = t.ime_action(); let __mbt_aa_7 = hostapi::ime_action_number; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at security_wbtest.mbt:41") } }
   t.type_text("123456")
   { let __mbt_aa_8 = answers.length(); let __mbt_aa_9 = 1; if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at security_wbtest.mbt:43") } }
-  answers[0](Err(mbt_compat::MbtJson::String("wrong")))
+  answers[0](Err(codec::Json::String("wrong")))
   t.frame()
   { let __mbt_aa_10 = t.ime().0; if !(__mbt_aa_10) { panic("assertion failed at security_wbtest.mbt:46: expected true") } }
   { let __mbt_aa_11 = t.ime().1; let __mbt_aa_12 = ""; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at security_wbtest.mbt:47") } }
@@ -50,7 +50,7 @@ test "安全码: a wrong code keeps the keyboard for another try; approval puts 
   settings::fixture_changed()
   t.frame()
   { let __mbt_aa_15 = t.ime().0; if __mbt_aa_15 { panic("assertion failed at security_wbtest.mbt:54: expected false") } }
-  answers[1](Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  answers[1](Ok(codec::Json::Object(collections::ordered_map_new())))
 }
 
 ///|
@@ -223,10 +223,10 @@ test "a station's protect button follows its request through failure, retry and 
   for __mbt_for_117 in page_cases { let (w, platform) = __mbt_for_117;
     let running = signals::ref_new(false)
     let joined = signals::ref_new(false)
-    let requests : Array[mbt_compat::MbtJson] = []
-    let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+    let requests : Array[codec::Json] = []
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let t = setting_tester(.Security, w, platform=platform, over=fn(base) {
-      { let __mbt_su_b_100 = base; let __mbt_su_f_101 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+      { let __mbt_su_b_100 = base; let __mbt_su_f_101 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
         if name == "lock.joinStation" {
           requests.push(params)
           running.v = true
@@ -235,27 +235,27 @@ test "a station's protect button follows its request through failure, retry and 
         } else {
           (base.call)(name, params, done)
         }
-      }; let __mbt_su_f_102 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+      }; let __mbt_su_f_102 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
         // (`running` and `joined` are the test's own: told by fixture_changed, which this read follows)
         settings::fixture_followed()
         let read = base.topic(name, params).get().snapshot()
         if name == "doing" && running.v {
-          { let __mbt_su_b_103 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("lock.joinStation")), ("stage", mbt_compat::MbtJson::String("running")), ("params", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st2"))])))]))]))]))), error: __mbt_su_b_103.error, version: __mbt_su_b_103.version } }
+          { let __mbt_su_b_103 : sfbase::Topic = read; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("lock.joinStation")), ("stage", codec::Json::String("running")), ("params", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st2"))])))]))]))]))), error: __mbt_su_b_103.error, version: __mbt_su_b_103.version } }
         } else if name == "lock" && joined.v {
           match read.value {
-            Some(mbt_compat::MbtJson::Object(lock)) => {
+            Some(codec::Json::Object(lock)) => {
               let changed = lock.copy()
-              changed.set("stations", mbt_compat::MbtJson::Array(collections::arr_map(settings::items(read.value, "stations"), fn(st) {
+              changed.set("stations", codec::Json::Array(collections::arr_map(settings::items(read.value, "stations"), fn(st) {
                 match st {
-                  mbt_compat::MbtJson::Object(fields) if settings::text(Some(st), "id") == "st2" => {
+                  codec::Json::Object(fields) if settings::text(Some(st), "id") == "st2" => {
                     let fields = fields.copy()
-                    fields.set("protected", mbt_compat::MbtJson::True)
-                    mbt_compat::MbtJson::Object(fields)
+                    fields.set("protected", codec::Json::True)
+                    codec::Json::Object(fields)
                   }
                   _ => st
                 }
               })))
-              { let __mbt_su_b_104 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(changed)), error: __mbt_su_b_104.error, version: __mbt_su_b_104.version } }
+              { let __mbt_su_b_104 : sfbase::Topic = read; sfbase::Topic::{ value: Some(codec::Json::Object(changed)), error: __mbt_su_b_104.error, version: __mbt_su_b_104.version } }
             }
             _ => read
           }
@@ -271,11 +271,11 @@ test "a station's protect button follows its request through failure, retry and 
     t.tap(x + width / 2.0, y + height / 2.0)
     t.frame()
     { let __mbt_aa_105 = answers.length(); let __mbt_aa_106 = 1; if !(__mbt_aa_105 == __mbt_aa_106) { panic("assert_eq failed at security_wbtest.mbt:279") } }
-    { let __mbt_aa_107 = requests[0]; let __mbt_aa_108 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st2"))])); if !(__mbt_aa_107 == __mbt_aa_108) { panic("assert_eq failed at security_wbtest.mbt:280") } }
+    { let __mbt_aa_107 = requests[0]; let __mbt_aa_108 = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st2"))])); if !(__mbt_aa_107 == __mbt_aa_108) { panic("assert_eq failed at security_wbtest.mbt:280") } }
     { let __mbt_aa_109 = t.get(.Button, label="保护").disabled; if !(__mbt_aa_109) { panic("assertion failed at security_wbtest.mbt:281: expected true") } }
     running.v = false
     settings::fixture_changed()
-    answers[0](Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("offline"))]))))
+    answers[0](Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("offline"))]))))
     t.frame()
     { let __mbt_aa_110 = t.get(.Button, label="保护").disabled; if __mbt_aa_110 { panic("assertion failed at security_wbtest.mbt:286: expected false") } }
     // The first confirmation is still drawn as it closes; retry at a declared later moment.
@@ -290,7 +290,7 @@ test "a station's protect button follows its request through failure, retry and 
     joined.v = true
     running.v = false
     settings::fixture_changed()
-    answers[1](Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+    answers[1](Ok(codec::Json::Object(collections::ordered_map_new())))
     t.frame()
     { let __mbt_aa_114 = t.query(.Button, label="保护") is Option::None; if !(__mbt_aa_114) { panic("assertion failed at security_wbtest.mbt:301: expected true") } }
     { let __mbt_aa_115 = collections::arr_filter(t.words(), fn(word) { word.0 == "受保护" && word.5 > 0.5 }).length(); let __mbt_aa_116 = 2; if !(__mbt_aa_115 == __mbt_aa_116) { panic("assert_eq failed at security_wbtest.mbt:302") } }
@@ -418,7 +418,7 @@ test "安全, at each width and with either hand: what is pending under the stat
 ///|
 test "安全, at each width and with either hand: 知道了 drops its failed change by its id, the others where they were" {
   for __mbt_for_182 in page_cases { let (w, platform) = __mbt_for_182;
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
+    let asked : Array[(String, codec::Json)] = []
     let t = setting_tester(.Security, w, platform=platform, mode="settings-security-pending", over=fn(base) {
       { let __mbt_su_b_162 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_162.topic_read, topic_key: __mbt_su_b_162.topic_key, topic_keyed: __mbt_su_b_162.topic_keyed, topic_scope: __mbt_su_b_162.topic_scope, topic_alive: __mbt_su_b_162.topic_alive, topic_lease_own: __mbt_su_b_162.topic_lease_own, waits: __mbt_su_b_162.waits, generation: __mbt_su_b_162.generation, call: fn(name, params, done) {
         asked.push((name, params))
@@ -438,7 +438,7 @@ test "安全, at each width and with either hand: 知道了 drops its failed cha
       t.frame()
       let dropped = collections::arr_filter(asked, fn(c) { c.0 == "lock.pendingDismiss" })
       { let __mbt_aa_164 = dropped.length(); let __mbt_aa_165 = 1; let __mbt_aa_166 : String = at; if !(__mbt_aa_164 == __mbt_aa_165) { panic("assert_eq failed at security_wbtest.mbt:448" + ": " + __mbt_aa_166) } }
-      { let __mbt_aa_167 = dropped[0].1; let __mbt_aa_168 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("ws1")), ("id", mbt_compat::MbtJson::String("p2"))])); let __mbt_aa_169 : String = at; if !(__mbt_aa_167 == __mbt_aa_168) { panic("assert_eq failed at security_wbtest.mbt:449" + ": " + __mbt_aa_169) } }
+      { let __mbt_aa_167 = dropped[0].1; let __mbt_aa_168 = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("id", codec::Json::String("p2"))])); let __mbt_aa_169 : String = at; if !(__mbt_aa_167 == __mbt_aa_168) { panic("assert_eq failed at security_wbtest.mbt:449" + ": " + __mbt_aa_169) } }
       t.run_for(ui::move_most_ms)
       { let __mbt_aa_170 = t.find(pending_failed) is Option::None; let __mbt_aa_171 : String = at; if !(__mbt_aa_170) { panic("assertion failed at security_wbtest.mbt:451: " + __mbt_aa_171) } }
       // (the one above it where it was; the heading stays while some are left)
@@ -536,7 +536,7 @@ test "安全, at each width and with either hand: a removal answered pending say
     let t = setting_tester(.Security, w, platform=platform, over=fn(base) {
       { let __mbt_su_b_202 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_202.topic_read, topic_key: __mbt_su_b_202.topic_key, topic_keyed: __mbt_su_b_202.topic_keyed, topic_scope: __mbt_su_b_202.topic_scope, topic_alive: __mbt_su_b_202.topic_alive, topic_lease_own: __mbt_su_b_202.topic_lease_own, waits: __mbt_su_b_202.waits, generation: __mbt_su_b_202.generation, call: fn(name, params, done) {
         if name == "lock.removeDevice" {
-          done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("pending", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p9")), ("text", mbt_compat::MbtJson::String(said)), ("state", mbt_compat::MbtJson::String("waiting")), ("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Maple")]))])))]))))
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("pending", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p9")), ("text", codec::Json::String(said)), ("state", codec::Json::String("waiting")), ("stations", codec::Json::Array([codec::Json::String("Maple")]))])))]))))
         } else {
           (base.call)(name, params, done)
         }
@@ -565,7 +565,7 @@ test "people added, answered with a change of the lock no station took yet: its 
   let t = setting_tester(.Workspace, 390.0, platform=2, over=fn(base) {
     let src : sfbase::Source = { let __mbt_su_b_210 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_210.topic_read, topic_key: __mbt_su_b_210.topic_key, topic_keyed: __mbt_su_b_210.topic_keyed, topic_scope: __mbt_su_b_210.topic_scope, topic_alive: __mbt_su_b_210.topic_alive, topic_lease_own: __mbt_su_b_210.topic_lease_own, waits: __mbt_su_b_210.waits, generation: __mbt_su_b_210.generation, call: fn(name, params, done) {
       if name == "workspace.addMembers" {
-        done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("joined", mbt_compat::MbtJson::Array([])), ("added", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("new@example.com")])), ("already", mbt_compat::MbtJson::Array([])), ("pending", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p9")), ("text", mbt_compat::MbtJson::String(said)), ("state", mbt_compat::MbtJson::String("waiting")), ("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Maple")]))])))]))))
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("joined", codec::Json::Array([])), ("added", codec::Json::Array([codec::Json::String("new@example.com")])), ("already", codec::Json::Array([])), ("pending", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p9")), ("text", codec::Json::String(said)), ("state", codec::Json::String("waiting")), ("stations", codec::Json::Array([codec::Json::String("Maple")]))])))]))))
       } else {
         (base.call)(name, params, done)
       }
@@ -575,7 +575,7 @@ test "people added, answered with a change of the lock no station took yet: its 
   })
   let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-  settings::open_add_people(core, here, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("role", mbt_compat::MbtJson::String("owner")), ("members", mbt_compat::MbtJson::Array([])), ("added", mbt_compat::MbtJson::Array([]))]))))
+  settings::open_add_people(core, here, Some(codec::Json::Object(collections::ordered_map_from_array([("role", codec::Json::String("owner")), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))]))))
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find("name@example.com，可粘贴多个"))
   t.tap(x + 4.0, y + 4.0)
@@ -603,11 +603,11 @@ fn add_people_typing(w : Double, platform : Int, typed : String, asked : Array[A
       if name == "workspace.addMembers" {
         let emails : Array[String] = []
         match params {
-          mbt_compat::MbtJson::Object(o) =>
+          codec::Json::Object(o) =>
           match collections::ordered_map_get_mapkey(o, "emails") {
-            Some(mbt_compat::MbtJson::Array(a)) =>
+            Some(codec::Json::Array(a)) =>
             { for e in a {
-              if e is mbt_compat::MbtJson::String(x) {
+              if e is codec::Json::String(x) {
                 emails.push(x)
               }
             } }
@@ -616,7 +616,7 @@ fn add_people_typing(w : Double, platform : Int, typed : String, asked : Array[A
           _ => ()
         }
         asked.push(emails)
-        done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("joined", mbt_compat::MbtJson::Array([])), ("added", mbt_compat::MbtJson::Array(collections::arr_map(emails, mbt_compat::MbtJson::string))), ("already", mbt_compat::MbtJson::Array([]))]))))
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("joined", codec::Json::Array([])), ("added", codec::Json::Array(collections::arr_map(emails, codec::Json::string))), ("already", codec::Json::Array([]))]))))
       } else {
         (base.call)(name, params, done)
       }
@@ -629,7 +629,7 @@ fn add_people_typing(w : Double, platform : Int, typed : String, asked : Array[A
   t.run_for(ui::move_most_ms)
   let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-  settings::open_add_people(core, here, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("role", mbt_compat::MbtJson::String("owner")), ("members", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("email", mbt_compat::MbtJson::String("ana@example.com")), ("role", mbt_compat::MbtJson::String("member"))]))])), ("added", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("email", mbt_compat::MbtJson::String("he@example.com")), ("role", mbt_compat::MbtJson::String("member"))]))]))]))))
+  settings::open_add_people(core, here, Some(codec::Json::Object(collections::ordered_map_from_array([("role", codec::Json::String("owner")), ("members", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("ana@example.com")), ("role", codec::Json::String("member"))]))])), ("added", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("he@example.com")), ("role", codec::Json::String("member"))]))]))]))))
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find(if lang == Some("en") { "name@example.com (you can paste several)" } else { "name@example.com，可粘贴多个" }))
   t.tap(x + 4.0, y + 4.0)
@@ -840,8 +840,8 @@ test "安全, at each width and with either hand: 更新 sends software.update f
   for case in [("station", "ws1/st2"), ("other", "ws2/st9")] {
     let (mode, station) = case
     for __mbt_for_306 in page_cases { let (w, platform) = __mbt_for_306;
-      let asked : Array[mbt_compat::MbtJson] = []
-      let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+      let asked : Array[codec::Json] = []
+      let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
       let t = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-" + mode, over=fn(base) {
         { let __mbt_su_b_289 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_289.topic_read, topic_key: __mbt_su_b_289.topic_key, topic_keyed: __mbt_su_b_289.topic_keyed, topic_scope: __mbt_su_b_289.topic_scope, topic_alive: __mbt_su_b_289.topic_alive, topic_lease_own: __mbt_su_b_289.topic_lease_own, waits: __mbt_su_b_289.waits, generation: __mbt_su_b_289.generation, call: fn(name, params, done) {
           if name == "software.update" {
@@ -861,7 +861,7 @@ test "安全, at each width and with either hand: 更新 sends software.update f
         t.tap(x + bw / 2.0, y + bh / 2.0)
         t.frame()
         { let __mbt_aa_291 = asked.length(); let __mbt_aa_292 = 1; let __mbt_aa_293 : String = at; if !(__mbt_aa_291 == __mbt_aa_292) { panic("assert_eq failed at security_wbtest.mbt:889" + ": " + __mbt_aa_293) } }
-        { let __mbt_aa_294 = asked[0]; let __mbt_aa_295 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String("station"))])); let __mbt_aa_296 : String = at; if !(__mbt_aa_294 == __mbt_aa_295) { panic("assert_eq failed at security_wbtest.mbt:890" + ": " + __mbt_aa_296) } }
+        { let __mbt_aa_294 = asked[0]; let __mbt_aa_295 = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String("station"))])); let __mbt_aa_296 : String = at; if !(__mbt_aa_294 == __mbt_aa_295) { panic("assert_eq failed at security_wbtest.mbt:890" + ": " + __mbt_aa_296) } }
         // (pressed again where it was while asked: nothing more sent, a ring in its place)
         t.tap(x + bw / 2.0, y + bh / 2.0)
         t.frame()
@@ -869,7 +869,7 @@ test "安全, at each width and with either hand: 更新 sends software.update f
         { let __mbt_aa_297 = asked.length(); let __mbt_aa_298 = 1; let __mbt_aa_299 : String = at; if !(__mbt_aa_297 == __mbt_aa_298) { panic("assert_eq failed at security_wbtest.mbt:895" + ": " + __mbt_aa_299) } }
         { let __mbt_aa_300 = updates_drawn(t).length(); let __mbt_aa_301 = 0; let __mbt_aa_302 : String = at; if !(__mbt_aa_300 == __mbt_aa_301) { panic("assert_eq failed at security_wbtest.mbt:896" + ": " + __mbt_aa_302) } }
         // (answered: 更新 again, as the core says it may be)
-        answers[0](Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+        answers[0](Ok(codec::Json::Object(collections::ordered_map_new())))
         t.run_for(ui::move_most_ms)
         { let __mbt_aa_303 = updates_drawn(t).length(); let __mbt_aa_304 = 1; let __mbt_aa_305 : String = at; if !(__mbt_aa_303 == __mbt_aa_304) { panic("assert_eq failed at security_wbtest.mbt:900" + ": " + __mbt_aa_305) } }
       } else { { let __mbt_aa_290 = "\{at}: \{shown.length()} 更新 drawn"; panic("abort: fail at security_wbtest.mbt:885: " + __mbt_aa_290) } }
@@ -896,7 +896,7 @@ fn drawn_whole(t : ui::Tester, words : String) -> Bool {
 ///|
 /// The page in `mode`, safe mode's calls of this device held: each asked of the made-up core as it would be (at work),
 /// answered only as the test says (`answer`).
-fn lock_held_tester(mode : String, w : Double, platform : Int, asked : Array[(String, mbt_compat::MbtJson)], answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]) -> ui::Tester {
+fn lock_held_tester(mode : String, w : Double, platform : Int, asked : Array[(String, codec::Json)], answers : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> ui::Tester {
   setting_tester(.Security, w, platform=platform, mode=mode, over=fn(base) {
     { let __mbt_su_b_307 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_307.topic_read, topic_key: __mbt_su_b_307.topic_key, topic_keyed: __mbt_su_b_307.topic_keyed, topic_scope: __mbt_su_b_307.topic_scope, topic_alive: __mbt_su_b_307.topic_alive, topic_lease_own: __mbt_su_b_307.topic_lease_own, waits: __mbt_su_b_307.waits, generation: __mbt_su_b_307.generation, call: fn(name, params, done) {
       if name == "lock.confirmSigner" || name == "lock.open" || name == "lock.pair" {
@@ -913,8 +913,8 @@ fn lock_held_tester(mode : String, w : Double, platform : Int, asked : Array[(St
 ///|
 test "安全, at each width and with either hand: let in by its person's own lock without its signer, 验证 asks lock.confirmSigner once, a ring on it meanwhile, then trusted; no approval asked" {
   for __mbt_for_327 in page_cases { let (w, platform) = __mbt_for_327;
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
-    let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+    let asked : Array[(String, codec::Json)] = []
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let t = lock_held_tester("settings-security-confirm", w, platform, asked, answers)
     t.run_for(ui::move_most_ms)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
@@ -931,9 +931,9 @@ test "安全, at each width and with either hand: let in by its person's own loc
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_314 = asked.length(); let __mbt_aa_315 = 1; let __mbt_aa_316 : String = at; if !(__mbt_aa_314 == __mbt_aa_315) { panic("assert_eq failed at security_wbtest.mbt:960" + ": " + __mbt_aa_316) } }
     { let __mbt_aa_317 = asked[0].0; let __mbt_aa_318 = "lock.confirmSigner"; let __mbt_aa_319 : String = at; if !(__mbt_aa_317 == __mbt_aa_318) { panic("assert_eq failed at security_wbtest.mbt:961" + ": " + __mbt_aa_319) } }
-    { let __mbt_aa_320 = asked[0].1; let __mbt_aa_321 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("ws1"))])); let __mbt_aa_322 : String = at; if !(__mbt_aa_320 == __mbt_aa_321) { panic("assert_eq failed at security_wbtest.mbt:962" + ": " + __mbt_aa_322) } }
+    { let __mbt_aa_320 = asked[0].1; let __mbt_aa_321 = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])); let __mbt_aa_322 : String = at; if !(__mbt_aa_320 == __mbt_aa_321) { panic("assert_eq failed at security_wbtest.mbt:962" + ": " + __mbt_aa_322) } }
     settings::fixture_lock_done()
-    answers[0](Ok(mbt_compat::MbtJson::Null))
+    answers[0](Ok(codec::Json::Null))
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_323 = lock_said_from(t, "此设备需完成一次验证"); let __mbt_aa_324 : String = at; if __mbt_aa_323 { panic("assertion failed at security_wbtest.mbt:966: " + __mbt_aa_324) } }
     { let __mbt_aa_325 = t.find("安全模式已开启") is Some(_); let __mbt_aa_326 : String = at; if !(__mbt_aa_325) { panic("assertion failed at security_wbtest.mbt:967: " + __mbt_aa_326) } }
@@ -970,8 +970,8 @@ test "安全, at each width and with either hand: an upgraded workspace off by a
 ///|
 test "安全, at each width and with either hand: off by this person, 重新开启安全模式 asks lock.open once with no page of its own, a ring on it meanwhile, then on" {
   for __mbt_for_363 in page_cases { let (w, platform) = __mbt_for_363;
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
-    let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+    let asked : Array[(String, codec::Json)] = []
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let t = lock_held_tester("settings-security-again", w, platform, asked, answers)
     t.run_for(ui::move_most_ms)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
@@ -984,10 +984,10 @@ test "安全, at each width and with either hand: off by this person, 重新开�
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_348 = asked.length(); let __mbt_aa_349 = 1; let __mbt_aa_350 : String = at; if !(__mbt_aa_348 == __mbt_aa_349) { panic("assert_eq failed at security_wbtest.mbt:1013" + ": " + __mbt_aa_350) } }
     { let __mbt_aa_351 = asked[0].0; let __mbt_aa_352 = "lock.open"; let __mbt_aa_353 : String = at; if !(__mbt_aa_351 == __mbt_aa_352) { panic("assert_eq failed at security_wbtest.mbt:1014" + ": " + __mbt_aa_353) } }
-    { let __mbt_aa_354 = asked[0].1; let __mbt_aa_355 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("ws1"))])); let __mbt_aa_356 : String = at; if !(__mbt_aa_354 == __mbt_aa_355) { panic("assert_eq failed at security_wbtest.mbt:1015" + ": " + __mbt_aa_356) } }
+    { let __mbt_aa_354 = asked[0].1; let __mbt_aa_355 = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])); let __mbt_aa_356 : String = at; if !(__mbt_aa_354 == __mbt_aa_355) { panic("assert_eq failed at security_wbtest.mbt:1015" + ": " + __mbt_aa_356) } }
     { let __mbt_aa_357 = sfbase::app.nav.pages().contains(sfbase::Page::Setting(.SecurityOpen)); let __mbt_aa_358 : String = at; if __mbt_aa_357 { panic("assertion failed at security_wbtest.mbt:1016: " + __mbt_aa_358) } }
     settings::fixture_lock_done()
-    answers[0](Ok(mbt_compat::MbtJson::Null))
+    answers[0](Ok(codec::Json::Null))
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_359 = t.find("安全模式已开启") is Some(_); let __mbt_aa_360 : String = at; if !(__mbt_aa_359) { panic("assertion failed at security_wbtest.mbt:1020: " + __mbt_aa_360) } }
     { let __mbt_aa_361 = drawn_whole(t, "重新开启安全模式"); let __mbt_aa_362 : String = at; if __mbt_aa_361 { panic("assertion failed at security_wbtest.mbt:1021: " + __mbt_aa_362) } }
@@ -1027,8 +1027,8 @@ test "安全, at each width and with either hand: none of its person's devices a
 ///|
 test "安全, at each width and with either hand: trusted here, its person's own lock begun elsewhere not naming it: 完成此设备的批准 and 发送批准请求 offered, nothing waiting in front, lock.pair asked (FB-45)" {
   for __mbt_for_394 in page_cases { let (w, platform) = __mbt_for_394;
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
-    let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+    let asked : Array[(String, codec::Json)] = []
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let t = lock_held_tester("settings-security-own-outside", w, platform, asked, answers)
     t.run_for(ui::move_most_ms)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
@@ -1043,14 +1043,14 @@ test "安全, at each width and with either hand: trusted here, its person's own
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_385 = asked.length(); let __mbt_aa_386 = 1; let __mbt_aa_387 : String = at; if !(__mbt_aa_385 == __mbt_aa_386) { panic("assert_eq failed at security_wbtest.mbt:1075" + ": " + __mbt_aa_387) } }
     { let __mbt_aa_388 = asked[0].0; let __mbt_aa_389 = "lock.pair"; let __mbt_aa_390 : String = at; if !(__mbt_aa_388 == __mbt_aa_389) { panic("assert_eq failed at security_wbtest.mbt:1076" + ": " + __mbt_aa_390) } }
-    { let __mbt_aa_391 = asked[0].1; let __mbt_aa_392 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("ws1"))])); let __mbt_aa_393 : String = at; if !(__mbt_aa_391 == __mbt_aa_392) { panic("assert_eq failed at security_wbtest.mbt:1077" + ": " + __mbt_aa_393) } }
+    { let __mbt_aa_391 = asked[0].1; let __mbt_aa_392 = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])); let __mbt_aa_393 : String = at; if !(__mbt_aa_391 == __mbt_aa_392) { panic("assert_eq failed at security_wbtest.mbt:1077" + ": " + __mbt_aa_393) } }
   }
 }
 
 ///|
 test "安全 trusted here, its own lock not naming it, at 1.3x words on a narrow window: nothing cut or overlapping (FB-45)" {
-  let asked : Array[(String, mbt_compat::MbtJson)] = []
-  let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+  let asked : Array[(String, codec::Json)] = []
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let t = lock_held_tester("settings-security-own-outside", 390.0, 2, asked, answers)
   t.set_font_scale(1.3)
   t.run_for(ui::move_most_ms)
@@ -1063,26 +1063,26 @@ test "安全 trusted here, its own lock not naming it, at 1.3x words on a narrow
 test "工作区设置: legacyOrigin shows 切换为 monoid card and confirm dialog with facts, calls lock.switchToMonoid, hides when cleared, and does not appear in 安全" {
   for __mbt_for_433 in page_cases { let (w, platform) = __mbt_for_433;
     let legacy = signals::ref_new(true)
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
+    let asked : Array[(String, codec::Json)] = []
     let t = setting_tester(.Workspace, w, platform=platform, over=fn(base) {
-      { let __mbt_su_b_398 = base; let __mbt_su_f_399 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+      { let __mbt_su_b_398 = base; let __mbt_su_f_399 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
         if name == "lock.switchToMonoid" {
           asked.push((name, params))
           legacy.v = false
           settings::fixture_changed()
-          done(Ok(mbt_compat::MbtJson::Null))
+          done(Ok(codec::Json::Null))
         } else {
           (base.call)(name, params, done)
         }
-      }; let __mbt_su_f_400 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+      }; let __mbt_su_f_400 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
         settings::fixture_followed()
         let r = (base.topic_read)(name, params)
         if name == "lock" && legacy.v {
           match r.value {
-            Some(mbt_compat::MbtJson::Object(m)) => {
+            Some(codec::Json::Object(m)) => {
               let copy = m.copy()
-              copy.set("legacyOrigin", mbt_compat::MbtJson::String("https://app.still.fail"))
-              { let __mbt_su_b_401 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_401.error, version: r.version + 1 } }
+              copy.set("legacyOrigin", codec::Json::String("https://app.still.fail"))
+              { let __mbt_su_b_401 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_401.error, version: r.version + 1 } }
             }
             _ => r
           }
@@ -1113,7 +1113,7 @@ test "工作区设置: legacyOrigin shows 切换为 monoid card and confirm dial
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_420 = asked.length(); let __mbt_aa_421 = 1; let __mbt_aa_422 : String = at; if !(__mbt_aa_420 == __mbt_aa_421) { panic("assert_eq failed at security_wbtest.mbt:1149" + ": " + __mbt_aa_422) } }
     { let __mbt_aa_423 = asked[0].0; let __mbt_aa_424 = "lock.switchToMonoid"; let __mbt_aa_425 : String = at; if !(__mbt_aa_423 == __mbt_aa_424) { panic("assert_eq failed at security_wbtest.mbt:1150" + ": " + __mbt_aa_425) } }
-    { let __mbt_aa_426 = asked[0].1; let __mbt_aa_427 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("ws1"))])); let __mbt_aa_428 : String = at; if !(__mbt_aa_426 == __mbt_aa_427) { panic("assert_eq failed at security_wbtest.mbt:1151" + ": " + __mbt_aa_428) } }
+    { let __mbt_aa_426 = asked[0].1; let __mbt_aa_427 = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])); let __mbt_aa_428 : String = at; if !(__mbt_aa_426 == __mbt_aa_427) { panic("assert_eq failed at security_wbtest.mbt:1151" + ": " + __mbt_aa_428) } }
     { let __mbt_aa_429 = sf::presenting(); let __mbt_aa_430 : String = at; if __mbt_aa_429 { panic("assertion failed at security_wbtest.mbt:1152: " + __mbt_aa_430) } }
     { let __mbt_aa_431 = drawn_whole(t, "切换为 monoid"); let __mbt_aa_432 : String = at; if __mbt_aa_431 { panic("assertion failed at security_wbtest.mbt:1153: " + __mbt_aa_432) } }
   }
@@ -1123,10 +1123,10 @@ test "工作区设置: legacyOrigin shows 切换为 monoid card and confirm dial
       let r = (base.topic_read)(name, params)
       if name == "lock" {
         match r.value {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let copy = m.copy()
-            copy.set("legacyOrigin", mbt_compat::MbtJson::String("https://app.still.fail"))
-            { let __mbt_su_b_435 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_435.error, version: __mbt_su_b_435.version } }
+            copy.set("legacyOrigin", codec::Json::String("https://app.still.fail"))
+            { let __mbt_su_b_435 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_435.error, version: __mbt_su_b_435.version } }
           }
           _ => r
         }
@@ -1143,10 +1143,10 @@ test "工作区设置: legacyOrigin shows 切换为 monoid card and confirm dial
       let r = (base.topic_read)(name, params)
       if name == "lock" {
         match r.value {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let copy = m.copy()
-            copy.set("legacyOrigin", mbt_compat::MbtJson::String("https://app.still.fail"))
-            { let __mbt_su_b_438 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_438.error, version: __mbt_su_b_438.version } }
+            copy.set("legacyOrigin", codec::Json::String("https://app.still.fail"))
+            { let __mbt_su_b_438 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_438.error, version: __mbt_su_b_438.version } }
           }
           _ => r
         }
@@ -1169,9 +1169,9 @@ test "等待批准页: approver rows show ownerText and appText subtitle cleanly
       { let __mbt_su_b_442 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         let r = (base.topic_read)(name, params)
         if name == "lock" {
-          let pair : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("code")), ("approvers", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("dev1")), ("kind", mbt_compat::MbtJson::String("computer")), ("nameText", mbt_compat::MbtJson::String("Lin 的 MacBook")), ("appText", mbt_compat::MbtJson::String("still.fail 桌面版")), ("showing", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("dev2")), ("kind", mbt_compat::MbtJson::String("phone")), ("nameText", mbt_compat::MbtJson::String("Pixel 9")), ("ownerText", mbt_compat::MbtJson::String("Ana")), ("appText", mbt_compat::MbtJson::String("monoid Android")), ("showing", mbt_compat::MbtJson::True)]))]))]))
-          let me : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False), ("pair", pair)]))
-          { let __mbt_su_b_443 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("locked", mbt_compat::MbtJson::True), ("me", me)]))), error: __mbt_su_b_443.error, version: __mbt_su_b_443.version } }
+          let pair : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("code")), ("approvers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("dev1")), ("kind", codec::Json::String("computer")), ("nameText", codec::Json::String("Lin 的 MacBook")), ("appText", codec::Json::String("still.fail 桌面版")), ("showing", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("dev2")), ("kind", codec::Json::String("phone")), ("nameText", codec::Json::String("Pixel 9")), ("ownerText", codec::Json::String("Ana")), ("appText", codec::Json::String("monoid Android")), ("showing", codec::Json::True)]))]))]))
+          let me : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::True), ("unsigned", codec::Json::False), ("pair", pair)]))
+          { let __mbt_su_b_443 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("me", me)]))), error: __mbt_su_b_443.error, version: __mbt_su_b_443.version } }
         } else {
           r
         }
@@ -1196,12 +1196,12 @@ test "安全: tooOld unprotected station shows tooOld warning without offering �
         let r = (base.topic_read)(name, params)
         if name == "lock" {
           match r.value {
-            Some(mbt_compat::MbtJson::Object(m)) => {
+            Some(codec::Json::Object(m)) => {
               let copy = m.copy()
-              copy.set("owner", mbt_compat::MbtJson::True)
-              copy.set("signs", mbt_compat::MbtJson::True)
-              copy.set("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st1")), ("name", mbt_compat::MbtJson::String("Willow")), ("protected", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st2")), ("name", mbt_compat::MbtJson::String("OldBox")), ("protected", mbt_compat::MbtJson::False), ("tooOld", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st3")), ("name", mbt_compat::MbtJson::String("FreshBox")), ("protected", mbt_compat::MbtJson::False)]))]))
-              { let __mbt_su_b_456 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_456.error, version: r.version + 1 } }
+              copy.set("owner", codec::Json::True)
+              copy.set("signs", codec::Json::True)
+              copy.set("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("protected", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st2")), ("name", codec::Json::String("OldBox")), ("protected", codec::Json::False), ("tooOld", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st3")), ("name", codec::Json::String("FreshBox")), ("protected", codec::Json::False)]))]))
+              { let __mbt_su_b_456 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_456.error, version: r.version + 1 } }
             }
             _ => r
           }
@@ -1233,17 +1233,17 @@ test "等待批准页: devices named by the stations alone are said unverified w
         { let __mbt_su_b_465 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
           let r = (base.topic_read)(name, params)
           if name == "lock" {
-            let pair : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String(if state == "plain" { "finding" } else { state })), ("approvers", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("dev1")), ("kind", mbt_compat::MbtJson::String("computer")), ("nameText", mbt_compat::MbtJson::String("Lin 的 MacBook")), ("showing", (if (state == "code") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))]))]))
+            let pair : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String(if state == "plain" { "finding" } else { state })), ("approvers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("dev1")), ("kind", codec::Json::String("computer")), ("nameText", codec::Json::String("Lin 的 MacBook")), ("showing", (if (state == "code") { codec::Json::True } else { codec::Json::False }))]))]))]))
             let pair = match pair {
-              mbt_compat::MbtJson::Object(m) if state != "plain" => {
+              codec::Json::Object(m) if state != "plain" => {
                 let copy = m.copy()
-                copy.set("approversUnverifiedText", mbt_compat::MbtJson::String(words))
-                mbt_compat::MbtJson::Object(copy)
+                copy.set("approversUnverifiedText", codec::Json::String(words))
+                codec::Json::Object(copy)
               }
               _ => pair
             }
-            let me : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False), ("pair", pair)]))
-            { let __mbt_su_b_466 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("locked", mbt_compat::MbtJson::True), ("me", me)]))), error: __mbt_su_b_466.error, version: __mbt_su_b_466.version } }
+            let me : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::True), ("unsigned", codec::Json::False), ("pair", pair)]))
+            { let __mbt_su_b_466 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("me", me)]))), error: __mbt_su_b_466.error, version: __mbt_su_b_466.version } }
           } else {
             r
           }
@@ -1262,16 +1262,16 @@ test "等待批准页: devices named by the stations alone are said unverified w
 ///|
 /// 安全 in `mode` at `w` (platform `platform`), the calls of the person's own lock asked of it kept in `asked` (answered
 /// at once), each topic it reads named in `read`.
-fn own_off_tester(mode : String, w : Double, platform : Int, asked : Array[(String, mbt_compat::MbtJson)], read : Array[String]) -> ui::Tester {
+fn own_off_tester(mode : String, w : Double, platform : Int, asked : Array[(String, codec::Json)], read : Array[String]) -> ui::Tester {
   setting_tester(.Security, w, platform=platform, mode=mode, over=fn(base) {
-    { let __mbt_su_b_475 = base; let __mbt_su_f_476 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+    { let __mbt_su_b_475 = base; let __mbt_su_f_476 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
       if name.starts_with("adb.personal") {
         asked.push((name, params))
-        done(Ok(mbt_compat::MbtJson::Null))
+        done(Ok(codec::Json::Null))
       } else {
         (base.call)(name, params, done)
       }
-    }; let __mbt_su_f_477 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    }; let __mbt_su_f_477 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
       read.push(name)
       (base.topic_read)(name, params)
     }; sfbase::Source::{ ..__mbt_su_b_475, call: __mbt_su_f_476, topic_read: __mbt_su_f_477 } }
@@ -1281,7 +1281,7 @@ fn own_off_tester(mode : String, w : Double, platform : Int, asked : Array[(Stri
 ///|
 test "安全 with safe mode off, this device off its person's own lock and none of theirs to ask: 发送批准请求 and 我的其它设备都不在了 over the off card, at each width and with either hand (FB-99)" {
   for __mbt_for_499 in page_cases { let (w, platform) = __mbt_for_499;
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
+    let asked : Array[(String, codec::Json)] = []
     let read : Array[String] = []
     let t = own_off_tester("settings-security-own-off", w, platform, asked, read)
     t.run_for(ui::move_most_ms)
@@ -1297,7 +1297,7 @@ test "安全 with safe mode off, this device off its person's own lock and none 
     (match tap_words(t, "发送批准请求") { Ok(__mbt_ok_192) => __mbt_ok_192, Err(__mbt_err_193) => panic((__mbt_err_193).to_string()) })
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_490 = collections::arr_map(asked, fn(a) { a.0 }); let __mbt_aa_491 = ["adb.personalJoin"]; let __mbt_aa_492 : String = at; if !(__mbt_aa_490 == __mbt_aa_491) { panic("assert_eq failed at security_wbtest.mbt:1386" + ": " + __mbt_aa_492) } }
-    { let __mbt_aa_493 = asked[0].1; let __mbt_aa_494 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("s"))])); let __mbt_aa_495 : String = at; if !(__mbt_aa_493 == __mbt_aa_494) { panic("assert_eq failed at security_wbtest.mbt:1387" + ": " + __mbt_aa_495) } }
+    { let __mbt_aa_493 = asked[0].1; let __mbt_aa_494 = codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s"))])); let __mbt_aa_495 : String = at; if !(__mbt_aa_493 == __mbt_aa_494) { panic("assert_eq failed at security_wbtest.mbt:1387" + ": " + __mbt_aa_495) } }
     scrolled_to(t, w, "我的其它设备都不在了")
     (match tap_words(t, "我的其它设备都不在了") { Ok(__mbt_ok_194) => __mbt_ok_194, Err(__mbt_err_195) => panic((__mbt_err_195).to_string()) })
     t.run_for(ui::move_most_ms)
@@ -1308,7 +1308,7 @@ test "安全 with safe mode off, this device off its person's own lock and none 
 ///|
 test "安全 with safe mode off, its person's trusted devices set up again elsewhere: 是我做的，继续 asks adb.personalForget (FB-99)" {
   for __mbt_for_509 in page_cases { let (w, platform) = __mbt_for_509;
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
+    let asked : Array[(String, codec::Json)] = []
     let read : Array[String] = []
     let t = own_off_tester("settings-security-own-off-replaced", w, platform, asked, read)
     t.run_for(ui::move_most_ms)
@@ -1327,7 +1327,7 @@ test "安全 with safe mode off, its person's trusted devices set up again elsew
 ///|
 test "安全 with safe mode off, this device on its person's own lock or with none (no `ownStep`): no step offered, 共享调试's topic never read (FB-99)" {
   for __mbt_for_520 in page_cases { let (w, platform) = __mbt_for_520;
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
+    let asked : Array[(String, codec::Json)] = []
     let read : Array[String] = []
     let t = own_off_tester("settings-security-off-owner", w, platform, asked, read)
     t.run_for(ui::move_most_ms)
@@ -1344,7 +1344,7 @@ test "安全 with safe mode off, this device on its person's own lock or with no
 
 ///|
 test "安全 off, this device off its own lock, at 1.3x words on a narrow window: nothing cut or overlapping (FB-99)" {
-  let asked : Array[(String, mbt_compat::MbtJson)] = []
+  let asked : Array[(String, codec::Json)] = []
   let read : Array[String] = []
   let t = own_off_tester("settings-security-own-off", 390.0, 2, asked, read)
   t.set_font_scale(1.3)

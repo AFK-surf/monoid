@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -331,7 +331,7 @@ test "bar ios27: reduced_motion suppresses tap droplet/held lift, and glass_soli
   // 3. Frosted material: bar uses kind==5 frosted glass, held pill stays uninflated with zero lens glass (no blurry blob over icons)
   new_run()
   let fsrc = sffixture::fixture("home")
-  (fsrc.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_344_41 : Array[(String, mbt_compat::MbtJson)] = [("glass", mbt_compat::MbtJson::String("frosted"))]; collections::ordered_map_from_array(__mbt_pairs_344_41) })), sfbase::answer_unread)
+  (fsrc.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_344_41 : Array[(String, codec::Json)] = [("glass", codec::Json::String("frosted"))]; collections::ordered_map_from_array(__mbt_pairs_344_41) })), sfbase::answer_unread)
   let tf = ui::Tester::new(fn(c) { view(c, fsrc) }, tree=app_tree(fsrc), w=390.0, h=844.0, platform=2, loc="src/sfapp/bar_ios27_motion_wbtest.mbt:345:12-345:103@stillfail")
   to_bar_rest(tf)
   let rest_glass_n = tf.drawn_glass().length()

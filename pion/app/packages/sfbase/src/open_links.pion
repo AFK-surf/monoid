@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "signals"
 import "sf"
@@ -44,7 +44,7 @@ pub struct LinkTarget {
 }
 
 ///|
-pub fn link_target(v : mbt_compat::MbtJson) -> LinkTarget {
+pub fn link_target(v : codec::Json) -> LinkTarget {
   let j = Some(v)
   LinkTarget::{
     opens: settings::text(j, "opens"),
@@ -56,11 +56,11 @@ pub fn link_target(v : mbt_compat::MbtJson) -> LinkTarget {
     service: settings::text(j, "service"),
     history: settings::text(j, "history"),
     entry: match settings::field(j, "entry") {
-      Some(mbt_compat::MbtJson::Number(n, _)) => Some(n.to_int())
+      Some(codec::Json::Number(n, _)) => Some(n.to_int())
       _ => Option::None
     },
     message: match settings::field(j, "message") {
-      Some(mbt_compat::MbtJson::Number(n, _)) if n > 0.0 => Some(n)
+      Some(codec::Json::Number(n, _)) if n > 0.0 => Some(n)
       _ => Option::None
     },
     // (a terminal's link says its id as `terminal`: kept as `screen`, told apart by `opens`)
@@ -142,10 +142,10 @@ pub fn signed_out_links(src : Source) -> Unit {
   links_later_said()
   for url in given {
     hostapi::log("link opens " + url + " (signed out)")
-    (src.call)("link.parse", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("url", mbt_compat::MbtJson::String(url))])), fn(r) {
+    (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
       match r {
         Result::Ok(t) if (match t { .Object(_) => (settings::text(Some(t), "opens") == "invite" && settings::text(Some(t), "token") != ""), _ => false }) => (shell.v.open_invite)(settings::text(Some(t), "token"))
-        Ok(mbt_compat::MbtJson::Object(_)) => link_opened_with(url)
+        Ok(codec::Json::Object(_)) => link_opened_with(url)
         _ => ()
       }
     })
@@ -161,7 +161,7 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
   let notice = match notice { Some(__mbt_v) => __mbt_v, None => false }
   let or_else = match or_else { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
-  (src.call)("link.parse", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("url", mbt_compat::MbtJson::String(url))])), fn(r) {
+  (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
     match r {
       Result::Ok(t) if (match t { .Object(_) => true, _ => false }) => if !open_target(src, link_target(t), outside, at, notice=notice) { or_else() }
       Ok(_) => or_else()

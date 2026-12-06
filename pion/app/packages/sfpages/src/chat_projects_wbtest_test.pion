@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -30,7 +30,7 @@ fn cp_reset() -> Unit {
 }
 
 ///|
-fn cp_proposal_msg(seq : Int, name? : String, note? : String, refs? : Array[String], status? : String, resolved_project? : Option[String], multi_slice? : Bool) -> mbt_compat::MbtJson {
+fn cp_proposal_msg(seq : Int, name? : String, note? : String, refs? : Array[String], status? : String, resolved_project? : Option[String], multi_slice? : Bool) -> codec::Json {
   let name = match name { Some(__mbt_v) => __mbt_v, None => "chat-projects" }
   let note = match note { Some(__mbt_v) => __mbt_v, None => "Agent 与人协作的 Chat 分类系统，用于管理跨站点对话归属。" }
   let refs = match refs { Some(__mbt_v) => __mbt_v, None => ["AFK-surf/monoid", "https://github.com/AFK-surf/monoid"] }
@@ -38,41 +38,41 @@ fn cp_proposal_msg(seq : Int, name? : String, note? : String, refs? : Array[Stri
   let resolved_project = match resolved_project { Some(__mbt_v) => __mbt_v, None => Option::None }
   let multi_slice = match multi_slice { Some(__mbt_v) => __mbt_v, None => false }
 
-  let prop : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("prop-" + seq.to_string())), ("name", mbt_compat::MbtJson::String(name)), ("note", mbt_compat::MbtJson::String(note)), ("refs", mbt_compat::MbtJson::Array(collections::arr_map(refs, mbt_compat::MbtJson::string))), ("proposer", mbt_compat::MbtJson::String("agent")), ("status", mbt_compat::MbtJson::String(status))])
+  let prop : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("prop-" + seq.to_string())), ("name", codec::Json::String(name)), ("note", codec::Json::String(note)), ("refs", codec::Json::Array(collections::arr_map(refs, codec::Json::string))), ("proposer", codec::Json::String("agent")), ("status", codec::Json::String(status))])
   match resolved_project {
-    Some(rp) => prop.set("resolvedProject", mbt_compat::MbtJson::String(rp))
+    Some(rp) => prop.set("resolvedProject", codec::Json::String(rp))
     Option::None => ()
   }
   let (txt, md) = if multi_slice {
     let p1 = "第一段：这是一个跨越多片渲染的长消息，确保静默提案条只在最后一片渲染一次。"
     let p2 = "第二段：继续补充更多说明内容，验证不会在中途切片重复出现确认条。"
     let p3 = "第三段：最后一片结束，下方应仅出现一次建议新建项目确认条。"
-    (p1 + "\n\n" + p2 + "\n\n" + p3, mbt_compat::MbtJson::Array([body_para(p1), body_para(p2), body_para(p3)]))
+    (p1 + "\n\n" + p2 + "\n\n" + p3, codec::Json::Array([body_para(p1), body_para(p2), body_para(p3)]))
   } else {
     let p1 = "已完成分类分析，建议新建项目归档相关对话。"
     (p1, body_md(p1))
   }
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_54_16 : Array[(String, mbt_compat::MbtJson)] = [("seq", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("thread", mbt_compat::MbtJson::Number(7.0, Option::None)), ("ts", mbt_compat::MbtJson::String("cp" + seq.to_string())), ("createdAt", mbt_compat::MbtJson::Number(1.7e12 + seq.to_double() * 60000.0, Option::None)), ("authorKind", mbt_compat::MbtJson::String("agent")), ("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String(txt)), ("md", md), ("by", mbt_compat::MbtJson::Object(({ let __mbt_pairs_63_24 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("Claude")), ("agent", mbt_compat::MbtJson::String("s-c1"))]; collections::ordered_map_from_array(__mbt_pairs_63_24) }))), ("proposal", mbt_compat::MbtJson::Object(prop))]; collections::ordered_map_from_array(__mbt_pairs_54_16) }))
+  codec::Json::Object(({ let __mbt_pairs_54_16 : Array[(String, codec::Json)] = [("seq", codec::Json::Number(seq.to_double(), Option::None)), ("thread", codec::Json::Number(7.0, Option::None)), ("ts", codec::Json::String("cp" + seq.to_string())), ("createdAt", codec::Json::Number(1.7e12 + seq.to_double() * 60000.0, Option::None)), ("authorKind", codec::Json::String("agent")), ("author", codec::Json::String("Claude")), ("text", codec::Json::String(txt)), ("md", md), ("by", codec::Json::Object(({ let __mbt_pairs_63_24 : Array[(String, codec::Json)] = [("name", codec::Json::String("Claude")), ("agent", codec::Json::String("s-c1"))]; collections::ordered_map_from_array(__mbt_pairs_63_24) }))), ("proposal", codec::Json::Object(prop))]; collections::ordered_map_from_array(__mbt_pairs_54_16) }))
 }
 
 ///|
-fn cp_chat_view(projects : Bool, msgs : Array[mbt_compat::MbtJson], project? : Option[String], locked? : Bool, tags? : Array[String], title? : String) -> sfbase::ChatView {
+fn cp_chat_view(projects : Bool, msgs : Array[codec::Json], project? : Option[String], locked? : Bool, tags? : Array[String], title? : String) -> sfbase::ChatView {
   let project = match project { Some(__mbt_v) => __mbt_v, None => Some("monoid") }
   let locked = match locked { Some(__mbt_v) => __mbt_v, None => true }
   let tags = match tags { Some(__mbt_v) => __mbt_v, None => ["ui-review", "ios"] }
   let title = match title { Some(__mbt_v) => __mbt_v, None => "Chat 分类系统联调" }
 
-  let base : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String(title)), ("thread", mbt_compat::MbtJson::Object(({ let __mbt_pairs_79_28 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_79_28) }))), ("messages", mbt_compat::MbtJson::Array([])), ("projects", (if projects { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("projectsWritable", (if projects { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("projectLocked", (if locked { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("tags", mbt_compat::MbtJson::Array(collections::arr_map(tags, mbt_compat::MbtJson::string)))])
+  let base : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("title", codec::Json::String(title)), ("thread", codec::Json::Object(({ let __mbt_pairs_79_28 : Array[(String, codec::Json)] = [("id", codec::Json::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_79_28) }))), ("messages", codec::Json::Array([])), ("projects", (if projects { codec::Json::True } else { codec::Json::False })), ("projectsWritable", (if projects { codec::Json::True } else { codec::Json::False })), ("projectLocked", (if locked { codec::Json::True } else { codec::Json::False })), ("tags", codec::Json::Array(collections::arr_map(tags, codec::Json::string)))])
   match project {
-    Some(p) => base.set("project", mbt_compat::MbtJson::String(p))
+    Some(p) => base.set("project", codec::Json::String(p))
     Option::None => ()
   }
-  let v = sfbase::chat_view_made(mbt_compat::MbtJson::Object(base))
+  let v = sfbase::chat_view_made(codec::Json::Object(base))
   { let __mbt_su_b_1 : sfbase::ChatView = v; sfbase::ChatView::{ title: __mbt_su_b_1.title, thread: __mbt_su_b_1.thread, unread: __mbt_su_b_1.unread, people: __mbt_su_b_1.people, agents: __mbt_su_b_1.agents, messages: collections::arr_map(msgs, sfbase::message_of), elsewhere: __mbt_su_b_1.elsewhere, more: __mbt_su_b_1.more, newer: __mbt_su_b_1.newer, first_entry: __mbt_su_b_1.first_entry, last_entry: __mbt_su_b_1.last_entry, older: __mbt_su_b_1.older, older_failed: __mbt_su_b_1.older_failed, letters: __mbt_su_b_1.letters, at: __mbt_su_b_1.at, at_offset: __mbt_su_b_1.at_offset, unread_line: __mbt_su_b_1.unread_line, unread_above: __mbt_su_b_1.unread_above, outbox: __mbt_su_b_1.outbox, joins_until: __mbt_su_b_1.joins_until, offline: __mbt_su_b_1.offline, offline_note: __mbt_su_b_1.offline_note, updating: __mbt_su_b_1.updating, moving: __mbt_su_b_1.moving, move_failed: __mbt_su_b_1.move_failed, cache_cold: __mbt_su_b_1.cache_cold, state: __mbt_su_b_1.state, state_ask: __mbt_su_b_1.state_ask, ask_clear: __mbt_su_b_1.ask_clear, archived: __mbt_su_b_1.archived, archivable: __mbt_su_b_1.archivable, pending: __mbt_su_b_1.pending, key: __mbt_su_b_1.key, asks: __mbt_su_b_1.asks, station_update: __mbt_su_b_1.station_update, me: __mbt_su_b_1.me, tabs: __mbt_su_b_1.tabs, cc: __mbt_su_b_1.cc, screens: __mbt_su_b_1.screens, opener: __mbt_su_b_1.opener, openers: __mbt_su_b_1.openers, opened: __mbt_su_b_1.opened, opened_text: __mbt_su_b_1.opened_text, project: __mbt_su_b_1.project, project_locked: __mbt_su_b_1.project_locked, tags: __mbt_su_b_1.tags, projects: __mbt_su_b_1.projects, projects_writable: __mbt_su_b_1.projects_writable } }
 }
 
 ///|
-fn cp_source(on_call : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit) -> sfbase::Source {
+fn cp_source(on_call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> sfbase::Source {
   sffixture::fx_projects_on.v = true
   let base = sffixture::fixture("chat")
   sfbase::Source::{ ..base, call: on_call }
@@ -107,10 +107,10 @@ fn cp_has_substr(t : ui::Tester, sub : String) -> Bool {
 ///|
 test "proposal bar: strictly 2 buttons on same row at 320x568 @ 1.3x with zero audit faults" {
   cp_reset()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src = cp_source(fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_135_26 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_135_26) }))))
+    done(Ok(codec::Json::Object(({ let __mbt_pairs_135_26 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_135_26) }))))
   })
   let cv = cp_chat_view(true, [cp_proposal_msg(10)])
   let view = signals::signal(cv)
@@ -175,7 +175,7 @@ test "proposal bar: strictly 2 buttons on same row at 320x568 @ 1.3x with zero a
 ///|
 test "chat_body_shape exits reuse for proposal when projects_on, and multi-slice renders proposal once" {
   cp_reset()
-  let src = cp_source(fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_210_61 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_210_61) })))) })
+  let src = cp_source(fn(_, _, done) { done(Ok(codec::Json::Object(({ let __mbt_pairs_210_61 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_210_61) })))) })
   let msg = sfbase::message_of(cp_proposal_msg(11, multi_slice=true))
   let row : ChatBodyRow = ChatBodyRow::{ entry: sfbase::Entry::Said(msg), gap: .Apart, slices: 3 }
   let cv_on = cp_chat_view(true, [cp_proposal_msg(11, multi_slice=true)])
@@ -209,10 +209,10 @@ test "chat_body_shape exits reuse for proposal when projects_on, and multi-slice
 ///|
 test "proposal actions: create sends accept+entryN; edit panel exposes rename-create, reassign, and mark-cross at top level" {
   cp_reset()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src = cp_source(fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_247_26 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_247_26) }))))
+    done(Ok(codec::Json::Object(({ let __mbt_pairs_247_26 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_247_26) }))))
   })
   // 1. Direct 创建 -> action:"accept", entryN:12
   let cv1 = cp_chat_view(true, [cp_proposal_msg(12)])
@@ -292,12 +292,12 @@ test "proposal actions: create sends accept+entryN; edit panel exposes rename-cr
 ///|
 test "alreadyResolved 200 without follow-up push immediately unlocks and converges; cross-station same seq isolated" {
   cp_reset()
-  let held : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = signals::ref_new(Option::None)
+  let held : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
   let src = cp_source(fn(name, _, done) {
     if name == "proposal.resolve" {
       held.v = Some(done)
     } else {
-      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_332_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_332_28) }))))
+      done(Ok(codec::Json::Object(({ let __mbt_pairs_332_28 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_332_28) }))))
     }
   })
   let cv = cp_chat_view(true, [cp_proposal_msg(20)])
@@ -314,7 +314,7 @@ test "alreadyResolved 200 without follow-up push immediately unlocks and converg
   // Complete with 200 alreadyResolved and NO chat topic push
   match held.v {
     Some(done) =>
-    done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_351_24 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True), ("alreadyResolved", mbt_compat::MbtJson::True), ("status", mbt_compat::MbtJson::String("reassigned")), ("resolvedProject", mbt_compat::MbtJson::String("still.fail"))]; collections::ordered_map_from_array(__mbt_pairs_351_24) })),))
+    done(Ok(codec::Json::Object(({ let __mbt_pairs_351_24 : Array[(String, codec::Json)] = [("ok", codec::Json::True), ("alreadyResolved", codec::Json::True), ("status", codec::Json::String("reassigned")), ("resolvedProject", codec::Json::String("still.fail"))]; collections::ordered_map_from_array(__mbt_pairs_351_24) })),))
     Option::None => { let __mbt_aa_65 = "proposal.resolve was not called"; panic("abort: fail at chat_projects_wbtest.mbt:359: " + __mbt_aa_65) }
   }
   t.run_for(ui::move_most_ms)
@@ -326,10 +326,10 @@ test "alreadyResolved 200 without follow-up push immediately unlocks and converg
 ///|
 test "wide 1280x800 shows inline fits attrs; tight 768x900 hides fits attrs before squeezing title; narrow 390x844 classifies in info" {
   cp_reset()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src = cp_source(fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_373_26 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_373_26) }))))
+    done(Ok(codec::Json::Object(({ let __mbt_pairs_373_26 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_373_26) }))))
   })
   let chat_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c7", title: "对话标题", station_name: "st1" }
   let cv_long = cp_chat_view(true, [], title="一个非常长的对话标题用来测试中屏空间不足时优先隐藏属性块而不是挤压标题本身")
@@ -466,7 +466,7 @@ test "wide 1280x800 shows inline fits attrs; tight 768x900 hides fits attrs befo
 ///|
 test "cv.projects == false renders zero proposal, bar, or info classification UI" {
   cp_reset()
-  let src = cp_source(fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_535_61 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_535_61) })))) })
+  let src = cp_source(fn(_, _, done) { done(Ok(codec::Json::Object(({ let __mbt_pairs_535_61 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_535_61) })))) })
   let cv_off = cp_chat_view(false, [cp_proposal_msg(30)])
   let view = signals::signal(cv_off)
   let entries = signals::signal(sfbase::entries_of(cv_off))
@@ -517,7 +517,7 @@ test "cv.projects == false renders zero proposal, bar, or info classification UI
 ///|
 test "English locale and 1.3x text scale render cleanly with zero audit faults" {
   cp_reset()
-  let src = cp_source(fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_593_61 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_593_61) })))) })
+  let src = cp_source(fn(_, _, done) { done(Ok(codec::Json::Object(({ let __mbt_pairs_593_61 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_593_61) })))) })
   let cv = cp_chat_view(true, [cp_proposal_msg(40)])
   let view = signals::signal(cv)
   let entries = signals::signal(sfbase::entries_of(cv))
@@ -574,12 +574,12 @@ test "proposal accept with infoError stays retryable until PROJECTS.jsonl sync s
     if name == "proposal.resolve" {
       attempt.v += 1
       if attempt.v == 1 {
-        done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_659_26 : Array[(String, mbt_compat::MbtJson)] = [("proposal", mbt_compat::MbtJson::Object(({ let __mbt_pairs_660_40 : Array[(String, mbt_compat::MbtJson)] = [("status", mbt_compat::MbtJson::String("pending")), ("resolvedProject", mbt_compat::MbtJson::String("chat-projects"))]; collections::ordered_map_from_array(__mbt_pairs_660_40) }))), ("alreadyResolved", mbt_compat::MbtJson::False), ("infoError", mbt_compat::MbtJson::String("EACCES: PROJECTS.jsonl locked"))]; collections::ordered_map_from_array(__mbt_pairs_659_26) })),))
+        done(Ok(codec::Json::Object(({ let __mbt_pairs_659_26 : Array[(String, codec::Json)] = [("proposal", codec::Json::Object(({ let __mbt_pairs_660_40 : Array[(String, codec::Json)] = [("status", codec::Json::String("pending")), ("resolvedProject", codec::Json::String("chat-projects"))]; collections::ordered_map_from_array(__mbt_pairs_660_40) }))), ("alreadyResolved", codec::Json::False), ("infoError", codec::Json::String("EACCES: PROJECTS.jsonl locked"))]; collections::ordered_map_from_array(__mbt_pairs_659_26) })),))
       } else {
-        done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_672_26 : Array[(String, mbt_compat::MbtJson)] = [("proposal", mbt_compat::MbtJson::Object(({ let __mbt_pairs_673_40 : Array[(String, mbt_compat::MbtJson)] = [("status", mbt_compat::MbtJson::String("accepted")), ("resolvedProject", mbt_compat::MbtJson::String("chat-projects"))]; collections::ordered_map_from_array(__mbt_pairs_673_40) }))), ("alreadyResolved", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_672_26) })),))
+        done(Ok(codec::Json::Object(({ let __mbt_pairs_672_26 : Array[(String, codec::Json)] = [("proposal", codec::Json::Object(({ let __mbt_pairs_673_40 : Array[(String, codec::Json)] = [("status", codec::Json::String("accepted")), ("resolvedProject", codec::Json::String("chat-projects"))]; collections::ordered_map_from_array(__mbt_pairs_673_40) }))), ("alreadyResolved", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_672_26) })),))
       }
     } else {
-      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_683_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_683_28) }))))
+      done(Ok(codec::Json::Object(({ let __mbt_pairs_683_28 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_683_28) }))))
     }
   })
   let cv = cp_chat_view(true, [cp_proposal_msg(55)])
@@ -611,7 +611,7 @@ test "proposal accept with infoError stays retryable until PROJECTS.jsonl sync s
 ///|
 test "chat info projects section: capsule radii, read-only non-button, and zero audit faults" {
   cp_reset()
-  let src = cp_source(fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_715_61 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_715_61) })))) })
+  let src = cp_source(fn(_, _, done) { done(Ok(codec::Json::Object(({ let __mbt_pairs_715_61 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_715_61) })))) })
   let make_cv = fn(w : Bool) {
     let cv = cp_chat_view(true, [], project=Some("monoid"), tags=["ui-review"])
     sfbase::ChatView::{ ..cv, projects_writable: w }

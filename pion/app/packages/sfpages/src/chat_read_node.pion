@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "signals"
 import "ui"
@@ -456,13 +456,13 @@ fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
   let chat = sfbase::focus_chat(r, v, Some(end))
   if end {
     match chat {
-      mbt_compat::MbtJson::Object(o) => o.set("endSeq", mbt_compat::MbtJson::Number(end_seq, Option::None))
+      codec::Json::Object(o) => o.set("endSeq", codec::Json::Number(end_seq, Option::None))
       _ => ()
     }
   }
   if a.whole >= 0.0 {
     match chat {
-      mbt_compat::MbtJson::Object(o) => o.set("seen", mbt_compat::MbtJson::Number(a.whole, Option::None))
+      codec::Json::Object(o) => o.set("seen", codec::Json::Number(a.whole, Option::None))
       _ => ()
     }
   }
@@ -502,24 +502,24 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
     Option::None => ()
   }
   guard v.thread is Some(th) && !src.read_only else { return }
-  let place : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None))])
+  let place : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None))])
   let mut at = ""
   match a.top {
     Some(top) if !end => {
-      place.set("seq", mbt_compat::MbtJson::Number(top.seq, Option::None))
-      place.set("offset", mbt_compat::MbtJson::Number(dmath::round_half_up((top.off * a.scale)), Option::None))
-      at = mbt_compat::MbtJson::Number(top.seq, Option::None).stringify()
+      place.set("seq", codec::Json::Number(top.seq, Option::None))
+      place.set("offset", codec::Json::Number(dmath::round_half_up((top.off * a.scale)), Option::None))
+      at = codec::Json::Number(top.seq, Option::None).stringify()
     }
     _ => ()
   }
-  let said = mbt_compat::MbtJson::Object(place).stringify()
+  let said = codec::Json::Object(place).stringify()
   let rd = sfbase::reading_of(r.station + "\u{1}" + r.session)
   if said == rd.told_place || (!exact && at == rd.told_at) {
     return
   }
   rd.told_place = said
   rd.told_at = at
-  (src.call)("chat.place", mbt_compat::MbtJson::Object(place), sfbase::answer_unread)
+  (src.call)("chat.place", codec::Json::Object(place), sfbase::answer_unread)
 }
 
 ///|

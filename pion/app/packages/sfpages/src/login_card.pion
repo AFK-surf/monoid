@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -29,7 +29,7 @@ import "view"
 struct LoginsHere {
   pressed : sf::LiveMap[String, Bool]
   fields : collections::OrderedMap[String, ui::Field]
-  last : collections::OrderedMap[String, mbt_compat::MbtJson]
+  last : collections::OrderedMap[String, codec::Json]
 }
 
 ///|
@@ -48,7 +48,7 @@ pub fn login_cards_reset() -> Unit {
 
 ///|
 /// Login `id` of `station` as the core says it now (None: one it does not know, ended long ago).
-fn login_of(core : settings::Core, station : String, id : String) -> Option[mbt_compat::MbtJson] {
+fn login_of(core : settings::Core, station : String, id : String) -> Option[codec::Json] {
   let ask = login_ask(station, id)
   match (core.topic)(ask.0, ask.1).get().value {
     v if (match v { Some(.Object(_)) => true, _ => false }) => v
@@ -77,7 +77,7 @@ fn login_unknown_said(core : settings::Core, station : String, id : String) -> O
 ///|
 /// Login `id` of `station` as its card shows it: the one a person started again from it, where it was (`again`: its
 /// card follows it), else itself as the core says it now (None: one it does not know).
-fn login_followed(core : settings::Core, station : String, id : String) -> Option[mbt_compat::MbtJson] {
+fn login_followed(core : settings::Core, station : String, id : String) -> Option[codec::Json] {
   let mut l = login_of(core, station, id)
   // (a few times at most: each started again from the one before)
   for _ in 0..<4 {
@@ -95,14 +95,14 @@ fn login_followed(core : settings::Core, station : String, id : String) -> Optio
 
 ///|
 /// Whether login `l`'s card stands: under way, or ended without logging in and offered again (its 重新发起).
-fn login_carded(l : Option[mbt_compat::MbtJson]) -> Bool {
+fn login_carded(l : Option[codec::Json]) -> Bool {
   settings::flag(l, "active") || settings::flag(l, "canAgain")
 }
 
 ///|
 /// A login under way runs out of time (`expiresAt`, the station's 15 minutes): how long is left as of `now`, said on
 /// its card while the person has a step to do (red its last 3 minutes); None where it is not known, or none is left.
-fn login_left(l : Option[mbt_compat::MbtJson], now : Double) -> Option[sfbase::LoginSaid] {
+fn login_left(l : Option[codec::Json], now : Double) -> Option[sfbase::LoginSaid] {
   let ends = settings::number(l, "expiresAt")
   guard ends > 0.0 && settings::flag(l, "active") else { return Option::None }
   // (whole minutes, rounded up: 14:59 left is 15)
@@ -119,26 +119,26 @@ fn login_left(l : Option[mbt_compat::MbtJson], now : Double) -> Option[sfbase::L
 ///|
 /// What the core is asked for login `id` of `station` (login_of's, its card's; its chat's as it opens, sfbase's
 /// chat_opens): its `machineLogin`.
-fn login_ask(station : String, id : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
+fn login_ask(station : String, id : String) -> (String, collections::OrderedMap[String, codec::Json]) {
   sfbase::machine_login_ask(station, id)
 }
 
 ///|
 /// The station's logins as the core says them now (what may be done of them: `canLogin`, `canRelay`).
-fn logins_of(core : settings::Core, station : String) -> Option[mbt_compat::MbtJson] {
+fn logins_of(core : settings::Core, station : String) -> Option[codec::Json] {
   let ask = logins_ask(station)
   (core.topic)(ask.0, ask.1).get().value
 }
 
 ///|
 /// What the core is asked for station `station`'s logins (logins_of's, its page's 登录's): its `machineLogins`.
-fn logins_ask(station : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
+fn logins_ask(station : String) -> (String, collections::OrderedMap[String, codec::Json]) {
   sfbase::machine_logins_ask(station)
 }
 
 ///|
 /// An ended login's line (as an answered decision's: 已在 willow 上登录 gh), and whether it failed (said in red).
-fn login_ended(l : Option[mbt_compat::MbtJson]) -> (String, Bool) {
+fn login_ended(l : Option[codec::Json]) -> (String, Bool) {
   let words = match settings::text(l, "endedText") {
     "" => settings::text(l, "title") + " · " + settings::text(l, "statusText")
     s => s
@@ -180,7 +180,7 @@ struct LoginShows {
 /// What login `l` of `station` under way shows now (login_active's): what the person does now by its step (or, while
 /// its agent answers the command or it is checked, how it stands), then the step; `relay`: this device may take the
 /// browser's callback.
-fn login_shows(core : settings::Core, station : String, l : Option[mbt_compat::MbtJson], relay : Bool, now : Double) -> LoginShows {
+fn login_shows(core : settings::Core, station : String, l : Option[codec::Json], relay : Bool, now : Double) -> LoginShows {
   let shows = login_steps(core, station, l, relay)
   // (how long is left of it, first, while the person has a step to do)
   match login_left(l, now) {
@@ -191,7 +191,7 @@ fn login_shows(core : settings::Core, station : String, l : Option[mbt_compat::M
 
 ///|
 /// What login `l` of `station` under way shows now by its step (login_shows', without the time left).
-fn login_steps(core : settings::Core, station : String, l : Option[mbt_compat::MbtJson], relay : Bool) -> LoginShows {
+fn login_steps(core : settings::Core, station : String, l : Option[codec::Json], relay : Bool) -> LoginShows {
   let id = settings::text(l, "id")
   let url = settings::text(l, "url")
   // checking what came back (the browser's callback): nothing left for the person but to wait
@@ -236,7 +236,7 @@ fn login_steps(core : settings::Core, station : String, l : Option[mbt_compat::M
       }
       let busy = settings::is_doing(core, ["machineLogin.code"], [("station", station), ("id", id)])
       let go = step_of("login-code/" + id, sf::t("web-main.logins.byCode"), true, busy=busy, more=elsewhere, on_press=fn() {
-        settings::act(core, sf::t("web-main.logins.byCodeWhat"), "machineLogin.code", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(id))])))
+        settings::act(core, sf::t("web-main.logins.byCodeWhat"), "machineLogin.code", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])))
       })
       LoginShows::{ said: said, code: "", step: Some(go) }
     }
@@ -331,7 +331,7 @@ struct LoginPaste {
 }
 
 ///|
-fn login_paste_shows(core : settings::Core, station : String, l : Option[mbt_compat::MbtJson], typed : Bool, now : Double) -> LoginPaste {
+fn login_paste_shows(core : settings::Core, station : String, l : Option[codec::Json], typed : Bool, now : Double) -> LoginPaste {
   let id = settings::text(l, "id")
   let sending = settings::is_doing(core, ["machineLogin.answer"], [("station", station), ("id", id)])
   let checking = settings::text(l, "state") == "verifying"
@@ -366,20 +366,20 @@ fn login_paste_shows(core : settings::Core, station : String, l : Option[mbt_com
 ///|
 /// The code pasted back for login `id` of `station` sent (`machineLogin.answer`).
 fn login_answer(core : settings::Core, station : String, id : String, code : String) -> Unit {
-  settings::act(core, sf::t("web-main.logins.answerWhat"), "machineLogin.answer", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(id)), ("text", mbt_compat::MbtJson::String(code))])))
+  settings::act(core, sf::t("web-main.logins.answerWhat"), "machineLogin.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id)), ("text", codec::Json::String(code))])))
 }
 
 ///|
 /// Login `id` of `station` started again (`machineLogin.again`), as its card's 重新发起 is pressed: its card follows the
 /// new one as the station says it.
 fn login_again_now(core : settings::Core, station : String, id : String) -> Unit {
-  settings::act(core, sf::t("web-main.logins.againWhat"), "machineLogin.again", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(id))])))
+  settings::act(core, sf::t("web-main.logins.againWhat"), "machineLogin.again", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])))
 }
 
 ///|
 /// What a login ended without logging in shows on its card, for one who may start it again: how it ended (red: 超时了…),
 /// and 重新发起.
-fn login_again_shows(core : settings::Core, station : String, l : Option[mbt_compat::MbtJson]) -> LoginShows {
+fn login_again_shows(core : settings::Core, station : String, l : Option[codec::Json]) -> LoginShows {
   let id = settings::text(l, "id")
   let busy = settings::is_doing(core, ["machineLogin.again"], [("station", station), ("id", id)])
   let go = step_of("login-again/" + id, sf::t("web-main.logins.again"), true, busy=busy, on_press=fn() {
@@ -398,7 +398,7 @@ fn login_cancelling(core : settings::Core, station : String, id : String) -> Boo
 ///|
 /// Login `id` of `station` cancelled (`machineLogin.cancel`), as its × is pressed.
 fn login_cancel_now(core : settings::Core, station : String, id : String) -> Unit {
-  settings::act(core, sf::t("web-main.logins.cancelWhat"), "machineLogin.cancel", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(id))])))
+  settings::act(core, sf::t("web-main.logins.cancelWhat"), "machineLogin.cancel", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])))
 }
 
 ///|
@@ -406,7 +406,7 @@ fn login_cancel_now(core : settings::Core, station : String, id : String) -> Uni
 /// 浏览器中打开, or 回到 … 的浏览器 while its tab is open) and what does it: its page opened in a tab there (the one open,
 /// if it is), whose view opens here and goes back by itself once the login ends; a loopback's callback comes back to the
 /// command there, nothing relayed or pasted.
-fn login_station_way(core : settings::Core, station : String, l : Option[mbt_compat::MbtJson]) -> Option[sf::MenuItem] {
+fn login_station_way(core : settings::Core, station : String, l : Option[codec::Json]) -> Option[sf::MenuItem] {
   if !settings::flag(l, "browser") || settings::text(l, "browserText") == "" {
     return Option::None
   }
@@ -419,7 +419,7 @@ fn login_station_way(core : settings::Core, station : String, l : Option[mbt_com
 ///|
 /// The step that opens login `l`'s page in the station's own browser (machineLogin.browser), as the step's own button,
 /// `more` in its ⋯.
-fn login_station_step(core : settings::Core, station : String, l : Option[mbt_compat::MbtJson], more : Array[sf::MenuItem]) -> sfbase::LoginStep {
+fn login_station_step(core : settings::Core, station : String, l : Option[codec::Json], more : Array[sf::MenuItem]) -> sfbase::LoginStep {
   let id = settings::text(l, "id")
   let busy = settings::is_doing(core, ["machineLogin.browser"], [("station", station), ("id", id)])
   // (confirmed first where it asks to be, done as it is confirmed; else told once the frame's builds are over)
@@ -435,15 +435,15 @@ fn login_station_step(core : settings::Core, station : String, l : Option[mbt_co
 
 ///|
 /// Whether the station's own browser is asked for a login only once confirmed: Claude's, no tab of it open yet.
-fn login_station_asks(l : Option[mbt_compat::MbtJson]) -> Bool {
+fn login_station_asks(l : Option[codec::Json]) -> Bool {
   settings::text(l, "name") == "claude" && settings::text(l, "screen") == ""
 }
 
 ///|
 /// The login's page opened in the station's own browser (`machineLogin.browser`), its view opened here.
-fn login_station_go(core : settings::Core, station : String, l : Option[mbt_compat::MbtJson]) -> Unit {
+fn login_station_go(core : settings::Core, station : String, l : Option[codec::Json]) -> Unit {
   let label = settings::text(l, "browserText")
-  settings::act(core, label, "machineLogin.browser", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(settings::text(l, "id")))])), then=fn(v) {
+  settings::act(core, label, "machineLogin.browser", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(settings::text(l, "id")))])), then=fn(v) {
     (core.open_screen)(station, settings::text(Some(v), "screen"))
   })
 }
@@ -474,7 +474,7 @@ fn login_relay_now(core : settings::Core, station : String, id : String, title :
   ui::hold_words(channel=sf::t("web-main.logins.title"), title=if title == "" { sf::t("web-main.logins.title") } else { title }, body=sf::t("web-main.logins.waitingBrowser"))
   (core.call)(
     "machineLogin.open",
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(id)), ("here", (if here { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])),
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id)), ("here", (if here { codec::Json::True } else { codec::Json::False }))])),
     fn(r) {
       match r {
         Ok(v) => login_open(core, settings::text(Some(v), "url"))
@@ -576,7 +576,7 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
 ///|
 /// What a login under way shows (login_active's), as the core says it now: a code to paste back, else
 /// login_shows' lines, its code and its step.
-fn login_active_node(card : view::View, core : settings::Core, station : String, l : () -> Option[mbt_compat::MbtJson], relay : () -> Bool, place : String, now : () -> Double) -> Unit {
+fn login_active_node(card : view::View, core : settings::Core, station : String, l : () -> Option[codec::Json], relay : () -> Bool, place : String, now : () -> Double) -> Unit {
   sfbase::login_active_node(card, fn() { settings::flag(l(), "paste") && settings::text(l(), "url") != "" }, fn(x, paste) {
     if paste {
       login_paste_node(x, core, station, l, place, now)
@@ -595,7 +595,7 @@ fn login_active_node(card : view::View, core : settings::Core, station : String,
 ///|
 /// A login whose page gives a code to paste back (login_paste's), as the core says it now: its line and its step, then
 /// the field (this place's: login_field), 完成 at its end once a code is in (Enter too), sent as the code pasted back.
-fn login_paste_node(x : view::View, core : settings::Core, station : String, l : () -> Option[mbt_compat::MbtJson], place : String, now : () -> Double) -> Unit {
+fn login_paste_node(x : view::View, core : settings::Core, station : String, l : () -> Option[codec::Json], place : String, now : () -> Double) -> Unit {
   let id = settings::text(signals::untracked(l), "id")
   let field = login_field(place + "\u{1}" + station + "\u{1}" + id)
   let words = fn() { utf16::trim(field.composed_said(), chars=" \n") }

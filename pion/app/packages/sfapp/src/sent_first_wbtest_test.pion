@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 import "signals"
 
@@ -21,10 +21,10 @@ test "words sent from a window short of the chat's end: its latest page asked fo
       return tp
     }
     match tp.value {
-      Some(mbt_compat::MbtJson::Object(m)) => {
+      Some(codec::Json::Object(m)) => {
         let o = m.copy()
-        o.set("newer", mbt_compat::MbtJson::True)
-        { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_1.error, version: tp.version + 1 } }
+        o.set("newer", codec::Json::True)
+        { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_1.error, version: tp.version + 1 } }
       }
       _ => tp
     }
@@ -52,7 +52,7 @@ test "refused by the core: what was sent leaves the list, the words back in the 
   tap_send(t)
   { let __mbt_aa_6 = sent_rows(); let __mbt_aa_7 = ["o:local:1"]; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at sent_first_wbtest.mbt:48") } }
   (named(calls, "chat.send")[0].done)(
-    Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("invalid_params")), ("message", mbt_compat::MbtJson::String("太长了"))]))),
+    Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("太长了"))]))),
   )
   t.draw()
   { let __mbt_aa_8 = sent_rows(); if !(__mbt_aa_8 == []) { panic("assert_eq failed at sent_first_wbtest.mbt:53") } }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -221,7 +221,7 @@ test "小屏: the chat's things whose body is nodes: a video the station made no
 ///|
 /// The chat's things open on a phone used with a mouse (an iPad's, a narrow window's): what shows a link's card. Its
 /// pictures (`link.preview.picture`) as `pictures` has them by the link's address and which, its type PNG.
-fn things_chat_mouse(previews? : collections::OrderedMap[String, mbt_compat::MbtJson], pictures? : collections::OrderedMap[String, Bytes]) -> (ui::Tester, sfbase::Source, sfbase::ChatRef) {
+fn things_chat_mouse(previews? : collections::OrderedMap[String, codec::Json], pictures? : collections::OrderedMap[String, Bytes]) -> (ui::Tester, sfbase::Source, sfbase::ChatRef) {
   let previews = match previews { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
   let pictures = match pictures { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
 
@@ -230,13 +230,13 @@ fn things_chat_mouse(previews? : collections::OrderedMap[String, mbt_compat::Mbt
   // (a link's card as `previews` has it by its address, where it has one: the made-up core's otherwise)
   let src : sfbase::Source = { let __mbt_su_b_54 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
-    match collections::ordered_map_get_mapkey(previews, settings::text(Some(mbt_compat::MbtJson::Object(params)), "url")) {
+    match collections::ordered_map_get_mapkey(previews, settings::text(Some(codec::Json::Object(params)), "url")) {
       Some(v) if name == "linkPreview" => sfbase::Topic::{ ..got, value: Some(v) }
       _ => got
     }
   }, topic_key: __mbt_su_b_54.topic_key, topic_keyed: __mbt_su_b_54.topic_keyed, topic_scope: __mbt_su_b_54.topic_scope, topic_alive: __mbt_su_b_54.topic_alive, topic_lease_own: __mbt_su_b_54.topic_lease_own, waits: __mbt_su_b_54.waits, generation: __mbt_su_b_54.generation, call: __mbt_su_b_54.call, call_bytes: __mbt_su_b_54.call_bytes, read_bytes: fn(name, params, done) {
     match collections::ordered_map_get_mapkey(pictures, settings::text(Some(params), "url") + "\u{1}" + settings::text(Some(params), "which")) {
-      Some(b) if name == "link.preview.picture" => done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("image/png"))])), b)))
+      Some(b) if name == "link.preview.picture" => done(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png"))])), b)))
       _ => (base.read_bytes)(name, params, done)
     }
   }, read_going: __mbt_su_b_54.read_going, stream: __mbt_su_b_54.stream, cancel: __mbt_su_b_54.cancel, sign_in: __mbt_su_b_54.sign_in, signing_in: __mbt_su_b_54.signing_in, sign_in_step: __mbt_su_b_54.sign_in_step, picture: __mbt_su_b_54.picture, picture_waits: __mbt_su_b_54.picture_waits, fatal: __mbt_su_b_54.fatal, file: __mbt_su_b_54.file, poster: __mbt_su_b_54.poster, draft_picture: __mbt_su_b_54.draft_picture, images: __mbt_su_b_54.images, now: __mbt_su_b_54.now, leave: __mbt_su_b_54.leave, release: __mbt_su_b_54.release, refresh: __mbt_su_b_54.refresh, read_only: __mbt_su_b_54.read_only, reads_ahead: __mbt_su_b_54.reads_ahead, asks_devices: __mbt_su_b_54.asks_devices, asks_outline: __mbt_su_b_54.asks_outline, switches_ahead: __mbt_su_b_54.switches_ahead, asks_station_updates: __mbt_su_b_54.asks_station_updates, asks_station_move: __mbt_su_b_54.asks_station_move, asks_station_workspaces: __mbt_su_b_54.asks_station_workspaces, asks_terminals: __mbt_su_b_54.asks_terminals, asks_agent_rates: __mbt_su_b_54.asks_agent_rates, swr_views: __mbt_su_b_54.swr_views, gates_opens: __mbt_su_b_54.gates_opens } }
@@ -365,8 +365,8 @@ fn things_wide_icon() -> Bytes {
 
 ///|
 test "小屏 with a mouse: a link's card whose row is nodes holds a page's icon not square in its square whole, as the old body's (FitContain): drawn where the old one's is, as big" {
-  let page : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("page")), ("url", mbt_compat::MbtJson::String("https://example.com/bench/list")), ("title", mbt_compat::MbtJson::String("列表滚动的性能数据")), ("site", mbt_compat::MbtJson::String("Example")), ("icon", mbt_compat::MbtJson::String("wide-icon"))]))
-  let (t, src, r) = things_chat_mouse(previews=({ let __mbt_pairs_464_48 : Array[(String, mbt_compat::MbtJson)] = [("https://example.com/bench/list", page)]; collections::ordered_map_from_array(__mbt_pairs_464_48) }), pictures=({ let __mbt_pairs_464_101 : Array[(String, Bytes)] = [("https://example.com/bench/list\u{1}icon", things_wide_icon())]; collections::ordered_map_from_array(__mbt_pairs_464_101) }))
+  let page : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("page")), ("url", codec::Json::String("https://example.com/bench/list")), ("title", codec::Json::String("列表滚动的性能数据")), ("site", codec::Json::String("Example")), ("icon", codec::Json::String("wide-icon"))]))
+  let (t, src, r) = things_chat_mouse(previews=({ let __mbt_pairs_464_48 : Array[(String, codec::Json)] = [("https://example.com/bench/list", page)]; collections::ordered_map_from_array(__mbt_pairs_464_48) }), pictures=({ let __mbt_pairs_464_101 : Array[(String, Bytes)] = [("https://example.com/bench/list\u{1}icon", things_wide_icon())]; collections::ordered_map_from_array(__mbt_pairs_464_101) }))
   // (its image's key, once its card asked it)
   let key = fn() { sfbase::link_picture(src, r.station, "https://example.com/bench/list", Some(page), "icon") }
   let drawn = fn(_x : Double, _y : Double) { collections::arr_map(media_drawn(t, key()), fn(b) { "\{ui::rect_text(b)}" }).join(" ") }
@@ -388,8 +388,8 @@ test "小屏 with a mouse: a link's card whose row is nodes holds a page's icon 
 
 ///|
 test "小屏 with a mouse: a link's card whose row is nodes taller than the window scrolls in it, as the old body's did (in_room), in the library's hover card: its words where they are, then wheeled on, where they go" {
-  let issue : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("github_issue")), ("url", mbt_compat::MbtJson::String("https://github.com/acme/shop/pull/128")), ("repository", mbt_compat::MbtJson::String("acme/shop")), ("number", mbt_compat::MbtJson::Number(Double::from_bits(0x4060000000000000UL.reinterpret_as_int64()), Option::None)), ("title", mbt_compat::MbtJson::String("首页列表按天分组")), ("state", mbt_compat::MbtJson::String("open")), ("author", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("login", mbt_compat::MbtJson::String("lin"))]))), ("labels", mbt_compat::MbtJson::Array(collections::arr_makei(things_many_labels, fn(i) { mbt_compat::MbtJson::String("label \{i}") }))), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("updatedAt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String("3 小时前")), ("full", mbt_compat::MbtJson::String("10/26 09:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))]))
-  let (t, src, r) = things_chat_mouse(previews=({ let __mbt_pairs_499_48 : Array[(String, mbt_compat::MbtJson)] = [("https://github.com/acme/shop/pull/128", issue)]; collections::ordered_map_from_array(__mbt_pairs_499_48) }))
+  let issue : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("github_issue")), ("url", codec::Json::String("https://github.com/acme/shop/pull/128")), ("repository", codec::Json::String("acme/shop")), ("number", codec::Json::Number(Double::from_bits(0x4060000000000000UL.reinterpret_as_int64()), Option::None)), ("title", codec::Json::String("首页列表按天分组")), ("state", codec::Json::String("open")), ("author", codec::Json::Object(collections::ordered_map_from_array([("login", codec::Json::String("lin"))]))), ("labels", codec::Json::Array(collections::arr_makei(things_many_labels, fn(i) { codec::Json::String("label \{i}") }))), ("time", codec::Json::Object(collections::ordered_map_from_array([("updatedAt", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String("3 小时前")), ("full", codec::Json::String("10/26 09:00")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))]))
+  let (t, src, r) = things_chat_mouse(previews=({ let __mbt_pairs_499_48 : Array[(String, codec::Json)] = [("https://github.com/acme/shop/pull/128", issue)]; collections::ordered_map_from_array(__mbt_pairs_499_48) }))
   let seen = fn(open : () -> Unit) -> String {
     things_card_seen(t, r, "pulls", "首页列表按天分组", open, fn(_, _) {
       let shown = collections::arr_filter(things_words_drawn(t), fn(w) { w.0.starts_with("label ") })

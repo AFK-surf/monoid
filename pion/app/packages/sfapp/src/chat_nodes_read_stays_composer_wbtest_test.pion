@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sfbase"
 import "ui"
 import "utf16"
@@ -239,7 +239,7 @@ fn rs_composer(s : (String, Double, Double, Int), late : Double, at_end : Bool, 
   if with_cards {
     rs_push(out, held("\{name}: a file added", true, add_file))
     rs_push(out, held("\{name}: a quote added", true, fn() {
-      sfbase::writing_quote(src, draft, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String("第3条：好。")), ("ts", mbt_compat::MbtJson::String("ts3"))])))
+      sfbase::writing_quote(src, draft, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("第3条：好。")), ("ts", codec::Json::String("ts3"))])))
     }))
   }
   let_go("the focus let go")

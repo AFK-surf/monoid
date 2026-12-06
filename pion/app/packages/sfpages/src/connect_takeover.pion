@@ -3,8 +3,8 @@
 // station's own connects moved to another before it goes down for maintenance (`connect.drain`, station_page's ⋯).
 // Never of a connect the Hub runs: the core gives none of those `offline`.
 
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -15,7 +15,7 @@ import "view"
 ///|
 /// The head of a down station's connect: its mark and name, where people reach it and the station it was on, its dot
 /// and words saying the station is down.
-fn offline_connect_head(h : view::View, core : settings::Core, item : () -> Option[mbt_compat::MbtJson], stint : () -> Int) -> Unit {
+fn offline_connect_head(h : view::View, core : settings::Core, item : () -> Option[codec::Json], stint : () -> Int) -> Unit {
   let cv = fn() { settings::field(item(), "connect") }
   sf::own_head_node(h, fn(m, side) { cd_avatar_node(m, core, cv, side, stint) }, fn() { settings::text(cv(), "name") },
     lines=fn() { [settings::text(cv(), "placeText"), settings::text(item(), "stationName")] },
@@ -26,14 +26,14 @@ fn offline_connect_head(h : view::View, core : settings::Core, item : () -> Opti
 
 ///|
 /// `<id>@<origin>`: the connect's identity, kept by whoever takes it over.
-fn offline_identity(item : Option[mbt_compat::MbtJson]) -> String {
+fn offline_identity(item : Option[codec::Json]) -> String {
   settings::text(item, "directoryId") + "@" + settings::text(item, "origin")
 }
 
 ///|
 /// What is said of a station's connect that is down: that its station is, what taking it over keeps, who may, and the
 /// way to take it over where the viewer may and a full station is online.
-fn offline_connect_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[mbt_compat::MbtJson], on_back : () -> Unit) -> Unit {
+fn offline_connect_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json], on_back : () -> Unit) -> Unit {
   sf::group_node(b, fn(g) {
     g.box(fn(card) {
       sf::style_node(card, fn() { ot_note })
@@ -77,10 +77,10 @@ fn takeover_kind(kind : String) -> Bool {
 
 ///|
 /// The core's `targets` of a down station's connect page as a choice: each full station online by its address.
-fn takeover_targets(item : Option[mbt_compat::MbtJson]) -> Array[(String, String)] {
+fn takeover_targets(item : Option[codec::Json]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   match settings::field(item, "targets") {
-    Some(mbt_compat::MbtJson::Array(rows)) => {
+    Some(codec::Json::Array(rows)) => {
       for row in rows {
         let address = settings::text(Some(row), "station")
         if address != "" { out.push((address, settings::text(Some(row), "stationName"))) }
@@ -129,7 +129,7 @@ fn review_card_node(v : view::View, lines : (view::View) -> Unit) -> Unit {
 /// Taking a down station's connect over: to which full station online, with its bot's credentials typed again (the
 /// down station's secrets never cross the network), another bot's allowed only where turned on; its answer said with
 /// the threads routed again, then the connect's page on the station that took it.
-pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Option[mbt_compat::MbtJson], on_back : () -> Unit) -> Unit {
+pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Option[codec::Json], on_back : () -> Unit) -> Unit {
   let cv = settings::field(item, "connect")
   let kind = settings::text(cv, "kind")
   let slack = kind == "slack"
@@ -203,7 +203,7 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
         ("kind", settings::str(if slack { "slack" } else { "feishu" })),
         ("credentials", credentials()),
       ]
-      if rotate.get() { params.push(("confirmRotate", mbt_compat::MbtJson::True)) }
+      if rotate.get() { params.push(("confirmRotate", codec::Json::True)) }
       (core.call)("connect.takeover", settings::obj(params), fn(r) {
         busy.set(false)
         match r {
@@ -228,7 +228,7 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
 fn drain_targets(core : settings::Core, here : settings::Here, address : String) -> Array[(String, String)] {
   let here_id = cd_station_id(address)
   let all = match settings::stations_of(core, here).value {
-    Some(mbt_compat::MbtJson::Array(a)) => a
+    Some(codec::Json::Array(a)) => a
     _ => []
   }
   let out : Array[(String, String)] = []
@@ -243,9 +243,9 @@ fn drain_targets(core : settings::Core, here : settings::Here, address : String)
 
 ///|
 /// The connects a station's page lists of its overview (StationConnect): those a drain moves.
-fn drain_connects(s : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn drain_connects(s : Option[codec::Json]) -> Array[codec::Json] {
   match settings::field(settings::field(s, "overview"), "connects") {
-    Some(mbt_compat::MbtJson::Array(rows)) => rows
+    Some(codec::Json::Array(rows)) => rows
     _ => []
   }
 }
@@ -253,7 +253,7 @@ fn drain_connects(s : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson]
 ///|
 /// Its ⋯'s 准备维护 (station_menu_items'): only while it is online, holds a connect of the workspace, another full
 /// station is online and the viewer is an owner or admin.
-fn station_drain_item(core : settings::Core, here : settings::Here, s : Option[mbt_compat::MbtJson]) -> Option[sf::MenuItem] {
+fn station_drain_item(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Option[sf::MenuItem] {
   let role = role_of(core, here)
   let address = settings::text(s, "station")
   if !settings::flag(s, "online") || (role != "owner" && role != "admin") || drain_connects(s).length() == 0 || drain_targets(core, here, address).length() == 0 {
@@ -265,7 +265,7 @@ fn station_drain_item(core : settings::Core, here : settings::Here, s : Option[m
 ///|
 /// Moving a station's connects out before maintenance: the connects it holds on its review card, the full station
 /// online they go to; its answer said as how many moved and, each its own line, why any did not.
-pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[mbt_compat::MbtJson]) -> Unit {
+pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Unit {
   let address = settings::text(s, "station")
   let targets = drain_targets(core, here, address)
   let connects = drain_connects(s)
@@ -322,10 +322,10 @@ pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[mbt
         busy.set(false)
         match r {
           Ok(answer) => {
-            let moved = match settings::field(Some(answer), "moved") { Some(mbt_compat::MbtJson::Array(m)) => m.length(); _ => 0 }
+            let moved = match settings::field(Some(answer), "moved") { Some(codec::Json::Array(m)) => m.length(); _ => 0 }
             let lines : Array[String] = []
             match settings::field(Some(answer), "failed") {
-              Some(mbt_compat::MbtJson::Array(rows)) => {
+              Some(codec::Json::Array(rows)) => {
                 for row in rows {
                   lines.push(settings::text(Some(row), "id") + ": " + settings::text(Some(row), "error"))
                 }

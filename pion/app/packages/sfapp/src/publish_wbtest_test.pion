@@ -3,7 +3,6 @@ import "collections"
 import "dmath"
 import "halt"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "pixels"
 import "settings"
@@ -33,7 +32,7 @@ fn open_publish_page() -> Unit {
 /// The chat's sheet open over the fixture's chat (`menu`: the chat in its detail with no sheet over it, its page opened by open_publish_page as its "…"'s
 /// 分享图片 does); `chat.publishPreview` answered with fix_preview, the rest with nothing; `preview` in its place, where given; `finish` false: what is asked of the host (a
 /// picture decoded) done only as the test says (Tester::finish).
-fn publish_core(calls : Array[Made], preview? : () -> mbt_compat::MbtJson, finish? : Bool, menu? : Bool, platform? : Int, width? : Double, height? : Double, nav_able? : Bool) -> ui::Tester {
+fn publish_core(calls : Array[Made], preview? : () -> codec::Json, finish? : Bool, menu? : Bool, platform? : Int, width? : Double, height? : Double, nav_able? : Bool) -> ui::Tester {
   let preview = match preview { Some(__mbt_v) => __mbt_v, None => sffixture::fix_preview }
   let finish = match finish { Some(__mbt_v) => __mbt_v, None => true }
   let menu = match menu { Some(__mbt_v) => __mbt_v, None => false }
@@ -49,7 +48,7 @@ fn publish_core(calls : Array[Made], preview? : () -> mbt_compat::MbtJson, finis
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     match name {
       "chat.publishPreview" => done(Ok(preview()))
-      _ => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      _ => done(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
   }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
   publish_src.v = Some(src)
@@ -62,25 +61,25 @@ fn publish_core(calls : Array[Made], preview? : () -> mbt_compat::MbtJson, finis
 ///|
 test "sharing a chat on a small screen: a table wider than the screen and the usual chat column fits in the saved picture" {
   let sentence = "A long cell of words that needs room to remain readable"
-  let cell = fn(tag : String, words : String) -> mbt_compat::MbtJson { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(tag), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(words)])]) }
+  let cell = fn(tag : String, words : String) -> codec::Json { codec::Json::Array([codec::Json::String(tag), codec::Json::Array([codec::Json::String(words)])]) }
   let heads = ["First", "Second", "Third", "Fourth", "Fifth", "Last"]
-  let tree : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("table"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("tr"), mbt_compat::MbtJson::Array(collections::arr_map(heads, fn(s) { cell("th", s) }))]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("tr"), mbt_compat::MbtJson::Array(collections::arr_map(heads, fn(s) { cell("td", s + " " + sentence) }))])])])])
-  let preview = fn() -> mbt_compat::MbtJson {
+  let tree : codec::Json = codec::Json::Array([codec::Json::Array([codec::Json::String("table"), codec::Json::Array([codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(collections::arr_map(heads, fn(s) { cell("th", s) }))]), codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(collections::arr_map(heads, fn(s) { cell("td", s + " " + sentence) }))])])])])
+  let preview = fn() -> codec::Json {
     let p = sffixture::fix_preview()
     match p {
-      mbt_compat::MbtJson::Object(o) => {
+      codec::Json::Object(o) => {
 
         let copy = o.copy()
         let list = settings::items(Some(p), "list").copy()
         match list[1] {
-          mbt_compat::MbtJson::Object(m) => {
+          codec::Json::Object(m) => {
 
             let message = m.copy()
-            message.set("text", mbt_compat::MbtJson::String("A wide table"))
+            message.set("text", codec::Json::String("A wide table"))
             message.set("md", tree)
-            list[1] = mbt_compat::MbtJson::Object(message)
-            copy.set("list", mbt_compat::MbtJson::Array(list))
-            mbt_compat::MbtJson::Object(copy)
+            list[1] = codec::Json::Object(message)
+            copy.set("list", codec::Json::Array(list))
+            codec::Json::Object(copy)
           }
           _ => { halt::saying("missing agent message", loc="src/sfapp/publish_wbtest.mbt:63:39-63:76@stillfail") }
         }
@@ -544,12 +543,12 @@ test "分享图片: in a browser, which grabs no page, a page of HTML is its car
 ///|
 test "多选: 500 messages virtualizes mounted rows and brings the picked message into sight" {
   let calls : Array[Made] = []
-  let preview = fn() -> mbt_compat::MbtJson {
+  let preview = fn() -> codec::Json {
     let base_list = settings::items(Some(sffixture::fix_preview()), "list")
     match base_list[1] {
-      mbt_compat::MbtJson::Object(tmpl) => {
+      codec::Json::Object(tmpl) => {
 
-        let list : Array[mbt_compat::MbtJson] = []
+        let list : Array[codec::Json] = []
         for i in 1..=500 {
           let m = tmpl.copy()
           let body = if i == 480 {
@@ -557,13 +556,13 @@ test "多选: 500 messages virtualizes mounted rows and brings the picked messag
           } else {
             "第 \{i} 条测试消息，用于验证多选分享图片长对话虚拟化"
           }
-          m.set("seq", mbt_compat::MbtJson::Number(i.to_double(), Option::None))
-          m.set("ts", mbt_compat::MbtJson::String("ts-\{i}"))
-          m.set("text", mbt_compat::MbtJson::String(body))
-          m.set("md", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(body)])])]))
-          list.push(mbt_compat::MbtJson::Object(m))
+          m.set("seq", codec::Json::Number(i.to_double(), Option::None))
+          m.set("ts", codec::Json::String("ts-\{i}"))
+          m.set("text", codec::Json::String(body))
+          m.set("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(body)])])]))
+          list.push(codec::Json::Object(m))
         }
-        mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("upto", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None)), ("title", mbt_compat::MbtJson::String("长对话压测")), ("list", mbt_compat::MbtJson::Array(list)), ("messages", mbt_compat::MbtJson::Array([])), ("files", mbt_compat::MbtJson::Array([])), ("hidden", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))
+        codec::Json::Object(collections::ordered_map_from_array([("upto", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None)), ("title", codec::Json::String("长对话压测")), ("list", codec::Json::Array(list)), ("messages", codec::Json::Array([])), ("files", codec::Json::Array([])), ("hidden", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))
       }
       _ => { halt::saying("missing agent message template", loc="src/sfapp/publish_wbtest.mbt:524:47-524:93@stillfail") }
     }
@@ -589,37 +588,37 @@ test "多选: 500 messages virtualizes mounted rows and brings the picked messag
 ///|
 test "分享图片: an off-viewport HTML page mounts only when scrolled into sight during export and is grabbed into the picture" {
   let calls : Array[Made] = []
-  let preview = fn() -> mbt_compat::MbtJson {
+  let preview = fn() -> codec::Json {
     let base_list = settings::items(Some(sffixture::fix_preview()), "list")
     match base_list[1] {
-      mbt_compat::MbtJson::Object(tmpl) => {
+      codec::Json::Object(tmpl) => {
 
         let viz_p = sffixture::fix_preview_viz()
         let viz_list = settings::items(Some(viz_p), "list")
         match viz_list[0] {
-          mbt_compat::MbtJson::Object(viz_tmpl) => {
+          codec::Json::Object(viz_tmpl) => {
 
             let viz_files = settings::items(Some(viz_p), "files")
             match viz_files[0] {
-              mbt_compat::MbtJson::Object(file_tmpl) => {
+              codec::Json::Object(file_tmpl) => {
 
-                let list : Array[mbt_compat::MbtJson] = []
+                let list : Array[codec::Json] = []
                 for i in 1..=40 {
                   let m = tmpl.copy()
                   let body = "第 \{i} 条前置消息，用于把 HTML 可视化推到首屏视口之外"
-                  m.set("seq", mbt_compat::MbtJson::Number(i.to_double(), Option::None))
-                  m.set("ts", mbt_compat::MbtJson::String("ts-\{i}"))
-                  m.set("text", mbt_compat::MbtJson::String(body))
-                  m.set("md", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(body)])])]))
-                  list.push(mbt_compat::MbtJson::Object(m))
+                  m.set("seq", codec::Json::Number(i.to_double(), Option::None))
+                  m.set("ts", codec::Json::String("ts-\{i}"))
+                  m.set("text", codec::Json::String(body))
+                  m.set("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(body)])])]))
+                  list.push(codec::Json::Object(m))
                 }
                 let vm = viz_tmpl.copy()
-                vm.set("seq", mbt_compat::MbtJson::Number(41.0, Option::None))
-                vm.set("ts", mbt_compat::MbtJson::String("ts-41"))
-                list.push(mbt_compat::MbtJson::Object(vm))
+                vm.set("seq", codec::Json::Number(41.0, Option::None))
+                vm.set("ts", codec::Json::String("ts-41"))
+                list.push(codec::Json::Object(vm))
                 let vf = file_tmpl.copy()
-                vf.set("n", mbt_compat::MbtJson::Number(41.0, Option::None))
-                mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("upto", mbt_compat::MbtJson::Number(Double::from_bits(0x4044800000000000UL.reinterpret_as_int64()), Option::None)), ("title", mbt_compat::MbtJson::String("视口外可视化导出")), ("list", mbt_compat::MbtJson::Array(list)), ("messages", mbt_compat::MbtJson::Array([])), ("files", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(vf)])), ("hidden", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))
+                vf.set("n", codec::Json::Number(41.0, Option::None))
+                codec::Json::Object(collections::ordered_map_from_array([("upto", codec::Json::Number(Double::from_bits(0x4044800000000000UL.reinterpret_as_int64()), Option::None)), ("title", codec::Json::String("视口外可视化导出")), ("list", codec::Json::Array(list)), ("messages", codec::Json::Array([])), ("files", codec::Json::Array([codec::Json::Object(vf)])), ("hidden", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))
               }
               _ => { halt::saying("missing viz file template", loc="src/sfapp/publish_wbtest.mbt:569:52-569:93@stillfail") }
             }

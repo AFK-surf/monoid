@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "sfapp"
 import "sfbase"
 import "sfcore"
@@ -59,8 +59,8 @@ test "a legacy jobs recording is shared by the bar and the opened sheet" {
   r.attach()
   sfreplay::use_recorded_jobs(r)
   let src = sfreplay::source()
-  let full : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("w/s")), ("session", mbt_compat::MbtJson::String("k"))])
-  let summary : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("w/s")), ("session", mbt_compat::MbtJson::String("k")), ("summary", mbt_compat::MbtJson::True)])
+  let full : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String("w/s")), ("session", codec::Json::String("k"))])
+  let summary : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String("w/s")), ("session", codec::Json::String("k")), ("summary", codec::Json::True)])
   sfbase::held_build()
   src.topic("chatJobs", summary).get().snapshot() |> ignore
   sfbase::held_end()
@@ -89,8 +89,8 @@ test "a newer jobs recording keeps the summary and sheet separate" {
   r.attach()
   sfreplay::use_recorded_jobs(r)
   let src = sfreplay::source()
-  let full : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("w/s")), ("session", mbt_compat::MbtJson::String("k"))])
-  let summary : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("w/s")), ("session", mbt_compat::MbtJson::String("k")), ("summary", mbt_compat::MbtJson::True)])
+  let full : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String("w/s")), ("session", codec::Json::String("k"))])
+  let summary : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String("w/s")), ("session", codec::Json::String("k")), ("summary", codec::Json::True)])
   sfbase::held_build()
   src.topic("chatJobs", summary).get().snapshot() |> ignore
   sfbase::held_end()

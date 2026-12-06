@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -468,7 +468,7 @@ test "stage, 大屏 keyboard and mouse: the focus as it opens and after a Tab: a
 
 ///|
 test "a look with files of its own (千恋＊万花's): handed out only once its pictures and its face are here, each had on its own, how far on the button; one not had, 下载失败，重试 asks it again" {
-  let held : Array[(String, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)] = []
+  let held : Array[(String, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)] = []
   sffixture::fixture_looks_held.v = Some(held)
   let src = fixture_app("share-card-senren-adv")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/stations_now_wbtest.mbt:469:11-469:100@stillfail")
@@ -484,7 +484,7 @@ test "a look with files of its own (千恋＊万花's): handed out only once its
   t.run_for(motion::presence_in_ms)
   { let __mbt_aa_95 = t.kept().length(); let __mbt_aa_96 = 0; if !(__mbt_aa_95 == __mbt_aa_96) { panic("assert_eq failed at stations_now_wbtest.mbt:480") } }
   // the picture here, the face not had: 下载失败，重试
-  let answer = fn(file : String, r : Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) {
+  let answer = fn(file : String, r : Result[(codec::Json, Bytes), codec::Json]) {
     for h in held {
       if h.0 == file {
         (h.1)(r)
@@ -498,7 +498,7 @@ test "a look with files of its own (千恋＊万花's): handed out only once its
       answer(file, sffixture::fixture_looks_answer(file))
     }
   }
-  answer("1/face-400.gz", Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("fonts")), ("message", mbt_compat::MbtJson::String("下载到的文件不对"))]))))
+  answer("1/face-400.gz", Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("fonts")), ("message", codec::Json::String("下载到的文件不对"))]))))
   answer("1/face-600.gz", sffixture::fixture_looks_answer("1/face-600.gz"))
   signals::end_batch()
   t.run_for(motion::presence_in_ms)

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -68,7 +68,7 @@ import "view"
 /// The workspace's button in the system's glass (native_workspace's) as it is now: its name, its badge, a dot where
 /// another workspace has something or an invitation waits.
 fn native_workspace_item(src : sfbase::Source, w : sfbase::Workspace) -> hostapi::NavItem {
-  let others = settings::field(settings::field(settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces"), w.id), "others") is Some(mbt_compat::MbtJson::String(_))
+  let others = settings::field(settings::field(settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces"), w.id), "others") is Some(codec::Json::String(_))
   hostapi::NavItem::{
     id: "workspace-switch", title: w.name, icon: ws_badge(w),
     dot: others || sfpages::invitations_waiting(src).length() > 0, prominent: true, menu: [],

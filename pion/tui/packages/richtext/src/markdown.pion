@@ -1,5 +1,6 @@
 import "cellbuf"
-import "mbt_compat"
+import "codec"
+import "utf16"
 import "widgets"
 
 struct Context {
@@ -8,31 +9,31 @@ struct Context {
   width : Int
 }
 
-fn at(parts : Array[mbt_compat::MbtJson], index : Int) -> mbt_compat::MbtJson {
-  if index < parts.length() { parts[index] } else { mbt_compat::MbtJson::Null }
+fn at(parts : Array[codec::Json], index : Int) -> codec::Json {
+  if index < parts.length() { parts[index] } else { codec::Json::Null }
 }
 
-fn split_node(value : mbt_compat::MbtJson) -> (String, Array[mbt_compat::MbtJson], mbt_compat::MbtJson) {
+fn split_node(value : codec::Json) -> (String, Array[codec::Json], codec::Json) {
   let parts = items(value)
   let second = at(parts, 1)
-  if second is mbt_compat::MbtJson::Array(_) { (string(at(parts, 0)), items(second), at(parts, 2)) }
+  if second is codec::Json::Array(_) { (string(at(parts, 0)), items(second), at(parts, 2)) }
   else { (string(at(parts, 0)), [], second) }
 }
 
-fn run(source : String, value : mbt_compat::MbtJson) -> String {
+fn run(source : String, value : codec::Json) -> String {
   match value {
-    mbt_compat::MbtJson::String(words) => words
-    mbt_compat::MbtJson::Array(parts) => {
+    codec::Json::String(words) => words
+    codec::Json::Array(parts) => {
       let from = number(at(parts, 0), -1L)
       let to = number(at(parts, 1), -1L)
       if from < 0L || to < from || to > (source.length() as Int64) { "" }
-      else { mbt_compat::utf16_slice(source, from as Int, to as Int) }
+      else { utf16::slice(source, from as Int, to as Int) }
     }
     _ => ""
   }
 }
 
-fn Context::inline(self : Context, node : mbt_compat::MbtJson, out : Array[Span], ink : cellbuf::Style, url : String, depth : Int) -> Unit {
+fn Context::inline(self : Context, node : codec::Json, out : Array[Span], ink : cellbuf::Style, url : String, depth : Int) -> Unit {
   if depth > 64 { return }
   let (kind, children, attrs) = split_node(node)
   let theme = self.theme
@@ -68,7 +69,7 @@ fn Context::append(self : Context, out : Array[StyledLine], spans : Array[Span],
   for row in wrap_spans(spans, self.width, first, next, -1, widgets::style(self.theme.muted, -1, 0)) { out.push(row) }
 }
 
-fn Context::block(self : Context, node : mbt_compat::MbtJson, out : Array[StyledLine], first : String, next : String, depth : Int) -> Unit {
+fn Context::block(self : Context, node : codec::Json, out : Array[StyledLine], first : String, next : String, depth : Int) -> Unit {
   if depth > 32 { return }
   let (kind, children, attrs) = split_node(node)
   let theme = self.theme
@@ -93,7 +94,7 @@ fn Context::block(self : Context, node : mbt_compat::MbtJson, out : Array[Styled
       for i in 0..<children.length() {
         let (_, parts, item_attrs) = split_node(children[i])
         let checked = field(item_attrs, "checked")
-        let marker = if checked is mbt_compat::MbtJson::True { "☑ " } else if checked is mbt_compat::MbtJson::False { "☐ " } else if ordered { (start + (i as Int64)).to_string() + ". " } else { "• " }
+        let marker = if checked is codec::Json::True { "☑ " } else if checked is codec::Json::False { "☐ " } else if ordered { (start + (i as Int64)).to_string() + ". " } else { "• " }
         let indent = next + widgets::repeat(" ", widgets::columns(marker))
         let spans = []
         let mut lead = first + marker
@@ -125,7 +126,7 @@ fn Context::block(self : Context, node : mbt_compat::MbtJson, out : Array[Styled
   }
 }
 
-fn Context::table(self : Context, children : Array[mbt_compat::MbtJson], out : Array[StyledLine], first : String, next : String) -> Unit {
+fn Context::table(self : Context, children : Array[codec::Json], out : Array[StyledLine], first : String, next : String) -> Unit {
   let table_width = self.width - widgets::columns(first)
   for row in children {
     let (_, cells, _) = split_node(row)
@@ -166,10 +167,10 @@ fn Context::table(self : Context, children : Array[mbt_compat::MbtJson], out : A
   }
 }
 
-pub fn markdown_lines(source : String, tree : mbt_compat::MbtJson, width : Int, theme : widgets::Theme) -> Array[StyledLine] {
+pub fn markdown_lines(source : String, tree : codec::Json, width : Int, theme : widgets::Theme) -> Array[StyledLine] {
   let out = []
   let cx = Context::{source, theme, width}
-  if !(tree is mbt_compat::MbtJson::Array(_)) {
+  if !(tree is codec::Json::Array(_)) {
     cx.append(out, [span(source, widgets::style(theme.text, -1, 0))], "", "")
     return out
   }
@@ -180,8 +181,8 @@ pub fn markdown_lines(source : String, tree : mbt_compat::MbtJson, width : Int, 
   out
 }
 
-pub fn person_lines(source : String, words : mbt_compat::MbtJson, width : Int, theme : widgets::Theme) -> Array[StyledLine] {
-  if !(words is mbt_compat::MbtJson::Array(_)) { return markdown_lines(source, mbt_compat::MbtJson::Null, width, theme) }
+pub fn person_lines(source : String, words : codec::Json, width : Int, theme : widgets::Theme) -> Array[StyledLine] {
+  if !(words is codec::Json::Array(_)) { return markdown_lines(source, codec::Json::Null, width, theme) }
   let runs = []
   for word in items(words) {
     let text = string(field(word, "text"))

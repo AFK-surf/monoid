@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "sfapp"
 import "sfbase"
 import "sffixture"
@@ -17,7 +17,7 @@ test "a folder keeps its operation state while the next folder loads" {
       let sub = client.follow_topic(name, params=params)
       return sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
     }
-    if name == "drive" && collections::ordered_map_get_mapkey(params, "path") == Some(mbt_compat::MbtJson::String("设计稿")) {
+    if name == "drive" && collections::ordered_map_get_mapkey(params, "path") == Some(codec::Json::String("设计稿")) {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     (base.topic_read)(name, params)
@@ -36,7 +36,7 @@ test "a folder keeps its operation state while the next folder loads" {
   match client.peek_topic("doing") {
     Some(sub) => {
 
-      client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([]))])))])))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([]))])))])))
       t.frame()
       let (x, y) = rightmost(t, "设计稿")
       t.tap(x, y)

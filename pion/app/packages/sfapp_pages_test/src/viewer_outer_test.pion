@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -44,7 +44,7 @@ fn outer_bytes(name : String) -> Bytes {
 /// each part of it asked (`station.file.part`) held in `parts` till the test answers it), a window `w` × `h`; the
 /// file's whole asked of the station (`station.file`) held in `held` (how much has come, and the answer) till the test
 /// gives it.
-fn outer_viewer(what : String, held : signals::Ref[Option[((mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], w? : Double, h? : Double, platform? : Int, native? : Bool, made? : Option[sfbase::Attachment], parts? : signals::Ref[Array[(Double, Int, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], words_over? : Bool) -> ui::Tester {
+fn outer_viewer(what : String, held : signals::Ref[Option[((codec::Json) -> Unit, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]], w? : Double, h? : Double, platform? : Int, native? : Bool, made? : Option[sfbase::Attachment], parts? : signals::Ref[Array[(Double, Int, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]], words_over? : Bool) -> ui::Tester {
   let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
   let h = match h { Some(__mbt_v) => __mbt_v, None => 844.0 }
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
@@ -57,13 +57,13 @@ fn outer_viewer(what : String, held : signals::Ref[Option[((mbt_compat::MbtJson)
   outer_asked.clear()
   // (a file made here opened in the chat alone: none of the fixture's opened before it)
   let base = sffixture::fixture(if made is Some(_) { "chat" } else { "chat-preview-" + what })
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, on_value, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (codec::Json) -> Unit, (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit = fn(name, params, on_value, done) {
     if name == "station.file" {
       held.v = Some((on_value, done))
     } else {
       (base.read_going)(name, params, on_value, done)
     }
-  }; let __mbt_su_f_3 : (String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_3 : (String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     match made {
       // (each of its parts asked held in `parts`, from where and how long, till the test answers it; another file's
       // the fixture's)
@@ -92,9 +92,9 @@ fn outer_viewer(what : String, held : signals::Ref[Option[((mbt_compat::MbtJson)
 
 ///|
 /// The whole held, given: `what`'s bytes.
-fn outer_give(t : ui::Tester, held : signals::Ref[Option[((mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], name : String) -> Unit {
+fn outer_give(t : ui::Tester, held : signals::Ref[Option[((codec::Json) -> Unit, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]], name : String) -> Unit {
   match held.v {
-    Some((_, done)) => done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), outer_bytes(name))))
+    Some((_, done)) => done(Ok((codec::Json::Object(collections::ordered_map_new()), outer_bytes(name))))
     Option::None => { let __mbt_aa_4 = "\{name}: its whole not asked for"; panic("abort: fail at viewer_outer_test.mbt:88: " + __mbt_aa_4) }
   }
   t.draw()
@@ -111,7 +111,7 @@ test "a table read as it comes: 正在打开 on its stage, then how much has com
   // (its bar: its name in it, 下载 and close its buttons)
   { let __mbt_aa_7 = t.find("数据.csv") is Some(_) && coming.contains("下载") && coming.contains("关闭（Esc）"); let __mbt_aa_8 : String = "its bar as it comes: \{repr_array(collections::arr_map(coming, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_7) { panic("assertion failed at viewer_outer_test.mbt:102: " + __mbt_aa_8) } }
   match held.v {
-    Some((on_value, _)) => on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(100.0, Option::None)), ("total", mbt_compat::MbtJson::Number(200.0, Option::None))])))
+    Some((on_value, _)) => on_value(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(100.0, Option::None)), ("total", codec::Json::Number(200.0, Option::None))])))
     None => { let __mbt_aa_9 = "its whole not asked for"; panic("abort: fail at viewer_outer_test.mbt:105: " + __mbt_aa_9) }
   }
   t.draw()
@@ -146,7 +146,7 @@ test "a PDF whose read failed: why on its stage, its bar's name, 下载 and clos
   let t = outer_viewer("pdf", held)
   { let __mbt_aa_22 = t.find("正在打开") is Some(_); if !(__mbt_aa_22) { panic("assertion failed at viewer_outer_test.mbt:137: expected true") } }
   match held.v {
-    Some((_, done)) => done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("连接已断开"))]))))
+    Some((_, done)) => done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
     None => { let __mbt_aa_23 = "its whole not asked for"; panic("abort: fail at viewer_outer_test.mbt:140: " + __mbt_aa_23) }
   }
   t.draw()
@@ -160,13 +160,13 @@ test "a PDF whose read failed: why on its stage, its bar's name, 下载 and clos
 ///|
 /// The part of `parts` asked from `offset`, `length` long (a sniff's first 8192; what reads it as it comes, flow_part),
 /// not answered yet, answered with `bytes` of a whole `total` long.
-fn outer_part(t : ui::Tester, parts : signals::Ref[Array[(Double, Int, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], offset : Double, length : Int, bytes : Bytes, total : Double) -> Unit {
+fn outer_part(t : ui::Tester, parts : signals::Ref[Array[(Double, Int, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]], offset : Double, length : Int, bytes : Bytes, total : Double) -> Unit {
   match collections::arr_search_by(parts.v, fn(p) { p.0 == offset && p.1 == length }) {
     Some(i) => {
 
       let (_, _, done) = collections::arr_remove(parts.v, i)
 
-      done(Ok(((mbt_compat::MbtJson::Object({ let __mbt_pairs_165_12 = [("total", mbt_compat::MbtJson::Number(total, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_165_12) })), bytes)))
+      done(Ok(((codec::Json::Object({ let __mbt_pairs_165_12 = [("total", codec::Json::Number(total, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_165_12) })), bytes)))
       t.draw()
     }
     _ => {
@@ -334,7 +334,7 @@ test "beside an iPhone Duo's own bars: a PDF, a file of no kind and a table hand
     let held = signals::ref_new(None)
     let t = outer_viewer(at.0, held, w=951.0, h=669.0, platform=1, native=true)
     match held.v {
-      Some((_, done)) => done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), outer_bytes(at.1))))
+      Some((_, done)) => done(Ok((codec::Json::Object(collections::ordered_map_new()), outer_bytes(at.1))))
       None => ()
     }
     t.draw()

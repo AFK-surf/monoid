@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -789,7 +789,7 @@ test "new chat in Solid material draws uniform hairline borders on model capsule
   both_pages(fn() {
     new_run()
     let src = sffixture::fixture("home")
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_719_42 : Array[(String, mbt_compat::MbtJson)] = [("glass", mbt_compat::MbtJson::String("solid"))]; collections::ordered_map_from_array(__mbt_pairs_719_42) })), sfbase::answer_unread)
+    (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_719_42 : Array[(String, codec::Json)] = [("glass", codec::Json::String("solid"))]; collections::ordered_map_from_array(__mbt_pairs_719_42) })), sfbase::answer_unread)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_wbtest.mbt:720:13-720:102@stillfail")
     let (_, y) = bar_places_at()
     t.tap(bar_action_x, y)

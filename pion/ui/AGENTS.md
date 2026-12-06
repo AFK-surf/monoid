@@ -11,17 +11,15 @@ Every app is built on it (`pion/app/AGENTS.md`): component and performance work 
 
 ## Packages
 
-- `packages/mbt_compat`: the MoonBit-compat helpers `pion/app` and `pion/tui` still call (JSON `MbtJson`, debug repr, number formatting, string/array helpers), kept here since `AFK-surf/invar` retired its copy (invar#549). Its graduated types are invar's, never copies: `Ref` is `signals::Ref`, `OrderedMap`/`OrderedSet`/`MapKey`/`Hash`/`Hasher`/`Iter` are `collections::*`, and its free functions over them forward there, so values cross invar's APIs as they are. JSON does not: invar takes and gives `codec::Json`, crossed with `mbt_compat::json_to_codec` / `json_of_codec` / `json_map_of_codec` at the call. New code uses `signals`/`collections`/`codec`/`utf16`/`dmath` directly. `sf` and `sf_test` call it for JSON alone (`MbtJson`, `mbt_json_parse`, `mbt_json_eq`): `sf`'s public API gives and takes the app's `MbtJson`, a type apart from `codec::Json`, so both sides change in one PR.
-- `packages/sf`: the `sf` component library (`490` `.pion` files — `262` prod + `228` white-box test files; `1,074` unit tests; no large raw asset blobs, so `wasm32` stays ~2.2 MB raw), with app-agnostic hand-maintained hooks (`assets.pion`, `palette.pion`, `style_css.pion`, `probe.pion`, `00_test_assets_test.pion`) and unit/integration tests (`palette_test.pion`, `style_css_test.pion`, `sf_controls_test.pion`).
-- `packages/sf_test`: `8` blackbox test files (`24` tests) plus `00_test_assets_test.pion` and `zz_repr_test.pion` verifying `packages/sf` public APIs from outside the package.
-- `packages/sf_assets_data`: pure-Pion asset payload data package (`3` files).
-- `packages/sf_assets_native`: native/headless embedded asset package (`4` files, `4` tests). Carries JetBrains Mono TTF (300,144 B), gzipped math glyph outlines (293,607 B), the icon stroke table, and light/dark palettes.
-- `packages/sf_assets_web`: Web host-provider asset adapter (`2` files, `1` test) supporting absent initial state, late-arrival registration with redraw callbacks, post-decompress cache release, and graceful fallback on missing/corrupt/invalid-table payloads (zero 2 MB embedded binary bloat on `wasm32`).
-- Workspace total: `544` `.pion` files, `1,228` tests (`mbt_compat` 125 + `sf` 1,074 + `sf_test` 24 + `sf_assets_native` 4 + `sf_assets_web` 1).
+- `packages/sf`: the `sf` component library, with app-agnostic hand-maintained hooks (`assets.pion`, `palette.pion`, `style_css.pion`, `probe.pion`, `00_test_assets_test.pion`) and its white-box tests. It carries no large raw asset blobs, so its `wasm32` build stays small.
+- `packages/sf_test`: blackbox tests of `packages/sf`'s public API from outside the package (with `00_test_assets_test.pion` and `zz_repr_test.pion`).
+- `packages/sf_assets_data`: pure-Pion asset payload data.
+- `packages/sf_assets_native`: native/headless embedded assets (JetBrains Mono TTF, gzipped math glyph outlines, the icon stroke table, light/dark palettes).
+- `packages/sf_assets_web`: Web host-provider asset adapter: absent initial state, late-arrival registration with redraw callbacks, post-decompress cache release, graceful fallback on missing/corrupt/invalid-table payloads, and no embedded binaries on `wasm32`.
 
 ## Rules
 
-- Outside `packages/mbt_compat`, no file carries the mbt2pion transpiler's file head or one of its temporaries' names, and none calls `mbt_compat` but for the JSON above. What a test says of a value when it fails (`repr_*`, a type's `repr`) is test-only: it lives in `*_test.pion` files (a production type's in the package's `zz_repr_test.pion`), never in production files.
+- JSON is invar's `codec::Json` (`codec::parse_json`, `codec::to_json`), and `signals`/`collections`/`utf16`/`dmath` are used directly: the MoonBit-compat package `mbt_compat` is deleted and never comes back, nor does a bridge or copy of it (`pion/app/scripts/check-hygiene.sh` refuses it and the mbt2pion transpiler's file head). No file carries one of the transpiler's temporaries' names. What a test says of a value when it fails (`repr_*`, a type's `repr`) is test-only: it lives in `*_test.pion` files (a production type's in the package's `zz_repr_test.pion`), never in production files.
 - `packages/sf_assets_data/src/math_glyphs.pion` is written by `client/core-ts/scripts/math-font.ts` (`--check` holds it to the core's math font); the other carried files are kept as they are.
 - Single repo-wide `AFK-surf/invar` pin: every `pion/**/pion.toml` and `pion/**/pion.lock` pins the exact same 40-char `invar` commit SHA (`sh pion/app/scripts/check-invar-pin.sh`).
 - Verify with:

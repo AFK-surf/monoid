@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -23,24 +23,24 @@ import "utf16"
 fn window_wire(heard : Array[String]) -> Array[String] {
   let ids : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let out : Array[String] = []
-  let ours = fn(p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
-    collections::ordered_map_get_mapkey(p, "scope") == Some(mbt_compat::MbtJson::String("ws1")) && collections::ordered_map_get_mapkey(p, "mine") == Some(mbt_compat::MbtJson::False) && !collections::ordered_map_contains_mapkey(p, "watching") && !collections::ordered_map_contains_mapkey(p, "hidden")
+  let ours = fn(p : collections::OrderedMap[String, codec::Json]) {
+    collections::ordered_map_get_mapkey(p, "scope") == Some(codec::Json::String("ws1")) && collections::ordered_map_get_mapkey(p, "mine") == Some(codec::Json::False) && !collections::ordered_map_contains_mapkey(p, "watching") && !collections::ordered_map_contains_mapkey(p, "hidden")
   }
   for h in heard {
     guard h.starts_with("out ") else { continue }
-    let j = match mbt_compat::mbt_json_parse(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_32) => __mbt_ok_32, Err(_) => continue }
-    guard j is mbt_compat::MbtJson::Object(m) && collections::ordered_map_get_mapkey(m, "id") is Some(mbt_compat::MbtJson::Number(n, _)) else { continue }
+    let j = match codec::parse_json(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_32) => __mbt_ok_32, Err(_) => continue }
+    guard j is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::Number(n, _)) else { continue }
     match (collections::ordered_map_get_mapkey(m, "subscribe"), collections::ordered_map_get_mapkey(m, "unsubscribe"), collections::ordered_map_get_mapkey(m, "call")) {
-      (Some(.Object(t)), _, _) if collections::ordered_map_get_mapkey(t, "topic") == Some(mbt_compat::MbtJson::String("chats")) && ours(t) => {
+      (Some(.Object(t)), _, _) if collections::ordered_map_get_mapkey(t, "topic") == Some(codec::Json::String("chats")) && ours(t) => {
         ids.set(n.to_int(), true)
         out.push("sub")
       }
       (_, Some(.True), _) if collections::ordered_map_contains_mapkey(ids, n.to_int()) => out.push("unsub")
       (_, _, Some(String("chats.window"))) =>
       match collections::ordered_map_get_mapkey(m, "params") {
-        Some(mbt_compat::MbtJson::Object(p)) if ours(p) =>
+        Some(codec::Json::Object(p)) if ours(p) =>
         match collections::ordered_map_get_mapkey(p, "rows") {
-          Some(mbt_compat::MbtJson::Number(r, _)) => out.push("window \{r.to_int()}")
+          Some(codec::Json::Number(r, _)) => out.push("window \{r.to_int()}")
           _ => ()
         }
         _ => ()
@@ -102,19 +102,19 @@ fn window_source(heard : Array[String]) -> sfbase::Source {
 /// it.
 fn window_asks(asked : Array[String]) -> sfbase::Source {
   let src = sffixture::fixture("long-paged")
-  let ours = fn(p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
-    collections::ordered_map_get_mapkey(p, "scope") == Some(mbt_compat::MbtJson::String("ws1")) && collections::ordered_map_get_mapkey(p, "mine") == Some(mbt_compat::MbtJson::False) && !collections::ordered_map_contains_mapkey(p, "watching") && !collections::ordered_map_contains_mapkey(p, "hidden")
+  let ours = fn(p : collections::OrderedMap[String, codec::Json]) {
+    collections::ordered_map_get_mapkey(p, "scope") == Some(codec::Json::String("ws1")) && collections::ordered_map_get_mapkey(p, "mine") == Some(codec::Json::False) && !collections::ordered_map_contains_mapkey(p, "watching") && !collections::ordered_map_contains_mapkey(p, "hidden")
   }
   { let __mbt_su_b_2 : sfbase::Source = src; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chats" && ours(params) && !asked.contains("sub") {
       // (its first window told before it, as the app's client tells it: sfbase's chats_told_before)
       let topic = params.copy()
-      topic.set("topic", mbt_compat::MbtJson::String("chats"))
-      for told in sfbase::chats_told_before("chats", mbt_compat::MbtJson::Object(topic)) {
+      topic.set("topic", codec::Json::String("chats"))
+      for told in sfbase::chats_told_before("chats", codec::Json::Object(topic)) {
         match told.1 {
-          mbt_compat::MbtJson::Object(p) =>
+          codec::Json::Object(p) =>
           match collections::ordered_map_get_mapkey(p, "rows") {
-            Some(mbt_compat::MbtJson::Number(r, _)) => asked.push("window \{r.to_int()}")
+            Some(codec::Json::Number(r, _)) => asked.push("window \{r.to_int()}")
             _ => ()
           }
           _ => ()
@@ -128,7 +128,7 @@ fn window_asks(asked : Array[String]) -> sfbase::Source {
     match (name, params) {
       ("chats.window", .Object(p)) if ours(p) =>
       match collections::ordered_map_get_mapkey(p, "rows") {
-        Some(mbt_compat::MbtJson::Number(r, _)) => asked.push("window \{r.to_int()}")
+        Some(codec::Json::Number(r, _)) => asked.push("window \{r.to_int()}")
         _ => ()
       }
       _ => ()
@@ -266,7 +266,7 @@ test "the made-up core of a long account gives a chats' list by its window as it
   let src = sffixture::fixture("long-paged")
   let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, loc="src/sfapp/chats_window_wbtest.mbt:265:11-265:57@stillfail")
   t.draw()
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("ws1")), ("mine", mbt_compat::MbtJson::False)])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("mine", codec::Json::False)])
   let rows = fn() {
     signals::untracked(fn() {
       let v = src.topic("chats", params).get().value
@@ -275,31 +275,31 @@ test "the made-up core of a long account gives a chats' list by its window as it
   }
   sffixture::fix_ctx.v = Some(t.ctx())
   let untold = rows()
-  (src.call)("chats.window", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("ws1")), ("mine", mbt_compat::MbtJson::False), ("rows", mbt_compat::MbtJson::Number(Double::from_bits(0x4051800000000000UL.reinterpret_as_int64()), Option::None))])), sfbase::answer_unread)
+  (src.call)("chats.window", codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("mine", codec::Json::False), ("rows", codec::Json::Number(Double::from_bits(0x4051800000000000UL.reinterpret_as_int64()), Option::None))])), sfbase::answer_unread)
   t.run_for(ui::frame_period_default * 3.0)
   let told = rows()
-  (src.call)("chats.window", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("ws1")), ("mine", mbt_compat::MbtJson::False), ("rows", mbt_compat::MbtJson::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None))])), sfbase::answer_unread)
+  (src.call)("chats.window", codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("mine", codec::Json::False), ("rows", codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None))])), sfbase::answer_unread)
   t.run_for(ui::frame_period_default * 3.0)
-  { let __mbt_aa_10 = (untold, told, rows()); let __mbt_aa_11 = ((50, Some(mbt_compat::MbtJson::Number(1160.0, Option::None))), (70, Some(mbt_compat::MbtJson::Number(1140.0, Option::None))), (70, Some(mbt_compat::MbtJson::Number(1140.0, Option::None)))); if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at chats_window_wbtest.mbt:281") } }
+  { let __mbt_aa_10 = (untold, told, rows()); let __mbt_aa_11 = ((50, Some(codec::Json::Number(1160.0, Option::None))), (70, Some(codec::Json::Number(1140.0, Option::None))), (70, Some(codec::Json::Number(1140.0, Option::None)))); if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at chats_window_wbtest.mbt:281") } }
 }
 
 ///|
 /// A chat that received new activity while a page of older chats was on its way.
-fn window_reordered(value : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
-  guard value is Some(mbt_compat::MbtJson::Object(m)) && collections::ordered_map_get_mapkey(m, "days") is Some(mbt_compat::MbtJson::Array(days)) &&
-  collections::arr_get(days, 0) is Some(mbt_compat::MbtJson::Object(first)) && collections::ordered_map_get_mapkey(first, "items") is Some(mbt_compat::MbtJson::Array(leading)) &&
-  collections::arr_get(days, 3) is Some(mbt_compat::MbtJson::Object(older)) && collections::ordered_map_get_mapkey(older, "items") is Some(mbt_compat::MbtJson::Array(rows)) &&
+fn window_reordered(value : Option[codec::Json]) -> Option[codec::Json] {
+  guard value is Some(codec::Json::Object(m)) && collections::ordered_map_get_mapkey(m, "days") is Some(codec::Json::Array(days)) &&
+  collections::arr_get(days, 0) is Some(codec::Json::Object(first)) && collections::ordered_map_get_mapkey(first, "items") is Some(codec::Json::Array(leading)) &&
+  collections::arr_get(days, 3) is Some(codec::Json::Object(older)) && collections::ordered_map_get_mapkey(older, "items") is Some(codec::Json::Array(rows)) &&
   collections::arr_get(rows, 0) is Some(row) else { return value }
   let newest = first.copy()
-  newest.set("items", mbt_compat::MbtJson::Array(collections::arr_concat([row], leading)))
+  newest.set("items", codec::Json::Array(collections::arr_concat([row], leading)))
   let previous = older.copy()
-  previous.set("items", mbt_compat::MbtJson::Array(collections::array_slice_clamp(rows, 1, rows.length())))
+  previous.set("items", codec::Json::Array(collections::array_slice_clamp(rows, 1, rows.length())))
   let next = days.copy()
-  next[0] = mbt_compat::MbtJson::Object(newest)
-  next[3] = mbt_compat::MbtJson::Object(previous)
+  next[0] = codec::Json::Object(newest)
+  next[3] = codec::Json::Object(previous)
   let update = m.copy()
-  update.set("days", mbt_compat::MbtJson::Array(next))
-  Some(mbt_compat::MbtJson::Object(update))
+  update.set("days", codec::Json::Array(next))
+  Some(codec::Json::Object(update))
 }
 
 ///|
@@ -308,11 +308,11 @@ test "小屏 chats cover every frame while flung through late pages, reordered, 
   let heard = []
   let reordered = signals::signal(false)
   let base = sffixture::fixture("long-paged")
-  let src = sffixture::round_trip_again({ let __mbt_su_b_12 = base; let __mbt_su_f_13 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src = sffixture::round_trip_again({ let __mbt_su_b_12 = base; let __mbt_su_f_13 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     // (the core takes a page request while the finger's glide is still going)
-    if name == "chats.window" && settings::field(Some(params), "rows") != Some(mbt_compat::MbtJson::Number(30.0, Option::None)) {
+    if name == "chats.window" && settings::field(Some(params), "rows") != Some(codec::Json::Number(30.0, Option::None)) {
       ui::later_between_frames(20.0, "chats page", fn() {
-        if settings::field(Some(params), "rows") == Some(mbt_compat::MbtJson::Number(50.0, Option::None)) {
+        if settings::field(Some(params), "rows") == Some(codec::Json::Number(50.0, Option::None)) {
           reordered.set(true)
         }
         (base.call)(name, params, done)
@@ -320,7 +320,7 @@ test "小屏 chats cover every frame while flung through late pages, reordered, 
     } else {
       (base.call)(name, params, done)
     }
-  }; let __mbt_su_f_14 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_14 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let now = base.topic(name, params).get().snapshot()
     if name == "chats" && reordered.get() {
       { let __mbt_su_b_15 : sfbase::Topic = now; sfbase::Topic::{ value: window_reordered(now.value), error: __mbt_su_b_15.error, version: __mbt_su_b_15.version } }

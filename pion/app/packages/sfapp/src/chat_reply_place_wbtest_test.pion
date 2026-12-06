@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -125,7 +125,7 @@ fn rp_said(seq : Int, text : String, ends? : Bool) -> Unit {
   let ends = match ends { Some(__mbt_v) => __mbt_v, None => false }
 
   let fc = sffixture::fix_chat("s-c1")
-  fc.sent.push(sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), text, "刚刚", ({ let __mbt_pairs_112_91 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("rp\{seq}")), ("said", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_112_91) })))
+  fc.sent.push(sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), text, "刚刚", ({ let __mbt_pairs_112_91 : Array[(String, codec::Json)] = [("ts", codec::Json::String("rp\{seq}")), ("said", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_112_91) })))
   if ends {
     fc.working = -1.0
     fc.about = seq

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -659,13 +659,13 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             jump.around = target
             (src.call)(
               "chat.around",
-              mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None)), ("seq", mbt_compat::MbtJson::Number(target, Option::None))])),
+              codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(target, Option::None))])),
               fn(res) {
                 guard collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(target) && jump.around == target else { return }
                 match res {
                   // (the core holds it nowhere: none to go to)
                   // (the core holds it nowhere: none to go to)
-                  Ok(mbt_compat::MbtJson::Object(o)) if collections::ordered_map_get_mapkey(o, "seq") is Some(mbt_compat::MbtJson::Null) => give_up(true)
+                  Ok(codec::Json::Object(o)) if collections::ordered_map_get_mapkey(o, "seq") is Some(codec::Json::Null) => give_up(true)
                   Ok(_) => ()
                   Err(_) => give_up(false)
                 }

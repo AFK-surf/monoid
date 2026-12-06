@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -78,7 +78,7 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
     }
     running.set(true)
     refused.set("")
-    let params = settings::obj([("station", settings::str(to.address)), ("origin", settings::str(settings::station_name(r.station))), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("key", settings::str(key))])
+    let params = settings::obj([("station", settings::str(to.address)), ("origin", settings::str(settings::station_name(r.station))), ("thread", codec::Json::Number(thread, Option::None)), ("key", settings::str(key))])
     (src.call)("copies.handoff", params, fn(res) {
       match res {
         Ok(v) => {

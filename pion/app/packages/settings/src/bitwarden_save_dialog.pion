@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -185,7 +185,7 @@ pub fn bitwarden_save_dialog(
         }
         let uri = if is_ssh { "" } else { utf16::trim(uri_field.text(), chars=" \n\t\r") }
         let notes = utf16::trim(notes_field.text(), chars=" \n\t\r")
-        let pairs : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws)), ("name", str(name))]
+        let pairs : Array[(String, codec::Json)] = [("workspace", str(ws)), ("name", str(name))]
         match source {
           VaultItem(vault, item) => {
             pairs.push(("vault", str(vault)))
@@ -195,7 +195,7 @@ pub fn bitwarden_save_dialog(
             pairs.push(("request", str(request)))
             match typed {
               Some((secret, username)) => {
-                let tp : Array[(String, mbt_compat::MbtJson)] = [("secret", str(secret))]
+                let tp : Array[(String, codec::Json)] = [("secret", str(secret))]
                 let u = utf16::trim(username, chars=" \n\t\r")
                 if u != "" {
                   tp.push(("username", str(u)))

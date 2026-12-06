@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -11,7 +11,7 @@ pub struct TopicLease {
   priv state : signals::Computed[TopicState]
   priv watch : signals::Watch
   priv name : String
-  priv params : collections::OrderedMap[String, mbt_compat::MbtJson]
+  priv params : collections::OrderedMap[String, codec::Json]
   priv mut active : Bool
   priv mut cancelling : Bool
   priv mut unkeep : Option[() -> Unit]
@@ -25,7 +25,7 @@ fn lease_source_alive(src : Source) -> Bool {
 }
 
 ///|
-pub fn Source::lease_topic(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicLease {
+pub fn Source::lease_topic(src : Source, name : String, params : collections::OrderedMap[String, codec::Json]) -> TopicLease {
   let key = params.copy()
   let state = scoped_topic(src, name, key, independent=true)
   let watch = held_watch()

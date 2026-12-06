@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -34,51 +34,51 @@ import "view"
 // moved to 00_init_order_test.pion: cam_ending_msg
 
 ///|
-fn cam_is_chat(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
-  name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == cam_ref.session
+fn cam_is_chat(name : String, params : collections::OrderedMap[String, codec::Json]) -> Bool {
+  name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == cam_ref.session
 }
 
 ///|
-fn cam_agent_json(status : String, started : Bool, since : Option[Double], last_turn_id : String) -> mbt_compat::MbtJson {
-  let last_turn : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+fn cam_agent_json(status : String, started : Bool, since : Option[Double], last_turn_id : String) -> codec::Json {
+  let last_turn : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if last_turn_id != "" {
-    last_turn.set("id", mbt_compat::MbtJson::String(last_turn_id))
+    last_turn.set("id", codec::Json::String(last_turn_id))
   }
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1")), ("name", mbt_compat::MbtJson::String("Claude")), ("provider", mbt_compat::MbtJson::String("anthropic")), ("model", mbt_compat::MbtJson::String("claude")), ("status", mbt_compat::MbtJson::String(status)), ("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1")), ("runtime", mbt_compat::MbtJson::String("claude")), ("maker", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic")), ("name", mbt_compat::MbtJson::String("Anthropic"))]))), ("agentText", mbt_compat::MbtJson::String("Claude")), ("status", mbt_compat::MbtJson::String(status)), ("lastTurn", mbt_compat::MbtJson::Object(last_turn))])))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", codec::Json::String("s-c1")), ("name", codec::Json::String("Claude")), ("provider", codec::Json::String("anthropic")), ("model", codec::Json::String("claude")), ("status", codec::Json::String(status)), ("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1")), ("runtime", codec::Json::String("claude")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))), ("agentText", codec::Json::String("Claude")), ("status", codec::Json::String(status)), ("lastTurn", codec::Json::Object(last_turn))])))])
   if started {
-    o.set("started", mbt_compat::MbtJson::True)
+    o.set("started", codec::Json::True)
   }
   match since {
-    Some(s) => o.set("since", mbt_compat::MbtJson::Number(s, Option::None))
+    Some(s) => o.set("since", codec::Json::Number(s, Option::None))
     Option::None => ()
   }
-  mbt_compat::MbtJson::Object(o)
+  codec::Json::Object(o)
 }
 
 ///|
-fn cam_agent_msg_json(seq : Int, body : String, ending : String) -> mbt_compat::MbtJson {
-  let extra : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("ts", mbt_compat::MbtJson::String("17954265\{seq}.000000")), ("said", mbt_compat::MbtJson::True)])
+fn cam_agent_msg_json(seq : Int, body : String, ending : String) -> codec::Json {
+  let extra : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("ts", codec::Json::String("17954265\{seq}.000000")), ("said", codec::Json::True)])
   if ending != "" {
-    extra.set("ending", mbt_compat::MbtJson::String(ending))
+    extra.set("ending", codec::Json::String(ending))
   }
   sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), body, "刚刚", extra)
 }
 
 ///|
-fn cam_person_msg_json(seq : Int, body : String) -> mbt_compat::MbtJson {
-  sffixture::msg(seq, "person", sffixture::by_person("左子健"), body, "刚刚", ({ let __mbt_pairs_80_5 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("17954265\{seq}.000000")), ("mine", mbt_compat::MbtJson::True), ("said", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_80_5) }))
+fn cam_person_msg_json(seq : Int, body : String) -> codec::Json {
+  sffixture::msg(seq, "person", sffixture::by_person("左子健"), body, "刚刚", ({ let __mbt_pairs_80_5 : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("mine", codec::Json::True), ("said", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_80_5) }))
 }
 
 ///|
 struct CamHeld {
-  mut value : Option[mbt_compat::MbtJson]
+  mut value : Option[codec::Json]
   mut version : Int
   changes : signals::Signal[Int]
-  mut ops : Option[Array[mbt_compat::MbtJson]]
+  mut ops : Option[Array[codec::Json]]
 }
 
 ///|
-fn cam_change(h : CamHeld, ops : Array[mbt_compat::MbtJson]) -> Unit {
+fn cam_change(h : CamHeld, ops : Array[codec::Json]) -> Unit {
   guard h.value is Some(v) else { return }
   h.value = Some(core::apply_delta(v, ops))
   h.ops = Some(ops)
@@ -87,34 +87,34 @@ fn cam_change(h : CamHeld, ops : Array[mbt_compat::MbtJson]) -> Unit {
 }
 
 ///|
-fn cam_open(init_agent : mbt_compat::MbtJson, clock : signals::Ref[Double], extra_msgs? : Array[mbt_compat::MbtJson]) -> (ui::Tester, CamHeld) {
+fn cam_open(init_agent : codec::Json, clock : signals::Ref[Double], extra_msgs? : Array[codec::Json]) -> (ui::Tester, CamHeld) {
   let extra_msgs = match extra_msgs { Some(__mbt_v) => __mbt_v, None => [] }
 
   new_run()
   sf::presenters_reset()
   let base = sffixture::fixture("chat")
   let held : CamHeld = CamHeld::{ value: Option::None, version: 0, changes: signals::signal(0), ops: Option::None }
-  let inner : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { clock.v }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let inner : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { clock.v }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard cam_is_chat(name, params) else { return t }
     held.changes.get() |> ignore
     if held.value is Option::None {
       match t.value {
-        Some(mbt_compat::MbtJson::Object(o)) => {
+        Some(codec::Json::Object(o)) => {
           let copy = o.copy()
-          copy.set("agents", mbt_compat::MbtJson::Array([init_agent]))
-          copy.set("outbox", mbt_compat::MbtJson::Array([]))
+          copy.set("agents", codec::Json::Array([init_agent]))
+          copy.set("outbox", codec::Json::Array([]))
           if !extra_msgs.is_empty() {
             let msgs = match collections::ordered_map_get_mapkey(copy, "messages") {
-              Some(mbt_compat::MbtJson::Array(arr)) => arr.copy()
+              Some(codec::Json::Array(arr)) => arr.copy()
               _ => []
             }
             for m in extra_msgs {
               msgs.push(m)
             }
-            copy.set("messages", mbt_compat::MbtJson::Array(msgs))
+            copy.set("messages", codec::Json::Array(msgs))
           }
-          held.value = Some(mbt_compat::MbtJson::Object(copy))
+          held.value = Some(codec::Json::Object(copy))
         }
         _ => held.value = t.value
       }
@@ -123,10 +123,10 @@ fn cam_open(init_agent : mbt_compat::MbtJson, clock : signals::Ref[Double], extr
       Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 + held.version }
       Option::None => t
     }
-  }; let __mbt_su_f_4 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_4 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     match name {
-      "chat.send" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4079100000000000UL.reinterpret_as_int64()), Option::None))]))))
-      "session.warm" | "client.focus" | "chat.place" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      "chat.send" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("n", codec::Json::Number(Double::from_bits(0x4079100000000000UL.reinterpret_as_int64()), Option::None))]))))
+      "session.warm" | "client.focus" | "chat.place" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
       _ => (base.call)(name, params, done)
     }
   }; sfbase::Source::{ ..__mbt_su_b_1, now: __mbt_su_f_2, topic_read: __mbt_su_f_3, call: __mbt_su_f_4 } }
@@ -214,7 +214,7 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
       Option::None => ()
     }
   }))
-  cam_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([cam_agent_json("queued", true, Option::None, "")]))]))])
+  cam_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("agents")])), ("set", codec::Json::Array([cam_agent_json("queued", true, Option::None, "")]))]))])
   t.draw()
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
@@ -240,7 +240,7 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
       _ => ()
     }
   }))
-  cam_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([cam_agent_json("running", true, Some(clock.v), "")]))]))])
+  cam_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("agents")])), ("set", codec::Json::Array([cam_agent_json("running", true, Some(clock.v), "")]))]))])
   t.draw()
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
@@ -254,9 +254,9 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
 
 ///|
 ///|
-fn cam_open_card_msg_json(seq : Int) -> mbt_compat::MbtJson {
-  let options : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("继续执行")), ("detail", mbt_compat::MbtJson::String("按当前方案继续")), ("recommended", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("暂缓处理")), ("detail", mbt_compat::MbtJson::String("先保持现状"))]))])
-  sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), "好的，我来处理。", "刚刚", ({ let __mbt_pairs_314_5 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("17954265\{seq}.000000")), ("ending", mbt_compat::MbtJson::String("need_help")), ("said", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("card", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("assignee", mbt_compat::MbtJson::String("zuozijian@cue.surf")), ("assigneeText", mbt_compat::MbtJson::String("等 左子健 决定")), ("options", options)]))), ("decision", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::False)])))]; collections::ordered_map_from_array(__mbt_pairs_314_5) }))
+fn cam_open_card_msg_json(seq : Int) -> codec::Json {
+  let options : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("继续执行")), ("detail", codec::Json::String("按当前方案继续")), ("recommended", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("暂缓处理")), ("detail", codec::Json::String("先保持现状"))]))])
+  sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), "好的，我来处理。", "刚刚", ({ let __mbt_pairs_314_5 : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("ending", codec::Json::String("need_help")), ("said", codec::Json::True), ("asked", codec::Json::True), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assignee", codec::Json::String("zuozijian@cue.surf")), ("assigneeText", codec::Json::String("等 左子健 决定")), ("options", options)]))), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))]; collections::ordered_map_from_array(__mbt_pairs_314_5) }))
 }
 
 ///|
@@ -289,7 +289,7 @@ test "Chat Activity Anti-Silent-Snap: CoMoveWithBarrier hides mounted row before
       // Replying on a chat with an open options card triggers chat_body_answered, inserting Out (with sent_from_waits
       // barrier) and Working (CoMoveWithBarrier) in the same frame so stage.shows_at("act:s-c1") = barrier_until > now.
       tap_send(t)
-      cam_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([cam_agent_json("queued", true, Option::None, "")]))]))])
+      cam_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("agents")])), ("set", codec::Json::Array([cam_agent_json("queued", true, Option::None, "")]))]))])
       t.run_for(sfbase::flight_desk_ms + ui::row_size_ms + ui::move_most_ms)
       t.each_frame(Option::None)
       { let __mbt_aa_22 = hidden_while_mounted; let __mbt_aa_23 : String = "CoMoveWithBarrier activity row was not mounted-and-hidden (shows_at) during send flight"; if !(__mbt_aa_22) { panic("assertion failed at chat_activity_motion_wbtest.mbt:365: " + __mbt_aa_23) } }
@@ -339,7 +339,7 @@ test "Chat Activity Anti-Silent-Snap: progress message agent_out_return keeps ri
     }
   }))
   // Push a non-ending progress message from the running agent -> Fold -> Float -> Spit -> Return
-  cam_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("put", cam_agent_msg_json(351, cam_progress_msg, ""))]))])
+  cam_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("put", cam_agent_msg_json(351, cam_progress_msg, ""))]))])
   t.draw()
   t.run_for(ui::move_most_ms * 5.0)
   t.each_frame(Option::None)
@@ -371,7 +371,7 @@ test "Chat Activity Anti-Silent-Snap: ending message replacing linger activity l
   }
   let normal_gap = before_list.foot_top - before_bottom
   // Ending message arrives in the same snapshot as agent status becoming idle with last_turn == ""
-  cam_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("put", cam_agent_msg_json(351, cam_ending_msg, "all_done"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([cam_agent_json("idle", false, Option::None, "")]))]))])
+  cam_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("put", cam_agent_msg_json(351, cam_ending_msg, "all_done"))])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("agents")])), ("set", codec::Json::Array([cam_agent_json("idle", false, Option::None, "")]))]))])
   t.draw()
   t.run_for(ui::move_most_ms * 4.0)
   { let __mbt_aa_42 = t.find(cam_ending_msg) is Some(_); let __mbt_aa_43 : String = "ending message missing"; if !(__mbt_aa_42) { panic("assertion failed at chat_activity_motion_wbtest.mbt:472: " + __mbt_aa_43) } }
@@ -458,7 +458,7 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
       }
     }
   }))
-  cam_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("put", cam_agent_msg_json(351, cam_progress_msg, ""))]))])
+  cam_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("put", cam_agent_msg_json(351, cam_progress_msg, ""))]))])
   t.draw()
   // At low frame rates the first visible disc can already be close to its resting position.
   let middle = sfbase::Pose::Fold.ms() + sfbase::Pose::Float.ms() / 2.0

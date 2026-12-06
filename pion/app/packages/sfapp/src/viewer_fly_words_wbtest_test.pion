@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -36,7 +36,7 @@ test "a picture too big to show, in its chat with its picture there and words un
       v.grow(.Is(1.0), loc="src/sfapp/viewer_fly_words_wbtest.mbt:30:9-30:24@stillfail") |> ignore
       v.box(fn(col) {
         col.over(.Is(true), loc="src/sfapp/viewer_fly_words_wbtest.mbt:32:11-32:29@stillfail") |> ignore
-        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() { [photo] }, false)
+        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [photo] }, false)
         // (the chat's words under where it tells of the picture: none of its words over them as it comes)
         for i in 0..<24 {
           col.box(fn(line) {

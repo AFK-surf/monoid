@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -60,9 +60,9 @@ pub fn view_in(src : sfbase::Source, place : String, room : Double) -> String {
 ///|
 /// Another way chosen for `place` (`prefs.set {driveViews: {place}}`).
 pub fn set_drive_view(src : sfbase::Source, place : String, v : String) -> Unit {
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  o.set(place, if place != "page" && v == "columns" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(v) })
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(o))])), sfbase::answer_unread)
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  o.set(place, if place != "page" && v == "columns" { codec::Json::Null } else { codec::Json::String(v) })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(o))])), sfbase::answer_unread)
 }
 
 ///|
@@ -442,7 +442,7 @@ pub fn rows_sample_node(parent : view::View, s : Shown, at : sfbase::DriveAt, co
     w.reacts(fn() { s.b.shown(s.src) is Some(_) }, fn(_) { })
     for i in 0..<count {
       let (dir, name) = rows_sample_names[i % rows_sample_names.length()]
-      let e = sfbase::dv_entry(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sf::sample_words(name) + (if dir { "" } else { ".md" }))), ("dir", (if dir { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("sizeText", mbt_compat::MbtJson::String(if dir { "" } else { sf::sample_words(3) })), ("timeText", mbt_compat::MbtJson::String(sf::sample_words(4)))])))
+      let e = sfbase::dv_entry(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(name) + (if dir { "" } else { ".md" }))), ("dir", (if dir { codec::Json::True } else { codec::Json::False })), ("sizeText", codec::Json::String(if dir { "" } else { sf::sample_words(3) })), ("timeText", codec::Json::String(sf::sample_words(4)))])))
       let row = fn(r : view::View) {
         drive_row_node(r, { let __mbt_su_b_6 : Shown = s; Shown::{ src: sfbase::sample_source, b: __mbt_su_b_6.b, row_of: fn(_, _) { rows_sample_props }, drop_on: __mbt_su_b_6.drop_on, clear: __mbt_su_b_6.clear, write: __mbt_su_b_6.write, transfers: __mbt_su_b_6.transfers, stacked: __mbt_su_b_6.stacked, carries: __mbt_su_b_6.carries } }, at, fn() { e }, compact=compact)
       }
@@ -556,8 +556,8 @@ fn every_column(src : sfbase::Source) -> Double {
     Some((was, w)) if was == kept => return w
     _ => ()
   }
-  match (match mbt_compat::mbt_json_parse(kept) { Ok(__mbt_ok_33) => __mbt_ok_33, Err(_) => mbt_compat::MbtJson::Null }) {
-    mbt_compat::MbtJson::Number(w, _) if w > 0.0 => w
+  match (match codec::parse_json(kept) { Ok(__mbt_ok_33) => __mbt_ok_33, Err(_) => codec::Json::Null }) {
+    codec::Json::Number(w, _) if w > 0.0 => w
     _ => column_w
   }
 }
@@ -758,9 +758,9 @@ fn column_edge_node(parent : view::View, s : Shown, path : String, width : () ->
           if every || was_every {
             // every column as wide, kept on this device
             s.b.forget_widths(src)
-            let kept = if w == column_w { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(w.to_int().to_string()) }
-            { let __mbt_r = cols_every; __mbt_r.v = (Some((match kept { mbt_compat::MbtJson::String(k) => k; _ => "" }, w))) }
-            (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("column", kept)])))])), sfbase::answer_unread)
+            let kept = if w == column_w { codec::Json::Null } else { codec::Json::String(w.to_int().to_string()) }
+            { let __mbt_r = cols_every; __mbt_r.v = (Some((match kept { codec::Json::String(k) => k; _ => "" }, w))) }
+            (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("column", kept)])))])), sfbase::answer_unread)
           } else {
             s.b.keep_width(src, path, w)
           }

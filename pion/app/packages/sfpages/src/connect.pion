@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -39,7 +39,7 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
   let read = fn() { settings::connect_read(core, here(), station, id) }
   let found = fn() {
     match read().value {
-      c if (match c { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => c
+      c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => c
       _ => None
     }
   }
@@ -56,7 +56,7 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
       Option::None => if error() != "" { CdFailed } else { CdReading }
       // (its station down: what the stations up know of it, its page made again as the station comes or goes)
       c if station != "hub" && !settings::flag(c, "hubHosted") && settings::flag(c, "offline") => CdOffline
-      Some(mbt_compat::MbtJson::Object(_)) => CdFound
+      Some(codec::Json::Object(_)) => CdFound
       Some(_) => CdGone
     }
   }
@@ -135,15 +135,15 @@ enum CdState {
 
 ///|
 /// A connect made up, for its page while the connects are read (in its bones).
-fn cd_sample() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("sample")), ("stationName", mbt_compat::MbtJson::String(sf::sample_words(4))), ("connect", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("sample")), ("name", mbt_compat::MbtJson::String(sf::sample_words(8))), ("kind", mbt_compat::MbtJson::String("slack")), ("connection", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("connected"))])))])))]))
+fn cd_sample() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("stationName", codec::Json::String(sf::sample_words(4))), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample")), ("name", codec::Json::String(sf::sample_words(8))), ("kind", codec::Json::String("slack")), ("connection", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("connected"))])))])))]))
 }
 
 ///|
 /// The blocks of a connect's page (ConnectDetail), the same parts in the same order on every screen, by what they are:
 /// what its link needs first where it does (Slack's tokens, or why it fails); how it runs; its app (a Feishu one's ID
 /// and secret, a Slack one's look and permissions, folded); its latest sessions.
-fn cd_keys(cv : Option[mbt_compat::MbtJson]) -> Array[String] {
+fn cd_keys(cv : Option[codec::Json]) -> Array[String] {
   let feishu = settings::text(cv, "kind") == "feishu"
   // (a Comma connect has no app of its own: its line is all it connects with)
   let comma = settings::text(cv, "kind") == "comma"
@@ -159,15 +159,15 @@ fn cd_keys(cv : Option[mbt_compat::MbtJson]) -> Array[String] {
   }
   out.push("run")
   if feishu {
-    if settings::field(cv, "feishu") is Some(mbt_compat::MbtJson::Object(_)) {
+    if settings::field(cv, "feishu") is Some(codec::Json::Object(_)) {
       out.push("feishu")
     }
   } else if group {
-    if settings::field(cv, "group") is Some(mbt_compat::MbtJson::Object(_)) {
+    if settings::field(cv, "group") is Some(codec::Json::Object(_)) {
       out.push("group")
     }
   } else if weixin {
-    if settings::field(cv, "weixin") is Some(mbt_compat::MbtJson::Object(_)) {
+    if settings::field(cv, "weixin") is Some(codec::Json::Object(_)) {
       out.push("weixin")
     }
   } else if !comma {
@@ -179,7 +179,7 @@ fn cd_keys(cv : Option[mbt_compat::MbtJson]) -> Array[String] {
 
 ///|
 /// A connect's page's blocks all at once (what is shown in their bones while it is read), its page `page_w` wide.
-fn cd_blocks(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, page_w : () -> Double) -> Unit {
+fn cd_blocks(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json], tips : sf::TipLayer, page_w : () -> Double) -> Unit {
   for key in cd_keys(settings::field(signals::untracked(item), "connect")) {
     cd_block(v, src, core, here, settings::text(signals::untracked(item), "station"), item, key, tips, page_w)
   }
@@ -187,7 +187,7 @@ fn cd_blocks(v : view::View, src : sfbase::Source, core : settings::Core, here :
 
 ///|
 /// The block `key` of the page of `item` (as it is now) in `b`.
-fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[mbt_compat::MbtJson], key : String, tips : sf::TipLayer, page_w : () -> Double) -> Unit {
+fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[codec::Json], key : String, tips : sf::TipLayer, page_w : () -> Double) -> Unit {
   let cv = fn() { settings::field(item(), "connect") }
   let id = signals::untracked(fn() { settings::text(cv(), "id") })
   match key {
@@ -212,7 +212,7 @@ fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : 
 /// Who it is and whether it is up (its head, `item` as it is now): its picture, its name, where people reach it and
 /// its station; how it is (being reconnected, switched or saved: a ring and so; failed a moment ago: a red mark and so;
 /// else its dot and state) and who owns it; its ⋯ at the end.
-fn cd_identity_node(h : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, stint : () -> Int) -> Unit {
+fn cd_identity_node(h : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[codec::Json], tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let cv = fn() { settings::field(item(), "connect") }
   let on = fn() { [("station", station), ("id", settings::text(cv(), "id"))] }
   let doing = fn() {
@@ -255,7 +255,7 @@ fn cd_identity_node(h : view::View, src : sfbase::Source, core : settings::Core,
 /// What is done to it less often (Menu), its ⋯ in `a`: pressed, its menu by it at its end, as the connect is then:
 /// reconnecting it, its token (a Feishu one's secret) replaced, Slack (or its console) opened; it turned off or on,
 /// handed to another; deleted, asked first.
-fn cd_menu_node(a : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, cv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_menu_node(a : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, cv : () -> Option[codec::Json]) -> Unit {
   sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {
     sf::menu(cd_menu_items(src, core, signals::untracked(here), station, signals::untracked(cv)), from=.Node(m), along=.End)
   }, loc="src/sfpages/connect.mbt:290:3-292:5@stillfail")
@@ -267,7 +267,7 @@ fn cd_menu_node(a : view::View, src : sfbase::Source, core : settings::Core, her
 
 ///|
 /// The connect's menu's items, as it is now (cd_menu_node's).
-fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::Here, station : String, cv : Option[mbt_compat::MbtJson]) -> Array[Option[sf::MenuItem]] {
+fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::Here, station : String, cv : Option[codec::Json]) -> Array[Option[sf::MenuItem]] {
   if settings::flag(cv, "hubTransferPending") { return [] }
   let id = settings::text(cv, "id")
   let me = station + "/" + id
@@ -323,12 +323,12 @@ fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::H
   items.push(Some(if settings::flag(cv, "enabled") {
     sf::menu_item_of(sf::t("web-pages.profiles.disable"), icon="power", disabled=saving, fn() {
       cd_switching.set(me, true)
-      cd_put(core, station, id, settings::obj([("enabled", mbt_compat::MbtJson::False)]), done=sf::t(cd_kind_key("web-pages.connect.disabled", cv)))
+      cd_put(core, station, id, settings::obj([("enabled", codec::Json::False)]), done=sf::t(cd_kind_key("web-pages.connect.disabled", cv)))
     })
   } else {
     sf::menu_item_of(sf::t("web-pages.connect.enable"), icon="power", disabled=saving, fn() {
       cd_switching.set(me, true)
-      cd_put(core, station, id, settings::obj([("enabled", mbt_compat::MbtJson::True)]), done=sf::t("web-pages.connect.enabled"))
+      cd_put(core, station, id, settings::obj([("enabled", codec::Json::True)]), done=sf::t("web-pages.connect.enabled"))
     })
   },))
   items.push(Some(sf::menu_item_of(sf::t("web-pages.connect.changeOwner"), icon="user", fn() { cd_owner_dialog(core, here, station, cv) })))
@@ -346,7 +346,7 @@ fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::H
 /// pick of `connect:<id>`, its picker an old view's, hosted; none on its runtime: to its profiles), how its
 /// conversations become sessions (更改; none for a Comma connect), in single-session the one they go into (切换;
 /// being switched, a ring beside it); under them what a change reaches.
-fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[codec::Json]) -> Unit {
   let cv = fn() { settings::field(item(), "connect") }
   let id = signals::untracked(fn() { settings::text(cv(), "id") })
   let changes = fn() { settings::flag(item(), "runtimeChanges") }
@@ -363,8 +363,8 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
   sf::section_node(b, fn() { sf::t("web-pages.connect.run") }, fn(sec) {
     sf::group_node(sec, fn(g) {
       // its model by how demanding a new conversation is (ConnectView `auto`), switched where its station offers it
-      let auto_on = fn(worker : Bool) { settings::field(settings::field(item(), "auto"), if worker { "worker" } else { "run" }) is Some(mbt_compat::MbtJson::Object(_)) }
-      g.show(fn() { settings::field(item(), "auto") is Some(mbt_compat::MbtJson::Object(_)) }, fn(a) {
+      let auto_on = fn(worker : Bool) { settings::field(settings::field(item(), "auto"), if worker { "worker" } else { "run" }) is Some(codec::Json::Object(_)) }
+      g.show(fn() { settings::field(item(), "auto") is Some(codec::Json::Object(_)) }, fn(a) {
         cd_auto_switch_node(a, core, station, id, item, false)
       }, loc="src/sfpages/connect.pion:cd_run_node:auto")
       g.show(fn() { auto_on(false) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, false) }, loc="src/sfpages/connect.pion:cd_run_node:tiers")
@@ -386,10 +386,10 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       // of their own beside its ×, which puts them back on the Router's (picked back to it, they follow it too); only
       // where its station takes it (`workerBindOn`, false too) and runs a model for it, or the Workers have one of their
       // own (its × still puts them back when nothing runs here)
-      let comma_auto = fn() { settings::text(cv(), "kind") == "comma" && settings::field(item(), "auto") is Some(mbt_compat::MbtJson::Object(_)) && (match settings::field(cv(), "workerBindOn") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) }
+      let comma_auto = fn() { settings::text(cv(), "kind") == "comma" && settings::field(item(), "auto") is Some(codec::Json::Object(_)) && (match settings::field(cv(), "workerBindOn") { Option::Some(codec::Json::True) | Option::Some(codec::Json::False) => true, _ => false }) }
       g.show(comma_auto, fn(a) { cd_auto_switch_node(a, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerAuto")
       g.show(fn() { comma_auto() && auto_on(true) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerTiers")
-      g.show(fn() { !auto_on(true) && (match settings::field(cv(), "workerBindOn") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) && (!runs_none() || settings::flag(cv(), "workerBindOn")) }, fn(w) {
+      g.show(fn() { !auto_on(true) && (match settings::field(cv(), "workerBindOn") { Option::Some(codec::Json::True) | Option::Some(codec::Json::False) => true, _ => false }) && (!runs_none() || settings::flag(cv(), "workerBindOn")) }, fn(w) {
         let own = fn() { settings::flag(cv(), "workerBindOn") }
         sf::said_row_node(w, fn() { sf::t("web-pages.connect.workerModel") }, fn(e) {
           e.gap(.Is(4.0), loc="src/sfpages/connect.mbt:436:11-436:25@stillfail") |> ignore
@@ -405,7 +405,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
           })
           e.show(own, fn(x) {
             sf::icon_button_node(x, "close", fn() { sf::t("web-pages.connect.workerBindClear") }, fn() {
-              cd_put(core, station, id, settings::obj([("workerBind", mbt_compat::MbtJson::Null)]), done=sf::t("web-pages.connect.workerBindCleared"))
+              cd_put(core, station, id, settings::obj([("workerBind", codec::Json::Null)]), done=sf::t("web-pages.connect.workerBindCleared"))
             }, size=28.0, icon_size=14.0, disabled=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.mbt:445:13-456:14@stillfail")
             |> ignore
           }, loc="src/sfpages/connect.mbt:444:11-458:13@stillfail")
@@ -426,9 +426,9 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       // a Feishu connect's direct chats in threads or not, switched where it stands (its groups' way is the mode's): only
       // where its station says the switch (`feishu.directThreads`, false too), as one from before would take it and do
       // nothing
-      g.show(fn() { (match settings::field(settings::field(cv(), "feishu"), "directThreads") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) }, fn(d) {
+      g.show(fn() { (match settings::field(settings::field(cv(), "feishu"), "directThreads") { Option::Some(codec::Json::True) | Option::Some(codec::Json::False) => true, _ => false }) }, fn(d) {
         sf::switch_row_node(d, fn() { sf::t("web-pages.connect.feishu.directThreads") }, fn() { settings::flag(settings::field(cv(), "feishu"), "directThreads") }, fn(on) {
-          cd_put(core, station, id, settings::obj([("feishu", settings::obj([("directThreads", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))]), done=sf::t(if on { "web-pages.connect.feishu.directThreadsOn" } else { "web-pages.connect.feishu.directThreadsOff" }))
+          cd_put(core, station, id, settings::obj([("feishu", settings::obj([("directThreads", (if on { codec::Json::True } else { codec::Json::False }))]))]), done=sf::t(if on { "web-pages.connect.feishu.directThreadsOn" } else { "web-pages.connect.feishu.directThreadsOff" }))
         }, note=fn() { sf::t("web-pages.connect.feishu.directThreadsNote") }, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.mbt:472:9-487:10@stillfail")
       }, loc="src/sfpages/connect.mbt:471:7-488:9@stillfail")
       // the station(s) its new conversations run on (workspace allowlist auto-assign or explicit manual allowlist),
@@ -454,7 +454,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
         // choice opens on them whole: asked as the dialog opened, its list grew by them a frame or two later)
         src.lease_topic("connectCandidates", settings::connect_candidates_asked(signals::untracked(here), station, id)).bind_to(s)
         let bound = fn() { settings::field(item(), "bound") }
-        s.pick(fn() { bound() is Some(mbt_compat::MbtJson::Object(_)) }, fn(r, has_bound) {
+        s.pick(fn() { bound() is Some(codec::Json::Object(_)) }, fn(r, has_bound) {
           sf::link_row_node(r, fn() { sf::t("web-pages.connect.current") }, fn() {
             let bv = signals::untracked(bound)
             (core.open_chat)(station, settings::text(bv, "key"), settings::text(bv, "titleText"))
@@ -469,10 +469,10 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       // (what a change does to a single session's current one only where it runs one: a multi-session connect's, a
       // Comma one's among them, say none of it)
       // (chosen by complexity: each new one's runtime and model its tier's, a single session's current one kept)
-      if settings::field(settings::field(item(), "auto"), "run") is Some(mbt_compat::MbtJson::Object(_)) {
-        let said = sf::t(if settings::text(cv(), "mode") == "single-session" && settings::field(item(), "bound") is Some(mbt_compat::MbtJson::Object(_)) { "web-pages.connect.autoRunNote" } else { "web-pages.connect.autoRunNote.multi" })
+      if settings::field(settings::field(item(), "auto"), "run") is Some(codec::Json::Object(_)) {
+        let said = sf::t(if settings::text(cv(), "mode") == "single-session" && settings::field(item(), "bound") is Some(codec::Json::Object(_)) { "web-pages.connect.autoRunNote" } else { "web-pages.connect.autoRunNote.multi" })
         // (a Comma connect's Workers with no run of their own follow it, each by its own first message)
-        let follow = settings::text(cv(), "kind") == "comma" && settings::field(cv(), "workerBindOn") is Some(mbt_compat::MbtJson::False)
+        let follow = settings::text(cv(), "kind") == "comma" && settings::field(cv(), "workerBindOn") is Some(codec::Json::False)
         return if follow { said + (if said.ends_with("。") { "" } else { " " }) + sf::t("web-pages.connect.autoRunNote.workers") } else { said }
       }
       let key = if changes() { "web-pages.connect.runtimeChanges" } else { "web-pages.connect.runtimeNote" }
@@ -485,17 +485,17 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
 /// A connect's (or its Comma Workers') run chosen by how demanding each new conversation's first message is (ConnectView
 /// `auto`, station sessions/model-tiers.ts), switched: on, it asks the first decision model its station verified (every
 /// tier the run it had), off, it runs as before.
-fn cd_auto_switch_node(b : view::View, core : settings::Core, station : String, id : String, item : () -> Option[mbt_compat::MbtJson], worker : Bool) -> Unit {
+fn cd_auto_switch_node(b : view::View, core : settings::Core, station : String, id : String, item : () -> Option[codec::Json], worker : Bool) -> Unit {
   let auto = fn() { settings::field(item(), "auto") }
-  let on = fn() { settings::field(auto(), if worker { "worker" } else { "run" }) is Some(mbt_compat::MbtJson::Object(_)) }
+  let on = fn() { settings::field(auto(), if worker { "worker" } else { "run" }) is Some(codec::Json::Object(_)) }
   let key = if worker { "workerBind" } else { "bind" }
   sf::switch_row_node(b, fn() { sf::t(if worker { "web-pages.connect.workerAuto" } else { "web-pages.connect.auto" }) }, on, fn(turn) {
     let models = settings::items(signals::untracked(auto), "models")
     let mut first : Option[String] = None
     for m in models { if first.is_none() && settings::text(Some(m), "id") != "" { first = Some(settings::text(Some(m), "id")) } }
     match (turn, first) {
-      (true, Some(model)) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", settings::obj([("decisionModel", mbt_compat::MbtJson::String(model))]))]))]), done=sf::t("web-pages.connect.autoOn"))
-      (false, _) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", mbt_compat::MbtJson::Null)]))]), done=sf::t("web-pages.connect.autoOff"))
+      (true, Some(model)) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", settings::obj([("decisionModel", codec::Json::String(model))]))]))]), done=sf::t("web-pages.connect.autoOn"))
+      (false, _) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", codec::Json::Null)]))]), done=sf::t("web-pages.connect.autoOff"))
       _ => ()
     }
   }, note=fn() { if worker { "" } else { sf::t("web-pages.connect.autoNote") } }, disabled=fn() { !on() && settings::items(auto(), "models").length() == 0 }, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion:cd_auto_switch_node")
@@ -506,7 +506,7 @@ fn cd_auto_switch_node(b : view::View, core : settings::Core, station : String, 
 /// still searched and linked, back in the list as one asks a person) or 自动 (a decision model asked of each first
 /// message), 自动 offered only where its station verified a decision model or it is on already; a Comma connect's
 /// Workers' alone, its Router always shown; a single-session connect's one session alone, as it starts (`single`).
-fn cd_visibility_node(b : view::View, core : settings::Core, station : String, id : String, item : () -> Option[mbt_compat::MbtJson], comma : () -> Bool, single : () -> Bool) -> Unit {
+fn cd_visibility_node(b : view::View, core : settings::Core, station : String, id : String, item : () -> Option[codec::Json], comma : () -> Bool, single : () -> Bool) -> Unit {
   let now = fn() {
     let v = settings::text(item(), "defaultVisibility")
     if v == "hide" || v == "auto" { v } else { "show" }
@@ -521,7 +521,7 @@ fn cd_visibility_node(b : view::View, core : settings::Core, station : String, i
     for v in ["show", "hide", "auto"] {
       if v == "auto" && models == 0 && was != "auto" { continue }
       items.push(Some(sf::menu_item_of(label(v), chosen=v == was, fn() {
-        if v != was { cd_put(core, station, id, settings::obj([("defaultVisibility", mbt_compat::MbtJson::String(v))]), done=sf::t("web-pages.connect.visibilitySaved")) }
+        if v != was { cd_put(core, station, id, settings::obj([("defaultVisibility", codec::Json::String(v))]), done=sf::t("web-pages.connect.visibilitySaved")) }
       })))
     }
     sf::menu(items, from=.Node(k), along=.End)
@@ -535,7 +535,7 @@ fn cd_visibility_node(b : view::View, core : settings::Core, station : String, i
 ///|
 /// An automatic run's decision model, picked among those its station verified, and its three tiers' models, each the
 /// model control a connect's own is (`connect-tier:<id>:<tier>`, its Workers' `connect-worker-tier:`).
-fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[mbt_compat::MbtJson], worker : Bool) -> Unit {
+fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[codec::Json], worker : Bool) -> Unit {
   let auto = fn() { settings::field(item(), "auto") }
   let run = fn() { settings::field(auto(), if worker { "worker" } else { "run" }) }
   let key = if worker { "workerBind" } else { "bind" }
@@ -550,7 +550,7 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
     for m in settings::items(signals::untracked(auto), "models") {
       let model = settings::text(Some(m), "id")
       items.push(Some(sf::menu_item_of(settings::text(Some(m), "name"), chosen=model == now, fn() {
-        if model != now { cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", settings::obj([("decisionModel", mbt_compat::MbtJson::String(model))]))]))]), done=sf::t("web-pages.connect.autoDecisionSaved")) }
+        if model != now { cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", settings::obj([("decisionModel", codec::Json::String(model))]))]))]), done=sf::t("web-pages.connect.autoDecisionSaved")) }
       })))
     }
     sf::menu(items, from=.Node(k), along=.End)
@@ -566,7 +566,7 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
 ///|
 /// A Feishu connect's app (FeishuSection: in a run card, its labels 84 wide), `cv` as it is now: its App ID (its
 /// console opened beside it), its App Secret masked (replaced beside it), which of Feishu or Lark it is on.
-fn cd_feishu_node(b : view::View, core : settings::Core, station : String, cv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_feishu_node(b : view::View, core : settings::Core, station : String, cv : () -> Option[codec::Json]) -> Unit {
   let app = fn() { settings::field(cv(), "feishu") }
   sf::section_node(b, fn() { sf::t("web-pages.connect.feishu.section") }, fn(sec) {
     sf::group_node(sec, fn(g) {
@@ -589,7 +589,7 @@ fn cd_feishu_node(b : view::View, core : settings::Core, station : String, cv : 
 
 ///|
 /// A WeChat (ClawBot / iLink) connect's bot identity and re-scan action, `cv` as it is now.
-fn cd_weixin_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, cv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_weixin_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, cv : () -> Option[codec::Json]) -> Unit {
   let wx = fn() { settings::field(cv(), "weixin") }
   sf::section_node(b, fn() { sf::t("web-pages.connect.weixin.section") }, fn(sec) {
     sf::group_node(sec, fn(g) {
@@ -607,7 +607,7 @@ fn cd_weixin_node(b : view::View, src : sfbase::Source, core : settings::Core, h
 ///|
 /// A group connect's server (as Feishu's app is shown, in a run card): its ID, shortened, and its relays; who it is
 /// there (or that it waits to join by its code), with binding it anew by another code beside it.
-fn cd_group_node(b : view::View, core : settings::Core, station : String, cv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_group_node(b : view::View, core : settings::Core, station : String, cv : () -> Option[codec::Json]) -> Unit {
   let g = fn() { settings::field(cv(), "group") }
   sf::section_node(b, fn() { sf::t("web-pages.connect.group.section") }, fn(sec) {
     sf::group_node(sec, fn(r) {
@@ -624,7 +624,7 @@ fn cd_group_node(b : view::View, core : settings::Core, station : String, cv : (
 ///|
 /// A group connect bound anew by another join code (its device removed on the server, or to be another member):
 /// kept, then it connects again; the dialog stays while it is saved, why it was refused under the field.
-fn cd_rebind_dialog(core : settings::Core, station : String, cv : Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_rebind_dialog(core : settings::Core, station : String, cv : Option[codec::Json]) -> Unit {
   let id = settings::text(cv, "id")
   let code = ui::Field::new()
   let error : signals::Signal[String] = signals::signal("")
@@ -656,7 +656,7 @@ fn cd_rebind_dialog(core : settings::Core, station : String, cv : Option[mbt_com
 /// Its latest sessions (ConnectSessions), `item` as it is now: each its title, how it is in a pill, when it was last
 /// active, opening its chat; five, the rest asked for (all shown as it was left, kept with its connect); none, that
 /// none came yet.
-fn cd_sessions_node(b : view::View, core : settings::Core, station : String, item : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer) -> Unit {
+fn cd_sessions_node(b : view::View, core : settings::Core, station : String, item : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
   ignore(tips)
   let cv = fn() { settings::field(item(), "connect") }
   let me = station + "/" + signals::untracked(fn() { settings::text(cv(), "id") })
@@ -691,7 +691,7 @@ fn cd_sessions_node(b : view::View, core : settings::Core, station : String, ite
 ///|
 /// A session of it (listRow), `s` as it is now: its title, how it is in a pill (StatusText: its check or wait, else
 /// its words), when it was last active at its end; pressed, its chat.
-fn cd_session_row_node(r : view::View, core : settings::Core, station : String, s : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_session_row_node(r : view::View, core : settings::Core, station : String, s : () -> Option[codec::Json]) -> Unit {
   let tone = fn() -> sf::PillTone {
     match settings::text(s(), "tone") {
       "green" => .Green
@@ -733,7 +733,7 @@ fn cd_session_row_node(r : view::View, core : settings::Core, station : String, 
 /// A connect as its people see it (ui.tsx ConnectAvatar) in its head's tile `m`, `side` across: its bot's picture,
 /// filling the tile with the tile's corners (the app's icon it is: a square, as Slack shows it), once it is here; its
 /// kind's mark till then, and where it is not said.
-fn cd_avatar_node(m : view::View, core : settings::Core, cv : () -> Option[mbt_compat::MbtJson], side : Double, stint : () -> Int) -> Unit {
+fn cd_avatar_node(m : view::View, core : settings::Core, cv : () -> Option[codec::Json], side : Double, stint : () -> Int) -> Unit {
   let key = fn() {
     match settings::opt_text(cv(), "botImage") {
       Some(image) => (core.picture)(image, stint())
@@ -753,7 +753,7 @@ fn connect_reset() -> Unit {
 
 ///|
 /// The connect's call to the core with its station and id, said done by `done`.
-fn cd_act(core : settings::Core, station : String, id : String, what : String, name : String, more : Array[(String, mbt_compat::MbtJson)], done? : String) -> Unit {
+fn cd_act(core : settings::Core, station : String, id : String, what : String, name : String, more : Array[(String, codec::Json)], done? : String) -> Unit {
   let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
 
   let p = [("station", settings::str(station)), ("id", settings::str(id))]
@@ -764,7 +764,7 @@ fn cd_act(core : settings::Core, station : String, id : String, what : String, n
 
 ///|
 /// Saved (useSaveConnect: `connect.put` with what changed), said by `done`.
-fn cd_put(core : settings::Core, station : String, id : String, input : mbt_compat::MbtJson, done? : String) -> Unit {
+fn cd_put(core : settings::Core, station : String, id : String, input : codec::Json, done? : String) -> Unit {
   let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
 
   cd_act(core, station, id, sf::t("common.save"), "connect.put", [("input", input)], done=done)
@@ -785,7 +785,7 @@ fn cd_station_id(s : String) -> String {
 fn cd_station_name(core : settings::Core, here : settings::Here, id_or_addr : String) -> String {
   let want = cd_station_id(id_or_addr)
   match settings::stations_of(core, here).value {
-    Some(mbt_compat::MbtJson::Array(a)) => {
+    Some(codec::Json::Array(a)) => {
       for s in a {
         let by_id = cd_station_id(settings::text(Some(s), "id"))
         let by_addr = cd_station_id(settings::text(Some(s), "station"))
@@ -806,7 +806,7 @@ fn cd_station_name(core : settings::Core, here : settings::Here, id_or_addr : St
 ///|
 /// The allowlisted bare station ids a connect starts new conversations on: `startsOnStations` when non-empty, else
 /// `startsOn`, else its own `station`.
-fn cd_starts_on_stations(cv : Option[mbt_compat::MbtJson], station : String) -> Array[String] {
+fn cd_starts_on_stations(cv : Option[codec::Json], station : String) -> Array[String] {
   let out : Array[String] = []
   for s in settings::strings(cv, "startsOnStations") {
     let id = cd_station_id(s)
@@ -827,7 +827,7 @@ fn cd_starts_on_stations(cv : Option[mbt_compat::MbtJson], station : String) -> 
 
 ///|
 /// Human-readable summary of a connect's allowlisted start stations (auto allowlist, single name, two joined, or "A、B 等 N 台").
-fn cd_starts_on_label(core : settings::Core, here : settings::Here, cv : Option[mbt_compat::MbtJson], station : String) -> String {
+fn cd_starts_on_label(core : settings::Core, here : settings::Here, cv : Option[codec::Json], station : String) -> String {
   if settings::flag(cv, "startsOnAuto") {
     return sf::t("web-pages.connect.startsOnAutoShort")
   }
@@ -854,13 +854,13 @@ fn cd_same_stations(a : Array[String], b : Array[String]) -> Bool {
 /// A station (or manual allowlist of stations) of its workspace picked for the connect: where its new conversations
 /// run (`moving` false: explicit checklist of full stations, never auto-selecting all stations), or where it moves to
 /// (`moving` true: single select among other online stations, the connect itself and its tokens going there).
-fn cd_station_dialog(core : settings::Core, here : settings::Here, station : String, cv : Option[mbt_compat::MbtJson], moving : Bool) -> Unit {
+fn cd_station_dialog(core : settings::Core, here : settings::Here, station : String, cv : Option[codec::Json], moving : Bool) -> Unit {
   let id = settings::text(cv, "id")
   let here_id = cd_station_id(station)
   if moving {
     let choices = fn() -> Array[(String, String)] {
       let all = match settings::stations_of(core, here).value {
-        Some(mbt_compat::MbtJson::Array(a)) => a
+        Some(codec::Json::Array(a)) => a
         _ => []
       }
       let out : Array[(String, String)] = []
@@ -905,7 +905,7 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
   let picked : signals::Signal[Array[String]] = signals::signal(initial)
   let auto_count = fn() -> Int {
     let all = match settings::stations_of(core, here).value {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
     let mut n = 0
@@ -918,7 +918,7 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
   }
   let stations_list = fn() -> Array[(String, String)] {
     let all = match settings::stations_of(core, here).value {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
     let seen : Array[String] = [here_id]
@@ -965,10 +965,10 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
     sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1046:7-1046:76@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
       if signals::untracked(fn() { auto_mode.get() }) {
-        cd_put(core, station, id, settings::obj([("autoStation", mbt_compat::MbtJson::True)]), done=sf::t("web-pages.connect.startsOnAutoSaved"))
+        cd_put(core, station, id, settings::obj([("autoStation", codec::Json::True)]), done=sf::t("web-pages.connect.startsOnAutoSaved"))
       } else {
         let cur = signals::untracked(fn() { picked.get() })
-        cd_put(core, station, id, settings::obj([("stations", mbt_compat::MbtJson::Array(collections::arr_map(cur, settings::str)))]), done=sf::t(if cur.length() > 1 { "web-pages.connect.startsOnPoolSaved" } else { "web-pages.connect.startsOnSaved" }))
+        cd_put(core, station, id, settings::obj([("stations", codec::Json::Array(collections::arr_map(cur, settings::str)))]), done=sf::t(if cur.length() > 1 { "web-pages.connect.startsOnPoolSaved" } else { "web-pages.connect.startsOnSaved" }))
       }
       shut()
     }, tone=.Primary, disabled=fn() {
@@ -985,9 +985,9 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
 
 ///|
 /// A count the core gives as a number.
-fn text_number(v : Option[mbt_compat::MbtJson], key : String) -> Int {
+fn text_number(v : Option[codec::Json], key : String) -> Int {
   match settings::field(v, key) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+    Some(codec::Json::Number(n, _)) => n.to_int()
     _ => 0
   }
 }
@@ -995,7 +995,7 @@ fn text_number(v : Option[mbt_compat::MbtJson], key : String) -> Int {
 ///|
 /// A key of words that differ for a Feishu or a Comma connect: its `.feishu` or `.comma` twin for one (the web's
 /// kindKey).
-fn cd_kind_key(key : String, cv : Option[mbt_compat::MbtJson]) -> String {
+fn cd_kind_key(key : String, cv : Option[codec::Json]) -> String {
   match settings::text(cv, "kind") {
     "feishu" => key + ".feishu"
     "comma" => key + ".comma"
@@ -1007,7 +1007,7 @@ fn cd_kind_key(key : String, cv : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Why its link fails, or comes back after it did (ConnectTrouble); "" while up.
-fn cd_trouble(cv : Option[mbt_compat::MbtJson]) -> String {
+fn cd_trouble(cv : Option[codec::Json]) -> String {
   let conn = settings::field(cv, "connection")
   match settings::text(conn, "state") {
     "error" => settings::text(conn, "error")
@@ -1020,7 +1020,7 @@ fn cd_trouble(cv : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// The Slack link needing its tokens (SlackSection), as nodes in `b`: how to make the app, the tokens' fields, 保存并连接
 /// checking them first (then they are saved and it connects).
-fn cd_slack_node(b : view::View, core : settings::Core, station : String, id : String, cv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_slack_node(b : view::View, core : settings::Core, station : String, id : String, cv : () -> Option[codec::Json]) -> Unit {
   let tk = slack_tokens_draft(core, station, "connect-slack/" + station + "/" + id, id, "", "", fn(_, open) { open() })
   let saving = fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }
   sf::section_node(b, fn() { sf::t("web-pages.connect.slack") }, note=fn() { sf::t("web-pages.connect.slackLead") }, fn(s) {
@@ -1044,7 +1044,7 @@ fn cd_slack_node(b : view::View, core : settings::Core, station : String, id : S
 ///|
 /// Its Slack tokens replaced (TokenDialog: either one, the other kept, what is saved said in each while it is left
 /// blank), checked before they are saved; it closes as they go, said done or not by a toast.
-fn cd_token_dialog(core : settings::Core, station : String, cv : Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_token_dialog(core : settings::Core, station : String, cv : Option[codec::Json]) -> Unit {
   let id = settings::text(cv, "id")
   let key = "connect-tokens/" + (desk_dialogs.v + 1).to_string()
   let slack = settings::field(cv, "slack")
@@ -1071,7 +1071,7 @@ fn cd_token_dialog(core : settings::Core, station : String, cv : Option[mbt_comp
 /// `words` as they are now) in `parent`: one each (a Feishu connect's by its group or its thread) or all in one, the
 /// latter with whether it waits for an @. `now`: the mode, the @, thread mode chosen now; `set` told those a choice
 /// makes them.
-fn mode_choices_node(parent : view::View, words : () -> Option[mbt_compat::MbtJson], now : () -> (String, Bool, Bool), set : ((String, Bool, Bool)) -> Unit) -> Unit {
+fn mode_choices_node(parent : view::View, words : () -> Option[codec::Json], now : () -> (String, Bool, Bool), set : ((String, Bool, Bool)) -> Unit) -> Unit {
   let ways = fn() {
     let w = words()
     let multi = settings::field(w, "multi")
@@ -1115,11 +1115,11 @@ fn mode_choices_node(parent : view::View, words : () -> Option[mbt_compat::MbtJs
 ///|
 /// How its conversations become sessions, switched (ModeDialog): the ways to choose from, what switching does said
 /// under them (the core's ModeChange), its button the core's words; it closes as it goes, said by a toast.
-pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[mbt_compat::MbtJson]) -> Unit {
+pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[codec::Json]) -> Unit {
   let cv = settings::field(item, "connect")
   let id = settings::text(cv, "id")
   let next : signals::Signal[(String, Bool, Bool)] = signals::signal((settings::text(cv, "mode"), settings::flag(cv, "requireMention"), settings::flag(settings::field(cv, "feishu"), "threads")))
-  let change = fn() -> Option[mbt_compat::MbtJson] {
+  let change = fn() -> Option[codec::Json] {
     let (mode, mention, threads) = next.get()
 
     collections::arr_iter(settings::items(item, "changes"))
@@ -1156,9 +1156,9 @@ pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[mbt
     sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1307:7-1307:76@stillfail") |> ignore
     sf::button_node(v, fn() { settings::text(change(), "action") }, fn() {
       let (mode, mention, threads) = next.get()
-      let input = [("mode", settings::str(mode)), ("requireMention", (if mention { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]
+      let input = [("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]
       if settings::text(cv, "kind") == "feishu" {
-        input.push(("feishu", settings::obj([("threads", (if threads { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])))
+        input.push(("feishu", settings::obj([("threads", (if threads { codec::Json::True } else { codec::Json::False }))])))
       }
       cd_put(core, station, id, settings::obj(input), done=sf::t("web-pages.connect.modeChanged"))
       shut()
@@ -1170,7 +1170,7 @@ pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[mbt
 ///|
 /// A single-session connect's session chosen (ChooseSessionDialog): a new one (its name typed, or not), or one of
 /// those it could go into (the one now marked 当前); it closes as it goes, the session's line turning meanwhile.
-fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : String, item : Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : String, item : Option[codec::Json]) -> Unit {
   let cv = settings::field(item, "connect")
   let id = settings::text(cv, "id")
   let choice : signals::Signal[String] = signals::signal(match settings::opt_text(cv, "session") {
@@ -1203,7 +1203,7 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
     sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1368:7-1368:76@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t(if choice.get() == "new" { "web-pages.connect.createUse" } else { "web-pages.connect.useThis" }) }, fn() {
       let fresh = choice.get() == "new"
-      settings::act(core, sf::t("web-pages.connect.switch"), "connect.bindSession", settings::obj([("station", settings::str(station)), ("connect", settings::str(id)), ("session", if fresh { mbt_compat::MbtJson::Null } else { settings::str(choice.get()) }), ("title", settings::str(title.text()))]), done=sf::t(if fresh { "web-pages.connect.sessionCreated" } else { "web-pages.connect.sessionSwitched" }))
+      settings::act(core, sf::t("web-pages.connect.switch"), "connect.bindSession", settings::obj([("station", settings::str(station)), ("connect", settings::str(id)), ("session", if fresh { codec::Json::Null } else { settings::str(choice.get()) }), ("title", settings::str(title.text()))]), done=sf::t(if fresh { "web-pages.connect.sessionCreated" } else { "web-pages.connect.sessionSwitched" }))
       shut()
     }, tone=.Primary, disabled=fn() { settings::opt_text(cv, "session") == Some(choice.get()) }, loc="src/sfpages/connect.mbt:1369:7-1390:8@stillfail")
     |> ignore
@@ -1222,7 +1222,7 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
 ///|
 /// It handed to another person (OwnerDialog): a member of the workspace picked, or any email while its members are not
 /// read; 保存 once it is another, closing as it goes.
-fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : String, cv : Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : String, cv : Option[codec::Json]) -> Unit {
   let id = settings::text(cv, "id")
   let people = fn() { settings::items(settings::workspace_view(core, here).value, "members") }
   let current = settings::text(settings::field(cv, "createdBy"), "id")
@@ -1282,7 +1282,7 @@ fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : Strin
 ///|
 /// A Feishu connect's App Secret replaced (SecretDialog): checked by its station before it is kept, then it
 /// reconnects; the dialog stays while it is, why it was refused under the field.
-fn cd_secret_dialog(core : settings::Core, station : String, cv : Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_secret_dialog(core : settings::Core, station : String, cv : Option[codec::Json]) -> Unit {
   let id = settings::text(cv, "id")
   let secret = ui::Field::new()
   let error : signals::Signal[String] = signals::signal("")

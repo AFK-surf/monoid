@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "utf16"
 
 // The text a reader shows (lineAt, TextBody): the file decoded here
@@ -228,7 +228,7 @@ pub struct Book {
   text : String
   chunks : Array[String]
   starts : Array[Int]
-  parts : Array[Array[mbt_compat::MbtJson]]
+  parts : Array[Array[codec::Json]]
   length : Int
   chapters : Array[(String, Int, Int)]
   heads : collections::OrderedMap[Int, Bool]
@@ -280,12 +280,12 @@ pub fn Book::offset_of(self : Book, chunk : Int, within : Double) -> Int {
 /// A Markdown text cut at its tree's top-level nodes into blocks of about `budget` (a node more than that a block of its
 /// own), a heading the contents go to (levels 1 to 3) always starting one; each block from the start of the line its
 /// first node's words are on. The blocks' nodes and where each starts.
-fn md_chunks(nodes : Array[mbt_compat::MbtJson], text : String, budget? : Int) -> (Array[Array[mbt_compat::MbtJson]], Array[Int]) {
+fn md_chunks(nodes : Array[codec::Json], text : String, budget? : Int) -> (Array[Array[codec::Json]], Array[Int]) {
   let budget = match budget { Some(v) => v, None => chunk_chars }
 
-  let parts : Array[Array[mbt_compat::MbtJson]] = []
+  let parts : Array[Array[codec::Json]] = []
   let starts : Array[Int] = []
-  let mut part : Array[mbt_compat::MbtJson] = []
+  let mut part : Array[codec::Json] = []
   let mut start = 0
   for node in nodes {
     let at = md_node_at(node)

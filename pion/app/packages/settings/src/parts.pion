@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 
 // What is left of the settings pages' parts (the Android app's Controls.kt DoingMark), and the frame's state they are
 // drawn in.
@@ -40,6 +40,6 @@ import "mbt_compat"
 
 ///|
 /// What could not be read of a list, by the stations that failed (a ListNote's `failing`).
-pub fn failing_of(note : Option[mbt_compat::MbtJson]) -> Array[String] {
+pub fn failing_of(note : Option[codec::Json]) -> Array[String] {
   collections::arr_map(items(note, "failing"), fn(f) { text(Some(f), "text") })
 }

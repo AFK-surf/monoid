@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -60,7 +60,7 @@ fn steps_state(h : StepsHead) -> Int {
 ///|
 /// Agent `key`'s history on `station`, its steps made once in node `v`, which they fill; tips in `tips`.
 pub fn history_steps_node(v : view::View, src : sfbase::Source, station : String, key : String, tips : sf::TipLayer) -> Unit {
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
   let lkey = "history-steps/" + station + "/" + key
   let head = fn() { steps_head_of(src, params, lkey) }
   let on_link = fn(href : String) { open_agent_link(src, station, key, href) }
@@ -97,7 +97,7 @@ pub fn history_steps_node(v : view::View, src : sfbase::Source, station : String
 
 ///|
 /// The list of agent `key`'s history (its `params`, its list's key `lkey`) in `v`: see the file's head.
-fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], lkey : String, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
+fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key : String, params : collections::OrderedMap[String, codec::Json], lkey : String, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let fk = station + "\u{1}" + key
@@ -260,7 +260,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
     let first = signals::untracked(fn() { steps_head_of(src, params, lkey).first })
     guard asked_over.v != Some(first) else { return }
     asked_over.v = Some(first)
-    (src.call)("history.older", mbt_compat::MbtJson::Object(params), fn(res) {
+    (src.call)("history.older", codec::Json::Object(params), fn(res) {
       // (an entry asked for before what could be had: where it opens; not asked: asked again as it nears its top)
       if res is Err(_) {
         steps_own.focus.remove(fk, loc="src/sfpages/history_steps_node.mbt:255:9-255:35@stillfail")
@@ -287,7 +287,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       let make_row = fn(p : view::View, row : StepsRow) {
         let row_style = match row {
           .Edge => steps_row_first
-          StepsRow::Item(item, _) if settings::field(Some(item), "turn") is Some(mbt_compat::MbtJson::Object(_)) && turn_time_of(Some(item)) == "" =>
+          StepsRow::Item(item, _) if settings::field(Some(item), "turn") is Some(codec::Json::Object(_)) && turn_time_of(Some(item)) == "" =>
           steps_row_turn
           _ => steps_row
         }
@@ -521,13 +521,13 @@ pub fn steps_sample_node(v : view::View, station : String, key : String, tips : 
   let lines = [("group", 16), ("text", 24), ("group", 12), ("group", 20), ("text", 9), ("group", 18)]
   for i, line in lines {
     let (kind, n) = line
-    let words = mbt_compat::MbtJson::String(sf::sample_words(n))
-    let content : mbt_compat::MbtJson = if kind == "group" { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("summary", words)])) } else { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", words), ("line", words)])) }
-    let item : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("sample" + i.to_string())), ("body", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String(kind)), ("content", content)])))])
+    let words = codec::Json::String(sf::sample_words(n))
+    let content : codec::Json = if kind == "group" { codec::Json::Object(collections::ordered_map_from_array([("summary", words)])) } else { codec::Json::Object(collections::ordered_map_from_array([("text", words), ("line", words)])) }
+    let item : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", codec::Json::String("sample" + i.to_string())), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("content", content)])))])
     if i == 0 {
-      item.set("turn", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("time", mbt_compat::MbtJson::String(sf::sample_words(4)))])))
+      item.set("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String(sf::sample_words(4)))])))
     }
-    let item = mbt_compat::MbtJson::Object(item)
+    let item = codec::Json::Object(item)
     steps_box_node(v, if i == 0 { steps_row_first } else { steps_row }, fn(r) {
       history_row_node(r, sfbase::sample_source, station, key, Some(item), i + 1 < lines.length(), tips, on_link=on_link)
     })
@@ -535,9 +535,9 @@ pub fn steps_sample_node(v : view::View, station : String, key : String, tips : 
 }
 
 ///|
-fn turn_time_of(item : Option[mbt_compat::MbtJson]) -> String {
+fn turn_time_of(item : Option[codec::Json]) -> String {
   match settings::field(item, "turn") {
-    turn if (match turn { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => settings::text(turn, "time")
+    turn if (match turn { Some(codec::Json::Object(_)) => true, _ => false }) => settings::text(turn, "time")
     _ => ""
   }
 }
@@ -545,7 +545,7 @@ fn turn_time_of(item : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// An item in `v`: the time of the turn it begins (when shown), then its events; on the accent's faint ground while
 /// `marked` says (an entry gone to).
-fn history_row_node(v : view::View, src : sfbase::Source, station : String, key : String, item : Option[mbt_compat::MbtJson], rail : Bool, tips : sf::TipLayer, marked? : () -> Bool, on_link? : (String) -> Unit) -> Unit {
+fn history_row_node(v : view::View, src : sfbase::Source, station : String, key : String, item : Option[codec::Json], rail : Bool, tips : sf::TipLayer, marked? : () -> Bool, on_link? : (String) -> Unit) -> Unit {
   let marked = match marked { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
@@ -773,7 +773,7 @@ fn ev_node(v : view::View, icon : String, state : String, tone : String, rail? :
 
 ///|
 /// What an item is in `v`.
-fn item_node(v : view::View, src : sfbase::Source, station : String, key : String, ik : String, item : Option[mbt_compat::MbtJson], rail : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
+fn item_node(v : view::View, src : sfbase::Source, station : String, key : String, ik : String, item : Option[codec::Json], rail : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let body = settings::field(item, "body")
@@ -857,7 +857,7 @@ fn item_node(v : view::View, src : sfbase::Source, station : String, key : Strin
       }, failed=fn() { failed }, rail_next=fn() { ends != "" || rail }, extra_gap=fn() { gaps }, body_pad=24.0, wrap_label=true, post_lines, md_line, fn(l) {
         steps_label_words(l, fn() { sf::t("web-main.history.sentTo") }, h_label_words)
         match settings::field(content, "place") {
-          p if (match p { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => place_node(l, station, p)
+          p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => place_node(l, station, p)
           _ =>
           steps_box_node(l, h_place, fn(pl) {
             steps_box_node(pl, h_place_mark, fn(d) {
@@ -898,7 +898,7 @@ fn item_node(v : view::View, src : sfbase::Source, station : String, key : Strin
 
 ///|
 /// Words as Markdown in `v`: the panel's size, or small and grey.
-fn md_node(v : view::View, words : String, md : Option[mbt_compat::MbtJson], small? : Bool, on_link? : (String) -> Unit) -> Unit {
+fn md_node(v : view::View, words : String, md : Option[codec::Json], small? : Bool, on_link? : (String) -> Unit) -> Unit {
   let small = match small { Some(__mbt_v) => __mbt_v, None => false }
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
@@ -906,7 +906,7 @@ fn md_node(v : view::View, words : String, md : Option[mbt_compat::MbtJson], sma
 }
 
 ///|
-fn md_live_node(v : view::View, words : () -> String, md : () -> Option[mbt_compat::MbtJson], small? : Bool, on_link? : (String) -> Unit) -> Unit {
+fn md_live_node(v : view::View, words : () -> String, md : () -> Option[codec::Json], small? : Bool, on_link? : (String) -> Unit) -> Unit {
   let small = match small { Some(__mbt_v) => __mbt_v, None => false }
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
@@ -1125,7 +1125,7 @@ fn may_clip_block(words : String) -> Bool {
 ///|
 /// Renders Markdown (with plain-words test fallback) inside an expanded card, clipping blocks longer than 14 lines and
 /// offering `复制` / `全屏查看` in the card's top bar and a bottom `查看完整内容` strip whenever actually clipped.
-fn card_md_or_clip_node(v : view::View, title : String, words : String, md : Option[mbt_compat::MbtJson], small? : Bool, on_link? : (String) -> Unit) -> Unit {
+fn card_md_or_clip_node(v : view::View, title : String, words : String, md : Option[codec::Json], small? : Bool, on_link? : (String) -> Unit) -> Unit {
   let small = match small { Some(__mbt_v) => __mbt_v, None => true }
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
@@ -1189,9 +1189,9 @@ fn steps_label_words(parent : view::View, words : () -> String, style : ui::Text
 ///|
 /// Inter-block vertical gaps (`markdown.mbt`'s `paragraph_after = 8.0`) within the first `lines` blocks of a Markdown
 /// tree, so a 3-line preview of multi-paragraph messages keeps all 3 lines whole without slicing the 3rd line.
-fn md_preview_gaps(md : Option[mbt_compat::MbtJson], lines : Int) -> Double {
+fn md_preview_gaps(md : Option[codec::Json], lines : Int) -> Double {
   match md {
-    Some(mbt_compat::MbtJson::Array(blocks)) if blocks.length() > 1 => {
+    Some(codec::Json::Array(blocks)) if blocks.length() > 1 => {
       let max_gaps = if lines > 1 { lines - 1 } else { 0 }
       let gaps = if blocks.length() - 1 < max_gaps { blocks.length() - 1 } else { max_gaps }
       gaps.to_double() * 8.0
@@ -1430,14 +1430,14 @@ fn label_wraps(l : view::View) -> Unit {
 
 ///|
 /// A message to the agent in `v`.
-fn received_node(v : view::View, src : sfbase::Source, station : String, key : String, m : Option[mbt_compat::MbtJson], rail : Bool, rail_last : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
+fn received_node(v : view::View, src : sfbase::Source, station : String, key : String, m : Option[codec::Json], rail : Bool, rail_last : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let notice = settings::text(m, "notice")
   let job = notice == "job"
   let words = settings::text(m, "text")
   let md = settings::field(m, "md")
-  let has_md = md is Some(mbt_compat::MbtJson::Array(_))
+  let has_md = md is Some(codec::Json::Array(_))
   let make_label = fn(l : view::View) {
     steps_label_words(l, fn() {
       sf::t(if job { "web-main.history.jobMessage.before" } else { "web-main.history.message.before" })
@@ -1453,7 +1453,7 @@ fn received_node(v : view::View, src : sfbase::Source, station : String, key : S
       sf::t(if job { "web-main.history.jobMessage.after" } else { "web-main.history.message.after" })
     }, h_label_words)
     match settings::field(m, "place") {
-      p if (match p { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => // (the dot going on with its place, never left at a line's end)
+      p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => // (the dot going on with its place, never left at a line's end)
       label_place_node(l, fn(dp) { place_node(dp, station, p) })
       _ => ()
     }
@@ -1495,13 +1495,13 @@ fn received_node(v : view::View, src : sfbase::Source, station : String, key : S
 ///|
 /// A place as its platform's mark and its name in `v` (the library's place_node): a Slack thread opens in Slack, a
 /// still.fail chat its page.
-fn place_node(v : view::View, station : String, place : Option[mbt_compat::MbtJson]) -> Unit {
+fn place_node(v : view::View, station : String, place : Option[codec::Json]) -> Unit {
   let link = settings::text(place, "url") != "" || settings::text(place, "session") != ""
   place_live_node(v, station, fn() { place }, link)
 }
 
 ///|
-fn place_live_node(v : view::View, station : String, place : () -> Option[mbt_compat::MbtJson], link : Bool) -> Unit {
+fn place_live_node(v : view::View, station : String, place : () -> Option[codec::Json], link : Bool) -> Unit {
   let surface_sig = signals::computed(fn(_) { settings::text(place(), "surface") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:1766:21-1766:100@stillfail")
   let name_sig = signals::computed(fn(_) { settings::text(place(), "name") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:1767:18-1767:94@stillfail")
   let words = if link { h_place_link_words } else { h_place_words }
@@ -1547,8 +1547,8 @@ fn slack_name_node(v : view::View, src : sfbase::Source, station : String, user 
     sf::presses_node(p, fn() {
       let words = if bound { sf::t("web-main.history.notMe") } else { sf::t("web-main.history.isMe") }
       sf::menu([Some(sf::menu_item_of(words, fn() {
-        sfbase::act(src, words, "", "slack.identity", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("user", mbt_compat::MbtJson::String(user)), (// (the core's `bound`: bound to the viewer, or let go)
-          "bound", (if (!bound) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])))
+        sfbase::act(src, words, "", "slack.identity", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("user", codec::Json::String(user)), (// (the core's `bound`: bound to the viewer, or let go)
+          "bound", (if (!bound) { codec::Json::True } else { codec::Json::False }))])))
       }),)], from=.Node(p))
     }, on=fn() { !saying() })
     steps_run(p, fn() { name }, h_strong_link, underline=fn() { sf::lit_node(p) && !saying() })
@@ -1571,7 +1571,7 @@ fn slack_name_node(v : view::View, src : sfbase::Source, station : String, user 
 
 ///|
 /// Work the agent started in the background, ended in `v`.
-fn task_node(v : view::View, key : String, task : Option[mbt_compat::MbtJson], rail : Bool, rail_last : Bool, on_link? : (String) -> Unit) -> Unit {
+fn task_node(v : view::View, key : String, task : Option[codec::Json], rail : Bool, rail_last : Bool, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let failed = settings::flag(task, "failed")
@@ -1629,13 +1629,13 @@ fn task_node(v : view::View, key : String, task : Option[mbt_compat::MbtJson], r
 ///|
 /// A turn's state in `v`: waiting on work it started (counting on each second while it does, a bar
 /// filling toward the most it waits), done, or waiting on a person.
-fn mark_node(v : view::View, src : sfbase::Source, key : String, mark : Option[mbt_compat::MbtJson], rail : Bool) -> Unit {
+fn mark_node(v : view::View, src : sfbase::Source, key : String, mark : Option[codec::Json], rail : Bool) -> Unit {
   let wait = settings::field(mark, "wait")
-  guard wait is Some(mbt_compat::MbtJson::Object(_)) else {
+  guard wait is Some(codec::Json::Object(_)) else {
     ended_node(v, key, settings::text(mark, "ends"), settings::text(mark, "text"), rail)
     return
   }
-  let still = !(settings::field(wait, "until") is Some(mbt_compat::MbtJson::Number(_, _)))
+  let still = !(settings::field(wait, "until") is Some(codec::Json::Number(_, _)))
   if !still {
     ended_node(v, key, "waiting", settings::text(mark, "text"), rail)
     return
@@ -1843,9 +1843,9 @@ fn ended_node(v : view::View, key : String, ends : String, words : String, rail 
 ///|
 /// The icon a group of calls and thoughts in the history leads with: what its calls do, by its title or its first
 /// call's kind (`step_label`); `think` for a group of thoughts alone.
-fn group_icon(g : Option[mbt_compat::MbtJson]) -> String {
+fn group_icon(g : Option[codec::Json]) -> String {
   let rows = settings::items(g, "rows")
-  let mut first_opt : Option[mbt_compat::MbtJson] = Option::None
+  let mut first_opt : Option[codec::Json] = Option::None
   for let mut i = 0; i < rows.length(); i = i + 1 {
     if settings::text(Some(rows[i]), "kind") == "step" {
       first_opt = Some(rows[i])
@@ -1888,7 +1888,7 @@ fn group_icon(g : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// A group of calls and thoughts in `v`: its line, all of it opening the group (its title its tip, in
 /// `tips`); opened, a line each beside the group's side line.
-fn group_node(v : view::View, src : sfbase::Source, station : String, key : String, ik : String, g : Option[mbt_compat::MbtJson], rail : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
+fn group_node(v : view::View, src : sfbase::Source, station : String, key : String, ik : String, g : Option[codec::Json], rail : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let gk = ik + "/group"
@@ -1946,7 +1946,7 @@ fn group_node(v : view::View, src : sfbase::Source, station : String, key : Stri
 }
 
 ///|
-fn group_rows_node(s : view::View, src : sfbase::Source, station : String, key : String, gk : String, rows : Array[mbt_compat::MbtJson], calls : Bool, on_link? : (String) -> Unit) -> Unit {
+fn group_rows_node(s : view::View, src : sfbase::Source, station : String, key : String, gk : String, rows : Array[codec::Json], calls : Bool, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let single_thought = !calls && rows.length() == 1
@@ -1961,7 +1961,7 @@ fn group_rows_node(s : view::View, src : sfbase::Source, station : String, key :
 /// What a reused group's row shows of its group's rows (`gk`, `rows` as they are now), a row each by its place in the
 /// group: a step added makes its own row, a step changed makes its own again (the core's deltas keep the rest as they
 /// were), none of the others.
-fn group_rows_each_node(s : view::View, src : sfbase::Source, station : String, key : String, gk : () -> String, rows : () -> Array[mbt_compat::MbtJson], on_link? : (String) -> Unit) -> Unit {
+fn group_rows_each_node(s : view::View, src : sfbase::Source, station : String, key : String, gk : () -> String, rows : () -> Array[codec::Json], on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let calls_sig = signals::computed(fn(_) {
@@ -1990,7 +1990,7 @@ fn group_rows_each_node(s : view::View, src : sfbase::Source, station : String, 
 /// whether the group is a single thought alone.
 struct GroupRowPicked {
   gk : String
-  row : Option[mbt_compat::MbtJson]
+  row : Option[codec::Json]
   single_thought : Bool
 }
 
@@ -2010,7 +2010,7 @@ impl Eq for GroupRowPicked {
 ///|
 /// A row `row` of a group (`rk` its key) in `list`: a thought (opened in a faint card below its line where there is more
 /// of it, or right in a faint card when the group holds one thought alone), else a step.
-fn group_row_node(list : view::View, src : sfbase::Source, station : String, key : String, rk : String, row : mbt_compat::MbtJson, single_thought : Bool, on_link? : (String) -> Unit) -> Unit {
+fn group_row_node(list : view::View, src : sfbase::Source, station : String, key : String, rk : String, row : codec::Json, single_thought : Bool, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let rv = Some(row)
@@ -2084,9 +2084,9 @@ fn steps_item_key(station : String, key : String, item : String) -> String {
 ///|
 /// A group's rows can move when calls are combined or a preceding thought is removed.
 /// Keep the disclosure on its transcript entry through those changes.
-fn group_row_key(group : String, row : mbt_compat::MbtJson, index : Int) -> String {
+fn group_row_key(group : String, row : codec::Json, index : Int) -> String {
   match collections::arr_get(settings::items(settings::field(Some(row), "content"), "entries"), 0) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => group + "/e" + n.to_int64().to_string()
+    Some(codec::Json::Number(n, _)) => group + "/e" + n.to_int64().to_string()
     _ => group + "/" + index.to_string()
   }
 }
@@ -2119,7 +2119,7 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
         return Option::None
       }
       let turn_kind = match settings::field(Some(item), "turn") {
-        t if (match t { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => if settings::text(t, "time") != "" { 2 } else { 1 }
+        t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => if settings::text(t, "time") != "" { 2 } else { 1 }
         _ => 0
       }
       let body = settings::field(Some(item), "body")
@@ -2158,10 +2158,10 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
             if settings::text(from, "slackUser") == "" && settings::text(m, "notice") != "job" {
               let place = settings::field(m, "place")
               let place_kind = match place {
-                Some(mbt_compat::MbtJson::Object(_)) => if settings::text(place, "url") != "" || settings::text(place, "session") != "" { 2 } else { 1 }
+                Some(codec::Json::Object(_)) => if settings::text(place, "url") != "" || settings::text(place, "session") != "" { 2 } else { 1 }
                 _ => 0
               }
-              let msg_kind = if settings::field(m, "md") is Some(mbt_compat::MbtJson::Array(_)) {
+              let msg_kind = if settings::field(m, "md") is Some(codec::Json::Array(_)) {
                 2
               } else if short_plain_words(words) {
                 0
@@ -2181,7 +2181,7 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
           let failed = settings::flag(content, "failed")
           let block = settings::flag(content, "block")
           let place = settings::field(content, "place")
-          if ends == "" && !failed && !settings::flag(content, "unsent") && !block && place is Some(mbt_compat::MbtJson::Object(_)) {
+          if ends == "" && !failed && !settings::flag(content, "unsent") && !block && place is Some(codec::Json::Object(_)) {
             if settings::text(place, "url") != "" || settings::text(place, "session") != "" { 19 } else { 20 }
           } else {
             return Option::None
@@ -2190,8 +2190,8 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
         "mark" => {
           let wait = settings::field(content, "wait")
           let words = settings::text(content, "text")
-          if wait is Some(mbt_compat::MbtJson::Object(_)) &&
-          settings::field(wait, "until") is Some(mbt_compat::MbtJson::Number(_, _)) &&
+          if wait is Some(codec::Json::Object(_)) &&
+          settings::field(wait, "until") is Some(codec::Json::Number(_, _)) &&
           !words.contains("\n") &&
           single_line_px(words) <= 220.0 {
             21
@@ -2627,12 +2627,12 @@ fn is_opaque_id(s : String) -> Bool {
 fn step_call_summary(call : String) -> (String, String) {
   let trimmed = call.trim()
   guard trimmed.starts_with("{") else { return ("", "") }
-  let parsed = match mbt_compat::mbt_json_parse(trimmed) { Ok(__mbt_ok_41) => __mbt_ok_41, Err(_) => mbt_compat::MbtJson::Null }
-  guard parsed is mbt_compat::MbtJson::Object(m) else { return ("", "") }
+  let parsed = match codec::parse_json(trimmed) { Ok(__mbt_ok_41) => __mbt_ok_41, Err(_) => codec::Json::Null }
+  guard parsed is codec::Json::Object(m) else { return ("", "") }
   let mut said = ""
   for k in ["summary", "description", "toolSummary", "Role", "title"] {
     match collections::ordered_map_get_mapkey(m, k) {
-      Some(mbt_compat::MbtJson::String(s)) if s.trim() != "" => {
+      Some(codec::Json::String(s)) if s.trim() != "" => {
         said = sfbase::first_line(s.trim())
         break
       }
@@ -2642,7 +2642,7 @@ fn step_call_summary(call : String) -> (String, String) {
   let mut hint = ""
   for k in ["_target", "recipient_name", "to", "recipient", "Recipient", "subagent_type", "TypeName", "path", "file_path", "Path", "pattern", "query", "message", "prompt"] {
     match collections::ordered_map_get_mapkey(m, k) {
-      Some(mbt_compat::MbtJson::String(s)) => {
+      Some(codec::Json::String(s)) => {
         let v = s.trim()
         if v != "" && !is_opaque_id(v) {
           hint = sfbase::first_line(v)
@@ -2657,7 +2657,7 @@ fn step_call_summary(call : String) -> (String, String) {
 
 ///|
 /// Whether expanding `step` reveals details beyond what its summary row (`said`, `hint`, `meta`) already displays.
-fn step_has_detail(step : Option[mbt_compat::MbtJson]) -> Bool {
+fn step_has_detail(step : Option[codec::Json]) -> Bool {
   if settings::flag(step, "brief") || settings::flag(step, "failed") {
     return true
   }
@@ -2692,8 +2692,8 @@ fn step_has_detail(step : Option[mbt_compat::MbtJson]) -> Bool {
     return false
   }
   if call.starts_with("{") {
-    let parsed = match mbt_compat::mbt_json_parse(call) { Ok(__mbt_ok_43) => __mbt_ok_43, Err(_) => mbt_compat::MbtJson::Null }
-    if parsed is mbt_compat::MbtJson::Object(m) {
+    let parsed = match codec::parse_json(call) { Ok(__mbt_ok_43) => __mbt_ok_43, Err(_) => codec::Json::Null }
+    if parsed is codec::Json::Object(m) {
       let mut extra_keys = false
       { let __mbt_mit_2688 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2688.next)() { Some((k, _)) => {
         match k {
@@ -2714,7 +2714,7 @@ fn step_has_detail(step : Option[mbt_compat::MbtJson]) -> Bool {
 
 ///|
 /// A call in `v`: its line; opened (where it holds more than its summary line), what it asked for and what came back.
-fn step_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, step : Option[mbt_compat::MbtJson], on_link? : (String) -> Unit) -> Unit {
+fn step_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, step : Option[codec::Json], on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let failed = settings::flag(step, "failed")
@@ -2785,7 +2785,7 @@ fn step_node(v : view::View, src : sfbase::Source, station : String, key : Strin
 
 ///|
 /// A line of a group that opens to what is behind it in `v`; in brief, read whole as it is opened.
-fn opened_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, content : Option[mbt_compat::MbtJson], summary : (view::View) -> Unit, body : (view::View) -> Unit, before_open? : Option[(() -> Unit) -> Unit], on_close? : () -> Unit) -> Unit {
+fn opened_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, content : Option[codec::Json], summary : (view::View) -> Unit, body : (view::View) -> Unit, before_open? : Option[(() -> Unit) -> Unit], on_close? : () -> Unit) -> Unit {
   let before_open = match before_open { Some(__mbt_v) => __mbt_v, None => Option::None }
   let on_close = match on_close { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
@@ -2816,14 +2816,14 @@ fn opened_node(v : view::View, src : sfbase::Source, station : String, key : Str
 ///|
 /// What a step or thought holds as it shows in `v`: in brief, read whole now (`history.detail`), a line saying
 /// so till it comes (or why it did not, with a retry action).
-fn whole_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, content : Option[mbt_compat::MbtJson], body : (view::View) -> Unit) -> Unit {
+fn whole_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, content : Option[codec::Json], body : (view::View) -> Unit) -> Unit {
   if !settings::flag(content, "brief") {
     body(v)
     return
   }
   let entries = collections::arr_map(settings::items(content, "entries"), fn(e) {
     match e {
-      mbt_compat::MbtJson::Number(n, _) => n
+      codec::Json::Number(n, _) => n
       _ => 0.0
     }
   })
@@ -2843,7 +2843,7 @@ fn whole_node(v : view::View, src : sfbase::Source, station : String, key : Stri
     }
     (src.call)(
       "history.detail",
-      mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("from", mbt_compat::MbtJson::Number(lo, Option::None)), ("to", mbt_compat::MbtJson::Number(hi, Option::None))])),
+      codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("from", codec::Json::Number(lo, Option::None)), ("to", codec::Json::Number(hi, Option::None))])),
       fn(res) {
         match res {
           Ok(_) => steps_own.detail.put(rk, (0.0, ""))
@@ -2894,26 +2894,26 @@ fn steps_retry_btn_node(parent : view::View, on_retry : () -> Unit) -> Unit {
 
 ///|
 /// Builds the `history.tool` request object and cache key for `step`.
-fn tool_ask_of(rk : String, step : Option[mbt_compat::MbtJson]) -> (collections::OrderedMap[String, mbt_compat::MbtJson], String) {
-  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(settings::text(step, "name"))), ("call", mbt_compat::MbtJson::String(settings::text(step, "call"))), ("failed", (if settings::flag(step, "failed") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("said", (if (settings::text(step, "said") != "") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+fn tool_ask_of(rk : String, step : Option[codec::Json]) -> (collections::OrderedMap[String, codec::Json], String) {
+  let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(settings::text(step, "name"))), ("call", codec::Json::String(settings::text(step, "call"))), ("failed", (if settings::flag(step, "failed") { codec::Json::True } else { codec::Json::False })), ("said", (if (settings::text(step, "said") != "") { codec::Json::True } else { codec::Json::False }))])
   match settings::field(step, "result") {
-    Some(mbt_compat::MbtJson::String(r)) => ask.set("result", mbt_compat::MbtJson::String(r))
+    Some(codec::Json::String(r)) => ask.set("result", codec::Json::String(r))
     _ => ()
   }
-  let tk = rk + "\u{1}" + mbt_compat::MbtJson::Object(ask).stringify()
+  let tk = rk + "\u{1}" + codec::Json::Object(ask).stringify()
   (ask, tk)
 }
 
 ///|
 /// Requests `history.tool` once for `tk`, recording either the parsed parts or the error message so callers never spin
 /// forever on failure.
-fn tool_fetch(src : sfbase::Source, ask : collections::OrderedMap[String, mbt_compat::MbtJson], tk : String) -> Unit {
+fn tool_fetch(src : sfbase::Source, ask : collections::OrderedMap[String, codec::Json], tk : String) -> Unit {
   if signals::untracked(fn() { steps_own.tools.contains(tk) }) || collections::ordered_map_contains_mapkey(steps_own.tool_asking, tk) {
     return
   }
   steps_own.tool_asking.set(tk, true)
   steps_own.tool_err.remove(tk, loc="src/sfpages/history_steps_node.mbt:3416:3-3416:32@stillfail")
-  (src.call)("history.tool", mbt_compat::MbtJson::Object(ask), fn(res) {
+  (src.call)("history.tool", codec::Json::Object(ask), fn(res) {
     steps_own.tool_asking.remove(tk)
     match res {
       Ok(got) => {
@@ -2927,7 +2927,7 @@ fn tool_fetch(src : sfbase::Source, ask : collections::OrderedMap[String, mbt_co
 
 ///|
 /// Plain copyable text concatenated from a tool step's result parts (for the `返回` header copy button).
-fn tool_parts_copy_text(parts : Array[mbt_compat::MbtJson]) -> String {
+fn tool_parts_copy_text(parts : Array[codec::Json]) -> String {
   let chunks : Array[String] = []
   for part in parts {
     let pv = Some(part)
@@ -2943,7 +2943,7 @@ fn tool_parts_copy_text(parts : Array[mbt_compat::MbtJson]) -> String {
         if !diff_rows.is_empty() {
           chunks.push(collections::arr_map(diff_rows, fn(r) {
             match r {
-              __mbt_mc_12 => match __mbt_mc_12 { mbt_compat::MbtJson::Array(__mbt_ap_11) => if __mbt_ap_11.length() == 2 { let __mbt_el_13 = __mbt_ap_11[0]; let __mbt_el_14 = __mbt_ap_11[1]; match (__mbt_el_13, __mbt_el_14) { (mbt_compat::MbtJson::String(__mbt_pb_m_9), mbt_compat::MbtJson::String(__mbt_pb_l_10)) => { let m = __mbt_pb_m_9; let l = __mbt_pb_l_10; m + l }, _ => match __mbt_mc_12 { _ => "" } } } else { match __mbt_mc_12 { _ => "" } }, _ => match __mbt_mc_12 { _ => "" } }
+              __mbt_mc_12 => match __mbt_mc_12 { codec::Json::Array(__mbt_ap_11) => if __mbt_ap_11.length() == 2 { let __mbt_el_13 = __mbt_ap_11[0]; let __mbt_el_14 = __mbt_ap_11[1]; match (__mbt_el_13, __mbt_el_14) { (codec::Json::String(__mbt_pb_m_9), codec::Json::String(__mbt_pb_l_10)) => { let m = __mbt_pb_m_9; let l = __mbt_pb_l_10; m + l }, _ => match __mbt_mc_12 { _ => "" } } } else { match __mbt_mc_12 { _ => "" } }, _ => match __mbt_mc_12 { _ => "" } }
             }
           })
           .join("\n"))
@@ -2958,7 +2958,7 @@ fn tool_parts_copy_text(parts : Array[mbt_compat::MbtJson]) -> String {
 ///|
 /// A call opened in `v`: what it asked for, then what came back, as the core reads them (`history.tool`),
 /// asked once as it is first shown (or pre-fetched before opening by `step_node`).
-fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, step : Option[mbt_compat::MbtJson], on_link? : (String) -> Unit) -> Unit {
+fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, step : Option[codec::Json], on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let (ask, tk) = tool_ask_of(rk, step)
@@ -3018,7 +3018,7 @@ fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : 
         break
       }
     }
-    let result_parts : Array[mbt_compat::MbtJson] = []
+    let result_parts : Array[codec::Json] = []
     for part in raw_results {
       let k = settings::text(Some(part), "kind")
       if !failed && k == "none" && has_real_call {
@@ -3046,13 +3046,13 @@ fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : 
           }
         })
         if kept.length() > 0 {
-          result_parts.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("facts")), ("items", mbt_compat::MbtJson::Array(kept))])))
+          result_parts.push(codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("facts")), ("items", codec::Json::Array(kept))])))
         }
         continue
       }
       result_parts.push(part)
     }
-    let call_parts : Array[mbt_compat::MbtJson] = []
+    let call_parts : Array[codec::Json] = []
     for part in raw_calls {
       let k = settings::text(Some(part), "kind")
       if k == "none" && result_parts.length() > 0 {
@@ -3130,7 +3130,7 @@ fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : 
 /// 600, the rest ·. A plan call's in the history, and an agent's checklist in the panel of its work (agent_work_node):
 /// a row each by its place in the list, its mark and words as its item says them now, one more or less coming and
 /// going as the list changes (View::each).
-fn plan_node(v : view::View, list : () -> Array[mbt_compat::MbtJson]) -> Unit {
+fn plan_node(v : view::View, list : () -> Array[codec::Json]) -> Unit {
   steps_box_node(v, tool_plan, fn(p) {
     p.each(fn() { collections::arr_mapi(list(), fn(i, it) { (i, it) }) }, fn(x) { x.0 }, fn(row, item) {
       let status = fn() { settings::text(Some(item.get().1), "status") }
@@ -3215,11 +3215,11 @@ fn is_prose_key(key : String) -> Bool {
 ///|
 /// Renders `words` as Markdown when a parsed tree (`md`) or live Markdown reader is available, falling back to plain
 /// prose text in unit tests that pass raw strings without `md`.
-fn render_md_or_words(v : view::View, words : String, md : Option[mbt_compat::MbtJson], small? : Bool, on_link? : (String) -> Unit) -> Unit {
+fn render_md_or_words(v : view::View, words : String, md : Option[codec::Json], small? : Bool, on_link? : (String) -> Unit) -> Unit {
   let small = match small { Some(__mbt_v) => __mbt_v, None => false }
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
-  if md is Some(mbt_compat::MbtJson::Array(_)) || sf::markdown_read.v is Some(_) {
+  if md is Some(codec::Json::Array(_)) || sf::markdown_read.v is Some(_) {
     md_node(v, words, md, small=small, on_link=on_link)
   } else {
     steps_words(v, fn() { words }, if small { tool_long_words } else { h_words })
@@ -3504,7 +3504,7 @@ fn jump_to_dispatch_target(src : sfbase::Source, station : String, key : String,
   }
   guard station != "" && key != "" else { return }
   let h = signals::untracked(fn() {
-    src.topic("history", ({ let __mbt_pairs_4017_26 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))]; collections::ordered_map_from_array(__mbt_pairs_4017_26) })).get().value
+    src.topic("history", ({ let __mbt_pairs_4017_26 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_4017_26) })).get().value
   })
   let loaded = settings::items(h, "items")
   for it in loaded {
@@ -3543,14 +3543,14 @@ fn jump_to_dispatch_target(src : sfbase::Source, station : String, key : String,
 
 ///|
 /// Renders the diff lines of a `"diff"` tool part in `v`, preserving original line lengths with horizontal scrolling.
-fn tool_diff_node(v : view::View, diff_rows : Array[mbt_compat::MbtJson]) -> Unit {
+fn tool_diff_node(v : view::View, diff_rows : Array[codec::Json]) -> Unit {
   let n = diff_rows.length()
   steps_box_node(v, tool_diff, fn(d) {
     d.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(held) {
       held.grow(.Is(1.0), loc="src/sfpages/history_steps_node.mbt:4060:7-4060:25@stillfail").lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node.mbt:4060:7-4060:44@stillfail") |> ignore
       for i, r in diff_rows {
         match r {
-          __mbt_mc_18 => match __mbt_mc_18 { mbt_compat::MbtJson::Array(__mbt_ap_17) => if __mbt_ap_17.length() == 2 { let __mbt_el_19 = __mbt_ap_17[0]; let __mbt_el_20 = __mbt_ap_17[1]; match (__mbt_el_19, __mbt_el_20) { (mbt_compat::MbtJson::String(__mbt_pb_mark_15), mbt_compat::MbtJson::String(__mbt_pb_line_16)) => { let mark = __mbt_pb_mark_15; let line = __mbt_pb_line_16; held.box(fn(l) {
+          __mbt_mc_18 => match __mbt_mc_18 { codec::Json::Array(__mbt_ap_17) => if __mbt_ap_17.length() == 2 { let __mbt_el_19 = __mbt_ap_17[0]; let __mbt_el_20 = __mbt_ap_17[1]; match (__mbt_el_19, __mbt_el_20) { (codec::Json::String(__mbt_pb_mark_15), codec::Json::String(__mbt_pb_line_16)) => { let mark = __mbt_pb_mark_15; let line = __mbt_pb_line_16; held.box(fn(l) {
             let is_first = i == 0
             let is_last = i + 1 == n
             sf::style_node(l, fn() {
@@ -3619,7 +3619,7 @@ fn tool_code_block_node(parent : view::View, code_text : String, lang : String) 
 
 ///|
 /// One part of a call or of what came back in `v`.
-fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : String, src? : sfbase::Source, station? : String, key? : String, in_card? : Bool, has_bar? : Bool, on_link? : (String) -> Unit) -> Unit {
+fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src? : sfbase::Source, station? : String, key? : String, in_card? : Bool, has_bar? : Bool, on_link? : (String) -> Unit) -> Unit {
   let rk = match rk { Some(__mbt_v) => __mbt_v, None => "" }
   let src = match src { Some(__mbt_v) => __mbt_v, None => sfbase::sample_source }
   let station = match station { Some(__mbt_v) => __mbt_v, None => "" }
@@ -3688,7 +3688,7 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
       for fact in settings::items(part, "items") {
         let fv = Some(fact)
         match settings::field(fv, "value") {
-          Some(mbt_compat::MbtJson::String(value)) if !settings::flag(fv, "plain") =>
+          Some(codec::Json::String(value)) if !settings::flag(fv, "plain") =>
           f.box(fn(w) {
             w
             .words_runs(view::Live::By(fn() {
@@ -3722,7 +3722,7 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
       if diff_rows.length() > 14 {
         let raw_diff = collections::arr_map(diff_rows, fn(r) {
           match r {
-            __mbt_mc_24 => match __mbt_mc_24 { mbt_compat::MbtJson::Array(__mbt_ap_23) => if __mbt_ap_23.length() == 2 { let __mbt_el_25 = __mbt_ap_23[0]; let __mbt_el_26 = __mbt_ap_23[1]; match (__mbt_el_25, __mbt_el_26) { (mbt_compat::MbtJson::String(__mbt_pb_m_21), mbt_compat::MbtJson::String(__mbt_pb_l_22)) => { let m = __mbt_pb_m_21; let l = __mbt_pb_l_22; m + l }, _ => match __mbt_mc_24 { _ => "" } } } else { match __mbt_mc_24 { _ => "" } }, _ => match __mbt_mc_24 { _ => "" } }
+            __mbt_mc_24 => match __mbt_mc_24 { codec::Json::Array(__mbt_ap_23) => if __mbt_ap_23.length() == 2 { let __mbt_el_25 = __mbt_ap_23[0]; let __mbt_el_26 = __mbt_ap_23[1]; match (__mbt_el_25, __mbt_el_26) { (codec::Json::String(__mbt_pb_m_21), codec::Json::String(__mbt_pb_l_22)) => { let m = __mbt_pb_m_21; let l = __mbt_pb_l_22; m + l }, _ => match __mbt_mc_24 { _ => "" } } } else { match __mbt_mc_24 { _ => "" } }, _ => match __mbt_mc_24 { _ => "" } }
           }
         })
         .join("\n")
@@ -3998,7 +3998,7 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
 ///|
 /// Where the turn stands with the model in `v`: its pulse in the gutter, the core's words, a clock
 /// running each second.
-fn phase_line_node(v : view::View, src : sfbase::Source, p : Option[mbt_compat::MbtJson]) -> Unit {
+fn phase_line_node(v : view::View, src : sfbase::Source, p : Option[codec::Json]) -> Unit {
   let since = settings::number(p, "since")
   steps_main_node(v, fn(m) {
     let tick = steps_seconds(m, src, since)
@@ -4028,7 +4028,7 @@ fn phase_line_node(v : view::View, src : sfbase::Source, p : Option[mbt_compat::
 struct StepsOwn {
   opened : sf::LiveMap[String, Bool]
   detail : sf::LiveMap[String, (Double, String)]
-  tools : sf::LiveMap[String, mbt_compat::MbtJson]
+  tools : sf::LiveMap[String, codec::Json]
   tool_err : sf::LiveMap[String, String]
   tool_asking : collections::OrderedMap[String, Bool]
   focus : sf::LiveMap[String, Int]
@@ -4082,9 +4082,9 @@ pub fn history_focus(station : String, key : String, entry : Int) -> Unit {
 
 ///|
 /// The transcript entries an item spans (HistoryItem.entries: its first and last), if it says.
-fn entries_of(item : Option[mbt_compat::MbtJson]) -> Option[(Int, Int)] {
+fn entries_of(item : Option[codec::Json]) -> Option[(Int, Int)] {
   match settings::field(item, "entries") {
-    __mbt_mc_30 => match __mbt_mc_30 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_29)) => if __mbt_ap_29.length() == 2 { let __mbt_el_31 = __mbt_ap_29[0]; let __mbt_el_32 = __mbt_ap_29[1]; match (__mbt_el_31, __mbt_el_32) { (mbt_compat::MbtJson::Number(__mbt_pb_a_27, _), mbt_compat::MbtJson::Number(__mbt_pb_b_28, _)) => { let a = __mbt_pb_a_27; let b = __mbt_pb_b_28; Some((a.to_int(), b.to_int())) }, _ => match __mbt_mc_30 { _ => Option::None } } } else { match __mbt_mc_30 { _ => Option::None } }, _ => match __mbt_mc_30 { _ => Option::None } }
+    __mbt_mc_30 => match __mbt_mc_30 { Option::Some(codec::Json::Array(__mbt_ap_29)) => if __mbt_ap_29.length() == 2 { let __mbt_el_31 = __mbt_ap_29[0]; let __mbt_el_32 = __mbt_ap_29[1]; match (__mbt_el_31, __mbt_el_32) { (codec::Json::Number(__mbt_pb_a_27, _), codec::Json::Number(__mbt_pb_b_28, _)) => { let a = __mbt_pb_a_27; let b = __mbt_pb_b_28; Some((a.to_int(), b.to_int())) }, _ => match __mbt_mc_30 { _ => Option::None } } } else { match __mbt_mc_30 { _ => Option::None } }, _ => match __mbt_mc_30 { _ => Option::None } }
   }
 }
 
@@ -4093,9 +4093,9 @@ fn entries_of(item : Option[mbt_compat::MbtJson]) -> Option[(Int, Int)] {
 /// past it), the thinking and reply streaming in, the turn's state with the model.
 enum StepsRow {
   Edge
-  Item(mbt_compat::MbtJson, Bool)
-  Live(mbt_compat::MbtJson, Bool)
-  Phase(mbt_compat::MbtJson)
+  Item(codec::Json, Bool)
+  Live(codec::Json, Bool)
+  Phase(codec::Json)
 }
 
 ///|
@@ -4134,7 +4134,7 @@ struct StepsHead {
 // moved to 00_init_order.pion: steps_head
 
 ///|
-fn steps_head_of(src : sfbase::Source, params : collections::OrderedMap[String, mbt_compat::MbtJson], lkey : String) -> StepsHead {
+fn steps_head_of(src : sfbase::Source, params : collections::OrderedMap[String, codec::Json], lkey : String) -> StepsHead {
   steps_head.read(src, lkey, fn(was) {
     let st = src.topic("history", params).get()
     // (none read yet, no error: asked again as a page taken back from the stack's kept left reads it, what it read
@@ -4165,7 +4165,7 @@ fn steps_head_of(src : sfbase::Source, params : collections::OrderedMap[String, 
 
 ///|
 /// Agent `key`'s history's rows (steps_rows).
-fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[String, mbt_compat::MbtJson], lkey : String) -> (Array[mbt_compat::MbtJson], Array[StepsRow]) {
+fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[String, codec::Json], lkey : String) -> (Array[codec::Json], Array[StepsRow]) {
   steps_rows.read(src, lkey, fn(was) {
     let st = src.topic("history", params).get()
     // (as steps_head_of's: what it read last till the core's first answer to it asked again)
@@ -4194,26 +4194,26 @@ fn steps_row_same(a : Option[StepsRow], b : Option[StepsRow]) -> Bool {
 ///|
 /// An agent's history's rows (`h`, its items `loaded`), 只看收发 (`io`) or not: the items shown, and the rows (the edge's,
 /// each item's, what is in flight, the phase it is in).
-fn steps_rows_of(h : Option[mbt_compat::MbtJson], loaded : Array[mbt_compat::MbtJson], io : Bool) -> (Array[mbt_compat::MbtJson], Array[StepsRow]) {
+fn steps_rows_of(h : Option[codec::Json], loaded : Array[codec::Json], io : Bool) -> (Array[codec::Json], Array[StepsRow]) {
   let all = collections::arr_filter(loaded, fn(i) { !io || !settings::flag(Some(i), "work") })
   let live = if io { [] } else { settings::items(h, "live") }
   let phase = settings::field(h, "phase")
-  let going = live.length() > 0 || phase is Some(mbt_compat::MbtJson::Object(_))
+  let going = live.length() > 0 || phase is Some(codec::Json::Object(_))
   let rows : Array[StepsRow] = [.Edge]
   for i, item in all {
     // the turn's rail runs on from an item to the next unless the next begins a turn of its own; from the last, to what
     // is in flight
     let rail = match collections::arr_get(all, i + 1) {
-      Some(next) => !(settings::field(Some(next), "turn") is Some(mbt_compat::MbtJson::Object(_)))
+      Some(next) => !(settings::field(Some(next), "turn") is Some(codec::Json::Object(_)))
       Option::None => going
     }
     rows.push(StepsRow::Item(item, rail))
   }
   for i, l in live {
-    rows.push(.Live(l, i < live.length() - 1 || phase is Some(mbt_compat::MbtJson::Object(_))))
+    rows.push(.Live(l, i < live.length() - 1 || phase is Some(codec::Json::Object(_))))
   }
   match phase {
-    p if (match p { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => rows.push(StepsRow::Phase(collections::opt_unwrap(p)))
+    p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => rows.push(StepsRow::Phase(collections::opt_unwrap(p)))
     _ => ()
   }
   (all, rows)
@@ -4887,14 +4887,14 @@ fn label_place_node(l : view::View, body : (view::View) -> Unit) -> Unit {
 ///|
 /// What agent `key`'s history on `station` is asked of the core by (a topic and its params): what its figures are read
 /// by (history_usage, history_usage_line).
-pub fn history_ask(station : String, key : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
-  ("history", ({ let __mbt_pairs_5456_15 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))]; collections::ordered_map_from_array(__mbt_pairs_5456_15) }))
+pub fn history_ask(station : String, key : String) -> (String, collections::OrderedMap[String, codec::Json]) {
+  ("history", ({ let __mbt_pairs_5456_15 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_5456_15) }))
 }
 
 ///|
 /// What an agent's history's details hold of the machine its station is (`host`), asked of the core by.
-pub fn history_host_ask(station : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
-  ("host", ({ let __mbt_pairs_5462_12 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station))]; collections::ordered_map_from_array(__mbt_pairs_5462_12) }))
+pub fn history_host_ask(station : String) -> (String, collections::OrderedMap[String, codec::Json]) {
+  ("host", ({ let __mbt_pairs_5462_12 : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(__mbt_pairs_5462_12) }))
 }
 
 ///|
@@ -4913,7 +4913,7 @@ pub fn history_details_at(station : String, key : String) -> String {
 /// by `at` (history_details_at; hand_over_shown), let go at the end of the frame they first read it in. Given up
 /// (press_wait: the page left, the workspace switched, something else put up; by its caller as the control is pressed
 /// again), what was asked is let go and `let_go` run (the control put back). Made in the press's handler.
-pub fn history_details_open(src : sfbase::Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], at : String, open : () -> Unit, let_go? : () -> Unit) -> sfbase::PressWait {
+pub fn history_details_open(src : sfbase::Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], at : String, open : () -> Unit, let_go? : () -> Unit) -> sfbase::PressWait {
   let let_go = match let_go { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
   // (asking nothing ahead where the source's run did not: a replay of a run from before, unfolded at the press)
@@ -4937,7 +4937,7 @@ pub fn history_usage_line(src : sfbase::Source, station : String, key : String) 
 
 ///|
 /// What agent `key`'s history on `station` says it used, each figure (its `usage`): told only as they change.
-pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Array[mbt_compat::MbtJson] {
+pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Array[codec::Json] {
   let (name, params) = history_ask(station, key)
   let usage = steps_usage.read(src, station + "\u{1}" + key, fn(_) { settings::field(src.topic(name, params).get().value, "usage") }, same=fn(a, b) {
     match (a, b) {
@@ -4947,7 +4947,7 @@ pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Ar
     }
   })
   match usage {
-    Some(mbt_compat::MbtJson::Array(a)) => a
+    Some(codec::Json::Array(a)) => a
     _ => []
   }
 }
@@ -4964,14 +4964,14 @@ pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Ar
 /// What needs seeing to in an agent's history now (HistorySummary), as `a` (the chat's agent) says it, in `parent`'s
 /// row: a quota running out (its chip, what it says and more over it while it is pointed at, in `tips`), the disk
 /// filling up (in `amber`), an account that cannot run (in `red`).
-pub fn history_attention_node(parent : view::View, a : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, amber : ui::TextStyle, red : ui::TextStyle) -> Unit {
+pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer, amber : ui::TextStyle, red : ui::TextStyle) -> Unit {
   let notes = fn() { settings::items(a(), "attention") }
   let cut = ui::style_cut(amber) || ui::style_cut(red)
   parent.each(fn() { collections::arr_makei(notes().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
     let k = i.untracked()
     let n = fn() { collections::arr_get(notes(), k) }
     let q = fn() { settings::field(n(), "quota") }
-    let is_quota = fn() { q() is Some(mbt_compat::MbtJson::Object(_)) }
+    let is_quota = fn() { q() is Some(codec::Json::Object(_)) }
     if cut {
       c.row(.Is(true), loc="src/sfpages/history_steps_node.mbt:5561:7-5561:22@stillfail") |> ignore
     }

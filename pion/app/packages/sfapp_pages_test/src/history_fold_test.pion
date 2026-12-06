@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfapp"
 import "sfbase"
 import "sffixture"
@@ -12,21 +12,21 @@ import "ui"
 
 ///|
 /// A page of an agent's work, a message to it of `lines` lines among it.
-fn fold_history(lines : Int) -> mbt_compat::MbtJson {
-  let items : Array[mbt_compat::MbtJson] = []
+fn fold_history(lines : Int) -> codec::Json {
+  let items : Array[codec::Json] = []
   let long = StringBuilder()
   for q in 0..<lines {
     long.write_string("第 \{q} 行，一段很长的话，反复出现用来撑出很多行的文字。\n")
   }
   for j in 0..<30 {
-    let body : mbt_compat::MbtJson = if j == 25 {
-      mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("received")), ("content", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("tasks", mbt_compat::MbtJson::Array([])), ("messages", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("m\{j}")), ("from", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("林")), ("bound", mbt_compat::MbtJson::False)]))), ("text", mbt_compat::MbtJson::String(long.to_string()))]))]))])))]))
+    let body : codec::Json = if j == 25 {
+      codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m\{j}")), ("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("林")), ("bound", codec::Json::False)]))), ("text", codec::Json::String(long.to_string()))]))]))])))]))
     } else {
-      mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("group")), ("content", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("summary", mbt_compat::MbtJson::String("读了文件 \{j}")), ("title", mbt_compat::MbtJson::String("读取")), ("failures", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", mbt_compat::MbtJson::Array([]))])))]))
+      codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("group")), ("content", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("读了文件 \{j}")), ("title", codec::Json::String("读取")), ("failures", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([]))])))]))
     }
-    items.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("i\{j}")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(j.to_double(), Option::None), mbt_compat::MbtJson::Number(j.to_double(), Option::None)])), ("body", body)])))
+    items.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("i\{j}")), ("entries", codec::Json::Array([codec::Json::Number(j.to_double(), Option::None), codec::Json::Number(j.to_double(), Option::None)])), ("body", body)])))
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(items)), ("live", mbt_compat::MbtJson::Array([])), ("usage", mbt_compat::MbtJson::Array([])), ("edge", mbt_compat::MbtJson::String("从 10/19 08:12 开始")), ("empty", mbt_compat::MbtJson::False), ("loaded", mbt_compat::MbtJson::True), ("more", mbt_compat::MbtJson::False)]))
+  codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("usage", codec::Json::Array([])), ("edge", codec::Json::String("从 10/19 08:12 开始")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
 }
 
 ///|
@@ -56,29 +56,29 @@ test "an agent's history on 小屏 opens on a message longer than its fold, cut 
 ///|
 /// A page of an agent's work: groups of three calls, each call's output long, and every third a message longer than
 /// its fold.
-fn pressed_history() -> mbt_compat::MbtJson {
-  let items : Array[mbt_compat::MbtJson] = []
+fn pressed_history() -> codec::Json {
+  let items : Array[codec::Json] = []
   let long = StringBuilder()
   for q in 0..<30 {
     long.write_string("第 \{q} 行，一段很长的话，反复出现用来撑出很多行的文字。\n")
   }
-  let step = fn(j : Int, n : Int) -> mbt_compat::MbtJson {
+  let step = fn(j : Int, n : Int) -> codec::Json {
     let entry = (j * 3 + n) * 2
     let out = StringBuilder()
     for q in 0..<12 {
       out.write_string("结果 \{j}-\{n} 第 \{q} 行\n")
     }
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("step")), ("content", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Read")), ("hint", mbt_compat::MbtJson::String("文件 \{j}-\{n}.mbt")), ("meta", mbt_compat::MbtJson::String("")), ("failed", mbt_compat::MbtJson::False), ("call", mbt_compat::MbtJson::String("{\"file_path\": \"/a.mbt\"}")), ("result", mbt_compat::MbtJson::String(out.to_string())), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(entry.to_double(), Option::None), mbt_compat::MbtJson::Number((entry + 1).to_double(), Option::None)])), ("brief", mbt_compat::MbtJson::False)])))]))
+    codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Read")), ("hint", codec::Json::String("文件 \{j}-\{n}.mbt")), ("meta", codec::Json::String("")), ("failed", codec::Json::False), ("call", codec::Json::String("{\"file_path\": \"/a.mbt\"}")), ("result", codec::Json::String(out.to_string())), ("entries", codec::Json::Array([codec::Json::Number(entry.to_double(), Option::None), codec::Json::Number((entry + 1).to_double(), Option::None)])), ("brief", codec::Json::False)])))]))
   }
   for j in 0..<30 {
-    let body : mbt_compat::MbtJson = if j % 3 == 1 {
-      mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("received")), ("content", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("tasks", mbt_compat::MbtJson::Array([])), ("messages", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("m\{j}")), ("from", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("林")), ("bound", mbt_compat::MbtJson::False)]))), ("text", mbt_compat::MbtJson::String("消息 \{j}\n" + long.to_string()))]))]))])))]))
+    let body : codec::Json = if j % 3 == 1 {
+      codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m\{j}")), ("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("林")), ("bound", codec::Json::False)]))), ("text", codec::Json::String("消息 \{j}\n" + long.to_string()))]))]))])))]))
     } else {
-      mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("group")), ("content", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("summary", mbt_compat::MbtJson::String("读了文件 \{j}")), ("title", mbt_compat::MbtJson::String("读取")), ("failures", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", mbt_compat::MbtJson::Array([step(j, 0), step(j, 1), step(j, 2)]))])))]))
+      codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("group")), ("content", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("读了文件 \{j}")), ("title", codec::Json::String("读取")), ("failures", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([step(j, 0), step(j, 1), step(j, 2)]))])))]))
     }
-    items.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("i\{j}")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(j.to_double(), Option::None), mbt_compat::MbtJson::Number(j.to_double(), Option::None)])), ("body", body)])))
+    items.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("i\{j}")), ("entries", codec::Json::Array([codec::Json::Number(j.to_double(), Option::None), codec::Json::Number(j.to_double(), Option::None)])), ("body", body)])))
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(items)), ("live", mbt_compat::MbtJson::Array([])), ("usage", mbt_compat::MbtJson::Array([])), ("edge", mbt_compat::MbtJson::String("从 10/19 08:12 开始")), ("empty", mbt_compat::MbtJson::False), ("loaded", mbt_compat::MbtJson::True), ("more", mbt_compat::MbtJson::False)]))
+  codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("usage", codec::Json::Array([])), ("edge", codec::Json::String("从 10/19 08:12 开始")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
 }
 
 ///|

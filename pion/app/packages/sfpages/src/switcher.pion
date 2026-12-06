@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -104,7 +104,7 @@ struct Finder {
   picks : signals::Signal[Array[Int]]
   keyed : signals::Signal[Int]
   to_top : signals::Signal[Int]
-  mut held : Option[collections::OrderedMap[String, mbt_compat::MbtJson]]
+  mut held : Option[collections::OrderedMap[String, codec::Json]]
 }
 
 ///|
@@ -226,11 +226,11 @@ pub fn finder_enter(close : () -> Unit) -> Unit {
 
 ///|
 /// What the `search` topic is asked for `query` over workspace `scope`, of the kind looked at alone where there is one.
-fn search_params(scope_ : String, query : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("query", mbt_compat::MbtJson::String(query))])
+fn search_params(scope_ : String, query : String) -> collections::OrderedMap[String, codec::Json] {
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("query", codec::Json::String(query))])
   let kind = finder.kind.untracked()
   if kind != "" {
-    params.set("kind", mbt_compat::MbtJson::String(kind))
+    params.set("kind", codec::Json::String(kind))
   }
   params
 }
@@ -238,7 +238,7 @@ fn search_params(scope_ : String, query : String) -> collections::OrderedMap[Str
 ///|
 /// The `search` topic asked with `params` held from now: the one held before let go of where it was asked otherwise,
 /// this one as the search closes (finder_cleared).
-fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, codec::Json]) -> Unit {
   match finder.held {
     Some(before) if before != params => (src.leave)("search", before, sfbase::TopicLeave::Legacy)
     Some(_) => return
@@ -589,7 +589,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       return
     }
     finder.asked.set(a)
-    let params = match mbt_compat::mbt_json_parse(a) { Ok(__mbt_ok_218) => __mbt_ok_218, Err(_) => mbt_compat::MbtJson::Null }
+    let params = match codec::parse_json(a) { Ok(__mbt_ok_218) => __mbt_ok_218, Err(_) => codec::Json::Null }
     (src.call)("commands.find", params, fn(res) {
       match res {
         Ok(v) if finder.asked.untracked() == a => {
@@ -854,28 +854,28 @@ fn finder_line_shape(held : Option[(FindLine, Int)]) -> Int {
 ///|
 /// What `commands.find` is asked for `query` of `offered` (by name, id or other words, part by part; with nothing typed
 /// all but what is only found by typing).
-fn commands_params(query : String, offered : Array[Offered]) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("query", mbt_compat::MbtJson::String(query)), ("offered", mbt_compat::MbtJson::Array(collections::arr_map(offered, fn(o) {
-    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(o.id))])
+fn commands_params(query : String, offered : Array[Offered]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String(query)), ("offered", codec::Json::Array(collections::arr_map(offered, fn(o) {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(o.id))])
     if o.label != "" {
-      m.set("label", mbt_compat::MbtJson::String(o.label))
+      m.set("label", codec::Json::String(o.label))
     }
     if o.group != "" {
-      m.set("group", mbt_compat::MbtJson::String(o.group))
+      m.set("group", codec::Json::String(o.group))
     }
     if o.words != "" {
-      m.set("words", mbt_compat::MbtJson::String(o.words))
+      m.set("words", codec::Json::String(o.words))
     }
     if o.typed {
-      m.set("typed", mbt_compat::MbtJson::True)
+      m.set("typed", codec::Json::True)
     }
     if o.version != "" {
-      m.set("version", mbt_compat::MbtJson::String(o.version))
+      m.set("version", codec::Json::String(o.version))
     }
     if o.station != "" {
-      m.set("station", mbt_compat::MbtJson::String(o.station))
+      m.set("station", codec::Json::String(o.station))
     }
-    mbt_compat::MbtJson::Object(m)
+    codec::Json::Object(m)
   })))]))
 }
 

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfbase"
@@ -54,12 +54,12 @@ test "interactive tabs, Wasm controller state computation, persistence and follo
   { let __mbt_aa_29 = t.find("灰度 10%") is Some(_); let __mbt_aa_30 : String = "Wasm mbui_update recomputed rollout_pct=10 on switch toggle"; if !(__mbt_aa_29) { panic("assertion failed at viz_mbui_wbtest.mbt:44: " + __mbt_aa_30) } }
   let l = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::viz_loads, sfbase::viz_id("ws1/st1", "s-c1", "work/s-c1/release.mbui")))
   match l.state.get() {
-    Some(mbt_compat::MbtJson::Object(m)) => {
-      { let __mbt_aa_31 = collections::ordered_map_get_mapkey(m, "canary_only"); let __mbt_aa_32 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at viz_mbui_wbtest.mbt:48") } }
-      { let __mbt_aa_33 = collections::ordered_map_get_mapkey(m, "rollout_pct"); let __mbt_aa_34 = Some(mbt_compat::MbtJson::Number(10.0, Option::None)); if !(__mbt_aa_33 == __mbt_aa_34) { panic("assert_eq failed at viz_mbui_wbtest.mbt:49") } }
-      { let __mbt_aa_35 = collections::ordered_map_get_mapkey(m, "gate_pass"); let __mbt_aa_36 = Some(mbt_compat::MbtJson::Number(96.0, Option::None)); if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at viz_mbui_wbtest.mbt:50") } }
+    Some(codec::Json::Object(m)) => {
+      { let __mbt_aa_31 = collections::ordered_map_get_mapkey(m, "canary_only"); let __mbt_aa_32 = Some(codec::Json::True); if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at viz_mbui_wbtest.mbt:48") } }
+      { let __mbt_aa_33 = collections::ordered_map_get_mapkey(m, "rollout_pct"); let __mbt_aa_34 = Some(codec::Json::Number(10.0, Option::None)); if !(__mbt_aa_33 == __mbt_aa_34) { panic("assert_eq failed at viz_mbui_wbtest.mbt:49") } }
+      { let __mbt_aa_35 = collections::ordered_map_get_mapkey(m, "gate_pass"); let __mbt_aa_36 = Some(codec::Json::Number(96.0, Option::None)); if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at viz_mbui_wbtest.mbt:50") } }
     }
-    other => { let __mbt_aa_37 = "expected persisted state object, got \{match (other) { Some(__mbt_dbg_o_0) => repr_some(mbt_compat::mbt_json_debug(__mbt_dbg_o_0)), None => "None" }}"; panic("abort: fail at viz_mbui_wbtest.mbt:52: " + __mbt_aa_37) }
+    other => { let __mbt_aa_37 = "expected persisted state object, got \{match (other) { Some(__mbt_dbg_o_0) => repr_some(__mbt_dbg_o_0.stringify()), None => "None" }}"; panic("abort: fail at viz_mbui_wbtest.mbt:52: " + __mbt_aa_37) }
   }
   // Tap the follow-up button ("填入跟进结论") and verify state interpolation into the chat composer
   t.tap_text("填入跟进结论")
@@ -76,7 +76,7 @@ test "standalone .wasm mini-program builds its native UI tree in mbui_init and d
   let standalone_b64 =
   "AGFzbQEAAAABFgRgAn9/AGADf39/AX9gA39/fwBgAAACTAQEbWJ1aQhzZXRfdHJlZQAABG1idWkNc3RhdGVfZ2V0X2kzMgABBG1idWkNc3RhdGVfc2V0X2kzMgACBG1idWkJZm9sbG93X3VwAAADAwIDAwUDAQABBxoCCW1idWlfaW5pdAAECm1idWlfZXZlbnQABQpoAi4AQQBBBkEAQQZBARABEAJBEEEDQegHQQBBBkEBEAFB+ABsahACQYABQfwCEAALNwEBf0EAQQZBARABQQFqIQBBAEEGIAAQAkEQQQNB6AcgAEH4AGxqEAIgAEEETgRAQSBBKxADCwsLxwMEAEEACwZyb3VuZHMAQRALA3FwcwBBIAsrV2FzbSDljovmtYvlrozmiJDvvJrlkJ7lkJDlt7Lovr4gMTQ4MCByZXEvcwBBgAEL/AJ7InRpdGxlIjoiV2FzbSDmspnnrrHlsI/nqIvluo8iLCJyb290Ijp7InR5cGUiOiJjYXJkIiwidGl0bGUiOiJXYXNtIOWunuaXtuWOi+a1i+WZqCIsInN1YnRpdGxlIjoi57qv5a2X6IqC56CB6Kej6YeKIMK3IDEwMCDkuIcgR2FzIOmXqOmZkCIsImJhZGdlIjoi6L2u5qyhICR7cm91bmRzfSIsImJhZGdlX3RvbmUiOiJhY2NlbnQiLCJjaGlsZHJlbiI6W3sidHlwZSI6InN0YXQiLCJsYWJlbCI6IumHh+agt+WQnuWQkCIsInZhbHVlIjoiJHtxcHN9IiwidW5pdCI6InJlcS9zIiwiZGVsdGEiOiIrMTIwL+i9riIsInRvbmUiOiJvayJ9LHsidHlwZSI6ImJ1dHRvbiIsImlkIjoic3RlcCIsImxhYmVsIjoi5omn6KGM5LiA6L2u5Y6L5rWLIiwidG9uZSI6InByaW1hcnkifV19fQ=="
   let widget = collections::opt_unwrap(sfbase::viz_mbui_parse("bench.wasm", "wasm:base64:" + standalone_b64))
-  let kept_state : signals::Ref[mbt_compat::MbtJson] = signals::ref_new(mbt_compat::MbtJson::Null)
+  let kept_state : signals::Ref[codec::Json] = signals::ref_new(codec::Json::Null)
   let drafted : signals::Ref[String] = signals::ref_new("")
   new_run()
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
@@ -110,11 +110,11 @@ test "standalone .wasm mini-program builds its native UI tree in mbui_init and d
   { let __mbt_aa_55 = t.find("1480") is Some(_); if !(__mbt_aa_55) { panic("assertion failed at viz_mbui_wbtest.mbt:111: expected true") } }
   { let __mbt_aa_56 = drafted.v; let __mbt_aa_57 = "Wasm 压测完成：吞吐已达 1480 req/s"; if !(__mbt_aa_56 == __mbt_aa_57) { panic("assert_eq failed at viz_mbui_wbtest.mbt:112") } }
   match kept_state.v {
-    mbt_compat::MbtJson::Object(m) => {
-      { let __mbt_aa_58 = collections::ordered_map_get_mapkey(m, "rounds"); let __mbt_aa_59 = Some(mbt_compat::MbtJson::Number(4.0, Option::None)); if !(__mbt_aa_58 == __mbt_aa_59) { panic("assert_eq failed at viz_mbui_wbtest.mbt:115") } }
-      { let __mbt_aa_60 = collections::ordered_map_get_mapkey(m, "qps"); let __mbt_aa_61 = Some(mbt_compat::MbtJson::Number(1480.0, Option::None)); if !(__mbt_aa_60 == __mbt_aa_61) { panic("assert_eq failed at viz_mbui_wbtest.mbt:116") } }
+    codec::Json::Object(m) => {
+      { let __mbt_aa_58 = collections::ordered_map_get_mapkey(m, "rounds"); let __mbt_aa_59 = Some(codec::Json::Number(4.0, Option::None)); if !(__mbt_aa_58 == __mbt_aa_59) { panic("assert_eq failed at viz_mbui_wbtest.mbt:115") } }
+      { let __mbt_aa_60 = collections::ordered_map_get_mapkey(m, "qps"); let __mbt_aa_61 = Some(codec::Json::Number(1480.0, Option::None)); if !(__mbt_aa_60 == __mbt_aa_61) { panic("assert_eq failed at viz_mbui_wbtest.mbt:116") } }
     }
-    other => { let __mbt_aa_62 = "expected persisted state from standalone .wasm, got \{mbt_compat::mbt_json_debug(other)}"; panic("abort: fail at viz_mbui_wbtest.mbt:118: " + __mbt_aa_62) }
+    other => { let __mbt_aa_62 = "expected persisted state from standalone .wasm, got \{other.stringify()}"; panic("abort: fail at viz_mbui_wbtest.mbt:118: " + __mbt_aa_62) }
   }
 }
 
@@ -136,12 +136,12 @@ test "wasm sandbox traps infinite loops deterministically by gas_limit and rejec
   new_run()
   let kept_err : signals::Ref[String] = signals::ref_new("")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
-    sfbase::viz_mbui_node(root, "test:loop:trap", widget, fn() { mbt_compat::MbtJson::Null }, sfbase::VizHears::{
+    sfbase::viz_mbui_node(root, "test:loop:trap", widget, fn() { codec::Json::Null }, sfbase::VizHears::{
       keep: Some(fn(st) {
         match st {
-          mbt_compat::MbtJson::Object(m) =>
+          codec::Json::Object(m) =>
           match collections::ordered_map_get_mapkey(m, "__error") {
-            Some(mbt_compat::MbtJson::String(s)) => kept_err.v = s
+            Some(codec::Json::String(s)) => kept_err.v = s
             _ => ()
           }
           _ => ()
@@ -236,9 +236,9 @@ test "fixture side-panel and full-window .mbui preview modes open cleanly with z
 
 ///|
 test "sharing a chat with a placed .mbui widget draws it synchronously in the exported image without WebView grabs" {
-  let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("release.mbui")), ("path", mbt_compat::MbtJson::String("work/s-c1/release.mbui")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None))]))
-  let preview = fn() -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("upto", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("title", mbt_compat::MbtJson::String("发布节奏")), ("list", mbt_compat::MbtJson::Array([sffixture::msg(3, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), "这周的发布面板：\n\n[发布面板](release.mbui)\n", "", ({ let __mbt_pairs_262_143 : Array[(String, mbt_compat::MbtJson)] = [("attachments", mbt_compat::MbtJson::Array([file])), ("placed", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("release.mbui")])), ("md", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("a"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4026000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x402E000000000000UL.reinterpret_as_int64()), Option::None)])]), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("href", mbt_compat::MbtJson::String("release.mbui")), ("path", mbt_compat::MbtJson::String("release.mbui"))]))])])])])), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("createdAt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ago", mbt_compat::MbtJson::String("1 分钟前")), ("full", mbt_compat::MbtJson::String("10月15日 10:00"))])))])))]; collections::ordered_map_from_array(__mbt_pairs_262_143) }))])), ("messages", mbt_compat::MbtJson::Array([])), ("files", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("k", mbt_compat::MbtJson::String("f0")), ("name", mbt_compat::MbtJson::String("release.mbui")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("sizeText", mbt_compat::MbtJson::String("1.2 KB")), ("type", mbt_compat::MbtJson::String("application/json")), ("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("file", file)]))])), ("hidden", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))
+  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("release.mbui")), ("path", codec::Json::String("work/s-c1/release.mbui")), ("size", codec::Json::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None))]))
+  let preview = fn() -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("upto", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("title", codec::Json::String("发布节奏")), ("list", codec::Json::Array([sffixture::msg(3, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), "这周的发布面板：\n\n[发布面板](release.mbui)\n", "", ({ let __mbt_pairs_262_143 : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file])), ("placed", codec::Json::Array([codec::Json::String("release.mbui")])), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4026000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x402E000000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("release.mbui")), ("path", codec::Json::String("release.mbui"))]))])])])])), ("time", codec::Json::Object(collections::ordered_map_from_array([("createdAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String("1 分钟前")), ("full", codec::Json::String("10月15日 10:00"))])))])))]; collections::ordered_map_from_array(__mbt_pairs_262_143) }))])), ("messages", codec::Json::Array([])), ("files", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("k", codec::Json::String("f0")), ("name", codec::Json::String("release.mbui")), ("size", codec::Json::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("sizeText", codec::Json::String("1.2 KB")), ("type", codec::Json::String("application/json")), ("n", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("file", file)]))])), ("hidden", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))
   }
   let calls : Array[Made] = []
   let t = publish_core(calls, preview=preview, menu=true)

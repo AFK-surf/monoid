@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -752,7 +752,7 @@ fn chat_table_kept(tables : collections::OrderedMap[String, (view::Scroll, view:
 /// what covers the list's top comes to be (the bar's second row measured as the bar is laid out, after the list was
 /// made, or pressed open or shut; none: never another), where the list the page put somewhere and the reader has not
 /// moved since glides on with it, what it put there not under it (chat_stand_again).
-fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[mbt_compat::MbtJson]]) -> view::View {
+fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]]) -> view::View {
   let sending = match sending { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
   let core = match core { Some(__mbt_v) => __mbt_v, None => Option::None }
   let cover = match cover { Some(__mbt_v) => __mbt_v, None => fn() { bar_foot } }
@@ -940,10 +940,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     Some(h) => Some(h)
     Option::None => collections::opt_map(to, fn(r) { sfbase::topic_value_held(src, "chatFeedback", sfbase::chat_params(r)) })
   }
-  let feedback_report = fn() -> Option[mbt_compat::MbtJson] {
+  let feedback_report = fn() -> Option[codec::Json] {
     match feedback_held {
       Some(held) => {
-        let mut found : Option[mbt_compat::MbtJson] = Option::None
+        let mut found : Option[codec::Json] = Option::None
         for f in settings::items(held.get(), "reports") {
           if !report_dismissed(f) {
             found = Some(f)
@@ -1621,7 +1621,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         return false
       }
       match chat_working_key_agent(rk) {
-        Some(a) if chat_entry_policy(sfbase::Entry::Working(sfbase::agent_of(mbt_compat::MbtJson::Object(collections::ordered_map_new())))).leaves_room =>
+        Some(a) if chat_entry_policy(sfbase::Entry::Working(sfbase::agent_of(codec::Json::Object(collections::ordered_map_new())))).leaves_room =>
         match turns.answered.get(a) {
           // (answered this turn: the turn it is at as the line goes)
           // (answered this turn: the turn it is at as the line goes)
@@ -1957,7 +1957,7 @@ fn chat_body_bands(o : view::View, list : ChatBodyList, under : (String) -> Opti
 /// as it is now (`key`): one key all along for a block made for it, or the key of each row a block put by is taken for
 /// in turn (View::scrolls_window's `reused`, chat_body_shape), what it shows of its row read through it, so the block
 /// shows a row taken for it as one made for that row would.
-fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, slice : () -> Int, rows : ChatBodyList, side : () -> Double, list_top : () -> Double, core : Option[settings::Core], keeps : ChatBodyKeeps, made : (String, view::View) -> Unit, jump : ChatJump, came : () -> Option[Double], out_plan : () -> Option[AgentOutPlan], lands : (Double) -> Unit, stick_top? : () -> Double, working_shows? : (String) -> Double, to? : sfbase::ChatRef, feedback_report? : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, slice : () -> Int, rows : ChatBodyList, side : () -> Double, list_top : () -> Double, core : Option[settings::Core], keeps : ChatBodyKeeps, made : (String, view::View) -> Unit, jump : ChatJump, came : () -> Option[Double], out_plan : () -> Option[AgentOutPlan], lands : (Double) -> Unit, stick_top? : () -> Double, working_shows? : (String) -> Double, to? : sfbase::ChatRef, feedback_report? : () -> Option[codec::Json]) -> Unit {
   let working_shows = match working_shows { Some(__mbt_v) => __mbt_v, None => fn(_) { -1.0 } }
   let feedback_report = match feedback_report { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
 
@@ -2135,7 +2135,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       KSent => {
         let s0 = match signals::untracked(entry) {
           .Sent(s) => s
-          _ => sfbase::elsewhere_of(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+          _ => sfbase::elsewhere_of(codec::Json::Object(collections::ordered_map_new()))
         }
         sent_elsewhere_node(p, src, here, signals::untracked(key), side, top, fn() {
           match entry() {
@@ -2157,7 +2157,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       KWorking => {
         let a0 = match signals::untracked(entry) {
           .Working(a) => a
-          _ => sfbase::agent_of(mbt_compat::MbtJson::Object(collections::ordered_map_new()))
+          _ => sfbase::agent_of(codec::Json::Object(collections::ordered_map_new()))
         }
         working_said_node(p, src, here, signals::untracked(key), side, top, fn() {
           match entry() {
@@ -2415,11 +2415,11 @@ fn __mbt_local_chat_body_node_ask_older_2(__mbt_cap_2_asked_from : signals::Ref[
   }
   guard __mbt_cap_2_asked_from.v != Some(first) else { return }
   __mbt_cap_2_asked_from.v = Some(first)
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_2_here.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(__mbt_cap_2_here.station)), ("thread", codec::Json::Number(thread, Option::None))])
   if grow {
-    params.set("rows", mbt_compat::MbtJson::Number(sfbase::chat_grow_rows.to_double(), Option::None))
+    params.set("rows", codec::Json::Number(sfbase::chat_grow_rows.to_double(), Option::None))
   }
-  (__mbt_cap_2_src.call)("chat.older", mbt_compat::MbtJson::Object(params), fn(res) {
+  (__mbt_cap_2_src.call)("chat.older", codec::Json::Object(params), fn(res) {
     if res is Err(_) {
       __mbt_cap_2_asked_from.v = Option::None
       __mbt_cap_2_v.at_moment(__mbt_cap_2_v.cause_at() + ask_again_ms(__mbt_cap_2_older_fails.v), fn() {
@@ -2448,7 +2448,7 @@ fn __mbt_local_chat_body_node_ask_newer_3(__mbt_cap_3_asked_after : signals::Ref
   }
   guard __mbt_cap_3_asked_after.v != Some(last) else { return }
   __mbt_cap_3_asked_after.v = Some(last)
-  (__mbt_cap_3_src.call)("chat.newer", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_3_here.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])), fn(res) {
+  (__mbt_cap_3_src.call)("chat.newer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(__mbt_cap_3_here.station)), ("thread", codec::Json::Number(thread, Option::None))])), fn(res) {
     if res is Err(_) {
       __mbt_cap_3_asked_after.v = Option::None
       __mbt_cap_3_v.at_moment(__mbt_cap_3_v.cause_at() + ask_again_ms(__mbt_cap_3_newer_fails.v), fn() {

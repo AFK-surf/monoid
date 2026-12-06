@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -56,7 +56,7 @@ fn screen_os(src : sfbase::Source, station : String) -> String {
     None => station
   }
   match sfbase::station_rows(src, scope_).value {
-    Some(mbt_compat::MbtJson::Array(list)) => {
+    Some(codec::Json::Array(list)) => {
       let mut os = ""
       for s in list {
         if settings::text(Some(s), "station") == station {
@@ -74,15 +74,15 @@ fn screen_os(src : sfbase::Source, station : String) -> String {
 /// This device's connection to the screen's station (the `stationNet` view: its way, round trip and packets lost), while
 /// the view is live; None before it is, or before the core has one open. Remote screens always travel over P2P (iroh),
 /// so when a station's primary `stationNet` is Hub and carries a live `p2p` reading, prefer `p2p`.
-fn screen_net(s : ScreenSess) -> Option[mbt_compat::MbtJson] {
+fn screen_net(s : ScreenSess) -> Option[codec::Json] {
   if s.phase() != "live" {
     return Option::None
   }
-  match s.src.topic("stationNet", ({ let __mbt_pairs_81_35 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_81_35) })).get().value {
-    v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) =>
+  match s.src.topic("stationNet", ({ let __mbt_pairs_81_35 : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_81_35) })).get().value {
+    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) =>
     match settings::field(v, "p2p") {
       // (a P2P link standing by beside the Hub measures nothing: no line on the view's bar)
-      p if (match p { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => if settings::flag(p, "standby") { Option::None } else { p }
+      p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => if settings::flag(p, "standby") { Option::None } else { p }
       _ => if settings::flag(v, "hub") { Option::None } else { v }
     }
     _ => Option::None
@@ -132,13 +132,13 @@ fn loss_words(pct : Double) -> (String, String) {
 /// What the view's link lost (丢包率) and its level: the most of what the station counts of the view's link (the view's
 /// state's `loss`: the pictures all go its way) and of what this device counts of its own connection (`stationNet`'s,
 /// a station before the view's count); 0% where neither says one, — before either is known.
-fn screen_loss(st : Option[mbt_compat::MbtJson], net : Option[mbt_compat::MbtJson]) -> (String, String) {
+fn screen_loss(st : Option[codec::Json], net : Option[codec::Json]) -> (String, String) {
   let down = match settings::field(st, "loss") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => Some(n)
+    Some(codec::Json::Number(n, _)) => Some(n)
     _ => Option::None
   }
   let up = match settings::field(net, "loss") {
-    f if (match f { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => loss_pct_of_words(settings::text(f, "text"))
+    f if (match f { Some(codec::Json::Object(_)) => true, _ => false }) => loss_pct_of_words(settings::text(f, "text"))
     _ => Option::None
   }
   match (down, up) {
@@ -164,10 +164,10 @@ fn level_rank(level : String) -> Int {
 /// How the view's link goes, as the signal mark and the viewer's bar say it: the worst of its round trip's level and
 /// what it lost (a link of 57 ms that loses a quarter of what goes is not good: pengxiao, 2026-11-17). What it lost
 /// only makes it worse; before the round trip is known, none.
-fn screen_link_level(st : Option[mbt_compat::MbtJson], net : Option[mbt_compat::MbtJson]) -> String {
+fn screen_link_level(st : Option[codec::Json], net : Option[codec::Json]) -> String {
   let mut worst = settings::text(settings::field(net, "rtt"), "level")
   let down = match settings::field(st, "loss") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => loss_words(n).1
+    Some(codec::Json::Number(n, _)) => loss_words(n).1
     _ => ""
   }
   for l in [down, settings::text(settings::field(net, "loss"), "level")] {
@@ -236,9 +236,9 @@ fn hold_menu_chosen(s : ScreenSess, on : Bool) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  p.set("screenHoldMenu", if on { mbt_compat::MbtJson::String("on") } else { mbt_compat::MbtJson::Null })
-  (s.src.call)("prefs.set", mbt_compat::MbtJson::Object(p), sfbase::answer_unread)
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  p.set("screenHoldMenu", if on { codec::Json::String("on") } else { codec::Json::Null })
+  (s.src.call)("prefs.set", codec::Json::Object(p), sfbase::answer_unread)
 }
 
 ///|
@@ -444,7 +444,7 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     let ms = fn(key : String) {
       fn() {
         match settings::field(settings::field(st(), "latency"), key) {
-          Some(mbt_compat::MbtJson::Number(n, _)) => "\{n.to_int()} ms"
+          Some(codec::Json::Number(n, _)) => "\{n.to_int()} ms"
           _ => "—"
         }
       }
@@ -471,8 +471,8 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
       if w > 0 && h > 0 { "\{w}×\{h}" } else { "—" }
     }, plain), ("web-pages.screen.stat.codec", fn() { codec_words(settings::text(st(), "codec")) }, plain), ("web-pages.screen.stat.capture", fn() { or_dash(settings::text(settings::field(st(), "video"), "capture")) }, plain), ("web-pages.screen.stat.encoder", fn() {
       match settings::field(settings::field(st(), "video"), "hardware") {
-        Some(mbt_compat::MbtJson::True) => sf::t("web-pages.screen.stat.hardware")
-        Some(mbt_compat::MbtJson::False) => sf::t("web-pages.screen.stat.software")
+        Some(codec::Json::True) => sf::t("web-pages.screen.stat.hardware")
+        Some(codec::Json::False) => sf::t("web-pages.screen.stat.software")
         _ => "—"
       }
     }, plain)])
@@ -496,33 +496,33 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 ///|
 /// What 复制诊断 copies (the web's: the figures, no screen and no names), with this app's own name in place of the
 /// browser's.
-fn diagnosis(s : ScreenSess, u : ScreenUi, net : Option[mbt_compat::MbtJson], os : String) -> mbt_compat::MbtJson {
+fn diagnosis(s : ScreenSess, u : ScreenUi, net : Option[codec::Json], os : String) -> codec::Json {
   let st = s.state
   let w = settings::number(st, "width").to_int()
   let num_or_null = fn(v : Option[Double]) {
     match v {
-      Some(x) => mbt_compat::MbtJson::Number(dmath::round_half_up(x), Option::None)
-      Option::None => mbt_compat::MbtJson::Null
+      Some(x) => codec::Json::Number(dmath::round_half_up(x), Option::None)
+      Option::None => codec::Json::Null
     }
   }
-  let said : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("rtt", match settings::opt_text(settings::field(net, "rtt"), "text") {
-    Some(t) => mbt_compat::MbtJson::String(t)
-    Option::None => mbt_compat::MbtJson::Null
+  let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("rtt", match settings::opt_text(settings::field(net, "rtt"), "text") {
+    Some(t) => codec::Json::String(t)
+    Option::None => codec::Json::Null
   }), ("loss", match screen_loss(st, net).0 {
-    "—" => mbt_compat::MbtJson::Null
-    t => mbt_compat::MbtJson::String(t)
+    "—" => codec::Json::Null
+    t => codec::Json::String(t)
   }), ("path", match settings::opt_text(net, "path") {
-    Some(t) => mbt_compat::MbtJson::String(t)
-    Option::None => mbt_compat::MbtJson::Null
-  }), ("system", if os == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(os) }), ("fps", num_or_null(u.fps)), ("bps", num_or_null(u.bps)), ("picture", if w > 0 {
-    mbt_compat::MbtJson::String("\{w}x\{settings::number(st, "height").to_int()}")
+    Some(t) => codec::Json::String(t)
+    Option::None => codec::Json::Null
+  }), ("system", if os == "" { codec::Json::Null } else { codec::Json::String(os) }), ("fps", num_or_null(u.fps)), ("bps", num_or_null(u.bps)), ("picture", if w > 0 {
+    codec::Json::String("\{w}x\{settings::number(st, "height").to_int()}")
   } else {
-    mbt_compat::MbtJson::Null
+    codec::Json::Null
   }), ("codec", match settings::opt_text(st, "codec") {
-    Some(t) => mbt_compat::MbtJson::String(t)
-    Option::None => mbt_compat::MbtJson::Null
-  }), ("latency", settings::field(st, "latency").unwrap_or(mbt_compat::MbtJson::Null)), ("video", settings::field(st, "video").unwrap_or(mbt_compat::MbtJson::Null)), ("agent", mbt_compat::MbtJson::String("still.fail"))])
-  mbt_compat::MbtJson::Object(said)
+    Some(t) => codec::Json::String(t)
+    Option::None => codec::Json::Null
+  }), ("latency", settings::field(st, "latency").unwrap_or(codec::Json::Null)), ("video", settings::field(st, "video").unwrap_or(codec::Json::Null)), ("agent", codec::Json::String("still.fail"))])
+  codec::Json::Object(said)
 }
 
 ///|
@@ -602,7 +602,7 @@ fn full_asked(u : ScreenUi) -> Unit {
 /// A choice of 控制中心 kept on this device for every screen (`prefs.set`, null for the default): the view takes it
 /// once the prefs say so (screen_life_node's asked_again: 画质 asked of the open view).
 fn prefs_chosen(s : ScreenSess, name : String, value : String) -> Unit {
-  prefs_set(s, name, value, if value == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(value) })
+  prefs_set(s, name, value, if value == "" { codec::Json::Null } else { codec::Json::String(value) })
 }
 
 ///|
@@ -617,14 +617,14 @@ fn fps_note(fps : Int) -> String {
 
 ///|
 /// A choice kept on this device (`prefs.set` `name`: `v`, null for the default), `value` naming it.
-fn prefs_set(s : ScreenSess, name : String, value : String, v : mbt_compat::MbtJson) -> Unit {
+fn prefs_set(s : ScreenSess, name : String, value : String, v : codec::Json) -> Unit {
   if !s.is_active_principal() {
     return
   }
   ignore(value)
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   p.set(name, v)
-  (s.src.call)("prefs.set", mbt_compat::MbtJson::Object(p), screen_act(sf::t("web-pages.screen.panel")))
+  (s.src.call)("prefs.set", codec::Json::Object(p), screen_act(sf::t("web-pages.screen.panel")))
 }
 
 // ── 页面切换与网址导航 ───────────────────────────────────────────────────
@@ -662,8 +662,8 @@ fn go_url_asked(s : ScreenSess, from : sf::Anchor) -> Unit {
     if !s.is_active_principal() {
       return
     }
-    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen)), ("url", mbt_compat::MbtJson::String(url))])
-    (s.src.call)("screen.openUrl", mbt_compat::MbtJson::Object(p), screen_act(sf::t("web-pages.screen.goUrlWhat")))
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("url", codec::Json::String(url))])
+    (s.src.call)("screen.openUrl", codec::Json::Object(p), screen_act(sf::t("web-pages.screen.goUrlWhat")))
   }, placeholder=if site != "" { site } else { "mail.proton.me" }, hint=sf::t("web-pages.screen.urlHint"), from=from)
 }
 
@@ -673,6 +673,6 @@ fn reload_asked(s : ScreenSess) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
-  (s.src.call)("screen.reload", mbt_compat::MbtJson::Object(p), screen_act(sf::t("web-pages.screen.reloadWhat")))
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))])
+  (s.src.call)("screen.reload", codec::Json::Object(p), screen_act(sf::t("web-pages.screen.reloadWhat")))
 }

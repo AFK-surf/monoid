@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -133,14 +133,14 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
   let base0 = sffixture::fixture("chat")
   let hold_profiles : signals::Signal[Bool] = signals::signal(true)
   let hold_chat_z : signals::Signal[Bool] = signals::signal(false)
-  let base : sfbase::Source = { let __mbt_su_b_21 = base0; let __mbt_su_f_22 : () -> Bool = fn() { true }; let __mbt_su_f_23 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let base : sfbase::Source = { let __mbt_su_b_21 = base0; let __mbt_su_f_22 : () -> Bool = fn() { true }; let __mbt_su_f_23 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     if name == "profilesOverview" && hold_profiles.get() {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
-    } else if name == "chat" && hold_chat_z.get() && collections::ordered_map_get_mapkey(params, "session") == Some(mbt_compat::MbtJson::String("s-c1")) {
+    } else if name == "chat" && hold_chat_z.get() && collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String("s-c1")) {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     } else if name == "workspaceMarks" {
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chat", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s-c1"))])))])))])))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1"))])))])))])))]))),
         error: Option::None,
         version: 1,
       }

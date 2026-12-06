@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -251,8 +251,8 @@ test "live upload/download speed ticks keep ↑ and ↓ positions steady across 
           _ => key
         }
       })
-      let make_net = fn(up : String, down : String) -> mbt_compat::MbtJson {
-        mbt_compat::MbtJson::Object(({ let __mbt_pairs_275_22 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::String("直连")), ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("23 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))), ("up", mbt_compat::MbtJson::String(up)), ("down", mbt_compat::MbtJson::String(down))]; collections::ordered_map_from_array(__mbt_pairs_275_22) }))
+      let make_net = fn(up : String, down : String) -> codec::Json {
+        codec::Json::Object(({ let __mbt_pairs_275_22 : Array[(String, codec::Json)] = [("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("23 ms")), ("level", codec::Json::String("ok"))]))), ("up", codec::Json::String(up)), ("down", codec::Json::String(down))]; collections::ordered_map_from_array(__mbt_pairs_275_22) }))
       }
       let live = signals::signal(make_net(samples[0].0, samples[0].1))
       let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, platform=platform, loc="src/sfapp/settings/station_net_node_wbtest.mbt:283:15-283:72@stillfail")
@@ -330,29 +330,29 @@ test "live upload/download speed ticks keep ↑ and ↓ positions steady across 
 
 ///|
 test "a Hub station carrying a live P2P reading shows both lines cleanly with zero audit faults across Card, Peek, and Page" {
-  let hub_short_p2p = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-    ("path", mbt_compat::MbtJson::String("Hub hub.monoid.build")),
-    ("via", mbt_compat::MbtJson::String("hub")),
-    ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("801 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
-    ("up", mbt_compat::MbtJson::String("12 KB/s")),
-    ("down", mbt_compat::MbtJson::String("48 KB/s")),
-    ("p2p", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-      ("path", mbt_compat::MbtJson::String("直连")),
-      ("via", mbt_compat::MbtJson::String("direct")),
-      ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("23 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))),
+  let hub_short_p2p = codec::Json::Object(collections::ordered_map_from_array([
+    ("path", codec::Json::String("Hub hub.monoid.build")),
+    ("via", codec::Json::String("hub")),
+    ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("801 ms")), ("level", codec::Json::String("amber"))]))),
+    ("up", codec::Json::String("12 KB/s")),
+    ("down", codec::Json::String("48 KB/s")),
+    ("p2p", codec::Json::Object(collections::ordered_map_from_array([
+      ("path", codec::Json::String("直连")),
+      ("via", codec::Json::String("direct")),
+      ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("23 ms")), ("level", codec::Json::String("ok"))]))),
     ]))),
   ]))
-  let hub_long_p2p = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-    ("path", mbt_compat::MbtJson::String("Hub hub.monoid.build")),
-    ("via", mbt_compat::MbtJson::String("hub")),
-    ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("801 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
-    ("up", mbt_compat::MbtJson::String("12 KB/s")),
-    ("down", mbt_compat::MbtJson::String("48 KB/s")),
-    ("p2p", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-      ("path", mbt_compat::MbtJson::String("中继 relay.pvg-office-4.monoid-afk.dev")),
-      ("via", mbt_compat::MbtJson::String("relay")),
-      ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("145 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))),
-      ("loss", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("丢包 2.5%")), ("level", mbt_compat::MbtJson::String("amber"))]))),
+  let hub_long_p2p = codec::Json::Object(collections::ordered_map_from_array([
+    ("path", codec::Json::String("Hub hub.monoid.build")),
+    ("via", codec::Json::String("hub")),
+    ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("801 ms")), ("level", codec::Json::String("amber"))]))),
+    ("up", codec::Json::String("12 KB/s")),
+    ("down", codec::Json::String("48 KB/s")),
+    ("p2p", codec::Json::Object(collections::ordered_map_from_array([
+      ("path", codec::Json::String("中继 relay.pvg-office-4.monoid-afk.dev")),
+      ("via", codec::Json::String("relay")),
+      ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("145 ms")), ("level", codec::Json::String("ok"))]))),
+      ("loss", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("丢包 2.5%")), ("level", codec::Json::String("amber"))]))),
     ]))),
   ]))
   for each in [(NetLook::Card, "Card"), (NetLook::Peek, "Peek"), (NetLook::Page, "Page")] {

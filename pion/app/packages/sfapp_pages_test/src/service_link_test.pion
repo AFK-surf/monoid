@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -17,8 +16,8 @@ import "utf16"
 /// What the core was asked while a test ran: the calls (name, params, bytes beside), and the streamed calls (name,
 /// params, bytes beside, how each says how it goes, how it ends), oldest first.
 struct Asked {
-  calls : Array[(String, mbt_compat::MbtJson, Option[Bytes])]
-  streams : Array[(String, mbt_compat::MbtJson, Option[Bytes], (mbt_compat::MbtJson, Option[Bytes]) -> Unit, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)]
+  calls : Array[(String, codec::Json, Option[Bytes])]
+  streams : Array[(String, codec::Json, Option[Bytes], (codec::Json, Option[Bytes]) -> Unit, (Result[codec::Json, codec::Json]) -> Unit)]
 }
 
 ///|
@@ -37,14 +36,14 @@ fn link_tester(mode? : String, dark? : Bool) -> (ui::Tester, Asked) {
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     if name.starts_with("preview.socket") {
       asked.calls.push((name, params, Option::None))
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     } else {
       (base.call)(name, params, done)
     }
   }, call_bytes: fn(name, params, bytes, done) {
     if name.starts_with("preview.socket") {
       asked.calls.push((name, params, Some(bytes)))
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     } else {
       (base.call_bytes)(name, params, bytes, done)
     }
@@ -139,10 +138,10 @@ test "the page's WebSockets through the core: opened, what it hears said into it
   { let __mbt_aa_26 = settings::text(Some(params), "socket"); let __mbt_aa_27 = "s1"; if !(__mbt_aa_26 == __mbt_aa_27) { panic("assert_eq failed at service_link_test.mbt:129") } }
   { let __mbt_aa_28 = settings::text(Some(params), "path"); let __mbt_aa_29 = "/ws?x=1"; if !(__mbt_aa_28 == __mbt_aa_29) { panic("assert_eq failed at service_link_test.mbt:130") } }
   { let __mbt_aa_30 = settings::text(Some(params), "station"); let __mbt_aa_31 = "ws1/st1"; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at service_link_test.mbt:131") } }
-  { let __mbt_aa_32 = settings::field(Some(params), "headers"); if !(__mbt_aa_32 == Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("sec-websocket-protocol"), mbt_compat::MbtJson::String("vite-hmr")])]))) { panic("assert_eq failed at service_link_test.mbt:132") } }
-  on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("open", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("protocol", mbt_compat::MbtJson::String("vite-hmr"))])))])), Option::None)
-  on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("{\"type\":\"update\"}"))])), Option::None)
-  on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("binary", mbt_compat::MbtJson::True)])), Some("\x01\x02".to_bytes()))
+  { let __mbt_aa_32 = settings::field(Some(params), "headers"); if !(__mbt_aa_32 == Some(codec::Json::Array([codec::Json::Array([codec::Json::String("sec-websocket-protocol"), codec::Json::String("vite-hmr")])]))) { panic("assert_eq failed at service_link_test.mbt:132") } }
+  on_value(codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Object(collections::ordered_map_from_array([("protocol", codec::Json::String("vite-hmr"))])))])), Option::None)
+  on_value(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("{\"type\":\"update\"}"))])), Option::None)
+  on_value(codec::Json::Object(collections::ordered_map_from_array([("binary", codec::Json::True)])), Some("\x01\x02".to_bytes()))
   t.frame()
   let s = ran(t, site)
   { let __mbt_aa_33 = s.contains("__stillfailSocketEvent(\"s1\",\"open\",\"vite-hmr\")"); if !(__mbt_aa_33) { panic("assertion failed at service_link_test.mbt:138: expected true") } }
@@ -155,11 +154,11 @@ test "the page's WebSockets through the core: opened, what it hears said into it
   t.view_says(site, "{\"p\":\"send\",\"sid\":\"s2\",\"text\":\"nobody\"}")
   t.frame()
   { let __mbt_aa_36 = asked.calls.length(); let __mbt_aa_37 = 3; if !(__mbt_aa_36 == __mbt_aa_37) { panic("assert_eq failed at service_link_test.mbt:147") } }
-  { let __mbt_aa_38 = asked.calls[0].1; let __mbt_aa_39 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("socket", mbt_compat::MbtJson::String("s1")), ("text", mbt_compat::MbtJson::String("ping"))])); if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at service_link_test.mbt:148") } }
-  { let __mbt_aa_40 = asked.calls[1].1; let __mbt_aa_41 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("socket", mbt_compat::MbtJson::String("s1")), ("binary", mbt_compat::MbtJson::True)])); if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at service_link_test.mbt:149") } }
+  { let __mbt_aa_38 = asked.calls[0].1; let __mbt_aa_39 = codec::Json::Object(collections::ordered_map_from_array([("socket", codec::Json::String("s1")), ("text", codec::Json::String("ping"))])); if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at service_link_test.mbt:148") } }
+  { let __mbt_aa_40 = asked.calls[1].1; let __mbt_aa_41 = codec::Json::Object(collections::ordered_map_from_array([("socket", codec::Json::String("s1")), ("binary", codec::Json::True)])); if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at service_link_test.mbt:149") } }
   { let __mbt_aa_42 = asked.calls[1].2; let __mbt_aa_43 = Some("\x01\x02".to_bytes()); if !(__mbt_aa_42 == __mbt_aa_43) { panic("assert_eq failed at service_link_test.mbt:150") } }
-  { let __mbt_aa_44 = asked.calls[2].1; let __mbt_aa_45 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("socket", mbt_compat::MbtJson::String("s1")), ("close", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::String("bye")]))])); if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at service_link_test.mbt:151") } }
-  done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None)), ("reason", mbt_compat::MbtJson::String("bye"))]))))
+  { let __mbt_aa_44 = asked.calls[2].1; let __mbt_aa_45 = codec::Json::Object(collections::ordered_map_from_array([("socket", codec::Json::String("s1")), ("close", codec::Json::Array([codec::Json::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None), codec::Json::String("bye")]))])); if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at service_link_test.mbt:151") } }
+  done(Ok(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None)), ("reason", codec::Json::String("bye"))]))))
   t.frame()
   { let __mbt_aa_46 = ran(t, site).contains("__stillfailSocketEvent(\"s1\",\"close\",1000,\"bye\",false)"); if !(__mbt_aa_46) { panic("assertion failed at service_link_test.mbt:154: expected true") } }
 }
@@ -198,7 +197,7 @@ test "a request's body the page left here goes with it, under its type; the id t
   { let __mbt_aa_53 = name; let __mbt_aa_54 = "station.preview"; if !(__mbt_aa_53 == __mbt_aa_54) { panic("assert_eq failed at service_link_test.mbt:190") } }
   { let __mbt_aa_55 = settings::text(Some(params), "method"); let __mbt_aa_56 = "POST"; if !(__mbt_aa_55 == __mbt_aa_56) { panic("assert_eq failed at service_link_test.mbt:191") } }
   { let __mbt_aa_57 = bytes; let __mbt_aa_58 = Some("hi".to_bytes()); if !(__mbt_aa_57 == __mbt_aa_58) { panic("assert_eq failed at service_link_test.mbt:192") } }
-  { let __mbt_aa_59 = settings::field(Some(params), "headers"); if !(__mbt_aa_59 == Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Content-Type"), mbt_compat::MbtJson::String("text/plain")])]))) { panic("assert_eq failed at service_link_test.mbt:193") } }
+  { let __mbt_aa_59 = settings::field(Some(params), "headers"); if !(__mbt_aa_59 == Some(codec::Json::Array([codec::Json::Array([codec::Json::String("Content-Type"), codec::Json::String("text/plain")])]))) { panic("assert_eq failed at service_link_test.mbt:193") } }
   let p = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::service_pages, sfbase::service_key("ws1/st1", "j-web")))
   { let __mbt_aa_60 = p.link.bodies.length(); let __mbt_aa_61 = 0; if !(__mbt_aa_60 == __mbt_aa_61) { panic("assert_eq failed at service_link_test.mbt:195") } }
 }
@@ -214,17 +213,17 @@ test "the top page's fetch() on its port: asked of the service, its answer said 
   { let __mbt_aa_62 = name; let __mbt_aa_63 = "station.preview"; if !(__mbt_aa_62 == __mbt_aa_63) { panic("assert_eq failed at service_link_test.mbt:209") } }
   { let __mbt_aa_64 = settings::text(Some(params), "method"); let __mbt_aa_65 = "POST"; if !(__mbt_aa_64 == __mbt_aa_65) { panic("assert_eq failed at service_link_test.mbt:210") } }
   { let __mbt_aa_66 = settings::text(Some(params), "path"); let __mbt_aa_67 = "/api/log?n=2"; if !(__mbt_aa_66 == __mbt_aa_67) { panic("assert_eq failed at service_link_test.mbt:211") } }
-  { let __mbt_aa_68 = settings::field(Some(params), "headers"); if !(__mbt_aa_68 == Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("accept"), mbt_compat::MbtJson::String("*/*")])]))) { panic("assert_eq failed at service_link_test.mbt:212") } }
+  { let __mbt_aa_68 = settings::field(Some(params), "headers"); if !(__mbt_aa_68 == Some(codec::Json::Array([codec::Json::Array([codec::Json::String("accept"), codec::Json::String("*/*")])]))) { panic("assert_eq failed at service_link_test.mbt:212") } }
   { let __mbt_aa_69 = bytes; let __mbt_aa_70 = Some("{\"a\":1}".to_bytes()); if !(__mbt_aa_69 == __mbt_aa_70) { panic("assert_eq failed at service_link_test.mbt:213") } }
-  on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("head", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("status", mbt_compat::MbtJson::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None)), ("headers", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Content-Type"), mbt_compat::MbtJson::String("text/plain")])]))])))])), Option::None)
-  on_value(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chunk", mbt_compat::MbtJson::True)])), Some("one\n".to_bytes()))
+  on_value(codec::Json::Object(collections::ordered_map_from_array([("head", codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None)), ("headers", codec::Json::Array([codec::Json::Array([codec::Json::String("Content-Type"), codec::Json::String("text/plain")])]))])))])), Option::None)
+  on_value(codec::Json::Object(collections::ordered_map_from_array([("chunk", codec::Json::True)])), Some("one\n".to_bytes()))
   t.frame()
   let s = ran(t, site)
   { let __mbt_aa_71 = s.contains("__mbuiPort("); if !(__mbt_aa_71) { panic("assertion failed at service_link_test.mbt:218: expected true") } }
   { let __mbt_aa_72 = s.contains("\\\"t\\\":\\\"head\\\""); if !(__mbt_aa_72) { panic("assertion failed at service_link_test.mbt:219: expected true") } }
   { let __mbt_aa_73 = s.contains("\\\"b\\\":\\\"b25lCg==\\\""); if !(__mbt_aa_73) { panic("assertion failed at service_link_test.mbt:220: expected true") } }
   { let __mbt_aa_74 = s.contains("\\\"t\\\":\\\"end\\\""); if __mbt_aa_74 { panic("assertion failed at service_link_test.mbt:221: expected false") } }
-  done(Ok(mbt_compat::MbtJson::Null))
+  done(Ok(codec::Json::Null))
   t.frame()
   { let __mbt_aa_75 = ran(t, site).contains("\\\"t\\\":\\\"end\\\""); if !(__mbt_aa_75) { panic("assertion failed at service_link_test.mbt:224: expected true") } }
   // a bad one: said so, nothing asked
@@ -301,11 +300,11 @@ test "marking: the edit key picks, a mark picked is boxed and pinned, put into t
   t.frame()
   let drawn = t.marks_drawn()
   { let __mbt_aa_88 = drawn.length(); let __mbt_aa_89 = 1; if !(__mbt_aa_88 == __mbt_aa_89) { panic("assert_eq failed at service_link_test.mbt:304") } }
-  let d = (match mbt_compat::mbt_json_parse(drawn[0]) { Ok(__mbt_ok_3) => __mbt_ok_3, Err(_) => panic("test raising call failed") })
+  let d = (match codec::parse_json(drawn[0]) { Ok(__mbt_ok_3) => __mbt_ok_3, Err(_) => panic("test raising call failed") })
   { let __mbt_aa_90 = settings::number(Some(d), "w"); let __mbt_aa_91 = 780.0; if !(__mbt_aa_90 == __mbt_aa_91) { panic("assert_eq failed at service_link_test.mbt:306") } }
   let m = settings::items(Some(d), "marks")[0]
   { let __mbt_aa_92 = settings::text(Some(m), "kind"); let __mbt_aa_93 = "box"; if !(__mbt_aa_92 == __mbt_aa_93) { panic("assert_eq failed at service_link_test.mbt:308") } }
-  { let __mbt_aa_94 = settings::field(Some(m), "pts"); if !(__mbt_aa_94 == Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4054000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4089A00000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4061800000000000UL.reinterpret_as_int64()), Option::None)]))) { panic("assert_eq failed at service_link_test.mbt:309") } }
+  { let __mbt_aa_94 = settings::field(Some(m), "pts"); if !(__mbt_aa_94 == Some(codec::Json::Array([codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4054000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4089A00000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4061800000000000UL.reinterpret_as_int64()), Option::None)]))) { panic("assert_eq failed at service_link_test.mbt:309") } }
   { let __mbt_aa_95 = settings::number(Some(m), "n"); let __mbt_aa_96 = 1.0; if !(__mbt_aa_95 == __mbt_aa_96) { panic("assert_eq failed at service_link_test.mbt:310") } }
   t.frame()
   t.frame()
@@ -315,7 +314,7 @@ test "marking: the edit key picks, a mark picked is boxed and pinned, put into t
     Some(w) => {
 
       let qs = w.quotes.get()
-      { let __mbt_aa_98 = qs.length(); let __mbt_aa_99 = 1; let __mbt_aa_100 : String = mbt_compat::MbtJson::Array(qs).stringify(); if !(__mbt_aa_98 == __mbt_aa_99) { panic("assert_eq failed at service_link_test.mbt:317" + ": " + __mbt_aa_100) } }
+      { let __mbt_aa_98 = qs.length(); let __mbt_aa_99 = 1; let __mbt_aa_100 : String = codec::Json::Array(qs).stringify(); if !(__mbt_aa_98 == __mbt_aa_99) { panic("assert_eq failed at service_link_test.mbt:317" + ": " + __mbt_aa_100) } }
       let of = fn(k : String) {
         let at = settings::text(Some(qs[0]), k)
         if at != "" {
@@ -326,7 +325,7 @@ test "marking: the edit key picks, a mark picked is boxed and pinned, put into t
       }
       { let __mbt_aa_101 = of("author"); let __mbt_aa_102 = "网页 web 标注 1"; if !(__mbt_aa_101 == __mbt_aa_102) { panic("assert_eq failed at service_link_test.mbt:326") } }
       { let __mbt_aa_103 = of("text").starts_with("按钮「构建」\n元素：button.go · 选择器：main > button\n页面：/（视口 390×600）"); let __mbt_aa_104 : String = of("text"); if !(__mbt_aa_103) { panic("assertion failed at service_link_test.mbt:327: " + __mbt_aa_104) } }
-      { let __mbt_aa_105 = (mbt_compat::MbtJson::Array(qs).stringify() + mbt_compat::MbtJson::Array(w.files.get()).stringify()).contains("web-标注1-"); let __mbt_aa_106 : String = mbt_compat::MbtJson::Array(qs).stringify(); if !(__mbt_aa_105) { panic("assertion failed at service_link_test.mbt:328: " + __mbt_aa_106) } }
+      { let __mbt_aa_105 = (codec::Json::Array(qs).stringify() + codec::Json::Array(w.files.get()).stringify()).contains("web-标注1-"); let __mbt_aa_106 : String = codec::Json::Array(qs).stringify(); if !(__mbt_aa_105) { panic("assertion failed at service_link_test.mbt:328: " + __mbt_aa_106) } }
       { let __mbt_aa_107 = t.find("点选页面上的元素") is Option::None; if !(__mbt_aa_107) { panic("assertion failed at service_link_test.mbt:332: expected true") } }
     }
     _ => { { let __mbt_aa_97 = "no draft"; panic("abort: fail at service_link_test.mbt:315: " + __mbt_aa_97) } }

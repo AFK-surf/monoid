@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "pixels"
@@ -682,7 +682,7 @@ fn whole_answered_later(fails : Bool) -> (Int, Bool, Bool) {
       asked.v = asked.v + 1
       sffixture::fix_later(30.0, fn() {
         if fails {
-          done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("gone")), ("message", mbt_compat::MbtJson::String("没了"))]))))
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("gone")), ("message", codec::Json::String("没了"))]))))
         } else {
           (base.read_going)(name, params, on_value, done)
         }
@@ -764,7 +764,7 @@ fn neighbours_after_picture(fails : Bool) -> Unit {
     if name == "station.file" && file == a.name {
       answer.v = Some(fn() {
         if fails {
-          done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("gone")), ("message", mbt_compat::MbtJson::String("没了"))]))))
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("gone")), ("message", codec::Json::String("没了"))]))))
         } else {
           (base.read_going)(name, params, on_value, done)
         }
@@ -1124,7 +1124,7 @@ test "viewer on the tree, a wide window: a picture as it comes says how much has
   new_run()
   let base = sffixture::fixture("chat-preview-step")
   // (each picture's whole held, how much of it has come told by the test)
-  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = collections::ordered_map_new()
+  let said : collections::OrderedMap[String, (codec::Json) -> Unit] = collections::ordered_map_new()
   let src : sfbase::Source = { let __mbt_su_b_238 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_238.topic_read, topic_key: __mbt_su_b_238.topic_key, topic_keyed: __mbt_su_b_238.topic_keyed, topic_scope: __mbt_su_b_238.topic_scope, topic_alive: __mbt_su_b_238.topic_alive, topic_lease_own: __mbt_su_b_238.topic_lease_own, waits: __mbt_su_b_238.waits, generation: __mbt_su_b_238.generation, call: __mbt_su_b_238.call, call_bytes: __mbt_su_b_238.call_bytes, read_bytes: __mbt_su_b_238.read_bytes, read_going: fn(name, params, on_value, done) {
     if name == "station.file" {
       said.set(settings::text(Some(params), "name"), on_value)
@@ -1139,7 +1139,7 @@ test "viewer on the tree, a wide window: a picture as it comes says how much has
   let v = collections::opt_unwrap(sfbase::viewer.get())
   { let __mbt_aa_239 = v.coming(); if !(__mbt_aa_239) { panic("assertion failed at preview_tree_wbtest.mbt:1158: expected true") } }
   { let __mbt_aa_240 = t.find("正在打开") is Some(_); if !(__mbt_aa_240) { panic("assertion failed at preview_tree_wbtest.mbt:1159: expected true") } }
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
   t.draw()
   { let __mbt_aa_241 = t.find("正在打开") is Option::None; if !(__mbt_aa_241) { panic("assertion failed at preview_tree_wbtest.mbt:1162: expected true") } }
   { let __mbt_aa_242 = t.find("正在读取 1 KB / 4 KB") is Some(_); if !(__mbt_aa_242) { panic("assertion failed at preview_tree_wbtest.mbt:1163: expected true") } }
@@ -1150,7 +1150,7 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
   new_run()
   let base = sffixture::fixture("chat-preview-step")
   // (its whole held: how much of it has come told by the test, then the whole given)
-  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = collections::ordered_map_new()
+  let said : collections::OrderedMap[String, (codec::Json) -> Unit] = collections::ordered_map_new()
   let held : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
   let src : sfbase::Source = { let __mbt_su_b_243 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_243.topic_read, topic_key: __mbt_su_b_243.topic_key, topic_keyed: __mbt_su_b_243.topic_keyed, topic_scope: __mbt_su_b_243.topic_scope, topic_alive: __mbt_su_b_243.topic_alive, topic_lease_own: __mbt_su_b_243.topic_lease_own, waits: __mbt_su_b_243.waits, generation: __mbt_su_b_243.generation, call: __mbt_su_b_243.call, call_bytes: __mbt_su_b_243.call_bytes, read_bytes: __mbt_su_b_243.read_bytes, read_going: fn(name, params, on_value, done) {
     if name == "station.file" {
@@ -1174,7 +1174,7 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
   { let __mbt_aa_254 = t.find("正在读取") is Option::None; if !(__mbt_aa_254) { panic("assertion failed at preview_tree_wbtest.mbt:1195: expected true") } }
   { let __mbt_aa_255 = t.all(.Button, label=sf::t("common.copy")).length(); let __mbt_aa_256 = 0; let __mbt_aa_257 : String = "no tools while it comes"; if !(__mbt_aa_255 == __mbt_aa_256) { panic("assert_eq failed at preview_tree_wbtest.mbt:1196" + ": " + __mbt_aa_257) } }
   { let __mbt_aa_258 = t.all(.Button, label=sf::t("web-main.preview.download")).length(); let __mbt_aa_259 = 0; let __mbt_aa_260 : String = "no download while it comes"; if !(__mbt_aa_258 == __mbt_aa_259) { panic("assert_eq failed at preview_tree_wbtest.mbt:1197" + ": " + __mbt_aa_260) } }
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
   // (said as the core says it, no frame drawn for it)
   let now = t.all(.ProgressBar)
   { let __mbt_aa_261 = now.length(); let __mbt_aa_262 = 1; let __mbt_aa_263 : String = "its bar read out at once"; if !(__mbt_aa_261 == __mbt_aa_262) { panic("assert_eq failed at preview_tree_wbtest.mbt:1201" + ": " + __mbt_aa_263) } }
@@ -1187,7 +1187,7 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
   { let __mbt_aa_273 = bars.length(); let __mbt_aa_274 = 1; let __mbt_aa_275 : String = "one bar"; if !(__mbt_aa_273 == __mbt_aa_274) { panic("assert_eq failed at preview_tree_wbtest.mbt:1208" + ": " + __mbt_aa_275) } }
   { let __mbt_aa_276 = bars[0].value; let __mbt_aa_277 = "25%"; if !(__mbt_aa_276 == __mbt_aa_277) { panic("assert_eq failed at preview_tree_wbtest.mbt:1209") } }
   { let __mbt_aa_278 = bars[0].range; let __mbt_aa_279 : String = "its least, where it is, its most"; if !(__mbt_aa_278 == Some((0.0, 25.0, 100.0))) { panic("assert_eq failed at preview_tree_wbtest.mbt:1210" + ": " + __mbt_aa_279) } }
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x40A8000000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x40A8000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
   { let __mbt_aa_280 = (t.all(.ProgressBar)[0].value, t.all(.ProgressBar)[0].range); let __mbt_aa_281 = ("75%", Some((0.0, 75.0, 100.0))); let __mbt_aa_282 : String = "more come: said at once, no frame drawn"; if !(__mbt_aa_280 == __mbt_aa_281) { panic("assert_eq failed at preview_tree_wbtest.mbt:1212" + ": " + __mbt_aa_282) } }
   t.draw()
   { let __mbt_aa_283 = t.find("3 KB / 4 KB") is Some(_); let __mbt_aa_284 : String = "more come: its words again"; if !(__mbt_aa_283) { panic("assertion failed at preview_tree_wbtest.mbt:1214: " + __mbt_aa_284) } }
@@ -1210,7 +1210,7 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
 test "viewer on the tree, a phone's screen: a picture coming, how much in its bar: at rest between what the core says; closed as it comes, nothing of it reading the clock once it is gone" {
   new_run()
   let base = sffixture::fixture("chat-preview-step")
-  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = collections::ordered_map_new()
+  let said : collections::OrderedMap[String, (codec::Json) -> Unit] = collections::ordered_map_new()
   let src : sfbase::Source = { let __mbt_su_b_301 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_301.topic_read, topic_key: __mbt_su_b_301.topic_key, topic_keyed: __mbt_su_b_301.topic_keyed, topic_scope: __mbt_su_b_301.topic_scope, topic_alive: __mbt_su_b_301.topic_alive, topic_lease_own: __mbt_su_b_301.topic_lease_own, waits: __mbt_su_b_301.waits, generation: __mbt_su_b_301.generation, call: __mbt_su_b_301.call, call_bytes: __mbt_su_b_301.call_bytes, read_bytes: __mbt_su_b_301.read_bytes, read_going: fn(name, params, on_value, done) {
     if name == "station.file" {
       said.set(settings::text(Some(params), "name"), on_value)
@@ -1223,7 +1223,7 @@ test "viewer on the tree, a phone's screen: a picture coming, how much in its ba
   t.draw()
   t.run_for(ui::move_most_ms)
   let v = collections::opt_unwrap(sfbase::viewer.get())
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None))])))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None))])))
   t.draw()
   { let __mbt_aa_302 = t.all(.ProgressBar).length(); let __mbt_aa_303 = 1; let __mbt_aa_304 : String = "a bar"; if !(__mbt_aa_302 == __mbt_aa_303) { panic("assert_eq failed at preview_tree_wbtest.mbt:1252" + ": " + __mbt_aa_304) } }
   let tree = collections::opt_unwrap(ui::view_tree())
@@ -1295,10 +1295,10 @@ test "viewer on the tree, a phone's screen: its floating bar's words as the core
     match (name, got.value) {
       ("prefs", Some(.Object(m))) => {
         let o = m.copy()
-        o.set("lang", mbt_compat::MbtJson::String(lang.get()))
-        { let __mbt_su_b_331 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_331.error, version: __mbt_su_b_331.version } }
+        o.set("lang", codec::Json::String(lang.get()))
+        { let __mbt_su_b_331 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_331.error, version: __mbt_su_b_331.version } }
       }
-      ("prefs", None) => { let __mbt_su_b_332 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_1327_62 : Array[(String, mbt_compat::MbtJson)] = [("lang", mbt_compat::MbtJson::String(lang.get()))]; collections::ordered_map_from_array(__mbt_pairs_1327_62) }))), error: __mbt_su_b_332.error, version: __mbt_su_b_332.version } }
+      ("prefs", None) => { let __mbt_su_b_332 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(({ let __mbt_pairs_1327_62 : Array[(String, codec::Json)] = [("lang", codec::Json::String(lang.get()))]; collections::ordered_map_from_array(__mbt_pairs_1327_62) }))), error: __mbt_su_b_332.error, version: __mbt_su_b_332.version } }
       _ => got
     }
   }, topic_key: __mbt_su_b_330.topic_key, topic_keyed: __mbt_su_b_330.topic_keyed, topic_scope: __mbt_su_b_330.topic_scope, topic_alive: __mbt_su_b_330.topic_alive, topic_lease_own: __mbt_su_b_330.topic_lease_own, waits: __mbt_su_b_330.waits, generation: __mbt_su_b_330.generation, call: __mbt_su_b_330.call, call_bytes: __mbt_su_b_330.call_bytes, read_bytes: __mbt_su_b_330.read_bytes, read_going: __mbt_su_b_330.read_going, stream: __mbt_su_b_330.stream, cancel: __mbt_su_b_330.cancel, sign_in: __mbt_su_b_330.sign_in, signing_in: __mbt_su_b_330.signing_in, sign_in_step: __mbt_su_b_330.sign_in_step, picture: __mbt_su_b_330.picture, picture_waits: __mbt_su_b_330.picture_waits, fatal: __mbt_su_b_330.fatal, file: __mbt_su_b_330.file, poster: __mbt_su_b_330.poster, draft_picture: __mbt_su_b_330.draft_picture, images: __mbt_su_b_330.images, now: __mbt_su_b_330.now, leave: __mbt_su_b_330.leave, release: __mbt_su_b_330.release, refresh: __mbt_su_b_330.refresh, read_only: __mbt_su_b_330.read_only, reads_ahead: __mbt_su_b_330.reads_ahead, asks_devices: __mbt_su_b_330.asks_devices, asks_outline: __mbt_su_b_330.asks_outline, switches_ahead: __mbt_su_b_330.switches_ahead, asks_station_updates: __mbt_su_b_330.asks_station_updates, asks_station_move: __mbt_su_b_330.asks_station_move, asks_station_workspaces: __mbt_su_b_330.asks_station_workspaces, asks_terminals: __mbt_su_b_330.asks_terminals, asks_agent_rates: __mbt_su_b_330.asks_agent_rates, swr_views: __mbt_su_b_330.swr_views, gates_opens: __mbt_su_b_330.gates_opens } }
@@ -1473,10 +1473,10 @@ fn looked_preview(look : signals::Signal[String], platform : Int) -> ui::Tester 
     match (name, got.value) {
       ("prefs", Some(.Object(m))) => {
         let o = m.copy()
-        o.set("appearance", mbt_compat::MbtJson::String(look.get()))
-        { let __mbt_su_b_403 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_403.error, version: __mbt_su_b_403.version } }
+        o.set("appearance", codec::Json::String(look.get()))
+        { let __mbt_su_b_403 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_403.error, version: __mbt_su_b_403.version } }
       }
-      ("prefs", None) => { let __mbt_su_b_404 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_1508_62 : Array[(String, mbt_compat::MbtJson)] = [("appearance", mbt_compat::MbtJson::String(look.get()))]; collections::ordered_map_from_array(__mbt_pairs_1508_62) }))), error: __mbt_su_b_404.error, version: __mbt_su_b_404.version } }
+      ("prefs", None) => { let __mbt_su_b_404 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(({ let __mbt_pairs_1508_62 : Array[(String, codec::Json)] = [("appearance", codec::Json::String(look.get()))]; collections::ordered_map_from_array(__mbt_pairs_1508_62) }))), error: __mbt_su_b_404.error, version: __mbt_su_b_404.version } }
       _ => got
     }
   }, topic_key: __mbt_su_b_402.topic_key, topic_keyed: __mbt_su_b_402.topic_keyed, topic_scope: __mbt_su_b_402.topic_scope, topic_alive: __mbt_su_b_402.topic_alive, topic_lease_own: __mbt_su_b_402.topic_lease_own, waits: __mbt_su_b_402.waits, generation: __mbt_su_b_402.generation, call: __mbt_su_b_402.call, call_bytes: __mbt_su_b_402.call_bytes, read_bytes: __mbt_su_b_402.read_bytes, read_going: __mbt_su_b_402.read_going, stream: __mbt_su_b_402.stream, cancel: __mbt_su_b_402.cancel, sign_in: __mbt_su_b_402.sign_in, signing_in: __mbt_su_b_402.signing_in, sign_in_step: __mbt_su_b_402.sign_in_step, picture: __mbt_su_b_402.picture, picture_waits: __mbt_su_b_402.picture_waits, fatal: __mbt_su_b_402.fatal, file: __mbt_su_b_402.file, poster: __mbt_su_b_402.poster, draft_picture: __mbt_su_b_402.draft_picture, images: __mbt_su_b_402.images, now: __mbt_su_b_402.now, leave: __mbt_su_b_402.leave, release: __mbt_su_b_402.release, refresh: __mbt_su_b_402.refresh, read_only: __mbt_su_b_402.read_only, reads_ahead: __mbt_su_b_402.reads_ahead, asks_devices: __mbt_su_b_402.asks_devices, asks_outline: __mbt_su_b_402.asks_outline, switches_ahead: __mbt_su_b_402.switches_ahead, asks_station_updates: __mbt_su_b_402.asks_station_updates, asks_station_move: __mbt_su_b_402.asks_station_move, asks_station_workspaces: __mbt_su_b_402.asks_station_workspaces, asks_terminals: __mbt_su_b_402.asks_terminals, asks_agent_rates: __mbt_su_b_402.asks_agent_rates, swr_views: __mbt_su_b_402.swr_views, gates_opens: __mbt_su_b_402.gates_opens } }
@@ -1491,7 +1491,7 @@ fn looked_preview(look : signals::Signal[String], platform : Int) -> ui::Tester 
 ///|
 /// A picture opened on a fold half open (its crease across, so a small screen however wide: tabletop.mbt), `w` wide,
 /// its whole held by the test while `hold` (how much has come told by it: `said`, the whole given: `given`).
-fn folded_preview(w : Double, hold : Bool, said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit], given : collections::OrderedMap[String, () -> Unit]) -> ui::Tester {
+fn folded_preview(w : Double, hold : Bool, said : collections::OrderedMap[String, (codec::Json) -> Unit], given : collections::OrderedMap[String, () -> Unit]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat-preview-image")
   let src : sfbase::Source = { let __mbt_su_b_405 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_405.topic_read, topic_key: __mbt_su_b_405.topic_key, topic_keyed: __mbt_su_b_405.topic_keyed, topic_scope: __mbt_su_b_405.topic_scope, topic_alive: __mbt_su_b_405.topic_alive, topic_lease_own: __mbt_su_b_405.topic_lease_own, waits: __mbt_su_b_405.waits, generation: __mbt_su_b_405.generation, call: __mbt_su_b_405.call, call_bytes: __mbt_su_b_405.call_bytes, read_bytes: __mbt_su_b_405.read_bytes, read_going: fn(name, params, on_value, done) {
@@ -1514,7 +1514,7 @@ fn folded_preview(w : Double, hold : Bool, said : collections::OrderedMap[String
 
 ///|
 test "viewer on the tree, a fold half open wider than a phone: its floating bar its nodes, its kind and size after its name with its tools, none of the old bar's and no zoom's tools (zoomed by the hand and the keys); made narrower than a phone, the kind and size gone, the bar the same nodes" {
-  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = collections::ordered_map_new()
+  let said : collections::OrderedMap[String, (codec::Json) -> Unit] = collections::ordered_map_new()
   let given : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
   let t = folded_preview(890.0, true, said, given)
   { let __mbt_aa_406 = sf::layout(890.0) is sf::Layout::Small; let __mbt_aa_407 : String = "a small screen however wide"; if !(__mbt_aa_406) { panic("assertion failed at preview_tree_wbtest.mbt:1558: " + __mbt_aa_407) } }
@@ -1756,7 +1756,7 @@ test "viewer on the tree, a wide window, a mouse: its bars hidden, the bar acros
 ///|
 /// A picture opened in a wide window (1280 by 844, a mouse's), held coming till the test gives it (`given`), how much
 /// of it has come said as the test says it (`said`: the core's progress, as it calls it).
-fn held_wide_preview(given : collections::OrderedMap[String, () -> Unit], platform? : Int, corner? : Double, w? : Double, said? : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit]) -> ui::Tester {
+fn held_wide_preview(given : collections::OrderedMap[String, () -> Unit], platform? : Int, corner? : Double, w? : Double, said? : collections::OrderedMap[String, (codec::Json) -> Unit]) -> ui::Tester {
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
   let corner = match corner { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let w = match w { Some(__mbt_v) => __mbt_v, None => 1280.0 }
@@ -1864,7 +1864,7 @@ fn wide_bar_out(t : ui::Tester) -> Bool {
 test "viewer on the tree, a wide window, a mouse, motion reduced: its bars hidden, the bar across the top goes at once, shown again it is back at once, the first frame after each where it goes; nothing read of the clock after" {
   let t = wide_preview()
   // (as the settings set it: this device's motion reduced, read by the app each frame)
-  (collections::opt_unwrap(preview_src.v).call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("motion", mbt_compat::MbtJson::String("reduce"))])), fn(_) { })
+  (collections::opt_unwrap(preview_src.v).call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("motion", codec::Json::String("reduce"))])), fn(_) { })
   t.draw()
   { let __mbt_aa_528 = t.ctx().still(); let __mbt_aa_529 : String = "motion reduced"; if !(__mbt_aa_528) { panic("assertion failed at preview_tree_wbtest.mbt:1915: " + __mbt_aa_529) } }
   let v = collections::opt_unwrap(sfbase::viewer.get())
@@ -1882,7 +1882,7 @@ test "viewer on the tree, a wide window, a mouse, motion reduced: its bars hidde
   click()
   let back = wide_bar_top(t)
   let ticking_back = collections::opt_unwrap(ui::view_tree()).clock_read()
-  (collections::opt_unwrap(preview_src.v).call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("motion", mbt_compat::MbtJson::Null)])), fn(_) { })
+  (collections::opt_unwrap(preview_src.v).call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("motion", codec::Json::Null)])), fn(_) { })
   t.draw()
   { let __mbt_aa_532 = out; let __mbt_aa_533 : String = "hidden: out of the way in the first frame"; if !(__mbt_aa_532) { panic("assertion failed at preview_tree_wbtest.mbt:1933: " + __mbt_aa_533) } }
   { let __mbt_aa_534 = back; let __mbt_aa_535 : String = "shown again: there in the first frame"; if !(__mbt_aa_534 == Some(0.0)) { panic("assert_eq failed at preview_tree_wbtest.mbt:1934" + ": " + __mbt_aa_535) } }
@@ -1998,7 +1998,7 @@ test "viewer on the tree, an Android tablet 840 wide, a picture whose name is fa
 fn wide_bar_room(what : String, w : Double, platform : Int, fs : Double, hold : Bool) -> collections::OrderedMap[String, (Double, Double)] {
   new_run()
   let base = sffixture::fixture("chat-preview-" + what)
-  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = collections::ordered_map_new()
+  let said : collections::OrderedMap[String, (codec::Json) -> Unit] = collections::ordered_map_new()
   let src : sfbase::Source = { let __mbt_su_b_573 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_573.topic_read, topic_key: __mbt_su_b_573.topic_key, topic_keyed: __mbt_su_b_573.topic_keyed, topic_scope: __mbt_su_b_573.topic_scope, topic_alive: __mbt_su_b_573.topic_alive, topic_lease_own: __mbt_su_b_573.topic_lease_own, waits: __mbt_su_b_573.waits, generation: __mbt_su_b_573.generation, call: __mbt_su_b_573.call, call_bytes: __mbt_su_b_573.call_bytes, read_bytes: __mbt_su_b_573.read_bytes, read_going: fn(name, params, on_value, done) {
     if hold && name == "station.file" {
       said.set(settings::text(Some(params), "name"), on_value)
@@ -2021,7 +2021,7 @@ fn wide_bar_room(what : String, w : Double, platform : Int, fs : Double, hold : 
   t.draw()
   let v = collections::opt_unwrap(sfbase::viewer.get())
   if hold {
-    (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
+    (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
     t.draw()
   }
   t.run_for(motion::progress_known_ms)
@@ -2223,14 +2223,14 @@ test "viewer on the tree, a wide window, a mouse: the way to the one after gone 
 ///|
 test "viewer on the tree, a wide window, motion reduced: its bars hidden, the way to the one after gone in the first frame; the viewer closed as it would go, nothing read of the clock after" {
   let t = preview_tester("step", w=1280.0, platform=0)
-  (collections::opt_unwrap(preview_src.v).call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("motion", mbt_compat::MbtJson::String("reduce"))])), fn(_) { })
+  (collections::opt_unwrap(preview_src.v).call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("motion", codec::Json::String("reduce"))])), fn(_) { })
   t.draw()
   let v = collections::opt_unwrap(sfbase::viewer.get())
   // (a click on a picture closes it: its bars hidden as a click on another kind hides them)
   v.toggle()
   t.draw()
   let gone = after_disc(t)
-  (collections::opt_unwrap(preview_src.v).call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("motion", mbt_compat::MbtJson::Null)])), fn(_) { })
+  (collections::opt_unwrap(preview_src.v).call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("motion", codec::Json::Null)])), fn(_) { })
   t.draw()
   { let __mbt_aa_617 = gone.unwrap_or(0.0); let __mbt_aa_618 = 0.0; let __mbt_aa_619 : String = "gone in the first frame"; if !(__mbt_aa_617 == __mbt_aa_618) { panic("assert_eq failed at preview_tree_wbtest.mbt:2285" + ": " + __mbt_aa_619) } }
   // (its bars shown again, going in; closed by Escape meanwhile: nothing owed once it has gone)
@@ -2290,7 +2290,7 @@ test "viewer on the tree, a wide window, its picture coming: the bar across the 
 ///|
 test "viewer on the tree, a wide window, its picture coming as the core says it: not known, then known, then more, then whole; each as it is said (its bar read out), drawn so; whole, its bar gone and its tools there; closed while it comes, nothing read of the clock after" {
   let given : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
-  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = collections::ordered_map_new()
+  let said : collections::OrderedMap[String, (codec::Json) -> Unit] = collections::ordered_map_new()
   let t = held_wide_preview(given, said=said)
   let v = collections::opt_unwrap(sfbase::viewer.get())
   { let __mbt_aa_640 = v.coming() && sfbase::bar_as_nodes(v, 1280.0); let __mbt_aa_641 : String = "coming: the bar its nodes"; if !(__mbt_aa_640) { panic("assertion failed at preview_tree_wbtest.mbt:2346: " + __mbt_aa_641) } }
@@ -2302,11 +2302,11 @@ test "viewer on the tree, a wide window, its picture coming as the core says it:
   }
   { let __mbt_aa_643 = bar(); let __mbt_aa_644 : String = "not known: a bar that sweeps"; if !(__mbt_aa_643 == Some(("", None))) { panic("assert_eq failed at preview_tree_wbtest.mbt:2353" + ": " + __mbt_aa_644) } }
   { let __mbt_aa_645 = t.find(sf::t("common.opening")) is Some(_); let __mbt_aa_646 : String = "not known: 正在打开"; if !(__mbt_aa_645) { panic("assertion failed at preview_tree_wbtest.mbt:2354: " + __mbt_aa_646) } }
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
   { let __mbt_aa_647 = bar(); let __mbt_aa_648 : String = "known: said at once"; if !(__mbt_aa_647 == Some(("25%", Some((0.0, 25.0, 100.0))))) { panic("assert_eq failed at preview_tree_wbtest.mbt:2356" + ": " + __mbt_aa_648) } }
   t.draw()
   { let __mbt_aa_649 = t.find("正在读取 1 KB / 4 KB") is Some(_); let __mbt_aa_650 : String = "known: in words"; if !(__mbt_aa_649) { panic("assertion failed at preview_tree_wbtest.mbt:2358: " + __mbt_aa_650) } }
-  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x40A8000000000000UL.reinterpret_as_int64()), Option::None)), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x40A8000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
   { let __mbt_aa_651 = bar(); let __mbt_aa_652 : String = "more: said at once"; if !(__mbt_aa_651 == Some(("75%", Some((0.0, 75.0, 100.0))))) { panic("assert_eq failed at preview_tree_wbtest.mbt:2360" + ": " + __mbt_aa_652) } }
   t.draw()
   { let __mbt_aa_653 = t.find("正在读取 3 KB / 4 KB") is Some(_); let __mbt_aa_654 : String = "more: in words"; if !(__mbt_aa_653) { panic("assertion failed at preview_tree_wbtest.mbt:2362: " + __mbt_aa_654) } }
@@ -2544,7 +2544,7 @@ test "viewer on the tree, a wide window, marking's 下载: nothing drawn, nothin
   t.draw()
   let drawn = t.marks_drawn()
   { let __mbt_aa_746 = drawn.length(); let __mbt_aa_747 = 1; let __mbt_aa_748 : String = "twice, no frame between: asked for once"; if !(__mbt_aa_746 == __mbt_aa_747) { panic("assert_eq failed at preview_tree_wbtest.mbt:2599" + ": " + __mbt_aa_748) } }
-  { let __mbt_aa_749 = settings::items(Some((match mbt_compat::mbt_json_parse(drawn[0]) { Ok(__mbt_ok_214) => __mbt_ok_214, Err(_) => panic("test raising call failed") })), "marks").length(); let __mbt_aa_750 = 1; let __mbt_aa_751 : String = "the box"; if !(__mbt_aa_749 == __mbt_aa_750) { panic("assert_eq failed at preview_tree_wbtest.mbt:2600" + ": " + __mbt_aa_751) } }
+  { let __mbt_aa_749 = settings::items(Some((match codec::parse_json(drawn[0]) { Ok(__mbt_ok_214) => __mbt_ok_214, Err(_) => panic("test raising call failed") })), "marks").length(); let __mbt_aa_750 = 1; let __mbt_aa_751 : String = "the box"; if !(__mbt_aa_749 == __mbt_aa_750) { panic("assert_eq failed at preview_tree_wbtest.mbt:2600" + ": " + __mbt_aa_751) } }
 }
 
 ///|
@@ -4272,7 +4272,7 @@ test "viewer on the tree, narrow: a phone's tall picture fits full-bleed under t
 ///|
 test "a video's flight letterboxes it as its thumbnail in the chat does: film_letterboxed is image_box's rule at a video's least" {
   let of = fn(w : Double, h : Double, hash : String) {
-    sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("clip.mp4")), ("path", mbt_compat::MbtJson::String("/w/uploads/clip.mp4")), ("width", mbt_compat::MbtJson::Number(w, Option::None)), ("height", mbt_compat::MbtJson::Number(h, Option::None)), ("thumbhash", mbt_compat::MbtJson::String(hash))])))
+    sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("clip.mp4")), ("path", codec::Json::String("/w/uploads/clip.mp4")), ("width", codec::Json::Number(w, Option::None)), ("height", codec::Json::Number(h, Option::None)), ("thumbhash", codec::Json::String(hash))])))
   }
   let hash = "1QcSHQRnh493V4dIh4eXh1h4kJUI"
   for a in [
@@ -4299,13 +4299,13 @@ test "the viewer stands in with the picture a file was picked as here: one sent,
     ""
   }, draft_picture: __mbt_su_b_1389.draft_picture, images: __mbt_su_b_1389.images, now: __mbt_su_b_1389.now, leave: __mbt_su_b_1389.leave, release: __mbt_su_b_1389.release, refresh: __mbt_su_b_1389.refresh, read_only: __mbt_su_b_1389.read_only, reads_ahead: __mbt_su_b_1389.reads_ahead, asks_devices: __mbt_su_b_1389.asks_devices, asks_outline: __mbt_su_b_1389.asks_outline, switches_ahead: __mbt_su_b_1389.switches_ahead, asks_station_updates: __mbt_su_b_1389.asks_station_updates, asks_station_move: __mbt_su_b_1389.asks_station_move, asks_station_workspaces: __mbt_su_b_1389.asks_station_workspaces, asks_terminals: __mbt_su_b_1389.asks_terminals, asks_agent_rates: __mbt_su_b_1389.asks_agent_rates, swr_views: __mbt_su_b_1389.swr_views, gates_opens: __mbt_su_b_1389.gates_opens } }
   // (sent from here: the picture it was picked as, kept by its station and path)
-  let sent = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("sent.png")), ("path", mbt_compat::MbtJson::String("/w/uploads/sent.png")), ("owner", mbt_compat::MbtJson::String("s-c1"))])))
+  let sent = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("sent.png")), ("path", codec::Json::String("/w/uploads/sent.png")), ("owner", codec::Json::String("s-c1"))])))
   sfbase::sent_picture_kept(sfbase::sent_key("ws1/st1", sent.path), "mem:test/sent-picked")
   let v = sfbase::new_viewer("ws1/st1", "s-c1", sent, Option::None, .NoSteps)
   { let __mbt_aa_1390 = v.stand_in(src); let __mbt_aa_1391 = "mem:test/sent-picked"; if !(__mbt_aa_1390 == __mbt_aa_1391) { panic("assert_eq failed at preview_tree_wbtest.mbt:4357") } }
   // (a video in a draft: its still drawn here, from what was picked; none asked of the station)
   sfbase::writing_picture_put("viewer-draft-1", "mem:test/draft-still")
-  let draft = sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("clip.mov")), ("path", mbt_compat::MbtJson::String("draft:viewer-draft-1"))])))
+  let draft = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("clip.mov")), ("path", codec::Json::String("draft:viewer-draft-1"))])))
   let dv = sfbase::new_viewer("ws1/st1", "", draft, Option::None, .NoSteps)
   { let __mbt_aa_1392 = dv.still(src); let __mbt_aa_1393 = "mem:test/draft-still"; if !(__mbt_aa_1392 == __mbt_aa_1393) { panic("assert_eq failed at preview_tree_wbtest.mbt:4362") } }
   { let __mbt_aa_1394 = dv.stand_in(src); let __mbt_aa_1395 = "mem:test/draft-still"; if !(__mbt_aa_1394 == __mbt_aa_1395) { panic("assert_eq failed at preview_tree_wbtest.mbt:4363") } }

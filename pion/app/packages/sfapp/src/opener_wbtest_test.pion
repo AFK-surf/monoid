@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -307,11 +307,11 @@ test "wide: side panel subchats tab renders led sub-chats, folds non-led under �
           return tp
         }
         match tp.value {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let copy = m.copy()
-            copy.set("opened", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c9")), ("title", mbt_compat::MbtJson::String("独立评审对话")), ("led", mbt_compat::MbtJson::False)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c12")), ("title", mbt_compat::MbtJson::String("已归档独立对话")), ("archived", mbt_compat::MbtJson::True), ("led", mbt_compat::MbtJson::False)]))]))
-            copy.set("openedText", mbt_compat::MbtJson::String("创建了 2 个对话"))
-            { let __mbt_su_b_101 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_101.error, version: __mbt_su_b_101.version } }
+            copy.set("opened", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c9")), ("title", codec::Json::String("独立评审对话")), ("led", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c12")), ("title", codec::Json::String("已归档独立对话")), ("archived", codec::Json::True), ("led", codec::Json::False)]))]))
+            copy.set("openedText", codec::Json::String("创建了 2 个对话"))
+            { let __mbt_su_b_101 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_101.error, version: __mbt_su_b_101.version } }
           }
           _ => tp
         }
@@ -1102,7 +1102,7 @@ test "wide and small: the composer-top services and sub-chats buttons are segmen
 /// The chat's screens: one an agent drives.
 fn bar_screen_driven() -> (String, sfbase::Topic) -> sfbase::Topic {
   wide_bar_chat_field("screens", fn(_) {
-    mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_956_20 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String("d1")), ("kind", mbt_compat::MbtJson::String("display")), ("title", mbt_compat::MbtJson::String("Display")), ("agent", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_956_20) }))])
+    codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_956_20 : Array[(String, codec::Json)] = [("id", codec::Json::String("d1")), ("kind", codec::Json::String("display")), ("title", codec::Json::String("Display")), ("agent", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_956_20) }))])
   })
 }
 

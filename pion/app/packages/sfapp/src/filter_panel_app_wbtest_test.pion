@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -18,58 +18,58 @@ import "utf16"
 // - 240px sidebar / 320px small screen / 1.3x font scale / 80-char project name audit clean
 
 ///|
-fn fp_app_topic_key(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn fp_app_topic_key(name : String, params : collections::OrderedMap[String, codec::Json]) -> String {
   let q = match collections::ordered_map_get_mapkey(params, "q") {
-    Some(mbt_compat::MbtJson::String(s)) => s
+    Some(codec::Json::String(s)) => s
     _ => ""
   }
   let cur = match collections::ordered_map_get_mapkey(params, "cursor") {
-    Some(mbt_compat::MbtJson::String(c)) => c
+    Some(codec::Json::String(c)) => c
     _ => ""
   }
   name + "|" + q + "|" + cur
 }
 
 ///|
-fn fp_app_source(mode : String, projects : Array[mbt_compat::MbtJson], tags : Array[mbt_compat::MbtJson], active_subs : collections::OrderedMap[String, Bool]) -> sfbase::Source {
+fn fp_app_source(mode : String, projects : Array[codec::Json], tags : Array[codec::Json], active_subs : collections::OrderedMap[String, Bool]) -> sfbase::Source {
   let base = sffixture::fixture(mode)
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chats" {
       let base_st = (base.topic_read)(name, params)
       match base_st.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
+        Some(codec::Json::Object(m)) => {
           let copy = m.copy()
-          copy.set("projects", mbt_compat::MbtJson::True)
-          copy.set("projectsWritable", mbt_compat::MbtJson::True)
-          { let __mbt_su_b_2 : sfbase::Topic = base_st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+          copy.set("projects", codec::Json::True)
+          copy.set("projectsWritable", codec::Json::True)
+          { let __mbt_su_b_2 : sfbase::Topic = base_st; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
         }
         _ => base_st
       }
     } else if name == "projects" {
       active_subs.set(fp_app_topic_key(name, params), true)
       let q = match collections::ordered_map_get_mapkey(params, "q") {
-        Some(mbt_compat::MbtJson::String(s)) => utf16::to_lower(s)
+        Some(codec::Json::String(s)) => utf16::to_lower(s)
         _ => ""
       }
       let filtered = collections::arr_filter(projects, fn(item) {
         q == "" || utf16::to_lower(settings::text(Some(item), "name")).contains(q)
       })
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(filtered)), ("total", mbt_compat::MbtJson::Number(filtered.length().to_double(), Option::None)), ("unclassifiedCount", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(filtered)), ("total", codec::Json::Number(filtered.length().to_double(), Option::None)), ("unclassifiedCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))),
         error: Option::None,
         version: 1,
       }
     } else if name == "tags" {
       active_subs.set(fp_app_topic_key(name, params), true)
       let q = match collections::ordered_map_get_mapkey(params, "q") {
-        Some(mbt_compat::MbtJson::String(s)) => utf16::to_lower(s)
+        Some(codec::Json::String(s)) => utf16::to_lower(s)
         _ => ""
       }
       let filtered = collections::arr_filter(tags, fn(item) {
         q == "" || utf16::to_lower(settings::text(Some(item), "name")).contains(q)
       })
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(filtered)), ("total", mbt_compat::MbtJson::Number(filtered.length().to_double(), Option::None))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(filtered)), ("total", codec::Json::Number(filtered.length().to_double(), Option::None))]))),
         error: Option::None,
         version: 1,
       }
@@ -88,7 +88,7 @@ fn fp_app_source(mode : String, projects : Array[mbt_compat::MbtJson], tags : Ar
 test "wide desktop funnel -> tag search -> filter & pick -> return -> project pick -> close releases leases" {
   new_run()
   let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let src = fp_app_source("home", [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Pion")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ios")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ui-review")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("board")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4072C00000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
+  let src = fp_app_source("home", [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Pion")), ("chatCount", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ios")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui-review")), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("board")), ("chatCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4072C00000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
   open_fixture_over("home", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/filter_panel_app_wbtest.mbt:102:11-102:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -140,7 +140,7 @@ test "wide desktop funnel -> tag search -> filter & pick -> return -> project pi
 test "wide board filter key stays stable when toggling filters inside panel" {
   new_run()
   let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let src = fp_app_source("board", [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ios")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
+  let src = fp_app_source("board", [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ios")), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
   open_fixture_over("board", src)
   sfbase::board_feature.set(true)
   sfbase::board_set(src, true)
@@ -182,18 +182,18 @@ test "wide board filter key stays stable when toggling filters inside panel" {
 test "native sidebar/filter uses menu=[], tracks dot, and toggles chats_view_panel open/close" {
   new_run()
   let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let src = fp_app_source("chat", [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ios")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
+  let src = fp_app_source("chat", [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ios")), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/filter_panel_app_wbtest.mbt:196:11-196:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
   let said0 = t.nav_said()
-  let filter_item = fn(raw : String) -> Option[mbt_compat::MbtJson] {
-    let parsed : Option[mbt_compat::MbtJson] = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_78) => Some(__mbt_ok_78), Err(_) => Option::None }
+  let filter_item = fn(raw : String) -> Option[codec::Json] {
+    let parsed : Option[codec::Json] = match codec::parse_json(raw) { Ok(__mbt_ok_78) => Some(__mbt_ok_78), Err(_) => Option::None }
     match parsed {
-      Some(mbt_compat::MbtJson::Object(m)) =>
+      Some(codec::Json::Object(m)) =>
       match collections::ordered_map_get_mapkey(m, "floating") {
-        Some(mbt_compat::MbtJson::Array(arr)) => {
+        Some(codec::Json::Array(arr)) => {
           for entry in arr {
             let item = settings::field(Some(entry), "item")
             if settings::text(item, "id") == "sidebar/filter" {
@@ -232,7 +232,7 @@ test "native sidebar/filter uses menu=[], tracks dot, and toggles chats_view_pan
 test "wide projects-on: switching to archive and immediately reopening funnel next frame switches back to mine (Astra B1)" {
   new_run()
   let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let src = fp_app_source("home", [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [], subs)
+  let src = fp_app_source("home", [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [], subs)
   open_fixture_over("home", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/filter_panel_app_wbtest.mbt:251:11-251:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -257,7 +257,7 @@ test "small screen 320px at 1.3x font scale with 80-char project name has zero f
   new_run()
   let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let long_name = utf16::str_repeat("超长项目名称测试", 10)
-  let src = fp_app_source("home", [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String(long_name)), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ui-review")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
+  let src = fp_app_source("home", [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(long_name)), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui-review")), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
   open_fixture_over("home", src)
   sfbase::set_project_filter("ws1", .Named(long_name))
   sfbase::set_tag_filter("ws1", Some("ui-review"))

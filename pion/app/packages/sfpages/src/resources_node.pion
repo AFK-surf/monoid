@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -25,7 +25,7 @@ fn resources_node(p : view::View, core : settings::Core, here : () -> settings::
   p.box(fn(k) {
     sf::style_node(k, fn() { rs_processes }, loc="src/sfpages/resources_node.mbt:15:5-15:45@stillfail")
     sf::words_node(k, fn() { sf::t("web-pages.stations.processesLead") }, fn() { st_memory }, loc="src/sfpages/resources_node.mbt:16:5-16:94@stillfail") |> ignore
-    k.pick(fn() { v() is Some(mbt_compat::MbtJson::Object(_)) }, fn(b, read) {
+    k.pick(fn() { v() is Some(codec::Json::Object(_)) }, fn(b, read) {
       if read {
         resources_body_node(b, core, address, v, table?=table)
       } else {
@@ -41,7 +41,7 @@ fn resources_node(p : view::View, core : settings::Core, here : () -> settings::
 
 ///|
 /// What a body (resources_body's) shows by what is read `v`: 0, seen; 1, nothing yet, read; 2, nothing to see.
-fn rs_state(v : Option[mbt_compat::MbtJson]) -> Int {
+fn rs_state(v : Option[codec::Json]) -> Int {
   if !settings::flag(v, "empty") {
     0
   } else {
@@ -54,7 +54,7 @@ fn rs_state(v : Option[mbt_compat::MbtJson]) -> Int {
 /// The body (resources_body's): empty, a wait (or that there is nothing to see); else its totals, the choice of whose
 /// and of how, the table; how it is read under either (where its page has its rows and foot its blocks, `table`, that
 /// is one of them).
-fn resources_body_node(b : view::View, core : settings::Core, address : String, v : () -> Option[mbt_compat::MbtJson], table? : RsTable) -> Unit {
+fn resources_body_node(b : view::View, core : settings::Core, address : String, v : () -> Option[codec::Json], table? : RsTable) -> Unit {
   b.pick(fn() { rs_state(v()) }, fn(r, k) {
     sf::style_node(r, fn() { rs_page }, loc="src/sfpages/resources_node.mbt:48:5-48:40@stillfail")
     match k {
@@ -71,7 +71,7 @@ fn resources_body_node(b : view::View, core : settings::Core, address : String, 
 ///|
 /// What is seen of the machine (rs_figures_of's): its totals in pairs, the choice of whose and of how on a line apart
 /// at its ends, the table (where its page has its rows blocks of their own, `table`, its heads alone).
-fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : () -> Option[mbt_compat::MbtJson], table? : RsTable) -> Unit {
+fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : () -> Option[codec::Json], table? : RsTable) -> Unit {
   // (what is counted, and each tile, worked out once as the value changes: a sample that leaves a tile as it was tells
   // none of what that tile draws)
   let tiles_now = signals::computed(fn(_) { settings::items(v(), "tiles") }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:66:19-66:93@stillfail")
@@ -145,7 +145,7 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
 
 ///|
 /// The groups of what is read `v` of station `address` of the kind of whose shown, worked out once as either changes.
-fn rs_groups_of(address : String, v : () -> Option[mbt_compat::MbtJson]) -> () -> Array[mbt_compat::MbtJson] {
+fn rs_groups_of(address : String, v : () -> Option[codec::Json]) -> () -> Array[codec::Json] {
   let groups_now = signals::computed(fn(_) {
     let kind = rs_shown_of(address).kind
     collections::arr_filter(settings::items(v(), "groups"), fn(g) { kind == "all" || settings::text(Some(g), "kind") == kind })
@@ -155,7 +155,7 @@ fn rs_groups_of(address : String, v : () -> Option[mbt_compat::MbtJson]) -> () -
 
 ///|
 /// A total, said, with the last minutes' line under it (rs_tile's), the line as wide as the tile is laid out.
-fn rs_tile_node(t : view::View, tv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn rs_tile_node(t : view::View, tv : () -> Option[codec::Json]) -> Unit {
   t.box(fn(b) {
     sf::style_node(b, fn() { rs_tile_box }, loc="src/sfpages/resources_node.mbt:160:5-160:44@stillfail")
     b.box(fn(h) {
@@ -227,8 +227,8 @@ impl collections::MapKey for RsRow {
 /// sorted column, its rows in order.
 struct RsRead {
   by : () -> String
-  group_of : (String) -> Option[mbt_compat::MbtJson]
-  process_of : (String, String) -> Option[mbt_compat::MbtJson]
+  group_of : (String) -> Option[codec::Json]
+  process_of : (String, String) -> Option[codec::Json]
   most : () -> Double
   rows : () -> Array[RsRow]
 }
@@ -236,9 +236,9 @@ struct RsRead {
 ///|
 /// RsRead's of `groups` of station `address`, laid out as `flat` says (rs_table_node's: as it was made; its page's: as
 /// it is shown now).
-fn rs_read(address : String, groups : () -> Array[mbt_compat::MbtJson], flat : () -> Bool) -> RsRead {
+fn rs_read(address : String, groups : () -> Array[codec::Json], flat : () -> Bool) -> RsRead {
   let by = fn() { rs_shown_of(address).by }
-  let group_of = fn(key : String) -> Option[mbt_compat::MbtJson] {
+  let group_of = fn(key : String) -> Option[codec::Json] {
     let gs = groups()
     for let mut i = 0; i < gs.length(); i = i + 1 {
       if settings::text(Some(gs[i]), "key") == key {
@@ -247,7 +247,7 @@ fn rs_read(address : String, groups : () -> Array[mbt_compat::MbtJson], flat : (
     }
     Option::None
   }
-  let process_of = fn(gkey : String, key : String) -> Option[mbt_compat::MbtJson] {
+  let process_of = fn(gkey : String, key : String) -> Option[codec::Json] {
     let ps = settings::items(group_of(gkey), "processes")
     for let mut i = 0; i < ps.length(); i = i + 1 {
       if settings::text(Some(ps[i]), "key") == key {
@@ -256,7 +256,7 @@ fn rs_read(address : String, groups : () -> Array[mbt_compat::MbtJson], flat : (
     }
     Option::None
   }
-  let use_of = fn(j : Option[mbt_compat::MbtJson]) { rs_use(settings::field(j, "use"), by()) }
+  let use_of = fn(j : Option[codec::Json]) { rs_use(settings::field(j, "use"), by()) }
   let most_now = signals::computed(fn(_) {
     if flat() {
       collections::arr_fold(groups(), 0.0, fn(m, g) { collections::arr_fold(settings::items(Some(g), "processes"), m, fn(m, p) { collections::cmp_maximum(m, use_of(Some(p))) }) })
@@ -269,7 +269,7 @@ fn rs_read(address : String, groups : () -> Array[mbt_compat::MbtJson], flat : (
   let rows_now = signals::computed(fn(_) {
     let out : Array[RsRow] = []
     if flat() {
-      let all : Array[(mbt_compat::MbtJson, String)] = []
+      let all : Array[(codec::Json, String)] = []
       for g in groups() {
         for p in settings::items(Some(g), "processes") {
           all.push((p, settings::text(Some(g), "key")))
@@ -305,8 +305,8 @@ fn rs_read(address : String, groups : () -> Array[mbt_compat::MbtJson], flat : (
 /// How a table of `groups` with `columns` is laid out (rs_layout_of's) by the room it is given and the sizes of its heads'
 /// and figures' words, as `by` and `flat` say: worked out once for all that ask it of the same (each row of its page's
 /// blocks laid out by its own room, of one width), again as any of it changes.
-fn rs_lay_memo(groups : () -> Array[mbt_compat::MbtJson], columns : () -> Array[(String, String)], by : () -> String, flat : () -> Bool) -> (Double, Double, Double, Int) -> RsLayout {
-  let kept : signals::Ref[Option[(Double, Double, Double, Int, Array[mbt_compat::MbtJson], Array[(String, String)], String, Bool, RsLayout)]] = signals::ref_new(Option::None)
+fn rs_lay_memo(groups : () -> Array[codec::Json], columns : () -> Array[(String, String)], by : () -> String, flat : () -> Bool) -> (Double, Double, Double, Int) -> RsLayout {
+  let kept : signals::Ref[Option[(Double, Double, Double, Int, Array[codec::Json], Array[(String, String)], String, Bool, RsLayout)]] = signals::ref_new(Option::None)
   fn(w, head, figure, redone) {
     let gs = groups()
     let cols = columns()
@@ -317,7 +317,7 @@ fn rs_lay_memo(groups : () -> Array[mbt_compat::MbtJson], columns : () -> Array[
       k.8
       _ => {
         // (every figure it says, a group's processes' too, open or not: none moves as a group opens)
-        let figures : Array[(Option[mbt_compat::MbtJson], Bool)] = []
+        let figures : Array[(Option[codec::Json], Bool)] = []
         for g in gs {
           if !f {
             figures.push((settings::field(Some(g), "use"), true))
@@ -349,7 +349,7 @@ fn rs_lay_in(t : view::View, room : view::Room, lay_at : (Double, Double, Double
 ///|
 /// The table (rs_grouped's, `flat` rs_flat's): its heads, then its rows, the most of the column sorted by first; laid
 /// out by how wide it is given to be (rs_layout_of, by its room: View::by_room).
-fn rs_table_node(t : view::View, core : settings::Core, address : String, groups : () -> Array[mbt_compat::MbtJson], columns : () -> Array[(String, String)], flat : Bool) -> Unit {
+fn rs_table_node(t : view::View, core : settings::Core, address : String, groups : () -> Array[codec::Json], columns : () -> Array[(String, String)], flat : Bool) -> Unit {
   let read = rs_read(address, groups, fn() { flat })
   let lay_at = rs_lay_memo(groups, columns, read.by, fn() { flat })
   // (its heads and rows by how wide it is given to be, laid out in that same layout)
@@ -372,7 +372,7 @@ fn rs_table_node(t : view::View, core : settings::Core, address : String, groups
 /// Row `r` of a table of station `address`'s 进程 (rs_table_node's, or a block of its page's: rs_block_node) in `row`,
 /// as `read` reads its `groups` and `columns`, laid out as `lay` says; read out a row of `tb` where it is one of its
 /// rows (a group's row a button that opens it, as ever).
-fn rs_row_of(row : view::View, core : settings::Core, address : String, read : RsRead, groups : () -> Array[mbt_compat::MbtJson], columns : () -> Array[(String, String)], lay : () -> RsLayout, r : RsRow, tb? : sf::GridTable) -> Unit {
+fn rs_row_of(row : view::View, core : settings::Core, address : String, read : RsRead, groups : () -> Array[codec::Json], columns : () -> Array[(String, String)], lay : () -> RsLayout, r : RsRow, tb? : sf::GridTable) -> Unit {
   match (tb, r) {
     (Some(_), RsGroup(_)) | (None, _) => ()
     (Some(tb), _) => tb.row(row, in_node=true, fn(_, _) { }, loc="src/sfpages/resources_node.mbt:377:22-377:62@stillfail") |> ignore
@@ -447,9 +447,9 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
 /// rs_block_keys, rs_block_node), held by its page as long as it is: what is read, what the body shows (rs_state's; -1
 /// none read yet), the groups of the kind shown, the columns, whether flat, its rows, how it is laid out by width.
 struct RsTable {
-  v : () -> Option[mbt_compat::MbtJson]
+  v : () -> Option[codec::Json]
   state : () -> Int
-  groups : () -> Array[mbt_compat::MbtJson]
+  groups : () -> Array[codec::Json]
   columns : () -> Array[(String, String)]
   read : RsRead
   lay_at : (Double, Double, Double, Int) -> RsLayout
@@ -466,7 +466,7 @@ fn rs_table_of(core : settings::Core, here : () -> settings::Here, address : Str
   let read = rs_read(address, groups, flat)
   RsTable::{
     v: v,
-    state: fn() { if v() is Some(mbt_compat::MbtJson::Object(_)) { rs_state(v()) } else { -1 } },
+    state: fn() { if v() is Some(codec::Json::Object(_)) { rs_state(v()) } else { -1 } },
     groups: groups,
     columns: columns,
     read: read,
@@ -670,7 +670,7 @@ fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : ()
 ///|
 /// A row's figures (rs_figures'), each in its column: the sorted column's bold, with how much of the most it is
 /// before it where the layout has room for it; `plain`, none so.
-fn rs_figures_node_of(f : view::View, u : () -> Option[mbt_compat::MbtJson], columns : () -> Array[(String, String)], by : () -> String, most : () -> Double, lay : () -> RsLayout, plain : Bool) -> Unit {
+fn rs_figures_node_of(f : view::View, u : () -> Option[codec::Json], columns : () -> Array[(String, String)], by : () -> String, most : () -> Double, lay : () -> RsLayout, plain : Bool) -> Unit {
   f.each(fn() { collections::arr_mapi(columns(), fn(k, col) { (k, col) }) }, fn(c) { c.1 .0 }, fn(cell, c) {
     let key = c.untracked().1 .0
     let strong = fn() { !plain && key == by() }
@@ -703,12 +703,12 @@ fn rs_figures_node_of(f : view::View, u : () -> Option[mbt_compat::MbtJson], col
 ///|
 /// Whose a row is (rs_title's): a chat's, its chat opened from its title, underlined under the pointer, cut short where
 /// its row has less room; a station's own group has the station mark after its title.
-fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[mbt_compat::MbtJson], style : ui::TextStyle) -> Unit {
+fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[codec::Json], style : ui::TextStyle) -> Unit {
   let chat = fn() { settings::field(g(), "chat") }
   let session = fn() { settings::text(chat(), "session") }
   p.box(fn(title) {
     title.row(.Is(true), loc="src/sfpages/resources_node.mbt:772:5-772:24@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/resources_node.mbt:772:5-772:52@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/resources_node.mbt:772:5-772:79@stillfail").cuts(.Is(true), loc="src/sfpages/resources_node.mbt:772:5-772:94@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:772:5-772:119@stillfail") |> ignore
-    title.pick(fn() { chat() is Some(mbt_compat::MbtJson::Object(_)) && session() != "" }, fn(x, link) {
+    title.pick(fn() { chat() is Some(codec::Json::Object(_)) && session() != "" }, fn(x, link) {
       x.cuts(.Is(true), loc="src/sfpages/resources_node.mbt:774:7-774:23@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:774:7-774:48@stillfail") |> ignore
       if link {
         sf::presses_node(x, fn() { (core.open_chat)(settings::text(chat(), "station"), session(), settings::text(g(), "title")) })
@@ -739,7 +739,7 @@ fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[mbt_com
 /// Its row's end (rs_end's): a way to end the process where it may be ended, asked first: a stop of its own for the
 /// keyboard (Tab reaches it, no row taking the focus), said by what it ends (结束 …); seen as its row is pointed at or
 /// it has the focus (clear till then), always where the hand is a finger (more_held: no pointer hovers).
-fn rs_end_node(e : view::View, core : settings::Core, p : () -> Option[mbt_compat::MbtJson], g : () -> Option[mbt_compat::MbtJson], row : view::View) -> Unit {
+fn rs_end_node(e : view::View, core : settings::Core, p : () -> Option[codec::Json], g : () -> Option[codec::Json], row : view::View) -> Unit {
   e.show(fn() { settings::flag(p(), "endable") }, fn(x) {
     let name = fn() { settings::text(p(), "name") }
     let b = sf::icon_button_node(x, "stop", fn() { sf::t("web-main.resources.endLabel", args=[("name", name())]) }, fn() {
@@ -754,7 +754,7 @@ fn rs_end_node(e : view::View, core : settings::Core, p : () -> Option[mbt_compa
 
 ///|
 /// How it is read, what is missing, how it is counted (rs_foot's).
-fn rs_foot_node(r : view::View, v : () -> Option[mbt_compat::MbtJson], basis : Bool) -> Unit {
+fn rs_foot_node(r : view::View, v : () -> Option[codec::Json], basis : Bool) -> Unit {
   r.box(fn(f) {
     sf::style_node(f, fn() { rs_foot_box }, loc="src/sfpages/resources_node.mbt:832:5-832:44@stillfail")
     f.show(fn() { settings::number(v(), "everyMs") > 0.0 }, fn(x) {
@@ -764,7 +764,7 @@ fn rs_foot_node(r : view::View, v : () -> Option[mbt_compat::MbtJson], basis : B
     let notes = fn() {
       collections::arr_filter_map(settings::items(v(), "notes"), fn(n) {
         match n {
-          mbt_compat::MbtJson::String(w) => Some(w)
+          codec::Json::String(w) => Some(w)
           _ => Option::None
         }
       })
@@ -812,7 +812,7 @@ fn rs_uses_floors(room : Double, size : Double, metrics : Array[(String, String)
 /// What still.fail uses of the machine (station_uses'): a quiet line, the whole of it opening its 进程; its name beside
 /// its figures where the line has the room for all of them, else over them; the network's figure where the station
 /// reads it. Pressed, `processes` (its page's choice's press of 进程).
-fn station_uses_node(p : view::View, uv : () -> Option[mbt_compat::MbtJson], processes : () -> Unit) -> Unit {
+fn station_uses_node(p : view::View, uv : () -> Option[codec::Json], processes : () -> Unit) -> Unit {
   let name = fn() { sf::t("web-pages.stations.uses", args=[("name", sf::product())]) }
   // Measure card inner width in column `p` (never inside a flex row) so live resource ticks never probe `room.width()`
   // twice or re-evaluate `floors` / `min_width` bindings.
