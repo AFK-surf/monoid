@@ -345,7 +345,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
         let base_due = if due>=0L && (warm<0L || due<warm) { due } else { warm }
-        let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due })
+        let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due },on_adopted_ended=Some(fn() -> Unit { remoting.resume_jobs_queue() }))
         if remoting.has_active_rig_jobs() && (wait_ms < 0L || 250L < wait_ms) { wait_ms = 250L }
         if serving && expire_next_at >= 0L {
           let expire_due = if expire_next_at > now_tick { expire_next_at - now_tick } else { 0L }

@@ -84,13 +84,12 @@ jobs:
           restore-keys: |
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
-      - name: Acquire natives and install station dependencies
+      - name: Acquire natives
         env:
           GH_TOKEN: ${{ github.token }}
         # Leave >= 70 s for R2 restore (~6 s), ensure (~8 s), host check/test/build, and CLI tests (~7 s).
         run: |
           set -euo pipefail
-          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
@@ -105,7 +104,6 @@ jobs:
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
-          wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
       - name: Check, test and build the Linux host
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -136,9 +134,12 @@ jobs:
           wait "$p_fmt" || rc=1
           wait "$p_test" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # Phase 2: runtime/streams/slab contract tests + host_main ELF build in parallel (reusing warmed CAS).
-          # (the heavier host_connects/host_devices/host_mesh/host_vault integration contract suites run in parallel in station-host-e2e's contracts shard)
+          # Phase 2: runtime/streams/slab contract tests + host_main ELF build + station pnpm install in parallel
+          # (reusing warmed CAS). Phase 3 starts as soon as host_main and pnpm install finish, overlapping with
+          # remaining Phase 2 suites. (The heavier host_connects/host_devices/host_mesh/host_vault integration
+          # contract suites run in parallel in station-host-e2e's contracts shard.)
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           pionc run pion/station-host/tests/runtime & p_rt=$!
           (
             prefix="$(dirname "$(dirname "$compiler")")"
@@ -150,19 +151,19 @@ jobs:
           pionc run pion/station-host/tests/streams & p_st=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
-          wait "$p_rt" || rc=1
-          wait "$p_rss" || rc=1
-          wait "$p_st" || rc=1
-          wait "$p_bin" || rc=1
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # Phase 3: host_main ELF smoke tests and CLI/lifecycle tests in parallel.
+          bin_ok=1
+          wait "$p_bin" || { rc=1; bin_ok=0; }
+          wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; rc=1; bin_ok=0; }
+          # Phase 3: host_main ELF smoke tests and CLI/lifecycle tests in parallel with remaining Phase 2 suites.
           # (the two-station, live, and rig/peers E2E suites run in parallel in station-host-e2e's shards)
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
-          exporter="$RUNNER_TEMP/replica-export-stub"
-          {
-            printf '#!%s\n' "$(command -v python3)"
-            cat <<'PY'
+          p_ev="" p_cd="" p_up="" p_lc="" p_sc="" p_cli=""
+          if [ "$bin_ok" -eq 1 ]; then
+            exporter="$RUNNER_TEMP/replica-export-stub"
+            {
+              printf '#!%s\n' "$(command -v python3)"
+              cat <<'PY'
           import json, sqlite3, sys
           if len(sys.argv) < 3 or sys.argv[1] != "--builder" or sys.argv[2] != "replica-export":
               sys.exit(f"unexpected args: {sys.argv[1:]}")
@@ -179,29 +180,34 @@ jobs:
               if msg_type == "close":
                   break
           PY
-          } > "$exporter"
-          chmod +x "$exporter"
-          node pion/station-host/tests/events.mjs "$binary" & p_ev=$!
-          node pion/station-host/tests/cards.mjs "$binary" & p_cd=$!
-          node pion/station-host/tests/uploads.mjs "$binary" & p_up=$!
-          timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_lc=$!
-          timeout 30 node pion/station-host/tests/slack_cards.mjs "$binary" & p_sc=$!
-          # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
-          # (the combined lifecycle case needs additional MCP tools).
-          # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
-          env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-            STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
-            --test-skip-pattern='^run: ready, serving' \
-            station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
-            pion/station-host/tests/e2e/live-hooks-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 & p_cli=$!
-          rc=0
-          wait "$p_ev" || rc=1
-          wait "$p_cd" || rc=1
-          wait "$p_up" || rc=1
-          wait "$p_lc" || rc=1
-          wait "$p_sc" || rc=1
-          wait "$p_cli" || rc=1
-          cat "$RUNNER_TEMP/host.tap"
+            } > "$exporter"
+            chmod +x "$exporter"
+            node pion/station-host/tests/events.mjs "$binary" & p_ev=$!
+            node pion/station-host/tests/cards.mjs "$binary" & p_cd=$!
+            node pion/station-host/tests/uploads.mjs "$binary" & p_up=$!
+            timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_lc=$!
+            timeout 30 node pion/station-host/tests/slack_cards.mjs "$binary" & p_sc=$!
+            # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
+            # (the combined lifecycle case needs additional MCP tools).
+            # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
+            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
+              --test-skip-pattern='^run: ready, serving' \
+              station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
+              pion/station-host/tests/e2e/live-hooks-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 & p_cli=$!
+          fi
+          wait "$p_rt" || rc=1
+          wait "$p_rss" || rc=1
+          wait "$p_st" || rc=1
+          if [ "$bin_ok" -eq 1 ]; then
+            wait "$p_ev" || rc=1
+            wait "$p_cd" || rc=1
+            wait "$p_up" || rc=1
+            wait "$p_lc" || rc=1
+            wait "$p_sc" || rc=1
+            wait "$p_cli" || rc=1
+            cat "$RUNNER_TEMP/host.tap"
+          fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           grep -Fx '# pass 10' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
