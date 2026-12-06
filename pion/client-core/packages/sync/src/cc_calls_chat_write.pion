@@ -327,6 +327,7 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
       Some(s) => s
       None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
     }
+    let _ = self.local_outbox.load_first_send(station, session)
     if self.local_outbox.first_sends.get(first_sends_key(station, session)).is_some() {
       return match self.local_outbox.edit_first_send(self.rt, station, session, entry, retry) {
         sql::SqlResult::Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))

@@ -29,6 +29,7 @@ fn LocalOutbox::read_first_sends(self : LocalOutbox, station : String, session :
 }
 
 fn LocalOutbox::forget_first_sends(self : LocalOutbox, station : String) -> Unit {
+  self.first_stations_read.remove(station)
   for key in self.first_sends.keys() {
     match self.first_sends.get(key) {
       Some(first) if first.station == station => self.first_sends.remove(key)
@@ -72,11 +73,9 @@ fn LocalOutbox::queue_first_send(self : LocalOutbox, rt : effect::Runtime, stati
     None => ()
   }
   let key = first_sends_key(station, session)
-  if self.pending_load_failed && self.first_sends.get(key).is_none() {
-    match self.db.all("SELECT json FROM first WHERE station = ? AND session = ?", params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { self.read_first_sends(station, session, sql::col_text(rows[0], 0)) }
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
+  match self.load_first_send(station, session) {
+    sql::SqlResult::Err(error) => return sql::SqlResult::Err(error)
+    _ => ()
   }
   let queue = match self.first_sends.get(key) {
     Some(first) => queue_marked(first.queue, "sending", None, false)
@@ -95,7 +94,37 @@ fn LocalOutbox::queue_first_send(self : LocalOutbox, rt : effect::Runtime, stati
   }
 }
 
+fn LocalOutbox::load_first_send(self : LocalOutbox, station : String, session : String) -> sql::SqlResult[Unit] {
+  if self.first_stations_read.get(station).is_some() || self.first_sends.get(first_sends_key(station, session)).is_some() {
+    return sql::SqlResult::Ok(())
+  }
+  match self.db.all("SELECT json FROM first WHERE station = ? AND session = ?", params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() > 0 { self.read_first_sends(station, session, sql::col_text(rows[0], 0)) }
+      sql::SqlResult::Ok(())
+    }
+    sql::SqlResult::Err(error) => sql::SqlResult::Err(error)
+  }
+}
+
+fn LocalOutbox::load_first_station(self : LocalOutbox, station : String) -> Unit {
+  if self.first_stations_read.get(station).is_some() { return () }
+  match self.db.all("SELECT session, json FROM first WHERE station = ? ORDER BY session", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        let session = sql::col_text(row, 0)
+        if self.first_sends.get(first_sends_key(station, session)).is_none() {
+          self.read_first_sends(station, session, sql::col_text(row, 1))
+        }
+      }
+      self.first_stations_read.set(station, true)
+    }
+    _ => ()
+  }
+}
+
 fn LocalOutbox::flush_first_sends(self : LocalOutbox, rt : effect::Runtime, station : Option[String]) -> Unit {
+  if station is Some(st) { self.load_first_station(st) }
   for key in self.first_sends.keys() {
     match self.first_sends.get(key) {
       Some(first) if station.is_none() || station == Some(first.station) => self.dispatch_first_sends(rt, first)

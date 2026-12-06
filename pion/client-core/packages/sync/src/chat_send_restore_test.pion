@@ -86,16 +86,23 @@ fn restore_first_db(rt : effect::Runtime) -> SimAccountDb {
       let params = present::cj_arr(args, "params")
       match statement {
         "INSERT OR REPLACE INTO first (station, session, json) VALUES (?, ?, ?)" =>
-        stored.set(p_str(params, 0) + "/" + p_str(params, 1), base_codec::json_arr([params[1], params[0], params[2], base_codec::json_int(1)]))
+        stored.set(p_str(params, 0) + "/" + p_str(params, 1), params[2])
         "DELETE FROM first WHERE station = ? AND session = ?" =>
         stored.remove(p_str(params, 0) + "/" + p_str(params, 1))
-        s if s == store::sql_pending_all() => {
-          let rows = match backing.answer(op, args) {
-            shell::AskResult::Ok(base_codec::Json::Arr(rows)) => rows
-            err => return err
+        "SELECT json FROM first WHERE station = ? AND session = ?" => {
+          let rows = match stored.get(p_str(params, 0) + "/" + p_str(params, 1)) {
+            Some(value) => [base_codec::json_arr([value])]
+            None => []
           }
+          return shell::AskResult::Ok(base_codec::json_arr(rows))
+        }
+        "SELECT session, json FROM first WHERE station = ? ORDER BY session" => {
+          let rows : Array[base_codec::Json] = []
+          let prefix = p_str(params, 0) + "/"
           for key in stored.keys() {
-            rows.push(stored.get(key).unwrap_or(base_codec::json_null()))
+            if key.starts_with(prefix) {
+              rows.push(base_codec::json_arr([base_codec::json_str(key.slice(prefix.length(), key.length())), stored.get(key).unwrap_or(base_codec::json_null())]))
+            }
           }
           return shell::AskResult::Ok(base_codec::json_arr(rows))
         }
@@ -111,7 +118,8 @@ fn restore_first_db(rt : effect::Runtime) -> SimAccountDb {
 test "core-flows: sending to an archived session creates its thread before restoring and delivering" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
-  let core = ch_core(rt, station, backing=Some(restore_first_db(rt)))
+  let db = restore_first_db(rt)
+  let core = ch_core(rt, station, backing=Some(db))
   let row = match base_codec::json_parse(#|{"id":"s1","session":"s1","archived":{"at":42,"by":"anon","alone":true}}
   ) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -125,18 +133,27 @@ test "core-flows: sending to an archived session creates its thread before resto
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
   let request = "{\"station\":\"" + ch_st("st1") + "\",\"session\":\"s1\",\"text\":\"queued\"}"
-  ch_must(ch_s(ch_ok(core, 1, "chat.send", request), "id") != "absent", "the archived session accepts the message before its thread exists")
+  let id = ch_s(ch_ok(core, 1, "chat.send", request), "id")
+  ch_must(id != "absent", "the archived session accepts the message before its thread exists")
   let _ = rt.run_ready()
   ch_must(station.body_of("POST", "/threads") == "{\"session\":\"s1\"}", "make its thread first")
   ch_must(station.count("DELETE", "/threads/7/archive") == 0, "do not restore before making the thread")
-  station.answer("POST", "/threads", 200, #|{"id":7,"sessions":[{"session":"s1"}]}
+  station.answer("POST", "/threads", 503, "{}")
+  let _ = rt.run_ready()
+  core.stop()
+  let again = ChStation::new()
+  let restarted = ch_core(rt, again, backing=Some(db))
+  let _ = ch_ok(restarted, 2, "chat.retry", "{\"station\":\"" + ch_st("st1") + "\",\"session\":\"s1\",\"id\":\"" + id + "\"}")
+  let _ = rt.run_ready()
+  ch_must(again.count("POST", "/threads") == 1, "retry reads the original queued message after restart")
+  again.answer("POST", "/threads", 200, #|{"id":7,"sessions":[{"session":"s1"}]}
   )
   let _ = rt.run_ready()
-  ch_must(station.count("DELETE", "/threads/7/archive") == 1 && station.count("POST", "/threads/7/messages") == 0, "restore the new thread before posting")
-  station.answer("DELETE", "/threads/7/archive", 200, "{}")
+  ch_must(again.count("DELETE", "/threads/7/archive") == 1 && again.count("POST", "/threads/7/messages") == 0, "restore the new thread before posting")
+  again.answer("DELETE", "/threads/7/archive", 200, "{}")
   let _ = rt.run_ready()
-  ch_must(station.body_of("POST", "/threads/7/messages").contains("\"text\":\"queued\""), "the first message goes after the restore")
-  station.answer("POST", "/threads/7/messages", 200, #|{"n":1}
+  ch_must(again.body_of("POST", "/threads/7/messages").contains("\"text\":\"queued\""), "the first message goes after the restore")
+  again.answer("POST", "/threads/7/messages", 200, #|{"n":1}
   )
   let _ = rt.run_ready()
 }

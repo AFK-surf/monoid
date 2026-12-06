@@ -103,6 +103,7 @@ pub struct LocalOutbox {
   queued_messages : Array[OutboxMessage]
   queued_pending : Array[PendingChatOp]
   first_sends : Map[String, FirstChatSends]
+  first_stations_read : Map[String, Bool]
   queued_overlays : Array[ChangingOverlay]
   in_flight_threads : Map[String, String]
   delivering_threads : Map[String, String]
@@ -186,6 +187,7 @@ pub fn LocalOutbox::new(
     queued_messages: [],
     queued_pending: [],
     first_sends: Map::new(),
+    first_stations_read: Map::new(),
     queued_overlays: [],
     in_flight_threads: Map::new(),
     delivering_threads: Map::new(),
@@ -232,6 +234,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
     self.station_epochs.set(self.queued_overlays[i].station, self.station_epoch(self.queued_overlays[i].station))
   }
   self.first_sends.clear()
+  self.first_stations_read.clear()
   self.db = new_db
   self.queued_messages.clear()
   self.queued_pending.clear()
@@ -500,10 +503,6 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
   self.pending_load_failed = !all_pending_ok
   for i in 0..<prows.length() {
     let pr = prows[i]
-    if pr.first_send {
-      self.read_first_sends(pr.station, pr.key, pr.json)
-      continue
-    }
     let mut dup = false
     for k in 0..<self.queued_pending.length() {
       if self.queued_pending[k].station == pr.station && self.queued_pending[k].client_key == pr.key {

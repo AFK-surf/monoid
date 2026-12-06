@@ -3,6 +3,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "present"
+import "shell"
 import "wire"
 
 fn flow_pick_params(of_name : String, fields : String = "") -> String {
@@ -214,4 +215,71 @@ test "core-flows: Claude TUI changes an existing chat and a preset on supporting
   let _ = ch_refused(core, 6, "pick.save", flow_pick_params(session, ",\"tui\":true"))
   let _ = rt.run_ready()
   ch_must(station.count("POST", "/sessions/s-1/settings") == 1, "an older station receives no unsupported TUI change")
+}
+
+fn flow_pick_profile_parts(rt : effect::Runtime) -> SimAccountDb {
+  let backing = SimAccountDb::new(rt)
+  let host = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _name : String, _body : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if j_str(args, "sql") != "SELECT profiles IS NOT NULL, profiles -> ?2 FROM station_part_profiles WHERE address = ?1" {
+        return backing.answer(op, args)
+      }
+      let params = present::cj_arr(args, "params")
+      let raw = match backing.station_docs.get(p_str(params, 0) + ":overview") {
+        Some((_, _, json, _)) => json
+        None => "{}"
+      }
+      let row = match (base_codec::json_parse(raw), base_codec::json_parse(p_str(params, 1).slice(2, p_str(params, 1).length()))) {
+        (base_codec::JsonParseResult::Ok(overview), base_codec::JsonParseResult::Ok(base_codec::Json::Str(id))) =>
+        base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(base_codec::json_stringify(present::overview_profile(overview, id)))])
+        _ => return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_arr([row]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  SimAccountDb::{ ..backing, sh: host }
+}
+
+test "core-flows: model effort defaults and saved speed are independent of picker drafts" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let sim = flow_pick_profile_parts(rt)
+  let core = ch_core(rt, station, backing=Some(sim))
+  let addr = ch_st("st1")
+  let overview = #|{"modelSpeeds":true,"profiles":[{"id":"plan","name":"Example","runtime":"codex","runtimes":["codex"],"models":["gpt-6-astra"],"fast":true,"access":{"kind":"subscription"},"check":{"state":"ok","modelEfforts":{"codex":{"gpt-6-astra":["low","medium","high"]}},"modelEffortDefaults":{"codex":{"gpt-6-astra":"medium"}}}},{"id":"api","name":"Example API","runtime":"codex","runtimes":["codex"],"models":["gpt-6-astra"],"access":{"kind":"env"},"check":{"state":"ok"}}]}
+  ch_overview(core, "st1", overview)
+  let row = fn(profile : String, speed : String) -> String {
+    "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"title\":\"Example\",\"lastActiveAt\":9000,\"agents\":[{\"key\":\"s-1\",\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"profile\":\"" + profile + "\",\"fast\":" + speed + "}]}"
+  }
+  sim.sessions.set(addr + ":s-1", #|{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"plan","fast":null}
+  )
+  sim.threads.set(addr + ":7", #|{"id":7,"session":"s-1","sessions":["s-1"],"title":"Example","read":0,"last":0}
+  )
+  sc_put_chat(core, addr, "s-1", 1.0, "s-1", row("plan", "null"))
+  let session = "session:s-1"
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}"
+  let pick = ch_pick(core, 1, addr, session)
+  ch_must(ch_s(pick, "effortDefault") == "medium" && ch_s(pick, "fastPlan") == "true", "the model's own effort and account's fast plan are shown")
+  ch_must(ch_s(pick, "fastText") == "Fast", "the inherited speed is effective: " + ch_s(pick, "fastText"))
+  let _ = ch_ok(core, 2, "pick.set", flow_pick_params(session, ",\"fast\":false,\"effort\":\"high\""))
+  let draft = ch_pick(core, 3, addr, session)
+  ch_must(ch_text(draft, ["draft", "effort"]) == "high" && ch_s(draft, "effortDefault") == "medium", "the draft leaves the model's own effort intact")
+  ch_must(ch_s(draft, "fastText") == "Fast", "an unsaved setting leaves the speed summary intact")
+  let agents = present::cj_arr(ch_topic(core, 4, topic), "agents")
+  ch_must(agents.length() == 1 && ch_s(agents[0], "fastText") == "Fast", "the composer uses the saved speed: " + base_codec::json_stringify(base_codec::json_arr(agents)))
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "chat-shared", data: row("api", "null") },
+    wire::Event::{
+      id: None,
+      name: "session",
+      data: #|{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"api","fast":null}
+    },
+  ])
+  let _ = rt.run_ready()
+  let newer_agents = present::cj_arr(ch_topic(core, 5, topic), "agents")
+  ch_must(newer_agents.length() == 1 && cj_string(newer_agents[0], "fastText").is_none(), "the composer drops Fast after the agent moves to the API account")
+  ch_must(cj_string(ch_pick(core, 6, addr, session), "fastText").is_none(), "the picker follows the same account change")
 }

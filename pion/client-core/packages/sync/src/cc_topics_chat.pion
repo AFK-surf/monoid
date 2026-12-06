@@ -340,7 +340,10 @@ fn ClientCore::answer_chat_view(
     sql::SqlResult::Ok(j0) => {
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
       let first = match (eff_th, final_sess) {
-        (None, Some(sk)) => self.local_outbox.first_sends.get(first_sends_key(final_st, sk))
+        (None, Some(sk)) => {
+          let _ = self.local_outbox.load_first_send(final_st, sk)
+          self.local_outbox.first_sends.get(first_sends_key(final_st, sk))
+        }
         _ => None
       }
       let with_first = match first {
