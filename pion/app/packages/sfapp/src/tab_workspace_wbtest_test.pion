@@ -1,3 +1,4 @@
+import "hostapi"
 import "mbt_compat"
 import "settings"
 import "sfbase"
@@ -8,18 +9,22 @@ import "ui"
 // keeps in the tab's sessionStorage): anchored as it is first known, never moved by the prefs another tab of the site
 // writes through the one core they share; the person's switch in it kept by the tab and still written to the prefs
 // (where a tab opened next opens); one gone from the account (deleted, left, another account's in its place) let go of
-// for the first one there, and forgotten as the person signs out. A host that keeps none (every native one) unchanged.
+// for the first one there once the account's workspaces are read whole (never for a read that failed for now), and
+// forgotten as the person signs out (a link's kept through the sign-in page shown first). Over another app (the
+// extension's window) the sheet's workspace is the tab's too. A host that keeps none (every native one) unchanged.
 
 ///|
-/// A tab's own keeping as the page has it: what it kept, every write.
+/// A tab's own keeping as the page has it (pion_mbcore_bridge.mjs's tabWorkspace*): what it kept, the workspace a link
+/// opened it on ("" none), every write.
 struct FakeTab {
   mut kept : String
+  mut link : String
   writes : Array[String]
 }
 
 ///|
-fn fake_tab(kept : String) -> FakeTab {
-  FakeTab::{ kept: kept, writes: [] }
+fn fake_tab(kept : String, link? : String) -> FakeTab {
+  FakeTab::{ kept: kept, link: link.unwrap_or(""), writes: [] }
 }
 
 ///|
@@ -28,17 +33,32 @@ fn fake_tab_given(tab : FakeTab) -> Unit {
     read: fn() { tab.kept },
     write: fn(ws) {
       tab.kept = ws
+      tab.link = ""
       tab.writes.push(ws)
+    },
+    forget_stale: fn() {
+      if tab.link == "" || tab.kept != tab.link {
+        tab.kept = ""
+        tab.link = ""
+      }
     },
   }))
 }
 
 ///|
-/// What another tab, or the account, changes in the one core: the workspaces the account has no more (`gone`), and
-/// whether it is signed out.
+/// What another tab, or the account, changes in the one core: the workspaces the account has no more (`gone`), whether
+/// they are read with an error (`failing`: `loaded: false`, the core's cloud.ts on a network's failure), whether it is
+/// signed out; what the share sheet asked of which workspace (`shared_in`: its `shareIn` scopes).
 struct Elsewhere {
   gone : Array[String]
+  mut failing : Bool
   mut signed_out : Bool
+  shared_in : Array[String]
+}
+
+///|
+fn elsewhere() -> Elsewhere {
+  Elsewhere::{ gone: [], failing: false, signed_out: false, shared_in: [] }
 }
 
 ///|
@@ -52,10 +72,13 @@ fn tab_src(base : sfbase::Source, away : Elsewhere, calls : Array[(String, Strin
         settings::fixture_followed()
       }
       let got = base.topic(name, params).get().snapshot()
+      if name == "shareIn" {
+        away.shared_in.push(settings::text(Some(mbt_compat::MbtJson::Object(params)), "scope"))
+      }
       match (name, got.value) {
         ("accounts", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
         ("workspaces", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
-        ("workspaces", Some(.Array(accounts))) if !away.gone.is_empty() => {
+        ("workspaces", Some(.Array(accounts))) if !away.gone.is_empty() || away.failing => {
           let kept = mbt_compat::arr_map(accounts, fn(a) {
             match a {
               .Object(m) => {
@@ -64,6 +87,10 @@ fn tab_src(base : sfbase::Source, away : Elsewhere, calls : Array[(String, Strin
                   Some(.Array(list)) =>
                   m.set("workspaces", mbt_compat::MbtJson::Array(mbt_compat::arr_filter(list, fn(w) { !away.gone.contains(settings::text(Some(w), "id")) })))
                   _ => ()
+                }
+                if away.failing {
+                  m.set("loaded", mbt_compat::MbtJson::False)
+                  m.set("error", mbt_compat::MbtJson::String("network"))
                 }
                 mbt_compat::MbtJson::Object(m)
               }
@@ -119,7 +146,7 @@ test "a browser's tab, at 60 and 120 frames a second: anchored to the workspace 
       new_run()
       let tab = fake_tab("")
       fake_tab_given(tab)
-      let away = Elsewhere::{ gone: [], signed_out: false }
+      let away = elsewhere()
       let calls : Array[(String, String)] = []
       let src = tab_src(sffixture::fixture("home"), away, calls)
       let t = tab_tester(src, fps, w=w)
@@ -152,6 +179,19 @@ test "a browser's tab, at 60 and 120 frames a second: anchored to the workspace 
       if tab.kept != other { panic("\{at}: the tab's own switch not kept (\{tab.kept})") }
       if tab_prefs_ws(src) != other { panic("\{at}: the tab's own switch not written to the prefs") }
       if mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("\"workspace\":\"" + other + "\"") }).length() != pref_writes + 1 { panic("\{at}: the switch's prefs.set not called once") }
+      // its workspaces read with an error for now (a network's failure) leaving it out: the first shown meanwhile, the
+      // anchor and the tab's keeping as they were; read again, it is back
+      away.gone.push(other)
+      away.failing = true
+      settings::fixture_changed()
+      t.run_for(ui::move_most_ms)
+      if tab.kept != other { panic("\{at}: a failed read overwrote the tab's keeping (\{tab.kept})") }
+      if sfbase::app.picked.untracked() != other { panic("\{at}: a failed read moved the anchor (\{sfbase::app.picked.untracked()})") }
+      away.gone.clear()
+      away.failing = false
+      settings::fixture_changed()
+      t.run_for(ui::move_most_ms)
+      if tab_in_view(src) != other || tab.kept != other { panic("\{at}: read again, not back on \{other} (\{tab_in_view(src)}, kept \{tab.kept})") }
       // its workspace deleted (or left, or another account's): the account's first in its place, kept anew
       away.gone.push(other)
       settings::fixture_changed()
@@ -189,7 +229,7 @@ test "a browser's tab reloaded: the workspace it kept shown from the start, what
     new_run()
     let tab = fake_tab("ws2")
     fake_tab_given(tab)
-    let away = Elsewhere::{ gone: [], signed_out: false }
+    let away = elsewhere()
     let src = tab_src(sffixture::fixture("home"), away, [])
     let _t = tab_tester(src, fps)
     if tab_prefs_ws(src) == "ws2" { panic("\{at}: the fixture's prefs already say ws2: the test proves nothing") }
@@ -199,7 +239,7 @@ test "a browser's tab reloaded: the workspace it kept shown from the start, what
     new_run()
     let tab = fake_tab("ws-deleted")
     fake_tab_given(tab)
-    let away = Elsewhere::{ gone: [], signed_out: false }
+    let away = elsewhere()
     let src = tab_src(sffixture::fixture("home"), away, [])
     let _t = tab_tester(src, fps)
     let shown = tab_in_view(src)
@@ -211,7 +251,7 @@ test "a browser's tab reloaded: the workspace it kept shown from the start, what
 ///|
 test "no browser's tab (every native host): the first window follows the prefs as before, anchored by nothing" {
   new_run()
-  let away = Elsewhere::{ gone: [], signed_out: false }
+  let away = elsewhere()
   let src = tab_src(sffixture::fixture("home"), away, [])
   let t = tab_tester(src, 60.0)
   let first = tab_in_view(src)
@@ -221,4 +261,66 @@ test "no browser's tab (every native host): the first window follows the prefs a
   other_tab_writes(src, other)
   t.run_for(ui::move_most_ms)
   if tab_in_view(src) != other { panic("the first window no longer follows the prefs (\{tab_in_view(src)})") }
+}
+
+///|
+test "a browser's tab opened on a workspace's link signed out: the link's workspace kept through the sign-in page, shown once signed in; an earlier session's forgotten there" {
+  for fps in [60.0, 120.0] {
+    let at = "\{fps} fps"
+    // a link to ws2 (the prefs say another), opened signed out
+    new_run()
+    let tab = fake_tab("ws2", link="ws2")
+    fake_tab_given(tab)
+    let away = elsewhere()
+    away.signed_out = true
+    let src = tab_src(sffixture::fixture("home"), away, [])
+    let t = tab_tester(src, fps)
+    if tab.kept != "ws2" { panic("\{at}: the sign-in page forgot the link's workspace (\{tab.kept})") }
+    // signed in: the link's workspace shown and anchored
+    away.signed_out = false
+    settings::fixture_changed()
+    t.run_for(ui::move_most_ms)
+    if tab_prefs_ws(src) == "ws2" { panic("\{at}: the fixture's prefs already say ws2: the test proves nothing") }
+    if tab_in_view(src) != "ws2" || tab.kept != "ws2" || tab.link != "" { panic("\{at}: signed in, not on the link's ws2 (\{tab_in_view(src)}, kept \{tab.kept}, link \{tab.link})") }
+    // an earlier session's workspace (no link), the sign-in page shown first: forgotten, the prefs followed once signed in
+    new_run()
+    let tab = fake_tab("ws2")
+    fake_tab_given(tab)
+    let away = elsewhere()
+    away.signed_out = true
+    let src = tab_src(sffixture::fixture("home"), away, [])
+    let t = tab_tester(src, fps)
+    if tab.kept != "" || sfbase::app.picked.untracked() != "" { panic("\{at}: an earlier session's workspace kept by the sign-in page (\{tab.kept})") }
+    away.signed_out = false
+    settings::fixture_changed()
+    t.run_for(ui::move_most_ms)
+    if tab_in_view(src) != tab_prefs_ws(src) || tab.kept != tab_prefs_ws(src) { panic("\{at}: signed in, not the prefs' (\{tab_in_view(src)}, kept \{tab.kept})") }
+  }
+}
+
+///|
+test "a browser's tab over another app (the extension's window): the sheet's chats of the tab's own workspace, never the prefs another tab writes; signed out there, the tab's workspace forgotten" {
+  new_run()
+  let tab = fake_tab("")
+  fake_tab_given(tab)
+  let away = elsewhere()
+  let src = tab_src(sffixture::fixture("share-in"), away, [])
+  open_drive_fixture("share-in")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.post(hostapi::system_channel, "{\"over\":true}")
+  t.run_for(ui::move_most_ms)
+  if !sfbase::share_over.get() { panic("not over another app") }
+  let first = tab_in_view(src)
+  if first == "" || tab.kept != first { panic("over another app: not anchored (\{first}, kept \{tab.kept})") }
+  if !away.shared_in.contains(first) { panic("the sheet asked nothing of \{first}: \{away.shared_in.length()} asks") }
+  let other = if first == "ws1" { "ws2" } else { "ws1" }
+  other_tab_writes(src, other)
+  t.run_for(ui::move_most_ms)
+  if away.shared_in.contains(other) { panic("another tab's prefs moved the sheet to \{other}") }
+  if tab_in_view(src) != first || tab.kept != first { panic("another tab's prefs moved the tab over another app") }
+  // signed out over another app (no app state's tree there): the tab's workspace forgotten all the same
+  away.signed_out = true
+  settings::fixture_changed()
+  t.run_for(ui::move_most_ms)
+  if tab.kept != "" || sfbase::app.picked.untracked() != "" { panic("signed out over another app, still kept (\{tab.kept})") }
 }

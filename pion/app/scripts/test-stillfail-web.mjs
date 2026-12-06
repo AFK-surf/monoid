@@ -175,7 +175,7 @@ globalThis.sessionStorage = {
 // ---- 1. the module's imports: all resolved, no native core's ----
 const { createPionRuntime } = await import(pathToFileURL(join(bundle, "pion_wasm_rt_web.mjs")).href);
 const { attachHostBridge } = await import(pathToFileURL(join(bundle, "pion_host_bridge.mjs")).href);
-const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, TAB_WORKSPACE_KEY } = await import(
+const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceForgetStale, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY } = await import(
   pathToFileURL(join(bundle, "pion_mbcore_bridge.mjs")).href
 );
 {
@@ -189,10 +189,10 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, TAB_WORKSPACE_K
   console.log(`imports: ${imports.length} (${coreImports.length} core/link: ${coreImports.map((i) => i.name).join(", ")})`);
   check(unresolved.length === 0, `0 unresolved Wasm imports${unresolved.length ? ": " + unresolved.map((i) => i.name).join(", ") : ""}`);
   check(native.length === 0, "0 native pion_mbc_* imports");
-  check(coreImports.length === 12, "all 12 mb_core_web_*/mb_stillfail_web_* imports present");
+  check(coreImports.length === 13, "all 13 mb_core_web_*/mb_stillfail_web_* imports present");
   check(
-    coreImports.some((i) => i.name === "mb_stillfail_web_tab_workspace") && coreImports.some((i) => i.name === "mb_stillfail_web_tab_workspace_set"),
-    "the tab's workspace imports (mb_stillfail_web_tab_workspace, _set) present",
+    ["mb_stillfail_web_tab_workspace", "mb_stillfail_web_tab_workspace_set", "mb_stillfail_web_tab_workspace_forget_stale"].every((n) => coreImports.some((i) => i.name === n)),
+    "the tab's workspace imports (mb_stillfail_web_tab_workspace, _set, _forget_stale) present",
   );
 }
 
@@ -240,7 +240,10 @@ check(
   begin?.msg.params?.redirect_uri === "https://app.example/auth/callback" && begin?.msg.params?.return_to === "/chats?w=1",
   "auth.begin's redirect_uri/return_to from the page's address (mb_core_web_auth_redirect/return_to)",
 );
-check(!tabStore.has(TAB_WORKSPACE_KEY), "signed out: the tab's workspace forgotten (sfbase's tab_workspace_anchor(\"\"))");
+check(
+  tabStore.get(TAB_WORKSPACE_KEY) === "ws-b" && tabStore.get(TAB_WORKSPACE_LINK_KEY) === "ws-b",
+  "signed out on first sight: the link's ws-b kept through the sign-in page (return_to has no ?workspace= now)",
+);
 // the core gives the login page: the app hands it to the page's sign-in (ffi_web_auth -> __mbcore.signIn)
 coreSays({ id: begin.msg.id, ok: { url: "https://cloud.example/login?state=s1" } });
 await settle();
@@ -325,6 +328,17 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
   check(tabWorkspaceRead(alone) === "ws-q" && alone.history.calls[0][1] === "/mbui/#x", "tab: the address's alone leaves a clean address");
   const empty = page("?workspace=", "ws-k");
   check(tabWorkspaceRead(empty) === "ws-k" && empty.history.calls.length === 1, "tab: an empty ?workspace= taken off, what was kept read");
+  const linked = page("?workspace=ws-l", "ws-old");
+  tabWorkspaceRead(linked);
+  tabWorkspaceForgetStale(linked);
+  check(linked.store.get(TAB_WORKSPACE_KEY) === "ws-l", "tab: the sign-in page keeps the link's workspace");
+  tabWorkspaceWrite("ws-l", linked);
+  check(linked.store.get(TAB_WORKSPACE_KEY) === "ws-l" && !linked.store.has(TAB_WORKSPACE_LINK_KEY), "tab: shown signed in, the link taken");
+  tabWorkspaceForgetStale(linked);
+  check(!linked.store.has(TAB_WORKSPACE_KEY), "tab: a later sign-in page forgets what is no link's");
+  const stale = page("", "ws-old");
+  tabWorkspaceForgetStale(stale);
+  check(!stale.store.has(TAB_WORKSPACE_KEY), "tab: an earlier session's workspace forgotten by the sign-in page");
   const none = page("");
   check(tabWorkspaceRead(none) === "", "tab: nothing kept: none (the app follows the prefs)");
   tabWorkspaceWrite("ws-z", none);
@@ -341,6 +355,14 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
   }
   check(!threw, "tab: storage refused throws nothing into the app");
   check(tabWorkspaceRead({}) === "", "tab: a page with no storage nor address: none");
+  let threwStale = false;
+  try {
+    tabWorkspaceForgetStale(refusing);
+    tabWorkspaceForgetStale({});
+  } catch {
+    threwStale = true;
+  }
+  check(!threwStale, "tab: forgetting with storage refused or none throws nothing");
 }
 
 // ---- 8. a tab signed in, reloaded on the workspace it kept: shown whatever the prefs say, never moved by the prefs

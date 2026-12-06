@@ -17,12 +17,17 @@ export const CARRIED = ["inter.woff2", "jetbrains_mono.ttf", "math_glyphs.gz", "
 /// duplicated), apart from the prefs the site's tabs share through the one core.
 export const TAB_WORKSPACE_KEY = "stillfail.tabWorkspace";
 
+/// The workspace a link opened this tab on (`?workspace=`), kept beside it till the tab is signed in and shows one:
+/// what its sign-in page keeps (tabWorkspaceForgetStale), where an earlier session's workspace is forgotten.
+export const TAB_WORKSPACE_LINK_KEY = "stillfail.tabWorkspaceLink";
+
 /// The address's query parameter a link opens a tab on a workspace by (`/mbui/?workspace=<id>`).
 export const TAB_WORKSPACE_PARAM = "workspace";
 
 /// The workspace this tab shows as it loads (sfbase's TabWorkspace `read`): the address's `?workspace=`, taken off the
-/// address in place (history.replaceState: no entry added, the address clean again) and kept as the tab's own, else what
-/// the tab kept, else "" (none: the app follows the prefs till it knows the one it shows).
+/// address in place (history.replaceState: no entry added, the address clean again) and kept as the tab's own and as the
+/// link's (kept through a sign-in, which comes back to the address without it), else what the tab kept, else "" (none:
+/// the app follows the prefs till it knows the one it shows).
 export function tabWorkspaceRead(page = globalThis) {
   const storage = tabStorage(page);
   const loc = page.location;
@@ -38,7 +43,12 @@ export function tabWorkspaceRead(page = globalThis) {
         // (an address the page may not set: the parameter stays, read again as the tab reloads)
       }
       if (given !== "") {
-        tabWorkspaceWrite(given, page);
+        try {
+          storage?.setItem(TAB_WORKSPACE_KEY, given);
+          storage?.setItem(TAB_WORKSPACE_LINK_KEY, given);
+        } catch {
+          // (storage refused: shown now, not kept)
+        }
         return given;
       }
     }
@@ -50,14 +60,31 @@ export function tabWorkspaceRead(page = globalThis) {
   }
 }
 
-/// The workspace this tab shows kept as its own (sfbase's TabWorkspace `write`), "" forgetting it.
+/// The workspace this tab shows signed in kept as its own (sfbase's TabWorkspace `write`), "" forgetting it (signed out
+/// after being signed in); a link's either way taken.
 export function tabWorkspaceWrite(ws, page = globalThis) {
   const storage = tabStorage(page);
   try {
     if (ws) storage?.setItem(TAB_WORKSPACE_KEY, ws);
     else storage?.removeItem(TAB_WORKSPACE_KEY);
+    storage?.removeItem(TAB_WORKSPACE_LINK_KEY);
   } catch {
     // (storage refused: a private window's, full; the tab still shows it, its next load following the prefs)
+  }
+}
+
+/// The tab's sign-in page shown before it was signed in (sfbase's TabWorkspace `forget_stale`): what an earlier session
+/// kept forgotten, the workspace a link opened it on kept for the sign-in to come.
+export function tabWorkspaceForgetStale(page = globalThis) {
+  const storage = tabStorage(page);
+  try {
+    const link = storage?.getItem(TAB_WORKSPACE_LINK_KEY) ?? null;
+    if (link === null || storage?.getItem(TAB_WORKSPACE_KEY) !== link) {
+      storage?.removeItem(TAB_WORKSPACE_KEY);
+      storage?.removeItem(TAB_WORKSPACE_LINK_KEY);
+    }
+  } catch {
+    // (storage refused: nothing kept to forget)
   }
 }
 
@@ -119,6 +146,9 @@ export function attachMbcoreBridge(rt) {
     },
     mb_stillfail_web_tab_workspace_set(wsPtr, wsLen) {
       tabWorkspaceWrite(rt.readUtf8(wsPtr, wsLen));
+    },
+    mb_stillfail_web_tab_workspace_forget_stale() {
+      tabWorkspaceForgetStale();
     },
     mb_stillfail_web_tell(wPtr, wLen, aPtr, aLen, bPtr, bLen, n, m) {
       const R = globalThis.__mbreports;

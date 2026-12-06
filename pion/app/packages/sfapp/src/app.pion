@@ -952,18 +952,25 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     }
   })
   // (a browser's tab anchored to the workspace it shows once signed in: the prefs another tab writes never move it;
-  // one gone from the account let go of for the first there, sfbase's tab_workspace_anchor. No other host has one.)
+  // one the account's workspaces, read whole, have no more let go of for the first there; let go of signed out, in the
+  // app or over another app (share_over: no app state's tree then). sfbase's tab_workspace_shown. No other host has one.)
   if first && sfbase::tab_keeps_workspace() {
     root.reacts(fn() {
-      if app_is(src) is .SignedIn {
-        mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id })
-      } else {
-        None
+      match app_is(src) {
+        .SignedIn =>
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) => (1, w.id, sfbase::workspaces_read_whole(src))
+          None => if landing_now(src) { (3, "", sfbase::workspaces_read_whole(src)) } else { (0, "", false) }
+        }
+        .SignedOut => (2, "", false)
+        _ => (0, "", false)
       }
-    }, fn(ws) {
-      match ws {
-        Some(id) => sfbase::tab_workspace_anchor(id)
-        None => ()
+    }, fn(said) {
+      match said.0 {
+        1 => sfbase::tab_workspace_shown(said.1, said.2)
+        2 => sfbase::tab_workspace_signed_out()
+        3 => if said.2 { sfbase::tab_workspace_none() }
+        _ => ()
       }
     })
   }
@@ -1002,7 +1009,6 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     if on {
       sfbase::note_workspace_pref("")
       sfbase::note_list_query_pref("", "", "")
-      sfbase::tab_workspace_anchor("")
     }
   })
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
@@ -1106,8 +1112,6 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         first_shown_at.v = -1.0
         sfbase::note_workspace_pref("")
         sfbase::note_list_query_pref("", "", "")
-        // (a browser's tab lets its workspace go: signed in again, it opens where the prefs say)
-        sfbase::tab_workspace_anchor("")
         sfbase::kept_left_invalidate_global()
         signed_out_tree(v, src)
       }
