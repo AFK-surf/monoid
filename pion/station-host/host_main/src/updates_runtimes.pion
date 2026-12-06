@@ -686,8 +686,10 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
 /// `runLines`: a command to its end (`limit_ms` at most, cancelled by `stop`, its whole group ended on timeout/stop),
 /// what it said line by line (both streams), its exit (-1 a signal/stop, -2 timed out).
 fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
-  let opts = proc::SpawnOptions::{ cwd: env_get(w, "TMPDIR").unwrap_or("/tmp"), env_set: Map::new(), env_unset: [], clear_env: false }
-  opts.env_set.set("PATH", run_lines_path_for(plan, path, station_sys::os_name()))
+  let os = station_sys::os_name()
+  let cwd = run_lines_cwd(os, env_get(w, "TMPDIR"), env_get(w, "TEMP"), env_get(w, "TMP"), station_sys::tmpdir())
+  let opts = proc::SpawnOptions::{ cwd: cwd, env_set: Map::new(), env_unset: [], clear_env: false }
+  opts.env_set.set("PATH", run_lines_path_for(plan, path, os))
   let argv = [plan.program]
   for a in plan.args { argv.push(a) }
   let child = match proc::child_spawn(w, argv, opts) { Ok(c) => c; Err(e) => return (false, e + "\n", -1) }

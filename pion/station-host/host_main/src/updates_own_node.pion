@@ -92,16 +92,7 @@ fn own_node_for_app(w : World, data : String, app : String) -> Option[OwnNode] {
 
 /// Appends `dir` to `path` if not already present (case-insensitive on Windows, exact on POSIX).
 fn append_path_for_os(path : String, dir : String, os : String) -> String {
-  if dir == "" { return path }
-  let sep = os_path_list_sep(os)
-  let want = if os == "win32" { station_common::ascii_lower(dir) } else { dir }
-  if path != "" {
-    for d in path.split(sep) {
-      let cur = if os == "win32" { station_common::ascii_lower(d) } else { d }
-      if cur == want { return path }
-    }
-  }
-  if path == "" { dir } else { path + sep + dir }
+  host_upkeep::append_path_for_os(path, dir, os)
 }
 
 /// Prepends `dir` to `path` (`platform.prependPath`), so an own-Node's npm runs on its own node first.
@@ -111,41 +102,34 @@ fn prepend_path_for_os(path : String, dir : String, os : String) -> String {
   if path == "" { dir } else { dir + sep + path }
 }
 
-fn sort_strings_desc(items : Array[String]) -> Unit {
-  let n = items.length()
-  for i in 1..<n {
-    let key = items[i]
-    let mut j = i - 1
-    while j >= 0 && items[j] < key {
-      items[j + 1] = items[j]
-      j = j - 1
-    }
-    items[j + 1] = key
-  }
-}
-
 /// `putOwnNodes` / `putOwnNodesSoon`: appends every installed `<data>/node/node-v*` bin (newest first) to `path`,
 /// behind anything already on the machine's PATH.
 fn put_own_nodes_in_path(path : String, data : String, os : String, arch : String) -> String {
-  let build = match node_build_for(os, arch, "0", "") { Some(b) => b; None => return path }
-  let home = own_node_home_for(data, os)
-  let raw = match station_sys::read_dir(home) { Some(xs) => xs; None => return path }
-  let names : Array[String] = []
-  for n in raw { if n.starts_with("node-v") { names.push(n) } }
-  sort_strings_desc(names)
-  let sep = os_path_sep(os)
-  let mut out = path
-  for name in names {
-    let at = path_join_os(sep, home, name)
-    let bin = path_join_os(sep, at, build.bin)
-    let npm = path_join_os(sep, bin, build.npm)
-    if station_sys::stat_raw(npm).is_some() { out = append_path_for_os(out, bin, os) }
-  }
-  out
+  host_upkeep::path_with_own_nodes_for(path, data, os, arch)
 }
 
 fn path_with_own_nodes(path : String, data : String) -> String {
-  put_own_nodes_in_path(path, data, station_sys::os_name(), station_sys::arch_name())
+  host_upkeep::path_with_own_nodes(path, data)
+}
+
+/// Cross-platform working directory for `run_lines`: checks `TMPDIR`, `TEMP`, `TMP`, then `fallback`
+/// (`station_sys::tmpdir()`), never hardcoding `/tmp` on Windows.
+fn run_lines_cwd(
+  os : String,
+  tmpdir : Option[String],
+  temp : Option[String],
+  tmp : Option[String],
+  fallback : String,
+) -> String {
+  for cand in [tmpdir, temp, tmp] {
+    match cand {
+      Some(d) if d.trim() != "" => return d.trim()
+      _ => ()
+    }
+  }
+  let fb = fallback.trim()
+  if fb != "" && !(os == "win32" && fb == "/tmp") { return fb }
+  if os == "win32" { "." } else { "/tmp" }
 }
 
 /// `removeOwnNodeLinks`: removes legacy symlinks in `<home>/.local/bin` pointing into `<data>/node/`, leaving
@@ -247,9 +231,10 @@ fn install_own_node_with(
   fetch_sums : (String) -> Result[String, String],
   download_archive : (String, String) -> Result[Unit, String],
   extract_archive : (String, String, String) -> Result[Unit, host_upkeep::Said],
+  remove_tree : (String, String) -> Result[Unit, String],
 ) -> Result[Unit, host_upkeep::Said] {
   let _ = lock.lock()
-  let res = place_own_node_with(stop, data, node, node_dist, os, on_progress, fetch_sums, download_archive, extract_archive)
+  let res = place_own_node_with(stop, data, node, node_dist, os, on_progress, fetch_sums, download_archive, extract_archive, remove_tree)
   lock.unlock()
   res
 }
@@ -290,6 +275,9 @@ fn install_own_node(
       if tar_code == -2 { return Err(said("station.updates.timedOut", [])) }
       Err(host_upkeep::Said::Text(tail_said(tar_said, host_upkeep::config_lang(w, data))))
     },
+    fn(root : String, target : String) -> Result[Unit, String] {
+      host_upkeep::remove_tree_under_root(root, target)
+    },
   )
   match res {
     Ok(_) => io_eprintln(w, "updates: Node installed for npm: " + node.at)
@@ -310,6 +298,7 @@ fn place_own_node_with(
   fetch_sums : (String) -> Result[String, String],
   download_archive : (String, String) -> Result[Unit, String],
   extract_archive : (String, String, String) -> Result[Unit, host_upkeep::Said],
+  remove_tree : (String, String) -> Result[Unit, String],
 ) -> Result[Unit, host_upkeep::Said] {
   let sep = os_path_sep(os)
   let npm_bin = path_join_os(sep, node.bin, node.build.npm)
@@ -345,7 +334,15 @@ fn place_own_node_with(
     return Err(said("station.updates.nodeUnverified", []))
   }
   on_progress(said("station.updates.installing", []))
-  let _ = host_upkeep::remove_tree_under_root(home, unpacked)
+  if station_sys::lstat_raw(unpacked).is_some() {
+    match remove_tree(home, unpacked) {
+      Ok(_) => ()
+      Err(e) => {
+        let _ = station_sys::unlink(file)
+        return Err(host_upkeep::Said::Text(e))
+      }
+    }
+  }
   if !station_sys::mkdir_p(unpacked) {
     let _ = station_sys::unlink(file)
     return Err(host_upkeep::Said::Text("cannot create Node unpack directory: " + unpacked))
@@ -355,15 +352,23 @@ fn place_own_node_with(
   match extract_res {
     Ok(_) => ()
     Err(why) => {
-      let _ = host_upkeep::remove_tree_under_root(home, unpacked)
+      let _ = remove_tree(home, unpacked)
       return Err(why)
     }
   }
-  let _ = host_upkeep::remove_tree_under_root(home, node.at)
+  if station_sys::lstat_raw(node.at).is_some() {
+    match remove_tree(home, node.at) {
+      Ok(_) => ()
+      Err(e) => {
+        let _ = remove_tree(home, unpacked)
+        return Err(host_upkeep::Said::Text(e))
+      }
+    }
+  }
   let moved = station_sys::rename(path_join_os(sep, unpacked, dist), node.at)
-  let _ = host_upkeep::remove_tree_under_root(home, unpacked)
+  let _ = remove_tree(home, unpacked)
   if !moved || station_sys::stat_raw(npm_bin).is_none() {
-    let _ = host_upkeep::remove_tree_under_root(home, node.at)
+    let _ = remove_tree(home, node.at)
     return Err(said("station.updates.nodeUnverified", []))
   }
   Ok(())

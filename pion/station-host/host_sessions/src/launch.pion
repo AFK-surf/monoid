@@ -130,13 +130,26 @@ fn setup_access(w : World,login : base_codec::Json) -> Result[Option[String],Str
 }
 
 fn program_on_path(w : World, prog : String) -> Bool {
-  if prog == "" { return false }
-  if prog.contains("/") { return fs_exists(w, prog) }
-  let path = env_get(w, "PATH").unwrap_or("")
-  for dir in path.split(":") {
-    if dir != "" && fs_exists(w, dir + "/" + prog) { return true }
+  host_upkeep::program_on_path_for_os(env_get(w, "PATH").unwrap_or(""), prog, station_sys::os_name())
+}
+
+/// Checks `spec.program` against `base_path` plus any installed station-owned Node bins (`<data>/node/node-v*`)
+/// behind system PATH, and appends those bins to `spec.env`'s `PATH` so the spawned runtime process finds both
+/// its command and its Node (`station/src/updates/updates.ts` `putOwnNodes` / `putOwnNodesSoon`).
+fn apply_own_node_path_to_launch(
+  spec : station_drivers::DriverLaunchSpec,
+  runtime : String,
+  base_path : String,
+  data : String,
+  os : String,
+  arch : String,
+) -> Result[Unit, String] {
+  let effective_path = host_upkeep::path_with_own_nodes_for(base_path, data, os, arch)
+  if !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
+    return Err(missing_runtime_error(runtime, spec.program))
   }
-  false
+  host_upkeep::apply_own_nodes_to_env(spec.env, base_path, data, os, arch)
+  Ok(())
 }
 
 fn missing_runtime_error(runtime : String, prog : String) -> String {
@@ -251,7 +264,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     external,
     session_git_identity(data, db, row, home),
   )?
-  if !program_on_path(w, spec.program) { return Err(missing_runtime_error(runtime, spec.program)) }
+  apply_own_node_path_to_launch(spec, runtime, env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name())?
   match kind {
     station_drivers::RuntimeKind::Dsh => dsh_prepare_launch(profile.home, skey, spec)?
     station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instructions, skills)?
