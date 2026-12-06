@@ -92,6 +92,9 @@ const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "c
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
+  ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
+  ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', "if (!Array.isArray(value.resourceSpans))"]],
+
   ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
   ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
@@ -552,6 +555,18 @@ class Loopback {
     if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
     if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
+    if (method === "POST" && p === "/v1/telemetry/traces") {
+      let body;
+      try {
+        body = this.#readJson(req, raw);
+      } catch (error) {
+        return this.#refuse(res, `/v1/telemetry/traces body refused: ${error.message}`, 400, "invalid_request");
+      }
+      if (!Array.isArray(body?.resourceSpans)) {
+        return this.#refuse(res, "/v1/telemetry/traces: no OTLP resources", 400, "invalid_request");
+      }
+      return this.#json(res, 200, { accepted: true });
+    }
     // the account deleted (`api.ts` `DELETE /v1/me`): every session of it ended (`erase`)
     if (method === "DELETE" && p === "/v1/me") {
       for (const [, a] of [...this.sessions]) if (a.sub === account.sub) this.revoke(a.sid);
@@ -846,6 +861,15 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(old.status, 401);
     const refreshed = await core.call(6, "auth.refresh", {});
     assert.ok(refreshed.ok !== undefined, JSON.stringify(refreshed));
+    state.step = "client trace batch";
+    await core.call(61, "client.reports", { on: true });
+    await core.call(62, "client.wake", { away: 1 });
+    const telemetry = await cloud.heard((e) => e.path === "/v1/telemetry/traces"
+      && JSON.parse(e.raw).resourceSpans.some((r) => r.scopeSpans.some((s) => s.spans.some((span) => span.name === "client.wake"))));
+    assert.equal(telemetry.headers["content-type"], "application/json");
+    assert.equal(telemetry.headers.traceparent, undefined);
+    assert.equal(cloud.sessions.get(bearerOf(telemetry))?.kind, "access");
+    await core.call(63, "client.reports", { on: false });
     state.step = "a refresh token two rotations back";
     // the cloud keeps the last rotation alone to answer again: the refresh token signed in with, two rotations back,
     // is reuse (`refresh_reused`), and its session ends whole (asked of the live session, the core idle meanwhile)

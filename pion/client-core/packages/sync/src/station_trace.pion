@@ -1,0 +1,212 @@
+// Trace station requests at the attached transport, before either mesh or Hub serializes the head.
+import "base_codec"
+import "effect"
+
+fn station_trace_headers(headers : Array[(String, String)], span : ClientSpan) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for h in headers {
+    if ascii_lower(h.0) != "traceparent" {
+      out.push(h)
+    }
+  }
+  out.push(span.header())
+  out
+}
+
+// One opening and the snapshots it starts share a trace. The first request for each
+// initial route takes its context. Later refreshes start their own traces.
+struct StationOpeningTrace {
+  connect : ClientSpan
+  mut read : Option[ClientSpan]
+  pending : Map[String, Bool]
+}
+
+fn ClientReports::begin_station_trace(r : ClientReports, st : String, reconnect : Bool) -> StationOpeningTrace {
+  let connect = r.start_span(if reconnect { "station.reconnect" } else { "station.connect" }, 1)
+  connect.put("stillfail.station", base_codec::json_str(send_station_id(st)))
+  let trace = StationOpeningTrace::{ connect, read: None, pending: Map::new() }
+  r.station_traces.set(st, trace)
+  trace
+}
+
+fn ClientReports::begin_station_read(r : ClientReports, st : String, trace : StationOpeningTrace) -> Unit {
+  if trace.connect.generation != r.generation {
+    return
+  }
+  let read = r.start_span("station.read", 1, parent=Some(trace.connect.header().1))
+  read.put("stillfail.station", base_codec::json_str(send_station_id(st)))
+  trace.read = Some(read)
+  for route in ["/overview", "/threads", "/sessions", "/chats?marks=1&own=1", "/jobs?chats=0"] {
+    trace.pending.set(route, true)
+  }
+}
+
+fn ClientReports::request_parent(r : ClientReports, st : String, path : String, headers : Array[(String, String)]) -> Option[String] {
+  match header_said(headers, "traceparent") {
+    Some(p) => return Some(p)
+    None => ()
+  }
+  match r.parent_header() {
+    Some(p) => return Some(p)
+    None => ()
+  }
+  match r.station_traces.get(st) {
+    Some(t) if t.connect.generation == r.generation && t.pending.contains(path) => {
+      t.pending.remove(path)
+      match t.read {
+        Some(read) => Some(read.header().1)
+        None => None
+      }
+    }
+    _ => None
+  }
+}
+
+fn ClientReports::note_station_read_end(r : ClientReports, st : String, child : ClientSpan) -> Unit {
+  match r.station_traces.get(st) {
+    Some(t) => match t.read {
+      Some(read) if child.parent_id == read.span_id && child.generation == read.generation => {
+        // Record once the first result arrives. Later reads keep the same parent.
+        r.end_span(read)
+      }
+      _ => ()
+    }
+    None => ()
+  }
+}
+
+fn ClientReports::station_span(r : ClientReports, st : String, method : String, path : String, size : Int = 0, parent : Option[String] = None) -> ClientSpan {
+  let trace = r.http_span(method, admin_api_path(path), parent=parent)
+  trace.put("stillfail.station", base_codec::json_str(send_station_id(st)))
+  if size > 0 {
+    trace.put("http.request.body.size", base_codec::json_int(size))
+  }
+  trace
+}
+
+fn StationTransport::with_client_trace(t : StationTransport, st : String, reports : ClientReports) -> StationTransport {
+  StationTransport::{
+    request_k: fn(method, path, headers, body, k) {
+      if !reports.enabled {
+        (t.request_k)(method, path, headers, body, k)
+        return
+      }
+      let trace = reports.station_span(st, method, path, size=body.length(), parent=reports.request_parent(st, path, headers))
+      (t.request_k)(method, path, station_trace_headers(headers, trace), body, fn(answer) {
+        match answer {
+          effect::Exit::Succeeded(r) => reports.end_http_span(trace, r.status, r.body.length())
+          effect::Exit::Failed(_) => reports.end_http_span(trace, 0, -1, failed=true)
+          effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
+        }
+        reports.note_station_read_end(st, trace)
+        k(answer)
+      })
+    },
+    stream_k: fn(path, headers, chunk, k) {
+      if !reports.enabled {
+        (t.stream_k)(path, headers, chunk, k)
+        return
+      }
+      let trace = reports.station_span(st, "GET", path, parent=reports.request_parent(st, path, headers))
+      let head = fn() { reports.end_http_span(trace, 200, -1) }
+      (t.stream_k)(path, station_trace_headers(headers, trace), fn(bytes) {
+        head()
+        chunk(bytes)
+      }, fn(answer) {
+        reports.end_station_open(trace, answer)
+        k(answer)
+      })
+    },
+  }
+}
+
+fn ClientReports::end_station_open(reports : ClientReports, trace : ClientSpan, answer : effect::Exit[Unit]) -> Unit {
+  match answer {
+    effect::Exit::Succeeded(_) => reports.end_http_span(trace, 200, -1)
+    effect::Exit::Failed(_) => reports.end_http_span(trace, 0, -1, failed=true)
+    effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
+  }
+}
+
+fn StationEventStream::with_client_trace(t : StationEventStream, st : String, reports : ClientReports) -> StationEventStream {
+  let traced = fn(path : String, headers : Array[(String, String)], on_head : (Array[(String, String)]) -> Unit,
+    k : (effect::Exit[Unit]) -> Unit) -> (Array[(String, String)], (Array[(String, String)]) -> Unit, (effect::Exit[Unit]) -> Unit) {
+    if !reports.enabled { return (headers, on_head, k) }
+    let trace = reports.station_span(st, "GET", path, parent=reports.request_parent(st, path, headers))
+    (station_trace_headers(headers, trace), fn(hs) {
+      reports.end_http_span(trace, 200, -1)
+      on_head(hs)
+    }, fn(answer) {
+      reports.end_station_open(trace, answer)
+      k(answer)
+    })
+  }
+  StationEventStream::{
+    open_k: fn(path, headers, on_head, on_chunk, k) {
+      let (hs, head, done) = traced(path, headers, on_head, k)
+      (t.open_k)(path, hs, head, on_chunk, done)
+    },
+    open_live_k: match t.open_live_k {
+      Some(open) => Some(fn(path, headers, on_head, on_chunk, on_live, k) {
+        let (hs, head, done) = traced(path, headers, on_head, k)
+        open(path, hs, head, on_chunk, on_live, done)
+      })
+      None => None
+    },
+  }
+}
+
+fn StationStreams::with_client_trace(t : StationStreams, st : String, reports : ClientReports) -> StationStreams {
+  StationStreams::{
+    bulk_lanes: t.bulk_lanes,
+    read_k: fn(method, path, headers, body, on_head, on_piece, k) {
+      if !reports.enabled {
+        (t.read_k)(method, path, headers, body, on_head, on_piece, k)
+        return
+      }
+      let trace = reports.station_span(st, method, path, size=body.length(), parent=reports.request_parent(st, path, headers))
+      let counts : Array[Int] = [0, 0]
+      (t.read_k)(method, path, station_trace_headers(headers, trace), body, fn(status, hs) {
+        counts[0] = status
+        on_head(status, hs)
+      }, fn(bytes) {
+        counts[1] += bytes.length()
+        on_piece(bytes)
+      }, fn(answer) {
+        reports.end_http_span(trace, counts[0], counts[1], failed=answer is effect::Exit::Failed(_), cancelled=answer is effect::Exit::Interrupted)
+        reports.note_station_read_end(st, trace)
+        k(answer)
+      })
+    },
+    duplex_k: match t.duplex_k {
+      Some(open) => Some(fn(method, path, headers, more, k) {
+        if !reports.enabled { open(method, path, headers, more, k); return }
+        let trace = reports.station_span(st, method, path, parent=reports.request_parent(st, path, headers))
+        open(method, path, station_trace_headers(headers, trace), more, fn(answer) {
+          match answer {
+            effect::Exit::Succeeded(r) => reports.end_http_span(trace, r.status, -1)
+            effect::Exit::Failed(_) => reports.end_http_span(trace, 0, -1, failed=true)
+            effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
+          }
+          k(answer)
+        })
+      })
+      None => None
+    },
+    screen_k: match t.screen_k {
+      Some(open) => Some(fn(path, headers, peek, ask, k) {
+        if !reports.enabled { open(path, headers, peek, ask, k); return }
+        let trace = reports.station_span(st, "POST", path, parent=reports.request_parent(st, path, headers))
+        open(path, station_trace_headers(headers, trace), peek, ask, fn(answer) {
+          match answer {
+            effect::Exit::Succeeded(r) => reports.end_http_span(trace, r.d.status, -1)
+            effect::Exit::Failed(_) => reports.end_http_span(trace, 0, -1, failed=true)
+            effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
+          }
+          k(answer)
+        })
+      })
+      None => None
+    },
+  }
+}

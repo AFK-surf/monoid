@@ -917,6 +917,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.set_state(ConnectionState::Connecting)
   }
   let headers : Array[(String, String)] = [("accept", "text/event-stream")]
+  let opening = match self.woke.reports {
+    Some(r) if r.enabled => {
+      let t = r.begin_station_trace(self.station, self.stream_no() > 0)
+      headers.push(t.connect.header())
+      Some((r, t))
+    }
+    _ => None
+  }
   let sent_since = self.last_event_id.is_some()
   let path = events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
   let my_epoch = self.stream_epoch
@@ -983,6 +991,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       return
     }
     span_closed[0] = true
+    match opening {
+      Some((r, t)) => {
+        t.connect.failed = status_code == 2
+        if interrupted { t.connect.put("stillfail.cancelled", base_codec::json_bool(true)) }
+        r.end_span(t.connect)
+      }
+      None => ()
+    }
     match self.woke.on_stream_span {
       Some(cb) => cb(StreamSpanRecord::{
         name: "GET " + admin_api_path(path),
@@ -1076,6 +1092,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           self.last_stream_resumed = stream_resumed[0]
           self.link.opened()
           self.set_state(ConnectionState::Connected)
+          match opening {
+            Some((r, t)) if !stream_resumed[0] => r.begin_station_read(self.station, t)
+            _ => ()
+          }
           let on_conn = self.on_connected
           on_conn()
         }

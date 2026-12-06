@@ -25,6 +25,7 @@ pub fn ClientCore::set_cloud_op_executor(
 }
 
 fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
+  self.client_reports.finish_call_span(ev)
   let (j, b) = protocol::encode_core_event(ev)
   self.emit_wire_out(j, bytes=b)
 }
@@ -390,6 +391,11 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
   let (headers, body) = match req.body {
     Some(b) => ([("accept", "application/json"), ("content-type", "application/json")], base_codec::json_stringify(b).to_bytes())
     None => ([("accept", "application/json")], Bytes::new(0))
+  }
+  let parent = self.client_reports.parent_header()
+  match parent {
+    Some(p) => headers.push(("traceparent", p))
+    None => ()
   }
   let _ = self.rt.fork_quiet_named("station-read:" + st + ":" + call_name, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still_readable() {

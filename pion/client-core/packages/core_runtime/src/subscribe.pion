@@ -2,6 +2,7 @@
 // and `subscribe` / `unsubscribe` of the topics the runtime answers itself.
 
 import "base_codec"
+import "mesh"
 import "protocol"
 import "sync"
 
@@ -127,6 +128,8 @@ fn remove_runtime_sub(sess : RuntimeSession, id : Int64) -> Option[RuntimeSub] {
     return None
   }
   let removed = sess.runtime_subs[found_idx]
+  chat_open_trace_finish(removed.opening, false, cancelled=true)
+  removed.opening = None
   sess.core.runtime_chat_held(id, None)
   let next_subs : Array[RuntimeSub] = []
   for i in 0..<sess.runtime_subs.length() {
@@ -156,6 +159,16 @@ fn runtime_subscribe(
   // (what `id` held before let go of first, saying nothing, before its new topic is made: `store.ts` `subscribe`'s
   // `unsubscribe(client, id)`; a `from` naming another id is left as it is)
   release_sub_id(sess, id)
+  let began = sess.sh.rt.now()
+  let opening = if topic.name == "chat" && sess.core.client_tracing() {
+    let span = sess.core.client_start_trace("chat.open", began)
+    let mut anew = true
+    for existing in sess.runtime_subs {
+      anew = anew && protocol::topic_key(existing.topic) != protocol::topic_key(topic)
+    }
+    (span.own_fn)("anew", mesh::SpanValue::Flag(anew))
+    Some(ChatOpeningTrace::{ span, computes: 1L, work_ms: 0L })
+  } else { None }
   match evaluate_runtime_topic(sess, id, topic, shown=true) {
     Some(ev) => {
       let val_opt : Option[base_codec::Json] = match ev {
@@ -174,6 +187,7 @@ fn runtime_subscribe(
       let (ag, vg) = runtime_gens(sess, topic)
       let sub = RuntimeSub::{
         id: id,
+        opening: if waiting { opening } else { None },
         topic: topic,
         keyed: keyed,
         last_val: val_opt,
@@ -218,6 +232,8 @@ fn runtime_subscribe(
       }
       let (out_j, out_b) = sess.core.encode_sub_event(topic, out_ev)
       emit_wire(out_j, payload=out_b)
+      match opening { Some(t) => t.work_ms = sess.sh.rt.now() - began; None => () }
+      if !waiting { chat_open_trace_finish(opening, err_opt.is_some()) }
       if val_opt.is_some() { pool_chats_sent(sess, topic) }
       let _ = drain_and_emit(sess)
       return true

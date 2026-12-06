@@ -18,6 +18,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     emit_fatal("missing data_dir")
     return 0
   }
+  let began = pion_core_wall_now_ms()
   // (every call to still.fail cloud as an account says the app's channel, before any goes: `cloud.ts` `channelHeader`)
   sync::set_cloud_channel_beta(beta)
   // Enforce single-owner process-lifetime directory lock (`<dir>/.core.lock`, 0ms non-blocking):
@@ -43,6 +44,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
       return 0
     }
   }
+  let shell_opened = rt.now()
   // Startup directory durability fence (Codex P1-4): confirm `<dir>` metadata is synced BEFORE
   // reading `<dir>/accounts` so any prior `-2` rename/unlink is durable before any token is used.
   // If `<dir>` cannot be fsynced transiently, stay fail-closed in `:memory:` and arm an in-instance
@@ -51,6 +53,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   let (accounts, accounts_unread) = if comma.is_some() { ([], false) } else {
     startup_accounts(sync_accounts_dir(dir) == 0, fn() -> AccountsRead { read_accounts_file_sync(dir) })
   }
+  let accounts_read = rt.now()
   let tables = DeviceWrites::new(sh)
   // Account-owned DB lifecycle (Invariant 1):
   // - Single persisted source of truth is `<dir>/accounts` under exclusive `<dir>/.core.lock`.
@@ -121,6 +124,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   )
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   let account_prefs = seed_core_prefs(db, prefs_map, core)
+  if comma.is_none() { core.init_client_reporting(account_prefs, trace_clock=Some(shell_native::now_ms)) }
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
   core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
   wire_core_storage(core, sh, prefs_map, tables)
@@ -140,6 +144,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     core.start_md_upgrade()
     core.downloads_resume()
   }
+  let db_ready = rt.now()
   let sess = new_runtime_session(
     dir,
     owner_lock,
@@ -157,6 +162,11 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     cred_disk_delete_failed=Some(cred_disk_delete_failed),
   )
   match history { Some(job) => sess.pool.histories.set(accounts[0].sub,job); None => () }
+  if core.client_tracing() { begin_client_startup_trace(sess, began, [
+    ("boot.shell_ms", shell_opened - began),
+    ("ms.accounts", accounts_read - shell_opened),
+    ("ms.db", db_ready - accounts_read),
+  ]) }
   wire_core_session_hooks(sess)
   sess.comma = match comma {
     Some(options) => Some(CommaProvider::new(options))
@@ -175,12 +185,15 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     }
     None => ()
   }
+  let installed = rt.now()
+  client_startup_step(sess, "ms.install", installed - db_ready)
   g_session[0] = Some(sess)
   // `secure.*` (src/secure.pion): values kept under `<dir>/secure` (or the system's store), answered on this thread.
   if !secure_open(dir) {
     log_runtime_warn("secure.* unavailable: data directory not named")
   }
   start_device_identity(sess)
+  core.client_personal_loaded(fn() { client_startup_read(sess, "own_lock_ms") })
   // Emit authoritative startup handshake `{"id": 0, "auth": {"conn": N, ...}}` via host sink.
   let _ = core.emit_auth_handshake()
   if sess.startup_sync_pending {
@@ -190,6 +203,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   if secure_test_asked() {
     secure_self_test(sh.random(48))
   }
+  let attended = rt.now()
+  client_startup_step(sess, "ms.attend", attended - installed)
   // The stations the cached lists name are linked at once, as the cloud's next lists will keep them.
   let _ = reconcile_station_autodial(sess)
   // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
@@ -198,6 +213,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   sess.core.asks_accounts_said(runtime_account_pictures(sess))
   sess.core.changelog_start()
   match sess.comma { Some(provider) => start_comma_session(sess, provider); None => () }
+  client_startup_step(sess, "ms.rest", rt.now() - attended)
   1
 }
 

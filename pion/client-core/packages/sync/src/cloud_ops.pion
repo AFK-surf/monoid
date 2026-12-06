@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "effect"
+import "mesh"
 import "i18n"
 import "protocol"
 import "shell"
@@ -136,6 +137,7 @@ fn cloud_op_send_k(
   path : String,
   body : Option[base_codec::Json],
   k : (effect::Exit[shell::FetchResponse]) -> Unit,
+  span_factory : Option[() -> mesh::Span] = None,
 ) -> Unit {
   let headers : Array[(String, String)] = [("authorization", "Bearer " + token)]
   match cloud_channel_header() {
@@ -149,7 +151,24 @@ fn cloud_op_send_k(
     }
     None => None
   }
-  sh.fetch_k(method, join_base_url(origin, path), headers, bytes, k)
+  let span = match span_factory { Some(start) => start(); None => mesh::Span::none() }
+  match span.traceparent {
+    Some(parent) => headers.push(("traceparent", parent))
+    None => ()
+  }
+  sh.fetch_k(method, join_base_url(origin, path), headers, bytes, fn(ex) {
+    match ex {
+      effect::Exit::Succeeded(resp) => {
+        (span.set_fn)("http.response.status_code", mesh::SpanValue::Int(resp.status.to_int64()))
+        (span.set_fn)("http.response.body.size", mesh::SpanValue::Int(resp.body.length().to_int64()))
+        if resp.status >= 500 { (span.fail_fn)() }
+      }
+      effect::Exit::Failed(_) => (span.fail_fn)()
+      effect::Exit::Interrupted => (span.own_fn)("cancelled", mesh::SpanValue::Flag(true))
+    }
+    (span.end_fn)()
+    k(ex)
+  })
 }
 
 /// One cloud request as an account (`cloud.ts` `request`), answered as it came (`CloudReply`, any status): the
@@ -167,6 +186,7 @@ pub fn cloud_raw_k(
   k : (Result[CloudReply, protocol::CoreError]) -> Unit,
   may_send : () -> Bool = fn() -> Bool { true },
   on_dispatch : Option[() -> Unit] = None,
+  span_factory : Option[() -> mesh::Span] = None,
 ) -> Unit {
   let stale = protocol::CoreError::{ code: "session_invalidated", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
   // Each request goes out in a task of its own: the token it carries may come from a refresh whose answer came in a
@@ -193,7 +213,7 @@ pub fn cloud_raw_k(
         Some(f) => f()
         None => ()
       }
-      cloud_op_send_k(sh, origin, token, method, path, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+      cloud_op_send_k(sh, origin, token, method, path, body, span_factory=span_factory, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
         fk(effect::Exit::Succeeded(()))
         if !(auth.still_current)() {
           sk(Err(stale))
@@ -246,6 +266,7 @@ pub fn cloud_op_k(
   auth : CloudOpAuth,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   may_send : () -> Bool = fn() -> Bool { true },
+  span_factory : Option[() -> mesh::Span] = None,
 ) -> Unit {
   cloud_raw_k(
     sh,
@@ -262,6 +283,7 @@ pub fn cloud_op_k(
       }
     },
     may_send=may_send,
+    span_factory=span_factory,
   )
 }
 
