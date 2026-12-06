@@ -3243,9 +3243,6 @@ let radio_mark : ui::Style = ui::css((
   #|w=S4_5 h=S4_5 radius=Full border=B1 border_color=Border align=ACenter justify=JCenter
 ))
 
-// origin: parts.mbt:805:1:33:33
-let radio_mark_on : ui::Style = radio_mark.then(ui::css("border_color=Fg"))
-
 // origin: parts.mbt:809:1:29:29
 let radio_dot : ui::Style = ui::css("w=S2 h=S2 radius=Full bg=Fg")
 
@@ -6980,12 +6977,6 @@ let one_of_row : ui::Style = ui::css("row w=Full px=S3 gap=S2 align=ACenter just
 
 // origin: parts.mbt:725:1:31:31
 let choice_card : ui::Style = ui::css("w=Full bg=Surface border=B0_5 border_color=Line disabled{opacity=O55}").then(ui::style(radius=row_radius))
-
-// origin: parts.mbt:737:1:35:35
-let choice_card_hot : ui::Style = choice_card.then(ui::css("border_color=Border"))
-
-// origin: parts.mbt:741:1:34:34
-let choice_card_on : ui::Style = choice_card.then(ui::css("border=B2 border_color=Fg"))
 
 // origin: skeleton_node.mbt:113:1:33:33
 let skeleton_card : ui::Style = ui::css("w=Full p=S5 gap=S3 bg=Surface border=B1 border_color=Border").then(ui::style(radius=row_radius))

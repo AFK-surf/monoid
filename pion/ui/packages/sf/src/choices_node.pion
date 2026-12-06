@@ -10,6 +10,7 @@
 
 import "headless"
 import "mbt_compat"
+import "motion"
 import "signals"
 import "ui"
 import "view"
@@ -35,27 +36,57 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
   // under them while it is chosen
   let choice_card = fn(card : view::View, item : headless::RadioItem, title : () -> String, note : () -> String, icon : Option[(view::View) -> Unit], note_made : Option[(view::View) -> Unit], extra : Option[(view::View) -> Unit]) {
     let on = fn() { item.chosen() }
+    let hot = fn() { !item.disabled() && (item.hovered() || item.pressed()) }
     // (in a panel's body: a card of the panel's, its words a card's padding in: the user, 2026-11-03, 面板里可以放卡片)
     let in_panel = match card.lent(panel_in_lent) {
       Some(p) => !p.small
       None => false
     }
     let narrow = look_node(card) is .Narrow
+    let on_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+    card.reacts(on, at_start=false, fn(v) {
+      on_w.go_ms(card, if v { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/choices_node.mbt:44:5-57:7@ui")
+    })
+    let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
+    card.reacts(hot, at_start=false, fn(v) {
+      hot_w.go_ms(card, if v { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/choices_node.mbt:44:5-57:7@ui")
+    })
+    let off_w = motion::NodeWay::new(if signals::untracked(fn() { item.disabled() }) { choice_disabled_alpha } else { 1.0 })
+    card.reacts(fn() { item.disabled() }, at_start=false, fn(off) {
+      off_w.go_ms(card, if off { choice_disabled_alpha } else { 1.0 }, dur_ms, loc="src/controls/choices_node.mbt:58:5-58:87@ui")
+    })
     style_node(card, fn() {
-      let look = if on() {
-        choice_card_on
-      } else if !item.disabled() && (item.hovered() || item.pressed()) {
-        choice_card_hot
+      if in_panel {
+        choice_card.then(panel_card_out_node(card)).then(ui::style(radius=rounded(dialog_card_corner)))
       } else {
         choice_card
       }
-      if in_panel {
-        look.then(panel_card_out_node(card)).then(ui::style(radius=rounded(dialog_card_corner)))
-      } else {
-        look
-      }
     }, loc="src/controls/choices_node.mbt:44:5-57:7@ui")
-    card.alpha(.By(fn() { if item.disabled() { choice_disabled_alpha } else { 1.0 } }), loc="src/controls/choices_node.mbt:58:5-58:87@ui") |> ignore
+    card
+    .edge(.By(fn() {
+      let p = theme().p
+      let ink = ui::tree_theme().color(.Fg)
+      let h = dclamp(hot_w.shown(card), 0.0, 1.0)
+      let o = dclamp(on_w.shown(card), 0.0, 1.0)
+      let rest_c = if h <= 0.0 {
+        p.line
+      } else if h >= 1.0 {
+        p.line_strong
+      } else {
+        mix(p.line_strong, h, p.line)
+      }
+      let border_c = if o <= 0.0 {
+        rest_c
+      } else if o >= 1.0 {
+        ink
+      } else {
+        mix(ink, o, rest_c)
+      }
+      (0.5 + 1.5 * o, border_c)
+    }), loc="src/controls/choices_node.mbt:44:5-57:7@ui")
+    .alpha(.By(fn() { off_w.shown(card) }), loc="src/controls/choices_node.mbt:58:5-58:87@ui")
+    |> ignore
+    motion::press_feel(card, live=fn() { !item.disabled() }, hovers=false, loc="src/controls/choices_node.mbt:44:5-57:7@ui") |> ignore
     // (what stands beside its words stands across its title's line's middle: choice_title's)
     let on_first_line = fn(row : view::View, make : (view::View) -> Unit) {
       first_line_node(row, .Ui, leading=.L6, make, loc="src/controls/choices_node.mbt:61:7-61:49@ui") |> ignore
@@ -89,9 +120,36 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
           // stands concentric with it or clear of it, and this one's corner is too square for a circle 14 in to follow it)
           on_first_line(head, fn(m) {
             m.box(fn(r) {
-              style_node(r, fn() { if on() { radio_mark_on } else { radio_mark } }, loc="src/controls/choices_node.mbt:95:15-95:84@ui")
-              r.margin(.Is((0.0, 0.0, choice_mark_clear(in_panel), 0.0)), loc="src/controls/choices_node.mbt:96:15-96:73@ui") |> ignore
-              r.show(on, at_once=true, fn(dot) { style_node(dot, fn() { radio_dot }, loc="src/controls/choices_node.mbt:97:50-97:85@ui") }, loc="src/controls/choices_node.mbt:97:15-97:88@ui")
+              style_node(r, fn() { radio_mark }, loc="src/controls/choices_node.mbt:95:15-95:84@ui")
+              r
+              .edge(.By(fn() {
+                let o = dclamp(on_w.shown(r), 0.0, 1.0)
+                let t = ui::tree_theme()
+                let rest_c = t.color(.Border)
+                let ink = t.color(.Fg)
+                let c = if o <= 0.0 {
+                  rest_c
+                } else if o >= 1.0 {
+                  ink
+                } else {
+                  mix(ink, o, rest_c)
+                }
+                (1.0, c)
+              }), loc="src/controls/choices_node.mbt:95:15-95:84@ui")
+              .margin(.Is((0.0, 0.0, choice_mark_clear(in_panel), 0.0)), loc="src/controls/choices_node.mbt:96:15-96:73@ui")
+              |> ignore
+              let dot_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+              r.reacts(on, at_start=false, fn(v) {
+                if v {
+                  dot_w.go_from(r, 0.0, 1.0, motion::snappy_damped, loc="src/controls/choices_node.mbt:97:15-97:88@ui")
+                } else {
+                  dot_w.go_ms(r, 0.0, 110.0, loc="src/controls/choices_node.mbt:97:15-97:88@ui")
+                }
+              })
+              r.show(fn() { on() || dot_w.shown(r) > 0.005 }, at_once=true, fn(dot) {
+                style_node(dot, fn() { radio_dot }, loc="src/controls/choices_node.mbt:97:50-97:85@ui")
+                dot.scale(.By(fn() { dclamp(dot_w.shown(dot), 0.0, 1.0) }), moves_besides=false, loc="src/controls/choices_node.mbt:97:50-97:85@ui") |> ignore
+              }, loc="src/controls/choices_node.mbt:97:15-97:88@ui")
             }, loc="src/controls/choices_node.mbt:94:13-98:15@ui")
             |> ignore
           })

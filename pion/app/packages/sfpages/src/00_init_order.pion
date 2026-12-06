@@ -4466,22 +4466,17 @@ pub let triple_rule_h : ui::Style = sf::rule_line
 pub let triple_models_least : Double = 200.0
 
 // origin: model_triple.mbt:3418:1:31:31
-let triple_rows : ui::Style = ui::css("w=Full gap=SPx")
+let triple_rows : ui::Style = ui::css("w=Full gap=S0_5")
 
 // origin: model_triple.mbt:3423:1:37:37
 let triple_first_rows : ui::Style = ui::css("w=Full")
 
 // origin: model_triple.mbt:3429:1:36:36
-let triple_first_gap : ui::Style = ui::css("w=Full h=SPx")
+let triple_first_gap : ui::Style = ui::css("w=Full h=S0_5")
 
 // origin: model_triple.mbt:3435:1:39:39
 let triple_option_style : ui::Style = ui::css((
-  #|row w=Full px=S2_5 py=S1 gap=S1_5 align=ACenter hovered{bg=Hover}
-)).then(ui::style(radius=sf::panel_in))
-
-// origin: model_triple.mbt:3442:1:36:36
-let triple_option_on : ui::Style = ui::css((
-  #|row w=Full px=S2_5 py=S1 gap=S1_5 align=ACenter bg=Hover
+  #|row w=Full px=S2_5 py=S1 gap=S1_5 align=ACenter
 )).then(ui::style(radius=sf::panel_in))
 
 // origin: model_triple.mbt:3450:1:39:39
@@ -4529,7 +4524,7 @@ let triple_between_rule : Double = (ui::Space::S2.px() + triple_rule_thick) / 2.
 let triple_rule_side : Double = (ui::Space::S2.px() - triple_rule_thick) / 2.0
 
 // origin: model_triple.mbt:3517:1:40:40
-let triple_effort_column : ui::Style = ui::css("gap=SPx")
+let triple_effort_column : ui::Style = ui::css("gap=S0_5")
 
 // origin: model_triple.mbt:3522:1:36:36
 let triple_kind_mark : ui::Style = ui::css("w=S3_5 align=ACenter justify=JCenter")
@@ -4625,7 +4620,7 @@ let triple_sheet_rows : Double = 11.5
 let triple_apart : ui::Style = ui::css("w=Full h=S2")
 
 // origin: model_triple.mbt:3684:1:31:31
-let triple_room : ui::Style = ui::css("w=Full gap=SPx")
+let triple_room : ui::Style = ui::css("w=Full gap=S0_5")
 
 // origin: model_triple.mbt:3689:1:39:39
 let triple_effort_block : ui::Style = ui::css("row w=Full pl=S2_5 gap=S3 align=ACenter")
