@@ -3958,24 +3958,30 @@ test("probeAgyProxyVersion enforces hard SIGKILL deadline on SIGTERM-ignoring sh
   const shimDir = join(data, `sigterm-ignore-${++n}`);
   mkdirSync(shimDir, { recursive: true });
   const pidFile = join(shimDir, "shim.pid");
-  const shimJs = join(shimDir, "shim.mjs");
+  const termFile = join(shimDir, "shim.term");
+  const shim = join(shimDir, "agy");
   writeFileSync(
-    shimJs,
-    `import { writeFileSync } from "node:fs";
-process.on("SIGTERM", () => {});
-writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-process.stdout.write("1.5.20\\n");
-setInterval(() => {}, 10000);
+    shim,
+    `#!/bin/sh
+[ "$1" = "--noop" ] && exit 0
+trap 'printf "TERM\\n" >> ${JSON.stringify(termFile)}' TERM
+printf '%s\\n' "$$" > ${JSON.stringify(pidFile)}
+printf '1.5.20\\n'
+while :; do
+  sleep 1
+done
 `,
   );
-  const shim = join(shimDir, "agy");
-  writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shimJs)}\n`);
   chmodSync(shim, 0o755);
+  // Warm up first-exec OS verification (e.g. macOS EndpointSecurity on fresh /tmp scripts) so the soft timeout
+  // fires only after the shim has installed its SIGTERM trap.
+  assert.equal(spawnSync(shim, ["--noop"]).status, 0);
   const t0 = Date.now();
-  const ok = await probeAgyProxyVersion(shim, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 400, 150);
+  const ok = await probeAgyProxyVersion(shim, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 300, 150);
   const elapsed = Date.now() - t0;
   assert.equal(ok, false, "SIGTERM-ignoring shim must time out and return false");
-  assert.ok(elapsed >= 500 && elapsed < 3500, `hard SIGKILL deadline must run after SIGTERM is ignored, elapsed=${elapsed}ms`);
+  assert.ok(elapsed >= 400 && elapsed < 3500, `hard SIGKILL deadline must run after SIGTERM is ignored, elapsed=${elapsed}ms`);
+  assert.match(readFileSync(termFile, "utf8"), /TERM/, "shim must have received and trapped SIGTERM");
   const shimPid = Number(readFileSync(pidFile, "utf8").trim());
   let gone = false;
   for (let i = 0; i < 40; i++) {

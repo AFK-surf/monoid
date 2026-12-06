@@ -21,7 +21,7 @@ import { writePrivateSoon } from "../ops/files.ts";
 import { link as linkPath } from "../ops/links.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
-import { stationPionBinary } from "../read/mb-reader.ts";
+import { findStationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
 import { AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
 import type { Events, Replayed } from "./own-process.ts";
@@ -1164,7 +1164,7 @@ export type AgyDriverOptions = {
   lent?: { borrowed(profile: Profile): boolean; write(profile: Profile): Promise<number> };
   /// Wrap consumer subscriptions with the per-process pure-Pion loopback upstream proxy (`stillfail-station-pion agy-upstream-proxy`).
   upstreamProxy?: boolean;
-  /// Path to `stillfail-station-pion` used to run `agy-upstream-proxy` (defaults to `stationPionBinary()`, failing open when absent).
+  /// Path to `stillfail-station-pion` used to run `agy-upstream-proxy` (defaults to `findStationPionBinary()`, failing open when absent).
   proxyBinary?: string | null;
   /// What it waits on between openings of a process that could not load its models (`AGY_CATALOG_RETRY_MS`), and its
   /// sessions' deadlines (`STOP_GRACE_MS`, `ACP_STALL_MS`).
@@ -1407,7 +1407,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
     const env = agyEnv(options, stateDir);
     const args = agyArgs(options.profile.home, options.textOnly === true);
     let useProxy = false;
-    const proxyBin = this.proxyBinary !== undefined ? this.proxyBinary : stationPionBinary();
+    let proxyBin: string | null = null;
     if (
       this.upstreamProxy &&
       options.profile.agyFastReset === true &&
@@ -1417,15 +1417,19 @@ export class AgyDriver extends AcpDriver<AgySession> {
       options.mcpUrl !== "" &&
       stateDir !== undefined &&
       accessKind(options.profile) === "subscription" &&
-      !agyHasCustomUpstreamEnv(env) &&
-      proxyBin !== null &&
-      proxyBin !== "" &&
-      (await there(proxyBin)) &&
-      (await isUnixSocketListening(mcpSocket(this.data)))
+      !agyHasCustomUpstreamEnv(env)
     ) {
-      const tokenText = await readFile(agyToken(options.profile.home), "utf8").catch(() => null);
-      if (tokenText !== null && agyIsConsumerToken(tokenText) && (await probeAgyProxyVersion(this.command, env))) {
-        useProxy = true;
+      proxyBin = this.proxyBinary !== undefined ? this.proxyBinary : await findStationPionBinary();
+      if (
+        proxyBin !== null &&
+        proxyBin !== "" &&
+        (await there(proxyBin)) &&
+        (await isUnixSocketListening(mcpSocket(this.data)))
+      ) {
+        const tokenText = await readFile(agyToken(options.profile.home), "utf8").catch(() => null);
+        if (tokenText !== null && agyIsConsumerToken(tokenText) && (await probeAgyProxyVersion(this.command, env))) {
+          useProxy = true;
+        }
       }
     }
     if (useProxy && proxyBin !== null) {
