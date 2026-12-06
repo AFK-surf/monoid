@@ -133,7 +133,20 @@ if [ "${1:-}" = promote ]; then
       station)
         for platform in darwin-arm64 linux-x64 linux-arm64; do
           copy "beta/stillfail-station-$platform.tar.gz" "stillfail-station-$platform.tar.gz" application/gzip
-          copy "beta/stillfail-station-$platform.tar.xz" "stillfail-station-$platform.tar.xz" application/x-xz || true
+          if [ -n "${RELEASE_DIR:-}" ]; then
+            if [ -f "$RELEASE_DIR/beta/stillfail-station-$platform.tar.xz" ]; then
+              copy "beta/stillfail-station-$platform.tar.xz" "stillfail-station-$platform.tar.xz" application/x-xz
+            else
+              rm -f "$RELEASE_DIR/stillfail-station-$platform.tar.xz"
+            fi
+          elif (cd "$root/cloud" && pnpm exec wrangler r2 object get "stillfail-releases/beta/stillfail-station-$platform.tar.xz" --file "$out/copy-xz" --remote >/dev/null 2>&1); then
+            r2 put "stillfail-station-$platform.tar.xz" --file "$out/copy-xz" --content-type application/x-xz
+            rm -f "$out/copy-xz"
+            echo "copied beta/stillfail-station-$platform.tar.xz to stillfail-station-$platform.tar.xz"
+          else
+            rm -f "$out/copy-xz"
+            (cd "$root/cloud" && pnpm exec wrangler r2 object delete "stillfail-releases/stillfail-station-$platform.tar.xz" --remote >/dev/null 2>&1) || true
+          fi
         done
         for platform in win32-x64 win32-arm64; do copy "beta/stillfail-station-$platform.zip" "stillfail-station-$platform.zip" application/zip; done
         if [ -n "${RELEASE_DIR:-}" ]; then cp "$RELEASE_DIR/station-beta.json" "$out/station.json"; else r2 get station-beta.json --file "$out/station.json"; fi

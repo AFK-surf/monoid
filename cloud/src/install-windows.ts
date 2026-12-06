@@ -130,7 +130,13 @@ function Download([string]$url, [string]$file) {
             try {
               $s = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
               $buf = New-Object byte[] 65536
-              while (($n = $s.Read($buf, 0, $buf.Length)) -gt 0) { $fs.Write($buf, 0, $n) }
+              while ($true) {
+                $rt = $s.ReadAsync($buf, 0, $buf.Length)
+                if (-not $rt.Wait(30000)) { try { $resp.Dispose() } catch {}; throw (New-Object System.IO.IOException('download stalled')) }
+                $n = $rt.GetAwaiter().GetResult()
+                if ($n -le 0) { break }
+                $fs.Write($buf, 0, $n)
+              }
             } finally { $fs.Dispose() }
             $doneWhole = $true
             break
@@ -143,15 +149,23 @@ function Download([string]$url, [string]$file) {
             try {
               $s = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
               $buf = New-Object byte[] 4096
-              while (($n = $s.Read($buf, 0, $buf.Length)) -gt 0) { $fs.Write($buf, 0, $n) }
+              while ($true) {
+                $rt = $s.ReadAsync($buf, 0, $buf.Length)
+                if (-not $rt.Wait(30000)) { try { $resp.Dispose() } catch {}; throw (New-Object System.IO.IOException('download stalled')) }
+                $n = $rt.GetAwaiter().GetResult()
+                if ($n -le 0) { break }
+                $fs.Write($buf, 0, $n)
+              }
             } finally { $fs.Dispose() }
             $probed = $true
             break
           }
-          throw (New-Object System.Exception("HTTP $status"))
+          $ex = New-Object System.Exception("HTTP $status")
+          $ex | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = $status }) -Force
+          throw $ex
         } catch {
           Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-          if ($i -ge $pauses.Count -or ($status -and $status -notin 502, 503, 504)) { throw }
+          if ($i -ge $pauses.Count -or ($status -and $status -notin 200, 206, 502, 503, 504)) { throw }
           $seconds = $pauses[$i]
           [Console]::Error.WriteLine(__SAY(cloud.install.downloadAgain, seconds=$seconds))
           Start-Sleep -Seconds ([int]$seconds)
@@ -186,7 +200,7 @@ function Download([string]$url, [string]$file) {
                 if ($have -eq $want) { return 'OK' }
                 if ($have -gt $want) { return 'ERR:overflow' }
                 $tries++
-                if ($tries -gt 32) { return 'ERR:max-tries' }
+                if ($tries -gt 256) { return 'ERR:max-tries' }
                 $from = $wStart + $have
                 $wreq = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $wUrl)
                 $wreq.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue($from, $wEnd)
@@ -206,13 +220,17 @@ function Download([string]$url, [string]$file) {
                   $wfs = [IO.File]::Open($wPart, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read)
                   try {
                     $wbuf = New-Object byte[] 65536
-                    while (($wn = $ws.Read($wbuf, 0, $wbuf.Length)) -gt 0) {
+                    while ($true) {
+                      $wrt = $ws.ReadAsync($wbuf, 0, $wbuf.Length)
+                      if (-not $wrt.Wait(30000)) { try { $wresp.Dispose() } catch {}; throw (New-Object System.IO.IOException('download stalled')) }
+                      $wn = $wrt.GetAwaiter().GetResult()
+                      if ($wn -le 0) { break }
                       $wfs.Write($wbuf, 0, $wn)
                       $gained += $wn
                     }
                   } finally { $wfs.Dispose() }
                 } catch {
-                  if ($wstatus -and $wstatus -notin 502, 503, 504) { return "ERR:HTTP $wstatus" }
+                  if ($wstatus -and $wstatus -notin 200, 206, 502, 503, 504) { return "ERR:HTTP $wstatus" }
                   if ($gained -gt 0) {
                     $stalls = 0
                     Start-Sleep -Seconds 1
@@ -279,19 +297,21 @@ function Download([string]$url, [string]$file) {
           Remove-Item -LiteralPath $pdir -Recurse -Force -ErrorAction SilentlyContinue
         }
       }
-      # Single-stream resumable download for small files or when ETag is absent.
+      # Single-stream download: resume with Range+If-Range only when a strong ETag guarantees the same representation;
+      # without a strong ETag, discard the 1-byte probe and fetch a complete 200 response to avoid cross-version splicing.
+      if (-not $etag) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; $total = $null }
       $stalls = 0
       $tries = 0
       $restartRound = $false
       while ($true) {
-        $have = if (Test-Path -LiteralPath $file) { (Get-Item -LiteralPath $file).Length } else { 0L }
-        if ($total -and $have -eq $total) { return }
+        $have = if ($etag -and (Test-Path -LiteralPath $file)) { (Get-Item -LiteralPath $file).Length } else { 0L }
+        if ($total -and $etag -and $have -eq $total) { return }
         $tries++
-        if ($tries -gt 32) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; throw (New-Object System.Exception('download exceeded max retries')) }
+        if ($tries -gt 512) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; throw (New-Object System.Exception('download exceeded max retries')) }
         $sreq = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $url)
-        if ($have -gt 0) {
+        if ($have -gt 0 -and $etag) {
           $sreq.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue($have, $null)
-          if ($etag) { $sreq.Headers.TryAddWithoutValidation('If-Range', $etag) | Out-Null }
+          $sreq.Headers.TryAddWithoutValidation('If-Range', $etag) | Out-Null
         }
         $sresp = $null
         $status = $null
@@ -300,20 +320,40 @@ function Download([string]$url, [string]$file) {
           $sresp = $client.SendAsync($sreq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
           $status = [int]$sresp.StatusCode
           if ($status -eq 200) {
+            $newEtag = if ($sresp.Headers.ETag -and -not $sresp.Headers.ETag.IsWeak) { $sresp.Headers.ETag.Tag } else { $null }
+            $newTotal = $sresp.Content.Headers.ContentLength
             $sfs = [IO.File]::Create($file)
             try {
               $ss = $sresp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
               $sbuf = New-Object byte[] 65536
-              while (($sn = $ss.Read($sbuf, 0, $sbuf.Length)) -gt 0) { $sfs.Write($sbuf, 0, $sn); $gained += $sn }
+              while ($true) {
+                $srt = $ss.ReadAsync($sbuf, 0, $sbuf.Length)
+                if (-not $srt.Wait(30000)) { try { $sresp.Dispose() } catch {}; throw (New-Object System.IO.IOException('download stalled')) }
+                $sn = $srt.GetAwaiter().GetResult()
+                if ($sn -le 0) { break }
+                $sfs.Write($sbuf, 0, $sn)
+                $gained += $sn
+              }
             } finally { $sfs.Dispose() }
+            if ($newTotal -and (Get-Item -LiteralPath $file).Length -ne $newTotal) {
+              if ($newEtag) { $etag = $newEtag; $total = [long]$newTotal }
+              throw (New-Object System.Exception('response ended early'))
+            }
             return
           }
-          if ($status -eq 206) {
+          if ($status -eq 206 -and $etag) {
             $sfs = [IO.File]::Open($file, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read)
             try {
               $ss = $sresp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
               $sbuf = New-Object byte[] 65536
-              while (($sn = $ss.Read($sbuf, 0, $sbuf.Length)) -gt 0) { $sfs.Write($sbuf, 0, $sn); $gained += $sn }
+              while ($true) {
+                $srt = $ss.ReadAsync($sbuf, 0, $sbuf.Length)
+                if (-not $srt.Wait(30000)) { try { $sresp.Dispose() } catch {}; throw (New-Object System.IO.IOException('download stalled')) }
+                $sn = $srt.GetAwaiter().GetResult()
+                if ($sn -le 0) { break }
+                $sfs.Write($sbuf, 0, $sn)
+                $gained += $sn
+              }
             } finally { $sfs.Dispose() }
             $haveNow = (Get-Item -LiteralPath $file).Length
             if (-not $total -or $haveNow -eq $total) { return }
@@ -324,10 +364,13 @@ function Download([string]$url, [string]$file) {
             $restartRound = $true
             break
           }
-          throw (New-Object System.Exception("HTTP $status"))
+          $ex = New-Object System.Exception("HTTP $status")
+          $ex | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = $status }) -Force
+          throw $ex
         } catch {
-          if ($status -and $status -notin 502, 503, 504) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; throw }
-          if ($gained -gt 0) {
+          if ($status -and $status -notin 200, 206, 502, 503, 504) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; throw }
+          if (-not $etag) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+          if ($gained -gt 0 -and $etag) {
             $stalls = 0
             [Console]::Error.WriteLine(__SAY(cloud.install.downloadAgain, seconds=1))
             Start-Sleep -Seconds 1

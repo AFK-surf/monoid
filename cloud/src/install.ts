@@ -376,10 +376,11 @@ dl_chunk() {
     if [ "$dc_have" -eq "$dc_want" ]; then echo 0 > "$dc_rc"; return 0; fi
     if [ "$dc_have" -gt "$dc_want" ]; then echo 18 > "$dc_rc"; return 1; fi
     dc_tries=$((dc_tries + 1))
-    if [ "$dc_tries" -gt 32 ]; then echo 18 > "$dc_rc"; return 1; fi
+    if [ "$dc_tries" -gt 256 ]; then echo 18 > "$dc_rc"; return 1; fi
     dc_from=$((dc_start + dc_have))
+    dc_rem=$((dc_want - dc_have))
     rm -f "$dc_seg" "$dc_hdr"
-    if dc_code=$(curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 -D "$dc_hdr" -H "If-Range: $dc_etag" -r "\${dc_from}-\${dc_end}" -w '%{http_code}' "$dc_url" -o "$dc_seg" 2>/dev/null); then
+    if dc_code=$(curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-filesize "$dc_rem" -D "$dc_hdr" -H "If-Range: $dc_etag" -r "\${dc_from}-\${dc_end}" -w '%{http_code}' "$dc_url" -o "$dc_seg" 2>/dev/null); then
       dc_status=0
     else
       dc_status=$?
@@ -424,6 +425,7 @@ dl_single() {
   ds_seg="$tmp/dl-single.$$.seg"
   ds_tries=0
   ds_stalls=0
+  ds_restarts=0
   ds_can_resume=""
   [ -z "$ds_etag" ] || ds_can_resume=yes
   while :; do
@@ -431,12 +433,8 @@ dl_single() {
     ds_have=$(dl_size "$ds_out")
     if [ -n "$ds_total" ] && [ "$ds_have" -eq "$ds_total" ]; then rm -f "$ds_hdr" "$ds_seg"; return 0; fi
     rm -f "$ds_hdr" "$ds_seg"
-    if [ "$ds_have" -gt 0 ] && [ -n "$ds_can_resume" ]; then
-      if [ -n "$ds_etag" ]; then
-        if ds_code=$(curl "$@" --connect-timeout 15 --speed-limit 1024 --speed-time 30 -D "$ds_hdr" -H "If-Range: $ds_etag" -C "$ds_have" -w '%{http_code}' "$ds_url" -o "$ds_seg"); then ds_status=0; else ds_status=$?; fi
-      else
-        if ds_code=$(curl "$@" --connect-timeout 15 --speed-limit 1024 --speed-time 30 -D "$ds_hdr" -C "$ds_have" -w '%{http_code}' "$ds_url" -o "$ds_seg"); then ds_status=0; else ds_status=$?; fi
-      fi
+    if [ "$ds_have" -gt 0 ] && [ -n "$ds_can_resume" ] && [ -n "$ds_etag" ]; then
+      if ds_code=$(curl "$@" --connect-timeout 15 --speed-limit 1024 --speed-time 30 -D "$ds_hdr" -H "If-Range: $ds_etag" -C "$ds_have" -w '%{http_code}' "$ds_url" -o "$ds_seg"); then ds_status=0; else ds_status=$?; fi
       [ -n "$ds_code" ] && [ "$ds_code" != 000 ] || ds_code=$(dl_hdr_status "$ds_hdr")
       dl_last_code=$ds_code
       if [ "$ds_code" = 200 ] && [ "$ds_status" -eq 0 ]; then
@@ -444,28 +442,28 @@ dl_single() {
         rm -f "$ds_hdr"
         return 0
       fi
-      if [ "$ds_code" = 200 ]; then
-        # Representation changed mid-resume (If-Range mismatch): start fresh from the new body.
-        mv "$ds_seg" "$ds_out" 2>/dev/null || rm -f "$ds_out"
-        ds_etag=$(dl_hdr_etag "$ds_hdr")
+      if [ "$ds_code" = 200 ] || [ "$ds_status" -eq 33 ] || [ "$ds_code" = 416 ]; then
+        # Representation changed mid-resume (If-Range mismatch: server sent 200 and curl -C exited 33) or range invalid.
+        rm -f "$ds_out" "$ds_seg" "$ds_hdr"
+        ds_can_resume=""
+        ds_etag=""
         ds_total=""
+        ds_restarts=$((ds_restarts + 1))
+        if [ "$ds_restarts" -le 3 ]; then continue; fi
+        return "\${ds_status:-18}"
       elif [ "$ds_code" = 206 ] && [ -f "$ds_seg" ]; then
         ds_gained=$(dl_size "$ds_seg")
         if [ "$ds_gained" -gt 0 ]; then cat "$ds_seg" >> "$ds_out"; fi
-        rm -f "$ds_seg"
-        if [ "$ds_status" -eq 0 ]; then rm -f "$ds_hdr"; return 0; fi
-        if [ "$ds_gained" -gt 0 ] && [ "$ds_tries" -lt 32 ]; then
+        rm -f "$ds_seg" "$ds_hdr"
+        if [ "$ds_status" -eq 0 ]; then return 0; fi
+        if [ "$ds_gained" -gt 0 ] && [ "$ds_tries" -lt 512 ]; then
           ds_stalls=0
           echo "${say("cloud.install.downloadAgain", { seconds: "1" })}" >&2
           sleep 1
           continue
         fi
       else
-        rm -f "$ds_seg"
-        if [ "$ds_status" -eq 33 ] || [ "$ds_code" = 416 ]; then
-          rm -f "$ds_out"
-          ds_can_resume=""
-        fi
+        rm -f "$ds_seg" "$ds_hdr"
       fi
     else
       rm -f "$ds_out"
@@ -479,14 +477,16 @@ dl_single() {
       [ -n "$ds_code" ] && [ "$ds_code" != 000 ] || ds_code=$(dl_hdr_status "$ds_hdr")
       dl_last_code=$ds_code
       ds_gained=$(dl_size "$ds_out")
-      if [ "$ds_code" = 200 ] && [ "$ds_gained" -gt 0 ] && { dl_hdr_ranges "$ds_hdr" || [ -n "$(dl_hdr_etag "$ds_hdr")" ]; }; then
+      ds_etag=$(dl_hdr_etag "$ds_hdr")
+      # Resume only when a strong ETag is present so If-Range guarantees the same representation.
+      if [ "$ds_code" = 200 ] && [ "$ds_gained" -gt 0 ] && [ -n "$ds_etag" ]; then
         ds_can_resume=yes
-        ds_etag=$(dl_hdr_etag "$ds_hdr")
       else
         rm -f "$ds_out"
         ds_gained=0
+        ds_etag=""
       fi
-      if [ "$ds_gained" -gt 0 ] && dl_retryable "$ds_status" "$ds_code" && [ "$ds_tries" -lt 32 ]; then
+      if [ "$ds_gained" -gt 0 ] && dl_retryable "$ds_status" "$ds_code" && [ "$ds_tries" -lt 512 ]; then
         ds_stalls=0
         echo "${say("cloud.install.downloadAgain", { seconds: "1" })}" >&2
         sleep 1
@@ -505,7 +505,7 @@ dl_single() {
       ds_n=$((ds_n + 1))
       if [ "$ds_n" -eq "$ds_stalls" ]; then ds_wait=$ds_p; break; fi
     done
-    if [ -z "$ds_wait" ] || [ "$ds_tries" -ge 32 ]; then
+    if [ -z "$ds_wait" ] || [ "$ds_tries" -ge 512 ]; then
       rm -f "$ds_out"
       return "$ds_status"
     fi
@@ -566,7 +566,13 @@ download() {
       return $?
     ;; esac
     if [ "$dl_total" -eq 1 ]; then return 0; fi
-    if [ "$dl_total" -lt "$dl_min_par" ] || [ -z "$dl_etag" ]; then
+    if [ -z "$dl_etag" ]; then
+      # Without a strong ETag, never splice byte 0 with a later Range response: fetch one complete response.
+      rm -f "$dl_out"
+      dl_single "$dl_url" "$dl_out" "" "" "$@"
+      return $?
+    fi
+    if [ "$dl_total" -lt "$dl_min_par" ]; then
       dl_single "$dl_url" "$dl_out" "$dl_etag" "$dl_total" "$@"
       return $?
     fi

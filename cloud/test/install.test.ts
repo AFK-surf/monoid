@@ -2154,22 +2154,28 @@ test("install.sh download() uses parallel byte ranges, resumes mid-chunk disconn
   for (let i = 0; i < payloadV2.length; i++) payloadV2[i] = ((i * 29 + 7) ^ (i >> 5)) & 255;
 
   let activePayload = payloadV1;
-  let activeEtag = '"etag-v1"';
+  let activeEtag: string | null = '"etag-v1"';
   let dropOffsets = new Set<number>();
   let flipAfterRequests = 0;
   let requestCount = 0;
+  let totalBytesSent = 0;
   const seenRanges: string[] = [];
 
   const server = createServer((req, res) => {
     requestCount++;
     if (flipAfterRequests > 0 && requestCount === flipAfterRequests) {
       activePayload = payloadV2;
-      activeEtag = '"etag-v2"';
+      activeEtag = activeEtag ? '"etag-v2"' : null;
     }
     const range = req.headers.range;
     const ifRange = req.headers["if-range"];
     if (range) seenRanges.push(`${range}|${ifRange ?? ""}`);
-    if (range && (!ifRange || ifRange === activeEtag)) {
+    const baseHeaders: Record<string, string> = {
+      "content-type": "application/octet-stream",
+      "accept-ranges": "bytes",
+    };
+    if (activeEtag) baseHeaders.etag = activeEtag;
+    if (range && (!ifRange || (activeEtag !== null && ifRange === activeEtag))) {
       const m = /^bytes=(\d+)-(\d*)$/.exec(range);
       if (m) {
         const s = Number(m[1]);
@@ -2180,32 +2186,32 @@ test("install.sh download() uses parallel byte ranges, resumes mid-chunk disconn
         }
         const slice = activePayload.subarray(s, e + 1);
         res.writeHead(206, {
-          "content-type": "application/octet-stream",
-          "accept-ranges": "bytes",
-          etag: activeEtag,
+          ...baseHeaders,
           "content-range": `bytes ${s}-${e}/${activePayload.length}`,
           "content-length": String(slice.length),
         });
         if (dropOffsets.has(s) && slice.length > 4096) {
           dropOffsets.delete(s);
+          totalBytesSent += 4096;
           res.write(slice.subarray(0, 4096), () => res.socket?.destroy());
           return;
         }
+        totalBytesSent += slice.length;
         res.end(slice);
         return;
       }
     }
     res.writeHead(200, {
-      "content-type": "application/octet-stream",
-      "accept-ranges": "bytes",
-      etag: activeEtag,
+      ...baseHeaders,
       "content-length": String(activePayload.length),
     });
     if (dropOffsets.has(-1)) {
       dropOffsets.delete(-1);
+      totalBytesSent += 8192;
       res.write(activePayload.subarray(0, 8192), () => res.socket?.destroy());
       return;
     }
+    totalBytesSent += activePayload.length;
     res.end(activePayload);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -2229,6 +2235,7 @@ test("install.sh download() uses parallel byte ranges, resumes mid-chunk disconn
   dropOffsets = new Set([16384, 32768]);
   flipAfterRequests = 0;
   requestCount = 0;
+  totalBytesSent = 0;
   seenRanges.length = 0;
   const out1 = join(dir, "out1.bin");
   const r1 = await runDl(out1, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "16384" });
@@ -2244,6 +2251,7 @@ test("install.sh download() uses parallel byte ranges, resumes mid-chunk disconn
   dropOffsets = new Set();
   flipAfterRequests = 3;
   requestCount = 0;
+  totalBytesSent = 0;
   seenRanges.length = 0;
   const out2 = join(dir, "out2.bin");
   const r2 = await runDl(out2, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "16384" });
@@ -2256,12 +2264,37 @@ test("install.sh download() uses parallel byte ranges, resumes mid-chunk disconn
   dropOffsets = new Set([-1]);
   flipAfterRequests = 0;
   requestCount = 0;
+  totalBytesSent = 0;
   seenRanges.length = 0;
   const out3 = join(dir, "out3.bin");
   const r3 = await runDl(out3, { STILLFAIL_DOWNLOAD_JOBS: "1" });
   assert.equal(r3.code, 0, r3.out);
   assert.equal(sha256Of(out3), createHash("sha256").update(payloadV1).digest("hex"), "single-stream resumed bytes match");
   assert.ok(seenRanges.some((x) => x.startsWith("bytes=8192-|\"etag-v1\"")), `expected single-stream resume at 8192: ${seenRanges.join(", ")}`);
+
+  // 4. Single-stream ETag change (probe gets v1, resume gets 200 v2 -> curl -C exits 33 -> restarts cleanly onto v2).
+  activePayload = payloadV1;
+  activeEtag = '"etag-v1"';
+  dropOffsets = new Set();
+  flipAfterRequests = 2;
+  requestCount = 0;
+  seenRanges.length = 0;
+  const out4 = join(dir, "out4.bin");
+  const r4 = await runDl(out4, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "999999" });
+  assert.equal(r4.code, 0, r4.out);
+  assert.equal(sha256Of(out4), createHash("sha256").update(payloadV2).digest("hex"), "single-stream ETag change restarted cleanly to v2");
+
+  // 5. Missing ETag never splices byte 0 of v1 with remaining bytes of v2.
+  activePayload = payloadV1;
+  activeEtag = null;
+  dropOffsets = new Set();
+  flipAfterRequests = 2;
+  requestCount = 0;
+  seenRanges.length = 0;
+  const out5 = join(dir, "out5.bin");
+  const r5 = await runDl(out5, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "16384" });
+  assert.equal(r5.code, 0, r5.out);
+  assert.equal(sha256Of(out5), createHash("sha256").update(payloadV2).digest("hex"), "missing ETag fetched complete v2 without splicing");
 });
 
 
