@@ -569,7 +569,7 @@ fn feishu_run_card_action(cfg : LiveConnectConfig, hdr : base_codec::Json, env :
     bind_runtime: cfg.bind_runtime,
     bind_profile: cfg.bind_profile,
     attachments: None,
-    ack: None,
+    explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
   }
   let delivered = if inbound.send(move ev_item) {

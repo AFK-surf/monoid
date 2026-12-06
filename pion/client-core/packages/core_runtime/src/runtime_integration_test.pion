@@ -1227,6 +1227,8 @@ test "runtime: newChat and pick are the core's, no stand-in: through the host's 
   runtime_integration_must(emitted("\"id\":12,\"ok\"") == 1, "picked: " + emitted_text())
   runtime_integration_must(h.prefs.get(IT_WS1 + "\u{1}choice:last") == Some("\"" + IT_ST2 + "\""), "kept as the TypeScript core keeps it")
   let _ = drain_and_emit(sess)
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
   runtime_integration_must(emitted("{\"id\":10,\"delta\":[{\"path\":[\"kept\"],\"set\":\"" + IT_ST2 + "\"}") == 1, "the page told: " + emitted_text())
   // back to the first, Sonnet picked in its panel and saved, a chat made there with it
   send(h, sess, "{\"id\":13,\"call\":\"newChat.pick\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST1 + "\"}}")
@@ -1253,10 +1255,12 @@ test "runtime: newChat and pick told again as the workspace is read again, a cha
   send(h, sess, "{\"id\":20,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}}")
   runtime_integration_must(emitted("\"id\":20,\"value\"") == 1 && emitted("正在读取 S0 的 Profile") == 1, "its profiles being read: " + emitted_text())
   // the workspace read again, a station more: the page told
-  sess.station_online.set(IT_WS1 + "/" + IT_ST2, true)
   read_me(h, sess)
   answer_me(h, [IT_WS1])
   answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  sess.station_online.set(IT_WS1 + "/" + IT_ST2, true)
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
   runtime_integration_must(emitted("{\"id\":20,\"delta\"") >= 1 && emitted(IT_ST2) >= 1, "told of the second station: " + emitted_text())
   // a control asked before its station's overview came: told once a chat's row changes, nothing else said
   send(h, sess, "{\"id\":21,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
@@ -1264,10 +1268,14 @@ test "runtime: newChat and pick told again as the workspace is read again, a cha
   h.overviews.set(st1, "{\"sessionRuntimeChange\":true,\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"check\":{\"state\":\"ok\"}}]}")
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(st1, ["s-1"]))
   let _ = drain_and_emit(sess)
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
   runtime_integration_must(emitted("\"id\":21,\"value\"") == 1, "the panel told: " + emitted_text())
   // the language changed: both said again in it
   send(h, sess, "{\"id\":22,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
   let _ = drain_and_emit(sess)
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
   runtime_integration_must(emitted("[\"saveText\"],\"set\":\"No change\"") == 1 && emitted("[\"station\",\"summary\"],\"set\":\"Online\"") == 1, "the panel in English: " + emitted_text())
 }
 

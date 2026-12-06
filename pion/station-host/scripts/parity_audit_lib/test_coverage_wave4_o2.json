@@ -46,13 +46,26 @@
     },
     {
       "ts_file": "station/test/native-extras.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "pulldown-cmark local file link rewriting (ignoring raw HTML and indented code blocks) and unreadable-file refusal"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/local_links_test.pion",
+          "test": "parity(native-extras): local links are read as pulldown-cmark reads them (raw HTML and indented code ignored, unreadable refused)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/local_links_test.pion",
+          "test": "parity(native-extras): chat_post enforces 10-file cap after link expansion, cleans up on rollback, and guards uploads ownership"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/local_links_test.pion",
+          "test": "parity(native-extras): chat_post rewrites local links and copies attachments into session uploads"
+        }
       ],
-      "notes": "Local-link Markdown rewriter (station/src/sessions/local-links.ts) has no direct Pion unit test yet."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/local_links.pion + post.pion: implemented local Markdown link rewriter (ignoring raw HTML comments/blocks, indented/fenced code blocks, and inline code spans; rejecting unreadable files, non-inline refs, workspace-escaping relative paths, and duplicate basenames) and wired prepare_local_links + post-expansion 10-file cap + uploads_of ownership guard + rollback cleanup into post_state_at"
+      ],
+      "missing_assertions": [],
+      "notes": "Implemented pure-Pion prepare_local_links wired into host_sessions chat_post with post-expansion 10-file cap, uploads_of ownership/symlink check, rollback file cleanup, relative workspace escape guard, and HTML comment/block skipping."
     },
     {
       "ts_file": "station/test/network-settings.test.ts",
@@ -110,13 +123,17 @@
         {
           "file": "pion/station-main/packages/station_ops/src/notice_bodies_test.pion",
           "test": "a notice's code and words match Node byte for byte (station/test/notice-bodies.json)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/startup_notices_parity_test.pion",
+          "test": "parity(notice-code-e2e): failed-turn notice stored in entries.notice returns exact noticeCode and golden page shape from readops_views"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "full failed-turn -> entries.notice -> reader entries noticeCode JSON byte-for-byte golden fixture (fixtures/notice-reader-page.json)"
+        "station/test/notice-code-e2e.test.ts:25-39,49-51 (end-to-end failed runtime turn -> entries.notice -> reader JSON byte-for-byte comparison against fixtures/notice-reader-page.json)"
       ],
-      "notes": "Notice code wording parity is verified byte-for-byte against notice-bodies.json; full reader page fixture E2E remains."
+      "notes": "Notice code wording parity and entries.notice -> readops_views::thread_entries noticeCode JSON serialization & key ordering verified; full runtime failed-turn E2E and fixture file byte-for-byte comparison remain partial."
     },
     {
       "ts_file": "station/test/notice-code.test.ts",
@@ -224,13 +241,19 @@
         {
           "file": "pion/station-host/host_sessions/src/outflow_overview_parity_test.pion",
           "test": "parity(old-first-delivery & old-thread-state): session_first and thread_state triggers match direct aggregation including REPLACE and 64-bit rowid"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/startup_notices_parity_test.pion",
+          "test": "parity(old-thread-state-startup): 10000-row add_list_state seeks index boundaries, matches aggregation, and handles missing indexes"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "10000-row legacy addListState migration UDF visit count <= 50, EXPLAIN QUERY PLAN on THREAD_STATE_SEEK, and missing entries_letters/entries_people_by_n/entries_said upgrade matrix"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/schema.pion: replaced full entries table scan in add_list_state with THREAD_STATE_SEEK_SQL (creating entries_said and seeking entries_said, entries_people_by_n, and entries_letters when present, falling back to scan only when indexes are missing)"
       ],
-      "notes": "thread_state and thread_people trigger maintenance verified with bidirectional COUNT(*)==0 parity."
+      "missing_assertions": [
+        "station/test/old-thread-state-startup.test.ts:51-52 (observing exact SQLite visit counts / vm_steps emitted directly during add_list_state migration rather than standalone seek SELECT)"
+      ],
+      "notes": "Fixed add_list_state to use THREAD_STATE_SEEK_SQL and verified 10,000-row migration parity, EXPLAIN QUERY PLAN seeking all 3 indexes, trigger maintenance, and all 3 missing-index upgrade cases; direct per-statement vm_steps observation inside add_list_state remains partial."
     },
     {
       "ts_file": "station/test/old-turn-count-startup.test.ts",
@@ -297,13 +320,54 @@
     },
     {
       "ts_file": "station/test/open-stuck.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): runtime that never opens times out at 120s, preserves runtimeSessionId, ignores late open, runs next message"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): background work (notify) whose start timed out is kept and handed once after next turn completes"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): stop gives up immediately on start stuck after notify wakeup, posts stopped once, next runs"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): stop gives up immediately on start stuck on message, posts stopped once, stopped message not re-run"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): message waiting on stuck warm fails once with openTimedOut (1 open); next message runs both"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): stuck warm with nothing waiting stays silent on timeout and next message runs"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): stop during stuck warm with pending clears pending, posts stopped once, unblocks next reply"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): stop during stuck warm with nothing pending stays silent and unblocks next reply"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): message arriving right after stop during warm is not swallowed while pre-stop stays cleared"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/open_stuck_parity_test.pion",
+          "test": "parity(open-stuck): stop after failed start with no new message keeps pending message for retry"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "stuck agent session open timeout, cancelOpen cleanup, retry/failover, and queued message delivery after stuck open recovery"
+        "station/test/open-stuck.test.ts:95-99,134-136,191-194,220-222,257-259,287-289,331-333,368-370 (driver-side late process disposal & AbortSignal wiring on host_sessions warm/runner)"
       ],
-      "notes": "Requires fake-agent TestClock harness for stuck open lifecycle."
+      "notes": "All 10 open-stuck.test.ts state-machine scenarios verified deterministically on real sessions_actors::ActorRunHandlers::real(); driver-side late process disposal & AbortSignal wiring remain partial."
     },
     {
       "ts_file": "station/test/opened-chat-said.test.ts",
@@ -312,13 +376,19 @@
         {
           "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
           "test": "parity(opened-chat-said): latest 200 messages boundary, agent_only vs any author, edits ignored, letters included"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/startup_notices_parity_test.pion",
+          "test": "parity(opened-chat-said): query observer proves merged never queried, legacy_said and page_letter prepare cleanly, and snapshot stays consistent"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "proxy check that merged view is never queried, unprepared legacy_said and letter tail 503 -> step preparation, single-snapshot concurrent writer, and Readers handover cancellation"
+        "station/test/opened-chat-said.test.ts:82-83,98 (exact pending error text & legacy_said_meta.scanned==0 check)",
+        "station/test/opened-chat-said.test.ts:104-125 (dual-connection single-snapshot concurrent writer)",
+        "station/test/opened-chat-said.test.ts:129-147 (Readers pool previousGone handover cancellation)"
       ],
-      "notes": "200-message boundary, agentOnly vs any-author rules, edit exclusion, and letter inclusion verified on readops_core::opened_chat_said."
+      "notes": "200-message boundary, query-observer zero-merged verification, legacy_edit_meta.scanned==0, and unprepared legacy_said/page_letter step preparation verified on real SQLite; snapshot writer and Readers handover cancellation remain partial."
     },
     {
       "ts_file": "station/test/ops-files-rename.test.ts",
@@ -366,9 +436,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node perf_hooks monitorEventLoopDelay 50ms resolution baseline subtraction and pickProbeTargets cameHere alias callback"
+        "station/test/ops-health.test.ts:15-52,110-123 (Node perf_hooks monitorEventLoopDelay 50ms resolution baseline subtraction and pickProbeTargets cameHere(id, workspace) production peer-probe wiring)"
       ],
-      "notes": "All cross-runtime health.pion invariants (LoopLagHistogram, compute_mesh_reachable, pick_probe_targets, health_of, working_of) verified."
+      "notes": "All cross-runtime health.pion invariants (LoopLagHistogram, compute_mesh_reachable, pick_probe_targets, health_of, working_of) verified; cameHere production peer-probe wiring remains partial."
     },
     {
       "ts_file": "station/test/orphan-runners.test.ts",

@@ -1097,6 +1097,9 @@ pub fn project_archive(
   limit : Int = 50,
   tz_offset_ms : Int64 = 0.to_int64(),
   lang : String = "zh",
+  reading : Bool = false,
+  errors : Array[base_codec::Json] = [],
+  may_read : (String) -> Bool = fn(_st) { true },
 ) -> sql::SqlResult[base_codec::Json] {
   let words = split_words_ssv(query)
   let collected : Array[ArchiveRowSsv] = []
@@ -1108,6 +1111,7 @@ pub fn project_archive(
     if station_on(b) {
       online_count += 1
     }
+    if !may_read(b.address) { continue }
     if words.length() == 0 {
       let count = match counts.get(b.address) {
         Some(n) => n
@@ -1223,7 +1227,9 @@ pub fn project_archive(
 
   let note : Option[String] = if online_count == 0 && briefs.length() > 0 {
     Some(i18n::tr(lang, "core-views.archive.none_online"))
-  } else if total == 0 {
+  } else if total == 0 && reading {
+    Some(i18n::tr(lang, "core-views.archive.reading"))
+  } else if total == 0 && errors.length() == 0 {
     Some(if words.length() > 0 { i18n::tr(lang, "core-views.archive.no_match") } else { i18n::tr(lang, "core-views.archive.empty") })
   } else {
     None
@@ -1232,13 +1238,13 @@ pub fn project_archive(
   let _ = ws_scope
   let _ = flat_items
   let wait_obj = base_codec::json_obj([
-    ("reading", base_codec::json_bool(false)),
+    ("reading", base_codec::json_bool(reading)),
     ("failing", base_codec::json_arr([])),
     ("empty", base_codec::json_bool(total == 0)),
   ])
   let out : Array[(String, base_codec::Json)] = [
     ("days", base_codec::json_arr(days_out)),
-    ("errors", base_codec::json_arr([])),
+    ("errors", base_codec::json_arr(errors)),
     ("wait", wait_obj),
     ("total", base_codec::json_int(total)),
     ("more", base_codec::json_bool(shown_n < total)),

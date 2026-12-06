@@ -408,7 +408,7 @@ fn ClientCore::wire_station_hooks(
       self.software_batch_updates(st, batch_updates)
     }
     self.arm_station_updates_stale_wake()
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    let include = fn(t : protocol::Topic) -> Bool {
       if t.name == "overview" || t.name == "stationPart" || t.name == "station" {
         let tst = topic_text(t, "station")
         (if tst.length() > 0 { tst } else { self.station }) == st
@@ -419,7 +419,9 @@ fn ClientCore::wire_station_hooks(
       } else {
         false
       }
-    })
+    }
+    self.queue_view_refresh(include)
+    self.push_subs_where(fn(t) { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
   })
 }
 
@@ -769,12 +771,7 @@ pub fn ClientCore::put_station_workload(
 }
 
 fn ClientCore::emit_usage_workload_deltas(self : ClientCore) -> Unit {
-  let refreshed = self.router.refresh_topic_with_topics("usageWorkload")
-  for i in 0..<refreshed.length() {
-    let (t, sev) = refreshed[i]
-    let (j, b) = self.encode_sub_event(t, sev)
-    self.emit_wire_out(j, bytes=b)
-  }
+  self.queue_view_refresh(fn(t) { t.name == "usageWorkload" })
 }
 
 fn ClientCore::fetch_station_workload(

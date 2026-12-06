@@ -1,10 +1,23 @@
 // Committing cloud `/v1/me` and `/v1/workspaces/<ws>`, refreshed tokens and session invalidation.
 
 import "base_codec"
+import "present"
 import "protocol"
 import "sql"
 import "store"
 import "views"
+
+/// Only committed SQLite values reach this refresh. Sequence numbers and confirmation timestamps do not change a view.
+pub struct CloudMeChanges {
+  pub account : Bool
+  pub workspaces : Array[String]
+}
+
+pub fn ClientCore::take_cloud_me_changes(self : ClientCore) -> CloudMeChanges {
+  let changes = self.cloud_me_changes
+  self.cloud_me_changes = CloudMeChanges::{ account: false, workspaces: [] }
+  changes
+}
 
 /// Single non-reentrant atomic Cloud `/v1/me` commit point:
 /// - Validates non-empty `me.sub` matches immutable `db_account_sub` BEFORE any mutation.
@@ -145,6 +158,13 @@ pub fn ClientCore::commit_cloud_me(
 
   // Synthesize merged effective `account_doc("me")` BEFORE mutating `workspace` rows so surviving
   // newer detail workspaces (`ws_commit_seq[ws] >= req_seq`) retain their newer role/summary!
+  let prior_me = match store::get_account_doc(self.db, "me") {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      _ => None
+    }
+    _ => None
+  }
   let effective_me_json = if patch_workspace.is_some() { me.raw } else {
     build_merged_effective_me_json(self.db, me, self.membership, req_seq)
   }
@@ -153,6 +173,8 @@ pub fn ClientCore::commit_cloud_me(
 
   // Prepare `workspace` table summary upserts for workspaces where `should_apply_me_workspace(wid, req_seq)`
   // so fresh DBs immediately show all workspaces after first `/v1/me` without overwriting newer details.
+  let changed_ws : Array[String] = []
+  for dropped in to_drop { changed_ws.push(dropped.0) }
   let ws_upserts : Array[(String, String)] = []
   for i in 0..<me.workspaces.length() {
     let wid = me.workspaces[i].id
@@ -164,6 +186,12 @@ pub fn ClientCore::commit_cloud_me(
         let existing_opt = if contains_str_ma(rejoined, wid) { None } else { existing_ws_rows.get(wid) }
         let merged_row = merge_me_summary_into_workspace_row(existing_opt, me_item)
         ws_upserts.push((wid, base_codec::json_stringify(merged_row)))
+        let unchanged = match existing_opt {
+          Some(old) => present::cj_eq(old, merged_row)
+          None => false
+        }
+        if !unchanged { push_unique_str_cc(changed_ws, wid) }
+
       }
       None => ()
     }
@@ -312,6 +340,12 @@ pub fn ClientCore::commit_cloud_me(
     }
     sql::SqlResult::Ok(_) => ()
   }
+
+  let account_changed = match prior_me {
+    Some(old) => !present::cj_eq(present::cj_without(old, "workspaces"), present::cj_without(effective_me_json, "workspaces"))
+    None => true
+  }
+  self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws }
 
   // SQLite transaction committed atomically! Now update in-memory caches, cred/auth gens, and roles.
   let dropped_events : Array[(String, Array[String])] = []

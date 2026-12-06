@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.present.host.cores" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 核"), zh_tw: CatalogEntry::Plain("{n} 核"), en: CatalogEntry::Plural(Some("1 core"), "{n} cores"), ja: CatalogEntry::Plain("{n} コア"), ko: CatalogEntry::Plain("{n}코어") })
     "core-views.present.host.cpu_idle" => Some(LangEntries::{ zh: CatalogEntry::Plain("CPU 空闲率"), zh_tw: CatalogEntry::Plain("CPU 閒置率"), en: CatalogEntry::Plain("CPU idle"), ja: CatalogEntry::Plain("CPU アイドル率"), ko: CatalogEntry::Plain("CPU 유휴율") })
     "core-views.present.host.cpu_idle_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("CPU 空闲"), zh_tw: CatalogEntry::Plain("CPU 閒置"), en: CatalogEntry::Plain("CPU idle"), ja: CatalogEntry::Plain("CPU アイドル"), ko: CatalogEntry::Plain("CPU 유휴") })
     "core-views.present.host.cpu_load" => Some(LangEntries::{ zh: CatalogEntry::Plain("CPU 负载"), zh_tw: CatalogEntry::Plain("CPU 負載"), en: CatalogEntry::Plain("CPU load"), ja: CatalogEntry::Plain("CPU 負荷"), ko: CatalogEntry::Plain("CPU 부하") })

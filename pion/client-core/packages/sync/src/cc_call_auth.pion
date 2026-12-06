@@ -143,6 +143,7 @@ fn ClientCore::ca_bound_target(self : ClientCore, protected_write : Bool, kind :
 /// whichever account is mounted; with no such host, the mounted account's where its `/v1/me` names it and it may read
 /// it, else none.
 pub fn ClientCore::workspace_owner(self : ClientCore, ws : String) -> Option[String] {
+  self.observe_choice_record("workspaceOwners/" + ws)
   match self.workspace_owner_reader {
     Some(f) => match f(ws) {
       Some(sub) => if self.signed_in_here(sub) { Some(sub) } else { None }
@@ -167,10 +168,22 @@ pub fn ClientCore::kept_workspace_owner(self : ClientCore, ws : String) -> Optio
 /// The owners decided with every account's `/v1/me` known, kept in `device/choice` beside what else it holds
 /// (written only where they changed).
 pub fn ClientCore::keep_workspace_owners(self : ClientCore, owners : Array[(String, String)]) -> Unit {
+  let previous = present::cj_at(self.choose.device, "workspaceOwners")
   let pairs : Array[(String, base_codec::Json)] = []
-  for i in 0..<owners.length() {
-    let (ws, sub) = owners[i]
+  let next : Map[String, String] = Map::new()
+  for pair in owners {
+    let (ws, sub) = pair
     pairs.push((ws, base_codec::json_str(sub)))
+    next.set(ws, sub)
+    if cj_string(previous, ws) != Some(sub) { self.choose_record_changed("workspaceOwners/" + ws) }
+  }
+  match previous {
+    base_codec::Json::Obj(fields) => {
+      for field in fields {
+        if !next.contains(field.0) { self.choose_record_changed("workspaceOwners/" + field.0) }
+      }
+    }
+    _ => ()
   }
   self.choose_put("workspaceOwners", Some(base_codec::json_obj(pairs)))
 }

@@ -210,6 +210,7 @@ fn apply_connect_stop_in_db(
   w : World,
   db : sql_db::Db,
   owner : TurnOwner,
+  jobs : station_jobs::JobManager,
   connect_id : String,
   base_surf : String,
   scoped_surf : String,
@@ -280,7 +281,7 @@ fn apply_connect_stop_in_db(
         let trig_ok = !mts_is_entry || run.trigger_ts == "" || run.trigger_ts == mts
         if trig_ok {
           stopped.set(sk, true)
-          let _ = stop_session(w, db, owner, sk)
+          let _ = stop_session(w, db, owner, sk, jobs)
         }
       }
       _ => ()
@@ -582,7 +583,7 @@ fn handle_group_rpc(
       let fwd_ev = host_connects::ConnectInboundEvent::{
         kind: "group", connect_id: rpc.connect_id, workspace: cws, surface: "group:" + rpc.connect_id,
         channel: ch, thread_ts: tts, message_ts: ts, author, text, attachments: None,
-        is_mention: addressed, bind_runtime: brt, bind_profile: bprof, ack: None, files_json: files_j,
+        is_mention: addressed, bind_runtime: brt, bind_profile: bprof, explicit_runtime: "", explicit_model: "", ack: None, files_json: files_j,
       }
       match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=quoted, quoted_text=q_text, quoted_files_json=q_files_j) {
         Handled => Ok("ok")
@@ -603,7 +604,7 @@ fn handle_group_rpc(
       let fwd_edit = host_connects::ConnectInboundEvent::{
         kind: "slack-edit", connect_id: rpc.connect_id, workspace: cws, surface: "group:" + rpc.connect_id,
         channel: ch, thread_ts: tts, message_ts: ts, author: "", text, attachments: None,
-        is_mention: false, bind_runtime: "", bind_profile: "", ack: None, files_json: "",
+        is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
       }
       match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit) {
         Handled => Ok("ok")
@@ -635,7 +636,7 @@ fn handle_group_rpc(
       let fwd_stop = host_connects::ConnectInboundEvent::{
         kind: "group-stop", connect_id: rpc.connect_id, workspace: cws, surface: "group:" + rpc.connect_id,
         channel: ch, thread_ts: tts, message_ts: mts, author: "", text: "", attachments: None,
-        is_mention: false, bind_runtime: "", bind_profile: "", ack: None, files_json: "",
+        is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
       }
       match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_stop) {
         Handled => Ok("ok")
@@ -648,7 +649,7 @@ fn handle_group_rpc(
             let tws = target_ws.unwrap_or("")
             let base_surf = "group:" + rpc.connect_id
             let scoped_surf = base_surf + "@" + (if tws != "" { tws } else { rpc.connect_id })
-            apply_connect_stop_in_db(w, db, owner, rpc.connect_id, base_surf, scoped_surf, channel, thread_ts, mts, tws, home_ws)
+            apply_connect_stop_in_db(w, db, owner, remoting.jobs, rpc.connect_id, base_surf, scoped_surf, channel, thread_ts, mts, tws, home_ws)
             Ok("ok")
           }
         }
