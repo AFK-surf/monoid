@@ -104,7 +104,13 @@ const utf8Bytes = (key: Uint8Array): string => Buffer.from(key.buffer, key.byteO
 const hexBytes = (key: Uint8Array): string => Buffer.from(key.buffer, key.byteOffset, key.byteLength).toString("hex");
 const isDirectKey = (key: string): boolean => !key.includes("\uFFFD") && key.isWellFormed();
 
-const dbTrackedChanges = new WeakMap<DatabaseSync, number>();
+const dbSanctioned = new WeakMap<DatabaseSync, number>();
+const getSanctioned = (db: DatabaseSync): number => dbSanctioned.get(db) ?? 0;
+function addSanctioned(db: DatabaseSync, delta: number): number {
+  const next = getSanctioned(db) + delta;
+  dbSanctioned.set(db, next);
+  return next;
+}
 const readTotalChanges = (db: DatabaseSync): number =>
   (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
 const readDataVersion = (db: DatabaseSync): number =>
@@ -113,14 +119,10 @@ const readSchemaVersion = (db: DatabaseSync): number =>
   (db.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version;
 
 function noteOwnWrite<T>(db: DatabaseSync, fn: () => T): T {
-  const tracked = dbTrackedChanges.get(db);
-  const before = tracked !== undefined ? readTotalChanges(db) : null;
+  const before = readTotalChanges(db);
   const result = fn();
-  if (before !== null && before === tracked) {
-    dbTrackedChanges.set(db, readTotalChanges(db));
-  } else if (tracked !== undefined) {
-    dbTrackedChanges.delete(db);
-  }
+  const delta = readTotalChanges(db) - before;
+  if (delta > 0) addSanctioned(db, delta);
   return result;
 }
 
@@ -307,6 +309,9 @@ export class RevIndex {
   #cacheDataVersion = -1;
   #cacheSchemaVersion = -1;
   #cacheRev = -1;
+  #cacheTotalChanges = -1;
+  #cacheSanctioned = -1;
+  #txPending = false;
   #complete = false;
   #orderDirty = false;
   #maxRowid = 0n;
@@ -327,10 +332,24 @@ export class RevIndex {
     this.#cacheDataVersion = -1;
     this.#cacheSchemaVersion = -1;
     this.#cacheRev = -1;
+    this.#cacheTotalChanges = -1;
+    this.#cacheSanctioned = -1;
+    this.#txPending = false;
     this.#complete = false;
     this.#orderDirty = false;
     this.#maxRowid = 0n;
     this.#known.clear();
+  }
+
+  /// Marks a cache populated inside a caller-managed transaction as committed. If `write()` ran inside a transaction
+  /// that never calls `commitCache()` (for example after an external `ROLLBACK`), the next `write()` invalidates.
+  commitCache(): void {
+    if (!this.#txPending) return;
+    if ((readTotalChanges(this.#db) - this.#cacheTotalChanges) !== (getSanctioned(this.#db) - this.#cacheSanctioned)) {
+      this.invalidateCache();
+      return;
+    }
+    this.#txPending = false;
   }
 
   /// Install after the old process exits: taking a schema write lock during startup could prevent handover itself.
@@ -413,14 +432,15 @@ export class RevIndex {
     let rev = this.rev();
     const dv = readDataVersion(this.#db);
     const sv = readSchemaVersion(this.#db);
-    const tc = readTotalChanges(this.#db);
-    const tracked = dbTrackedChanges.get(this.#db);
+    const tcBefore = readTotalChanges(this.#db);
+    const sanctionedBefore = getSanctioned(this.#db);
     if (
-      this.#cacheDataVersion !== dv
+      this.#txPending
+      || this.#cacheDataVersion !== dv
       || this.#cacheSchemaVersion !== sv
       || this.#cacheRev !== rev
-      || tracked === undefined
-      || tracked !== tc
+      || this.#cacheTotalChanges < 0
+      || (tcBefore - this.#cacheTotalChanges) !== (sanctionedBefore - this.#cacheSanctioned)
     ) {
       this.invalidateCache();
     }
@@ -440,6 +460,16 @@ export class RevIndex {
     };
     let tombstone: ReturnType<DatabaseSync["prepare"]> | null = null;
     const tombstoneStmt = () => (tombstone ??= this.#db.prepare(`UPDATE ${this.#name} SET removed = 1, rev = ? WHERE key = CAST(? AS TEXT)`));
+    const finishCache = () => {
+      const tcAfter = readTotalChanges(this.#db);
+      const sanctionedAfter = addSanctioned(this.#db, tcAfter - tcBefore);
+      this.#cacheDataVersion = dv;
+      this.#cacheSchemaVersion = sv;
+      this.#cacheRev = rev;
+      this.#cacheTotalChanges = tcAfter;
+      this.#cacheSanctioned = sanctionedAfter;
+      this.#txPending = Boolean(this.#db.isTransaction);
+    };
 
     try {
       let allGivenDirect = true;
@@ -447,7 +477,7 @@ export class RevIndex {
         if (!isDirectKey(key)) { allGivenDirect = false; break; }
       }
 
-      // Warm complete-table fast path (e.g. steady-state task_index): 0 SQLite reads, only writes for actual diffs.
+      // Warm complete-table fast path (e.g. steady-state task_index): 0 table scans (only PK rowid lookups on newly added keys).
       if (this.#complete && candidates === undefined && allGivenDirect) {
         for (const [key, row] of given) {
           const cur = this.#known.get(key);
@@ -479,10 +509,7 @@ export class RevIndex {
           }
         }
         if (changed > 0) this.#setMeta("rev", String(rev));
-        this.#cacheDataVersion = dv;
-        this.#cacheSchemaVersion = sv;
-        this.#cacheRev = rev;
-        dbTrackedChanges.set(this.#db, readTotalChanges(this.#db));
+        finishCache();
         return changed;
       }
 
@@ -614,14 +641,10 @@ export class RevIndex {
           if (!given.has(key)) this.#known.delete(key);
         }
       }
-      this.#cacheDataVersion = dv;
-      this.#cacheSchemaVersion = sv;
-      this.#cacheRev = rev;
-      dbTrackedChanges.set(this.#db, readTotalChanges(this.#db));
+      finishCache();
       return changed;
     } catch (e) {
       this.invalidateCache();
-      dbTrackedChanges.delete(this.#db);
       throw e;
     }
   }
@@ -980,6 +1003,8 @@ export class CommaStats {
         tasks: this.tasks.write(tasks, read),
       };
       this.#db.exec("COMMIT");
+      this.stats.commitCache();
+      this.tasks.commitCache();
     } catch (e) {
       this.#db.exec("ROLLBACK");
       this.stats.invalidateCache();

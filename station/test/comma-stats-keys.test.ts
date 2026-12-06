@@ -110,42 +110,66 @@ test("a row written by an earlier station is sent and retained after handover", 
   } finally { stats.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("batched RevIndex.write matches unindexed apply rev-for-rev across >500 keys, NUL/surrogate/FFFD keys, and non-numeric tombstones", () => {
+test("cold-cache batched RevIndex.write covers IN(500) chunks, <=8 tail, cut() bounds, NUL/surrogate/FFFD keys, and non-numeric tombstones", () => {
   const dir = mkdtempSync(join(tmpdir(), "comma-stats-keys-"));
-  const db = new DatabaseSync(join(dir, "batch.db"));
-  const unindexedDb = new DatabaseSync(join(dir, "unindexed.db"));
   try {
-    for (const d of [db, unindexedDb]) {
-      d.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-    }
-    const idx = new CommaStats(join(dir, "c1.db"), nothing, quiet);
-    const base = new CommaStats(join(dir, "c2.db"), nothing, quiet);
+    // 1. Seed 1,203 task rows on disk, then open a fresh cold CommaStats so candidates=() => [] hits 2x IN(500) + tail(203),
+    //    followed by a 7-key cold lookup hitting the <=8 single-key tail, and verify exact rev order against an unindexed apply.
+    const chats = Array.from({ length: 1203 }, (_, i) => ({
+      thread: i + 1,
+      surface: "stillfail",
+      title: i === 0 ? "😀".repeat(65) : i === 1 ? "a".repeat(120) : `chat-${i}`,
+      state: "all_done",
+      creator: { ref: "ann@x", name: null, email: "ann@x", via: "cloud" },
+      createdAt: from,
+      lastActiveAt: from + i,
+      archived: false,
+      agents: [{ runtime: "claude", model: "opus" }],
+    }));
+    const rows = Array.from({ length: 30 }, (_, i) => usage(`s-${i}`));
+    const station1: StationRows = { usage: { rows, people: {} }, chats };
+    const idxPath = join(dir, "c1.db");
+    const basePath = join(dir, "c2.db");
+    const seed1 = new CommaStats(idxPath, nothing, quiet);
+    const seed2 = new CommaStats(basePath, nothing, quiet);
     try {
-      // Seed >500 task rows + usage rows across both stations so batched IN(500) + tail (>8 and <=8) are exercised.
-      const chats = Array.from({ length: 530 }, (_, i) => ({
-        thread: i + 1,
+      assert.deepEqual(seed1.apply([station1], [], from, true), { stats: 1233, tasks: 1203 });
+      assert.deepEqual(seed2.apply([station1], [], from, true), { stats: 1233, tasks: 1203 });
+    } finally {
+      seed1.close();
+      seed2.close();
+    }
+
+    // Reopen cold so `#known` is empty: chats-only apply (`candidates = () => []`) executes 2x IN(500) + tail(203).
+    const idx = new CommaStats(idxPath, nothing, quiet);
+    const base = new CommaStats(basePath, nothing, quiet);
+    try {
+      assert.deepEqual(idx.apply([{ chats }], [], from, false), { stats: 0, tasks: 0 });
+      // Modify 2 chats across chunk boundaries (index 5 and index 1198) + add 7 new chats after invalidating cache (<=8 tail).
+      const updatedChats = chats.map((c, i) => (i === 5 || i === 1198 ? { ...c, title: `updated-${i}` } : c));
+      idx.stats.invalidateCache();
+      assert.deepEqual(idx.apply([{ chats: updatedChats }], [], from, false), { stats: 2, tasks: 2 });
+      assert.deepEqual(base.apply([{ usage: { rows, people: {} }, chats: updatedChats }], [], from, true), { stats: 2, tasks: 2 });
+      assert.deepEqual(idx.stats.since(0, 2000), base.stats.since(0, 2000));
+      assert.deepEqual(idx.tasks.since(0, 2000), base.tasks.since(0, 2000));
+
+      // <=8 missing keys cold path
+      const extra7 = Array.from({ length: 7 }, (_, i) => ({
+        thread: 2000 + i,
         surface: "stillfail",
-        title: i === 0 ? "😀".repeat(65) : i === 1 ? "a".repeat(120) : `chat-${i}`,
+        title: `extra-${i}`,
         state: "all_done",
-        creator: { ref: "ann@x", name: null, email: "ann@x", via: "cloud" },
+        creator: null,
         createdAt: from,
         lastActiveAt: from + i,
         archived: false,
-        agents: [{ runtime: "claude", model: "opus" }],
+        agents: [],
       }));
-      const rows = Array.from({ length: 30 }, (_, i) => usage(`s-${i}`));
-      const station1: StationRows = { usage: { rows, people: {} }, chats };
-      assert.deepEqual(idx.apply([station1], [], from, true), { stats: 560, tasks: 530 });
-      assert.deepEqual(base.apply([station1], [], from, true), { stats: 560, tasks: 530 });
-      // Chats-only apply exercises candidates=() => [] + multi-batch IN(500) + tail(30)
-      assert.deepEqual(idx.apply([{ chats }], [], from, false), { stats: 0, tasks: 0 });
-      // Modify 2 chats (index 5 and index 525) and verify exact rev order matches unindexed apply.
-      const updatedChats = chats.map((c, i) => (i === 5 || i === 525 ? { ...c, title: `updated-${i}` } : c));
-      assert.deepEqual(idx.apply([{ chats: updatedChats }], [], from, false), { stats: 2, tasks: 2 });
-      assert.deepEqual(base.apply([{ chats: updatedChats }], [], from, false), { stats: 2, tasks: 2 });
-      assert.deepEqual(idx.stats.since(0, 1000), base.stats.since(0, 1000));
-      assert.deepEqual(idx.tasks.since(0, 1000), base.tasks.since(0, 1000));
-      // Check emoji title truncation (65 astral code points > MAX_TITLE=120? No, length 130 > 120, code points 65 <= 120 -> kept intact!)
+      assert.deepEqual(idx.apply([{ chats: [...updatedChats, ...extra7] }], [], from, false), { stats: 7, tasks: 7 });
+      assert.deepEqual(base.apply([{ usage: { rows, people: {} }, chats: [...updatedChats, ...extra7] }], [], from, true), { stats: 7, tasks: 7 });
+      assert.deepEqual(idx.stats.since(0, 2000), base.stats.since(0, 2000));
+
+      // Check emoji title truncation (65 astral code points -> UTF-16 length 130 > 120, code points 65 <= 120 -> kept intact).
       const emojiTask = JSON.parse(idx.tasks.since(0, 10).find((r) => r.key === "1")!.json);
       assert.equal(emojiTask.title, "😀".repeat(65));
       const exactAsciiTask = JSON.parse(idx.tasks.since(0, 10).find((r) => r.key === "2")!.json);
@@ -155,8 +179,8 @@ test("batched RevIndex.write matches unindexed apply rev-for-rev across >500 key
       base.close();
     }
 
-    // Direct RevIndex test: lone surrogate, literal U+FFFD, raw invalid UTF-8 blob key, and non-numeric tombstones.
-    const index = new (CommaStats as any)(join(dir, "edge.db"), nothing, quiet) as CommaStats;
+    // 2. Direct RevIndex test: lone surrogate, literal U+FFFD, raw invalid UTF-8 blob key, and non-numeric tombstones.
+    const index = new CommaStats(join(dir, "edge.db"), nothing, quiet);
     try {
       const edgeDb = new DatabaseSync(join(dir, "edge.db"));
       try {
@@ -177,18 +201,11 @@ test("batched RevIndex.write matches unindexed apply rev-for-rev across >500 key
         ["active-str0", { kind: "task", json: '{"v":1}' }],
       ]);
       // tomb-str & tomb-neg must be restored (+2), k\0a / sur / fffd inserted (+3), active-str0 unchanged (+0), raw 0x80 tombstoned (+1) => 6 changes.
-      const changed1 = index.tasks.write(m, (row) => row.drop === true);
-      assert.equal(changed1, 6);
-      // Re-running same map must produce 0 changes (including sur\uD800key, fffd\uFFFDkey, and k\0a).
-      const changed2 = index.tasks.write(m, (row) => row.drop === true);
-      assert.equal(changed2, 0);
-      // Re-running with candidates = () => [] (chats-only style) must also produce 0 changes.
-      const changed3 = index.tasks.write(m, () => false, () => []);
-      assert.equal(changed3, 0);
+      assert.equal(index.tasks.write(m, (row) => row.drop === true), 6);
+      assert.equal(index.tasks.write(m, (row) => row.drop === true), 0);
+      assert.equal(index.tasks.write(m, () => false, () => []), 0);
     } finally { index.close(); }
   } finally {
-    db.close();
-    unindexedDb.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -279,24 +296,36 @@ test("RevIndex active cache invalidates on external connection writes, same-conn
       assert.deepEqual(tombstones.map((r) => [r.key, r.removed]), [["a", true], ["c", true]]);
     } finally { stats.close(); }
 
-    // 4. Same-connection raw SQL write + outer transaction ROLLBACK invalidation
+    // 4. Same-connection raw SQL write + sibling RevIndex write (must NOT wash away unsanctioned delta) + rollback invalidation
     const db2 = new DatabaseSync(join(dir, "raw.db"));
     try {
       db2.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-      const cs = new CommaStats(join(dir, "raw.db"), nothing, quiet);
-      cs.close();
-      const idx = new RevIndex(db2, "task_index");
-      const m = new Map([["k1", { kind: "task", json: '{"v":1}' }]]);
-      assert.equal(idx.write(m, () => true), 1);
-      // Raw SQL update on the SAME db2 connection (data_version unchanged, total_changes changed!)
-      db2.prepare("UPDATE task_index SET json = '{\"v\":2}' WHERE key = 'k1'").run();
-      assert.equal(idx.write(m, () => true), 1, "same-connection raw SQL edit detected via total_changes");
-      // Outer transaction ROLLBACK after write -> rev rolls back -> cache must invalidate!
+      const statsIdx = new RevIndex(db2, "stats_index");
+      const tasksIdx = new RevIndex(db2, "task_index");
+      const ms = new Map([["s1", { kind: "usage", json: '{"v":1}' }]]);
+      const mt = new Map([["k1", { kind: "task", json: '{"v":1}' }]]);
+      assert.equal(statsIdx.write(ms, () => true), 1);
+      assert.equal(tasksIdx.write(mt, () => true), 1);
+
+      // Repro A: unsanctioned raw SQL edit on stats_index, followed by sibling tasksIdx.write() -> statsIdx must still detect it!
+      db2.prepare("UPDATE stats_index SET json = '{\"v\":99}' WHERE key = 's1'").run();
+      assert.equal(tasksIdx.write(new Map([["k1", { kind: "task", json: '{"v":2}' }]]), () => true), 1);
+      assert.equal(statsIdx.write(ms, () => true), 1, "sibling RevIndex.write must not mask unsanctioned raw SQL edit");
+
+      // Repro B: outer BEGIN -> unsanctioned raw SQL writes v7 -> write(v7) returns 0 -> ROLLBACK -> next write(v7) must return 1!
+      const mt7 = new Map([["k1", { kind: "task", json: '{"v":7}' }]]);
       db2.exec("BEGIN");
-      const m2 = new Map([["k1", { kind: "task", json: '{"v":3}' }]]);
-      assert.equal(idx.write(m2, () => true), 1);
+      db2.prepare("UPDATE task_index SET json = '{\"v\":7}' WHERE key = 'k1'").run();
+      assert.equal(tasksIdx.write(mt7, () => true), 0);
       db2.exec("ROLLBACK");
-      assert.equal(idx.write(m2, () => true), 1, "rolled-back write must be re-applied after ROLLBACK");
+      assert.equal(tasksIdx.write(mt7, () => true), 1, "uncommitted cache inside rolled-back outer transaction must fail closed");
+
+      // Normal rollback after write -> rev rolls back -> cache invalidates!
+      db2.exec("BEGIN");
+      const mt8 = new Map([["k1", { kind: "task", json: '{"v":8}' }]]);
+      assert.equal(tasksIdx.write(mt8, () => true), 1);
+      db2.exec("ROLLBACK");
+      assert.equal(tasksIdx.write(mt8, () => true), 1, "rolled-back write must be re-applied after ROLLBACK");
     } finally { db2.close(); }
   } finally {
     other.close();
