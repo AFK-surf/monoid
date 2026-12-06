@@ -168,8 +168,18 @@ fn index_unfollow_all(bridge : CommaBridge, ws : String, follows : Array[IndexFo
   follows.clear()
 }
 
-// What is due of each index now; false when the socket failed.
-fn index_tick(ws_fd : Int64, bridge : CommaBridge, ws : String, connect : String, follows : Array[IndexFollow], now : Int64, next_req_id : Int, wait_ms : Int64 = INDEX_ASK_WAIT_MS) -> (Int, Bool) {
+// What is due of each index now; false when the socket failed or left workspace scope.
+fn index_tick(
+  ws_fd : Int64,
+  bridge : CommaBridge,
+  ws : String,
+  connect : String,
+  follows : Array[IndexFollow],
+  now : Int64,
+  next_req_id : Int,
+  wait_ms : Int64 = INDEX_ASK_WAIT_MS,
+  in_scope : () -> Bool = fn() -> Bool { true },
+) -> (Int, Bool) {
   let mut nid = next_req_id
   let ver = bridge.index_ver.load()
   for f in follows {
@@ -226,6 +236,11 @@ fn index_tick(ws_fd : Int64, bridge : CommaBridge, ws : String, connect : String
     }
     match f.step {
       SendAt(at) if now >= at => {
+        if !in_scope() {
+          index_release_follow(bridge, ws, f)
+          f.step = IndexStep::Ended
+          return (nid, false)
+        }
         let rid = "st-" + nid.to_string()
         nid = nid + 1
         let params = match base_codec::json_parse(f.page) { Ok(j) => j; Err(_) => { f.step = IndexStep::Ended; continue } }
