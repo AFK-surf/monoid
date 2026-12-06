@@ -3318,7 +3318,18 @@ jobs:
             set -euo pipefail
             TIMEFORMAT="client-core format: %3R s"
             time "$PIONC" fmt --check pion/client-core
-            # The workspace builds one dependency graph for every suite, including core_runtime.
+            # Give the unit suites one dependency graph. The checkout keeps core_runtime
+            # standalone for its C bridge, which calls the standalone initializer symbol.
+            test_root="$(mktemp -d "$RUNNER_TEMP/client-core-tests.XXXXXX")"
+            trap 'rm -rf "$test_root"' EXIT
+            mkdir "$test_root/pion"
+            cp -a pion/{base,client-core,rules} "$test_root/pion/"
+            awk '
+              { print }
+              /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
+              END { if (members != 1) exit 1 }
+            ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
+            cd "$test_root"
             TIMEFORMAT="client-core release tests: %3R s"
             time "$PIONC" test --release pion/client-core
           ) &
