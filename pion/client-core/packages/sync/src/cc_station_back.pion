@@ -77,11 +77,22 @@ fn ClientReports::finish_back(self : ClientReports, st : String, now : Int64, en
   self.record("station.back", trace.attrs)
 }
 
-fn ClientReports::back_reply(self : ClientReports, st : String, bytes : Int64) -> Unit {
-  match self.backs.get(st) {
-    Some(t) => { t.requests += 1; t.bytes += bytes }
-    None => ()
+fn ClientReports::back_reply(self : ClientReports, st : String, path : String, body : Bytes, bytes : Int64) -> Unit {
+  let trace = match self.backs.get(st) { Some(t) => t; None => return }
+  // A batch represents the reads it carries, as in requests.ts.
+  let requests = if path == "/batch" || path == "/admin/api/batch" {
+    match base_codec::json_parse(bytes_to_str(body)) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "gets") {
+        Some(base_codec::Json::Arr(gets)) => gets.length()
+        _ => 1
+      }
+      _ => 1
+    }
+  } else {
+    1
   }
+  trace.requests += requests
+  trace.bytes += bytes
 }
 
 fn StationEvents::back_trace(self : StationEvents) -> Option[StationBackTrace] {

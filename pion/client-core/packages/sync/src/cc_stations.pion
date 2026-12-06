@@ -761,6 +761,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
       None => ()
     }
   }
+  self.status.cancel_look()
 }
 
 /// Explicitly set online/offline state (used on network drop / recovery).

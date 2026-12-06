@@ -190,12 +190,33 @@ fn EncodedRead::decode_k(self : EncodedRead, sink : (Bytes) -> Unit, k : (effect
   })
 }
 
-fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell, on_wire_bytes : (Int) -> Unit) -> StationStreams {
+fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell, on_wire_bytes : (Int) -> Unit, on_answered : (String, Bytes, Int64) -> Unit) -> StationStreams {
   StationStreams::{
     bulk_lanes: self.bulk_lanes,
     read_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let report = path != "/events" && !path.starts_with("/events?") && path != "/admin/api/events" && !path.starts_with("/admin/api/events?")
+      let status_seen : Array[Int] = [0]
+      let came : Array[Int64] = [0L]
+      let note_head = fn(status : Int, answer : Array[(String, String)]) -> Unit {
+        status_seen[0] = status
+        head(status, answer)
+      }
+      let note_bytes = fn(bytes : Bytes) -> Unit {
+        came[0] += bytes.length().to_int64()
+        on_wire_bytes(bytes.length())
+      }
+      let finish = fn(ex : effect::Exit[Unit]) -> Unit {
+        let status = status_seen[0]
+        if report && ex is effect::Exit::Succeeded(()) && ((status >= 200 && status < 300) || status == 304) {
+          on_answered(path, body, came[0])
+        }
+        k(ex)
+      }
       if station_preview_path(path) {
-        (self.read_k)(method, path, headers, body, head, piece, k)
+        (self.read_k)(method, path, headers, body, note_head, fn(bytes : Bytes) -> Unit {
+          note_bytes(bytes)
+          piece(bytes)
+        }, finish)
         return
       }
       let run = EncodedRead::{ sh, inbox: effect::Queue::unbounded(), queued: 0, decoded_size: 0, encoding: "", streaming: false, unfinished_ok: false }
@@ -204,7 +225,7 @@ fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell
         (self.read_k)(method, path, station_encoding_headers(path, headers), body, fn(status : Int, answer : Array[(String, String)]) -> Unit {
           let encoding = response_header(answer, "content-encoding")
           if encoding != "gzip" && encoding != "zstd" {
-            head(status, answer)
+            note_head(status, answer)
             let _ = encoded.succeed(false)
             return
           }
@@ -221,10 +242,10 @@ fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell
               kept.push(h)
             }
           }
-          head(status, kept)
+          note_head(status, kept)
           let _ = encoded.succeed(true)
         }, fn(bytes : Bytes) -> Unit {
-          on_wire_bytes(bytes.length())
+          note_bytes(bytes)
           if run.encoding.length() == 0 {
             piece(bytes)
           } else if run.queued + bytes.length() <= STATION_DECODE_MOST {
@@ -253,9 +274,9 @@ fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell
       }], fn(out : effect::Exit[Array[Unit]]) -> Unit {
         run.inbox.shutdown()
         match out {
-          effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(_) => finish(effect::Exit::Succeeded(()))
+          effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
         }
       })
     },

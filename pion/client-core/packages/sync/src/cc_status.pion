@@ -393,6 +393,14 @@ fn ClientCore::status_look_again(self : ClientCore, now : Int64) -> Unit {
   }))
 }
 
+fn ClientCore::status_hidden(self : ClientCore) -> Unit {
+  for sub in self.router.active_subs_snapshot() {
+    let topic = sub.1
+    if topic.name == "status" { return }
+  }
+  self.status.cancel_look()
+}
+
 fn Status::cancel_look(self : Status) -> Unit {
   let timer = self.look
   self.look = None

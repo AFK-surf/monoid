@@ -379,6 +379,7 @@ pub fn ClientCore::new(
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
   events.woke.reports = Some(reports)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
+  local_outbox.send_reports = Some(reports)
   let chat_move_reads : Map[String, ChatMoveRead] = Map::new()
   let composers = ComposerManager::new(db)
   local_outbox.on_moved_reply = fn(st : String, session : String) -> Unit { note_chat_move_read(chat_move_reads, st, session) }

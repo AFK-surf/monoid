@@ -113,9 +113,9 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     client=client_opt,
     cc=cc_opt,
     extra=as_file,
+    on_kept=fn() -> Unit { self.start_send_trace(target_st, ck, Some(th), proto_str(params, "session")) },
   ) {
     sql::SqlResult::Ok(_) => {
-      self.start_send_trace(target_st, ck, Some(th), proto_str(params, "session"))
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("station", base_codec::json_str(target_st)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -279,6 +279,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     station=Some(target_st),
     quotes=quotes_opt,
     extra=as_file,
+    on_kept=fn() -> Unit { self.start_send_trace(target_st, ck, Some(th), None) },
   ) {
     sql::SqlResult::Ok(_) =>
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([

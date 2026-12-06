@@ -7,6 +7,7 @@ struct FileExchangeTrace {
   began : Int64
   epoch : Int64
   mut ended : Bool
+  mut server_error : Bool
   mut wire_bytes : Int64
 }
 
@@ -17,6 +18,8 @@ fn ClientCore::file_exchange_trace(self : ClientCore, st : String, method : Stri
   let bare = path.split("?")[0]
   let route = if bare.starts_with("/sessions/") && bare.ends_with("/parts") {
     "/admin/api/sessions/:id/parts"
+  } else if bare.starts_with("/sessions/") && bare.ends_with("/files") {
+    "/admin/api/sessions/:id/files"
   } else if bare == "/drive/read" {
     "/admin/api/drive/read"
   } else {
@@ -32,14 +35,21 @@ fn ClientCore::file_exchange_trace(self : ClientCore, st : String, method : Stri
     began: self.rt.now(),
     epoch: self.account_epoch,
     ended: false,
+    server_error: false,
     wire_bytes: 0L,
   })
 }
 
 fn ClientCore::file_exchange_head(self : ClientCore, trace : FileExchangeTrace, st : String, status : Int) -> Unit {
+  trace.server_error = status >= 500
   trace.attrs.push(("http.response.status_code", base_codec::json_int(status)))
   trace.attrs.push(("stillfail.head_ms", base_codec::json_int64(self.rt.now() - trace.began)))
-  match self.station_host.way_readers.get(st) {
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  let reader = match self.station_host.way_readers.get(st) {
+    Some(way) => Some(way)
+    None => self.station_host.way_readers.get(canon)
+  }
+  match reader {
     Some(way) => match way() {
       Some((path, relay)) => {
         match path { Some(p) => trace.attrs.push(("stillfail.path", base_codec::json_str(p))); None => () }
@@ -62,6 +72,7 @@ fn ClientCore::finish_file_exchange(self : ClientCore, trace : FileExchangeTrace
   if cancelled {
     trace.attrs.push(("stillfail.cancelled", base_codec::json_bool(true)))
   }
+  let failed = failed || trace.server_error
   let wire_bytes = if trace.wire_bytes > 0L { trace.wire_bytes } else { bytes }
   if wire_bytes > 0L || (!cancelled && !failed) {
     trace.attrs.push(("http.response.body.size", base_codec::json_int64(wire_bytes)))

@@ -411,6 +411,10 @@ fn ClientCore::job_topic_shown(self : ClientCore, topic : protocol::Topic) -> Un
       Some(sy) => {
         // The shown card raises the station's list ahead of its background history.
         let _ = self.rt.fork_quiet_named("jobs-card-list:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          if !self.job_shown(st, jid) {
+            done(effect::Exit::Succeeded(()))
+            return
+          }
           sy.fetch_jobs_k(effect::priority_focused(), fn(_ : effect::Exit[Int]) -> Unit {
             done(effect::Exit::Succeeded(()))
           })
@@ -418,6 +422,18 @@ fn ClientCore::job_topic_shown(self : ClientCore, topic : protocol::Topic) -> Un
       }
       None => ()
     }
+    None => ()
+  }
+}
+
+fn ClientCore::job_topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let st = self.membership.canonicalize(topic_text(topic, "station"), fallback_ws=self.workspace)
+  for sub in self.router.active_subs_snapshot() {
+    let t = sub.1
+    if t.name == "job" && self.job_station_is(topic_text(t, "station"), st) { return }
+  }
+  match self.station_sync(st) {
+    Some(sy) => sy.jobs_prioritize(false)
     None => ()
   }
 }

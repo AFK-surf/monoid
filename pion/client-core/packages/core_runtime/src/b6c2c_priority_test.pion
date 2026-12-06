@@ -68,3 +68,48 @@ test "a history batch never puts an unrequested extra answer into the database" 
   rh_must(rh_held(d, station, 21).length() == 0, "the extra answer did not write entries")
   stop_runtime_session(sess)
 }
+
+fn queued_job_at(lane : effect::Scheduler, priority : String) -> Bool {
+  for task in lane.pending() {
+    if task.contains("/jobs@") && task.ends_with("@" + priority) { return true }
+  }
+  false
+}
+
+test "a shown job raises the queued background list and the last unsubscribe lowers it" {
+  let h = Harness::new()
+  let (sess, st, _, station) = rh_session(h, hold_jobs=true)
+  let sy = match sess.core.station_sync(station) { Some(s) => s; None => panic("no station scheduler") }
+  let lane = sy.lane
+  let held : effect::Deferred[Unit] = effect::Deferred::new()
+  // Fill both the normal and urgent slots so the queued job's effective priority stays observable.
+  for i in 0..<4 {
+    let _ = h.rt.fork_quiet_named("busy-read", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      lane.run_k("busy:" + i.to_string(), effect::priority_asked(), fn(_ : effect::Preempt, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        held.wait_k(k)
+      }, done)
+    })
+  }
+  let _ = h.rt.run_ready()
+  let _ = h.rt.fork_quiet_named("background-jobs", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_jobs_k(effect::priority_background(), fn(_ : effect::Exit[Int]) -> Unit { done(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.run_ready()
+  let posts = st.count("GET", "/jobs?chats=0")
+  rh_must(queued_job_at(lane, "0"), "background list waits at priority 0: " + lane.pending().join(", "))
+  let subscribe = "\"subscribe\":{\"topic\":\"job\",\"station\":\"" + station + "\",\"id\":\"j1\"}}"
+  send(h, sess, "{\"id\":93," + subscribe)
+  send(h, sess, "{\"id\":94," + subscribe)
+  rh_must(queued_job_at(lane, "20"), "card raises the same job list: " + lane.pending().join(", "))
+  rh_must(st.count("GET", "/jobs?chats=0") == posts && st.count("GET", "/jobs/j1") == 0, "the queued single flight waits for a slot")
+  send(h, sess, "{\"id\":93,\"unsubscribe\":true}")
+  rh_must(queued_job_at(lane, "20"), "one reader still holds the boost")
+  send(h, sess, "{\"id\":94,\"unsubscribe\":true}")
+  rh_must(queued_job_at(lane, "0"), "last reader returns the list to background")
+  let _ = held.succeed(())
+  let _ = h.rt.run_ready()
+  rh_must(st.count("GET", "/jobs?chats=0") == posts + 1, "one background list now starts")
+  st.answer("GET", "/jobs?chats=0", 200, "[]")
+  let _ = h.rt.run_ready()
+  stop_runtime_session(sess)
+}

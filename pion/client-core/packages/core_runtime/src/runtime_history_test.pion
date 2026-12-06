@@ -19,6 +19,7 @@ fn rh_must(cond : Bool, msg : String) -> Unit {
 /// A station holding every answer until a test gives it, keeping what was asked (method, path, body); its stream
 /// opens at once.
 struct RhStation {
+  hold_jobs : Bool
   asked : Array[(String, String, String, (effect::Exit[sync::HttpReply]) -> Unit)]
   answered : Array[Bool]
   // (what its stream says next, as a test tells it)
@@ -33,19 +34,19 @@ fn rh_text(b : Bytes) -> String {
   sb.to_string()
 }
 
-fn rh_station() -> RhStation {
-  RhStation::{ asked: [], answered: [], says: [] }
+fn rh_station(hold_jobs : Bool = false) -> RhStation {
+  RhStation::{ hold_jobs, asked: [], answered: [], says: [] }
 }
 
 fn RhStation::transport(self : RhStation) -> sync::StationTransport {
   sync::StationTransport::{
     request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-      if p == "/jobs?chats=0" {
+      if p == "/jobs?chats=0" && !self.hold_jobs {
         k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
         return
       }
       // (what is not of its history answered at once: nothing of it holds the lane)
-      if !(p.starts_with("/threads") || p.starts_with("/sessions") || p == "/batch" || p == "/jobs/j1" || p == "/machine-logins") {
+      if !(p.starts_with("/threads") || p.starts_with("/sessions") || p == "/batch" || p == "/jobs?chats=0" || p == "/jobs/j1" || p == "/machine-logins") {
         k(effect::Exit::Succeeded(sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
         return
       }
@@ -225,7 +226,7 @@ let RH_THREADS : String = "[{\"id\":11,\"last\":3},{\"id\":12,\"last\":3},{\"id\
 let RH_SESSIONS : String = "[{\"key\":\"s1\",\"turns\":0},{\"key\":\"s9\",\"turns\":0}]"
 
 /// A session whose station's stream opened, its lists asked.
-fn rh_session(h : Harness, streams : Option[sync::StationStreams] = None) -> (RuntimeSession, RhStation, RhDb, String) {
+fn rh_session(h : Harness, streams : Option[sync::StationStreams] = None, hold_jobs : Bool = false) -> (RuntimeSession, RhStation, RhDb, String) {
   let d = rh_db(h)
   let sess = signed_in_session(h)
   read_me(h, sess)
@@ -233,7 +234,7 @@ fn rh_session(h : Harness, streams : Option[sync::StationStreams] = None) -> (Ru
   answer_workspace(h, IT_WS1, [IT_ST1])
   sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
   let station = IT_WS1 + "/" + IT_ST1
-  let st = rh_station()
+  let st = rh_station(hold_jobs=hold_jobs)
   sess.core.attach_station_transport(station, st.transport(), workspace=IT_WS1, streams=streams)
   let _ = h.rt.run_ready()
   let _ = drain_and_emit(sess)

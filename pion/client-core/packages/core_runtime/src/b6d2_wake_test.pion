@@ -163,3 +163,42 @@ test "station.back observes the surviving stream, drops short wakes and closes q
   rw_must(quiet.length() == 1 && wake_attr(quiet[0], "end") == "\"quiet\"" && wake_attr(quiet[0], "event_ms") == "null", "only the latest wake ends quiet")
   stop_runtime_session(sess)
 }
+
+test "station.back counts attached batch and bounded replies by their wire bytes" {
+  let h = Harness::new()
+  let streams = rh_streams()
+  let (sess, st, _, station) = rh_session(h, streams=Some(streams.streams()))
+  rh_lists(h, st)
+  rw_must(streams.reads.length() == 1 && streams.reads[0].0 == "/batch", "a real history batch is pending")
+  let events = sess.core.station_events(station).unwrap_or(sess.core.events)
+  sess.core.start_station_back(station, events, 40000L, false, false)
+  let lines = [rh_entries_line(11, 3), rh_entries_line(12, 3), rh_detail_line("s1")]
+  streams.give(0, lines, true)
+  let _ = h.rt.run_ready()
+  let first_drive = streams.reads.length()
+  let drive = "\"subscribe\":{\"topic\":\"drive\",\"station\":\"" + station + "\",\"root\":\"/\",\"path\":"
+  let _ = sess.core.handle_wire("{\"id\":202," + drive + "\"new\"}}")
+  let _ = sess.core.handle_wire("{\"id\":203," + drive + "\"same\"}}")
+  let _ = h.rt.run_ready()
+  rw_must(streams.reads.length() == first_drive + 2, "both bounded reads use the attached streams")
+  let packed = base_codec::hex_decode("1f8b08000000000002ffab564acd2b29ca4c2d56b28a8ed551ca4d2d494c492c4954b252aa189440a91600b3d0911fb2000000").unwrap_or(Bytes::new(0))
+  rw_must(packed.length() > 0, "gzip fixture")
+  let first = streams.reads[first_drive]
+  rw_must(first.0.starts_with("/drive/list?") && first.0.ends_with("path=new"), "drive list by its route")
+  (first.1)(200, [("content-type", "application/json"), ("content-encoding", "gzip")])
+  (first.2)(packed.slice(0, 10))
+  (first.2)(packed.slice(10, packed.length()))
+  let _ = first.3.succeed(())
+  let same = streams.reads[first_drive + 1]
+  rw_must(same.0.ends_with("path=same"), "the other requested folder")
+  (same.1)(304, [])
+  let _ = same.3.succeed(())
+  let _ = h.rt.run_ready()
+  sess.core.start_station_back(station, events, 40000L, false, false)
+  let spans = wake_spans(sess)
+  rw_must(spans.length() == 1, "one recovery span")
+  let attrs = spans[0]
+  let bytes = (lines.join("\n") + "\n").length() + packed.length()
+  rw_must(wake_attr(attrs, "requests") == "5" && wake_attr(attrs, "bytes") == bytes.to_string(), "three batch reads, a compressed reply and a 304: " + base_codec::json_stringify(attrs))
+  stop_runtime_session(sess)
+}

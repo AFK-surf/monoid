@@ -367,6 +367,7 @@ fn ClientCore::station_file_stream(
   }) {
     Some(s) => s
     None => {
+      match span { Some(trace) => self.finish_file_exchange(trace, 0L, false, true); None => () }
       // (not reached: its link not up here, as a mesh dial that does not reach it)
       k(Err(file_fail(protocol::CoreError::{
         code: "mesh",
