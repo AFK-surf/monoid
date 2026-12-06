@@ -3,11 +3,14 @@
 A workspace's installed plugins on this station: `<data>/workspaces/<ws>/plugins` and the `plugin.*` requests
 between its full stations, on `pion/plugin_registry` (the model, the approval checks and the requests' steps).
 
-- The syncing thread is the one writer of the plugins' directory; the serving thread only reads it and hands a
-  winning offer to the `SyncBox`, which keeps one copy a workspace and is bounded in workspaces and bytes. A future
-  writer (an install a device approves, a trap the runtime records in `local-state.json`) goes through the syncing
-  thread too, never beside it.
-- A copy is committed only under the safe-mode policy asked again after its modules came; whatever fails after a
+- Each workspace has one syncing lane (`lane_of`), its one writer of the plugins' directory; the serving thread only
+  reads it and hands a winning offer to that lane's `SyncBox`, which keeps one copy a workspace and is bounded in
+  workspaces and bytes. Nothing is asked of another station before this one is on the mesh (`PlaneInbox::on_mesh`):
+  the plane tells the rosters changed once it is, and an error said before then would be a false alarm. A future
+  writer (an install a device approves, a trap the runtime records in `local-state.json`) goes through the workspace's
+  lane too, never beside it.
+- A copy is committed only once its modules were read back and checked, the safe-mode policy (a pending lock
+  approves nothing) and the stations' places asked again right before the write; whatever fails after a
   module was written, the modules the registry on disk does not name are removed (and as the station starts).
 - A file read here is never trusted for having been written here: the registry is parsed strictly, a module served
   only while it hashes to its name (`BlobCache`, keyed by what `lstat` says), and handed to be loaded only by

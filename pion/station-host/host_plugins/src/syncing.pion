@@ -1,11 +1,14 @@
 // The syncing thread's steps against the disk, given an `ask` to one station (the mesh in production, another disk
-// in the tests): one exchange with a station (`sync_with`), taking a copy it offered (`commit_from`), and bringing
-// back modules the local copy names that are missing or damaged here (`repair_from`).
+// in the tests): one exchange with a station (`sync_with`), taking a copy (`commit_from`), bringing back modules
+// the local copy names that are missing or damaged here (`repair_from`), and offering the local copy to a station
+// whose own is older (`offer_to`).
 //
-// A copy is weighed against the disk as it is, its modules pulled and checked whole, and committed only after the
-// safe-mode policy is asked again (`policy_now`): an owner removed, a device expired or safe mode turned on while
-// the modules came makes the commit refused, the registry on disk left as it was and nothing offered on. Whatever
-// fails after a module was written, the modules the registry on disk does not name are removed again.
+// A copy is weighed against the disk as it is, its modules pulled and each checked whole (`verify_blob_for`), and all
+// of them read back and checked again (`commit_offer`). Only then, right before the registry is written, the
+// safe-mode policy is asked again (`policy_now`) and this station and the one the copy came from must still be full
+// stations of the workspace (`admitted_now`): an owner removed, a device expired, a lock being taken up or a station
+// gone while the modules came makes the commit refused, the registry on disk left as it was and nothing offered on.
+// Whatever fails after a module was written, the modules the registry on disk does not name are removed again.
 
 import "plugin_registry" as reg
 
@@ -16,17 +19,19 @@ pub enum SyncOutcome {
   Took(reg::PluginRegistry)
   /// The same copy; this many modules missing or damaged here were brought back.
   Repaired(Int)
-  /// The local copy is the newer: nothing to take.
+  /// The local copy is the newer: the other station is offered it.
   Newer
 }
 
-/// Takes `theirs` if it still beats the copy on disk: its missing modules pulled through `ask` and kept once checked,
-/// committed only if the policy now still takes it. None: the disk's copy is as new or newer.
+/// Takes `theirs` if it is still worth taking against the copy on disk: its missing modules pulled through `ask` and
+/// kept once checked, committed only if the policy and the stations' places now still allow it. None: the disk's
+/// copy is as good or better.
 pub fn commit_from(
   data : String,
   ws : String,
   theirs : reg::PluginRegistry,
   policy_now : () -> reg::SafeModePolicy,
+  admitted_now : () -> Result[Unit, String],
   cache : BlobCache,
   ask : (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String],
 ) -> Result[Option[reg::PluginRegistry], String] {
@@ -35,7 +40,7 @@ pub fn commit_from(
   if !(plan.merge is reg::Merge::TakeRemote) {
     return Ok(None)
   }
-  match pull_and_commit(data, ws, plan, policy_now, ask) {
+  match pull_and_commit(data, ws, plan, policy_now, admitted_now, ask) {
     Ok(r) => {
       prune_blobs(data, r)
       match load_local(data, ws) {
@@ -58,14 +63,20 @@ fn pull_and_commit(
   ws : String,
   plan : reg::OfferPlan,
   policy_now : () -> reg::SafeModePolicy,
+  admitted_now : () -> Result[Unit, String],
   ask : (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String],
 ) -> Result[reg::PluginRegistry, String] {
   let _ = reg::pull_missing(plan, ask, fn(sha, bytes) { write_blob(data, ws, sha, bytes) })?
-  match reg::verify_registry(plan.registry, policy_now()) {
+  let r = reg::commit_offer(plan, fn(sha) { read_blob_raw(data, ws, sha) })?
+  // (asked again last, right before the write: what the lock and the rosters say now)
+  match reg::verify_registry(r, policy_now()) {
     Ok(_) => ()
     Err(why) => return Err("safe mode changed while the modules came: " + why)
   }
-  let r = reg::commit_offer(plan, fn(sha) { read_blob_raw(data, ws, sha) })?
+  match admitted_now() {
+    Ok(_) => ()
+    Err(why) => return Err("the stations' places changed while the modules came: " + why)
+  }
   save_registry(data, r)?
   Ok(r)
 }
@@ -96,26 +107,40 @@ pub fn repair_from(
   }
 }
 
-/// One exchange with a station of workspace `ws`: its head asked, its copy taken if it beats this one, or the
-/// modules missing here brought back from it if the copies are the same.
+/// Offers the copy on disk to a station (which takes what it lacks from here); whether it took it.
+pub fn offer_to(data : String, ws : String, ask : (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String]) -> Result[Bool, String] {
+  let local = load_registry(data, ws)?
+  let (rq, body) = reg::offer_request(local)
+  let (a, _) = ask(rq, Some(body))?
+  let (accepted, _) = reg::decode_offer_answer(a)?
+  Ok(accepted)
+}
+
+/// One exchange with a station of workspace `ws`: its head asked; its copy taken if it beats this one (or carries an
+/// owner's new signature over the same body), the modules missing here brought back from it if the copies are the
+/// same, or this copy offered to it if it is the older.
 pub fn sync_with(
   data : String,
   ws : String,
   policy_now : () -> reg::SafeModePolicy,
+  admitted_now : () -> Result[Unit, String],
   cache : BlobCache,
   ask : (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String],
 ) -> Result[SyncOutcome, String] {
   let local = load_registry(data, ws)?
-  let head = reg::fetch_head(ws, ask)?
-  if reg::head_wins(local, head.epoch, head.body_sha256) {
-    let (g, body) = ask(reg::get_request(ws), None)?
-    let theirs = reg::decode_get(ws, g, body)?
-    return match commit_from(data, ws, theirs, policy_now, cache, ask)? {
-      Some(r) => Ok(SyncOutcome::Took(r))
-      None => Ok(SyncOutcome::Newer)
+  match reg::fetch_newer(local, policy_now(), ask)? {
+    Some(theirs) =>
+    match commit_from(data, ws, theirs, policy_now, admitted_now, cache, ask)? {
+      Some(r) => return Ok(SyncOutcome::Took(r))
+      None => ()
     }
+    None => ()
   }
+  let head = reg::fetch_head(ws, ask)?
   if head.body_sha256 != reg::body_sha256(local) {
+    if !reg::head_wins(local, head.epoch, head.body_sha256) {
+      let _ = offer_to(data, ws, ask)?
+    }
     return Ok(SyncOutcome::Newer)
   }
   let n = repair_from(data, ws, head.body_sha256, cache, ask)?

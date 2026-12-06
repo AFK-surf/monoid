@@ -288,3 +288,59 @@ test "sync e2e: modules are checked whole before they are kept, and a missing on
   ck(b.reg.epoch == epoch && repair_plan(b.reg, b.has()).is_none(), "whole again, no epoch spent")
   same_station(a, b)
 }
+
+test "sync e2e: a module hashing right but not a plugin is never kept, the working version left as it was" {
+  let a = mem_station(WS, locked())
+  let b = mem_station(WS, locked())
+  let w1 = vn_wasm()
+  a.install(vn_entry(OWNER), w1, OWNER)
+  let _ = ok_or_panic(b.sync_from(a), "level")
+  // an upgrade whose module is not a plugin (its manifest names its hash, so only the audit tells)
+  let junk = Bytes::new(4096)
+  let m = vn_manifest(crypto::sha256_hex(junk), "0.2.0")
+  let card = ok_or_panic(build_approval_request(WS, vn_manifest(crypto::sha256_hex(w1), "0.1.0"), w1), "card")
+  let broken = InstalledPlugin::{
+    ..entry_of_request(card, "sub_member", None),
+    version: "0.2.0",
+    manifest_json: m,
+    manifest_sha256: sha256_text(m),
+    wasm_sha256: crypto::sha256_hex(junk),
+    wasm_size: junk.length().to_int64(),
+  }
+  a.blobs.set(broken.wasm_sha256, junk)
+  a.reg = signed(ok_or_panic(install_entry(a.reg, broken), "upgrade"), OWNER)
+  refused(b.sync_from(a), "the module is refused", "a broken module pulled")
+  ck(b.reg.epoch == 1L && b.blobs.get(crypto::sha256_hex(w1)) is Some(_) && b.blobs.get(broken.wasm_sha256) is None, "the working version kept, nothing of the broken one")
+  // an install only lacking its own approval still syncs, needing approval again
+  let c = mem_station(WS, SafeModePolicy::Open)
+  let d = mem_station(WS, locked())
+  c.install(vn_entry(-1), w1, OWNER)
+  let _ = ok_or_panic(d.sync_from(c), "unapproved entry under an owner's head")
+  match find_entry(d.reg, VN) {
+    Some(e) => ck(entry_state(WS, e, locked()) is EntryState::NeedsReapproval(_), "shown needing approval")
+    None => panic("not synced")
+  }
+}
+
+test "sync e2e: an owner's new signature over the same body reaches every station, no epoch spent" {
+  let a = mem_station(WS, locked())
+  let b = mem_station(WS, locked())
+  let c = mem_station(WS, locked())
+  a.install(vn_entry(OWNER2), vn_wasm(), OWNER)
+  let _ = ok_or_panic(b.sync_from(a), "b")
+  let _ = ok_or_panic(c.sync_from(b), "c")
+  // OWNER's device is removed: every copy's head is now one no station takes
+  let after = SafeModePolicy::Locked([owner_key(OWNER2)])
+  let a2 = MemStation::{ ..a, policy: after }
+  let b2 = MemStation::{ ..b, policy: after }
+  let c2 = MemStation::{ ..c, policy: after }
+  ck(verify_registry(b2.reg, after) is Err(_), "B's head is stale")
+  // the remaining owner signs the same body again on A
+  a2.reg = signed(a2.reg, OWNER2)
+  let epoch = a2.reg.epoch
+  ck(ok_or_panic(b2.sync_from(a2), "B takes the new head") == 0, "no module pulled")
+  ck(b2.reg.epoch == epoch && verify_registry(b2.reg, after) is Ok(_), "B's head renewed, same epoch")
+  let _ = ok_or_panic(b2.offer_to(c2), "B offers it on")
+  ck(verify_registry(c2.reg, after) is Ok(_) && canonical_json(c2.reg) == canonical_json(a2.reg), "C renewed through B")
+  ck(ok_or_panic(c2.sync_from(b2), "level") == 0 && c2.reg.epoch == epoch, "level")
+}

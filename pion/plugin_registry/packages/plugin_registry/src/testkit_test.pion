@@ -230,7 +230,7 @@ fn MemStation::pull_and_commit(self : MemStation, from : MemStation, plan : Offe
 
 /// One sync of `self` from `from` started by asking its head (rosters changed, a station came up).
 fn MemStation::sync_from(self : MemStation, from : MemStation) -> Result[Int, String] {
-  match fetch_newer(self.reg, from.ask())? {
+  match fetch_newer(self.reg, self.policy, from.ask())? {
     None => Ok(0)
     Some(theirs) => {
       let plan = plan_offer(self.reg, theirs, self.policy, self.has())?

@@ -51,7 +51,7 @@ fn run(manifest : String, wasm : Bytes) -> Result[proto::Json, String] {
   a.r = reg::sign_registry_head(seed(owner), "sub_owner", reg::install_entry(a.r, entry)?)?
   // B brings itself level from A
   let b = Station::{ r: reg::empty_registry(ws), blobs: Map::new(), policy }
-  let theirs = match reg::fetch_newer(b.r, a.ask())? {
+  let theirs = match reg::fetch_newer(b.r, policy, a.ask())? {
     Some(t) => t
     None => return Err("A's head did not beat B's empty registry")
   }

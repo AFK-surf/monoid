@@ -104,3 +104,20 @@ test "policy: a workspace the control plane says is locked, its lock not here ye
   ck(policy_of(store, "w_home", 1800000000.0) is reg::SafeModePolicy::Open, "an unlocked one is open")
   remove_tree(data)
 }
+
+test "policy: a lock being taken up here (its pending file on disk) approves nothing" {
+  let data = temp_data("pending")
+  ck(station_sys::mkdir_p(data + "/mesh"), "mesh dir")
+  let me = rep("a", 64)
+  let cloud = "{\"origin\":\"https://still.fail\",\"station\":\"" + me + "\",\"workspace\":\"" + WS + "\",\"workspace_name\":\"Home\",\"name\":\"here\",\"relay_urls\":[]," +
+  "\"peers\":[{\"id\":\"" + me + "\",\"name\":\"here\"}],\"revocations\":[]}"
+  ck(station_sys::write_file_atomic(data + "/mesh/cloud.json", cloud.to_bytes(), mode=384), "cloud.json")
+  let store = station_cloud::CloudStore::open(data, test_cloud_fs())
+  ck(policy_of(store, WS, 1800000000.0) is reg::SafeModePolicy::Open, "open before")
+  ck(station_sys::write_file_atomic(station_cloud::pending_lock_path(data), "{}".to_bytes(), mode=384), "pending lock")
+  match policy_of(store, WS, 1800000000.0) {
+    reg::SafeModePolicy::Locked(keys) => ck(keys.length() == 0, "no keys")
+    reg::SafeModePolicy::Open => panic("a lock being taken up was taken for open")
+  }
+  remove_tree(data)
+}

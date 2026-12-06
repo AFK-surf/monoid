@@ -1,7 +1,7 @@
 // What the serving thread and the rosters hand the syncing thread, coalesced and bounded: whether the rosters
 // changed (one flag however often), and for each workspace only the best copy offered while the syncing thread was
-// busy (by `(epoch, body_sha256)`, as copies settle). At most `MAX_PENDING_WORKSPACES` workspaces and
-// `MAX_PENDING_BYTES` of offered text wait; an offer past those is let go and the rosters flagged instead, so the
+// busy (by `(epoch, body_sha256)`, as copies settle). At most about `MAX_PENDING_WORKSPACES` workspaces and
+// `MAX_PENDING_BYTES` of offered text wait across the lanes; an offer past those is let go and the rosters flagged instead, so the
 // next look at every station brings the workspace level anyway. Nothing grows while a slow download holds the
 // syncing thread, and no workspace waits behind another's offers.
 
@@ -24,6 +24,8 @@ pub struct SyncBox {
   rosters_flag : AtomicInt
   wake : host_mesh::RosterLatch
   closed : AtomicInt
+  most_workspaces : Int
+  most_bytes : Int
 }
 
 /// What the syncing thread takes at once.
@@ -33,7 +35,19 @@ pub struct Taken {
 }
 
 pub fn SyncBox::new() -> SyncBox {
-  SyncBox::{ offers: Mutex::new(Map::new()), rosters_flag: AtomicInt::new(0), wake: host_mesh::RosterLatch::new(), closed: AtomicInt::new(0) }
+  SyncBox::bounded(MAX_PENDING_WORKSPACES, MAX_PENDING_BYTES)
+}
+
+/// A box holding at most `most_workspaces` workspaces' offers and `most_bytes` of their text (a lane's share).
+pub fn SyncBox::bounded(most_workspaces : Int, most_bytes : Int) -> SyncBox {
+  SyncBox::{
+    offers: Mutex::new(Map::new()),
+    rosters_flag: AtomicInt::new(0),
+    wake: host_mesh::RosterLatch::new(),
+    closed: AtomicInt::new(0),
+    most_workspaces,
+    most_bytes,
+  }
 }
 
 pub fn SyncBox::rosters(self : SyncBox) -> Unit {
@@ -61,14 +75,14 @@ pub fn SyncBox::offer(self : SyncBox, ws : String, p : Pending) -> Bool {
   let kept = match m.get(ws) {
     Some(old) => {
       let better = p.epoch > old.epoch || (p.epoch == old.epoch && reg::str_lt(old.body_sha256, p.body_sha256))
-      if better && bytes - old.text.length() + p.text.length() <= MAX_PENDING_BYTES {
+      if better && bytes - old.text.length() + p.text.length() <= self.most_bytes {
         m.set(ws, p)
         true
       } else {
         false
       }
     }
-    None => if m.keys().length() < MAX_PENDING_WORKSPACES && bytes + p.text.length() <= MAX_PENDING_BYTES {
+    None => if m.keys().length() < self.most_workspaces && bytes + p.text.length() <= self.most_bytes {
       m.set(ws, p)
       true
     } else {
@@ -125,4 +139,56 @@ pub fn SyncBox::wait(self : SyncBox, timeout_ms : Int64) -> Bool {
 pub fn SyncBox::close(self : SyncBox) -> Unit {
   self.closed.store(1)
   self.wake.close()
+}
+
+/// Syncing lanes: each workspace always on the same one (`lane_of`), so one workspace's exchanges stay in order
+/// while a slow workspace holds only its own lane; the boxes together keep the limits above.
+pub let LANES : Int = 3
+
+pub fn lane_of(ws : String) -> Int {
+  let b = ws.to_bytes()
+  let mut h = 0
+  for i in 0..<b.length() {
+    h = (h * 31 + b[i].to_int()) % 1000003
+  }
+  h % LANES
+}
+
+/// One box a lane (a fixed set: an array is not shared between threads).
+pub struct Lanes {
+  l0 : SyncBox
+  l1 : SyncBox
+  l2 : SyncBox
+}
+
+pub fn Lanes::new() -> Lanes {
+  let b = fn() { SyncBox::bounded(MAX_PENDING_WORKSPACES / LANES + 1, MAX_PENDING_BYTES / LANES) }
+  Lanes::{ l0: b(), l1: b(), l2: b() }
+}
+
+pub fn Lanes::at(self : Lanes, lane : Int) -> SyncBox {
+  if lane == 0 {
+    self.l0
+  } else if lane == 1 {
+    self.l1
+  } else {
+    self.l2
+  }
+}
+
+/// The box of workspace `ws`'s lane.
+pub fn Lanes::of(self : Lanes, ws : String) -> SyncBox {
+  self.at(lane_of(ws))
+}
+
+pub fn Lanes::rosters(self : Lanes) -> Unit {
+  for i in 0..<LANES {
+    self.at(i).rosters()
+  }
+}
+
+pub fn Lanes::close(self : Lanes) -> Unit {
+  for i in 0..<LANES {
+    self.at(i).close()
+  }
 }

@@ -396,11 +396,10 @@ pub fn entry_state_name(s : EntryState) -> String {
   }
 }
 
-/// The one check before a module loads: `entry_static`, `entry_approval`, then the module itself (size, SHA-256,
-/// `audit_wasm`).
-pub fn verify_install(ws : String, e : InstalledPlugin, wasm : Bytes, policy : SafeModePolicy) -> Result[proto::Manifest, String] {
+/// What an entry says checked against the module's bytes, its approval aside: `entry_static`, then the module itself
+/// (size, SHA-256, `audit_wasm`). What a station checks before it keeps a pulled module.
+pub fn entry_module(ws : String, e : InstalledPlugin, wasm : Bytes) -> Result[proto::Manifest, String] {
   let m = entry_static(ws, e)?
-  entry_approval(ws, e, policy)?
   if wasm.length() > MAX_WASM_BYTES {
     return Err(e.id + ": the module is larger than 4 MiB")
   }
@@ -416,6 +415,13 @@ pub fn verify_install(ws : String, e : InstalledPlugin, wasm : Bytes, policy : S
     return Err(e.id + ": the module is refused: " + issues_text(audit.issues))
   }
   Ok(m)
+}
+
+/// The one check before a module loads: `entry_approval` as the lock says now, then `entry_module`.
+pub fn verify_install(ws : String, e : InstalledPlugin, wasm : Bytes, policy : SafeModePolicy) -> Result[proto::Manifest, String] {
+  let _ = entry_static(ws, e)?
+  entry_approval(ws, e, policy)?
+  entry_module(ws, e, wasm)
 }
 
 /// What a station checks of a copy it is offered before it asks for any module: in safe mode, a current owner

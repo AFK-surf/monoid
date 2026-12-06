@@ -31,11 +31,17 @@ pub fn fetch_head(ws : String, ask : (String, Option[Bytes]) -> Result[(String, 
   decode_head(ws, h)
 }
 
-/// The other station's copy when its head beats the local one (None: nothing newer there).
-pub fn fetch_newer(local : PluginRegistry, ask : (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String]) -> Result[Option[PluginRegistry], String] {
+/// The other station's copy when it is worth taking (None: nothing better there): its head beats the local one, or
+/// it has the same body while the local head is one `policy` no longer takes (an owner signed it again).
+pub fn fetch_newer(
+  local : PluginRegistry,
+  policy : SafeModePolicy,
+  ask : (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String],
+) -> Result[Option[PluginRegistry], String] {
   let ws = local.workspace
   let head = fetch_head(ws, ask)?
-  if !head_wins(local, head.epoch, head.body_sha256) {
+  let resign = head.epoch == local.epoch && head.body_sha256 == body_sha256(local) && verify_registry(local, policy) is Err(_)
+  if !head_wins(local, head.epoch, head.body_sha256) && !resign {
     return Ok(None)
   }
   let (g, body) = ask(get_request(ws), None)?

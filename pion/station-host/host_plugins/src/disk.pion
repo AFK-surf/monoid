@@ -168,15 +168,81 @@ pub fn prune_to_disk(data : String, ws : String) -> Unit {
   }
 }
 
-/// Which modules were seen whole, by what the file system said of each then (`lstat`: size, mtime, inode): a module
-/// is hashed again only once its file changed, so a head, a `has` and each piece served do not each read and hash
-/// every module whole. One thread's alone; loading never goes by it (`load_plugin` hashes what it reads).
+/// Most bytes of verified modules one `BlobCache` holds in memory.
+pub let HELD_MOST : Int = 16777216
+
+/// Modules seen whole, and the bytes of those it holds: a module is hashed again only once what the file system says
+/// of its file (`lstat`: size, mtime, inode) changed, and every piece served is cut from bytes that were hashed, never
+/// read from the file apart (a file rewritten in place within one tick of its clock can never hand out other bytes
+/// under the module's name). Up to `HELD_MOST` bytes are held; past it a piece is served from the file read and
+/// hashed whole again. One thread's alone; loading never goes by it (`load_plugin` hashes what it reads).
 pub struct BlobCache {
   seen : Map[String, String]
+  held : Map[String, Bytes]
+  mut held_bytes : Int
 }
 
 pub fn BlobCache::new() -> BlobCache {
-  BlobCache::{ seen: Map::new() }
+  BlobCache::{ seen: Map::new(), held: Map::new(), held_bytes: 0 }
+}
+
+fn BlobCache::forget(self : BlobCache, path : String) -> Unit {
+  let _ = self.seen.remove(path)
+  match self.held.get(path) {
+    Some(b) => {
+      self.held_bytes = self.held_bytes - b.length()
+      let _ = self.held.remove(path)
+    }
+    None => ()
+  }
+}
+
+fn BlobCache::hold(self : BlobCache, path : String, b : Bytes) -> Unit {
+  if b.length() > HELD_MOST {
+    return
+  }
+  if self.held_bytes + b.length() > HELD_MOST {
+    self.held.clear()
+    self.held_bytes = 0
+  }
+  match self.held.get(path) {
+    Some(old) => self.held_bytes = self.held_bytes - old.length()
+    None => ()
+  }
+  self.held.set(path, b)
+  self.held_bytes = self.held_bytes + b.length()
+}
+
+/// The module's verified bytes, held or read and hashed now (None: missing or damaged).
+fn BlobCache::verified(self : BlobCache, data : String, ws : String, sha : String) -> Option[Bytes] {
+  if !safe(ws, sha) {
+    return None
+  }
+  let path = blob_path(data, ws, sha)
+  let now = match station_sys::lstat_raw(path) {
+    Some(s) if s.starts_with("file|") => s
+    _ => {
+      self.forget(path)
+      return None
+    }
+  }
+  if self.seen.get(path) == Some(now) {
+    match self.held.get(path) {
+      Some(b) => return Some(b)
+      None => ()
+    }
+  }
+  match read_blob(data, ws, sha) {
+    Some(b) if station_sys::lstat_raw(path) == Some(now) => {
+      self.seen.set(path, now)
+      self.hold(path, b)
+      Some(b)
+    }
+    _ => {
+      self.forget(path)
+      None
+    }
+  }
 }
 
 pub fn BlobCache::intact(self : BlobCache, data : String, ws : String, sha : String) -> Bool {
@@ -184,46 +250,42 @@ pub fn BlobCache::intact(self : BlobCache, data : String, ws : String, sha : Str
     return false
   }
   let path = blob_path(data, ws, sha)
-  let now = match station_sys::lstat_raw(path) {
-    Some(s) if s.starts_with("file|") => s
-    _ => {
-      let _ = self.seen.remove(path)
-      return false
-    }
-  }
-  if self.seen.get(path) == Some(now) {
-    return true
-  }
-  match read_blob(data, ws, sha) {
-    Some(_) if station_sys::lstat_raw(path) == Some(now) => {
-      self.seen.set(path, now)
-      true
-    }
-    _ => {
-      let _ = self.seen.remove(path)
-      false
-    }
+  match station_sys::lstat_raw(path) {
+    Some(s) if s.starts_with("file|") && self.seen.get(path) == Some(s) => true
+    _ => self.verified(data, ws, sha).is_some()
   }
 }
 
-/// The modules of workspace `ws` here, as the plugin requests read them: only what is intact, a piece read alone.
+/// The modules of workspace `ws` here, as the plugin requests read them: only what is intact, each piece cut from
+/// bytes that hash to the module's name.
 pub fn BlobCache::source(self : BlobCache, data : String, ws : String) -> reg::BlobSource {
   reg::BlobSource::{
     intact: fn(sha) { self.intact(data, ws, sha) },
     piece: fn(sha, offset, length) {
-      if !safe(ws, sha) || offset < 0 || length <= 0 {
-        return None
+      match self.verified(data, ws, sha) {
+        Some(b) if offset >= 0 && length > 0 && offset + length <= b.length() => {
+          let out = Bytes::new(length)
+          for i in 0..<length {
+            out[i] = b[offset + i]
+          }
+          Some(out)
+        }
+        _ => None
       }
-      station_sys::read_range(blob_path(data, ws, sha), offset.to_int64(), length.to_int64())
     },
   }
 }
 
-/// The one way to a module to load: the registry and this station's state read now, the entry enabled for the
+/// The one way to a module to load: the registry and this station's state read now, its head one the policy takes
+/// (a registry whose head no current owner signed, or a file changed on disk, runs nothing), the entry enabled for the
 /// workspace, not quarantined here, approved as the lock says now, and `verify_install` passed on exactly the bytes
 /// read. A byte changed on disk is refused here.
 pub fn load_plugin(data : String, ws : String, id : String, policy : reg::SafeModePolicy) -> Result[(reg::InstalledPlugin, Bytes), String] {
   let r = load_registry(data, ws)?
+  match reg::verify_registry(r, policy) {
+    Ok(_) => ()
+    Err(why) => return Err(id + " needs an owner's approval again: " + why)
+  }
   let e = match reg::find_entry(r, id) {
     Some(e) => e
     None => return Err("no plugin " + id + " is installed")
@@ -249,11 +311,21 @@ pub fn load_plugin(data : String, ws : String, id : String, policy : reg::SafeMo
 }
 
 /// Each installed plugin's state here, for people and agents to see: `ready`, `disabled`, `quarantined`,
-/// `needs_reapproval` or `invalid`, with why.
+/// `needs_reapproval` (every one of them where the registry's head is not one the policy takes) or `invalid`, with
+/// why.
 pub fn plugin_states(data : String, ws : String, policy : reg::SafeModePolicy) -> Result[Array[(String, String, String)], String] {
   let r = load_registry(data, ws)?
   let local = load_local(data, ws)?
   let out : Array[(String, String, String)] = []
+  match reg::verify_registry(r, policy) {
+    Ok(_) => ()
+    Err(why) => {
+      for e in r.entries {
+        out.push((e.id, "needs_reapproval", why))
+      }
+      return Ok(out)
+    }
+  }
   for e in r.entries {
     let state = match reg::entry_state(ws, e, policy) {
       reg::EntryState::Invalid(why) => ("invalid", why)

@@ -305,6 +305,13 @@ pub fn plan_offer(local : PluginRegistry, offered : PluginRegistry, policy : Saf
       verify_registry(offered, policy)?
       Ok(OfferPlan::{ merge: Merge::TakeRemote, registry: offered, missing: missing_of(offered, have) })
     }
+    Merge::Same =>
+    // (the same body under a head the policy takes, where the local one's it no longer takes: the new head kept)
+    if verify_registry(local, policy) is Err(_) && verify_registry(offered, policy) is Ok(_) {
+      Ok(OfferPlan::{ merge: Merge::TakeRemote, registry: offered, missing: missing_of(offered, have) })
+    } else {
+      Ok(OfferPlan::{ merge: Merge::Same, registry: local, missing: [] })
+    }
     other => Ok(OfferPlan::{ merge: other, registry: local, missing: [] })
   }
 }
@@ -340,23 +347,25 @@ pub fn answer_offer(plan : OfferPlan) -> Answer {
   }
 }
 
-/// A pulled module is kept only if some entry of `reg` names it, with that entry's size and its own hash. Whether
-/// it may run is decided as it loads (`verify_install`).
+/// A pulled module is kept only if some entry of `reg` names it and it passes `entry_module` for every entry that
+/// names it (its manifest, hash, size and `audit_wasm`): a module hashing right but broken never replaces a working
+/// one. An entry's approval is not asked here: one needing approval again still syncs, and is refused as it loads.
 pub fn verify_blob_for(reg : PluginRegistry, sha : String, bytes : Bytes) -> Result[Unit, String] {
   if crypto::sha256_hex(bytes) != sha {
     return Err("module " + sha + " came with other bytes")
   }
-  for e in reg.entries {
-    if e.wasm_sha256 == sha && e.wasm_size != bytes.length().to_int64() {
-      return Err(e.id + ": module " + sha + " is not wasm_size bytes")
-    }
-  }
+  let mut named = false
   for e in reg.entries {
     if e.wasm_sha256 == sha {
-      return Ok(())
+      named = true
+      let _ = entry_module(reg.workspace, e, bytes)?
     }
   }
-  Err("no entry names module " + sha)
+  if named {
+    Ok(())
+  } else {
+    Err("no entry names module " + sha)
+  }
 }
 
 /// Takes the planned copy once every module it names is here (read back by `blob`), whole, with its hash and

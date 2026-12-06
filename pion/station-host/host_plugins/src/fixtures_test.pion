@@ -155,6 +155,10 @@ fn policy_is(p : reg::SafeModePolicy) -> () -> reg::SafeModePolicy {
   fn() { p }
 }
 
+fn admitted() -> () -> Result[Unit, String] {
+  fn() { Ok(()) }
+}
+
 /// Installs `wasm` under `manifest` on the station at `data` as an owner's device would: the entry signed by device
 /// `signer`, the registry's head by the same device.
 fn install_on(data : String, manifest : String, wasm : Bytes, signer : Int) -> reg::PluginRegistry {

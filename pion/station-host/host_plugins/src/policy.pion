@@ -50,6 +50,12 @@ pub fn policy_of(store : station_cloud::CloudStore, ws : String, now_secs : Doub
     }
     None => ()
   }
+  // (a lock being taken up here, its pending file on disk, approves nothing until it is: `directory.pion`'s
+  // `waiting_for_lock`)
+  let pending = if store.is_home(Some(ws)) { station_cloud::pending_lock_path(store.data) } else { station_cloud::joined_pending_path(store.data, ws) }
+  if (store.fs.exists)(pending) {
+    return reg::SafeModePolicy::Locked([])
+  }
   match store.locked(now_secs, ws=Some(ws)) {
     None => if said_locked && store.chain(ws=Some(ws)).is_none() { reg::SafeModePolicy::Locked([]) } else { reg::SafeModePolicy::Open }
     Some(eff) =>

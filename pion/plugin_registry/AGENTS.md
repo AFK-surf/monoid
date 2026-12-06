@@ -25,9 +25,10 @@ stations keep their registries level with. Clients and stations both link it; it
 - In safe mode a copy is taken only under a current owner device's head signature (`verify_registry`), whose
   `signer_sub` must be the member the lock names for that key. An entry's own approval is checked as it loads
   (`entry_state`, `verify_install`), never as the copy syncs: an approval gone stale makes that entry
-  `NeedsReapproval`, never stops the registry syncing.
-- An offered copy is weighed before any module is asked for, a pulled module checked whole (`verify_blob_for`) before
-  it is kept, and the copy committed only by `commit_offer`. Pieces are exactly `MAX_CHUNK` but the last, `MAX_PIECES`
+  `NeedsReapproval`, never stops the registry syncing; a registry whose own head the policy does not take runs nothing.
+- An offered copy is weighed before any module is asked for, a pulled module checked whole against every entry naming
+  it (`verify_blob_for`: `entry_module`, the manifest and `audit_wasm`, never the approval) before it is kept, and the
+  copy committed only by `commit_offer`. The same body under a head the policy takes replaces one it no longer takes. Pieces are exactly `MAX_CHUNK` but the last, `MAX_PIECES`
   at most. Every hash on the wire is checked as 64 lowercase hex before it names anything.
 
 ## Tests
