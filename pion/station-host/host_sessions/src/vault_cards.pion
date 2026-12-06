@@ -255,6 +255,7 @@ fn reask_in(db : sql_db::Db, caller : host_vault::Caller, home : String, id : St
       _ => false
     }
   }
+  let wait_ch : Channel[Unit] = Channel::new(1)
   match record_posted_card(
     db,
     session,
@@ -275,7 +276,14 @@ fn reask_in(db : sql_db::Db, caller : host_vault::Caller, home : String, id : St
     },
     fn(ms : Int) -> Bool {
       if is_cancelled() { return false }
-      let _ = host_shim::wait(ms.to_int64())
+      if ms <= 0 { return !is_cancelled() }
+      let mut left = ms.to_int64()
+      while left > 0L {
+        if is_cancelled() { return false }
+        let step = if left > 25L { 25L } else { left }
+        let _ = wait_ch.recv_timeout(step)
+        left -= step
+      }
       !is_cancelled()
     },
     is_cancelled,
