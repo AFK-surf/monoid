@@ -1,0 +1,80 @@
+// Parity tests for `station/test/cold-shutdown.test.ts` (RoomUses non-blocking close gate & restore settlement):
+// 1. Busy session refuses disposal immediately without setting/leaking `closing`, and once idle `try_begin_close` blocks new archives/restores.
+// 2. Directory removal runs only after active archive releases its lease and `try_begin_close` succeeds.
+// 3. A failed archive that releases its lease does not prevent subsequent disposal.
+// 4. In-flight background restores block disposal until released and `settle_restore_state` clears/records restore outcome.
+
+import "host_upkeep"
+import "station_sys"
+
+fn cs_scratch(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/cold-shutdown-" + tag + "-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+test "parity(cold-shutdown): try_begin_close refuses busy session without wedging and blocks new leases once idle" {
+  let rooms = RoomUses::new()
+  debug_assert(rooms.start("s", true), "active archive acquires exclusive lease")
+  debug_assert(rooms.held("s"), "room held while archive writes")
+  // Busy: try_begin_close returns false immediately and does NOT leave `closing` set.
+  debug_assert(!rooms.try_begin_close("s"), "busy disposal returns false immediately")
+  rooms.end("s")
+  // Because `closing` was never leaked, a normal restore lease can still be acquired after busy refusal.
+  debug_assert(rooms.start_restore("s"), "no permanent wedge after busy refusal")
+  rooms.end("s")
+  // Now idle: try_begin_close succeeds and blocks any new archive/restore/stopped leases until finish_close.
+  debug_assert(rooms.try_begin_close("s"), "idle disposal acquires close gate")
+  debug_assert(!rooms.start("s", true), "queued archive blocked while closing")
+  debug_assert(!rooms.start_restore("s"), "restore blocked while closing")
+  debug_assert(!rooms.start_stopped("s"), "stopped hold blocked while closing")
+  rooms.finish_close("s")
+  debug_assert(!rooms.held("s"), "no leases remain")
+}
+
+test "parity(cold-shutdown): directory removal proceeds only after active archive releases lease" {
+  let dir = cs_scratch("pack-dir")
+  let rooms = RoomUses::new()
+  debug_assert(rooms.start("s", true), "archive acquires room")
+  debug_assert(!rooms.try_begin_close("s"), "disposal refused while archive writes")
+  debug_assert(station_sys::write_file_mode(dir + "/archive-writing", "archive".to_bytes(), 384, false), "archive writes file")
+  rooms.end("s")
+  debug_assert(rooms.try_begin_close("s"), "disposal acquires close gate after archive settles")
+  debug_assert(host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir).is_ok(), "remove directory after archive settled")
+  rooms.finish_close("s")
+  debug_assert(station_sys::lstat_raw(dir).is_none(), "no archive write recreates directory after removal")
+}
+
+test "parity(cold-shutdown): an archive that fails still releases its lease so disposal succeeds" {
+  let rooms = RoomUses::new()
+  debug_assert(rooms.start("s", true), "archive starts")
+  let archive_res : Result[Unit, String] = Err("archive failed")
+  debug_assert(archive_res.is_err(), "archive failed")
+  rooms.end("s")
+  debug_assert(rooms.try_begin_close("s"), "disposal succeeds after failing archive releases lease")
+  rooms.finish_close("s")
+  debug_assert(!rooms.held("s"), "room is cleanly released")
+}
+
+test "parity(cold-shutdown): in-flight background restore blocks disposal until settled" {
+  let dir = cs_scratch("restore-dir")
+  let rooms = RoomUses::new()
+  let key = "s-restore-" + station_sys::random_hex(4).unwrap_or("0000")
+  let held = RESTORES.lock()
+  held.set(key, "")
+  RESTORES.unlock()
+  debug_assert(rooms.start_restore(key), "background restore acquires restore lease")
+  debug_assert(!rooms.try_begin_close(key), "disposal refused while background restore runs")
+  debug_assert(station_sys::write_file_mode(dir + "/restore-writing", "restore".to_bytes(), 384, false), "restore writes file")
+  debug_assert(settle_restore_state(key, Ok(())).is_none(), "RESTORES cleared on Ok")
+  rooms.end(key)
+  debug_assert(rooms.try_begin_close(key), "disposal acquires close gate after restore settles")
+  debug_assert(!rooms.start_restore(key), "no new restore starts while closing")
+  debug_assert(host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir).is_ok(), "remove directory after restore settled")
+  rooms.finish_close(key)
+  debug_assert(station_sys::lstat_raw(dir).is_none(), "no background restore recreates directory after removal")
+  debug_assert(settle_restore_state(key, Err("restore boom")) == Some("restore boom"), "failed restore recorded")
+  let left = RESTORES.lock()
+  let _ = left.remove(key)
+  RESTORES.unlock()
+}

@@ -95,10 +95,8 @@ fn DesktopHelper::volume_for(self : DesktopHelper, w : World, stop : host_runtim
   if paths.length() == 0 { return None }
   let answer = self.endpoint(w,stop,[("op",base_codec::json_str("files.access")),("paths",base_codec::json_arr(paths))],3000)
   if answer is Ok(doc) {
-    if base_codec::json_get(doc,"access") is Some(Arr(rows)) {
-      for row in rows {
-        if station_common::json_str_field(row,"grant") == Some(grant) { return station_common::json_str_field(row,"path") }
-      }
+    for row in parse_files_access_rows(doc) {
+      if row.1 == grant { return Some(row.0) }
     }
   }
   None

@@ -6,6 +6,7 @@ import "host_runtime"
 import "host_shim"
 import "host_vault"
 import "sql_db"
+import "station_cloud"
 import "station_jobs"
 import "station_ops"
 import "station_sessions_host"
@@ -84,7 +85,7 @@ struct Remoting {
   events : MemberEvents
   batches : Map[Int64, MemberBatch]
   // Other stations' reads of usage and chats the index keeper answers (comma_indexes.pion), answered as they come.
-  outflow_reads : Array[(host_mesh::PeerRequest, Channel[Result[String,String]])]
+  outflow_reads : Array[(host_mesh::PeerRequest, Channel[Result[String,String]], String, Int64)]
   airplay_installs : AirplayInstalls
   mut device_pairs : Option[DevicePairDesk]
   desktop_helper : Option[host_connects::DesktopHelper]
@@ -335,11 +336,19 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
     }
   }
   if self.outflow_reads.length() > 0 {
-    let waiting : Array[(host_mesh::PeerRequest, Channel[Result[String,String]])] = []
+    let cur_home = home_ws_from_disk(self.data)
+    let cur_ver = station_cloud::home_workspace_gen(self.data)
+    let waiting : Array[(host_mesh::PeerRequest, Channel[Result[String,String]], String, Int64)] = []
     for item in self.outflow_reads {
-      let (req, answer) = item
+      let (req, answer, home_before, ver_before) = item
       match answer.try_recv() {
-        Ok(Some(Ok(text))) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(text.to_bytes().length()))]), Some(text.to_bytes()))))
+        Ok(Some(Ok(text))) => {
+          if cur_ver != ver_before || cur_home != home_before {
+            req.answer(Err("workspace changed"))
+          } else {
+            req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(text.to_bytes().length()))]), Some(text.to_bytes()))))
+          }
+        }
         Ok(Some(Err(e))) => req.answer(Err(e))
         Ok(None) => req.answer(Err("station stopping"))
         Err(_) => waiting.push(item)
@@ -424,13 +433,15 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   if req.method() == "outflow.read" && (field(request, "op") == "outflowUsage" || field(request, "op") == "outflowChats") {
     // (read off this thread by the index keeper, peer.ts `peerRead`: answered in `drain` once it says)
     if req.workspace.trim() == "" { req.answer(Err("which workspace is not known")); return }
+    let home_before = home_ws_from_disk(self.data)
+    let ver_before = station_cloud::home_workspace_gen(self.data)
     let answer : Channel[Result[String,String]] = Channel::new(1)
     let args = match base_codec::json_get(request, "args") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     if owner.comma_bridge.index_kept.load() == 0 || !owner.comma_bridge.index_in.send(host_connects::CommaIndexAsk::Read(req.workspace, field(request, "op"), base_codec::json_stringify(args), answer, MESH_WAKE)) {
       req.answer(Err("station stopping"))
       return
     }
-    self.outflow_reads.push((req, answer))
+    self.outflow_reads.push((req, answer, home_before, ver_before))
     return
   }
   if req.method() == "comma.changed" {
@@ -445,8 +456,23 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     return
   }
   if req.method() == "outflow.read" {
-    req.answer(match handle_peer_outflow_read(self.db, self.data, req.workspace, request) {
-      Ok((head, raw)) => Ok(host_mesh::PeerAnswer::of(head, raw))
+    let data = self.data
+    let guarded = peer_outflow_read_guarded(
+      req.peer,
+      req.workspace,
+      fn() -> String { home_ws_from_disk(data) },
+      fn() -> Int64 { station_cloud::home_workspace_gen(data) },
+      fn(_p : String, ws : String) -> Result[Unit, String] { if ws.trim() == "" { Err("which workspace is not known") } else { Ok(()) } },
+      fn() -> Result[String, String] {
+        match handle_peer_outflow_read(self.db, data, req.workspace, request) {
+          Ok((_, Some(raw))) => Ok(raw.to_string())
+          Ok((_, None)) => Ok("null")
+          Err(e) => Err(e)
+        }
+      },
+    )
+    req.answer(match guarded {
+      Ok(raw) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(raw.to_bytes())))
       Err(e) => Err(e)
     })
     return

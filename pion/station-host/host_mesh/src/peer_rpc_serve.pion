@@ -252,7 +252,14 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       if q.answer.is_some() || q.listed.is_some() { self.answer_head(q,head,secs) } else { self.request_head(q,head,now,secs) }
     }
     Reply => {
-      if q.outside_reply_ok && !outside_still(self.client.store,self.inbox.reach,q,secs) {
+      let revoked = if q.outside_reply_ok {
+        !outside_still(self.client.store,self.inbox.reach,q,secs)
+      } else if !q.outside && q.body.is_some() && q.workspace != "" && q.peer != "" {
+        still_admitted(self.client.store,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer).is_err()
+      } else {
+        false
+      }
+      if revoked {
         q.body=None
         if q.stream>=0L { let _=self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED)) }
         self.end_exchange(q,Err("peer membership changed"))
@@ -265,7 +272,14 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     }
     ReplyBody => {
       q.body=None
-      if q.outside_reply_ok && !outside_still(self.client.store,self.inbox.reach,q,secs) {
+      let revoked = if q.outside_reply_ok {
+        !outside_still(self.client.store,self.inbox.reach,q,secs)
+      } else if !q.outside && q.workspace != "" && q.peer != "" {
+        still_admitted(self.client.store,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer).is_err()
+      } else {
+        false
+      }
+      if revoked {
         if q.stream>=0L { let _=self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED)) }
         self.end_exchange(q,Err("peer membership changed"))
         return true

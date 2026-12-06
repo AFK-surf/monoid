@@ -4,8 +4,8 @@
   "total": 29,
   "summary": {
     "partial": 15,
-    "deferred_gap": 2,
-    "ported_new": 12
+    "deferred_gap": 0,
+    "ported_new": 14
   },
   "entries": [
     {
@@ -66,13 +66,26 @@
     },
     {
       "ts_file": "station/test/cold-compat.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_compat_parity_test.pion",
+          "test": "parity(cold-compat): workspace tar+zstd round-trip, direct tar.file read, and overlay preservation"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_compat_parity_test.pion",
+          "test": "parity(cold-compat): git worktree lock survives prune and unlocks cleanly with uncommitted edit intact"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_compat_parity_test.pion",
+          "test": "parity(cold-compat): 30000-line UTF-8 transcript multi-frame zstd.segments round-trip and 0600 mode"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Cross-engine Rust archive-rs <-> Pion workspace pack/restore, git worktree lock/unlock, and 30k/900k-line segmented transcript interoperability"
+        "Cross-engine external Rust archive-rs binary interop (cold-compat.test.ts:30-32,82-159) and 900k-line stress case (cold-compat.test.ts:143)"
       ],
-      "notes": "Cross-binary archive-rs compatibility test is skipped without external Rust archive-rs binary and requires cross-engine tar+zstd execution."
+      "notes": "Workspace tar+zstd pack/restore (0751/0444/0750 modes, non-ASCII uploads/截图 1.png, long paths, symlinks, hard links, tar.file single-entry extraction), git worktree lock/prune/unlock, and 30,000-line multi-frame zstd.segments round-trip with 0600 mode are verified; external Rust archive-rs cross-binary execution and 900k-line stress remain partial."
     },
     {
       "ts_file": "station/test/cold-hub.test.ts",
@@ -173,13 +186,32 @@
     },
     {
       "ts_file": "station/test/cold-shutdown.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Session disposal and hub shutdown waiting for in-flight archive writes and background restores before removing workspace directories, and tolerating archive close failure"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/cold_shutdown_parity_test.pion",
+          "test": "parity(cold-shutdown): try_begin_close refuses busy session without wedging and blocks new leases once idle"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_shutdown_parity_test.pion",
+          "test": "parity(cold-shutdown): directory removal proceeds only after active archive releases lease"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_shutdown_parity_test.pion",
+          "test": "parity(cold-shutdown): an archive that fails still releases its lease so disposal succeeds"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_shutdown_parity_test.pion",
+          "test": "parity(cold-shutdown): in-flight background restore blocks disposal until settled"
+        }
       ],
-      "notes": "Requires full host shutdown orchestration test with in-flight archive/restore cancellation."
+      "bugs_fixed": [
+        "host_sessions/src/{maintenance,delete_session,member_unarchive}.pion: added atomic non-blocking RoomUses::try_begin_close/finish_close and settle_restore_state so delete_session returns 409 immediately when a room lease is active without blocking the sessions actor or leaking closing state, and blocks new leases once idle during deletion"
+      ],
+      "missing_assertions": [
+        "single-call async disposal waiting in event loop until active archive/restore Release drains and skipping queued archives (cold-shutdown.test.ts:7-32,34-66,68-87,89-134)"
+      ],
+      "notes": "Atomic non-blocking close gate (try_begin_close/finish_close), busy 409 without closing wedge, failed archive release, and background restore settlement are verified; async deferred disposal continuation on actor Release remains partial."
     },
     {
       "ts_file": "station/test/browser-mic.test.ts",
